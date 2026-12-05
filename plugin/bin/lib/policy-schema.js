@@ -1053,6 +1053,14 @@ function formatForgeDegrade(degrade) {
   return `forge detection timed out after ${degrade.timeoutMs} ms (x2)`;
 }
 
+// The home the probe's identity cache reads under (#6658): `homeDir` when given, else an injected
+// env's own HOME/USERPROFILE, so a hook given a home never reads os.homedir(); undefined otherwise.
+function probeHomeDir(env, homeDir) {
+  if (typeof homeDir === 'function') return homeDir;
+  const injected = env && (env.HOME || env.USERPROFILE);
+  return injected ? () => injected : undefined;
+}
+
 // Computed default for `integration-model` when absent from every config
 // source (run-config, policy.yml) — bin/resolve-policy.js's code twin of
 // skills/_shared/forge-detection.md's three-check ladder. Impure (shells out),
@@ -1060,6 +1068,12 @@ function formatForgeDegrade(degrade) {
 // Never throws — fails open to 'local-merge' on any error, including no git
 // remote at all (checked first, so a local-files project with no remote never
 // shells out to gh).
+//
+// The gh probe is the repository-identity read (gh-cache/repo-identity.js, #6658):
+// it needs a parseable answer, and a cached identity younger than 24 h answers 'ok'
+// with no gh spawn. Accepted trade-off: for up to 24 h after gh logs out or is
+// removed, a hit still resolves 'pr-first' and the later `gh pr create` fails loudly.
+// Only a gh answer is ever stored, never a timeout or exit.
 //
 // Bounds: the `git remote get-url origin` probe has its own fixed bound,
 // GIT_REMOTE_PROBE_TIMEOUT_MS, and never draws on the gh budget. The `gh repo
@@ -1069,7 +1083,7 @@ function formatForgeDegrade(degrade) {
 // once with the same timeout; a first attempt that exits non-zero or finds no
 // `gh` binary is definitive — one invocation, no retry. 'local-merge' therefore
 // means two different things: DETECTED (no remote, gh absent, gh exiting
-// non-zero first time — the forge really isn't there) or DEGRADED (a timeout,
+// non-zero first time or answering unparseable JSON — the forge really isn't there) or DEGRADED (a timeout,
 // then a failed retry — the forge was never reached, so the answer is a guess).
 // A degraded fallback is reported through the optional `opts.onDegrade(d)`
 // callback with `d = { reason, timeoutMs, attempts: FORGE_PROBE_ATTEMPTS }` — reason 'timeout'
@@ -1098,6 +1112,7 @@ function detectIntegrationModel(repoRoot, opts = {}) {
   // Required here, not at the top: repo-resolve -> shared-primitives lazily requires
   // policy-schema and policy back, so a load-time edge from this file would close a cycle.
   const { ghOptions, injectedGhDeps } = require('./repo-resolve');
+  const { readRepoIdentity } = require('./gh-cache/repo-identity'); // lazy for the same cycle
   const ghDeps = injectedGhDeps({ env, stderr, homeDir });
   try {
     execFileSync('git', ['remote', 'get-url', 'origin'], {
@@ -1109,15 +1124,21 @@ function detectIntegrationModel(repoRoot, opts = {}) {
   }
   if (mcpReachable === true) return 'pr-first';
   const ghTimeoutMs = resolveForgeProbeTimeoutMs(repoRoot, opts);
-  const args = ['repo', 'view', '--json', 'owner,name'];
   const probe = () => {
     try {
+      // The identity read answers from the machine cache (#6658) with no spawn; only a
+      // gh answer that parsed is ever stored, so a timeout or exit is retried next time.
       // windowsHide restated in the call: the windows-hide scan reads a bare
       // options object, never one wrapped in ghOptions (#4505's GH_HOST seam).
-      execFileSync('gh', args, ghOptions(args, {
-        cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'], timeout: ghTimeoutMs, encoding: 'utf8', windowsHide: true,
-        ...(env ? { env } : {}),
-      }, ghDeps));
+      readRepoIdentity({
+        run: (args) => execFileSync('gh', args, ghOptions(args, {
+          cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'], timeout: ghTimeoutMs, encoding: 'utf8', windowsHide: true,
+          ...(env ? { env } : {}),
+        }, ghDeps)),
+        cwd: repoRoot,
+        env: env || process.env,
+        homeDir: probeHomeDir(env, homeDir),
+      });
       return 'ok';
     } catch (err) {
       // execFileSync's `timeout` kills the child, so a timed-out probe surfaces as ETIMEDOUT or

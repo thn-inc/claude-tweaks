@@ -21,20 +21,31 @@ const lib = require('./lib/wait-for');
 const { isPidAlive } = require('./lib/suite-slot');
 const { ghOptions, injectedGhDeps } = require('./lib/repo-resolve');
 const { GH_TIMEOUT_MS } = require('./lib/shared-primitives');
+const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
+
+// One conditional getter per working directory: its repository key spawns git, and every poll of a
+// wait shares the cwd, so the key is resolved once per process, not once per poll.
+const getters = new Map();
+function getterFor(cwd, env) {
+  const key = `${cwd}\0${env && env.CT_GH_CACHE_DIR}\0${env && env.GH_REPO}`;
+  if (!getters.has(key)) getters.set(key, conditionalGetter({ cwd, env }));
+  return getters.get(key);
+}
 
 // One CI read. { pr } -> the `pr-checks.js --pr` envelope; { run } -> `gh run view`'s
-// { status, conclusion }. Throws on any failure; the target decides what a failed read means.
+// { status, conclusion } (the REST run object's own words, read conditionally: an unchanged run is a free 304, #6658). Throws on any failure; the target decides what a failed read means.
 // Both reads are child processes killed at `timeoutMs` (the loop's time left until the nearer of
 // the call bound and the window deadline, plus its grace), so one slow read cannot hold the call past the foreground ceiling;
 // a kill or a non-zero exit throws, which the ci target counts as a failed read. `--pr` runs
 // pr-checks.js as its own process (its code stays where it is); `--run` is bounded by the
 // gh timeout too.
-function runner(query, { cwd, env, timeoutMs }) {
+function runner(query, { cwd, env, timeoutMs, ghCache }) {
   if (query.pr !== undefined) {
     return JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'pr-checks.js'), '--pr', String(query.pr)], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, windowsHide: true }));
   }
-  const args = ['run', 'view', String(query.run), '--json', 'status,conclusion'];
-  return JSON.parse(execFileSync('gh', args, ghOptions(args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(timeoutMs, GH_TIMEOUT_MS), windowsHide: true }, injectedGhDeps({ env }))));
+  const run = (args) => execFileSync('gh', args, ghOptions(args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(timeoutMs, GH_TIMEOUT_MS), windowsHide: true }, injectedGhDeps({ env })));
+  const { status, conclusion } = JSON.parse((ghCache || getterFor(cwd, env)).get(`repos/{owner}/{repo}/actions/runs/${encodeURIComponent(String(query.run))}`, run));
+  return { status, conclusion };
 }
 
 const realDeps = {

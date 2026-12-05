@@ -21,7 +21,7 @@
 // graphql call shown as <kind: aliases> and its -f variables; [injected] is a fixtured failure;
 // the files configs make none, their PATH holding no gh):
 //   common  issue list --label auto:build ... --limit 500 | issue list --state open --json number --limit 200
-//           --version | issue list --label bot:in-progress ... --limit 200 | repo view --json nameWithOwner -q .nameWithOwner
+//           --version | issue list --label bot:in-progress ... --limit 200 | repo view --json nameWithOwner,owner,name,url,defaultBranchRef,isPrivate
 //           pr list --state open --json number,files,closingIssuesReferences --limit 100
 //   S1 (parity; miss and hit)  issue view 8001 | issue list --search #8000 #8001 #0 (miss; #0 is never live-checked)
 //           issue list --search #8000 #8001 (hit) | <linked: i9005,i9006,i9008,i9009,i9010,i9011,i9012,i9013,i9014,
@@ -37,6 +37,7 @@
 //           api repos/acme-corp/widgets/compare/release/next...c0ffee…01 --jq .status   (owner=acme-corp repo=widgets)
 const fs = require('node:fs');
 const path = require('node:path');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 const DEFAULT_REMOTE_URL = 'https://github.com/fixture-owner/fixture-repo.git';
 
@@ -250,7 +251,7 @@ function S0() {
         aliases: { i9001: { number: 9001, state: 'OPEN', closedByPullRequestsReferences: { nodes: [] }, timelineItems: { nodes: [] } } },
       },
       { argv: IN_FLIGHT_ARGV, stdout: '[]\n' },
-      { argv: ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], stdout: 'fixture-owner/fixture-repo\n' },
+      { argv: identityArgs(null), stdout: JSON.stringify({ nameWithOwner: 'fixture-owner/fixture-repo' }) + '\n' },
       { argv: OPEN_PRS_ARGV, stdout: '[]\n' },
     ],
   };
@@ -300,7 +301,7 @@ function tailGh(numbers, linked = {}, { inFlight = [], openPrs = [] } = {}) {
     { argv: ['--version'], stdout: 'gh version 2.99.0 (qp-shim)\n' },
     { graphql: 'linked', aliases },
     { argv: IN_FLIGHT_ARGV, stdout: JSON.stringify(inFlight) + '\n' },
-    { argv: ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], stdout: 'fixture-owner/fixture-repo\n' },
+    { argv: identityArgs(null), stdout: JSON.stringify({ nameWithOwner: 'fixture-owner/fixture-repo' }) + '\n' },
     { argv: OPEN_PRS_ARGV, stdout: JSON.stringify(openPrs) + '\n' },
   ];
 }

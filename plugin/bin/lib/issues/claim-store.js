@@ -55,6 +55,7 @@ const {
 const { GH_TIMEOUT_MS, escapeRegExp } = require('../shared-primitives');
 const { normalizePrListing } = require('./mcp-pr-shape');
 const { ghOptions, repoSlug, normalizeHost } = require('../repo-resolve');
+const { readRepoIdentity } = require('../gh-cache/repo-identity');
 
 // How many times `writeClaimBlob` re-leases and re-pushes a git-CAS write
 // whose rejection a fresh read proves spurious (#787 final-review finding I1 —
@@ -343,8 +344,9 @@ function defaultRunGh(args) {
 // propagates unchanged. An empty or absent answer resolves to null. Callers
 // that classify the failure (claim-targets' retry-on-timeout) use this one.
 function resolveRepoSlugOrThrow(runGh = defaultRunGh) {
-  const out = runGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
-  return String(out || '').trim() || null;
+  // An empty answer is the unresolved slug, as before: '{}' reads as a partial identity (not stored).
+  const run = (args) => String(runGh(args) || '').trim() || '{}';
+  return readRepoIdentity({ run, cwd: process.cwd() }).nameWithOwner;
 }
 
 // (runGh?) -> string|null. The non-throwing form of `resolveRepoSlugOrThrow`:

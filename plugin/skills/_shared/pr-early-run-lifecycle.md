@@ -77,7 +77,7 @@ Phase-checklist updates and the pre-merge title/description refresh moved to
 
 ### Step 1: Resolve identity and check for an existing PR
 
-Resolve `{host}/{owner}/{repo}` once: `gh repo view --json nameWithOwner,url`. Then check
+Resolve `{host}/{owner}/{repo}` once from the cached repository identity (`gh repo view --json …` via `bin/lib/gh-cache/repo-identity.js`, once per repository per 24 h). Then check
 `run-state.json`'s `pr` field first (a resumed run already recorded one) — if present, skip
 straight to "Resume: reconcile a recorded PR" below instead of re-deriving from scratch.
 

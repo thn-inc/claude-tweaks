@@ -1,9 +1,18 @@
 'use strict';
 // tests/bin-lib/activity/gather-cli.test.js — #2757: activity-gather.js's exit-code contract
 // via run(argv, deps), with every side effect injected.
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { run } = require('../../../plugin/bin/activity-gather');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
+
+// The canonicalization read goes through the repository identity cache: keep a direct `node --test` run off the machine cache.
+let priorCache;
+before(() => { priorCache = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
+after(() => { if (priorCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorCache; });
+
+// What `gh repo view <slug> --json <IDENTITY_FIELDS>` answers: the full identity, whatever field the site reads.
+const idJson = (slug) => JSON.stringify({ nameWithOwner: slug, owner: { login: slug.split('/')[0] }, name: slug.split('/')[1], url: `https://github.com/${slug}`, defaultBranchRef: { name: 'main' }, isPrivate: false });
 
 const NOW = new Date('2026-09-22T10:00:00Z');
 
@@ -11,7 +20,7 @@ function deps(overrides = {}) {
   const out = { stdout: [], stderr: [], written: {} };
   const d = {
     runner: (args) => {
-      if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+      if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
       if (args[0] === 'api' && args[1] === 'user') return 'octocat\n';
       if (args[0] === 'api') return '[[]]';
       if (args[0] === 'pr' && args[1] === 'list') return '[]';
@@ -99,13 +108,13 @@ test('exit 2: no --repo and origin unreadable or unparsable', () => {
 
 test('exit 3 only when every query failed; a partial gather exits 0 with failures[] populated', () => {
   const allFail = deps({ runner: (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+    if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
     if (args[0] === 'api' && args[1] === 'user') return 'octocat';
     throw new Error('boom');
   } });
   assert.equal(run(['--period', '7d', '--out', 'f.json'], allFail.d), 3);
   const partial = deps({ runner: (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+    if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
     if (args[0] === 'api' && args[1] === 'user') return 'octocat';
     if (args[0] === 'pr' && args.includes('merged')) throw new Error('HTTP 503');
     if (args[0] === 'api') return '[[]]';
@@ -121,7 +130,7 @@ test('exit 3 only when every query failed; a partial gather exits 0 with failure
 
 test('--actor and --repo overrides skip the user probe and origin read', () => {
   const { d, out } = deps({ remoteUrl: () => { throw new Error('must not read origin'); }, runner: (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+    if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
     if (args[0] === 'api' && args[1] === 'user') throw new Error('must not probe user');
     if (args[0] === 'api') return '[[]]';
     if (args[0] === 'pr' && args[1] === 'list') return '[]';
@@ -154,7 +163,7 @@ test('#4794: an ssh://, credentialed or ported github.com origin is read like it
       remoteUrl: () => `${url}\n`,
       runner: (args) => {
         calls.push(args);
-        if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+        if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
         if (args[0] === 'api' && args[1] === 'user') return 'octocat\n';
         if (args[0] === 'api') return '[[]]';
         return '[]';
@@ -165,7 +174,7 @@ test('#4794: an ssh://, credentialed or ported github.com origin is read like it
   };
   const scp = gathered('git@github.com:o/r.git');
   assert.equal(scp.code, 0);
-  assert.deepEqual(scp.calls.find((a) => a[0] === 'repo' && a[1] === 'view'), ['repo', 'view', 'o/r', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
+  assert.deepEqual(scp.calls.find((a) => a[0] === 'repo' && a[1] === 'view'), identityArgs('o/r'));
   for (const url of ['ssh://git@github.com/o/r.git', 'https://oauth2@github.com/o/r.git', 'https://github.com:443/o/r.git',
     'https://GitHub.com/o/r.git', 'git@github.com.:o/r.git']) {
     const r = gathered(url);
@@ -205,7 +214,7 @@ test('exit 1: --repo "" is a usage error, not a silent origin fallback', () => {
 
 test('per-repo total failure: all 6 queries failing on one of two repos is still a partial (exit 0); failing on both is exit 3', () => {
   const partial = deps({ runner: (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+    if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
     if (args[0] === 'api' && args[1] === 'user') return 'octocat\n';
     if (args.some((a) => a.includes('acme/a'))) throw new Error('boom');
     if (args[0] === 'api') return '[[]]';
@@ -219,7 +228,7 @@ test('per-repo total failure: all 6 queries failing on one of two repos is still
   assert.equal(facts.failures.length, 6);
 
   const total = deps({ runner: (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return args[2] + '\n';
+    if (args[0] === 'repo' && args[1] === 'view') return idJson(args[2]);
     if (args[0] === 'api' && args[1] === 'user') return 'octocat\n';
     throw new Error('boom');
   } });
@@ -230,7 +239,7 @@ test('canonicalizes a renamed repo: search-backed queries run under the redirect
   const calls = [];
   const { d, out } = deps({ runner: (args) => {
     calls.push(args);
-    if (args[0] === 'repo' && args[1] === 'view') return args[2] === 'acme/old' ? 'acme/new\n' : args[2] + '\n';
+    if (args[0] === 'repo' && args[1] === 'view') return args[2] === 'acme/old' ? idJson('acme/new') : idJson(args[2]);
     if (args[0] === 'api' && args[1] === 'user') return 'octocat\n';
     if (args[0] === 'api') return '[[]]';
     if (args[0] === 'pr' && args[1] === 'list') return '[]';
@@ -263,7 +272,7 @@ test('--repo acme/old,acme/new both canonicalizing to acme/new de-duplicates to 
   const calls = [];
   const { d, out } = deps({ runner: (args) => {
     calls.push(args);
-    if (args[0] === 'repo' && args[1] === 'view') return 'acme/new\n';
+    if (args[0] === 'repo' && args[1] === 'view') return idJson('acme/new');
     if (args[0] === 'api') return '[[]]';
     if (args[0] === 'pr' && args[1] === 'list') return '[]';
     if (args[0] === 'issue' && args[1] === 'list') return '[]';
@@ -275,4 +284,16 @@ test('--repo acme/old,acme/new both canonicalizing to acme/new de-duplicates to 
   assert.deepEqual(facts.repos, ['acme/new']);
   const nonViewCalls = calls.filter((a) => !(a[0] === 'repo' && a[1] === 'view'));
   assert.equal(nonViewCalls.length, 6);
+});
+
+test('canonicalization keeps the runner timeout, and an identity with no nameWithOwner exits 2 as an empty name', () => {
+  const seen = [];
+  const empty = deps({ runner: (args, opts) => {
+    if (args[0] === 'repo' && args[1] === 'view') { seen.push(opts); return JSON.stringify({ url: 'https://github.com/acme/widgets' }); }
+    if (args[0] === 'api' && args[1] === 'user') return 'octocat\n';
+    return '[]';
+  } });
+  assert.equal(run(['--period', '7d', '--out', 'f.json'], empty.d), 2);
+  assert.match(empty.out.stderr.join(''), /returned an empty name/);
+  assert.ok(seen[0] && Number.isFinite(seen[0].timeout) && seen[0].timeout > 0, 'the identity read keeps the gh timeout');
 });

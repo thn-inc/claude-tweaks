@@ -9,6 +9,8 @@ const { runCliSync, spawnCli } = require('./helpers/run-cli');
 const { gitRepo, fixtureGit } = require('./helpers/git-fixtures');
 const { STUB_SKIP } = require('./helpers/path-stub');
 const { chmodDenialSkip } = require('./helpers/root');
+const { isolateGhCache } = require('./helpers/gh-cache');
+const { identityArgs } = require('../plugin/bin/lib/gh-cache/repo-identity');
 const { archiveRunDir } = require('../plugin/bin/lib/reconcile/archive-merged');
 const { QA_STAMP_NAME } = require('../plugin/bin/lib/verify/qa-stamp');
 const { readRecord, writeRecord, defaultFacets } = require('../plugin/bin/lib/issues/local-store');
@@ -986,6 +988,7 @@ for (const [name, gh] of [
   ['failed', () => { throw new Error('gh failed'); }],
 ]) {
   test(`AC2.2: ${name} visibility stays local-only with nothing embedded`, (t) => {
+    isolateGhCache(t);
     const ws = workspace(t);
     qaRun(ws);
     const calls = [];
@@ -996,7 +999,7 @@ for (const [name, gh] of [
         return gh(args);
       },
     });
-    assert.deepEqual(calls, [['repo', 'view', '--json', 'isPrivate']]);
+    assert.deepEqual(calls, [identityArgs(null)]);
     assert.equal(recording.exposure, 'local-only');
     gatherRecording(ws);
     const { section, markdown } = recordingSection(ws);
@@ -2155,7 +2158,7 @@ test('AC6.2: the real gh member starts gh in the injected cwd with the injected 
   assert.notEqual(ws.root, process.cwd());
   const result = withAmbient({ CT_MARKER_5383: 'ambient' }, () => runCliSync(BIN, ['snapshot', '--run', ws.runDir, '--base', 'B'], {
     cwd: ws.root,
-    env: { ...shimEnv(shim), CT_MARKER_5383: 'injected', GH_HOST: 'github.com' },
+    env: { ...shimEnv(shim), CT_MARKER_5383: 'injected', GH_HOST: 'github.com', CT_GH_CACHE_DIR: 'off' },
     fresh: true,
     allowRealRunner: true,
     deps: { git: AHEAD(), gitDir: () => ws.gitDir, mainRoot: ws.root, encodeWalkthrough: encoderStub().encodeWalkthrough },
@@ -2163,7 +2166,7 @@ test('AC6.2: the real gh member starts gh in the injected cwd with the injected 
   assert.equal(result.code, 0, result.stderr);
   const [call] = shim.calls();
   assert.ok(call, 'the injected PATH reached the gh spawn');
-  assert.deepEqual(call.args, ['repo', 'view', '--json', 'isPrivate']);
+  assert.deepEqual(call.args, identityArgs(null));
   assert.equal(call.cwd, ws.root, 'gh starts in the injected cwd');
   assert.equal(call.marker, 'injected', 'gh gets the injected env, not process.env');
 });

@@ -9,7 +9,7 @@
 //     [--next-step build] [--help]
 //
 // Resolves the branch (`git branch --show-current` in the worktree), the repo
-// slug (`gh repo view`, host-qualified on GHE), and the base: --base verbatim
+// slug (the cached `gh repo view` identity, host-qualified on GHE), and the base: --base verbatim
 // when given; else the `integration-branch` key through resolve-policy's own
 // lib (policy.yml, with the run's config.yml overlay), where a value holding
 // whitespace is refused (exit 2) rather than silently replaced; else the
@@ -61,6 +61,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { openPrEarly } = require('./lib/flow/pr-early-open');
+const { readRepoIdentity } = require('./lib/gh-cache/repo-identity');
 const { appendEntry } = require('./lib/log-decision/append');
 const ctxLib = require('./lib/hooks/context');
 const { resolveTarget } = require('./lib/stage-item/write');
@@ -225,12 +226,12 @@ async function run(argv, overrides = {}) {
     const branch = String(git(['branch', '--show-current'])).trim();
     if (!branch) return internal(`no current branch in ${worktree} (detached HEAD?)`);
 
-    const view = JSON.parse(gh(['repo', 'view', '--json', 'nameWithOwner,url,defaultBranchRef']));
+    const view = readRepoIdentity({ run: gh, cwd: worktree });
     const spec = parseRepo(view && view.url);
     const repo = spec ? repoSlug(spec) : (view && view.nameWithOwner);
     if (!repo) return internal('gh repo view returned no repository');
 
-    const base = o.base || configured || (view && view.defaultBranchRef && view.defaultBranchRef.name) || null;
+    const base = o.base || configured || (view && view.defaultBranch) || null;
     if (!base) return internal('could not resolve the integration branch (no --base, no integration-branch key, no GitHub default branch)');
     if (!o.base && !configured && policyRoot && deps.isLinkedWorktreeRoot(policyRoot)) {
       deps.stderr(`pr-early-open.js: warning: no integration-branch found (this worktree's policy.yml, the main checkout's, or the run's config.yml) — the draft PR targets the GitHub default branch "${base}" from linked worktree ${policyRoot}\n`);

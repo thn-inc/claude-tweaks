@@ -3,6 +3,7 @@ files:
   - plugin/bin/lib/repo-resolve.js
   - plugin/bin/pr-early-open.js
   - plugin/bin/lib/shared-primitives.js
+  - plugin/bin/lib/gh-cache/repo-identity.js
 ---
 
 # Open a Run's Draft PR on a Slow gh Host
@@ -25,7 +26,7 @@ files:
 - **URL:** —
 - **Action:** `gh repo view` (or a later `gh` call that reaches the outer catch) is killed at the bound. The CLI exits 1 and prints the error plus `gh timed out after {ms} ms — override via the gh-timeout-ms policy key or the CLAUDE_TWEAKS_GH_TIMEOUT_MS env var (max 60000)`.
 - **Should feel:** Actionable: the fix is in the message, no source reading needed.
-- **Should understand:** Exit 1 still routes the caller to "finish by hand", as before. The hint fires only for a `gh` call; a `git` call that times out on the same path keeps its own bare error, since it has different knobs (`CLAUDE_TWEAKS_GIT_TIMEOUT_MS`).
+- **Should understand:** Exit 1 still routes the caller to "finish by hand", as before. The hint fires only for a `gh` call; a `git` call that times out on the same path keeps its own bare error, since it has different knobs (`CLAUDE_TWEAKS_GIT_TIMEOUT_MS`). The repository read is the cached identity (`plugin/bin/lib/gh-cache/repo-identity.js`, #6658): once one `gh repo view` has answered for this clone, a re-run within 24 h reuses it and spawns no `gh repo view`, so only the later `gh` calls can still hit the bound. A timed-out read stores nothing.
 - **Red flags:** A bare `spawnSync gh ETIMEDOUT` with no hint; the gh hint printed for a git timeout.
 
 ### 3. Raise the bound and re-run
@@ -38,4 +39,5 @@ files:
 ## Origin
 - Created during build of #4554 (pr-early-open: a gh timeout is reported as "gh is not available" and routed to the MCP path)
 - Steps 1-2 built in this session; step 3 is the existing override path, now named in the error
+- Step 2 extended during build of #6658 (cut the GitHub API calls each session makes): the repository read goes through the 24 h identity cache; `files:` gains `plugin/bin/lib/gh-cache/repo-identity.js`
 - Related: `resume-a-run-on-a-pr-an-earlier-run-opened-4580.md` (the same CLI's PR-reuse path)

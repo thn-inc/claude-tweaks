@@ -81,6 +81,7 @@
 const fs = require('fs');
 const path = require('path');
 const { capture, realDeps: libDeps, UsageError, StagingFailure } = require('./lib/learned-skills/learned-skills');
+const { readRepoIdentity } = require('./lib/gh-cache/repo-identity');
 const { land, stage } = require('./lib/learned-skills/land');
 const { resolveTarget } = require('./lib/stage-item/write');
 const { drain } = require('./lib/learned-skills/drain');
@@ -146,7 +147,8 @@ function defaultResolvePolicy(runDir, exec = execFileSync) {
 const realDeps = {
   ghAvailable,
   resolvePolicy: defaultResolvePolicy,
-  repoView: () => libDeps.gh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']),
+  // The slug string, read from the cached repository identity ('' when the answer carries none).
+  repoView: () => readRepoIdentity({ run: (args) => libDeps.gh(args), cwd: process.cwd() }).nameWithOwner || '',
   drainLib: drain,
   cwd: () => process.cwd(),
   mainRoot: undefined, // resolveTarget derives the main-checkout anchor from cwd

@@ -7,7 +7,7 @@
 // number of earlier invocations: none -> `first`, otherwise `rest`.
 //
 // Modes:
-//   'ok'       prints the `gh repo view --json owner,name` payload, exit 0
+//   'ok'       prints a partial identity payload (owner, name; no nameWithOwner, so never cached), exit 0
 //   'fail'     exit 1
 //   'hang'     `exec sleep 30` -- the shell becomes the sleep, so the SIGTERM an
 //              execFileSync timeout sends kills the sleep itself instead of
@@ -16,7 +16,10 @@
 //              sleep first, for the same reason
 //
 // count() is the number of invocations so far; restore() puts PATH back and
-// removes the counter dir.
+// removes the counter dir. fakeGh() also switches the gh identity cache off
+// (CT_GH_CACHE_DIR=off, #6658) until restore(), so the probe under test spawns
+// this stub on every call and never reads or writes the machine cache; spawned
+// CLIs inherit it.
 const fs = require('node:fs');
 const { scratchDir } = require('./tmp-dir');
 const os = require('node:os');
@@ -57,11 +60,15 @@ function fakeGh({ first, rest = first }) {
     fs.rmSync(counterDir, { recursive: true, force: true });
     throw err;
   }
+  const priorCacheDir = process.env.CT_GH_CACHE_DIR;
+  process.env.CT_GH_CACHE_DIR = 'off';
   return {
     count() {
       return fs.readFileSync(counter, 'utf8').split('\n').filter(Boolean).length;
     },
     restore() {
+      if (priorCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+      else process.env.CT_GH_CACHE_DIR = priorCacheDir;
       restoreStub();
       fs.rmSync(counterDir, { recursive: true, force: true });
     },

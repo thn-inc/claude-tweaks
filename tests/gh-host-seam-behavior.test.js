@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { STUB_SKIP, installStub } = require('./helpers/path-stub');
+const { isolateGhCache } = require('./helpers/gh-cache');
 const { gateOriginRepo } = require('../plugin/bin/lib/repo-resolve');
 const {
   GHE_ORIGIN, DOTCOM_ORIGIN, RUN_ID, BIN, tmp, git, makeRepo, installFakeGh, joinSpawnLines, childEnv, withoutGhHost, SEAM_NOTE, captureSeamNotes, node, networkLines, argsOf, argvReachesHost, reachesHost, assertEveryLineReaches, MATERIALIZE_RECORD, UNKNOWN_HOST, NOT_KNOWN_MSG, gatedEnv, runGated, repoValues, describeOriginGate, writeJsonFile, CLI_TABLE,
@@ -92,6 +93,7 @@ const GATE_DEPS = { env: {}, readFile: () => { throw new Error('ENOENT'); } };
 const CLAIMS_TREE_ARGV = 'api repos/acme/widgets/git/trees/claims-registry?recursive=1 -q {truncated: .truncated, entries: [.tree[] | select(.type == "blob" and (.path | startswith("claims/"))) | {name: (.path | split("/") | last), sha: .sha}]}';
 
 function installReleaseGh(t) {
+  isolateGhCache(t);
   const dir = tmp(t, 'ct-gh-seam-release-');
   const log = path.join(dir, 'gh.log');
   const claim = JSON.stringify({ runId: 'run-x', sessionId: 's1', claimedAt: new Date().toISOString(), ttlHours: 72, host: 'h' });
@@ -571,7 +573,6 @@ function claimTargetsRow(prHost) {
     cli: 'claim-targets.js',
     argv: ['--run-id', '2026-11-04T000002-record-7', '--targets', '7'],
     canned: {
-      'repo-view': 'acme/widgets',
       [CLAIM_CONTENTS_KEY]: JSON.stringify({ content: CT_STALE_CLAIM, sha: 's1' }),
       'pr-list': JSON.stringify([pr]),
     },
@@ -728,6 +729,7 @@ test('#4794: stale-claim-pr.js on an unknown or SSH-alias origin reports unknown
 const PR_NOT_FOUND_BODY = JSON.stringify({ data: { repository: { pullRequest: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'pullRequest'], message: 'no PR' }] });
 
 function installReconcileGh(t) {
+  isolateGhCache(t);
   const dir = tmp(t, 'ct-gh-seam-pass-');
   const log = path.join(dir, 'gh.log');
   const restore = installStub('gh', [
@@ -737,6 +739,7 @@ function installReconcileGh(t) {
     '  --version*) echo "gh version 2.0.0" ;;',
     '  "api repos/"*"/git/trees/claims-registry"*) echo \'{"truncated":false,"entries":[]}\' ;;',
     '  "pr view"*) exit 1 ;;',
+    '  "repo view --json nameWithOwner,owner,name"*) echo \'{"nameWithOwner":"acme/widgets"}\' ;;',
     `  "api graphql"*) echo '${PR_NOT_FOUND_BODY}'; exit 1 ;;`,
     '  *) echo "[]" ;;',
     'esac',

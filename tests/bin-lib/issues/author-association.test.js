@@ -16,11 +16,16 @@ const {
 const { hasOriginLine } = require('../../../plugin/bin/lib/issues/provenance');
 const { captureGhTimeout } = require('../../helpers/gh-timeout-probe');
 const { chmodDenialSkip } = require('../../helpers/root');
+const { isolateGhCacheForFile } = require('../../helpers/gh-cache');
+
+// resolveRepo keys the identity cache on process.cwd() (this checkout's origin), whichever test reaches it.
+isolateGhCacheForFile();
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 // Fake runners are lazy functions inspecting `args` only when called, and throw
 // on anything they do not handle so a wrong call fails loudly.
 const isGraphQL = (args) => args[0] === 'api' && args[1] === 'graphql';
-const isRepoView = (args) => args.join(' ') === 'repo view --json owner,name';
+const isRepoView = (args) => args.join(' ') === identityArgs(null).join(' ');
 const numbersIn = (args) => {
   const q = args.find((a) => a.startsWith('query='));
   return [...q.matchAll(/i(\d+): issue\(number:\1\)\{ authorAssociation \}/g)].map((m) => Number(m[1]));
@@ -34,7 +39,7 @@ function fakeRunner(byNumber, calls) {
   return (args) => {
     calls.push(args);
     if (isGraphQL(args)) return answer(numbersIn(args), byNumber);
-    if (isRepoView(args)) return JSON.stringify({ name: 'r', owner: { id: 'X', login: 'o' } });
+    if (isRepoView(args)) return JSON.stringify({ nameWithOwner: 'o/r', name: 'r', owner: { id: 'X', login: 'o' }, url: 'https://github.com/o/r', defaultBranchRef: { name: 'main' }, isPrivate: false });
     throw new Error('unexpected ' + args.join(' '));
   };
 }
@@ -187,7 +192,7 @@ test('enrichRecords makes no call when no record needs an association', () => {
 test('enrichRecords resolves owner/repo from repo view when neither is passed', () => {
   const calls = [];
   const out = enrichRecords([originRecord(9)], { runner: fakeRunner({ 9: 'OWNER' }, calls) });
-  assert.deepEqual(calls[0], ['repo', 'view', '--json', 'owner,name']);
+  assert.deepEqual(calls[0], identityArgs(null));
   assert.deepEqual(calls[1].slice(-4), ['-f', 'owner=o', '-f', 'repo=r']);
   assert.equal(out.records[0].authorAssociation, 'OWNER');
 });
@@ -308,7 +313,7 @@ function runnerTimeout(args) {
 
 test('defaultRunner bounds api graphql by GH_BATCH_TIMEOUT_MS and repo view by GH_TIMEOUT_MS', () => {
   assert.equal(runnerTimeout(['api', 'graphql', '-f', 'query=q', '-f', 'owner=o', '-f', 'repo=r']), 30000);
-  assert.equal(runnerTimeout(['repo', 'view', '--json', 'owner,name']), 10000);
+  assert.equal(runnerTimeout(identityArgs(null)), 10000);
 });
 
 test('hasOriginLine ignores fenced and absorbed Origin lines (#4502)', () => {

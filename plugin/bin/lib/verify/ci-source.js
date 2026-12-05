@@ -27,6 +27,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
 const { ghOptions } = require('../repo-resolve');
+const { conditionalGetter } = require('../gh-cache/conditional-get');
 
 // A job log is one download of up to a few MB — wider than the 5s single-call
 // bound on purpose, so a slow log fetch is not misread as "unavailable".
@@ -198,7 +199,7 @@ function createdAfterLastReady(timeline, runCreatedAt) {
 
 async function fetchCiVerdict({
   suite, source, headSha, logDir, localRoot, cwd = null, localRuns = null, ciSkipped = null,
-  runner = defaultRunner, sleep = defaultSleep, now = Date.now,
+  runner = defaultRunner, sleep = defaultSleep, now = Date.now, ghCache = null,
 }) {
   const startedMs = now();
   const ci = {
@@ -262,12 +263,21 @@ async function fetchCiVerdict({
       }
     }
   };
+  let cache = null;
   const ghJson = async (args) => {
-    const out = await gh(args);
+    // A plain REST GET goes through the conditional cache; --paginate, --jq and
+    // the log read keep the direct call. A 304 is gh's exit 1, not a timeout,
+    // so gh() rethrows it unretried and the cache reads it from err.stdout.
+    const out = args.length === 2 && args[0] === 'api'
+      ? await cache.getAsync(args[1], (a) => gh(a))
+      : await gh(args);
     try { return JSON.parse(out); } catch { throw new CiFallback(`gh-error: unparseable response from gh ${args[1]}`); }
   };
 
   if (typeof headSha !== 'string' || !SHA_RE.test(headSha)) return fallback('no-head-sha');
+  // One cache per verdict, so every poll in it shares the stored ETags (#6658);
+  // built after the early return so a verdict that ends at once resolves no remote.
+  cache = ghCache || conditionalGetter({ cwd: cwd || process.cwd() });
   try {
     // HEAD must be on GitHub and be the head of an open PR — CI's pull_request
     // runs exist only for a PR's head, and a run for any other sha would
