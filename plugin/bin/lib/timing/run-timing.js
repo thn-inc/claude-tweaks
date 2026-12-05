@@ -361,12 +361,26 @@ function hasTokenTotals(timing) {
 // itself, so a caller printing it shows what was written); nothing else is
 // carried. Written to a temp file in runDir, then renamed over timing.json, so
 // a reader never sees half a file. Never creates runDir: a missing one throws.
+// A rewrite after the close (phase-timing.js --check-budgets) keeps the five test-cost keys (#6631):
+// when timing.totals lacks testRuns and the existing file's totals has it, copy the five keys over.
+// TOTAL_KEYS is required lazily — test-cost/totals.js lazily requires this module.
+function carryTestTotals(timingPath, timing) {
+  const { TOTAL_KEYS } = require('../test-cost/totals');
+  if (timing.totals && typeof timing.totals === 'object' && Object.hasOwn(timing.totals, 'testRuns')) return;
+  const previous = readJsonOrNull(timingPath);
+  const prev = previous && typeof previous === 'object' ? previous.totals : null;
+  if (!prev || typeof prev !== 'object' || !Object.hasOwn(prev, 'testRuns')) return;
+  if (!timing.totals || typeof timing.totals !== 'object') timing.totals = {};
+  for (const k of TOTAL_KEYS) if (Object.hasOwn(prev, k)) timing.totals[k] = prev[k];
+}
+
 function writeTimingFile(runDir, timing) {
   const timingPath = path.join(runDir, 'timing.json');
   if (!Object.hasOwn(timing, 'budget')) {
     const previous = readJsonOrNull(timingPath);
     if (previous && typeof previous === 'object' && Object.hasOwn(previous, 'budget')) timing.budget = previous.budget;
   }
+  carryTestTotals(timingPath, timing);
   const tmp = path.join(runDir, `timing.json.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
   try {
     fs.writeFileSync(tmp, JSON.stringify(timing, null, 2) + '\n', { flag: 'wx' });

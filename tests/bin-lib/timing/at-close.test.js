@@ -107,22 +107,127 @@ test('AC9.2: a run whose slug has no transcript → phase rows, no totals.tokens
   }
 });
 
-test('AC3.1: a timing.json with token totals is byte-identical after writeTimingAtClose', async () => {
+// #6631: a run dir inside a temp repository so the cost log's common dir resolves, with the five test-cost keys.
+const { appendRunLine } = require('../../../plugin/bin/lib/test-cost/log');
+const { TOTAL_KEYS } = require('../../../plugin/bin/lib/test-cost/totals');
+const costLine = (over) => ({ tool: 'test-run', event: 'run', check: null, command: 'node --test', wallMs: 10, cpuUserMs: 1000, cpuSystemMs: 500, processStarts: null, exitCode: 0, ...over });
+
+function repoRun(root, wt, name = 'run-x') {
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const pipelines = path.join(repo, '.claude-tweaks', 'pipelines');
+  fs.mkdirSync(pipelines, { recursive: true });
+  return { runDir: closedRun(pipelines, name, wt), commonDir: path.join(repo, '.git') };
+}
+
+function putCost(commonDir, wt, entry, at = Date.now() - 1000) {
+  assert.deepEqual(appendRunLine(commonDir, entry, { now: () => at, worktree: wt }), { written: true });
+}
+
+const withoutKeys = (o) => { const c = JSON.parse(JSON.stringify(o)); for (const k of TOTAL_KEYS) delete c.totals[k]; return c; };
+
+test('AC1.1: a closed run\'s timing.json totals carry the five keys summed from the log', async () => {
+  for (const tokens of [false, true]) {
+    const root = tmpRoot();
+    try {
+      const cfg = path.join(root, 'cfg');
+      const wt = path.join(root, 'wt-a');
+      const { runDir, commonDir } = repoRun(root, wt);
+      putCost(commonDir, wt, costLine({ cpuUserMs: 1000, cpuSystemMs: 500, processStarts: 4, build: 'b1' }));
+      putCost(commonDir, wt, costLine({ tool: 'whole-suite', cpuUserMs: 2000, cpuSystemMs: 100, processStarts: 6, build: 'b1' }));
+      putCost(commonDir, wt, costLine({ tool: 'node', event: 'unrouted' }));
+      if (tokens) writeTranscript(cfg, wt, [A, B]);
+      const r = await writeTimingAtClose(runDir, { tokens, env: { CLAUDE_CONFIG_DIR: cfg } });
+      assert.equal(r.status, 'written');
+      assert.equal(r.tokens, tokens);
+      const t = readTiming(runDir).totals;
+      assert.equal(Object.hasOwn(t, 'tokens'), tokens);
+      assert.deepStrictEqual(TOTAL_KEYS.map((k) => t[k]), [2, 3.6, 10, 1, ['b1']]);
+      // Appended after the existing keys, in order (the token pass adds its own keys after them).
+      assert.deepStrictEqual(Object.keys(t).filter((k) => TOTAL_KEYS.includes(k)), TOTAL_KEYS);
+      assert.ok(Object.keys(t).indexOf('testRuns') > Object.keys(t).indexOf('minutes'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('AC1.2: the close window resolves: counted lines write testRuns above 0 on the written and the kept path', async () => {
+  const root = tmpRoot();
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir, commonDir } = repoRun(root, wt);
+    putCost(commonDir, wt, costLine());
+    assert.equal((await writeTimingAtClose(runDir, { tokens: false })).status, 'written');
+    assert.equal(readTiming(runDir).totals.testRuns, 1);
+    // Kept path: a file with token totals and no five keys is filled from the same window.
+    const kept = repoRun(path.join(root, 'k'), wt, 'run-k');
+    putCost(kept.commonDir, wt, costLine());
+    putCost(kept.commonDir, wt, costLine());
+    const file = path.join(kept.runDir, 'timing.json');
+    fs.writeFileSync(file, '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}},"budget":{"tokens":1}}');
+    assert.equal((await writeTimingAtClose(kept.runDir, { env: { CLAUDE_CONFIG_DIR: path.join(root, 'cfg') } })).status, 'kept');
+    assert.equal(readTiming(kept.runDir).totals.testRuns, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AC5.1: no cost log closes with 0, 0, null, 0, [] and no SKIP', async () => {
+  const root = tmpRoot();
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir } = repoRun(root, wt);
+    const r = await writeTimingAtClose(runDir, { tokens: false });
+    assert.equal(r.status, 'written');
+    assert.deepStrictEqual(TOTAL_KEYS.map((k) => readTiming(runDir).totals[k]), [0, 0, null, 0, []]);
+    assert.deepStrictEqual(skipLines(runDir), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AC6.1: a timing.json already holding token totals ends with the five keys, everything else byte-equal', async () => {
   const root = tmpRoot();
   try {
     const cfg = path.join(root, 'cfg');
-    const wtA = path.join(root, 'wt-a');
-    const runDir = closedRun(root, 'run', wtA);
-    writeTranscript(cfg, wtA, [OTHER, OTHER]);
+    const wt = path.join(root, 'wt-a');
+    const { runDir, commonDir } = repoRun(root, wt);
+    putCost(commonDir, wt, costLine());
+    writeTranscript(cfg, wt, [OTHER, OTHER]);
     const file = path.join(runDir, 'timing.json');
-    fs.writeFileSync(file, '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}},"budget":{"tokens":1}}');
-    const before = fs.readFileSync(file);
+    const original = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0},"minutes":3},"budget":{"tokens":1}}';
+    fs.writeFileSync(file, original);
     const r = await writeTimingAtClose(runDir, { env: { CLAUDE_CONFIG_DIR: cfg } });
     assert.deepStrictEqual(r, { status: 'kept', tokens: true, skip: null });
-    assert.ok(before.equals(fs.readFileSync(file)));
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepStrictEqual(Object.keys(after.totals), ['tokens', 'minutes', ...TOTAL_KEYS]);
+    assert.equal(after.totals.testRuns, 1);
+    assert.equal(JSON.stringify(withoutKeys(after)), JSON.stringify(JSON.parse(original)));
+    const once = fs.readFileSync(file);
     const sync = writePhaseTimingSync(runDir);
     assert.equal(sync.status, 'kept');
-    assert.ok(before.equals(fs.readFileSync(file)));
+    assert.ok(once.equals(fs.readFileSync(file)));
+    assert.equal((await writeTimingAtClose(runDir, { env: { CLAUDE_CONFIG_DIR: cfg } })).status, 'kept');
+    assert.ok(once.equals(fs.readFileSync(file)));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a spec-N child gets no totals', async () => {
+  const root = tmpRoot();
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir } = repoRun(root, wt);
+    const child = path.join(runDir, 'spec-1');
+    fs.mkdirSync(child);
+    const r = await writeTimingAtClose(child, { tokens: false });
+    assert.equal(r.status, 'not-top-level');
+    assert.equal(fs.existsSync(path.join(child, 'timing.json')), false);
+    fs.writeFileSync(path.join(child, 'timing.json'), '{"totals":{"tokens":{"input":1}}}');
+    await writeTimingAtClose(child, { tokens: false });
+    assert.equal(Object.hasOwn(readTiming(child).totals, 'testRuns'), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -989,7 +1094,8 @@ test('keptKeepsWaits: a kept timing.json carrying questions gives the rewritten 
     }));
     const before = fs.readFileSync(path.join(runDir, 'timing.json'));
     assert.equal((await writeTimingAtClose(runDir)).status, 'kept');
-    assert.ok(before.equals(fs.readFileSync(path.join(runDir, 'timing.json'))));
+    // The kept file gains only the five test-cost keys (#6631); everything else is as it was.
+    assert.equal(JSON.stringify(withoutKeys(readTiming(runDir))), JSON.stringify(JSON.parse(before.toString('utf8'))));
     const qs = readYield(runDir).steps.flatMap((s) => s.questions);
     assert.equal(qs.length, 1);
     assert.equal(typeof qs[0].waitedMinutes, 'number');
