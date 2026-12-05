@@ -5,6 +5,7 @@ files:
   - plugin/bin/lib/verify/run.js
   - plugin/bin/lib/verify/flaky.js
   - plugin/bin/lib/verify/report.js
+  - plugin/bin/lib/test-runs/declared.js
   - plugin/bin/verify.js
   - plugin/skills/test/test-cost.md
 ---
@@ -37,7 +38,7 @@ files:
 - **Should understand:**
   - Each non-skipped check has `cost`: `{ "cpuUserMs", "cpuSystemMs" }`, or `{ "unavailable": "no POSIX shell" | "killed" | "unreadable" | "spawn failed" }`, or `null` for a check whose verdict came from CI. A skipped check's entry has no `cost` key.
   - A flaky-retried check's cost is the sum of its first run and every local retry.
-  - The top-level `testRuns: { declared, uncoveredChecks }` says whether `.claude-tweaks/verify-scope.json` declares `testRuns` (`true`, `false` for declined, `null` for absent) and which `checks.tests` checks start with no declared `run`.
+  - The top-level `testRuns: { declared, uncoveredChecks }` says whether `.claude-tweaks/verify-scope.json` declares `testRuns` (`true`, `false` for declined, `null` for absent) and which `checks.tests` checks start with no declared `run`. Since #6626 it reads the validated declaration and judges coverage with the test-runs matcher; a malformed `testRuns` stops a `--scope` run with exit 2 before any report is written (`declare-a-repositorys-test-runs-6626.md`).
   - On Windows every check is `{ "unavailable": "no POSIX shell" }`: the check's command is never rewrapped there, because the measurement must not change which shell reads it.
 - **Red flags:**
   - A `cost` key missing on a run or CI entry (it must be explicit `null`).
@@ -67,5 +68,6 @@ files:
   - A check stopping or hanging after a status in the 145–150 range (stop and continue signals are never re-raised).
 
 ## Origin
+- Updated during build of #6626 (the report's `testRuns` block now reads the validated key).
 - Created during build of #6627 (the CPU half of #5888's local-test-cost measurement; part of the local-machine-cost order, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/`).
 - Related: `queue-verify-runs-behind-a-machine-wide-slot-5119.md` (the slot that limits how many suites run at once) and `run-a-deterministic-verification-check.md` (the verification procedure this column extends).

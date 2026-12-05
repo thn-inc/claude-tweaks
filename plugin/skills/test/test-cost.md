@@ -23,7 +23,7 @@ A retried check's `cost` is the sum of its first run and every local retry attem
 
 The stdout table gains a **CPU** column: user plus system as core-seconds to one decimal, and `—` for a check with no figure (unavailable, skipped or CI-answered).
 
-`report.json` also carries top-level `testRuns: { declared, uncoveredChecks }`. `declared` is `null` when the verify declaration has no `testRuns` key, `false` when it is `false`, and `true` otherwise; `uncoveredChecks` names the `checks.tests` checks whose command no declared `testRuns.commands[].run` covers, and is `[]` unless `declared` is `true`. A run covers a command when its words equal the command's first words, after dropping leading `NAME=value` words and leading `cd <dir> &&`.
+`report.json` also carries top-level `testRuns: { declared, uncoveredChecks }`. `declared` is `null` when the verify declaration has no `testRuns` key, `false` when it is `false`, and `true` otherwise; `uncoveredChecks` names the `checks.tests` checks whose command no declared `testRuns.commands[].run` covers, and is `[]` unless `declared` is `true`. A run covers a command when its words equal the command's first words, after dropping leading `NAME=value` words and leading `cd <dir> &&`; coverage is computed with the test-runs reader's matcher (`plugin/bin/lib/test-runs/declared.js`'s `matchCommand`), and `test-runs.md` in this directory is the key's reference.
 
 ## How the figure is measured
 
