@@ -41,6 +41,7 @@ const SUB_5A_FACTS = [
 ];
 const SUB_6_FACTS = [
   [/", pushing branch '\{branch\}'"/, 'AC7.1: confirmation names the branch'],
+  [/on a detached HEAD \(5a skipped\)[^\n]*", pushing the current commit"/, 'AC7.1: detached HEAD push clause'],
 ];
 const SUB_7_FACTS = [
   [/^git symbolic-ref HEAD refs\/heads\/\{default\}$/m, 'AC5.1: unborn branch uses symbolic-ref'],

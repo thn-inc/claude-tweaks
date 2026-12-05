@@ -62,11 +62,11 @@ With zero orgs, Option 1 (the personal account) is the only explicit option — 
   - `question`: `"This branch is '{current}', but {source} is '{default}'. Rename it before creating the repo?"`, `header`: `"Branch name"`, `multiSelect`: `false`
   - Option 1 — `label`: `"Rename to '{default}' (Recommended)"`, `description`: `"Runs git branch -m {current} {default} just before the repo is created, so the new repo's default branch is '{default}'."`
   - Option 2 — `label`: `"Keep '{current}'"`, `description`: `"The new repo's default branch will be '{current}'."`
-- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. `{branch}` below is the name after a chosen rename, else `{current}`; on a detached HEAD (5a skipped) `{branch}` is undefined, so the push clause is `", pushing the current commit"` instead.
+- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. `{branch}` below is the name after a chosen rename, else `{current}`.
 
 **6. Final confirmation.** One explicit summary confirm before executing — covers the whole create+link+push action, not a re-ask of sub-steps 3-5:
 
-- `question`: `"Create github.com/{owner}/{name} ({visibility}) and set it as origin{push_clause}?"`, `header`: `"Confirm"`, `multiSelect`: `false` (`{push_clause}` = `", pushing branch '{branch}'"` when `git rev-parse HEAD` succeeds, else empty string — matching the same commit-existence check the Execute step below uses for `--push`)
+- `question`: `"Create github.com/{owner}/{name} ({visibility}) and set it as origin{push_clause}?"`, `header`: `"Confirm"`, `multiSelect`: `false` (`{push_clause}` = `", pushing branch '{branch}'"` when `git rev-parse HEAD` succeeds, else empty string; on a detached HEAD (5a skipped) `{branch}` is undefined, so a successful `git rev-parse HEAD` gives `", pushing the current commit"` instead — matching the same commit-existence check the Execute step below uses for `--push`)
 - Option 1 — `label`: `"Yes — create it (Recommended)"`, `description`: `"Runs gh repo create with --source=. --remote=origin."`
 - Option 2 — `label`: `"Cancel"`, `description`: `"Don't create anything."`
 
