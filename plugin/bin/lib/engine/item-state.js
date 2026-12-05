@@ -154,7 +154,10 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, ...accountField, text: one }, now: s.ctx.now, account: s.account, record });
   // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
-  if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), roomFor(s.sayScrub(suffix)))}${s.sayScrub(suffix)}`);
+  if (wrote.written || wrote.healed || !s.deps.quietWaits) {
+    const saidSuffix = s.sayScrub(suffix);
+    s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), roomFor(saidSuffix))}${saidSuffix}`);
+  }
   return { end: 'waiting', reason, ...causeField, text: one, taken };
 }
 
