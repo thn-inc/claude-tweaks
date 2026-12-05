@@ -842,13 +842,14 @@ test('AC3.1: a kill between beforePush and the push of a merge answer merges aga
     if (!dead && file === 'git' && args.includes('push')) { dead = true; throw new Error('killed before the push'); }
     return w.exec(file, args, o);
   };
+  const pushes = w.pushes.length;
   await go(w, { deps: { exec } });
   assert.ok(dead);
   assert.deepStrictEqual([typeof w.cp().updating, w.cp().commit, w.remoteBranch(w.cp().branch)], ['string', old, old]);
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
   const cp = w.cp();
-  assert.deepStrictEqual([cp.updating, cp.base, w.remoteBranch(cp.branch), w.sh(w.bare, 'rev-list', '--merges', '--count', `refs/heads/${cp.branch}`)], [null, trunk, cp.commit, '1']);
+  assert.deepStrictEqual([cp.updating, cp.base, w.remoteBranch(cp.branch), w.sh(w.bare, 'rev-list', '--merges', '--count', `refs/heads/${cp.branch}`), w.pushes.length - pushes], [null, trunk, cp.commit, '1', 1]);
   assert.deepStrictEqual([replies(w), decisions(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']]]);
 });
 
