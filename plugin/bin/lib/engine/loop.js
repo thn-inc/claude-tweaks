@@ -271,12 +271,12 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), loginRetries
       const retried = (retryCredential && result.cause === 'credential') || login;
       if (picked.has(key)) {
         if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);
-        else { strikes.delete(key); if (!login) cooldown.delete(key); } // admitted: a later refusal starts at thirty minutes again
+        else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
         // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
         if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
       } else if (!item.named) {
         if (!retried && ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop))) cool(key);
-        else { strikes.delete(key); if (!login) cooldown.delete(key); } // it moved, or ended: no cooldown left over
+        else strikes.delete(key); // it moved, or ended: no cooldown left over (cleared above)
       }
       if (login) { // backs off: the next cycle, then 60 s, 2 min, ... at most thirty minutes; a named item is never cooled
         const n = loginRetries.get(key) || 0;
