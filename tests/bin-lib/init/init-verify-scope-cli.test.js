@@ -386,30 +386,56 @@ test('--apply on an absent declaration exits 1 and writes nothing; --write --app
   assert.throws(() => fs.readFileSync(path.join(refused, '.claude-tweaks', 'verify-scope.json')), /ENOENT/);
 });
 
-test('--write --apply ci on an existing valid file adds the proposed source, exactly as plain --apply does', () => {
-  const plain = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
-  const withWrite = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
-  const p = run(['--root', plain, '--apply', 'ci']);
-  const w = run(['--root', withWrite, '--write', '--apply', 'ci']);
-  assert.equal(w.code, 0, w.stderr);
-  assert.equal(w.stdout, 'added ci.tests: ci.yml / verify\n');
-  assert.deepEqual([w.code, w.stdout, w.stderr], [p.code, p.stdout, p.stderr]);
-  const after = JSON.parse(fs.readFileSync(path.join(withWrite, '.claude-tweaks', 'verify-scope.json'), 'utf8'));
-  assert.deepEqual(after, { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } });
-  const json = JSON.parse(run(['--root', withWrite, '--write', '--apply', 'ci', '--json']).stdout);
-  assert.deepEqual([json.existed, json.written, json.applied], [true, false, []]);
+const WRITE_APPLY_EXISTS = (file) => `init-verify-scope.js: --write --apply: ${file} already exists — left unchanged; run --apply without --write to add to an existing declaration\n`;
+
+test('--write --apply on an existing valid file refuses: exit 1, the one stderr line, nothing on stdout, the file byte-identical', () => {
+  for (const keys of ['ci', 'ci,localRuns']) {
+    for (const json of [false, true]) {
+      const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
+      const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+      const before = fs.readFileSync(file);
+      const mtime = fs.statSync(file).mtimeMs;
+      const w = run(['--root', root, '--write', '--apply', keys, ...(json ? ['--json'] : [])]);
+      const label = `${keys} json=${json}`;
+      assert.equal(w.code, 1, label);
+      assert.equal(w.stdout, '', label);
+      assert.equal(w.stderr, WRITE_APPLY_EXISTS(file), label);
+      assert.ok(before.equals(fs.readFileSync(file)), label);
+      assert.equal(fs.statSync(file).mtimeMs, mtime, label);
+    }
+  }
 });
 
-test('--write --apply ci on an existing invalid file exits 1 with its errors and leaves it byte-identical', () => {
+test('--write --apply on an existing invalid file prints the same refusal, not its validation errors, and leaves it byte-identical', () => {
+  for (const json of [false, true]) {
+    const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+    const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{bad');
+    const mtime = fs.statSync(file).mtimeMs;
+    const w = run(['--root', root, '--write', '--apply', 'ci', ...(json ? ['--json'] : [])]);
+    assert.equal(w.code, 1, `json=${json}`);
+    assert.equal(w.stdout, '', `json=${json}`);
+    assert.equal(w.stderr, WRITE_APPLY_EXISTS(file), `json=${json}`);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
+    assert.equal(fs.statSync(file).mtimeMs, mtime);
+  }
+});
+
+test('--write --apply that loses the create race to another process gets the same refusal, exit 1', () => {
   const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
   const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, '{bad');
-  const w = run(['--root', root, '--write', '--apply', 'ci']);
+  const realWrite = fs.writeFileSync;
+  fs.writeFileSync = function writeFileSync(p, data, opts) {
+    if (p === file && opts && opts.flag === 'wx') realWrite.call(this, p, '{"winner":true}');
+    return realWrite.call(this, p, data, opts);
+  };
+  let w;
+  try { w = run(['--root', root, '--write', '--apply', 'ci']); } finally { fs.writeFileSync = realWrite; }
   assert.equal(w.code, 1);
   assert.equal(w.stdout, '');
-  assert.match(w.stderr, /could not parse JSON/);
-  assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
+  assert.equal(w.stderr, WRITE_APPLY_EXISTS(file));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"winner":true}');
 });
 
 test('a relative --root resolves against the injected cwd for --apply too', () => {

@@ -11,7 +11,8 @@
 // prints the bookkeeping-only starter — deciding whether to *offer* it is
 // the sub-file's job, not this CLI's); 1 an --apply that cannot be applied
 // (no declaration, an invalid one, a key that needs a ci block, a candidate
-// readDeclaration refuses), a --write or --apply the declaration path guard
+// readDeclaration refuses), a --write --apply onto an occupied declaration path
+// (below), a --write or --apply the declaration path guard
 // refuses (.claude-tweaks resolving outside --root or a dangling symlink in
 // any writing mode; a verify-scope.json symlink under --apply, or one
 // resolving outside --root), and a --drift whose declaration is invalid or
@@ -40,12 +41,16 @@
 // `warning: ci proposal skipped — {why}` and no proposal, exit 0, as for an
 // invalid existing declaration.
 // `--apply <ci,localRuns,ciSkipped>` writes the named proposals: with --write
-// and no file, into the created starter (a file another process creates first
-// is reported as `exists: … (left unchanged)` and `nothing to add`); into an
-// existing file, with or without --write, exactly as plain --apply — the same
-// path guard, additions, output and exit codes (an invalid existing
-// declaration exits 1) — adding a source for each suite that has none and each
-// named key that is absent, never changing or removing a value. What is added
+// and no file, into the created starter; without --write, into an existing file
+// (adding a source for each suite that has none and each named key that is
+// absent, never changing or removing a value; an invalid existing declaration
+// exits 1). --write stays create-if-absent in every combination: `--write
+// --apply` when the declaration path is already occupied (a valid or invalid
+// file) writes nothing, prints one stderr line (`--write --apply: {path}
+// already exists — left unchanged; run --apply without --write to add to an
+// existing declaration`), nothing on stdout, exit 1 — also when another process
+// creates the file between the check and the create. The path guard runs first
+// and keeps its own refusals. What is added
 // is decided by ./lib/init/declaration-apply. The candidate is validated
 // with readDeclaration before any write, and written atomically in the file's
 // own indentation and trailing newline (`reformatted:` says when the original
@@ -232,6 +237,10 @@ function reportNeedsCi(keys, d) {
   for (const k of keys) d.stderr(`init-verify-scope.js: --apply ${k}: needs a ci block — nothing written\n`);
 }
 
+function reportWriteApplyExists(targetPath, d) {
+  d.stderr(`init-verify-scope.js: --write --apply: ${targetPath} already exists — left unchanged; run --apply without --write to add to an existing declaration\n`);
+}
+
 // One printed line per addition; every repository-derived value goes through oneLine.
 function additionLine(a) {
   return a.suite !== undefined ? `added ci.${oneLine(a.suite)}: ${oneLine(a.workflow)} / ${oneLine(a.job)}`
@@ -331,7 +340,8 @@ function run(argv, deps = {}) {
   let existed = target.present;
   const existing = target.present && outside === null ? validateTarget(targetPath, target) : null;
 
-  // --apply on an existing file goes the same way with or without --write.
+  // --write is create-if-absent in every combination: with --apply it never edits what is already there.
+  if (named && parsed.write && target.present) { reportWriteApplyExists(targetPath, d); return 1; }
   const applyExisting = named !== null && target.present;
   if (named && !target.present && !parsed.write) {
     d.stderr(`init-verify-scope.js: no declaration at ${targetPath} — pass --write to create it\n`);
@@ -387,7 +397,11 @@ function run(argv, deps = {}) {
       fs.writeFileSync(targetPath, text, { flag: 'wx' });
       written = true;
     } catch (err) {
-      if (err && err.code === 'EEXIST') { existed = true; applied = []; } else throw err;
+      if (err && err.code === 'EEXIST') {
+        if (named) { reportWriteApplyExists(targetPath, d); return 1; }
+        existed = true;
+        applied = [];
+      } else throw err;
     }
   }
 
