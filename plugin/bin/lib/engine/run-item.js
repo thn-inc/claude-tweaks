@@ -544,7 +544,7 @@ async function updateFromMain(s, cp) {
       takeUpdate(s, cp, head);
       return null;
     }
-    if (head !== cp.commit) return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED) };
+    if (head !== cp.commit) return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
     put(s, { updating: null });
     cp = { ...cp, updating: null };
   }
@@ -556,7 +556,8 @@ async function updateFromMain(s, cp) {
     put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
     return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
   }
-  if (r.pushed !== true) return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX }) };
+  // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
+  if (r.pushed !== true) return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
   takeUpdate(s, cp, r.commit);
   return null;
 }
@@ -601,10 +602,19 @@ async function testPhase(s, cp) {
   if (stop || r.outcome === 'interrupted') return interruptedMove(stop ? stopReason(s.signal) : r.reason);
   if (r.outcome === 'failed') {
     const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
+    // a checkpoint admitted before `base` was recorded has none to compare against: it takes the trip it took before #6572
     if (typeof cp.base !== 'string') return trip();
     // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
     const command = baseTest.baselineCommand(admitted.projectCard);
-    const c = await baseTest.compareWithBase(s, cp, { tree, command, version: engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
+    let c;
+    try {
+      c = await baseTest.compareWithBase(s, cp, { tree, command, version: engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
+    } catch (err) {
+      // `engine` is cleared before the throw reaches failure(), or the next process counts a restart that never was; the
+      // comparison's own error is the one that surfaces, never a failed clear
+      try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+      throw err;
+    }
     if (c.verdict === 'green') return trip();
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
     if (c.verdict === 'setup') {
@@ -614,7 +624,8 @@ async function testPhase(s, cp) {
       if (c.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran on the base; the item stays at its checkpoint`);
       return waitSetup(s, c.detail, AFFECTED);
     }
-    put(s, { engine: null, baseRed: { base: cp.base, command } });
+    // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
+    put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
     // the verdict leads, the paths follow it and the failing lines come last in the suffix, which the event never cuts: the printed
     // line's 300 cut then takes failing-line tails, never the paths the person acts on; the command is in baseRed and on the card
     const text = `the base ${cp.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
@@ -623,7 +634,7 @@ async function testPhase(s, cp) {
     const suffix = c.ran
       ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`
       : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
-    return waitSetup(s, text, AFFECTED, { suffix });
+    return waitSetup(s, text, AFFECTED, { suffix, replace: true });
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });
   s.say(`test · affected      passed · ${minutes(ms)}`);

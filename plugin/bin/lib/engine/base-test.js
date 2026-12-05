@@ -1,6 +1,7 @@
 'use strict';
 // The helpers behind the Test step's base comparison (#6572): which command measures the base, which lines name a failure,
-// and the per-engine-folder cache of base verdicts. Pure: no process is started here (only worker.js runs commands).
+// and the per-engine-folder cache of base verdicts. It starts no process of its own (only worker.js runs commands; the base run
+// goes through runTest), but compareWithBase does move the working copy through git and writes base-test.out and the cache.
 const path = require('node:path');
 const files = require('./files');
 const workspace = require('./workspace');
@@ -67,6 +68,8 @@ function record(dir, key, { outcome, lines }, nowMs) {
 // whole key starts nothing. A setup fault or an interrupted run is never recorded. Whatever happens, the working copy ends on
 // the item's branch, commit and `tree` again (ensureCopy, restoreTree), a throw included.
 async function compareWithBase(s, cp, { tree, command, version, testCtx, runTestCommand }) {
+  // a known limit: the key leaves out the item folder and the copy's ignored files, so every item of the repository on this base
+  // shares the verdict; the wait's text names base-tests.json so the maintainer can remove an entry
   const key = { repo: s.slug, base: cp.base, command, version };
   const hit = lookup(s.dir, key);
   if (hit) return { verdict: hit.outcome === 'failed' ? 'red' : 'green', lines: hit.lines, cached: true, detail: null, reason: null, ran: false };

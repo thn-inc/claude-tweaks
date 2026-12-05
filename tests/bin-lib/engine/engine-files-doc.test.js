@@ -149,6 +149,15 @@ test('AC5.1: the document names every decided shared-file path', () => {
   }
 });
 
+test('AC12: the document names the card\'s tests.baseline and the checkpoint\'s baseRed (#6572)', () => {
+  const fields = section(docText(), 'Required fields').join('\n');
+  for (const s of [
+    "The project card's `tests.baseline` is optional",
+    '`baseRed` is `null` or `{base, command}`',
+    'it is cleared by a Test pass, by the update that brings main in, and by any trip back',
+  ]) assert.ok(fields.includes(s), `the Required fields section says ${s}`);
+});
+
 test('AC8.1: the document states the hub-credential shapes\' change rules and field rules', () => {
   const text = docText();
   const versions = section(text, 'Versions and change').join('\n');

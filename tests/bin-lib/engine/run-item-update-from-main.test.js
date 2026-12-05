@@ -5,7 +5,6 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const events = require(path.join(LIB, 'engine', 'events'));
@@ -208,6 +207,8 @@ test('a branch that moved on GitHub by another hand while updating is recorded w
   assert.ok(r.text.includes('moved on GitHub while the engine brought it up to date'), r.text);
   assert.strictEqual(w.remoteBranch(branch), hand);
   assert.ok(!kinds(w).includes('sent-back'));
+  // the open wait says this, not the red base it replaced (#6572)
+  assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE].event.text, r.text);
 });
 
 test('an update whose push is refused waits on setup and counts no trip', async (t) => {
@@ -219,5 +220,69 @@ test('an update whose push is refused waits on setup and counts no trip', async 
   assert.ok(r.text.includes('refused'), r.text);
   assert.ok(!kinds(w).includes('sent-back'));
   assert.strictEqual(w.cp().roundTrips, 0);
+  // the refused push replaces the red base's open wait: waiting.json, status and the hub name the refusal (#6572)
+  const open = events.readWaiting(w.dir)[SETUP_SCOPE].event;
+  assert.strictEqual(open.text, r.text);
+  assert.ok(!open.text.includes('fails on this machine too'), open.text);
+  assert.ok(w.lines.filter((l) => l.includes('waiting (setup)')).pop().includes('refused'), w.lines.join(' | '));
+});
+
+test('a new red base after main moved replaces the open wait\'s text; the same wait again writes nothing new', async (t) => {
+  const w = await redBaseWait(t);
+  const first = events.readWaiting(w.dir)[SETUP_SCOPE].event;
+  const oldBase = w.cp().base;
+  const trunk = trunkCommit(w, 't.txt', 'from main\n');
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 2 - y\n'));
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.strictEqual(w.baseRuns.length, 2, 'the new base was run');
+  const open = events.readWaiting(w.dir)[SETUP_SCOPE].event;
+  assert.notStrictEqual(open.key, first.key);
+  assert.strictEqual(open.text, r.text);
+  assert.ok(open.text.includes(trunk.slice(0, 7)) && open.text.includes('not ok 2 - y') && !open.text.includes(oldBase.slice(0, 7)), open.text);
+  assert.ok(w.lines.filter((l) => l.includes('waiting (setup)')).pop().includes(trunk.slice(0, 7)), w.lines.join(' | '));
+  // main stays: the verdict now comes from the cache, said once; a pass after that with the same words writes no event
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  await goTest(w);
+  const count = waitingEvents(w).length;
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  await goTest(w);
+  assert.strictEqual(waitingEvents(w).length, count, JSON.stringify(waitingEvents(w)));
+  assert.strictEqual(w.baseRuns.length, 2);
+});
+
+test('a red-base wait ends the Test as a pass does: its restart count and silences start again', async (t) => {
+  const w = await redBaseWait(t);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { restarts: { 'test.affected': 1, silences: 1 } }), w.ctx().now);
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  const { restarts } = w.cp();
+  assert.ok(!('test.affected' in restarts) && !('silences' in restarts), JSON.stringify(restarts));
+});
+
+test('a Test pass while baseRed is set and main has not moved clears baseRed', async (t) => {
+  const w = await redBaseWait(t);
+  const before = w.cp();
+  const r = await goTest(w); // the test queue is empty: the item's tests pass
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.commit, cp.base, cp.baseRed], [before.commit, before.base, null]);
+  assert.ok(seq(w).includes('finished:test.affected#1=passed'), seq(w).join('\n'));
+  assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE], undefined);
+});
+
+test('a green base while baseRed is set trips the item back, and the trip clears baseRed', async (t) => {
+  const w = await redBaseWait(t);
+  fs.rmSync(path.join(w.dir, 'base-tests.json')); // the maintainer removed the entry: the base runs again, and passes
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  const atBuild = (s, cp) => (checkpoint.phaseOf(cp) === 'implement' ? { end: 'paused', reason: null } : null);
+  const r = await go(w, { deps: { beforeStep: atBuild } });
+  assert.strictEqual(r.end, 'paused', JSON.stringify(r));
+  assert.strictEqual(w.baseRuns.length, 2);
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:tests-failed'], seq(w).join('\n'));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.baseRed, cp.roundTrips], [null, 1]);
 });
 

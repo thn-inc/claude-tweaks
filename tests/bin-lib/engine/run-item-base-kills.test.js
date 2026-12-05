@@ -5,7 +5,6 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const files = require(path.join(LIB, 'engine', 'files'));
 const events = require(path.join(LIB, 'engine', 'events'));

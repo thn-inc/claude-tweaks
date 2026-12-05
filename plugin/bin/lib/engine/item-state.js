@@ -143,7 +143,9 @@ const roomFor = (suffix) => Math.max(300 - suffix.length, TEXT_FLOOR);
 // `suffix` ends the text after the cut (a push's own reason may be long): the words that say where the way out is written.
 // `cause` and `agent` go on the event when given (a credential wait: which credential, and cc-router's agent's word);
 // `record` goes beside the event in waiting.json (events.startWait). `account`, the picked one, replaces the engine's on the event.
-function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account } = {}) {
+// `replace`: startWait keeps an open wait of the same reason and cause as it is, so an open wait of the scope whose text or step
+// differs is ended first and the new one written in its place (a new red base, a refused push; #6572); the same wait writes nothing.
+function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account, replace = false } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
   const eventSuffix = s.scrub(suffix); // the suffix may name a path of this machine too (#6572)
@@ -152,6 +154,11 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const causeField = cause !== undefined ? { cause } : {};
   const agentField = agent !== undefined ? { agent } : {};
   const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
+  if (replace) {
+    const open = events.readWaiting(s.dir)[scopeOf(s, mine)];
+    const here = where || {};
+    if (open && open.event && (open.event.text !== one || open.event.station !== here.station || open.event.step !== here.step)) endWaits(s, mine);
+  }
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, ...accountField, text: one }, now: s.ctx.now, account: s.account, record });
   // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
   if (wrote.written || wrote.healed || !s.deps.quietWaits) {

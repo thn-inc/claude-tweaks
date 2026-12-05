@@ -16,7 +16,7 @@ const events = require(path.join(LIB, 'engine', 'events'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const { cut } = require('./cut-text');
 const { world } = require('./engine-world');
-const { go, edit, seq, kinds, failedOut, waitingEvents } = require('./run-item-harness');
+const { go, edit, seq, kinds, secondEngine, failedOut, waitingEvents } = require('./run-item-harness');
 
 const CARD_FILE = '.claude-tweaks/project-card.yml';
 
@@ -352,4 +352,74 @@ test('a wait whose suffix names two long engine folder paths keeps the sentence 
     assert.ok(lines[0].includes('abc1234'), `${folder}: ${lines[0]}`);
     assert.ok(lines[0].length <= 300, `${folder}: ${lines[0].length}`);
   }
+});
+
+test('a red-base wait after a silence ends the Test as a pass does: neither the silence nor a restart count stays', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push({ result: { outcome: 'interrupted', reason: 'silence' } }, failedOut('not ok 1\n'));
+  w.baseQueue.push(failedOut('not ok 1\n'));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(seq(w).includes('interrupted:test.affected#1:silence'), seq(w).join('\n'));
+  const { restarts, baseRed } = w.cp();
+  assert.ok(baseRed);
+  assert.ok(!('silences' in restarts) && !('test.affected' in restarts), JSON.stringify(restarts));
+});
+
+test('a throw out of the base comparison clears engine, so the next process counts no restart', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1\n'));
+  const real = w.exec;
+  let thrown = false;
+  w.exec = (file, args, o) => {
+    if (!thrown && file === 'git' && args.includes('--detach')) { thrown = true; return { code: 128, signal: null, stdout: '', stderr: 'fatal: boom', error: 'exited with 128' }; }
+    return real(file, args, o);
+  };
+  const r = await go(w);
+  assert.ok(thrown);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(r.text.includes('boom'), r.text); // the comparison's own error, not the clear's
+  assert.strictEqual(w.cp().engine, null, JSON.stringify(w.cp().engine));
+  secondEngine(w);
+  await go(w);
+  assert.ok(!seq(w).some((e) => e.startsWith('interrupted:test.affected')), seq(w).join('\n'));
+});
+
+test('a cached passed verdict starts no base run and trips the item back for its own failure', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'), edit('v2'), edit('v3'));
+  w.testQueue.push(failedOut('not ok 1\n'), failedOut('not ok 1\n')); // the base queue is empty: the base passes, once
+  await go(w);
+  assert.strictEqual(w.baseRuns.length, 1, 'the second failure read the base\'s verdict from the cache');
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:tests-failed', 'sent-back:test.affected#1:tests-failed']);
+  const { entries } = JSON.parse(readText(baseTest.cacheFile(w.dir)));
+  assert.deepStrictEqual(entries.map((e) => [e.base, e.outcome]), [[w.cp().base, 'passed']]);
+});
+
+test('a base run whose runner throws after the copy was detached puts the copy back and answers that error', async (t) => {
+  const { w, cp, run } = await compareAfterPass(t, (x) => x.baseQueue.push({ act: () => { throw new Error('the runner blew up'); } }));
+  const c = await run();
+  assert.strictEqual(w.baseRuns.length, 1, 'the runner was reached, with the copy detached at the base');
+  assert.strictEqual(c.verdict, 'setup');
+  assert.ok(c.detail.includes('the runner blew up'), c.detail);
+  assertBack(w, cp, 'runner threw');
+});
+
+test('a throw after the copy was detached, outside the runner, puts the copy back and the original error surfaces', async (t) => {
+  let detached = false;
+  let failed = false;
+  const { w, cp, run } = await compareAfterPass(t, (x) => {
+    const real = x.exec;
+    x.exec = (file, args, o) => {
+      if (detached && !failed && file === 'git' && args.includes('HEAD^{tree}')) { failed = true; return { code: 128, signal: null, stdout: '', stderr: 'fatal: tree read broke', error: 'exited with 128' }; }
+      const out = real(file, args, o);
+      if (file === 'git' && args.includes('--detach')) detached = true;
+      return out;
+    };
+  });
+  await assert.rejects(run(), /tree read broke/);
+  assert.ok(failed, 'the throw came after the detach');
+  assertBack(w, cp, 'threw after the detach');
 });
