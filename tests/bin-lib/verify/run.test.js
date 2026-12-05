@@ -835,6 +835,9 @@ test('an unwritable times path never changes the exit code and reads unreadable 
     });
     assert.strictEqual(result.exitCode, code);
     assert.deepStrictEqual(result.cost, { unavailable: 'unreadable' });
+    // The shell's redirect error must not reach the check log: same text as unmeasured.
+    const bare = await runReal(`unwbare${code}`, `exit ${code}`, null);
+    assert.strictEqual(fs.readFileSync(result.logPath, 'utf8'), fs.readFileSync(bare.logPath, 'utf8'));
   }
 });
 
