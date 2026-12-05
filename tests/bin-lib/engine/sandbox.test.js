@@ -411,15 +411,16 @@ const STORE = '/home/ann/state/test-packages-0123456789abcdef/store';
 const PKG_HOME = '/home/ann/state/test-packages-0123456789abcdef/home';
 const installOf = (over = {}) => installProfile({
   workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], tokensDirs: [TOKENS],
-  writePaths: [STORE], proxyPort: 4567, ...over,
+  writePaths: [STORE], fixedPaths: [STORE], proxyPort: 4567, ...over,
 });
 
-test('installProfile: the test profile, then the write paths, then loopback to the proxy port, then the token denial last', () => {
+test('installProfile: the test profile, then the write paths, then the fixed paths\' unlink and create denial, then loopback to the proxy port, then the token denial last', () => {
   const text = installOf();
   const prefix = profileOf();
   assert.ok(text.startsWith(prefix + '\n'));
   assert.deepStrictEqual(text.slice(prefix.length + 1).split('\n'), [
     `(allow file-read* file-write* (subpath "${STORE}"))`,
+    `(deny file-write-unlink file-write-create (literal "${STORE}") (literal "${path.posix.dirname(STORE)}") (literal "/home/ann/state") (literal "/home/ann") (literal "/home"))`,
     '(allow network-outbound (remote ip "localhost:4567"))',
     `(deny file-read* file-write* (subpath "${TOKENS}"))`,
   ]);
@@ -443,6 +444,27 @@ test('installProfile refuses a write path that is home, holds home, holds a clos
   assert.throws(() => installOf({ writePaths: [] }), TypeError);
   assert.throws(() => installOf({ writePaths: undefined }), TypeError);
   for (const proxyPort of [0, 65536, -1, 1.5, '4567', undefined, NaN]) assert.throws(() => installOf({ proxyPort }), TypeError, String(proxyPort));
+});
+
+test('installProfile denies removing, renaming or creating the store and home, and leaves pnpm\'s /tmp folders creatable', () => {
+  const folders = pnpmTmpFolders(501);
+  const text = installOf({ writePaths: [STORE, PKG_HOME, ...folders], fixedPaths: [STORE, PKG_HOME] });
+  const lines = text.split('\n');
+  const deny = lines.filter((l) => l.startsWith('(deny file-write-unlink file-write-create (literal'));
+  // The base profile's own line for the working copy and tmpDir, then the install's for the store and home.
+  assert.equal(deny.length, 2, deny.join('\n'));
+  const fixed = deny[1];
+  for (const p of [STORE, PKG_HOME, path.posix.dirname(STORE)]) assert.ok(fixed.includes(`(literal "${p}")`), p);
+  for (const p of folders) assert.ok(!fixed.includes(p), `${p} is not fixed: pnpm may create it`);
+  // After the write allowance, so it is the rule that matches the store and home themselves.
+  assert.ok(lines.indexOf(fixed) > lines.indexOf(lines.find((l) => l.startsWith('(allow file-read* file-write* (subpath'))));
+});
+
+test('installProfile refuses missing or empty fixedPaths and a fixed path that is not a write path', () => {
+  assert.throws(() => installOf({ fixedPaths: undefined }), TypeError);
+  assert.throws(() => installOf({ fixedPaths: [] }), /fixedPaths must name at least one folder/);
+  assert.throws(() => installOf({ fixedPaths: ['rel'] }), TypeError);
+  assert.throws(() => installOf({ fixedPaths: [PKG_HOME] }), /is not one of the write paths/);
 });
 
 test('pnpmTmpFolders names the three folders under /private/tmp with the uid', () => {

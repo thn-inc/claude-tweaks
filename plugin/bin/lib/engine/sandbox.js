@@ -102,6 +102,12 @@
 //   away after the test command, and the shared-store residual is closed. The cost: every dependency-backed Test
 //   step installs cold. Measured on Dispatch: 24 to 25 seconds per dependency-backed Test step, against 6 to 18
 //   seconds with a shared store.
+//   The store and home are writable to the install, and the test command later reads the home. Found at review,
+//   2026-12-04: a build script could remove the home and put a link in its place, and the test command, which
+//   resolved the home again after the install, would then read wherever the link pointed. So installProfile denies
+//   removing, renaming or creating the store, the home and the folders above them (`fixedPaths`), and the test command
+//   takes the home by the real path openPackages resolved before the install and refuses one that is no longer that
+//   folder (worker.js's `fixedPackagePath`).
 //   Residuals. The three /tmp lock folders are fixed whatever TMPDIR is set to, which is why they are opened rather
 //   than moved under the temporary directory. The install sandbox may create, remove and replace entries in them, links
 //   included, and every pnpm the user runs, unsandboxed, uses those same folders. What that does to the user's own pnpm
@@ -366,10 +372,15 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs
 }
 
 // The Seatbelt profile of the install step (#6478): the test profile, then write access to the Test step's per-run package
-// store and home and pnpm's /tmp folders, then loopback to the registry proxy's port, then the token folder's denial again, last,
-// so no write allowance re-opens it. Every rule is a filtered one: an unfiltered allow after a filtered deny does not
-// override it (measured). The host list lives in the proxy, because Seatbelt filters only by address.
-function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs, writePaths, proxyPort }) {
+// store and home and pnpm's /tmp folders, then a denial to remove, rename or create the `fixedPaths` themselves or a folder
+// above them, then loopback to the registry proxy's port, then the token folder's denial again, last, so no write allowance
+// re-opens it. Every rule is a filtered one: an unfiltered allow after a filtered deny does not override it (measured). The
+// host list lives in the proxy, because Seatbelt filters only by address.
+// `fixedPaths` are the write paths a later run reads by their path: the package store and home. Writing inside them is the
+// install's job, but a build script that swapped one for a link would have the test command's profile, which allows reading
+// the home by its real path, read wherever the link points; the base profile guards the working copy and tmpDir the same way.
+// pnpm's /tmp folders are not fixed: pnpm may have to create them.
+function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs, writePaths, fixedPaths, proxyPort }) {
   const base = seatbeltProfile({ workingCopy, tmpDir, home, readPaths, tokensDirs });
   const homes = Array.isArray(home) ? home : [home];
   assertPaths(writePaths, 'writePaths');
@@ -382,10 +393,15 @@ function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs,
     const token = tokensDirs.find((t) => holds(p, t));
     if (token !== undefined) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds the token folder ' + JSON.stringify(token));
   }
+  assertPaths(fixedPaths, 'fixedPaths');
+  if (fixedPaths.length === 0) throw new TypeError('fixedPaths must name at least one folder');
+  const loose = fixedPaths.find((p) => !writePaths.includes(p));
+  if (loose !== undefined) throw new TypeError('the fixed path ' + JSON.stringify(loose) + ' is not one of the write paths');
   if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) throw new TypeError('proxyPort must be an integer in 1..65535, got ' + String(proxyPort));
   return [
     base,
     `(allow file-read* file-write* ${filters('subpath', writePaths)})`,
+    `(deny file-write-unlink file-write-create ${filters('literal', [...new Set(fixedPaths.flatMap((p) => [p, ...ancestorsOf(p)]))])})`,
     `(allow network-outbound (remote ip "localhost:${proxyPort}"))`,
     `(deny file-read* file-write* ${filters('subpath', tokensDirs)})`,
   ].join('\n');

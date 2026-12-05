@@ -953,17 +953,21 @@ async function runSandboxed(args, own) {
 // installs or runs (measured 2026-12-04, sandbox.js's "Dependencies" bullet). The `test-` prefix is what lets the sweep of
 // `workers/test-*/` after a crash remove it. `close()` takes it away as the temporary directory is, by a rename and then
 // a removal, and returns null or one line saying why it could not; it never throws.
+// The three paths it returns are real, resolved here once, before any install runs: the test command checks the home it is
+// given against that spelling and never resolves it again (`fixedPackagePath`).
 function openPackages(outDir) {
   const tag = crypto.randomBytes(8).toString('hex');
-  const dir = path.join(outDir, `test-packages-${tag}`);
-  const store = path.join(dir, 'store');
-  const home = path.join(dir, 'home');
+  const made = path.join(outDir, `test-packages-${tag}`);
   // A recursive mkdir leaves an existing folder's mode alone, so each one is set.
-  for (const folder of [store, home]) {
+  for (const folder of [path.join(made, 'store'), path.join(made, 'home')]) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     fs.chmodSync(folder, 0o700);
   }
-  fs.chmodSync(dir, 0o700);
+  fs.chmodSync(made, 0o700);
+  const dir = canonicalRealpath(made);
+  if (dir === null) throw new Error(`the package folder ${made} cannot be resolved`);
+  const store = path.join(dir, 'store');
+  const home = path.join(dir, 'home');
   let closed = false;
   return {
     dir, store, home,
@@ -1000,6 +1004,21 @@ function realPackagePath(value, what) {
   return real;
 }
 
+// The package home a test command reads, after an install ran with write access to it. It is checked, never resolved again:
+// a build script in the install could have put a link in its place, and resolving that would put the link's target, any
+// folder under home among them, into the profile as readable. So the home must be given by the real path it had before the
+// install (openPackages resolves it then) and still be that folder, not a link. The install profile also denies removing or
+// creating it (sandbox.js, installProfile's `fixedPaths`); this is the same guard, on the reading side.
+function fixedPackagePath(value, what) {
+  const given = absolutePath(value, what);
+  const real = canonicalRealpath(given);
+  if (real === null) throw new TypeError(`${what} cannot be resolved: it must be an existing folder`);
+  if (real !== given || lstatType(given).type !== 'directory') {
+    throw new TypeError(`${what} is not the folder it was before the install: it must be given by its real path and still be a folder, not a link`);
+  }
+  return given;
+}
+
 // A test command; `packages: { home }` makes the Test step's package manager home readable and names it in PNPM_HOME.
 // Any other non-object value, `true` included, is refused rather than read as "use some default folder": the test command
 // reads only the home it is handed. `false` and `undefined` mean none.
@@ -1008,7 +1027,7 @@ async function runTestCommand(opts, deps) {
   let packageDir;
   if (packages !== undefined && packages !== null && packages !== false) {
     if (typeof packages !== 'object' || Array.isArray(packages)) throw new TypeError('packages must be an object with a home, got ' + JSON.stringify(packages));
-    packageDir = realPackagePath(packages.home, 'packages.home');
+    packageDir = fixedPackagePath(packages.home, 'packages.home');
   }
   const own = withDefaults(deps);
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
@@ -1050,7 +1069,7 @@ async function runInstallCommand(opts, deps) {
     // Before the proxy exists the profile is made with a stand-in port, to find its refusals.
     profileFor: (tmpDir, readPaths, opened) => installProfile({
       workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, tokensDirs: checked.tokensDirs, writePaths,
-      proxyPort: opened ? opened.port : 1,
+      fixedPaths: [store, home], proxyPort: opened ? opened.port : 1,
     }),
     envFor: (tmpDir, opened) => installEnv(env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: opened.url }),
   }, own);

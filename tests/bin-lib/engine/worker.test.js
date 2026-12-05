@@ -1831,7 +1831,7 @@ test('an install command runs sandbox-exec with installProfile and installEnv, a
   assert.deepStrictEqual(args, ['-p', installProfile({
     workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs,
     writePaths: [store, home, '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501'],
-    proxyPort: 4567,
+    fixedPaths: [store, home], proxyPort: 4567,
   }), '/bin/sh', '-c', COMMAND]);
   assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: 'http://127.0.0.1:4567' }));
   // The run before the command is under the same profile.
@@ -1956,7 +1956,7 @@ test('runInstallCommand writes only to the given store and home and pnpm\'s /tmp
   const checked = checkLaunch(r.base(), r.deps);
   const tmpDir = opts.env.TMPDIR;
   const writePaths = [pk.store, pk.home, '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501'];
-  assert.deepStrictEqual(args[1], installProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs, writePaths, proxyPort: 4567 }));
+  assert.deepStrictEqual(args[1], installProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs, writePaths, fixedPaths: [pk.store, pk.home], proxyPort: 4567 }));
   assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: pk.home, packageStore: pk.store, proxyUrl: 'http://127.0.0.1:4567' }));
   // The per-run folder lies beside the install's own temporary directory, which the profile accepts.
   assert.equal(path.dirname(tmpDir), path.dirname(pk.dir));
@@ -1996,25 +1996,68 @@ test('runInstallCommand names the real spelling of package folders given through
   const store = path.join(real, 'store');
   const home = path.join(real, 'home');
   const writePaths = [store, home, '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501'];
-  assert.deepStrictEqual(args[1], installProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs, writePaths, proxyPort: 4567 }));
+  assert.deepStrictEqual(args[1], installProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs, writePaths, fixedPaths: [store, home], proxyPort: 4567 }));
   assert.ok(!args[1].includes(alias), 'the profile never holds the link spelling');
   assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: 'http://127.0.0.1:4567' }));
   r.exit(0);
   await r.done;
 });
 
-test('runTestCommand names the real spelling of a package home given through a link', POSIX, async () => {
+// Whether a run is refused before anything starts: raced with a settle, so a run that was wrongly accepted fails the test
+// instead of waiting for its fake child.
+async function refusedBeforeStart(r, extra) {
+  const answer = await Promise.race([r.run(extra).done.then(() => 'resolved', (err) => err), settleIo().then(() => 'still running')]);
+  if (!(answer instanceof Error)) r.abort('pause');
+  return { answer, started: r.spawns.length + r.probes.length };
+}
+
+test('runTestCommand refuses a package home given through a link: it is checked, never resolved again', POSIX, async () => {
   const r = testRig();
   const { real, alias } = aliasedFolder(r.dir);
-  r.run({ packages: { home: path.join(alias, 'home') } });
+  const { answer, started } = await refusedBeforeStart(r, { packages: { home: path.join(alias, 'home') } });
+  assert.ok(answer instanceof TypeError && /not the folder it was before the install/.test(answer.message), String(answer));
+  assert.equal(started, 0);
+  // The same folder by its real path is read.
+  const ok = testRig({ dir: r.dir });
+  ok.run({ packages: { home: path.join(real, 'home') } });
   await settleIo();
-  const [{ args, opts }] = r.spawns;
-  const checked = checkLaunch(r.base(), r.deps);
-  assert.deepStrictEqual(args[1], seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir: opts.env.TMPDIR, home: checked.homes, readPaths: [path.join(real, 'home')], tokensDirs: checked.tokensDirs }));
-  assert.equal(opts.env.PNPM_HOME, path.join(real, 'home'));
-  assert.ok(!args[1].includes(alias));
-  r.exit(0);
-  await r.done;
+  assert.equal(ok.spawns[0].opts.env.PNPM_HOME, path.join(real, 'home'));
+  ok.exit(0);
+  await ok.done;
+});
+
+test('a package home the install swapped for a link is refused, and the test command never starts', POSIX, async () => {
+  const r = testRig();
+  const pk = openPackages(path.join(r.dir, 'workers'));
+  // What a build script in the install could do with write access to the home: put a link to a folder under home in its place.
+  const target = path.join(r.dir, 'secrets');
+  fs.mkdirSync(target);
+  fs.rmSync(pk.home, { recursive: true });
+  fs.symlinkSync(target, pk.home);
+  const { answer, started } = await refusedBeforeStart(r, { packages: { home: pk.home } });
+  assert.ok(answer instanceof TypeError && /not the folder it was before the install/.test(answer.message), String(answer));
+  assert.equal(started, 0);
+  assert.equal(fs.existsSync(r.outDir), false, 'nothing written');
+  // A file in its place is refused the same way.
+  fs.rmSync(pk.home);
+  fs.writeFileSync(pk.home, 'x');
+  const again = await refusedBeforeStart(testRig({ dir: r.dir }), { packages: { home: pk.home } });
+  assert.ok(again.answer instanceof TypeError, String(again.answer));
+  assert.equal(pk.close(), null);
+});
+
+test('openPackages gives the real spelling of the folders when the output directory is reached through a link', POSIX, () => {
+  const dir = tempDir();
+  const real = path.join(dir, 'real-out');
+  fs.mkdirSync(real);
+  const alias = path.join(dir, 'alias-out');
+  fs.symlinkSync(real, alias);
+  const pk = openPackages(alias);
+  assert.equal(path.dirname(pk.dir), real);
+  assert.equal(pk.home, path.join(pk.dir, 'home'));
+  assert.equal(pk.store, path.join(pk.dir, 'store'));
+  assert.equal(pk.close(), null);
+  assert.deepStrictEqual(fs.readdirSync(real), []);
 });
 
 test('the tmpDir-holder refusal still fires when the write path is spelled through a link', POSIX, async () => {
@@ -2293,6 +2336,40 @@ test("a git repository's .git is not writable", DARWIN, async (t) => {
   for (const code of ['a=1', 'b=1', 'c=1', 'd=0']) assert.ok(got.output.includes(code), `${code} in ${got.output}`);
   assert.deepStrictEqual(fs.readdirSync(path.join(copy, '.git')), ['HEAD']);
   assert.equal(fs.readFileSync(path.join(copy, 'other.txt'), 'utf8'), 'z\n');
+});
+
+test('an install command writes inside its package home and store but cannot remove, rename or replace them', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const dir = tempDir();
+  const copy = path.join(dir, 'copy');
+  fs.mkdirSync(copy);
+  const outDir = path.join(dir, 'out');
+  const pk = openPackages(path.join(dir, 'workers'));
+  const target = path.join(dir, 'elsewhere');
+  fs.mkdirSync(target);
+  // a: the control, a write inside the home. b, c: renaming the home and the store away. d: removing the home once emptied.
+  // f: renaming the folder that holds both. Each of b, c, d and f is the first half of putting a link where the home was;
+  // the link itself is then made inside the home that is still there (a symlink in it is resolved, so never read outside).
+  const command = [
+    'echo in > "$PNPM_HOME/in.txt"; echo "a=$?"',
+    'mv "$PNPM_HOME" "$PNPM_HOME.x"; echo "b=$?"',
+    'mv "$pnpm_config_store_dir" "$pnpm_config_store_dir.x"; echo "c=$?"',
+    'rm -rf "$PNPM_HOME"; echo "d=$?"',
+    `ln -s "${target}" "$PNPM_HOME"; echo "e=$?"`,
+    `mv "${pk.dir}" "${pk.dir}.x"; echo "f=$?"`,
+  ].join('; ');
+  const got = await runInstallCommand({
+    command, workingCopy: copy, outDir, commandOutput: 20000, silence: 60, signal: new AbortController().signal,
+    platform: 'darwin', env: process.env, packages: { store: pk.store, home: pk.home },
+  }, { startProxy: async () => ({ port: 4567, url: 'http://127.0.0.1:4567', seen: () => [], close: async () => {} }) });
+  assert.equal(got.outcome, 'passed', got.output);
+  assert.match(got.output, /^a=0$/m, got.output);
+  for (const code of ['b', 'c', 'd', 'f']) assert.match(got.output, new RegExp(`^${code}=1$`, 'm'), got.output);
+  assert.ok(fs.lstatSync(path.join(pk.home, path.basename(target))).isSymbolicLink(), 'the link went inside the home');
+  assert.ok(fs.lstatSync(pk.home).isDirectory(), 'the home is still the folder it was');
+  assert.ok(fs.lstatSync(pk.store).isDirectory(), 'the store is still the folder it was');
+  assert.equal(fs.existsSync(path.join(pk.home, 'in.txt')), false, 'rm -rf emptied the home, which the install may do');
+  assert.equal(pk.close(), null);
 });
 
 test('a descendant that swaps a directory for a link while the temporary directory is removed deletes nothing outside', DARWIN, async (t) => {
