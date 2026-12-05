@@ -113,7 +113,7 @@
   },
   "skill:parse-signal-discipline": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796251004223
+    "lastAuditedMs": 1796487874784
   },
   "skill:scratch-worktree": {
     "lastAuditedSha": null,
@@ -169,7 +169,7 @@
   },
   "skill:windows-checkout-test-parity": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796475821030
+    "lastAuditedMs": 1796487865942
   },
   "skill:node-test-output-evidence": {
     "lastAuditedSha": null,
@@ -209,7 +209,7 @@
   },
   "skill:bin-source-scan-conformance": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796298358408
+    "lastAuditedMs": 1796487872558
   },
   "skill:hooks-js-verb-registration": {
     "lastAuditedSha": null,
@@ -217,7 +217,7 @@
   },
   "skill:verify-scope-rule-kind": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796426168602
+    "lastAuditedMs": 1796487876565
   },
   "skill:review-console-section-addition": {
     "lastAuditedSha": null,
@@ -281,7 +281,7 @@
   },
   "skill:suite-slot-test-env": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796475819276
+    "lastAuditedMs": 1796487870568
   },
   "skill:blocker-surface-parity": {
     "lastAuditedSha": null,
