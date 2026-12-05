@@ -93,3 +93,4 @@ files:
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block: step 4 says it comes before the rows and how its lines change the exit code.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the header names the last step's account when `cc-router` is on the `PATH`.
 - Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): step 1's account segment and step 4's allowance judgment follow the running engine's recorded account-pick choice, with the header's fallback note when none is recorded.
+- Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 1's quiet floor lists `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)` while a worker's login wait stops the loop admitting.
