@@ -1198,7 +1198,7 @@ test('the install leg and --install each open and close one per-run package fold
   const t = countingPackages(throwing);
   throwing.deps.runInstallCommand = async () => { throw new Error('refused'); };
   await run(['--real-only', '--install', 'pnpm install'], throwing.deps);
-  assert.equal(t.opens, t.closes);
+  assert.deepEqual({ opens: t.opens, closes: t.closes }, { opens: 1, closes: 1 });
 
   // No --install: no folder.
   const plain = rig();
