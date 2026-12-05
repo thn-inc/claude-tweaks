@@ -81,7 +81,9 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
     return { outcome: 'interrupted', reason: result.reason === undefined ? null : result.reason, output: '', cut: false, treeMoved: false, setupFault: false, detail: null };
   }
   if (result.outcome === 'failed') {
-    const how = result.reason === 'launch-error' ? (result.detail || 'launch-error') : result.signal ? `signal ${result.signal}` : `exit ${result.code}`;
+    let how = `exit ${result.code}`;
+    if (result.reason === 'launch-error') how = result.detail || 'launch-error';
+    else if (result.signal) how = `signal ${result.signal}`;
     const lines = (typeof result.output === 'string' ? result.output : '').split('\n').map((l) => l.trim()).filter(Boolean);
     // The runner's own notes (a temporary directory or process record left, a proxy that would not close) ride along, as the
     // test command's do; a launch error's detail is already the reason.

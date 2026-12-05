@@ -941,8 +941,9 @@ function openPackages(outDir) {
 }
 
 const absolutePath = (value, what) => {
-  if (typeof value !== 'string' || !path.isAbsolute(value)) throw new TypeError(`${what} must be an absolute path, got ${typeof value === 'string' ? JSON.stringify(value) : typeof value}`);
-  return value;
+  if (typeof value === 'string' && path.isAbsolute(value)) return value;
+  const got = typeof value === 'string' ? JSON.stringify(value) : typeof value;
+  throw new TypeError(`${what} must be an absolute path, got ${got}`);
 };
 
 // A package folder by its real form, as checkLaunch does the engine folder: Seatbelt matches the real spelling only, so a

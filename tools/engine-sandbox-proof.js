@@ -829,8 +829,9 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
   const control = await controlLeg();
   const worker = await workerLeg();
   const testCommand = await testLeg();
-  const installCommand = typeof deps.runInstallCommand === 'function' ? await installLeg() : undefined;
-  const testCommandWithHome = typeof deps.runInstallCommand === 'function' ? await withPackages((packages) => testLeg('test-home', packages)) : undefined;
+  const hasInstallRunner = typeof deps.runInstallCommand === 'function';
+  const installCommand = hasInstallRunner ? await installLeg() : undefined;
+  const testCommandWithHome = hasInstallRunner ? await withPackages((packages) => testLeg('test-home', packages)) : undefined;
   const judged = judge({ control, worker, testCommand, testCommandWithHome, installCommand, installRequired: deps.installRequired === true });
   return {
     ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: await realTestCommand(),
