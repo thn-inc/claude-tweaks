@@ -1012,6 +1012,49 @@ test('parked (a): a plain scalar continued across lines inside a flow map is tex
   bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t)));
 });
 
+// Targeted fix (#6452, N2): a `[` or `{` opens a tracked flow collection only at a node start, and
+// a line deeper than a line holding a non-empty plain scalar is that scalar's continuation (text).
+// A collection still open at a line no deeper than its opener, or at the region's end, is fatal;
+// after a collection closes, the rest of its line is judged as a node start again.
+const TOP_D = (lines) => ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(lines), ''].join('\n');
+const UNBALANCED_NOTE = ['    env:', '      NOTE: see the list', '        [unbalanced'];
+const FLOW_GATE_FATAL = {
+  'N2 (a): an alias on its own line under a bare `-`, after a plain scalar continued by an unbalanced `[`':
+    TOP_D([...UNBALANCED_NOTE, '    strategy:', '      matrix:', '        draft:', '          -', '            *d']),
+  'N2 (a): `- - *d` after a plain scalar continued by an unbalanced `[`':
+    TOP_D([...UNBALANCED_NOTE, '    strategy:', '      matrix:', '        draft:', '          - - *d']),
+  'N2 (a): `- - *d` after a plain scalar continued by an unbalanced `{`':
+    TOP_D(['    env:', '      NOTE: see the map', '        {unbalanced', '    strategy:', '      matrix:', '        draft:', '          - - *d']),
+  'N2 (b): a flow map as a block key followed by an alias, under a bare key': TOP_D(['    env:', '      {k: 1}: *d']),
+  'N2 (b): a flow map as a sibling block key followed by an alias': TOP_D(['    env:', '      A: 1', '      {k: 1}: *d']),
+  'N2 (b): a multi-line flow key closed, then an alias': TOP_D(['    env:', '      {k: 1,', '        j: 2}: *d']),
+  'rule 2: a collection still open at a line no deeper than its opener': job(['  a:', '    runs-on: x', '    env: [a,', '    steps:', '      - run: a']),
+  'rule 2: a collection still open at the next job': job(['  a:', '    runs-on: x', '    steps:', '      - run: a', '    env: {A: 1,', '  b:', '    runs-on: x']),
+  'rule 2: a collection still open at the end of jobs:': job(['  a:', '    runs-on: x', '    steps:', '      - run: a', '    env: {A: 1,', '      B: 2']),
+};
+for (const [label, text] of Object.entries(FLOW_GATE_FATAL)) {
+  test(`flow gate: ${label} is fatal, with nothing the strict detector flags in jobs:`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  });
+}
+
+test('flow gate: an anchor-free plain scalar continued by lines that begin `[note` and `{x` comes back unchanged and reads as on main', () => {
+  const text = job(['  a:', '    runs-on: x', '    env:', '      NOTE: see the list', '        [note the bracket', '        {x', '    strategy:',
+    '      matrix:', '        os: [a, b]', '    steps:', '      - name: Build', '        run: echo the', '          [step note', '        shell: bash']);
+  bothEndings(text, (t) => {
+    assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t));
+    assert.deepEqual(readWorkflowShape(t).unparsed, []);
+    assert.deepEqual(readWorkflowFacts(t).unparsed, []);
+  });
+});
+
+test('flow gate: a key after a `- key: value` line at the key\'s column is no continuation: its alias is a node start', () => {
+  const text = TOP_D(['    strategy:', '      matrix:', '        include:', '          - name: a', '            ? *d', '            : x']);
+  assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+});
+
 test('a file with aliases and no draft-flag read: the gating-job check reads nothing, no verdict change', () => {
   // The expected value is what cbf93fc68c (span pass always on) gives for the same text.
   const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',

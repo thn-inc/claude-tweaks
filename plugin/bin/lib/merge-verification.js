@@ -743,7 +743,8 @@ const isTokenStart = (s, p) => (s[p] === '&' || s[p] === '*') && p + 1 < s.lengt
 // a blank, a flow indicator or the line's end, or right after a closing quote),
 // blanks and a tag (`!!str *x`) between allowed. A token after any other
 // character is inside a plain scalar (`--check *.py`, `make a &b`): text. The
-// scan stops where the outermost collection closes. One pass.
+// scan stops where the outermost collection closes and returns the index after
+// that close; false when the line ends with the collection still open. One pass.
 function flowNodeStartToken(s, p, flow) {
   for (let i = p; i < s.length; i++) {
     const ch = s[i];
@@ -752,7 +753,7 @@ function flowNodeStartToken(s, p, flow) {
     if (ch === ']' || ch === '}') {
       flow.depth = Math.max(0, flow.depth - 1);
       flow.expect = false;
-      if (flow.depth === 0) return false;
+      if (flow.depth === 0) return i + 1;
       continue;
     }
     if (ch === ',') { flow.expect = true; continue; }
@@ -769,63 +770,127 @@ function flowNodeStartToken(s, p, flow) {
   return false;
 }
 
-// Whether a line (comment-stripped, quoted spans blanked; never called on
-// block-scalar content) carries a looseAnchorTokens-shaped token at a node
-// start: the line's whole content, the value after a `key:`, either one after
-// `- `, `? ` or `: ` markers or after a tag (`!!str *x`), or a flow node start
-// inside a value that opens a flow collection (`[` or `{`, flowNodeStartToken,
-// which leaves `flow` open when the collection continues on the next line). A
-// token-like run inside a plain or quoted scalar (`cat *.log`, `x &y`, `'*.md'`,
-// `{ args: --check *.py }`) is no node start. Index-based and linear: at most
-// one key is split per line (a second `key: key:` on one line is no block YAML).
-function hasNodeStartToken(line, flow = { depth: 0, expect: false }) {
-  const s = blankQuotedSpans(stripCommentQuoteAware(line));
-  let p = 0;
-  const skipBlank = () => { while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p++; };
-  // true for a token, the flow collection's verdict for `[`/`{`, null for a plain or quoted scalar.
-  const atNode = () => {
-    if (s[p] === '!') { while (p < s.length && s[p] !== ' ' && s[p] !== '\t') p++; skipBlank(); }
+const isBlank = (c) => c === ' ' || c === '\t';
+// A character that cannot start a plain scalar (flow indicators, anchors, tags,
+// block-scalar and quote indicators, reserved characters, a comment).
+const NOT_PLAIN_START = '[]{},&*!|>\'"%@`#';
+
+// Block content s[p..] of a line (comment-stripped, quoted spans blanked; never
+// block-scalar content) read as a node start: `- `, `? ` and `: ` markers, a tag
+// (`!!str *x`), then the node — a looseAnchorTokens-shaped token is true; a
+// `[`/`{` opens a tracked flow collection (flowNodeStartToken), which either
+// stays open past the line (`flow.depth` > 0) or closes, after which the rest of
+// the line is a node start again (`{k: 1}: *d`); a scalar ends the read, after
+// at most one `key:` split (the first `:` followed by a blank or the line's end,
+// the next node after it). A token-like run inside a plain or quoted scalar
+// (`cat *.log`, `x &y`, `'*.md'`, `{ args: --check *.py }`) is no node start.
+// Returns true, or { plainCol }: when the line's last node is a non-empty plain
+// scalar and the line had no comment (`commented`), the column (`col0` is s[0]'s)
+// of the key or the last `- `/`? ` marker that holds it — a later line deeper
+// than that column continues the scalar — else null. Index-based and linear.
+function blockNodeStart(s, p, flow, col0, commented) {
+  let holder = null; // offset of the key or marker the next node belongs to
+  let closedAt = null; // offset of a flow collection that just closed (a `:` after it makes it a key)
+  let split = false;
+  for (;;) {
+    while (p < s.length && isBlank(s[p])) p++;
+    if (p >= s.length) return { plainCol: null };
     const ch = s[p];
+    if ('-?:'.includes(ch) && (p + 1 === s.length || isBlank(s[p + 1]))) {
+      holder = ch === ':' && closedAt !== null ? closedAt : p;
+      closedAt = null;
+      p++;
+      continue;
+    }
+    closedAt = null;
+    let tagged = false;
+    if (ch === '!') {
+      while (p < s.length && !isBlank(s[p])) p++;
+      while (p < s.length && isBlank(s[p])) p++;
+      tagged = true;
+    }
     if (isTokenStart(s, p)) return true;
-    if (ch === '[' || ch === '{') return flowNodeStartToken(s, p, flow);
-    return null;
-  };
-  skipBlank();
-  while (p < s.length && '-?:'.includes(s[p]) && (p + 1 === s.length || s[p + 1] === ' ' || s[p + 1] === '\t')) { p++; skipBlank(); }
-  const whole = atNode();
-  if (whole !== null) return whole;
-  const kv = splitKey(s.slice(p));
-  if (kv === null) return false;
-  p = s.length - kv.rest.length;
-  skipBlank();
-  return atNode() === true;
+    if (s[p] === '[' || s[p] === '{') {
+      const at = p;
+      const r = flowNodeStartToken(s, p, flow);
+      if (r === true) return true;
+      if (r === false) return { plainCol: null };
+      p = r;
+      closedAt = at;
+      continue;
+    }
+    if (p >= s.length) return { plainCol: null };
+    if (!split) {
+      let k = p;
+      while (k < s.length && !(s[k] === ':' && (k + 1 === s.length || isBlank(s[k + 1])))) k++;
+      if (k < s.length) {
+        split = true;
+        holder = p;
+        p = k + 1;
+        continue;
+      }
+    }
+    const plain = !tagged && !commented && !NOT_PLAIN_START.includes(s[p]);
+    return { plainCol: plain ? col0 + (holder === null ? p : holder) : null };
+  }
 }
 
 // Whether the jobs: region (lines [start, end)) holds a line, outside
-// block-scalar content and whole-line comments, with a token at a node start.
-// A flow collection left open at a line's end makes the following lines flow
-// content (flowNodeStartToken) until it closes. One linear pass; a line with no
-// `&`, `*`, `[` or `{` outside an open flow collection skips the scan.
+// block-scalar content and whole-line comments, with a token at a node start
+// (blockNodeStart). Three rules hold the flow-collection state:
+//  1. a `[`/`{` opens a tracked collection only at a node start, never on a line
+//     deeper than the column a non-empty plain scalar's line gave (that scalar's
+//     continuation: text, never read; a whole-line comment ends it);
+//  2. a collection still open at a line no deeper than the line that opened it,
+//     or at the region's end, is something this gate cannot read: true (valid
+//     YAML cannot continue a flow collection there), so the state never carries
+//     from one job into the next;
+//  3. inside an open collection each line is flow content (flowNodeStartToken);
+//     once it closes, the rest of that line is a node start again.
+// Block-scalar content (blockScalarColumn, set on every line read outside an
+// open collection) is never read. One linear pass.
 function jobsHoldNodeStartToken(lines, start, end) {
   let scalarCol = null;
+  let plainCol = null;
+  let openIndent = 0;
   const flow = { depth: 0, expect: false };
   for (let i = start; i < end; i++) {
     const l = lines[i];
     if (l.trim() === '') continue;
+    const ind = leadSpaces(l);
+    let s;
+    let r;
     if (flow.depth > 0) {
       if (l.trim().startsWith('#')) continue;
-      if (flowNodeStartToken(blankQuotedSpans(stripCommentQuoteAware(l)), 0, flow)) return true;
+      if (ind <= openIndent) return true;
+      s = blankQuotedSpans(stripCommentQuoteAware(l));
+      const closed = flowNodeStartToken(s, 0, flow);
+      if (closed === true) return true;
+      if (closed === false) continue;
+      r = blockNodeStart(s, closed, flow, ind, stripCommentQuoteAware(l) !== l.trim());
+    } else {
+      if (scalarCol !== null) {
+        if (ind > scalarCol) continue;
+        scalarCol = null;
+      }
+      if (l.trim().startsWith('#')) { plainCol = null; continue; }
+      if (plainCol !== null) {
+        if (ind > plainCol) continue;
+        plainCol = null;
+      }
+      const stripped = stripCommentQuoteAware(l);
+      s = blankQuotedSpans(stripped);
+      r = blockNodeStart(s, 0, flow, ind, stripped !== l.trim());
+    }
+    if (r === true) return true;
+    if (flow.depth > 0) {
+      openIndent = ind;
       continue;
     }
-    if (scalarCol !== null) {
-      if (leadSpaces(l) > scalarCol) continue;
-      scalarCol = null;
-    }
-    if (l.trim().startsWith('#')) continue;
-    if (/[&*[{]/.test(l) && hasNodeStartToken(l, flow)) return true;
-    scalarCol = flow.depth > 0 ? null : blockScalarColumn(l);
+    scalarCol = blockScalarColumn(l);
+    plainCol = scalarCol === null ? r.plainCol : null;
   }
-  return false;
+  return flow.depth > 0;
 }
 
 // The `{id}` of each `needs.{id}.outputs` in a line: the id runs as far as job-id
@@ -912,7 +977,7 @@ function rewriteAnchorLine(line, placeholder = '{}') {
 // untouched. A text whose jobs: region holds no anchor or alias, has no jobs:
 // key, or has a tab in its indentation comes back unchanged (the readers report
 // their own reasons); a region with nothing hasAnchorOrAlias flags but a token
-// at a node start (hasNodeStartToken) is fatal instead. Positions are found by indentation as readJobs and
+// at a node start, or a flow collection it cannot follow (jobsHoldNodeStartToken), is fatal instead. Positions are found by indentation as readJobs and
 // walkSteps find them. Fatal (text null): a flagged job-id line or job-id
 // column, a `<<:` at a job's key column, a flagged line of a JOB_READ_KEYS key
 // or any flagged line deeper under one, a flagged line the walk cannot place,
