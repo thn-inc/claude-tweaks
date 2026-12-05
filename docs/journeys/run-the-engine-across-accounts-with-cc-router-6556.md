@@ -45,8 +45,10 @@ files:
   - The worker runs with `CLAUDE_CONFIG_DIR` set to the folder cc-router printed. The account name is recorded on the `started` event, the step's closing event, its waits, its tally and the checkpoint's worker record. The folder itself is never recorded in an event.
   - Engine-level events (a pause, a machine wait) keep the engine's own account.
   - Each step picks again, including a step resumed after a crash or restart. Two steps of one item can therefore run under different accounts.
+  - A worker that cannot log in on the picked account (signed out) uses no try: the step waits as `waiting (setup): the worker could not log in on account {account}: ...`, naming the picked account, and the loop admits no new item while that wait stands. The step picks again when it is tried again, and the wait ends once a worker logs in, on whichever account was picked (see `run-the-engine-loop-6393.md`, step 2).
 - **Red flags:**
   - A config folder path in an event.
+  - A login wait that names the engine's own account instead of the picked one, or a try used because a picked account could not log in.
   - A resumed step reusing the folder of the step before it.
   - The engine's own account on the `started` event of a picked step.
 
@@ -100,3 +102,4 @@ files:
 ## Origin
 - Created during the build of #6556 (run `2026-12-03T205320-spec-6556`), which starts each engine worker step under the account `cc-router engine account` picks, built against the command's stated output in thn-inc/terminal-config#544 with a fake `cc-router`.
 - Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): the engine records its account-pick choice in its lock file, and `engine status` and `engine check #N` follow it. Status falls back to its own `PATH`, with a header note, when no running engine has recorded one.
+- Updated at wrap-up of #6668 (run `2026-12-05T131143-spec-6668`): step 2 says a picked account that cannot log in makes the step a setup wait naming that account, with no try used, ended once a later pick logs in.
