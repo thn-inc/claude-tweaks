@@ -270,5 +270,4 @@ test('AC17.4: each § Coexistence fact can go red', () => {
 test('ci-source.md § Declaration points at init\'s proposal', () => {
   const section = sectionOf(readText(CI_SOURCE), '## Declaration');
   assert.match(section, /step-06-6-verify-scope\.md/);
-  assert.doesNotMatch(section.split('step-06-6-verify-scope.md').join(''), /step-06-6-verify-scope\.md/);
 });

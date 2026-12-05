@@ -95,6 +95,9 @@ const OUTPUT_TEST = new RegExp(String.raw`^needs\.${ID}\.outputs\.${ID}$`);
 const NUMBER = /^-?[0-9]+(?:\.[0-9]+)?$/;
 const MAX_NESTING = 100;
 const WORKFLOWS_DIR = '.github/workflows/';
+// A job's gate precedence: most specific skip cause first, `always` only when no
+// `if:` exists. With both a caller and a callee `if:`, the first kind in this
+// order decides (spec Deliverable 3); callers such as singleJobReason rely on it.
 const GATES = ['draft', 'needs-output', 'other', 'always'];
 
 const basenameOf = (workflow) => workflow.slice(workflow.lastIndexOf('/') + 1);

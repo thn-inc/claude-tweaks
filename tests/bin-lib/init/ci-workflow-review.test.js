@@ -644,35 +644,7 @@ test('readCiSources: null with no verify-scope.json, [] when declared without ci
 
 // ci sources against the jobs a PR run shows (#6452)
 const { reviewWorkflows, CHECKS } = M;
-const DISPATCH_SHAPE = [
-  'name: CI',
-  'on:', '  pull_request:', '  push:', '    branches: [main]',
-  'concurrency:', '  group: ci-${{ github.ref }}', '  cancel-in-progress: true',
-  'jobs:',
-  '  changes:', '    name: Detect changes', '    runs-on: ubuntu-latest',
-  '    outputs:', '      suite: ${{ steps.d.outputs.suite }}',
-  '    steps:',
-  '      - &step-checkout', '        uses: actions/checkout@v4',
-  '      - id: d', '        run: ./detect.sh',
-  '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
-  '  test:', '    name: Test (${{ matrix.package }})', '    needs: changes',
-  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
-  '    runs-on: ubuntu-latest',
-  '    strategy:', '      matrix:', '        package: [packages/core, apps/web]',
-  '    services: &test-services', '      postgres:', '        image: postgres:16',
-  '    steps:',
-  '      - *step-checkout',
-  '      - &step-carry', '        name: Carry', '        run: ./carry.sh',
-  '      - run: pnpm --filter ${{ matrix.package }} test',
-  '  test-shard:', '    name: Shard', '    needs: [changes]',
-  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
-  '    runs-on: ubuntu-latest',
-  '    services: *test-services',
-  '    steps:',
-  '      - *step-checkout',
-  '      - *step-carry',
-  '',
-].join('\n');
+const { DISPATCH_SHAPE } = require('../../helpers/dispatch-ci-shape.js');
 const SRC = [{ suite: 'core', workflow: 'ci.yml', job: 'Test (packages/core)' }];
 const checksOfAll = (r) => r.findings.map((f) => f.check);
 
@@ -765,7 +737,7 @@ test('a workflow the shape reader reads but the job list does not gives no sourc
   assert.deepEqual([unnamed.findings, unnamed.unparsed], [[], []]);
 });
 
-test('M2: a draft skip in a job the gating job needs is followed through needs: — the finding once, naming the suite, the gating job and the job that reads the flag', () => {
+test('a draft skip in a job the gating job needs is followed through needs: — the finding once, naming the suite, the gating job and the job that reads the flag', () => {
   const text = "on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  pre:\n    if: github.event.pull_request.draft == false\n    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  test:\n    name: Test\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n";
   const r = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [{ suite: 'unit', workflow: 'ci.yml', job: 'Test' }], ciSkipped: 'not-needed' });
   assert.deepEqual(r.findings.filter((f) => f.check === 'draft-skip-behind-job-output').map((f) => f.detail), [
@@ -773,7 +745,7 @@ test('M2: a draft skip in a job the gating job needs is followed through needs: 
   ]);
 });
 
-test('M2: a cycle in needs: terminates, and a draft read inside the cycle is still found', () => {
+test('a cycle in needs: terminates, and a draft read inside the cycle is still found', () => {
   const cyc = (preKeys) => `on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  pre:\n    needs: changes\n${preKeys}    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  test:\n    name: Test\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n`;
   const src = [{ suite: 'unit', workflow: 'ci.yml', job: 'Test' }];
   assert.deepEqual(checksOfAll(reviewWorkflows({ workflows: [wf('ci.yml', cyc(''))], ciSources: src, ciSkipped: 'not-needed' })), []);

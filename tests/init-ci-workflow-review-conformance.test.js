@@ -428,7 +428,6 @@ const PROPOSAL_STRUCTURE_NAMES = ['ci-source-jobs.js', 'ci-source-proposal.js', 
 test('docs/plugin-structure.md names the CI-source proposal modules, the normaliser, --apply and ciWithoutLocalRuns', () => {
   for (const name of PROPOSAL_STRUCTURE_NAMES) {
     assert.ok(STRUCTURE.includes(name), `docs/plugin-structure.md must name ${name} (#6452)`);
-    assert.ok(!STRUCTURE.split(name).join('').includes(name), 'control');
     assert.ok(STRUCTURE.split(name).join('') !== STRUCTURE, `removing ${name} must change the text`);
   }
 });
@@ -436,5 +435,4 @@ test('docs/plugin-structure.md names the CI-source proposal modules, the normali
 test('docs/skill-graph.md\'s init section names ci-source-jobs.js', () => {
   const section = sectionOf(GRAPH, '## init');
   assert.ok(section.includes('ci-source-jobs.js'), 'the init section must name ci-source-jobs.js (#6452)');
-  assert.ok(!section.split('ci-source-jobs.js').join('').includes('ci-source-jobs.js'));
 });

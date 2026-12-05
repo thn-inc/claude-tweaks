@@ -9,36 +9,7 @@ const REPO_ROOT = path.join(__dirname, '..', '..', '..');
 
 const set = (files) => Object.entries(files).map(([name, text]) => ({ workflow: `.github/workflows/${name}`, text }));
 
-// The dispatch repo's ci.yml shape (same text as tests/merge-verification-workflow-shape.test.js).
-const DISPATCH_SHAPE = [
-  'name: CI',
-  'on:', '  pull_request:', '  push:', '    branches: [main]',
-  'concurrency:', '  group: ci-${{ github.ref }}', '  cancel-in-progress: true',
-  'jobs:',
-  '  changes:', '    name: Detect changes', '    runs-on: ubuntu-latest',
-  '    outputs:', '      suite: ${{ steps.d.outputs.suite }}',
-  '    steps:',
-  '      - &step-checkout', '        uses: actions/checkout@v4',
-  '      - id: d', '        run: ./detect.sh',
-  '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
-  '  test:', '    name: Test (${{ matrix.package }})', '    needs: changes',
-  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
-  '    runs-on: ubuntu-latest',
-  '    strategy:', '      matrix:', '        package: [packages/core, apps/web]',
-  '    services: &test-services', '      postgres:', '        image: postgres:16',
-  '    steps:',
-  '      - *step-checkout',
-  '      - &step-carry', '        name: Carry', '        run: ./carry.sh',
-  '      - run: pnpm --filter ${{ matrix.package }} test',
-  '  test-shard:', '    name: Shard', '    needs: [changes]',
-  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
-  '    runs-on: ubuntu-latest',
-  '    services: *test-services',
-  '    steps:',
-  '      - *step-checkout',
-  '      - *step-carry',
-  '',
-].join('\n');
+const { DISPATCH_SHAPE } = require(path.join(__dirname, '..', '..', 'helpers', 'dispatch-ci-shape.js'));
 
 test('AC5.1: a nameless job is named by its key', () => {
   const [row] = listCiJobs(set({ 'ci.yml': 'on: pull_request\njobs:\n  verify:\n    runs-on: x\n    steps:\n      - run: node tests/verify-suite.mjs go\n' }));

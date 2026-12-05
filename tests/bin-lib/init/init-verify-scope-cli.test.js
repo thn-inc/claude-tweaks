@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const { runCliSync, spawnCli } = require('../../helpers/run-cli');
 const { readText } = require('../../helpers/read-skill');
+const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
 
 const CLI = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'init-verify-scope.js');
 const { readDeclaration } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'declaration.js'));
@@ -306,10 +307,30 @@ test('AC16.1, AC16.2: --drift --json names the sourced suites in ciWithoutLocalR
   assert.deepEqual(JSON.parse(run(['--root', withKey, '--drift', '--json']).stdout).ciWithoutLocalRuns, []);
 });
 
+// Read over the shared stripper's comment-blanked text, so a comment naming
+// readWorkflowSet( cannot satisfy the positive match. `\.ya\?ml` catches a
+// `/\.ya?ml$/` regex literal in the source, which `.yml` and `.yaml` miss.
+const READS_CALL = /readWorkflowSet\(/;
+const OWN_WORKFLOW_READ = /readdirSync|\.ya\?ml|\.yml|\.yaml/;
+
 test('AC16.3: workflow files are read only through readWorkflowSet', () => {
   const src = readText(CLI);
-  assert.match(src, /readWorkflowSet\(/);
-  assert.doesNotMatch(src, /readdirSync|\.ya\?ml|\.yml|\.yaml/);
+  const code = stripComments(src);
+  const verdict = stripperVerdict(src, code);
+  assert.equal(verdict, 'ok', STRIPPER_VERDICT_MESSAGES[verdict]);
+  assert.match(code, READS_CALL);
+  assert.doesNotMatch(code, OWN_WORKFLOW_READ);
+});
+
+test('AC16.3 scan self-test: a comment never counts as the call, and each banned spelling is caught', () => {
+  const commentOnly = '// readWorkflowSet(root) reads them\nconst x = 1;\n';
+  assert.doesNotMatch(stripComments(commentOnly), READS_CALL);
+  assert.match(stripComments('const s = readWorkflowSet(root);\n'), READS_CALL);
+  for (const line of ['fs.readdirSync(dir);', "if (/\\.ya?ml$/.test(n)) n;", "n.endsWith('.yml');", "n.endsWith('.yaml');"]) {
+    assert.match(stripComments(line), OWN_WORKFLOW_READ, line);
+  }
+  assert.doesNotMatch(stripComments('// see ci.yml\nconst y = 2;\n'), OWN_WORKFLOW_READ);
+  assert.equal(stripperVerdict('if (b) /\'/.test(b); const c = \'x\';\n', 'if (b) /\'/.test(b); const c = \'x\n'), 'misparsed');
 });
 
 test('proposal mode prints the CI sources block, and nothing extra when there is nothing to say', () => {
@@ -355,21 +376,40 @@ test('--apply keeps a hand-formatted file\'s values, uses its indentation and sa
   }
 });
 
-test('--apply on an invalid or absent declaration exits 1 and writes nothing; --write --apply leaves an existing file alone', () => {
+test('--apply on an absent declaration exits 1 and writes nothing; --write --apply with no ci block creates nothing', () => {
   const absent = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
   const a = run(['--root', absent, '--apply', 'ci']);
   assert.equal(a.code, 1);
   assert.match(a.stderr, /no declaration at .* — pass --write to create it/);
-  const existing = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
-  const file = path.join(existing, '.claude-tweaks', 'verify-scope.json');
-  const before = fs.readFileSync(file);
-  const w = run(['--root', existing, '--write', '--apply', 'ci,localRuns']);
-  assert.equal(w.code, 0);
-  assert.match(w.stdout, /exists: .* \(left unchanged\)/);
-  assert.ok(before.equals(fs.readFileSync(file)));
   const refused = project({ scripts: { test: 'node --test' }, workflows: {} });
   assert.equal(run(['--root', refused, '--write', '--apply', 'localRuns']).code, 1);
   assert.throws(() => fs.readFileSync(path.join(refused, '.claude-tweaks', 'verify-scope.json')), /ENOENT/);
+});
+
+test('--write --apply ci on an existing valid file adds the proposed source, exactly as plain --apply does', () => {
+  const plain = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
+  const withWrite = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
+  const p = run(['--root', plain, '--apply', 'ci']);
+  const w = run(['--root', withWrite, '--write', '--apply', 'ci']);
+  assert.equal(w.code, 0, w.stderr);
+  assert.equal(w.stdout, 'added ci.tests: ci.yml / verify\n');
+  assert.deepEqual([w.code, w.stdout, w.stderr], [p.code, p.stdout, p.stderr]);
+  const after = JSON.parse(fs.readFileSync(path.join(withWrite, '.claude-tweaks', 'verify-scope.json'), 'utf8'));
+  assert.deepEqual(after, { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } });
+  const json = JSON.parse(run(['--root', withWrite, '--write', '--apply', 'ci', '--json']).stdout);
+  assert.deepEqual([json.existed, json.written, json.applied], [true, false, []]);
+});
+
+test('--write --apply ci on an existing invalid file exits 1 with its errors and leaves it byte-identical', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{bad');
+  const w = run(['--root', root, '--write', '--apply', 'ci']);
+  assert.equal(w.code, 1);
+  assert.equal(w.stdout, '');
+  assert.match(w.stderr, /could not parse JSON/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
 });
 
 test('a relative --root resolves against the injected cwd for --apply too', () => {
@@ -669,6 +709,18 @@ for (const linkDir of [true, false]) {
       } else {
         assert.equal(JSON.parse(r.stdout).ci, null);
       }
+    }
+    assert.ok(before.equals(fs.readFileSync(real)));
+  });
+
+  test(`--drift never reads a declaration ${linkDir ? 'under a .claude-tweaks' : 'through a verify-scope.json symlink'} resolving outside the root: exit 1, the refusal on stderr`, { skip: !symlinkOk }, () => {
+    const { root, real, before } = outsideLink({ linkDir, decl: { checks: { tests: { [SENTINEL]: 'node --test' } }, rules: [] } });
+    for (const args of [[], ['--json']]) {
+      const r = run(['--root', root, '--drift', ...args]);
+      assert.equal(r.code, 1, `${args}: ${r.stdout}`);
+      assert.equal(r.stdout, '', `${args}`);
+      assert.ok(!r.stderr.includes(SENTINEL), `${args}: ${r.stderr}`);
+      assert.match(r.stderr, /^init-verify-scope\.js: .*verify-scope\.json: (\.claude-tweaks )?resolves outside the checkout — not touched\n$/);
     }
     assert.ok(before.equals(fs.readFileSync(real)));
   });

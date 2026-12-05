@@ -88,8 +88,10 @@ function failsJob(s, job, texts) {
 }
 
 // Why a listed job whose steps run the command is only a candidate, or null
-// when it matches. The pre-#6452-fix-wave checks (defaults:, a step-level if:
-// or working-directory) come first, so their reason is unchanged.
+// when it matches. Returns the first failing check, and that check's reason is
+// the one shown to the user. The defaults:, step-level if: and working-directory
+// checks come first because their reason ("not judged", spec Deliverable 5)
+// takes precedence over the later, more specific ones.
 function nearReason(row, job, hit, texts) {
   if (job.defaults || !hit.some((s) => !s.conditional && !s.workdir)) return REASONS.near;
   if (!Array.isArray(row.prTriggers) || !row.prTriggers.includes('pull_request')) return REASONS.targetOnly;
@@ -153,7 +155,11 @@ const gatingSkipsOf = (job) => [...new Set(kindsOf(job)
 const onlyNeedsOutput = (job) => job.ifs.length > 0 && kindsOf(job).every((k) => k === 'needs-output')
   && gatingSkipsOf(job).length === 0;
 
-// The reason one single matching job cannot be proposed, or null.
+// The reason one single matching job cannot be proposed, or null. Every branch
+// is a hard decline (a wrong proposal stalls every verify — spec Gotchas "A wrong
+// proposal is expensive"); the first true condition supplies the one reason shown.
+// Order: the job's identity (templated name), the workflow's filters, then the
+// job's own skip gates, most specific first (ci-source-jobs.js GATES).
 function singleJobReason({ row, job }) {
   if (job.templated) return REASONS.templated(job.template);
   if (row.prFilters.includes('paths') || row.prFilters.includes('paths-ignore')) return REASONS.paths;
@@ -190,7 +196,8 @@ function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, r
   const notProposed = [];
   const sourced = [];
   for (const [suite, command] of suitesOf(tests, toolScoped)) {
-    if (declared[suite]) { sourced.push(suite); continue; }
+    // Own-property check: a suite named `constructor` or `toString` must not read as sourced via Object.prototype.
+    if (Object.hasOwn(declared, suite) && declared[suite]) { sourced.push(suite); continue; }
     const { matches, near } = judgeJobs(rows, command, rootScripts);
     const reject = (reason, candidates) => notProposed.push({ suite, reason, candidates });
     // Several candidates with different reasons: the first candidate's (file and job order) is the one reason.
@@ -207,6 +214,7 @@ function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, r
   if (ciSkipped === null || ciSkipped === undefined) {
     skipped = proposed.filter((p, i) => onlyNeedsOutput(proposedJobs[i])).map((p) => p.suite);
     for (const suite of sourced) {
+      // `sourced` holds only suites with an own declared[suite], so this read is never inherited.
       const { jobs } = resolveSource(declared[suite], rows);
       if (jobs.length > 0 && jobs.every(onlyNeedsOutput)) skipped.push(suite);
     }

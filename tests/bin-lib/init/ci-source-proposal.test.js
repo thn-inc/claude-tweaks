@@ -9,36 +9,7 @@ const { proposeCiSources } = require(path.join(LIB, 'ci-source-proposal.js'));
 const rowsOf = (files) => listCiJobs(Object.entries(files).map(([name, text]) => ({ workflow: `.github/workflows/${name}`, text })));
 const P = (over) => proposeCiSources({ tests: null, toolScoped: false, ci: null, localRuns: null, ciSkipped: null, rows: [], rootScripts: {}, ...over });
 
-// The dispatch repo's ci.yml shape (same text as ci-source-jobs.test.js).
-const DISPATCH_SHAPE = [
-  'name: CI',
-  'on:', '  pull_request:', '  push:', '    branches: [main]',
-  'concurrency:', '  group: ci-${{ github.ref }}', '  cancel-in-progress: true',
-  'jobs:',
-  '  changes:', '    name: Detect changes', '    runs-on: ubuntu-latest',
-  '    outputs:', '      suite: ${{ steps.d.outputs.suite }}',
-  '    steps:',
-  '      - &step-checkout', '        uses: actions/checkout@v4',
-  '      - id: d', '        run: ./detect.sh',
-  '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
-  '  test:', '    name: Test (${{ matrix.package }})', '    needs: changes',
-  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
-  '    runs-on: ubuntu-latest',
-  '    strategy:', '      matrix:', '        package: [packages/core, apps/web]',
-  '    services: &test-services', '      postgres:', '        image: postgres:16',
-  '    steps:',
-  '      - *step-checkout',
-  '      - &step-carry', '        name: Carry', '        run: ./carry.sh',
-  '      - run: pnpm --filter ${{ matrix.package }} test',
-  '  test-shard:', '    name: Shard', '    needs: [changes]',
-  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
-  '    runs-on: ubuntu-latest',
-  '    services: *test-services',
-  '    steps:',
-  '      - *step-checkout',
-  '      - *step-carry',
-  '',
-].join('\n');
+const { DISPATCH_SHAPE } = require(path.join(__dirname, '..', '..', 'helpers', 'dispatch-ci-shape.js'));
 
 const ALWAYS = 'on: pull_request\njobs:\n  verify:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n      - run: node tests/verify-suite.mjs go\n      - run:   node tests/verify-suite.mjs zsh  \n';
 
@@ -229,14 +200,14 @@ for (const [label, jobKeys, stepKeys] of [
   ['a job continue-on-error: (any value)', '    continue-on-error: ${{ matrix.experimental }}\n', ''],
   ['a step shell: bash {0} (no -e)', '', '        shell: bash {0}\n'],
 ]) {
-  test(`C1: ${label} is never proposed — its job is a candidate`, () => {
+  test(`${label} is never proposed — its job is a candidate`, () => {
     const r = P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': ONE_JOB(jobKeys, stepKeys) }), rootScripts: { test: 'node --test' } });
     assert.deepEqual(r.proposed, []);
     assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: MAY_NOT_FAIL, candidates: ['t'] }]);
   });
 }
 
-test('C1: shell: bash and shell: sh are proposed; pwsh and an expression are not', () => {
+test('shell: bash and shell: sh are proposed; pwsh and an expression are not', () => {
   for (const shell of ['bash', 'sh', "'bash'"]) {
     const r = P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': ONE_JOB('', `        shell: ${shell}\n`) }), rootScripts: { test: 'node --test' } });
     assert.deepEqual(r.proposed.map((p) => p.job), ['t'], shell);
@@ -263,7 +234,7 @@ for (const [label, runsOn, run, stepKeys, proposed] of [
   ["runs-on: 'ubuntu-latest' (quoted, not a plain scalar), the suite command first of two lines", "'ubuntu-latest'", SUITE_THEN_NATIVE, '', false],
   ['windows-latest with shell: bash, the suite command first of two lines', 'windows-latest', SUITE_THEN_NATIVE, '        shell: bash\n', true],
 ]) {
-  test(`N1: no shell: — ${label} is ${proposed ? 'proposed' : 'not proposed, its job a mayNotFail candidate'}`, () => {
+  test(`no shell: — ${label} is ${proposed ? 'proposed' : 'not proposed, its job a mayNotFail candidate'}`, () => {
     const r = P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': ON_RUNNER(runsOn, run, stepKeys) }), rootScripts: { test: 'node --test' } });
     if (proposed) {
       assert.deepEqual(r.proposed, [{ suite: 'tests', workflow: 'ci.yml', job: 't', warnings: [] }]);
@@ -274,19 +245,19 @@ for (const [label, runsOn, run, stepKeys, proposed] of [
   });
 }
 
-test('C1: a clean step beside a continue-on-error copy of the same command is still proposed', () => {
+test('a clean step beside a continue-on-error copy of the same command is still proposed', () => {
   const text = 'on: pull_request\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: npm test\n        continue-on-error: true\n      - run: npm test\n';
   assert.deepEqual(P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': text }), rootScripts: { test: 'node --test' } }).proposed.map((p) => p.job), ['t']);
 });
 
-test('I1: a step <<: merge key that may import an if: leaves the job a candidate, never proposed', () => {
+test('a step <<: merge key that may import an if: leaves the job a candidate, never proposed', () => {
   const text = "on: pull_request\njobs:\n  a:\n    runs-on: x\n    steps:\n      - &guarded\n        if: github.actor != 'x'\n        run: echo hi\n  t:\n    runs-on: x\n    steps:\n      - <<: *guarded\n        run: npm test\n";
   const r = P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': text }), rootScripts: { test: 'node --test' } });
   assert.deepEqual(r.proposed, []);
   assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: "the job's steps are not fully read (a step alias or merge key) — not judged", candidates: ['t'] }]);
 });
 
-test('I3: a workflow whose only PR trigger is pull_request_target is not proposed; with pull_request beside it, it is', () => {
+test('a workflow whose only PR trigger is pull_request_target is not proposed; with pull_request beside it, it is', () => {
   const target = ONE_JOB('', '').replace('on: pull_request\n', 'on: pull_request_target\n');
   const r = P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': target }), rootScripts: { test: 'node --test' } });
   assert.deepEqual(r.proposed, []);
@@ -301,21 +272,21 @@ for (const [label, gatingKeys, extraJobs] of [
   ['its own if:', "    if: github.actor != 'dependabot[bot]'\n", ''],
   ['needs:', '    needs: pre\n', '  pre:\n    runs-on: x\n    steps:\n      - run: a\n'],
 ]) {
-  test(`I2: a gating job with ${label} gives no ciSkipped offer and one warning on the proposed source`, () => {
+  test(`a gating job with ${label} gives no ciSkipped offer and one warning on the proposed source`, () => {
     const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': GATED_BY(gatingKeys, extraJobs) }), rootScripts: { check: 'vitest run' } });
     assert.deepEqual(r.proposed.map((p) => [p.job, p.warnings]), [['t', [GATING_SKIP]]]);
     assert.deepEqual(r.ciSkipped, []);
   });
 }
 
-test('I2: a gating job that is a uses: call gives no ciSkipped offer and the warning', () => {
+test('a gating job that is a uses: call gives no ciSkipped offer and the warning', () => {
   const text = `on: pull_request\njobs:\n  c:\n    uses: org/r/.github/workflows/x.yml@v1\n  t:\n    needs: c\n    if: ${OUT}\n    runs-on: x\n    steps:\n      - run: npm run check\n`;
   const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': text }), rootScripts: { check: 'vitest run' } });
   assert.deepEqual(r.proposed.map((p) => [p.job, p.warnings]), [['t', [GATING_SKIP]]]);
   assert.deepEqual(r.ciSkipped, []);
 });
 
-test('I2: an already-sourced suite gated on a job with its own if: is not offered ciSkipped', () => {
+test('an already-sourced suite gated on a job with its own if: is not offered ciSkipped', () => {
   const rows = rowsOf({ 'ci.yml': GATED_BY("    if: github.actor != 'x'\n") });
   assert.deepEqual(P({ tests: 'x', ci: { tests: { workflow: 'ci.yml', job: 't' } }, rows }).ciSkipped, []);
   assert.deepEqual(P({ tests: 'x', ci: { tests: { workflow: 'ci.yml', job: 't' } }, rows: rowsOf({ 'ci.yml': GATED_BY('') }) }).ciSkipped, ['tests']);
@@ -325,7 +296,7 @@ test('I2: an already-sourced suite gated on a job with its own if: is not offere
 // run and every verify against it would wait out waitSeconds — not proposed, a candidate.
 const OUTSIDE_NEEDS = "the job's if: reads an output of a job it does not wait on — not judged";
 
-test('ledger #157: an if: on the output of a job outside the job\'s own needs: is not proposed — a candidate, no ciSkipped (caller)', () => {
+test('an if: on the output of a job outside the job\'s own needs: is not proposed — a candidate, no ciSkipped (caller)', () => {
   const text = `on: pull_request\njobs:\n  c:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  d:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  t:\n    needs: c\n    if: needs.d.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm run check\n`;
   const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': text }), rootScripts: { check: 'vitest run' } });
   assert.deepEqual(r.proposed, []);
@@ -333,7 +304,7 @@ test('ledger #157: an if: on the output of a job outside the job\'s own needs: i
   assert.deepEqual(r.ciSkipped, []);
 });
 
-test('ledger #157: the same for a callee job\'s if: against the callee job\'s own needs:', () => {
+test('a callee job\'s if: on the output of a job outside the callee job\'s own needs: is not proposed either',() => {
   const callee = CALLEE('    steps:\n      - run: npm test\n').replace('    needs: detect-changes\n', '');
   const rows = rowsOf({ '_pr-validate.yml': callee, 'pr-validate.yml': CALLER });
   const r = P({ tests: 'node --test tests/', rows, rootScripts: SCRIPTS });
@@ -342,7 +313,7 @@ test('ledger #157: the same for a callee job\'s if: against the callee job\'s ow
   assert.deepEqual(r.ciSkipped, []);
 });
 
-test('M2: a draft read in a job the gating job needs is followed through needs: — not proposed, naming the job that reads it', () => {
+test('a draft read in a job the gating job needs is followed through needs: — not proposed, naming the job that reads it', () => {
   const text = "on: pull_request\njobs:\n  pre:\n    if: github.event.pull_request.draft == false\n    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  t:\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm run check\n";
   const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': text }), rootScripts: { check: 'vitest run' } });
   assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: "job pre reads the PR's draft flag and decides whether this job runs", candidates: ['t'] }]);
@@ -356,4 +327,11 @@ test('extraUnreadable comes first and counts for rule 2; several unreadable file
   assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: 'not judged: .github/workflows, .github/workflows/ci.yml was not read', candidates: [] }]);
   assert.equal(r.prWorkflows, 1);
   assert.equal(P({ tests: 'npm run x', extraUnreadable: [{ workflow: '.github/workflows', reason: 'r' }] }).notProposed[0].reason, 'not judged: .github/workflows was not read');
+});
+
+test('a suite named like an Object.prototype member (constructor) is proposed, not read as already sourced', () => {
+  const wf = 'on: pull_request\njobs:\n  verify:\n    runs-on: x\n    steps:\n      - run: npm run check\n';
+  const r = P({ tests: { constructor: 'npm run check' }, ci: {}, rows: rowsOf({ 'ci.yml': wf }) });
+  assert.deepEqual(r.proposed, [{ suite: 'constructor', workflow: 'ci.yml', job: 'verify', warnings: [] }]);
+  assert.deepEqual(r.notProposed, []);
 });

@@ -14,7 +14,9 @@
 // readDeclaration refuses), a --write or --apply the declaration path guard
 // refuses (.claude-tweaks resolving outside --root or a dangling symlink in
 // any writing mode; a verify-scope.json symlink under --apply, or one
-// resolving outside --root), and a --drift whose declaration is invalid;
+// resolving outside --root), and a --drift whose declaration is invalid or
+// resolves outside --root (.claude-tweaks or a verify-scope.json symlink
+// resolving outside: the guard's refusal on stderr, nothing read);
 // 2 malformed invocation (unknown flag, missing/malformed --root or --apply
 // value, --root not a directory, --drift combined with --write or --apply).
 // A verify-scope.json symlink resolving inside --root under a plain --write is
@@ -38,15 +40,20 @@
 // `warning: ci proposal skipped — {why}` and no proposal, exit 0, as for an
 // invalid existing declaration.
 // `--apply <ci,localRuns,ciSkipped>` writes the named proposals: with --write
-// and no file, into the created starter; with no --write, into the existing
-// file — adding a source for each suite that has none and each named key that
-// is absent, never changing or removing a value. The candidate is validated
+// and no file, into the created starter (a file another process creates first
+// is reported as `exists: … (left unchanged)` and `nothing to add`); into an
+// existing file, with or without --write, exactly as plain --apply — the same
+// path guard, additions, output and exit codes (an invalid existing
+// declaration exits 1) — adding a source for each suite that has none and each
+// named key that is absent, never changing or removing a value. What is added
+// is decided by ./lib/init/declaration-apply. The candidate is validated
 // with readDeclaration before any write, and written atomically in the file's
 // own indentation and trailing newline (`reformatted:` says when the original
 // was not in JSON.stringify form). `--json` adds `applied` and `reformatted`.
 // `--drift` reads the project's existing .claude-tweaks/verify-scope.json
 // (via readDeclaration) and reports its drift against the live workspace,
-// rather than proposing a fresh declaration: ok:false → its errors to
+// rather than proposing a fresh declaration: a declaration resolving outside
+// --root → the guard's refusal to stderr, exit 1; ok:false → its errors to
 // stderr, exit 1; missing → `no declaration at {path}`, exit 0; otherwise a
 // `drift: suites … not in workspace; packages … have no suite` line
 // (JSON: {declared, missingSuites, extraSuites, skipped, ci,
@@ -62,6 +69,7 @@ const { readDeclaration } = require('./lib/verify/declaration');
 const { readWorkflowSet, resolveDeclarationTarget } = require('./lib/init/ci-workflow-review');
 const { listCiJobs } = require('./lib/init/ci-source-jobs');
 const { proposeCiSources } = require('./lib/init/ci-source-proposal');
+const { mergeIntoExisting, starterApply, serializeLike } = require('./lib/init/declaration-apply');
 const { writeFileAtomic } = require('./lib/atomic-write');
 const { lstatType } = require('./lib/path-guard');
 const { oneLine } = require('./lib/init/one-line');
@@ -70,7 +78,6 @@ class UsageError extends Error {}
 
 const USAGE = 'usage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]';
 const APPLY_KEYS = ['ci', 'localRuns', 'ciSkipped'];
-const CI_DEPENDENT_KEYS = ['localRuns', 'ciSkipped'];
 
 function parseApply(value) {
   if (value === undefined || value.startsWith('--')) throw new UsageError(`--apply requires a comma list of ${APPLY_KEYS.join(', ')}`);
@@ -187,6 +194,12 @@ function ciBlock(ci) {
 }
 
 function runDrift(root, targetPath, json, d) {
+  // As plain proposal mode: a declaration resolving outside the root is never read.
+  const guard = resolveDeclarationTarget(root, { allowSymlinkLeaf: true });
+  if (!guard.ok && guard.outside) {
+    d.stderr(`init-verify-scope.js: ${oneLine(guard.error)}\n`);
+    return 1;
+  }
   const parsed = readDeclaration(targetPath);
   if (!parsed.ok) {
     printErrors(parsed.errors, d);
@@ -215,46 +228,26 @@ function runDrift(root, targetPath, json, d) {
   return 0;
 }
 
-// The keys of `named` that need a ci block the result does not have.
-function keysNeedingCi(named, hasCi) {
-  return hasCi ? [] : CI_DEPENDENT_KEYS.filter((k) => named.has(k));
-}
-
 function reportNeedsCi(keys, d) {
   for (const k of keys) d.stderr(`init-verify-scope.js: --apply ${k}: needs a ci block — nothing written\n`);
 }
 
-// --apply without --write: add the named proposals to the existing, valid file.
+// One printed line per addition; every repository-derived value goes through oneLine.
+function additionLine(a) {
+  return a.suite !== undefined ? `added ci.${oneLine(a.suite)}: ${oneLine(a.workflow)} / ${oneLine(a.job)}`
+    : `added ${a.id}: ${JSON.stringify(a.value)}`;
+}
+
+// --apply on an existing, valid file (with or without --write): add the named proposals to it.
 function applyToExisting(ctx, d) {
   const {
     targetPath, target, named, ci, workspace, json,
   } = ctx;
   const raw = JSON.parse(target.text);
-  const next = { ...raw };
-  const additions = [];
-  if (named.has('ci')) {
-    let nextCi = raw.ci;
-    for (const p of ci.proposed) {
-      if (nextCi && nextCi[p.suite]) continue;
-      nextCi = { ...(nextCi || {}), [p.suite]: { workflow: p.workflow, job: p.job } };
-      additions.push({ id: `ci.${p.suite}`, line: `added ci.${oneLine(p.suite)}: ${oneLine(p.workflow)} / ${oneLine(p.job)}` });
-    }
-    if (nextCi !== undefined) next.ci = nextCi;
-  }
-  const absent = (k) => named.has(k) && raw[k] === undefined;
-  const needing = keysNeedingCi(new Set(CI_DEPENDENT_KEYS.filter(absent)), next.ci !== undefined);
-  if (needing.length) { reportNeedsCi(needing, d); return 1; }
-  if (absent('localRuns')) { next.localRuns = 'on-request'; additions.push({ id: 'localRuns', line: 'added localRuns: "on-request"' }); }
-  if (absent('ciSkipped')) { next.ciSkipped = 'not-needed'; additions.push({ id: 'ciSkipped', line: 'added ciSkipped: "not-needed"' }); }
+  const { next, additions, needsCi } = mergeIntoExisting({ raw, named, proposed: ci.proposed });
+  if (needsCi.length) { reportNeedsCi(needsCi, d); return 1; }
 
-  const indentMatch = /^([ \t]+)\S/m.exec(target.text);
-  const indent = indentMatch ? indentMatch[1] : '  ';
-  // CRLF throughout keeps CRLF (body and trailing newline); mixed endings are written LF.
-  const crlf = target.text.includes('\r\n') && !/(^|[^\r])\n/.test(target.text);
-  const serialize = (value) => {
-    const body = JSON.stringify(value, null, indent);
-    return `${crlf ? body.replace(/\n/g, '\r\n') : body}${target.text.endsWith('\n') ? (crlf ? '\r\n' : '\n') : ''}`;
-  };
+  const serialize = serializeLike(target.text);
   const reformatted = additions.length > 0 && target.text !== serialize(raw);
   if (additions.length > 0) {
     const candidate = serialize(next);
@@ -276,7 +269,7 @@ function applyToExisting(ctx, d) {
       declaration: next, written: additions.length > 0, existed: true, path: targetPath, skipped, ci, applied: additions.map((a) => a.id), reformatted,
     })}\n`);
   } else {
-    for (const a of additions) d.stdout(`${a.line}\n`);
+    for (const a of additions) d.stdout(`${additionLine(a)}\n`);
     if (additions.length === 0) d.stdout('nothing to add\n');
     if (reformatted) d.stdout(`reformatted: ${targetPath} was not in JSON.stringify form\n`);
   }
@@ -338,15 +331,15 @@ function run(argv, deps = {}) {
   let existed = target.present;
   const existing = target.present && outside === null ? validateTarget(targetPath, target) : null;
 
-  if (named && !parsed.write) {
-    if (!target.present) {
-      d.stderr(`init-verify-scope.js: no declaration at ${targetPath} — pass --write to create it\n`);
-      return 1;
-    }
-    if (!existing.ok) {
-      printErrors(existing.errors, d);
-      return 1;
-    }
+  // --apply on an existing file goes the same way with or without --write.
+  const applyExisting = named !== null && target.present;
+  if (named && !target.present && !parsed.write) {
+    d.stderr(`init-verify-scope.js: no declaration at ${targetPath} — pass --write to create it\n`);
+    return 1;
+  }
+  if (applyExisting && !existing.ok) {
+    printErrors(existing.errors, d);
+    return 1;
   }
 
   // The proposal is judged against the existing declaration, else the composed starter.
@@ -359,7 +352,7 @@ function run(argv, deps = {}) {
     d.stderr(`warning: ci proposal skipped — ${target.present ? 'existing' : 'starter'} declaration invalid\n`);
   }
 
-  if (named && !parsed.write) {
+  if (applyExisting) {
     return applyToExisting({
       targetPath, target, named, ci, workspace, json: parsed.json,
     }, d);
@@ -373,13 +366,12 @@ function run(argv, deps = {}) {
         d.stderr('init-verify-scope.js: --apply: the starter declaration is invalid — nothing written\n');
         return 1;
       }
-      const sources = named.has('ci') ? Object.fromEntries(ci.proposed.map((p) => [p.suite, { workflow: p.workflow, job: p.job }])) : {};
-      const needing = keysNeedingCi(named, Object.keys(sources).length > 0);
-      if (needing.length) { reportNeedsCi(needing, d); return 1; }
+      const plan = starterApply({ named, proposed: ci.proposed });
+      if (plan.needsCi.length) { reportNeedsCi(plan.needsCi, d); return 1; }
       decl = composeStarter({
-        workspace, apply: { ci: sources, localRuns: named.has('localRuns'), ciSkipped: named.has('ciSkipped') },
+        workspace, apply: { ci: plan.sources, localRuns: named.has('localRuns'), ciSkipped: named.has('ciSkipped') },
       });
-      applied = [...Object.keys(sources).map((s) => `ci.${s}`), ...CI_DEPENDENT_KEYS.filter((k) => named.has(k))];
+      applied = plan.applied;
     }
     const text = `${JSON.stringify(decl, null, 2)}\n`;
     const check = readDeclaration(targetPath, { readFileSync: () => text });
