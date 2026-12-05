@@ -102,7 +102,7 @@ jobs:
             -f state=pending \
             -f context=macos-release-check \
             -f target_url="$RUN_URL" \
-            -f description="macOS full suite running"
+            -f description="macOS full and macos suites running"
 
   suite:
     name: full suite (macos-latest, node ${{ matrix.node }})
@@ -158,11 +158,12 @@ jobs:
         run: |
           # shell: bash runs with pipefail, so the step exits with npm's status, not tee's.
           npm test --silent -- --full | tee "$RUNNER_TEMP/suite.log"
-      # !cancelled() keeps this running after a failed whole-suite step, so both
-      # logs exist; no continue-on-error, so either failure turns the job red.
+      # Runs once the whole-suite step ran, pass or fail, so both logs exist; it
+      # never runs after a checkout or sha-check failure. No continue-on-error,
+      # so either failure turns the job red.
       - name: Run the macos suite
         id: macos
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         shell: bash
         run: |
           npm run test:macos --silent | tee "$RUNNER_TEMP/macos.log"
@@ -195,9 +196,9 @@ jobs:
           SUITE_OUTCOME: ${{ needs.suite.outputs.outcome }}
         run: |
           case "$SUITE_OUTCOME" in
-            success) state=success; desc="macOS full suite passed" ;;
-            failure) state=failure; desc="macOS full suite failed" ;;
-            *) state=error; desc="macOS full suite did not run to a verdict" ;;
+            success) state=success; desc="macOS full and macos suites passed" ;;
+            failure) state=failure; desc="a macOS suite failed (full or macos)" ;;
+            *) state=error; desc="macOS suites did not run to a verdict" ;;
           esac
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
             -f state="$state" \
