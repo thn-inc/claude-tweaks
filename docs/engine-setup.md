@@ -179,12 +179,16 @@ node tools/engine-sandbox-proof.js
 
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
-The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags aim it at a repository:
+With no flag, the proof runs the legs its verdict is judged on and nothing else. It does not run the repository's own tests. That default run is what a change to the sandbox or to a launch needs.
+
+The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags concern the repository's real affected command, which runs only when one of them is given:
 
 - `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
 - `--ref {commit}`: the commit to clone; default the source's HEAD.
 - `--install {command}`: the install command to run before `--affected`, as a card's `tests.install` would.
 - `--real-only`: skip the attempt legs and run only the real launches.
+- `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
+- `--affected {command}`: the same, with this command in place of the card's.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 
@@ -211,7 +215,7 @@ Two residuals follow from that sandbox, and the proof does not remove them. Firs
 
 The store and home are per Test step because a shared pair can be altered by a build script in a way pnpm does not detect. Measured on 2026-12-04 with pnpm 12.21.0: changing a file under the store's `v11/files/` was detected (pnpm refetched it); changing the same package's copy under `v11/dir-clone-cache/` was not (a fresh clone's `node_modules` got the altered file); and changing the pinned pnpm's own files under the package manager home was not (pnpm does not verify its own copy, and every later install and test command runs it).
 
-Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Run the install leg of the sandbox proof above against a repository before relying on one.
+Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Before relying on one, run that repository's install and affected command through the sandbox proof: `node tools/engine-sandbox-proof.js --real-only --repo {clone} --ref {commit} --install "{tests.install}" --affected "{tests.affected}"` (`docs/journeys/give-the-engines-test-step-a-repositorys-dependencies-6478.md`).
 
 ## The account each worker runs under
 
@@ -237,7 +241,7 @@ The steps in order. Each can be checked before the next.
 6. No engine is running and no item is held.
 7. `engine identity hub`. It names the repositories on the list.
 8. `engine status` a minute later: one line per repository, each with a token or with what to do.
-9. `engine check` in each checkout.
+9. `engine check` in each checkout. On a private repository whose owner's plan has no rulesets, GitHub refuses the rules reads with a 403 that names the upgrade. `engine check` then prints both "may" lines as `the plan allows no rulesets on this repository` and ok, since no rule there can refuse the engine. The same 403 on a public repository, or any other 403, still prints `could not be read`.
 10. The identity proof, against the scratch repository (`node tools/engine-identity-proof.js`, below).
 11. One named item, `engine once #N`, through to its merge. This is the proof for a branch whose rules could not be read.
 12. `engine: on` on the card, and the loop is started.
@@ -253,7 +257,7 @@ It writes to GitHub for real, so it starts only in a scratch repository. Make on
 - Private, enrolled on the hub, and on the engine's list (type `engine check` in its checkout).
 - An empty file `.engine-scratch` at the root of the default branch. It is how the repository says it is a scratch one.
 - The project card absent, or saying `engine: off`. An engine that is on would take the proof's issue.
-- One branch ruleset on the default branch (any rule, for example a rule that blocks force pushes). Without one the proof has no ruleset to read, and prints that read as `answered 404 (no ruleset on the default branch)`: GitHub answered, but nothing was proved, so the call is not counted ok. The proof is still green.
+- One branch ruleset on the default branch (any rule, for example a rule that blocks force pushes). Without one the proof has no ruleset to read, and prints that read as `answered 404 (no ruleset on the default branch)`: GitHub answered, but nothing was proved, so the call is not counted ok. The proof is still green. If the owner's plan has no rulesets, the repository cannot hold one: the proof prints the rules line as `1/3 ok, 2 answered 403 (the plan allows no rulesets on this repository)`, and is still green.
 - One workflow, `.github/workflows/engine-scratch.yml`, on the default branch, whose job is named `scratch` and fails when the pushed commit holds a file `engine-scratch-fail`. The proof pushes one branch with that file and one without, and reads the failing job's result and output. A minimal example:
 
 ```yaml
@@ -294,7 +298,7 @@ github: example-app[bot] · token from the hub · good for 60 min
 identity proof: green
 ```
 
-`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; each line says why. A person with no collaborator role is an answer too, and counts ok. The sample above is the fake GitHub's, which has no ruleset: a scratch repository prepared as above, with its one branch ruleset, prints `3/3 ok` on the rules line.
+`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; each line says why. A person with no collaborator role is an answer too, and counts ok. The sample above is the fake GitHub's, which has no ruleset: a scratch repository prepared as above, with its one branch ruleset, prints `3/3 ok` on the rules line. On a private scratch repository whose owner's plan has no rulesets, GitHub answers the rules read and the ruleset read with a 403 that names the upgrade; the proof counts both as `answered 403`, leaves them out of `{ok}`, and says why on the line. The same 403 on a public repository, or any other 403, is a refusal and fails the group.
 
 A call GitHub refuses is named, with what GitHub says it needs, and the proof goes on with the next group:
 

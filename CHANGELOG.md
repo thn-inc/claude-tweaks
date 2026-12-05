@@ -53,6 +53,46 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.187.0](https://github.com/thn-inc/claude-tweaks/compare/v6.186.0...v6.187.0) (2026-12-05)
+
+
+### Features
+
+* engine Test step: a failure that main shows in the same… ([#6572](https://github.com/thn-inc/claude-tweaks/issues/6572)) ([e240fe1](https://github.com/thn-inc/claude-tweaks/commit/e240fe1d4b6ab5828b2ff47276015c4cef7fb578))
+* Give the engine's Test step the repository's dependencies ([#6478](https://github.com/thn-inc/claude-tweaks/issues/6478)) ([0630711](https://github.com/thn-inc/claude-tweaks/commit/0630711273393656b733369962cf675423e93e84))
+* verify.js CI source: take a CI job skipped as not needed… ([#6607](https://github.com/thn-inc/claude-tweaks/issues/6607)) ([aeab601](https://github.com/thn-inc/claude-tweaks/commit/aeab601cb5993ae4f8024c77176b462e0c5016a2))
+
+
+### Bug Fixes
+
+* engine answers: an answer left on the issue is carried… ([#6573](https://github.com/thn-inc/claude-tweaks/issues/6573)) ([f3c6be4](https://github.com/thn-inc/claude-tweaks/commit/f3c6be491870af25cbf9c74b079d449000ca13fb))
+* engine answers: the question's own description of an… ([#6575](https://github.com/thn-inc/claude-tweaks/issues/6575)) ([7f639b2](https://github.com/thn-inc/claude-tweaks/commit/7f639b2cb4ede06973bd6ee843209176d05c4486))
+* engine Build brief: the worker is not told what Bash runs… ([#6583](https://github.com/thn-inc/claude-tweaks/issues/6583)) ([5653b71](https://github.com/thn-inc/claude-tweaks/commit/5653b71cbc4da0ef669ecee876a3e3b222ef036e))
+* engine check fails on a private repository whose plan… ([#6619](https://github.com/thn-inc/claude-tweaks/issues/6619)) ([66befa3](https://github.com/thn-inc/claude-tweaks/commit/66befa396c6385f97c959a35e8ed15dd407622af))
+* engine holds: a question's marker repeats when an item is… ([#6574](https://github.com/thn-inc/claude-tweaks/issues/6574)) ([f593594](https://github.com/thn-inc/claude-tweaks/commit/f593594e2ac96f38d8df86ada78b1fd26d73612f))
+* engine Test step: the worker is handed the last 20,000… ([#6582](https://github.com/thn-inc/claude-tweaks/issues/6582)) ([8de126e](https://github.com/thn-inc/claude-tweaks/commit/8de126e9bacb16b3b031a62e70efce44e8893b0d))
+* Five engine tests fail when the temporary folder's path… ([#6564](https://github.com/thn-inc/claude-tweaks/issues/6564)) ([864412c](https://github.com/thn-inc/claude-tweaks/commit/864412cbb34e2ea22cc41095da565c67aa0d5953))
+* Four tests assume the temporary folder has no… ([#6570](https://github.com/thn-inc/claude-tweaks/issues/6570)) ([f0958d2](https://github.com/thn-inc/claude-tweaks/commit/f0958d248f3d95f7ebc0a6ad1761aa641f940ece))
+* Lost-cwd trail seed may count the engine folder's… ([#6577](https://github.com/thn-inc/claude-tweaks/issues/6577)) ([6f9811a](https://github.com/thn-inc/claude-tweaks/commit/6f9811a56404e6eb9987e192a0dc96ded81711b7))
+* Make engine status report the running loop's account-pick… ([#6561](https://github.com/thn-inc/claude-tweaks/issues/6561)) ([73d4171](https://github.com/thn-inc/claude-tweaks/commit/73d41713b3d9879c763e551299a38e63026adf8a))
+* The engine refuses every GitHub token file on Windows, so… ([#6560](https://github.com/thn-inc/claude-tweaks/issues/6560)) ([628d416](https://github.com/thn-inc/claude-tweaks/commit/628d416b01f2a75bccf2a5f9c8e3e73bb301eb25))
+
+### Highlights
+* `engine check` passes on a private repository whose owner's plan has no branch rules, instead of failing on a rules read GitHub refuses.
+* verify.js no longer runs a suite on your machine when the project's CI skipped it as not needed for the change, once the project sets `"ciSkipped": "not-needed"` in `.claude-tweaks/verify-scope.json`; a skipped CI job is now reported as skipped (and as skipped on a draft) instead of as a missing job.
+* Stop sending an engine item back to Build when main's own tests fail on the machine: the engine now tests the base the same way, waits for the setup to be fixed instead of counting a trip, and brings the item up to date with main before it tests it again.
+* The engine can now install a repository's dependencies, from the npm registry only, before its Test step, so a pnpm workspace tested with Vitest can switch the engine on.
+* The engine now hands a Build worker the failing tests from a failed test run, instead of only the last 20,000 characters of the run's output.
+* Fix `engine status` and `engine check` so they report how the running engine picks accounts instead of guessing from the terminal's own PATH.
+* Post a new question for every engine hold when an item is admitted again, instead of silently reusing an earlier admission's question and its old answers.
+* Told the engine's Build worker which commands it may run and that the Test step runs the tests after it, so a finished change no longer stops as partial
+* Carry out the newest /answer when several wait on an engine question, and tell each older one that a later answer replaced it.
+* Fixed the pipeline shadow guard denying a command inside an engine worker because the engine folder's own .claude-tweaks segment counted toward the lost-cwd trail.
+* Stop `engine status` on Windows from reporting every GitHub token file as readable by other users.
+* Refuse an `/answer change` or `/answer take-out` whose note is only the question's own description of that answer, or the `<note>` placeholder, so a line copied from the question is no longer handed to Build as an instruction.
+* Fixed four tests that failed when the temporary folder sat under a `.claude-tweaks` folder, which made the engine's Test step fail every item.
+* Fixed five engine tests that failed when the temporary folder's path was long, which made the engine's Test step fail every item on such a machine.
+
 ## [6.186.0](https://github.com/thn-inc/claude-tweaks/compare/v6.185.0...v6.186.0) (2026-12-04)
 
 
