@@ -294,3 +294,5 @@ Plan at specify: on
 - 2026-12-05 — filing, red-team: the checkout-writing part may add the smallest seam to code a test drives when the test alone cannot redirect a write — by: model
 - 2026-12-05 — filed: parent thn-inc/claude-tweaks#6642 with the parts #6643, #6644, #6645, #6646, #6647 and #6648, linked with the five approved blockers — by: model
 - 2026-12-05 — #6606, the record the order was designed from, is closed as superseded by #6642 and its parts; the design folder goes to main through a pull request — by: maintainer
+- 2026-12-05 — plan-at-specify restored after filing — by: model
+- 2026-12-05 — The parts are planned after the design folder is on main, under the `plan-at-specify: on` resolution taken at filing, because the planners read a checkout of main and the parts cite the storyboard; #6644 takes the pipeline's plan-less lane and is not planned — by: model
