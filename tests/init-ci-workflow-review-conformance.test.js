@@ -336,9 +336,10 @@ function assertStep066(text) {
   ]);
 }
 
-// Each offer's whole command, so a row whose command lost its key (`--apply {key}`) or its CLI fails.
+// Each offer's whole command, so a row whose command lost its key (`--apply {key}`) or its CLI, or
+// that gives a key only as an `--apply {key}` fragment, fails.
 const APPLY_CMD = 'node "${CLAUDE_PLUGIN_ROOT}/bin/init-verify-scope.js" --root . --apply ';
-const DRIFT_COMMANDS = [`${APPLY_CMD}ci`, '`--apply localRuns`', '`--apply ciSkipped`'];
+const DRIFT_COMMANDS = ['ci', 'localRuns', 'ciSkipped'].map((key) => `\`${APPLY_CMD}${key}\``);
 
 function assertDriftRow(text) {
   assertIncludesAll(text, [...FOUR_LINES, 'do not count toward Phase 1u.6\'s Total drift count', 'ciWithoutLocalRuns', ...DRIFT_COMMANDS]);
