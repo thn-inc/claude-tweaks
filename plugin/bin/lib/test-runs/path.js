@@ -150,7 +150,8 @@ function tryGit(git, args) {
 }
 
 // Starts `command` with inherited stdio and returns { code, spawnError, forwarded }; listeners are
-// registered before the start and always removed. Forwards SIGINT/SIGTERM/SIGHUP (and SIGQUIT off win32) to the child.
+// registered before the start and always removed. Forwards SIGINT/SIGTERM/SIGHUP (and SIGQUIT off
+// win32) to the child.
 // On POSIX the child leads its own process group and a signal goes to the whole group, so the
 // `( ... )` subshell and the runner stop with the shell; elsewhere, or when the group kill throws
 // (ESRCH), the signal goes to the child alone.
@@ -226,7 +227,8 @@ async function runTestPath({ words, deps }) {
   const commonDir = commonOut === null ? null : path.resolve(cwd, commonOut);
   const command = words.join(' ');
 
-  // The declaration alone decides the held-slot bypass, so the file list and the cost log are read after it.
+  // The declaration alone decides the held-slot bypass, so the file list and the cost log are read
+  // after it.
   const declared = root === null ? { status: 'no-declaration' } : readTestRuns(root, { fs: fsImpl });
   const matched = declared.status === 'declared' && matchCommand(declared.commands, words) !== null;
 

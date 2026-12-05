@@ -438,6 +438,19 @@ test('M5: a held slot reads neither the test file list nor the cost log', async 
   } finally { cleanup(fx); }
 });
 
+test('a held slot with an undeclared command still answers not-declared and starts nothing', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['touch', fx.marker], { env: { CT_TEST_SUITE_SLOT_HELD: '1' } });
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(
+      r.stdout,
+      `test-run: \`touch ${fx.marker}\` is not a declared test command in ${fx.root} (testRuns in its verify-scope.json).\ntest-run: nothing ran (exit 2).\n`,
+    );
+    assert.equal(fs.existsSync(fx.marker), false);
+  } finally { cleanup(fx); }
+});
+
 test('M6: a SIGQUIT to the entry is forwarded to the child group, which records exit code 131', POSIX, async () => {
   const fx = makeFixture();
   try {
