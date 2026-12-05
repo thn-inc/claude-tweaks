@@ -5,6 +5,7 @@ files:
   - plugin/bin/pr-resume-line.js
   - plugin/bin/stale-claim-pr.js
   - plugin/bin/lib/hooks/run-dir-resolve.js
+  - plugin/bin/lib/run-dir-guard.js
   - plugin/skills/_shared/run-dir-resolution.md
   - plugin/skills/_shared/pipeline-run-dir.md
   - plugin/skills/flow/SKILL.md
@@ -38,7 +39,7 @@ files:
 - **URL:** —
 - **Action:** The maintainer pastes the Resume line into a session. Flow's Step 1 first replaces the relative value with `$RUN_ROOT/{value}` (`hooks.js resolve-run-dir --root-only`), so every later `--run "$PIPELINE_RUN_DIR"` — Step 2.8's claim, Step 3's preflight pack, each child skill — names the main checkout's run dir. The Node resolver and the shell snippet anchor the same form the same way, refusing `..` escapes out of `pipelines/`.
 - **Should feel:** Identical to pasting an absolute line on one's own machine — `Resuming existing run directory: {path}` and the pipeline carries on.
-- **Should understand:** A same-named shadow directory inside the linked worktree is never adopted, and a refused relative value is never re-read against the cwd ([IL-127]).
+- **Should understand:** A same-named shadow directory inside the linked worktree is never adopted, and a refused relative value is never re-read against the cwd ([IL-127]). Which values count as the anchored form is one predicate, `isRepoRelativeRunDir` in `bin/lib/run-dir-guard.js`, shared by this resolver and step 2's readers.
 - **Red flags:** A new run directory minted when the pasted run exists in the main checkout; `shadow-env` on a correctly pasted relative line; decisions logged into a worktree copy.
 
 ### 4. An older PR still resumes — expand-contract in `RESUME_LINE_RE`
