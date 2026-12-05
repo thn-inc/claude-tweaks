@@ -173,7 +173,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   const startTree = workspace.headTree(at(s));
   return tripBack(s, cp, {
     reason: 'ci-red', where: CI, tryNo: 1, startTree, added: [],
-    material: () => ({ ...materialOf(s, cp), 'failing-output': output.slice(-outputMax(s)) }),
+    material: () => ({ ...materialOf(s, cp), 'failing-output': output }),
     patch: { pr: null, ciOnMain: null, allowed: null },
   });
 }
