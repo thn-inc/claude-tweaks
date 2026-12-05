@@ -1,4 +1,4 @@
-The machine-wide suite slot `verify.js` queues for before it runs checks (#5119) — the two lanes, how many slots a project gets, what a held slot sets for its children, and how to size it. Read when a run prints `waiting for a test-suite slot`, a report carries `slot`, or a project wants more than one slot.
+The machine-wide suite slot `verify.js` queues for before it runs checks (#5119) — the three lanes, how many slots a project gets, what a held slot sets for its children, and how to size it. Read when a run prints `waiting for a test-suite slot`, a report carries `slot`, or a project wants more than one slot.
 
 # Suite slots
 
@@ -9,17 +9,18 @@ Several sessions on one machine each running a full suite at once is the cost th
 | Lane | A run queues in it when |
 |------|-------------------------|
 | full | any local suite runs its full command: a `--cmd`, or a declared suite command not listed in `subsetLaneSuites` |
-| subset | every local suite runs an impact-subset or tool-scoped command, or only `types`/`lint` run, or a declared suite listed in `subsetLaneSuites` runs its own command |
+| subset | every local suite runs an impact-subset of 5 or more files or a tool-scoped command, or only `types`/`lint` run |
+| quick | every local suite is a `subsetLaneSuites` suite running its declared command, or runs the impact-subset command with at most 4 test files |
 
-- `subsetLaneSuites` (a top-level declaration key: an array of declared suite names, never `impact.suite`) marks small declared suites that should not queue behind whole-suite runs; a `--cmd` under a listed name still takes the full lane; `report.json`'s `slot.lane` reports the lane chosen.
-- A CI-answered suite (`ci-source.md`) takes no slot while CI answers it. If it fails, its local flaky retry takes a subset-lane slot, and only when a retry actually spawns. A run whose every suite CI answers, with no local retry, takes no slot, and neither does a run with no local check.
+- `subsetLaneSuites` (a top-level declaration key: an array of declared suite names, never `impact.suite`) marks small declared suites that should not queue behind whole-suite runs. A listed suite running its own command takes the quick lane and is trusted to be small on the project's declaration, with no file limit; a `--cmd` under a listed name still takes the full lane. `report.json`'s `slot.lane` reports the lane chosen. A run mixing a quick-eligible check with `types`/`lint` or a tool-scoped command queues in subset, and so does a listed suite beside an impact subset of 5 or more files.
+- A CI-answered suite (`ci-source.md`) takes no slot while CI answers it. If it fails, its local flaky retry takes a quick-lane slot when it names at most 4 files, else a subset-lane slot, and only when a retry actually spawns. A run whose every suite CI answers, with no local retry, takes no slot, and neither does a run with no local check.
 - Under `localRuns: "on-request"` (`ci-source.md`) a CI-declared suite runs here only with `--local`. A run that exits 3 has taken no slot.
 - `--baseline` adjudication always takes its own full-lane slot, after the checks' slot is released, and only once a rerun will actually spawn: an adjudication refused before any rerun (no `--baseline-cmd` for a failing check, an unparseable log, no failing file present at base) takes none. Its reruns and its base-side full run queue behind every other full-lane holder.
 - A nested `verify.js` (inheriting `CT_TEST_SUITE_SLOT_HELD=1`) takes no slot, so it never waits on its parent; neither does any other runner that honors that variable.
 
 ## How many slots
 
-The slot count, applied to both lanes, is the first of:
+The slot count, applied to all three lanes, is the first of:
 
 1. `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json`
 2. the `verify-suite-slots` policy key (`_shared/policy-schema.md`), passed by the caller as `--default-suite-slots {n}`
@@ -33,11 +34,11 @@ The two newer keys govern `--baseline` adjudication, not the slot lock. `reruns`
 
 A reader that knows the `concurrency` block but predates these keys rejects the whole declaration over either key, so every machine and cloud sandbox running the project's `verify.js` must be on a release that documents them before the project commits either key.
 
-`verify.js` ignores the `CT_TEST_SUITE_SLOTS` and `CT_TEST_SUBSET_SLOTS` environment variables (the count knobs of the claude-tweaks repo's own maintainer test runner): its count comes only from the declaration, the flag or 1.
+`verify.js` ignores the `CT_TEST_SUITE_SLOTS`, `CT_TEST_SUBSET_SLOTS` and `CT_TEST_QUICK_SLOTS` environment variables (the count knobs of the claude-tweaks repo's own maintainer test runner): its count comes only from the declaration, the flag or 1.
 
 ## The lock
 
-The lock dir is `CT_TEST_SUITE_SLOT_DIR`, else `<os tmpdir>/ct-test-suite-slots`, one per machine: every project's `verify.js` runs queue in it together. A waiting run prints one stderr line, `verify.js [{lane} lane]: waiting for a test-suite slot — held by pid …` when a slot's holder blocks it, or `… — queued behind pid {n} (cwd …) since …` when an earlier waiter's ticket does, naming that process and ending with how to raise the limit (only `concurrency.suiteSlots` when the declaration set the count, since the policy key loses to it). A dead holder's slot is reclaimed.
+The lock dir is `CT_TEST_SUITE_SLOT_DIR`, else `<os tmpdir>/ct-test-suite-slots`, one per machine: every project's `verify.js` runs queue in it together. The full lane is the directory itself, the subset and quick lanes its `subset/` and `quick/` subdirectories. Every run that takes a slot also appends `queued`, `acquired` and `released` lines to the wait log, `waits/<YYYY-MM-DD>.jsonl` (UTC day) under it, and day files older than 14 days are removed; `node tools/slot-waits.js` (a claude-tweaks maintainer tool) summarizes it per lane. A waiting run prints one stderr line, `verify.js [{lane} lane]: waiting for a test-suite slot — held by pid …` when a slot's holder blocks it, or `… — queued behind pid {n} (cwd …) since …` when an earlier waiter's ticket does, naming that process and ending with how to raise the limit (only `concurrency.suiteSlots` when the declaration set the count, since the policy key loses to it). A dead holder's slot is reclaimed.
 
 The wait counts against the calling tool's timeout: with fewer slots than concurrent sessions, a run can queue behind several full suites before its checks start. `verification.md`'s Foreground rule says which timeout to set and how to read a call that comes back queued.
 
@@ -60,7 +61,7 @@ pytest -n ${CT_TEST_WORKERS:-4}
 
 On SIGINT, SIGTERM or SIGHUP while holding a slot, `verify.js` sends that signal to each running check's process group and waits up to 5 seconds for them to exit, so a test runner's own teardown (containers, temp databases, worker shutdown) runs. The wait ends as soon as every group has exited (on Linux a group whose processes are all exited but not yet reaped counts as exited), and it prints one stderr line when it starts. A check's output, teardown output included, goes straight to its log file, never through a pipe, so no amount of it stalls the check during the wait. For the same reason a background process a check leaves running does not keep `verify.js` waiting, and whatever it writes after the check exits is not part of the run's result. `verify.js` then kills each tree still alive, frees the slot and exits 128 plus the signal number (130, 143, 129). During `--baseline` adjudication, adjudication's own handler also runs: it removes its scratch worktree and exits with the same code, and the slot is freed only after that removal. On Windows there is no signal to forward, so each tree is killed at once. While a slot is held each local check runs in its own session (setsid: its own process group and no controlling terminal), so a terminal's Ctrl-C reaches only `verify.js`, which forwards it, and a check that opens `/dev/tty` gets no terminal. Known limit: a SIGKILL sent to `verify.js`'s own process group does not reach a running check, so the orphaned check keeps running while its slot is reclaimed as a dead holder's.
 
-`report.json` records the checks' slot as `slot`, the adjudication's as `baselineAdjudicated.slot`, and a CI-answered suite's local retry hold as that check's `checks.{suite}.retrySlot`: `{lane, index, waitedMs, slots, source}`, where `source` is `declaration`, `flag` or `default`. A run that took no slot has no `slot` field, and a check whose retry took none has no `retrySlot`.
+`report.json` records the checks' slot as `slot`, the adjudication's as `baselineAdjudicated.slot`, and a CI-answered suite's local retry hold as that check's `checks.{suite}.retrySlot`: `{lane, index, waitedMs, slots, source}`, where `lane` is `full`, `subset` or `quick` and `source` is `declaration`, `flag` or `default`. `lane` is an open set: a reader must accept a lane name it does not know. A run that took no slot has no `slot` field, and a check whose retry took none has no `retrySlot`.
 
 ## Sizing
 

@@ -180,7 +180,7 @@ test('selects the subset (AC1.1 report shape)', async () => {
   assert.strictEqual(stamp.fullSha, r.base, 'the merge-base anchors the stamp');
 });
 
-test('AC4.1: a run whose only suite runs its impact subset takes the subset lane and never waits behind a held full-lane slot (#5119)', async () => {
+test('AC4.1: a run whose only suite runs a 1-file impact subset takes the quick lane and never waits behind a held full-lane slot (#5119, #5761)', async () => {
   const r = impactRepo();
   writeMap(r);
   commitFile(r, 'src/x.js', 'x2\n');
@@ -192,13 +192,13 @@ test('AC4.1: a run whose only suite runs its impact subset takes the subset lane
   assert.strictEqual(run.code, 0, run.stderr + run.stdout);
   assert.strictEqual(r.marker(), 'tests/a.test.js\n', 'the subset command ran');
   const { waitedMs, ...slot } = r.report().slot;
-  assert.deepStrictEqual(slot, { lane: 'subset', index: 0, slots: 1, source: 'default' });
+  assert.deepStrictEqual(slot, { lane: 'quick', index: 0, slots: 1, source: 'default' });
   assert.ok(Number.isInteger(waitedMs));
   assert.doesNotMatch(run.stderr, /waiting for a test-suite slot/);
   assert.ok(fs.existsSync(fullLock), 'the full-lane holder is untouched');
 });
 
-test('AC2.1: an impact subset plus a listed declared suite takes the subset lane (#5368)', async () => {
+test('AC2.1: a 1-file impact subset plus a listed declared suite takes the quick lane (#5368, #5761)', async () => {
   const smallMarker = path.join(tmpDir('verify-impact-small-'), 'small');
   const small = `node -e "require('fs').writeFileSync(process.argv[1], '1')" "${smallMarker}"`;
   const r = impactRepo(declOf({}, {
@@ -215,6 +215,94 @@ test('AC2.1: an impact subset plus a listed declared suite takes the subset lane
   assert.strictEqual(run.code, 0, run.stderr + run.stdout);
   assert.strictEqual(r.marker(), 'tests/a.test.js\n', 'the impact subset ran');
   assert.ok(fs.existsSync(smallMarker), 'the listed suite ran its own command');
+  assert.strictEqual(r.report().slot.lane, 'quick');
+});
+
+// #5761: a repo whose map has `n` tests reading src/x.js, beside a listed `small` suite that
+// docs/** selects. Returns the repo and the marker the listed suite writes.
+function quickLaneRepo(n) {
+  const smallMarker = path.join(tmpDir('verify-impact-small-'), 'small');
+  const small = `node -e "require('fs').writeFileSync(process.argv[1], '1')" "${smallMarker}"`;
+  const testFiles = Array.from({ length: n }, (_, i) => `tests/t${i}.test.js`);
+  const r = impactRepo(declOf({}, {
+    checks: { tests: { tests: 'node scripts/full.js', small } },
+    subsetLaneSuites: ['small'],
+    rules: [{ match: 'docs/**', suites: ['small'], static: false }, ...RULES],
+  }), Object.fromEntries(testFiles.map((f) => [f, `${f}\n`])));
+  fs.writeFileSync(path.join(r.gitDir, DEFAULT_MAP_NAME), mapJson(r.base, {
+    tests: {
+      'tests/a.test.js': { f: ['src/y.js'] }, 'tests/b.test.js': { f: ['src/y.js'] },
+      ...Object.fromEntries(testFiles.map((f) => [f, { f: ['src/x.js'] }])),
+    },
+  }));
+  return { r, smallMarker, testFiles };
+}
+// The wait log's lines under the slot dir, parsed, in file order.
+function waitLines(slotDir) {
+  const waits = path.join(slotDir, 'waits');
+  return fs.readdirSync(waits).sort().flatMap((name) => fs.readFileSync(path.join(waits, name), 'utf8').trim().split('\n').map((l) => JSON.parse(l)));
+}
+function queuedLine(slotDir) {
+  const queued = waitLines(slotDir).filter((l) => l.event === 'queued');
+  assert.strictEqual(queued.length, 1, JSON.stringify(queued));
+  return queued[0];
+}
+async function quickLaneRun(n, { docs, src }) {
+  const { r, smallMarker } = quickLaneRepo(n);
+  if (src) commitFile(r, 'src/x.js', 'x2\n');
+  if (docs) {
+    fs.mkdirSync(path.join(r.repo, 'docs'));
+    commitFile(r, 'docs/n.md', 'n\n');
+  }
+  const slotDir = tmpDir('verify-impact-slots-');
+  const run = await runCli(ARGS, r.repo, { env: slotEnv(slotDir), timeout: 60000, killSignal: 'SIGKILL' });
+  assert.strictEqual(run.code, 0, run.stderr + run.stdout);
+  return { r, run, slotDir, smallMarker };
+}
+
+test('#5761 AC10.1: a run whose only local check is a listed suite\'s declared command reports quick', async () => {
+  const { r, slotDir, smallMarker } = await quickLaneRun(4, { docs: true, src: false });
+  assert.ok(fs.existsSync(smallMarker), 'the listed suite ran');
+  assert.strictEqual(fs.existsSync(path.join(r.gitDir, 'impact-marker')), false, 'no tests suite ran');
+  assert.strictEqual(r.report().slot.lane, 'quick');
+  const queued = queuedLine(slotDir);
+  assert.strictEqual(queued.lane, 'quick');
+  assert.strictEqual(queued.files, null, 'a listed suite carries no file count');
+  assert.strictEqual(queued.tool, 'verify.js');
+});
+
+test('#5761 AC10.2: an impact subset of 4 files reports quick', async () => {
+  const { r, slotDir, smallMarker } = await quickLaneRun(4, { docs: false, src: true });
+  assert.strictEqual(fs.existsSync(smallMarker), false, 'the listed suite did not run');
+  assert.strictEqual(r.report().scope.impact.selected, 4);
+  assert.strictEqual(r.report().slot.lane, 'quick');
+  const queued = queuedLine(slotDir);
+  assert.strictEqual(queued.files, 4);
+  assert.strictEqual(queued.tool, 'verify.js');
+  assert.strictEqual(queued.lane, 'quick');
+});
+
+test('#5761 AC10.3: a listed suite plus a 4-file impact subset reports quick', async () => {
+  const { r, slotDir, smallMarker } = await quickLaneRun(4, { docs: true, src: true });
+  assert.ok(fs.existsSync(smallMarker), 'the listed suite ran');
+  assert.strictEqual(r.report().scope.impact.selected, 4);
+  assert.strictEqual(r.report().slot.lane, 'quick');
+  assert.strictEqual(queuedLine(slotDir).files, null, 'two local checks: no single file count');
+});
+
+test('#5761 AC11.1: an impact subset of 5 files reports subset', async () => {
+  const { r, slotDir } = await quickLaneRun(5, { docs: false, src: true });
+  assert.strictEqual(r.report().scope.impact.selected, 5);
+  assert.strictEqual(r.report().slot.lane, 'subset');
+  const queued = queuedLine(slotDir);
+  assert.strictEqual(queued.lane, 'subset');
+  assert.strictEqual(queued.files, 5);
+});
+
+test('#5761 AC11.4: a listed suite beside a 5-file impact subset reports subset', async () => {
+  const { r, smallMarker } = await quickLaneRun(5, { docs: true, src: true });
+  assert.ok(fs.existsSync(smallMarker), 'the listed suite ran');
+  assert.strictEqual(r.report().scope.impact.selected, 5);
   assert.strictEqual(r.report().slot.lane, 'subset');
 });
 
