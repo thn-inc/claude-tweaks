@@ -1,0 +1,591 @@
+{
+  "note": "Captured live on 2026-12-05 (#6658 Task 5 probe) from thn-inc/claude-tweaks PR #6657, head 29a25a55585c5488771d7568038324732dfff477, with its CI in progress. gh = gh pr view / gh run list answers; rest = gh api answers. Values are as captured; nested objects no reader reads were dropped (see trimmed).",
+  "trimmed": [
+    "rest.pull: user, body, _links, head.repo, head.user, base.repo, base.user",
+    "rest.checkRuns.check_runs[]: app",
+    "rest.status: repository",
+    "rest.runs.workflow_runs[]: repository, head_repository, actor, triggering_actor, head_commit"
+  ],
+  "pr": 6657,
+  "repo": "thn-inc/claude-tweaks",
+  "capturedAt": "2026-12-05T13:27:03.902Z",
+  "head": "29a25a55585c5488771d7568038324732dfff477",
+  "gh": {
+    "prView": {
+      "baseRefName": "main",
+      "createdAt": "2026-12-05T10:45:20Z",
+      "headRefOid": "29a25a55585c5488771d7568038324732dfff477",
+      "isDraft": true,
+      "mergeStateStatus": "UNSTABLE",
+      "mergeable": "MERGEABLE",
+      "state": "OPEN",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "completedAt": "0001-01-01T00:00:00Z",
+          "conclusion": "",
+          "detailsUrl": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018453",
+          "name": "shard 1/4",
+          "startedAt": "2026-12-05T13:24:40Z",
+          "status": "IN_PROGRESS",
+          "workflowName": "test"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-12-05T13:24:58Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781/job/145689006177",
+          "name": "label-fix-branch",
+          "startedAt": "2026-12-05T13:24:37Z",
+          "status": "COMPLETED",
+          "workflowName": "Track issue fixes across branches"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "0001-01-01T00:00:00Z",
+          "conclusion": "",
+          "detailsUrl": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018577",
+          "name": "shard 2/4",
+          "startedAt": "2026-12-05T13:24:40Z",
+          "status": "IN_PROGRESS",
+          "workflowName": "test"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "0001-01-01T00:00:00Z",
+          "conclusion": "",
+          "detailsUrl": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018444",
+          "name": "shard 3/4",
+          "startedAt": "2026-12-05T13:24:40Z",
+          "status": "IN_PROGRESS",
+          "workflowName": "test"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-12-05T13:26:58Z",
+          "conclusion": "SUCCESS",
+          "detailsUrl": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018230",
+          "name": "shard 4/4",
+          "startedAt": "2026-12-05T13:24:40Z",
+          "status": "COMPLETED",
+          "workflowName": "test"
+        },
+        {
+          "__typename": "CheckRun",
+          "completedAt": "2026-12-05T13:24:36Z",
+          "conclusion": "SKIPPED",
+          "detailsUrl": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781/job/145689007388",
+          "name": "cleanup-fix-labels",
+          "startedAt": "2026-12-05T13:24:36Z",
+          "status": "COMPLETED",
+          "workflowName": "Track issue fixes across branches"
+        }
+      ]
+    },
+    "runList": [
+      {
+        "conclusion": "",
+        "createdAt": "2026-12-05T13:24:38Z",
+        "databaseId": 47524856320,
+        "event": "pull_request",
+        "name": "test",
+        "startedAt": "2026-12-05T13:24:38Z",
+        "status": "in_progress",
+        "url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320",
+        "workflowName": "test"
+      },
+      {
+        "conclusion": "success",
+        "createdAt": "2026-12-05T13:24:35Z",
+        "databaseId": 47524852781,
+        "event": "push",
+        "name": "Track issue fixes across branches",
+        "startedAt": "2026-12-05T13:24:35Z",
+        "status": "completed",
+        "url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781",
+        "workflowName": "Track issue fixes across branches"
+      }
+    ]
+  },
+  "rest": {
+    "pull": {
+      "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+      "id": 5661961678,
+      "node_id": "PR_kwDORUwzVM8AAAABUXqtzg",
+      "html_url": "https://github.com/thn-inc/claude-tweaks/pull/6657",
+      "diff_url": "https://github.com/thn-inc/claude-tweaks/pull/6657.diff",
+      "patch_url": "https://github.com/thn-inc/claude-tweaks/pull/6657.patch",
+      "issue_url": "https://api.github.com/repos/thn-inc/claude-tweaks/issues/6657",
+      "commits_url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657/commits",
+      "review_comments_url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657/comments",
+      "review_comment_url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/comments{/number}",
+      "comments_url": "https://api.github.com/repos/thn-inc/claude-tweaks/issues/6657/comments",
+      "statuses_url": "https://api.github.com/repos/thn-inc/claude-tweaks/statuses/29a25a55585c5488771d7568038324732dfff477",
+      "number": 6657,
+      "state": "open",
+      "locked": false,
+      "title": "Take the CI verdict for conflict resolutions, type checks and lint instead of a local whole run (#6656)",
+      "labels": [],
+      "milestone": null,
+      "active_lock_reason": null,
+      "created_at": "2026-12-05T10:45:20Z",
+      "updated_at": "2026-12-05T13:24:33Z",
+      "closed_at": null,
+      "merged_at": null,
+      "merge_commit_sha": "c4c3c0ade1d70233e6cdb15d8f296d53dceae027",
+      "assignee": null,
+      "assignees": [],
+      "requested_reviewers": [],
+      "requested_teams": [],
+      "head": {
+        "label": "thn-inc:worktree-flow-record-6656",
+        "ref": "worktree-flow-record-6656",
+        "sha": "29a25a55585c5488771d7568038324732dfff477"
+      },
+      "base": {
+        "label": "thn-inc:main",
+        "ref": "main",
+        "sha": "2190103fccf7f253bec70363120c32d9aad075b1"
+      },
+      "author_association": "MEMBER",
+      "auto_merge": null,
+      "draft": true,
+      "merged": false,
+      "mergeable": true,
+      "rebaseable": true,
+      "mergeable_state": "unstable",
+      "merged_by": null,
+      "comments": 0,
+      "review_comments": 0,
+      "maintainer_can_modify": false,
+      "commits": 15,
+      "additions": 1435,
+      "deletions": 84,
+      "changed_files": 35
+    },
+    "checkRuns": {
+      "total_count": 6,
+      "check_runs": [
+        {
+          "id": 145689018577,
+          "name": "shard 2/4",
+          "node_id": "CR_kwDORUwzVM8AAAAh674A0Q",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "external_id": "e554ce4e-6efa-516f-b1ba-d902c2698be9",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018577",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018577",
+          "details_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018577",
+          "status": "in_progress",
+          "conclusion": null,
+          "started_at": "2026-12-05T13:24:40Z",
+          "completed_at": null,
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018577/annotations"
+          },
+          "check_suite": {
+            "id": 128510195826
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 145689018453,
+          "name": "shard 1/4",
+          "node_id": "CR_kwDORUwzVM8AAAAh674AVQ",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "external_id": "25310ef8-d3d1-5e81-b0d8-385b224d44ba",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018453",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018453",
+          "details_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018453",
+          "status": "in_progress",
+          "conclusion": null,
+          "started_at": "2026-12-05T13:24:40Z",
+          "completed_at": null,
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018453/annotations"
+          },
+          "check_suite": {
+            "id": 128510195826
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 145689018444,
+          "name": "shard 3/4",
+          "node_id": "CR_kwDORUwzVM8AAAAh674ATA",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "external_id": "351d1ba1-5fea-51b4-aaad-f4dbfae3fa77",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018444",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018444",
+          "details_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018444",
+          "status": "in_progress",
+          "conclusion": null,
+          "started_at": "2026-12-05T13:24:40Z",
+          "completed_at": null,
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018444/annotations"
+          },
+          "check_suite": {
+            "id": 128510195826
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 145689018230,
+          "name": "shard 4/4",
+          "node_id": "CR_kwDORUwzVM8AAAAh673_dg",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "external_id": "be269aab-7176-517b-b429-94f282ecf541",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018230",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018230",
+          "details_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320/job/145689018230",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-05T13:24:40Z",
+          "completed_at": "2026-12-05T13:26:58Z",
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689018230/annotations"
+          },
+          "check_suite": {
+            "id": 128510195826
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 145689007388,
+          "name": "cleanup-fix-labels",
+          "node_id": "CR_kwDORUwzVM8AAAAh673VHA",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "external_id": "d990c1d8-bbc6-5ae5-9d56-853624efbe71",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689007388",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781/job/145689007388",
+          "details_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781/job/145689007388",
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-05T13:24:36Z",
+          "completed_at": "2026-12-05T13:24:36Z",
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689007388/annotations"
+          },
+          "check_suite": {
+            "id": 128510185997
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 145689006177,
+          "name": "label-fix-branch",
+          "node_id": "CR_kwDORUwzVM8AAAAh673QYQ",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "external_id": "9a452df5-2924-58ee-9317-460b47ccc17c",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689006177",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781/job/145689006177",
+          "details_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781/job/145689006177",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-05T13:24:37Z",
+          "completed_at": "2026-12-05T13:24:58Z",
+          "output": {
+            "title": null,
+            "summary": null,
+            "text": null,
+            "annotations_count": 0,
+            "annotations_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/145689006177/annotations"
+          },
+          "check_suite": {
+            "id": 128510185997
+          },
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "status": {
+      "state": "pending",
+      "statuses": [],
+      "sha": "29a25a55585c5488771d7568038324732dfff477",
+      "total_count": 0,
+      "commit_url": "https://api.github.com/repos/thn-inc/claude-tweaks/commits/29a25a55585c5488771d7568038324732dfff477",
+      "url": "https://api.github.com/repos/thn-inc/claude-tweaks/commits/29a25a55585c5488771d7568038324732dfff477/status"
+    },
+    "runs": {
+      "total_count": 2,
+      "workflow_runs": [
+        {
+          "id": 47524856320,
+          "name": "test",
+          "node_id": "WFR_kwLORUwzVM8AAAALELPCAA",
+          "head_branch": "worktree-flow-record-6656",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "path": ".github/workflows/test.yml",
+          "display_title": "Take the CI verdict for conflict resolutions, type checks and lint instead of a local whole run (#6656)",
+          "run_number": 11251,
+          "event": "pull_request",
+          "status": "in_progress",
+          "conclusion": null,
+          "workflow_id": 330361273,
+          "check_suite_id": 128510195826,
+          "check_suite_node_id": "CS_kwDORUwzVM8AAAAd6834cg",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524856320",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524856320",
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ],
+          "created_at": "2026-12-05T13:24:38Z",
+          "updated_at": "2026-12-05T13:24:41Z",
+          "run_attempt": 1,
+          "referenced_workflows": [],
+          "run_started_at": "2026-12-05T13:24:38Z",
+          "jobs_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524856320/jobs",
+          "logs_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524856320/logs",
+          "check_suite_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-suites/128510195826",
+          "artifacts_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524856320/artifacts",
+          "cancel_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524856320/cancel",
+          "rerun_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524856320/rerun",
+          "previous_attempt_url": null,
+          "workflow_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/workflows/330361273"
+        },
+        {
+          "id": 47524852781,
+          "name": "Track issue fixes across branches",
+          "node_id": "WFR_kwLORUwzVM8AAAALELO0LQ",
+          "head_branch": "worktree-flow-record-6656",
+          "head_sha": "29a25a55585c5488771d7568038324732dfff477",
+          "path": ".github/workflows/track-issue-fixes.yml",
+          "display_title": "Merge remote-tracking branch 'origin/main' into worktree-flow-record-…",
+          "run_number": 12255,
+          "event": "push",
+          "status": "completed",
+          "conclusion": "success",
+          "workflow_id": 331697468,
+          "check_suite_id": 128510185997,
+          "check_suite_node_id": "CS_kwDORUwzVM8AAAAd683SDQ",
+          "url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524852781",
+          "html_url": "https://github.com/thn-inc/claude-tweaks/actions/runs/47524852781",
+          "pull_requests": [
+            {
+              "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6657",
+              "id": 5661961678,
+              "number": 6657,
+              "head": {
+                "ref": "worktree-flow-record-6656",
+                "sha": "29a25a55585c5488771d7568038324732dfff477",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "sha": "2190103fccf7f253bec70363120c32d9aad075b1",
+                "repo": {
+                  "id": 1162621780,
+                  "url": "https://api.github.com/repos/thn-inc/claude-tweaks",
+                  "name": "claude-tweaks"
+                }
+              }
+            }
+          ],
+          "created_at": "2026-12-05T13:24:35Z",
+          "updated_at": "2026-12-05T13:24:59Z",
+          "run_attempt": 1,
+          "referenced_workflows": [],
+          "run_started_at": "2026-12-05T13:24:35Z",
+          "jobs_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524852781/jobs",
+          "logs_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524852781/logs",
+          "check_suite_url": "https://api.github.com/repos/thn-inc/claude-tweaks/check-suites/128510185997",
+          "artifacts_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524852781/artifacts",
+          "cancel_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524852781/cancel",
+          "rerun_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47524852781/rerun",
+          "previous_attempt_url": null,
+          "workflow_url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/workflows/331697468"
+        }
+      ]
+    }
+  }
+}

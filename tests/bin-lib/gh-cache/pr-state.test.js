@@ -1,0 +1,189 @@
+'use strict';
+const test = require('node:test');
+const { before, after } = test;
+const assert = require('node:assert/strict');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
+
+// No reader here may reach the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
+
+// Live captures (#6658 Task 5 probe): one PR whose CI had finished, one with a run in progress. Each holds
+// the gh answers (gh pr view --json …statusCheckRollup, gh run list --commit --json …) and the REST answers
+// for the same head, taken a few seconds apart.
+const FIXTURES = {
+  finished: require('../../fixtures/gh-cache/pr-state-finished.json'),
+  'in progress': require('../../fixtures/gh-cache/pr-state-in-progress.json'),
+};
+
+const PULL_FIELDS = ['state', 'mergeStateStatus', 'mergeable', 'headRefOid', 'baseRefName', 'createdAt', 'isDraft'];
+// Every CheckRun field gh returns except workflowName, which needs a workflow-run read the rollup readers do not make (pinned below).
+const CHECK_RUN_FIELDS = ['__typename', 'name', 'status', 'conclusion', 'detailsUrl', 'startedAt', 'completedAt'];
+const RUN_FIELDS = HEAD_RUN_FIELDS.split(',');
+
+const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
+const byKey = (rows, key) => [...rows].sort((a, b) => String(key(a)).localeCompare(String(key(b))));
+
+// The fixture's REST bodies, served by path the way `gh api <path>` prints them.
+function restRunner(f, calls = []) {
+  const bodies = {
+    [`repos/{owner}/{repo}/pulls/${f.pr}`]: f.rest.pull,
+    [`repos/{owner}/{repo}/commits/${f.head}/check-runs?per_page=100`]: f.rest.checkRuns,
+    [`repos/{owner}/{repo}/commits/${f.head}/status?per_page=100`]: f.rest.status,
+    [`repos/{owner}/{repo}/actions/runs?head_sha=${f.head}&per_page=100`]: f.rest.runs,
+  };
+  return (args) => {
+    calls.push(args);
+    if (args.length === 2 && args[0] === 'api' && bodies[args[1]]) return `${JSON.stringify(bodies[args[1]])}\n`;
+    throw new Error('unexpected ' + args.join(' '));
+  };
+}
+const plainGetter = () => conditionalGetter({ repo: 'o/r', env: {}, dir: null });
+
+for (const [label, f] of Object.entries(FIXTURES)) {
+  test(`${label}: readPullRest reproduces gh pr view's pull fields`, () => {
+    const calls = [];
+    const pull = readPullRest({ getter: plainGetter(), run: restRunner(f, calls), pr: f.pr });
+    assert.deepEqual(pull, pick(f.gh.prView, PULL_FIELDS));
+    assert.deepEqual(calls, [['api', `repos/{owner}/{repo}/pulls/${f.pr}`]]);
+  });
+
+  test(`${label}: readRollupRest reproduces the statusCheckRollup entries (as a multiset by name)`, () => {
+    const calls = [];
+    const rollup = readRollupRest({ getter: plainGetter(), run: restRunner(f, calls), sha: f.head });
+    const want = byKey(f.gh.prView.statusCheckRollup.map((e) => pick(e, CHECK_RUN_FIELDS)), (e) => e.name);
+    assert.deepEqual(byKey(rollup.map((e) => pick(e, CHECK_RUN_FIELDS)), (e) => e.name), want);
+    assert.equal(rollup.length, f.gh.prView.statusCheckRollup.length);
+    assert.deepEqual(calls.map((a) => a[1]), [`repos/{owner}/{repo}/commits/${f.head}/check-runs?per_page=100`, `repos/{owner}/{repo}/commits/${f.head}/status?per_page=100`]);
+  });
+
+  // The pinned difference: gh's CheckRun.workflowName comes from GraphQL's checkSuite.workflowRun.workflow.name,
+  // and a check-runs answer carries only check_suite.id. No classify.js rule reads a rollup entry's workflowName.
+  test(`${label}: a REST rollup entry carries no workflowName, where gh's does`, () => {
+    const rollup = readRollupRest({ getter: plainGetter(), run: restRunner(f), sha: f.head });
+    assert.ok(f.gh.prView.statusCheckRollup.every((e) => typeof e.workflowName === 'string' && e.workflowName));
+    assert.ok(rollup.every((e) => !('workflowName' in e)));
+  });
+
+  test(`${label}: readHeadRunsRest reproduces gh run list's HEAD_RUN_FIELDS rows (as a multiset by databaseId)`, () => {
+    const calls = [];
+    const rows = readHeadRunsRest({ getter: plainGetter(), run: restRunner(f, calls), sha: f.head });
+    assert.deepEqual(byKey(rows, (r) => r.databaseId), byKey(f.gh.runList.map((r) => pick(r, RUN_FIELDS)), (r) => r.databaseId));
+    assert.ok(rows.every((r) => JSON.stringify(Object.keys(r).sort()) === JSON.stringify([...RUN_FIELDS].sort())), 'exactly the gh row fields: no REST-only key such as path');
+    assert.deepEqual(calls, [['api', `repos/{owner}/{repo}/actions/runs?head_sha=${f.head}&per_page=100`]]);
+  });
+
+  test(`${label}: classifyRollup reaches the same verdict on the REST-derived input as on the gh answers`, () => {
+    const getter = plainGetter();
+    const run = restRunner(f);
+    const pull = readPullRest({ getter, run, pr: f.pr });
+    const common = { localHead: f.head, hasPrCi: true, now: Date.parse(f.capturedAt) };
+    const viaGh = classifyRollup({ ...common, rollup: f.gh.prView.statusCheckRollup, headRefOid: f.gh.prView.headRefOid, headRuns: f.gh.runList, prCreatedAt: f.gh.prView.createdAt });
+    const viaRest = classifyRollup({ ...common, rollup: readRollupRest({ getter, run, sha: pull.headRefOid }), headRefOid: pull.headRefOid, headRuns: readHeadRunsRest({ getter, run, sha: pull.headRefOid }), prCreatedAt: pull.createdAt });
+    assert.deepEqual({ ...viaRest, pending: [...viaRest.pending].sort() }, { ...viaGh, pending: [...viaGh.pending].sort() });
+  });
+}
+
+test('the captured pair covers a finished and an in-progress head', () => {
+  const verdict = (f) => classifyRollup({ rollup: f.gh.prView.statusCheckRollup, headRefOid: f.head, localHead: f.head, hasPrCi: true, headRuns: f.gh.runList, now: Date.parse(f.capturedAt), prCreatedAt: f.gh.prView.createdAt }).state;
+  assert.equal(verdict(FIXTURES.finished), 'green');
+  assert.equal(verdict(FIXTURES['in progress']), 'pending');
+});
+
+test('readPullRest maps the REST vocabularies onto gh\'s', () => {
+  const read = (pull) => readPullRest({ getter: plainGetter(), run: () => JSON.stringify(pull), pr: 7 });
+  const base = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', draft: false, head: { sha: 'a'.repeat(40) }, base: { ref: 'main' }, created_at: '2026-12-05T10:00:00Z' };
+  assert.deepEqual(read(base), { state: 'OPEN', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', headRefOid: 'a'.repeat(40), baseRefName: 'main', createdAt: '2026-12-05T10:00:00Z', isDraft: false });
+  assert.equal(read({ ...base, state: 'closed', merged: true }).state, 'MERGED');
+  assert.equal(read({ ...base, state: 'closed', merged: false }).state, 'CLOSED');
+  assert.equal(read({ ...base, mergeable: false }).mergeable, 'CONFLICTING');
+  assert.equal(read({ ...base, mergeable: null }).mergeable, 'UNKNOWN');
+  assert.equal(read({ ...base, mergeable_state: null }).mergeStateStatus, 'UNKNOWN');
+  assert.equal(read({ ...base, mergeable_state: 'behind' }).mergeStateStatus, 'BEHIND');
+  assert.equal(read({ ...base, draft: true }).isDraft, true);
+});
+
+// No StatusContext exists on the probed repository's PRs, so this side is pinned against the REST field
+// names of `commits/{sha}/status` and the entry shape classify.js normalizes ({context, state, targetUrl, startedAt}).
+test('a commit status becomes a StatusContext entry classify.js normalizes', () => {
+  const sha = 'b'.repeat(40);
+  const run = (args) => {
+    if (args[1].includes('/check-runs?')) return JSON.stringify({ total_count: 0, check_runs: [] });
+    return JSON.stringify({ state: 'failure', total_count: 2, statuses: [
+      { context: 'ci/ext', state: 'failure', target_url: 'https://ci.example/1', created_at: '2026-12-05T10:00:00Z' },
+      { context: 'ci/wait', state: 'pending', target_url: null, created_at: '2026-12-05T10:01:00Z' },
+    ] });
+  };
+  const rollup = readRollupRest({ getter: plainGetter(), run, sha });
+  assert.deepEqual(rollup, [
+    { __typename: 'StatusContext', context: 'ci/ext', state: 'FAILURE', targetUrl: 'https://ci.example/1', startedAt: '2026-12-05T10:00:00Z' },
+    { __typename: 'StatusContext', context: 'ci/wait', state: 'PENDING', targetUrl: '', startedAt: '2026-12-05T10:01:00Z' },
+  ]);
+  const v = classifyRollup({ rollup, headRefOid: sha, localHead: sha, hasPrCi: true });
+  assert.equal(v.state, 'red');
+  assert.deepEqual(v.failing, [{ name: 'ci/ext', url: 'https://ci.example/1' }]);
+});
+
+test('a truncated check-runs or status page returns null, never a partial rollup', () => {
+  const f = FIXTURES.finished;
+  for (const [label, bend] of [
+    ['check-runs', (p, body) => (p.includes('/check-runs?') ? { ...body, total_count: body.check_runs.length + 1 } : body)],
+    ['status', (p, body) => (p.includes('/status?') ? { ...body, total_count: body.statuses.length + 1 } : body)],
+  ]) {
+    const inner = restRunner(f);
+    const run = (args) => JSON.stringify(bend(args[1], JSON.parse(inner(args))));
+    assert.equal(readRollupRest({ getter: plainGetter(), run, sha: f.head }), null, label);
+  }
+});
+
+test('a malformed answer throws; a non-sha never reaches gh', () => {
+  const sha = 'c'.repeat(40);
+  const getter = plainGetter();
+  assert.throws(() => readRollupRest({ getter, run: () => JSON.stringify({ total_count: 1, check_runs: {} }), sha }), /check_runs/);
+  assert.throws(() => readHeadRunsRest({ getter, run: () => JSON.stringify({ message: 'nope' }), sha }), /workflow_runs/);
+  assert.throws(() => readPullRest({ getter, run: () => 'not json', pr: 7 }));
+  assert.throws(() => readPullRest({ getter, run: () => 'null', pr: 7 }), /not a JSON object/);
+  const never = (args) => { throw new Error('unexpected ' + args.join(' ')); };
+  for (const bad of ['abc1234', 'c'.repeat(39), `${'c'.repeat(40)}&per_page=1`, null]) {
+    assert.throws(() => readRollupRest({ getter, run: never, sha: bad }), /40-hex/, String(bad));
+    assert.throws(() => readHeadRunsRest({ getter, run: never, sha: bad }), /40-hex/, String(bad));
+  }
+  for (const bad of [0, -1, 1.5, '7', '7/files', null]) {
+    assert.throws(() => readPullRest({ getter, run: never, pr: bad }), /positive integer/, String(bad));
+  }
+});
+
+// With a temp cache, the second read of an unchanged answer sends the stored ETag and the 304 is served
+// from the cache: same pull fields, same rollup, same rows.
+test('with the cache on, a second read sends If-None-Match on every REST read and a 304 returns the same result', () => {
+  for (const f of Object.values(FIXTURES)) {
+    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-') });
+    const plain = restRunner(f);
+    const calls = [];
+    const run = (args) => {
+      calls.push(args);
+      if (args[0] !== 'api' || args[1] !== '-i') throw new Error('unexpected ' + args.join(' '));
+      const apiPath = args[args.length - 1];
+      if (args[2] === '-H') {
+        throw Object.assign(new Error('exit 1'), { stdout: `HTTP/2.0 304 Not Modified\r\nEtag: "${apiPath}"\r\n\r\n`, stderr: 'gh: HTTP 304\n' });
+      }
+      return `HTTP/2.0 200 OK\r\nEtag: W/"${apiPath}"\r\nContent-Type: application/json\r\n\r\n${plain(['api', apiPath])}`;
+    };
+    const readAll = () => {
+      const pull = readPullRest({ getter, run, pr: f.pr });
+      return { pull, rollup: readRollupRest({ getter, run, sha: pull.headRefOid }), rows: readHeadRunsRest({ getter, run, sha: pull.headRefOid }) };
+    };
+    const first = readAll();
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every((a) => !a.includes('-H')), 'the first read has no ETag to send');
+    const second = readAll();
+    assert.deepEqual(second, first);
+    assert.equal(calls.length, 8);
+    for (const a of calls.slice(4)) assert.deepEqual(a.slice(2, 4), ['-H', `If-None-Match: W/"${a[4]}"`]);
+  }
+});

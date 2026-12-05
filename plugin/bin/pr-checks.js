@@ -5,8 +5,11 @@
 // skills/_shared/pr-check-gate.md (which owns how each state is routed).
 // Classification rules: _shared/pr-first-merge.md Step 2.5, via
 // lib/pr-checks/classify.js; the merge gate keeps its own read. It also lists
-// the workflow runs for the head sha (`gh run list --commit`, #3405), so a
-// workflow the rollup has not registered yet reads pending, not green.
+// the workflow runs for the head sha (#3405), so a workflow the rollup has not
+// registered yet reads pending, not green. The PR, its check rollup and the head
+// runs are read over REST through the conditional cache (lib/gh-cache/pr-state.js,
+// #6658), in the shapes gh pr view / gh run list return, so an unchanged PR is a
+// 304 that costs no rate limit.
 //
 //   node bin/pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]
 //
@@ -60,7 +63,7 @@
 'use strict';
 
 const { execFileSync } = require('child_process');
-const { classifyRollup, failingNamesAt, applyBaseComparison, HEAD_RUN_FIELDS, headCommittedAtArgs } = require('./lib/pr-checks/classify');
+const { classifyRollup, failingNamesAt, applyBaseComparison, headCommittedAtArgs } = require('./lib/pr-checks/classify');
 const { resolveIntegrationBranch, bareIntegrationName } = require('./lib/hooks/worktree-reap');
 const { resolveTarget, formatEntry, appendEntry } = require('./lib/log-decision/append');
 const { readRunStateWithParent } = require('./lib/hooks/context');
@@ -69,6 +72,7 @@ const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification
 const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
 const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('./lib/shared-primitives');
 const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
+const { readPullRest, readRollupRest, readHeadRunsRest } = require('./lib/gh-cache/pr-state');
 
 const USAGE = 'usage: pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]\n'
   + '  --pr <n> classifies a PR by number with no run dir: local HEAD is not compared (the PR\'s own head stands in), localHead is null, never stale, never no-pr\n'
@@ -150,7 +154,7 @@ function readBase(deps, repoRoot, prBase) {
     // One page only: a truncated list would drop failing names and under-report what is inherited, so say so instead.
     if (Array.isArray(checkRuns) && checkRunsPage.total_count > checkRuns.length) return { branch, sha, reason: `base check-runs truncated: ${checkRuns.length} of ${checkRunsPage.total_count}` };
     if (Array.isArray(statuses) && statusPage.total_count > statuses.length) return { branch, sha, reason: `base statuses truncated: ${statuses.length} of ${statusPage.total_count}` };
-    const runs = JSON.parse(deps.gh(['run', 'list', '--commit', sha, '--limit', '100', '--json', 'databaseId,name,workflowName,status,conclusion,url']));
+    const runs = readHeadRunsRest({ getter: deps.ghCache, run: deps.gh, sha });
     return { branch, sha, failing: failingNamesAt({ checkRuns, statuses, runs }) };
   } catch (e) {
     return { branch, sha, reason: `base read failed: ${errText(e)}` };
@@ -201,16 +205,28 @@ function report(deps, body, audit = null) {
   return 0;
 }
 
-// The shared tail of both modes: gh pr view -> head runs -> classify -> red-only
+// The PR read: pulls/{n}, then the check rollup at its head (check-runs + commit
+// statuses), in gh pr view's shape. A missing or malformed head sha leaves the
+// rollup undefined, which classify reads as a malformed rollup; a truncated
+// rollup page throws, since a partial rollup could hide a failing check.
+function readView(deps, n) {
+  const pull = readPullRest({ getter: deps.ghCache, run: deps.gh, pr: n });
+  if (typeof pull.headRefOid !== 'string' || !/^[0-9a-f]{40}$/.test(pull.headRefOid)) return { ...pull, statusCheckRollup: undefined };
+  const statusCheckRollup = readRollupRest({ getter: deps.ghCache, run: deps.gh, sha: pull.headRefOid });
+  if (statusCheckRollup === null) throw new Error('check rollup truncated: more than 100 check runs or commit statuses');
+  return { ...pull, statusCheckRollup };
+}
+
+// The shared tail of both modes: PR read -> head runs -> classify -> red-only
 // base read -> report. `localHead` is the local checkout's HEAD (--run), or null
 // (--pr, #3469): the PR's own headRefOid then stands in for it, so `stale` cannot
 // occur and the reported localHead stays null.
 function classifyPr(deps, n, localHead, audit) {
   let view;
-  try { view = JSON.parse(deps.gh(['pr', 'view', String(n), '--json', 'headRefOid,statusCheckRollup,baseRefName,createdAt'])); } catch (e) {
-    return report(deps, { state: 'read-failed', pr: n, localHead, reason: `gh pr view failed: ${errText(e)}` }, audit);
+  try { view = readView(deps, n); } catch (e) {
+    return report(deps, { state: 'read-failed', pr: n, localHead, reason: `PR read failed: ${errText(e)}` }, audit);
   }
-  // The full 40-char sha: an abbreviated --commit lists no runs (#3405).
+  // The full 40-char sha: an abbreviated head_sha lists no runs (#3405).
   const headRefOid = view && view.headRefOid;
   const compareHead = localHead === null ? headRefOid : localHead;
   let repoRoot = deps.cwd();
@@ -223,11 +239,9 @@ function classifyPr(deps, n, localHead, audit) {
   // so a transient runs-read failure must not turn `stale` into `read-failed`.
   if (typeof headRefOid === 'string' && headRefOid && headRefOid === compareHead) {
     try {
-      const rows = JSON.parse(deps.gh(['run', 'list', '--commit', headRefOid, '--limit', '100', '--json', HEAD_RUN_FIELDS]));
-      if (!Array.isArray(rows)) throw new Error('not a JSON array');
-      headRuns = rows;
+      headRuns = readHeadRunsRest({ getter: deps.ghCache, run: deps.gh, sha: headRefOid });
     } catch (e) {
-      runsFailure = `gh run list failed: ${errText(e)}`;
+      runsFailure = `head runs read failed: ${errText(e)}`;
     }
     // The ready-run read (#5153) is a corroborating read like the runs read: a
     // failure of it can only demote a non-red verdict, never soften a red one.

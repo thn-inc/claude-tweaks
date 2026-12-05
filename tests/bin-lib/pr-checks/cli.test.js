@@ -47,8 +47,61 @@ function fixture(runState, { spec = false } = {}) {
   return { main, runDir };
 }
 
+// #6658: pr-checks.js reads the PR, its check rollup and the head runs over REST
+// (plugin/bin/lib/gh-cache/pr-state.js). The fakes in this file answer in the gh shapes they were
+// written in (`gh pr view --json`, `gh run list --json`); restOverGh serves each of those REST reads
+// from them, translated into the REST shape the live probe captured (tests/fixtures/gh-cache/pr-state-*.json),
+// so every case below runs the REST path and keeps the verdict its GraphQL-shaped fake gave. The head
+// rollup is served only for the sha the PR read returned; every other call — the base-tip reads, which the
+// fakes answer in REST already, and the committer-date read — reaches the fake unchanged.
+const PULL_PATH = /^repos\/\{owner\}\/\{repo\}\/pulls\/(\d+)$/;
+const ROLLUP_PATH = /^repos\/\{owner\}\/\{repo\}\/commits\/([0-9a-f]{40})\/(check-runs|status)\?per_page=100$/;
+const RUNS_PATH = /^repos\/\{owner\}\/\{repo\}\/actions\/runs\?head_sha=([0-9a-f]{40})&per_page=100$/;
+const VIEW_ARGS = (n) => ['pr', 'view', n, '--json', 'headRefOid,statusCheckRollup,baseRefName,createdAt'];
+const lowerOrNull = (v) => (v ? String(v).toLowerCase() : null);
+const isStatusEntry = (e) => Boolean(e) && typeof e.context === 'string' && !('status' in e);
+function parsedOr(raw) { try { return { ok: true, value: JSON.parse(raw) }; } catch { return { ok: false }; } }
+
+function restOverGh(gh, apiCalls) {
+  const rollups = new Map();
+  return (args) => {
+    apiCalls.push(args);
+    if (args[0] !== 'api' || args.length !== 2) return gh(args);
+    let m = PULL_PATH.exec(args[1]);
+    if (m) {
+      const raw = gh(VIEW_ARGS(m[1]));
+      const p = parsedOr(raw);
+      if (!p.ok || !p.value || typeof p.value !== 'object') return raw;
+      const view = p.value;
+      if (typeof view.headRefOid === 'string') rollups.set(view.headRefOid, view.statusCheckRollup);
+      return JSON.stringify({ number: Number(m[1]), state: 'open', merged: false, mergeable: null, mergeable_state: 'unknown', draft: false, head: { sha: view.headRefOid }, base: { ref: view.baseRefName }, created_at: view.createdAt });
+    }
+    m = ROLLUP_PATH.exec(args[1]);
+    if (m && rollups.has(m[1])) {
+      const rollup = rollups.get(m[1]);
+      if (!Array.isArray(rollup)) return JSON.stringify({ total_count: 1, check_runs: rollup, statuses: rollup });
+      if (m[2] === 'status') {
+        const statuses = rollup.filter(isStatusEntry).map((e) => ({ context: e.context, state: lowerOrNull(e.state), target_url: e.targetUrl ?? null, created_at: e.startedAt ?? null }));
+        return JSON.stringify({ state: 'pending', total_count: statuses.length, statuses });
+      }
+      const checkRuns = rollup.filter((e) => !isStatusEntry(e)).map((e) => ({ name: e.name, status: lowerOrNull(e.status), conclusion: lowerOrNull(e.conclusion), details_url: e.detailsUrl ?? null, started_at: e.startedAt ?? null, completed_at: e.completedAt ?? null }));
+      return JSON.stringify({ total_count: checkRuns.length, check_runs: checkRuns });
+    }
+    m = RUNS_PATH.exec(args[1]);
+    if (m) {
+      const raw = gh(['run', 'list', '--commit', m[1], '--limit', '100', '--json', HEAD_RUN_FIELDS]);
+      const p = parsedOr(raw);
+      if (!p.ok) return raw;
+      const rows = p.value;
+      if (!Array.isArray(rows)) return JSON.stringify({ total_count: 0, workflow_runs: rows });
+      return JSON.stringify({ total_count: rows.length, workflow_runs: rows.map((r) => ({ id: r.databaseId, name: r.workflowName ?? r.name, status: r.status, conclusion: r.conclusion || null, html_url: r.url, run_started_at: r.startedAt, event: r.event, created_at: r.createdAt })) });
+    }
+    return gh(args);
+  };
+}
+
 function makeDeps(main, over = {}) {
-  const out = []; const err = []; const ghCalls = [];
+  const out = []; const err = []; const ghCalls = []; const apiCalls = [];
   const deps = {
     cwd: () => main,
     mainRoot: main,
@@ -74,8 +127,13 @@ function makeDeps(main, over = {}) {
     stderr: (s) => err.push(s),
     ...over,
   };
-  return { deps, out, err, ghCalls, json: () => JSON.parse(out.join('')) };
+  deps.gh = restOverGh(deps.gh, apiCalls);
+  return { deps, out, err, ghCalls, apiCalls, json: () => JSON.parse(out.join('')) };
 }
+
+const PULL_READ = ['api', 'repos/{owner}/{repo}/pulls/7'];
+const ROLLUP_READS = [['api', `repos/{owner}/{repo}/commits/${HEAD}/check-runs?per_page=100`], ['api', `repos/{owner}/{repo}/commits/${HEAD}/status?per_page=100`]];
+const HEAD_RUNS_READ = ['api', `repos/{owner}/{repo}/actions/runs?head_sha=${HEAD}&per_page=100`];
 
 test('parseArgs: --run required, unknown flag rejected', () => {
   assert.deepEqual(parseArgs(['--run', 'x']), { run: 'x', pr: null, section: null, help: false });
@@ -119,7 +177,7 @@ test('red at HEAD: reads pr.number from run-state.json and reports the failing c
   assert.equal(j.pr, 7);
   assert.equal(j.localHead, HEAD);
   assert.deepEqual(j.failing, [{ name: 'test', url: 'https://ci.example/test' }]);
-  assert.deepEqual(h.ghCalls[0], ['pr', 'view', '7', '--json', 'headRefOid,statusCheckRollup,baseRefName,createdAt']);
+  assert.deepEqual(h.apiCalls.slice(0, 4), [PULL_READ, ...ROLLUP_READS, HEAD_RUNS_READ]);
 });
 
 test('no pr in run-state.json is no-pr and never calls gh (local-merge / standalone fail-open)', () => {
@@ -214,7 +272,7 @@ test('a green rollup plus an in_progress head run is pending, not green (#3405)'
   const j = h.json();
   assert.equal(j.state, 'pending');
   assert.deepEqual(j.pending, ['test']);
-  assert.deepEqual(ghCalls.find((a) => a[0] === 'run'), ['run', 'list', '--commit', HEAD, '--limit', '100', '--json', HEAD_RUN_FIELDS]);
+  assert.deepEqual(h.apiCalls.find((a) => RUNS_PATH.test(String(a[1]))), HEAD_RUNS_READ);
 });
 
 test('a failing gh run list is read-failed, never green (#3405)', () => {
@@ -228,7 +286,7 @@ test('a failing gh run list is read-failed, never green (#3405)', () => {
   assert.equal(run(['--run', runDir], h.deps), 0);
   const j = h.json();
   assert.equal(j.state, 'read-failed');
-  assert.match(j.reason, /^gh run list failed:/);
+  assert.match(j.reason, /^head runs read failed:/);
 });
 
 test('a failing gh run list does not mask a red rollup (#3405)', () => {
@@ -256,7 +314,7 @@ test('a non-array gh run list output is read-failed, never green (#3405)', () =>
   assert.equal(run(['--run', runDir], h.deps), 0);
   const j = h.json();
   assert.equal(j.state, 'read-failed');
-  assert.match(j.reason, /^gh run list failed:/);
+  assert.match(j.reason, /^head runs read failed:/);
 });
 
 test('a stale head skips gh run list, so a runs-read failure cannot turn stale into read-failed (#3405)', () => {
@@ -308,6 +366,35 @@ function prGh(headRun, ghCalls = []) {
   };
 }
 
+// #6658: the live captures (tests/fixtures/gh-cache/pr-state-*.json) served as REST alone, with no
+// translation: --pr reaches the verdict classify.js gives on the same PR's gh pr view / gh run list answers.
+test('--pr over the captured REST answers gives the verdict the captured gh answers give', () => {
+  const { classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
+  for (const name of ['pr-state-finished', 'pr-state-in-progress']) {
+    const f = require(`../../fixtures/gh-cache/${name}.json`);
+    const bodies = {
+      [`repos/{owner}/{repo}/pulls/${f.pr}`]: f.rest.pull,
+      [`repos/{owner}/{repo}/commits/${f.head}/check-runs?per_page=100`]: f.rest.checkRuns,
+      [`repos/{owner}/{repo}/commits/${f.head}/status?per_page=100`]: f.rest.status,
+      [`repos/{owner}/{repo}/actions/runs?head_sha=${f.head}&per_page=100`]: f.rest.runs,
+    };
+    const { main } = fixture(null);
+    const h = prDeps(main, { now: () => Date.parse(f.capturedAt) });
+    h.deps.gh = (args) => {
+      if (args.length === 2 && args[0] === 'api' && bodies[args[1]]) return JSON.stringify(bodies[args[1]]);
+      throw new Error('unexpected gh ' + args.join(' '));
+    };
+    assert.equal(run(['--pr', String(f.pr)], h.deps), 0, name);
+    const want = classifyRollup({ rollup: f.gh.prView.statusCheckRollup, headRefOid: f.gh.prView.headRefOid, localHead: f.gh.prView.headRefOid, hasPrCi: true, headRuns: f.gh.runList, now: Date.parse(f.capturedAt), prCreatedAt: f.gh.prView.createdAt });
+    const got = h.json();
+    assert.equal(got.state, want.state, name);
+    assert.deepEqual(got.failing, want.failing, name);
+    assert.deepEqual([...got.pending].sort(), [...want.pending].sort(), name);
+    assert.equal(got.headRefOid, f.head, name);
+    assert.equal(got.headRunCount, f.gh.runList.length, name);
+  }
+});
+
 test('--pr and --run together is exit 2 with no gh calls', () => {
   const { main, runDir } = fixture({ pr: { number: 7 } });
   const h = prDeps(main);
@@ -334,10 +421,7 @@ test('AC1.1: --pr reads a green rollup with an in-progress head run as pending',
   assert.ok(j.pending.includes('test'));
   assert.equal(j.pr, 7);
   assert.equal(j.localHead, null);
-  assert.deepEqual(ghCalls[0], ['pr', 'view', '7', '--json', 'headRefOid,statusCheckRollup,baseRefName,createdAt']);
-  const runCall = ghCalls.find((a) => a[0] === 'run');
-  assert.ok(runCall.includes('--commit'));
-  assert.equal(runCall[runCall.indexOf('--commit') + 1], HEAD);
+  assert.deepEqual(h.apiCalls, [PULL_READ, ...ROLLUP_READS, HEAD_RUNS_READ]);
 });
 
 test('--pr green when rollup and head runs are complete', () => {
@@ -371,7 +455,7 @@ test('--pr: a failed head-runs read on a non-red verdict is read-failed', () => 
   assert.equal(run(['--pr', '7'], h.deps), 0);
   const j = h.json();
   assert.equal(j.state, 'read-failed');
-  assert.match(j.reason, /gh run list failed/);
+  assert.match(j.reason, /^head runs read failed:/);
   assert.equal(j.pr, 7);
 });
 
@@ -393,7 +477,7 @@ test('--pr: a failed gh pr view is read-failed with a null localHead', () => {
   const j = h.json();
   assert.equal(j.state, 'read-failed');
   assert.equal(j.localHead, null);
-  assert.match(j.reason, /gh pr view failed/);
+  assert.match(j.reason, /^PR read failed: HTTP 502/);
 });
 
 const BASE_SHA = 'e'.repeat(40);
@@ -422,7 +506,7 @@ test('AC1.1: a PR red only on a check also red at the integration tip reads inhe
   assert.equal(j.state, 'inherited-red');
   assert.equal(j.baseSha, BASE_SHA);
   assert.deepEqual(j.failing, [{ name: 'test', url: 'https://ci.example/test', inherited: true }]);
-  assert.deepEqual(f.calls.find((a) => a[0] === 'run' && a[3] === BASE_SHA), ['run', 'list', '--commit', BASE_SHA, '--limit', '100', '--json', 'databaseId,name,workflowName,status,conclusion,url']);
+  assert.deepEqual(h.apiCalls.find((a) => String(a[1]).includes(`head_sha=${BASE_SHA}`)), ['api', `repos/{owner}/{repo}/actions/runs?head_sha=${BASE_SHA}&per_page=100`]);
 });
 
 test('AC2.1: one inherited + one new failing check stays red; only the new one is attributable', () => {
@@ -445,7 +529,7 @@ test('AC3.1: a base read that throws leaves plain red (never green) with baseRea
   assert.deepEqual(j.failing, [{ name: 'test', url: 'https://ci.example/test' }]);
 });
 
-test('an unresolvable integration branch is plain red and makes no gh api call', () => {
+test('an unresolvable integration branch is plain red and makes no base-tip read', () => {
   for (const integrationBranch of [() => null, () => { throw new Error('no origin'); }]) {
     const { main, runDir } = fixture({ pr: { number: 7 } });
     const f = redWithBase(['test'], ['test'], { integrationBranch });
@@ -466,32 +550,56 @@ test('#6658: the base tip read is a plain commits/{ref} GET (no --jq) whose .sha
   assert.deepEqual(f.calls.find((a) => a[1] === 'repos/{owner}/{repo}/commits/main'), ['api', 'repos/{owner}/{repo}/commits/main']);
 });
 
-test('#6658: with the cache on, the base reads share one getter and the second run sends If-None-Match', () => {
+test('#6658: with the cache on, the PR, rollup, head-run and base reads share one getter and the second run sends If-None-Match on each', () => {
   const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-') });
   const seen = [];
-  const ok = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\n\r\n${JSON.stringify(body)}`;
-  const bodies = {
-    main: { sha: BASE_SHA },
-    [`${BASE_SHA}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'test', status: 'completed', conclusion: 'failure' }] },
-    [`${BASE_SHA}/status?per_page=100`]: { state: 'failure', total_count: 0, statuses: [] },
-  };
   for (const pass of [1, 2]) {
     const { main, runDir } = fixture({ pr: { number: 7 } });
     const f = redWithBase(['test'], ['test']);
+    // The 200 answers carry the bodies the plain reads would get (restOverGh over the same fake).
+    const plain = restOverGh(f.over.gh, []);
     const gh = (args) => {
       if (args[0] !== 'api' || args[1] !== '-i') return f.over.gh(args);
       seen.push(args);
+      const apiPath = args[args.length - 1];
       if (args.includes('-H')) throw Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "x"\r\n\r\n', stderr: 'gh: HTTP 304\n' });
-      const tail = args[args.length - 1].replace('repos/{owner}/{repo}/commits/', '');
-      return ok(`W/"${tail}"`, bodies[tail]);
+      return `HTTP/2.0 200 OK\r\nEtag: W/"${apiPath}"\r\n\r\n${plain(['api', apiPath])}`;
     };
     const h = makeDeps(main, { ...f.over, gh, ghCache });
     assert.equal(run(['--run', runDir], h.deps), 0);
     assert.equal(h.json().state, 'inherited-red', `pass ${pass}`);
   }
-  assert.equal(seen.length, 6);
-  assert.equal(seen.slice(0, 3).some((a) => a.includes('-H')), false);
-  assert.equal(seen.slice(3).every((a) => a.includes('-H')), true);
+  const paths = (calls) => calls.map((a) => a[a.length - 1]);
+  assert.deepEqual(paths(seen.slice(0, 8)), [
+    'repos/{owner}/{repo}/pulls/7',
+    `repos/{owner}/{repo}/commits/${HEAD}/check-runs?per_page=100`,
+    `repos/{owner}/{repo}/commits/${HEAD}/status?per_page=100`,
+    `repos/{owner}/{repo}/actions/runs?head_sha=${HEAD}&per_page=100`,
+    'repos/{owner}/{repo}/commits/main',
+    `repos/{owner}/{repo}/commits/${BASE_SHA}/check-runs?per_page=100`,
+    `repos/{owner}/{repo}/commits/${BASE_SHA}/status?per_page=100`,
+    `repos/{owner}/{repo}/actions/runs?head_sha=${BASE_SHA}&per_page=100`,
+  ]);
+  assert.deepEqual(paths(seen.slice(8)), paths(seen.slice(0, 8)));
+  assert.equal(seen.slice(0, 8).some((a) => a.includes('-H')), false);
+  assert.equal(seen.slice(8).every((a) => a.includes('-H')), true);
+});
+
+test('#6658: a truncated head check-runs or status page is read-failed, never a verdict on part of the rollup', () => {
+  for (const kind of ['check-runs', 'status']) {
+    const { main, runDir } = fixture({ pr: { number: 7 } });
+    const h = makeDeps(main, { integrationBranch: () => null });
+    const served = h.deps.gh;
+    h.deps.gh = (args) => {
+      const out = served(args);
+      return String(args[1]).includes(`${HEAD}/${kind}?`) ? JSON.stringify({ ...JSON.parse(out), total_count: 101 }) : out;
+    };
+    assert.equal(run(['--run', runDir], h.deps), 0, kind);
+    const j = h.json();
+    assert.equal(j.state, 'read-failed', kind);
+    assert.match(j.reason, /^PR read failed: check rollup truncated/, kind);
+    assert.equal(h.apiCalls.some((a) => RUNS_PATH.test(String(a[1]))), false, `${kind}: no head-runs read after a failed rollup read`);
+  }
 });
 
 test('a non-sha base response is plain red and skips the check-runs read', () => {
@@ -559,7 +667,7 @@ test('a failed head-runs read plus a base comparison that concludes inherited-re
   assert.equal(run(['--run', runDir], h.deps), 0);
   const j = h.json();
   assert.equal(j.state, 'read-failed');
-  assert.match(j.reason, /^gh run list failed:/);
+  assert.match(j.reason, /^head runs read failed:/);
 });
 
 test('AC3.1: any one failing base read — check-runs, statuses or base run list — leaves plain red, never inherited-red', () => {
@@ -665,7 +773,7 @@ const RUN_LINES = {
   red: { failing: RED_FAILING, pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'red', baseSha: null, baseReason: 'integration branch unresolvable', baseBranch: null, headRunCount: 0 },
   'inherited-red': { failing: [{ ...RED_FAILING[0], inherited: true }], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'inherited-red', baseSha: BASE_SHA, baseBranch: 'main', headRunCount: 0 },
   'no-ci': { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'no-ci', headRunCount: 0 },
-  'read-failed': { failing: [], pending: [], headRefOid: null, localHead: HEAD, pr: 7, state: 'read-failed', reason: 'gh pr view failed: HTTP 502' },
+  'read-failed': { failing: [], pending: [], headRefOid: null, localHead: HEAD, pr: 7, state: 'read-failed', reason: 'PR read failed: HTTP 502' },
   'gh-absent': { failing: [], pending: [], headRefOid: null, localHead: null, pr: 7, state: 'gh-absent' },
   'no-pr': { failing: [], pending: [], headRefOid: null, localHead: null, pr: null, state: 'no-pr' },
 };
@@ -742,9 +850,9 @@ test('each degrade state logs the SKIP line', () => {
     ['no-pr', { status: 'active' }, {}, 'no-pr'],
     ['gh-absent', { pr: { number: 7 } }, STATE_OVERRIDES['gh-absent'](), 'gh-absent'],
     ['no-ci', { pr: { number: 7 } }, STATE_OVERRIDES['no-ci'](), 'no-ci'],
-    ['read-failed', { pr: { number: 7 } }, STATE_OVERRIDES['read-failed'](), 'read-failed: gh pr view failed: HTTP 502'],
+    ['read-failed', { pr: { number: 7 } }, STATE_OVERRIDES['read-failed'](), 'read-failed: PR read failed: HTTP 502'],
     // A multi-line reason (gh stderr) is collapsed so the entry stays one decisions.md line.
-    ['read-failed', { pr: { number: 7 } }, { gh: () => { const e = new Error('HTTP 502'); e.stderr = 'line one\nline two\n'; throw e; } }, 'read-failed: gh pr view failed: HTTP 502 line one line two'],
+    ['read-failed', { pr: { number: 7 } }, { gh: () => { const e = new Error('HTTP 502'); e.stderr = 'line one\nline two\n'; throw e; } }, 'read-failed: PR read failed: HTTP 502 line one line two'],
   ];
   for (const [state, runState, over, stateText] of cases) {
     const { main, runDir } = fixture(runState);
@@ -1106,12 +1214,12 @@ test('AC2.1: --pr with a green push-only rollup after the window prints green', 
   assert.equal('prEventSettle' in h.json(), false);
 });
 
-test('the PR view read requests createdAt and passes it as prCreatedAt', () => {
+test('the PR read takes the pull\'s created_at and passes it as prCreatedAt', () => {
   const { main } = fixture(null);
-  const calls = [];
-  const h = prDeps(main, { now: () => SETTLE_T0 + 61000, gh: settleGh({ calls }) });
+  const h = prDeps(main, { now: () => SETTLE_T0 + 61000, gh: settleGh() });
   assert.equal(run(['--pr', '7'], h.deps), 0);
-  assert.deepEqual(calls[0], ['pr', 'view', '7', '--json', 'headRefOid,statusCheckRollup,baseRefName,createdAt']);
+  assert.deepEqual(h.apiCalls[0], PULL_READ);
+  assert.equal(h.json().state, 'green');
   // A view with no createdAt and push-only runs fails closed: pending, until null.
   const noCreated = prDeps(main, { now: () => SETTLE_T0 + 3600000, gh: settleGh({ view: { createdAt: undefined } }) });
   assert.equal(run(['--pr', '7'], noCreated.deps), 0);
