@@ -100,6 +100,10 @@ Calling the handler, or aborting a controller, proves nothing about whether the 
 
 `put(s, { ...running(s) })` records the process on the checkpoint as `engine`, and `resumePrelude` in `plugin/bin/lib/engine/run-item.js` reads an `engine` whose process is gone as a dead engine: the next process counts a restart (`recoverRestart`), and a second one faults the item with "a second restart". A throw that reaches `failure()` is not a death, so a phase that can throw after its `running` write clears `engine` before the error leaves it, and lets its own error surface rather than a failed clear (`try { put(s, { engine: null }); } catch {}`, then rethrow). `tripBack`'s prepare failure does this; #6572's base comparison (`baseTest.compareWithBase` inside `testPhase`) first left `engine` set and review added the clear (`6706f3d9a4`). The kill enumeration above does not find it, since a kill there should count a restart: make a seam throw after the `running` write, then run `secondEngine` and assert no `interrupted` event with reason `engine-restart`. Pin: `tests/bin-lib/engine/run-item-base-compare.test.js`, "a throw out of the base comparison clears engine, so the next process counts no restart".
 
+### Prepare a worker launch before its `started` move
+
+Everything a worker launch computes that can throw, such as the launch env from an account pick (`launchEnvFor` in `plugin/bin/lib/engine/account-pick.js`, which throws a `TypeError` on a `configDir` that is neither a string nor `null`), runs before the `mv` that writes `started`. A throw then starts nothing and records nothing. A throw after the move leaves a `started` event with no worker behind it. #6672's `startWorker` first built the env inside the spawn call, after the move, and the final review moved it above (`4455792981`). Pin: `tests/bin-lib/engine/account-pick-run.test.js`.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
