@@ -815,11 +815,14 @@ test('a command that fails to parse fails measured and unmeasured with the same 
   assert.strictEqual(measured.exitCode, bare.exitCode);
 });
 
-test('a check killed by a signal outside the timeout keeps exitCode null: the same exitCode with and without measurement (#6627)', POSIX_ONLY, async () => {
+test('a check killed by a signal outside the timeout reports exitCode null measured, and fails unmeasured too (#6627)', POSIX_ONLY, async () => {
   const cmd = 'node -e "process.kill(process.pid,\'SIGKILL\')"';
   const bare = await runReal('sigbare', cmd, null);
   const measured = await runReal('sigmeasured', cmd, {});
-  assert.strictEqual(bare.exitCode, null);
+  // Unmeasured: null where /bin/sh execs the lone command (bash, newer dash),
+  // 137 where it does not (the dash on the ubuntu CI image). Measured: the
+  // wrapper re-raises the signal, so always null (test-cost.md's divergence).
+  assert.ok([null, 137].includes(bare.exitCode), String(bare.exitCode));
   assert.strictEqual(measured.exitCode, null);
   assert.notStrictEqual(measured.timedOut, true);
   assert.strictEqual(typeof measured.cost.cpuUserMs, 'number');

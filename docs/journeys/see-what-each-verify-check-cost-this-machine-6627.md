@@ -61,7 +61,7 @@ files:
 - **Action:** Read the caveats before trusting an exit code on an unusual check.
 - **Should feel:** Honest about the edges.
 - **Should understand:**
-  - A POSIX shell reports a signal death and a numeric `exit 128+n` as the same status. The wrapper re-raises only twelve terminating signals, so a check that exits with one of those numbers explicitly — or, where `/bin/sh` is bash, a compound command whose last child dies by one — reports `exitCode: null` measured (still a failure; never adjudicated by `--baseline`).
+  - A POSIX shell reports a signal death and a numeric `exit 128+n` as the same status. The wrapper re-raises only twelve terminating signals, so a check that exits with one of those numbers explicitly — or, where `/bin/sh` is bash, a compound command whose last child dies by one, or where `/bin/sh` does not exec even a lone command (the ubuntu CI dash), a lone command that dies by one — reports `exitCode: null` measured (still a failure; never adjudicated by `--baseline`).
   - Re-raising a core-dumping signal can leave a core file of `/bin/sh` when core dumps are enabled.
 - **Red flags:**
   - A check stopping or hanging after a status in the 145–150 range (stop and continue signals are never re-raised).

@@ -43,7 +43,7 @@ const COST_FACTS = [
   [/reports `exitCode: null`/, 'a measured run reports exitCode null'],
   [/an explicit `exit` with one of them/, 'an explicit numeric exit reads as a signal death'],
   [/compound command whose final child dies by one of those signals/, 'a bash /bin/sh compound command reads as a signal death'],
-  [/dash.{0,60}both runs agree/, 'on dash both runs agree'],
+  [/execs even a lone simple command varies by shell and version/, 'a lone signal-killed command can diverge too'],
   [/sum of its first run and every local retry attempt/, 'the retry-sum rule'],
   [/\/claude-tweaks-test-costs\//, 'the cost-log directory'],
   [/One line per locally run check/, 'one log line per locally run check'],
