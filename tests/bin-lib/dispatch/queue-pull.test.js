@@ -46,6 +46,7 @@ const ORACLE_ENV_KEYS = new Set([
   'PATH', 'HOME', 'PWD', 'OLDPWD', 'TMPDIR', 'TZ', 'LANG', 'CLAUDE_PLUGIN_ROOT', 'CLAUDE_CODE_SESSION_ID',
   'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE',
   'QP_SHIM_TABLE', 'QP_LOG_DIR', 'NODE_OPTIONS',
+  'CT_GH_CACHE_DIR', // set by the oracle itself (queue-pull-oracle.js): one plain identity read per run (#6658)
 ]);
 
 test('#5227 oracle: oracleSkip names "no bash oracle" on win32 and without bash >= 4', () => {

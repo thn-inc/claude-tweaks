@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { run, parseArgs, closingLinks } = require('../../../plugin/bin/closing-links');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 const RUN_ID = '2026-10-25T000001-record-4199';
 const FOREIGN_RUN_ID = '2026-01-01T000000-record-9';
@@ -13,6 +14,11 @@ const MERGED_AT = '2026-10-24T18:52:32Z';
 const CLOSED_AFTER = '2026-10-24T18:52:34Z';
 const CLOSED_BEFORE = '2026-10-24T10:00:00Z';
 const REOPEN_COMMENT = 'Reopened by claude-tweaks: this record was closed after PR #7 merged, but the run left it open (not in the PR\'s Fixes block).';
+
+// The default-branch read goes through the repository identity cache: keep a direct `node --test` run off the machine cache.
+let priorCache;
+test.before(() => { priorCache = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
+test.after(() => { if (priorCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorCache; });
 
 const created = [];
 test.after(() => {
@@ -103,10 +109,13 @@ function makeDeps(main, {
           if (reopenThrows) throw new Error(reopenThrows);
           return '';
         }
-        if (args[0] === 'repo' && args[1] === 'view' && args[3] === '--json' && args[4] === 'defaultBranchRef'
-          && args[5] === '-q' && args[6] === '.defaultBranchRef.name') {
+        if (args[0] === 'repo' && args[1] === 'view' && args.length === 5
+          && JSON.stringify(args) === JSON.stringify(identityArgs(args[2]))) {
           if (defaultBranchThrows) throw new Error('repo view failed');
-          return `${defaultBranch}\n`;
+          return JSON.stringify({
+            nameWithOwner: 'acme/app', owner: { login: 'acme' }, name: 'app', url: 'https://github.com/acme/app', isPrivate: false,
+            defaultBranchRef: defaultBranch ? { name: defaultBranch } : null,
+          });
         }
         if (args[0] === 'issue' && args[1] === 'close' && args[3] === '--reason' && args[4] === 'completed' && args[5] === '--comment') {
           if (closeThrows[args[2]]) throw new Error(closeThrows[args[2]]);
@@ -1200,6 +1209,7 @@ test('post-merge: a GitHub Enterprise PR reads the default branch from its own h
   const repoViews = h.calls.filter((c) => c.args[0] === 'repo' && c.args[1] === 'view');
   assert.equal(repoViews.length, 1);
   assert.equal(repoViews[0].args[2], 'acme.ghe.com/acme/app');
+  assert.deepEqual(repoViews[0].args, identityArgs('acme.ghe.com/acme/app'));
   const apiCalls = h.calls.filter((c) => c.args[0] === 'api');
   assert.equal(apiCalls.length, 1);
   assert.ok(apiCalls[0].args[1].startsWith('repos/{owner}/{repo}/commits/'));

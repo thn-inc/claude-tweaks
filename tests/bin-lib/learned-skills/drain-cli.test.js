@@ -1,7 +1,7 @@
 'use strict';
 // learned-skills-pr.js drain (#6112): the verb resolves the two levers, reads the repo only when gh is
 // there, and prints the library's one JSON line. The library, the policy read and gh are all injected.
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const cli = require('../../../plugin/bin/learned-skills-pr.js');
 const { drain } = require('../../../plugin/bin/lib/learned-skills/drain.js');
@@ -10,6 +10,12 @@ const os = require('node:os');
 const path = require('node:path');
 const repoResolve = require('../../../plugin/bin/lib/repo-resolve.js');
 const { realDeps: libDeps } = require('../../../plugin/bin/lib/learned-skills/learned-skills.js');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity.js');
+
+// The realDeps wiring test reads the repository identity: keep a direct `node --test` run off the machine cache.
+let priorCache;
+before(() => { priorCache = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
+after(() => { if (priorCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorCache; });
 
 const DIR = '/main/.claude-tweaks/pipelines/run-1';
 const RESULT = { merged: [3], armed: [], leftOpen: [], conflicting: [], rebuilt: [] };
@@ -119,19 +125,19 @@ test('a false lever never reads gh or the repo: the library reports disabled eve
   assert.equal(h.err.join(''), '');
 });
 
-test('realDeps wiring: ghAvailable and resolvePolicy are the real helpers, repoView asks gh for nameWithOwner', () => {
+test('realDeps wiring: ghAvailable and resolvePolicy are the real helpers, repoView reads nameWithOwner from the cached repository identity', () => {
   assert.equal(cli.realDeps.ghAvailable, repoResolve.ghAvailable);
   assert.equal(cli.realDeps.resolvePolicy, cli.defaultResolvePolicy);
   assert.equal(cli.realDeps.drainLib, drain);
   const real = libDeps.gh;
   const seen = [];
-  libDeps.gh = (args) => { seen.push(args); return 'o/r\n'; };
+  libDeps.gh = (args) => { seen.push(args); return JSON.stringify({ nameWithOwner: 'o/r', owner: { login: 'o' }, name: 'r', url: 'https://github.com/o/r', defaultBranchRef: { name: 'main' }, isPrivate: false }); };
   try {
-    assert.equal(cli.realDeps.repoView(), 'o/r\n');
+    assert.equal(cli.realDeps.repoView(), 'o/r');
   } finally {
     libDeps.gh = real;
   }
-  assert.deepEqual(seen, [['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']]);
+  assert.deepEqual(seen, [identityArgs()]);
 });
 
 test('without gh the library is called with ghAvailable false', () => {

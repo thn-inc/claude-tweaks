@@ -88,7 +88,9 @@ function claimFakes(issues) {
     throw new Error(`unexpected ghApi ${args.join(' ')}`);
   };
   const gh = (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return `${CT_REPO}\n`;
+    if (args[0] === 'repo' && args[1] === 'view') {
+      return JSON.stringify({ nameWithOwner: CT_REPO, owner: { login: 'acme' }, name: 'w', url: `https://github.com/${CT_REPO}`, defaultBranchRef: { name: 'main' }, isPrivate: false });
+    }
     if (args[0] === 'label' && (args[1] === 'list' || args[1] === 'create')) return '';
     if (args[0] === 'issue' && (args[1] === 'edit' || args[1] === 'comment')) return '';
     throw new Error(`unexpected gh ${args.join(' ')}`);

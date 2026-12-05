@@ -16,7 +16,7 @@
 //   3 the remote calls themselves failed — EVERY query, across every repo
 // Actor defaults to `gh api user -q .login`; repo defaults to the origin remote via
 // bin/lib/repo-resolve.js. Every gh call passes an explicit 15 s timeout (gather.js states why).
-// Every resolved slug (--repo or origin) is canonicalized via one `gh repo view` call each:
+// Every resolved slug (--repo or origin) is canonicalized via one cached repository-identity read each (`gh repo view <slug>`, bin/lib/gh-cache/repo-identity.js):
 // search-backed queries (gh search prs, --search) do not follow a repository rename/transfer
 // redirect, even though `gh api`/`gh repo view` do, so a stale origin or a pre-transfer --repo
 // would otherwise gather silently empty. `gh repo view` failing or returning an empty name is
@@ -25,6 +25,7 @@
 
 const fs = require('fs');
 const { execFileSync } = require('child_process');
+const { readRepoIdentity } = require('./lib/gh-cache/repo-identity');
 const { gather, PeriodError, ACTIVITY_GH_TIMEOUT_MS, resolvePeriod, QUERY_KEYS } = require('./lib/activity/gather');
 const {
   ghAvailable, remoteUrl, repoSlug, ghOptions, pinExplicitRepoHost, originSpecOf,
@@ -148,7 +149,9 @@ function run(argv, deps = realDeps) {
   for (const slug of repos) {
     let canonical;
     try {
-      canonical = String(deps.runner(['repo', 'view', slug, '--json', 'nameWithOwner', '-q', '.nameWithOwner'], { timeout: ACTIVITY_GH_TIMEOUT_MS })).trim();
+      canonical = String(readRepoIdentity({
+        run: (args) => deps.runner(args, { timeout: ACTIVITY_GH_TIMEOUT_MS }), cwd: process.cwd(), repo: slug,
+      }).nameWithOwner || '').trim();
     } catch (err) {
       deps.stderr(`activity-gather.js: repository ${slug} not found or not accessible (gh repo view): ${errorText(err)}\n`);
       return 2;

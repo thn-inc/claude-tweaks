@@ -6,12 +6,18 @@ const os = require('os');
 const path = require('path');
 const { openPrEarly } = require('../../../plugin/bin/lib/flow/pr-early-open');
 const { run } = require('../../../plugin/bin/pr-early-open');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 const { run: runChecklist } = require('../../../plugin/bin/pr-checklist');
 const { composePrEarlyBody } = require('../../../plugin/bin/lib/flow/pr-body');
 const { hasPrEarlyStep1LineFor, hasLoggedPrDegrade } = require('../../../plugin/bin/lib/hooks/pre-tool-use');
 const logDecision = require('../../../plugin/bin/log-decision');
 const { gitRepo, linkedWorktreeOf } = require('../../helpers/git-fixtures');
 const { readText } = require('../../helpers/read-skill');
+
+// The CLI reads the repository identity through the cache: keep a direct `node --test` run off the machine cache.
+let priorCache;
+test.before(() => { priorCache = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
+test.after(() => { if (priorCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorCache; });
 
 const RUN_ID = '2026-10-25T000001-record-4027';
 const BRANCH = 'worktree-dispatch-record-4027';
@@ -736,7 +742,8 @@ function cliDeps(fx, { list = [], lists = null, create = `${URL42}\n`, push = nu
       calls.push(['gh', ...args]);
       if (args[0] === 'repo' && args[1] === 'view') {
         assert.equal(opts && opts.cwd, fx.wt);
-        return JSON.stringify({ nameWithOwner: REPO, url: 'https://github.com/thn-inc/claude-tweaks', defaultBranchRef: { name: defaultBranch } });
+        assert.deepEqual(args, identityArgs());
+        return JSON.stringify({ nameWithOwner: REPO, owner: { login: 'thn-inc' }, name: 'claude-tweaks', url: 'https://github.com/thn-inc/claude-tweaks', isPrivate: false, defaultBranchRef: { name: defaultBranch } });
       }
       if (args[0] === 'pr' && args[1] === 'list') {
         const v = lists ? lists[Math.min(listN, lists.length - 1)] : list;

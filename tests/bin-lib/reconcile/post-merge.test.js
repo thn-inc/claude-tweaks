@@ -1,5 +1,6 @@
 'use strict';
 const { test } = require('node:test');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 const assert = require('node:assert/strict');
 const cp = require('child_process');
 const fs = require('fs');
@@ -20,6 +21,10 @@ const { DELIBERATE_SKIP_REASONS } = require('../../../plugin/bin/lib/issues/belo
 const NOW = Date.now();
 // Every temp checkout this file makes, removed once the file's tests are done.
 const tempRoots = [];
+// closing-links reads the default branch through the repository identity cache: keep a direct `node --test` run off the machine cache.
+const priorGhCache = process.env.CT_GH_CACHE_DIR;
+process.env.CT_GH_CACHE_DIR = 'off';
+test.after(() => { if (priorGhCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorGhCache; });
 test.after(() => { for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true }); });
 const now = () => NOW;
 const MERGED_AT = new Date(NOW - 60 * 60 * 1000).toISOString();
@@ -1307,7 +1312,7 @@ function e2eWorld(live, { base = 'main', fixes = [101], closeErrors = [] } = {})
       });
     }
     if (key === 'api repos/{owner}/{repo}/commits/abcdef1 --jq .commit.message') return `fix (#11)\n\n${fixesBlock}\n`;
-    if (key === 'repo view github.com/acme/w --json defaultBranchRef -q .defaultBranchRef.name') return 'main\n';
+    if (key === identityArgs('github.com/acme/w').join(' ')) return JSON.stringify({ nameWithOwner: 'acme/w', defaultBranchRef: { name: 'main' } });
     let m = /^issue view (10[12]) --json state,closedAt$/.exec(key);
     if (m) return JSON.stringify({ state: liveOf(Number(m[1])).state, closedAt: null });
     m = /^issue close (10[12]) --reason completed --comment /.exec(key);
@@ -1396,7 +1401,7 @@ test('#4549 end to end: an armed merge into a non-default base — the late Step
   const writes = writesOf(world.calls).map((c) => c.key);
   assert.match(writes[0], /^issue close 101 --reason completed --comment /, 'Step 4.0 closes the Fixes record itself');
   assert.deepEqual(writes.slice(1), ['issue comment 100 --repo acme/w --body-file -', 'issue close 100 --repo acme/w --reason completed']);
-  assert.ok(!world.calls.some((c) => c.key === 'repo view --json defaultBranchRef -q .defaultBranchRef.name'), 'Step 4.0b reads no default branch');
+  assert.ok(!world.calls.some((c) => c.key === identityArgs().join(' ')), 'Step 4.0b reads no default branch');
   const locations = entriesOf(dir).map((e) => e.location);
   assert.ok(locations.includes('reconcile post-merge parent-close'), `the parent line is logged: ${locations.join(' | ')}`);
   assert.equal(locations.at(-1), MARKER_STEP, 'the marker is written last');
@@ -1440,7 +1445,7 @@ function refsWorld({ refs, sidebar = true }) {
       });
     }
     if (key === 'api repos/{owner}/{repo}/commits/abcdef1 --jq .commit.message') return 'fix (#11)\n\nFixes #101\n';
-    if (key === 'repo view github.com/acme/w --json defaultBranchRef -q .defaultBranchRef.name') return 'main\n';
+    if (key === identityArgs('github.com/acme/w').join(' ')) return JSON.stringify({ nameWithOwner: 'acme/w', defaultBranchRef: { name: 'main' } });
     let m = /^issue view (\d+) --json state,closedAt$/.exec(key);
     if (m) {
       const n = Number(m[1]);
