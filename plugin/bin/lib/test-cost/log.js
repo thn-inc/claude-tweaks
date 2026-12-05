@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { sumCosts } = require('./measure');
 
 const LOG_DIR = 'claude-tweaks-test-costs';
 const RETENTION_DAYS = 30;
@@ -48,6 +49,32 @@ function pruneOld(dir, todayUtc, fsImpl) {
       // ENOENT (a sibling pruned it first) or any other failure: retention is best effort.
     }
   }
+}
+
+// The cost-log entry a verify check owes, or null when none: skipped, or CI-answered with no local
+// retry attempt. A non-CI check's cost already sums its retries; a CI-answered check's line carries
+// the attempts' sum alone. An unavailable or absent cost writes null cpu fields; a timed-out check
+// has no exit code.
+function runEntryFor(check) {
+  if (!check || check.skipped) return null;
+  const attempts = check.retryAttempts || [];
+  if (check.ci && attempts.length === 0) return null;
+  const attemptMs = attempts.reduce((n, a) => n + (a.durationMs || 0), 0);
+  const cost = check.ci ? sumCosts(attempts.map((a) => a.cost)) : check.cost;
+  const usable = cost && !cost.unavailable ? cost : null;
+  let exitCode = check.ci ? attempts[attempts.length - 1].exitCode : check.exitCode;
+  if (check.timedOut) exitCode = null;
+  return {
+    tool: 'verify',
+    event: 'run',
+    check: check.name,
+    command: check.command,
+    wallMs: check.ci ? attemptMs : (check.durationMs || 0) + attemptMs,
+    cpuUserMs: usable ? usable.cpuUserMs : null,
+    cpuSystemMs: usable ? usable.cpuSystemMs : null,
+    processStarts: null,
+    exitCode,
+  };
 }
 
 function appendRunLine(commonDir, entry, opts) {
@@ -140,4 +167,4 @@ function readLines(commonDir, opts) {
   return out;
 }
 
-module.exports = { LOG_DIR, RETENTION_DAYS, MAX_LINE_BYTES, appendRunLine, readLines, dayOf, pruneOld };
+module.exports = { LOG_DIR, RETENTION_DAYS, MAX_LINE_BYTES, appendRunLine, runEntryFor, readLines, dayOf, pruneOld };

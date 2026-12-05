@@ -57,8 +57,7 @@ const { resolveTarget, writeStagedItem } = require('./lib/stage-item/write');
 const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
 const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guard');
-const { sumCosts } = require('./lib/test-cost/measure');
-const { appendRunLine } = require('./lib/test-cost/log');
+const { appendRunLine, runEntryFor } = require('./lib/test-cost/log');
 
 // One invocation's answers to git's read-only questions (#5773). A read that must see a change this
 // process may have made (the suites ran, a retry or adjudication) calls reads.invalidate() first.
@@ -150,24 +149,8 @@ function logCheckCosts(results, cwd) {
     const top = loc.toplevel ? canonicalRealpath(loc.toplevel) : null;
     if (!top) return;
     for (const check of results) {
-      if (check.skipped) continue;
-      const attempts = check.retryAttempts || [];
-      if (check.ci && attempts.length === 0) continue;
-      const attemptMs = attempts.reduce((n, a) => n + (a.durationMs || 0), 0);
-      const cost = check.ci ? sumCosts(attempts.map((a) => a.cost)) : check.cost;
-      if (!cost) continue;
-      const usable = cost.unavailable ? null : cost;
-      appendRunLine(loc.commonDir, {
-        tool: 'verify',
-        event: 'run',
-        check: check.name,
-        command: check.command,
-        wallMs: check.ci ? attemptMs : (check.durationMs || 0) + attemptMs,
-        cpuUserMs: usable ? usable.cpuUserMs : null,
-        cpuSystemMs: usable ? usable.cpuSystemMs : null,
-        processStarts: null,
-        exitCode: check.ci ? attempts[attempts.length - 1].exitCode : check.exitCode,
-      }, { worktree: top });
+      const entry = runEntryFor(check);
+      if (entry) appendRunLine(loc.commonDir, entry, { worktree: top });
     }
   } catch { /* the cost log never changes a run */ }
 }

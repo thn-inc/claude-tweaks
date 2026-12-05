@@ -68,7 +68,11 @@ test('AC6.1: outside a git repository the check runs, the report carries cost, a
   const dir = tmpDir();
   const json = path.join(dir, 'out', 'report.json');
   fs.mkdirSync(path.dirname(json));
-  const res = await runCli(['--cmd', 'tests=node -e 0', '--no-stamp', '--json', json, '--log-dir', path.join(dir, 'logs')], { cwd: dir, env: envFor() });
+  // An inherited repo must not rescue the run: no GIT_DIR/GIT_WORK_TREE, and discovery stops at the temp dir's parent.
+  const env = envFor({ GIT_CEILING_DIRECTORIES: path.dirname(dir) });
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  const res = await runCli(['--cmd', 'tests=node -e 0', '--no-stamp', '--json', json, '--log-dir', path.join(dir, 'logs')], { cwd: dir, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   const report = JSON.parse(fs.readFileSync(json, 'utf8'));
   assert.strictEqual(typeof report.checks.tests.cost, 'object');
@@ -163,13 +167,13 @@ test('AC8.1: the printed table shows the CPU column for a run with two checks, o
 });
 
 // The CI job is red on tests/env.test.js; the declaration lists it flaky and its retry runs here.
-const RETRY_DECL = { flaky: { files: ['tests/env.test.js'] }, retry: { tests: 'node -e 0 {file}' } };
+const RETRY_DECL = { flaky: { files: ['tests/env.test.js'] }, retry: { tests: 'node -e "process.exit(3)" {file}' } };
 
 test('a CI-answered check with one local retry writes one cost-log line while report cost stays null, and its CPU cell is a dash', { skip: SKIP }, async () => {
   const r = ciRepo(RETRY_DECL);
   const env = ghEnv('red', r, ['tests/env.test.js', 'tests/ok.test.js']);
   const res = await runVerify(SCOPE(r), { cwd: r.repo, env });
-  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.strictEqual(res.code, 1, res.stdout + res.stderr);
   const check = reportAt(r).checks.tests;
   assert.strictEqual(check.cost, null);
   assert.strictEqual(check.retryAttempts.length, 1);
@@ -179,7 +183,9 @@ test('a CI-answered check with one local retry writes one cost-log line while re
   const [line] = lines;
   assert.strictEqual(line.check, 'tests');
   assert.ok(Number.isInteger(line.wallMs) && line.wallMs >= 0, String(line.wallMs));
-  assert.strictEqual(line.exitCode, check.retryAttempts[0].exitCode);
+  assert.strictEqual(check.retryAttempts[0].exitCode, 3);
+  assert.notStrictEqual(check.exitCode, 3, 'the check\'s own exit code differs from the retry\'s');
+  assert.strictEqual(line.exitCode, 3, 'the line carries the last attempt\'s exit code');
   assert.ok(typeof line.cpuUserMs === 'number' && typeof line.cpuSystemMs === 'number');
 });
 
@@ -240,4 +246,21 @@ test('a run with no declaration at all reports testRuns declared:null', { skip: 
   const res = await runCli(['--cmd', 'tests=node -e 0', '--no-stamp'], { cwd: r.repo, env: envFor() });
   assert.strictEqual(res.code, 0, res.stderr);
   assert.deepStrictEqual(reportAt(r).testRuns, { declared: null, uncoveredChecks: [] });
+});
+
+test('AC9: a check ended by --cmd-timeout has cost unavailable killed, a null-cpu null-exit log line, and the unmeasured verdict', { skip: SKIP }, async () => {
+  const r = tmpGitRepo();
+  const res = await runCli(['--cmd', 'tests=node -e "setTimeout(() => {}, 60000)"', '--cmd-timeout', 'tests=1500', '--no-stamp'], { cwd: r.repo, env: envFor() });
+  assert.strictEqual(res.code, 1, res.stdout + res.stderr);
+  const report = reportAt(r);
+  assert.strictEqual(report.pass, false);
+  assert.strictEqual(report.checks.tests.exitCode, null);
+  assert.strictEqual(report.checks.tests.timedOut, true);
+  assert.deepStrictEqual(report.checks.tests.cost, { unavailable: 'killed' });
+  assert.match(res.stdout, /^\| tests \| [^|]*\| \d+\.\ds \| — \| /m);
+  const lines = costLines(r.gitDir);
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].cpuUserMs, null);
+  assert.strictEqual(lines[0].cpuSystemMs, null);
+  assert.strictEqual(lines[0].exitCode, null);
 });

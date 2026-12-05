@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const log = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'test-cost', 'log.js'));
-const { LOG_DIR, RETENTION_DAYS, MAX_LINE_BYTES, appendRunLine, readLines, dayOf } = log;
+const { LOG_DIR, RETENTION_DAYS, MAX_LINE_BYTES, appendRunLine, runEntryFor, readLines, dayOf } = log;
 
 const NOW = () => Date.parse('2026-12-05T10:00:00.000Z');
 
@@ -228,4 +228,70 @@ test('readLines skips a file that vanishes mid-read', () => {
   const out = readLines(dir, { from: '2026-12-04', to: '2026-12-05', fsImpl });
   assert.deepEqual(out.map((l) => l.check), ['b']);
   assert.ok(logDir);
+});
+
+// runEntryFor: the entry a verify check owes (#6627).
+const CHECK = { name: 'tests', command: 'npm test', exitCode: 0, durationMs: 1000, cost: { cpuUserMs: 700, cpuSystemMs: 30 } };
+
+test('runEntryFor: a non-CI check\'s wallMs is its durationMs plus every attempt\'s, exactly', () => {
+  const e = runEntryFor({
+    ...CHECK,
+    cost: { cpuUserMs: 900, cpuSystemMs: 40 },
+    retryAttempts: [{ file: 'a', exitCode: 1, durationMs: 200, cost: { cpuUserMs: 1, cpuSystemMs: 1 } }, { file: 'a', exitCode: 0, durationMs: 50, cost: { cpuUserMs: 1, cpuSystemMs: 1 } }],
+  });
+  assert.deepEqual(e, {
+    tool: 'verify', event: 'run', check: 'tests', command: 'npm test', wallMs: 1250, cpuUserMs: 900, cpuSystemMs: 40, processStarts: null, exitCode: 0,
+  });
+});
+
+test('runEntryFor: a non-CI check without retries is durationMs and its own cost', () => {
+  const e = runEntryFor(CHECK);
+  assert.equal(e.wallMs, 1000);
+  assert.equal(e.cpuUserMs, 700);
+  assert.equal(e.cpuSystemMs, 30);
+});
+
+test('runEntryFor: a CI-answered check with attempts carries the attempts\' sum, wallMs and the LAST attempt\'s exit code', () => {
+  const e = runEntryFor({
+    ...CHECK, ci: { runId: 41 }, exitCode: 1, durationMs: 9999, cost: { cpuUserMs: 5000, cpuSystemMs: 500 },
+    retryAttempts: [
+      { file: 'a', exitCode: 2, durationMs: 100, cost: { cpuUserMs: 10, cpuSystemMs: 1 } },
+      { file: 'a', exitCode: 3, durationMs: 40, cost: { cpuUserMs: 20, cpuSystemMs: 2 } },
+    ],
+  });
+  assert.equal(e.wallMs, 140);
+  assert.equal(e.cpuUserMs, 30);
+  assert.equal(e.cpuSystemMs, 3);
+  assert.equal(e.exitCode, 3);
+});
+
+test('runEntryFor: a CI-answered check with no attempts, and a skipped check, owe no line', () => {
+  assert.equal(runEntryFor({ ...CHECK, ci: { runId: 41 } }), null);
+  assert.equal(runEntryFor({ ...CHECK, ci: { runId: 41 }, retryAttempts: [] }), null);
+  assert.equal(runEntryFor({ name: 'tests', command: 'x', skipped: 'earlier failure' }), null);
+});
+
+test('runEntryFor: an unavailable cost writes null cpu fields', () => {
+  const e = runEntryFor({ ...CHECK, cost: { unavailable: 'killed' } });
+  assert.equal(e.cpuUserMs, null);
+  assert.equal(e.cpuSystemMs, null);
+  assert.equal(e.wallMs, 1000);
+});
+
+test('runEntryFor: a locally run check with no cost still owes its line, with null cpu fields', () => {
+  const { cost, ...noCost } = CHECK;
+  const e = runEntryFor(noCost);
+  assert.notEqual(e, null);
+  assert.equal(e.cpuUserMs, null);
+  assert.equal(e.cpuSystemMs, null);
+  assert.equal(e.check, 'tests');
+});
+
+test('runEntryFor: a timed-out check has exitCode null and null cpu fields', () => {
+  const e = runEntryFor({ ...CHECK, exitCode: null, timedOut: true, cost: { unavailable: 'killed' } });
+  assert.equal(e.exitCode, null);
+  assert.equal(e.cpuUserMs, null);
+  assert.equal(e.cpuSystemMs, null);
+  // Even a numeric code recorded on a timed-out check is not reported.
+  assert.equal(runEntryFor({ ...CHECK, exitCode: 143, timedOut: true, cost: { unavailable: 'killed' } }).exitCode, null);
 });
