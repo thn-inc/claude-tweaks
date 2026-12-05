@@ -211,7 +211,8 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
   }
 
   // subsetLaneSuites (#5368): declared suites whose own command is small enough
-  // to run in the subset lane. Top-level so a reader that predates the key
+  // to run in the quick lane (#5761; the subset lane before it), trusted on the
+  // declaration with no file limit. Top-level so a reader that predates the key
   // ignores it (no unknown-top-level-key check above, same note as ci and
   // localRuns). Always present on a parsed declaration: the list, or [].
   let subsetLaneSuites = [];
