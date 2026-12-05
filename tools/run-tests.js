@@ -236,6 +236,12 @@ function planMacosRule({ files, platform, named }) {
   return { action: 'leave-out', files: files.filter((f) => !isMacosOnly(f)), left: macos.length };
 }
 
+// The count the left-out line names: after the win32 command-line fallback the set handed to `node --test` is the
+// full suite, so its macOS-only count replaces the first verdict's. Pure.
+function leftOutAfterFallback({ firstLeft, fellBack, fullLeft }) {
+  return fellBack ? fullLeft : firstLeft;
+}
+
 // The whole `--macos` decision: `files` is the macOS-only file listing. Pure.
 function planMacosRun({ platform, files }) {
   if (platform !== 'darwin') return { action: 'nothing', files: [] };
@@ -722,7 +728,7 @@ function realSelectionDeps(repoRoot) {
         return false;
       }
     },
-    countTests: () => listTestFiles(repoRoot, DEFAULT_ROOTS).length,
+    countTests: () => listTestFiles(repoRoot, DEFAULT_ROOTS).filter((f) => !isMacosOnly(f)).length,
   };
 }
 
@@ -877,7 +883,7 @@ module.exports = {
   gitFixtureConfigEnv, appendGitConfigEnv, writeGitTemplateDir, isTemplateSampleHook, GIT_TEMPLATE_CONFIG, runnerChildEnv,
   listTestFiles, buildTestArgs, resolveConcurrency, resolveSlots, subsetFallbackReason, WIN32_COMMAND_LINE_MAX,
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, createRunRoot, sweepStaleRoots, readFileList, slotLane,
-  MACOS_SUFFIX, NOTHING_TO_RUN_LINE, isMacosOnly, leftOutLine, planMacosRule, planMacosRun,
+  MACOS_SUFFIX, NOTHING_TO_RUN_LINE, isMacosOnly, leftOutLine, leftOutAfterFallback, planMacosRule, planMacosRun,
   readExcludeList, applyExclusion, excludeRunFiles, testArgRoots, excludingArgsTooLong,
   leftoverEntries, summarizeLeftovers, leftoverWarning, RUN_ROOT_OWN_ENTRIES,
   parseShard, readDurations, assignShards, extractRunFlags, durationsPartialPath, finishRecording,
@@ -1023,7 +1029,7 @@ if (require.main === module) {
 
   // The macOS-only rule (#6643) runs on every platform, before the zero-files guard, the exclusion, the shard
   // and the slot. `named` is true only for file operands typed on the command line.
-  let leftOutPrinted = false;
+  let leftOut = 0;
   if (mode !== 'macos') {
     const named = impactSubset === null && parsed.filesFrom === null && parsed.files.length > 0;
     const rule = planMacosRule({ files, platform: MACOS_PLATFORM, named });
@@ -1032,12 +1038,13 @@ if (require.main === module) {
       process.exit(0);
     }
     if (rule.action === 'leave-out') {
-      console.error(leftOutLine(rule.left));
-      leftOutPrinted = true;
       files = rule.files;
-      if (files.length === 0) process.exit(0);
+      leftOut = rule.left;
+      if (files.length === 0) {
+        console.error(leftOutLine(leftOut));
+        process.exit(0);
+      }
     }
-    if (rule.action === 'run') roots = null;
   }
 
   // `node --test` with zero file arguments falls back to its own default-pattern
@@ -1058,7 +1065,10 @@ if (require.main === module) {
   {
     const excluded = excludeRunFiles({ files, excludeFrom: excludeLabel, readList: () => excludedEntries, log: (line) => console.error(line) });
     files = excluded.files;
-    if (excluded.empty) process.exit(0);
+    if (excluded.empty) {
+      if (leftOut > 0) console.error(leftOutLine(leftOut));
+      process.exit(0);
+    }
   }
 
   if (shard) {
@@ -1078,7 +1088,10 @@ if (require.main === module) {
     );
     // More shards than files: this slice is legitimately empty, and `node --test` with no files would
     // discover its own defaults instead of running nothing.
-    if (mine.files.length === 0) process.exit(0);
+    if (mine.files.length === 0) {
+      if (leftOut > 0) console.error(leftOutLine(leftOut));
+      process.exit(0);
+    }
     files = mine.files;
   }
 
@@ -1118,22 +1131,27 @@ if (require.main === module) {
     }
     // A subset too long for the Windows command line has no globs of its own, so it runs the
     // full suite (and takes the full-suite slot lane below) rather than failing to spawn (#4134).
-    const reason = roots === null ? subsetFallbackReason(process.execPath, testArgs, { platform: process.platform }) : null;
+    // `--macos` runs its explicit list: a fallback to the full suite would run ordinary files and leave the macOS ones out.
+    const reason = roots === null && mode !== 'macos' ? subsetFallbackReason(process.execPath, testArgs, { platform: process.platform }) : null;
+    let fellBack = false;
+    let fullLeft = 0;
     if (reason) {
+      fellBack = true;
       const what = impactSubset !== null
         ? 'the impact-selected subset'
         : parsed.filesFrom !== null ? `--files-from ${parsed.filesFrom}` : `the ${files.length} named test files`;
       console.error(`run-tests.js: ${what}: ${reason} — running the full suite instead.`);
       roots = DEFAULT_ROOTS;
       files = listTestFiles(REPO_ROOT, roots).map((f) => path.relative(REPO_ROOT, f));
-      // The full set may hold macOS-only files the first verdict never saw: one left-out line per run.
+      // The full set may hold macOS-only files the first verdict never saw.
       const again = planMacosRule({ files, platform: MACOS_PLATFORM, named: false });
-      if (again.action === 'leave-out') {
-        if (!leftOutPrinted) console.error(leftOutLine(again.left));
-        files = again.files;
-      }
+      fullLeft = again.left;
+      files = again.files;
       testArgs = buildTestArgs(files, roots, argOptions);
     }
+    // One left-out line per run, counting the set actually handed to `node --test`.
+    const finalLeft = leftOutAfterFallback({ firstLeft: leftOut, fellBack, fullLeft });
+    if (finalLeft > 0) console.error(leftOutLine(finalLeft));
   } catch (err) {
     console.error(`run-tests.js: ${err.message}`);
     process.exit(1);

@@ -235,6 +235,19 @@ test('planDefaultRun drops macOS-only files from what it runs and names macos in
   assert.strictEqual(both.line.split('macos').length - 1, 1, both.line);
 });
 
+test('the real countTests counts only non-macOS-only test files, so the bare-run total excludes them', () => {
+  const fs = require('node:fs');
+  const { scratchDir, removeScratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir.js'));
+  const root = scratchDir('ct-default-run-count-', { realpath: true });
+  try {
+    fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
+    for (const name of ['a.test.js', 'b.test.js', 'c.macos.test.js']) fs.writeFileSync(path.join(root, 'tests', name), '');
+    assert.strictEqual(realSelectionDeps(root).countTests(), 2);
+  } finally {
+    removeScratchDir(root);
+  }
+});
+
 test('applyDefaultSelection with a selection holding one macOS-only file alone logs that nothing-to-run line, calls exit(0) and never returns a subset containing it', () => {
   const log = [];
   let exitCode = null;

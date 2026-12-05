@@ -9,7 +9,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  isMacosOnly, planMacosRule, planMacosRun, leftOutLine, NOTHING_TO_RUN_LINE, buildTestArgs, extractRunFlags, resolveRunMode,
+  isMacosOnly, planMacosRule, planMacosRun, leftOutLine, leftOutAfterFallback, NOTHING_TO_RUN_LINE, buildTestArgs, extractRunFlags, resolveRunMode,
 } = require('../tools/run-tests.js');
 const { scratchDir } = require('./helpers/tmp-dir.js');
 
@@ -331,13 +331,17 @@ test('spawned: the macOS rule runs before --exclude-from, so the left-out count 
   assert.doesNotMatch(r.stdout, /ord-one|mac-one|mac-two/);
 });
 
-test('a macOS-only file named alone on win32-shaped input switches to an explicit list', () => {
-  const plan = planMacosRule({ files: ['tests/b.macos.test.js'], platform: 'darwin', named: true });
-  assert.strictEqual(plan.action, 'run');
-  const rootsAfter = plan.action === 'run' ? null : ['tests'];
-  const args = buildTestArgs(plan.files, rootsAfter, { platform: 'win32', nodeMajor: 22, concurrency: 2 });
+test('buildTestArgs with roots null on win32 passes the explicit macOS-only list and no glob', () => {
+  const args = buildTestArgs(['tests/b.macos.test.js'], null, { platform: 'win32', nodeMajor: 22, concurrency: 2 });
   assert.deepStrictEqual(args.slice(-1), ['tests/b.macos.test.js']);
   assert.ok(!args.some((a) => a.includes('**')));
+});
+
+test('leftOutAfterFallback names the first verdict\'s count without a fallback and the full set\'s count after one', () => {
+  assert.strictEqual(leftOutAfterFallback({ firstLeft: 2, fellBack: false, fullLeft: 0 }), 2);
+  assert.strictEqual(leftOutAfterFallback({ firstLeft: 1, fellBack: true, fullLeft: 5 }), 5);
+  assert.strictEqual(leftOutAfterFallback({ firstLeft: 0, fellBack: true, fullLeft: 3 }), 3);
+  assert.strictEqual(leftOutAfterFallback({ firstLeft: 0, fellBack: false, fullLeft: 0 }), 0);
 });
 
 test('impact selection treats a never-traced *.macos.test.js as untraced and the declared impact globs match it', () => {
