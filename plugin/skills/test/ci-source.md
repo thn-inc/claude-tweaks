@@ -1,4 +1,4 @@
-CI-sourced full-suite verification — the `ci` block of `.claude-tweaks/verify-scope.json`, when `verify.js --scope` takes a suite's verdict from the PR's CI job instead of running it here, and what it reports (#4347). Read when the declaration declares `ci`, or a report carries `ci`.
+CI-sourced full-suite verification — the `ci` block of `.claude-tweaks/verify-scope.json`, when `verify.js --scope` takes a check's verdict from the PR's CI job instead of running it here, and what it reports (#4347). Read when the declaration declares `ci`, or a report carries `ci`.
 
 # CI-sourced full-suite verification
 
@@ -22,7 +22,7 @@ With no `ci` block nothing changes: no `gh` call, and `report.json`, the pass st
 
 ## When CI answers
 
-Only a `--scope` run (not `--stamp-suite`, and not a `none` run) consults it, for every CI-declared suite the run selected. The CI job ran the whole suite, so it also stands in for an impact subset (`impact-selection.md`), and the stamp then covers the full suite. `report.json`'s `scope.impact` still records what selection chose. The runner then requires:
+Only a `--scope` run (not `--stamp-suite`, and not a `none` run) consults it, for every CI-declared check (a suite, or `types`/`lint`) the run selected. The CI job ran the whole suite, so it also stands in for an impact subset (`impact-selection.md`), and the stamp then covers the full suite. `report.json`'s `scope.impact` still records what selection chose. The runner then requires:
 
 1. A clean tree at the start: CI never saw uncommitted edits. A tree dirty only in inert paths counts as clean: every dirty path (tracked, untracked, both sides of a rename) matches a declared `generated` glob, or its first matching rule has `suites: []`, `static: false` and no `impact`. A path no rule matches is never inert, and one non-inert path disqualifies the whole tree.
 2. HEAD is the head commit of an open PR on GitHub (`repos/{owner}/{repo}/commits/{sha}/pulls`). So the caller pushes before running verify.js.
@@ -43,9 +43,9 @@ A project that wants CI's verdict or none, never a quiet local full run, adds on
 "localRuns": "on-request"
 ```
 
-Under it, a `--scope` run takes each selected CI-declared suite from CI. The first suite CI cannot answer exits 3 before any check, retry or slot hold: no `report.json` is written (a stale one is removed) and no pass stamp. stderr names the suite and the reason, then the two ways on: push and re-run, or pass `--local`. Each later selected CI-declared suite is recorded `not-consulted`. Exit 3 is never a test failure; it means no verdict yet. A red job whose log cannot be downloaded fails the suite and names the run URL, so nothing falls back to a local run. The log download passes `--allow-escape-sequences` so the job log arrives intact, retried once without it for a `gh` that rejects the flag. A suite CI answered that then fails still gets its local flaky retry, after the no-verdict decision.
+Under it, a `--scope` run takes each selected CI-declared check from CI. The first check CI cannot answer exits 3 before any check, retry or slot hold: no `report.json` is written (a stale one is removed) and no pass stamp. stderr names the check and the reason, then the two ways on: push and re-run, or pass `--local`. Each later selected CI-declared check is recorded `not-consulted`. Exit 3 is never a test failure; it means no verdict yet. A red job whose log cannot be downloaded fails the suite and names the run URL, so nothing falls back to a local run. The log download passes `--allow-escape-sequences` so the job log arrives intact, retried once without it for a `gh` that rejects the flag. A suite CI answered that then fails still gets its local flaky retry, after the no-verdict decision.
 
-`--local` never consults CI and runs each selected suite here, the impact subset or, when selection falls back, the full command; the run records `local-requested`. It means the same with or without the key. With neither `--scope` nor `--local`, a run naming a CI-declared suite exits 2, because it would run that suite here unasked. A `--stamp-suite` chunk never consults CI either (`stamp-composition.md`): under the key a chunk naming a CI-declared suite is refused (exit 2) without `--local` and runs here with it. A check with no `ci` source needs no flag.
+`--local` never consults CI and runs each selected check here, the impact subset or, when selection falls back, the full command; the run records `local-requested`. It means the same with or without the key. With neither `--scope` nor `--local`, a run naming a CI-declared check exits 2, because it would run that check here unasked. A `--stamp-suite` chunk never consults CI either (`stamp-composition.md`): under the key a chunk naming a CI-declared check (a suite, or a CI-sourced `types`/`lint`) is refused (exit 2) without `--local` and runs here with it. A check with no `ci` source needs no flag.
 
 ## A job CI skipped
 
@@ -90,7 +90,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 
 When the exemption applies, stdout prints `CI: tree dirty only in inert paths ({paths}) — taking CI verdicts on HEAD` once, before the first CI fetch (never under `--local`). Each `ci` entry in `report.json` and the verify event carries `dirtyExempt`: the inert paths on entries CI was consulted for under the exemption, else `null`. The pass stamp's dirty rule is unchanged: only declared `generated` paths are exempted there (`stamp-composition.md`), so a tree dirty in a bookkeeping-only path still stamps `dirty: true`.
 
-stdout prints one line per CI-declared suite before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`, or, for a skip taken as a verdict under `ciSkipped`, `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`. A run with no URL prints `(skipped)` alone. The report table's Summary for that suite reads `not needed: CI skipped the job`, and `report.json`'s `ci` entry carries `notNeeded: true`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
+stdout prints one line per CI-declared check before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`, or, for a skip taken as a verdict under `ciSkipped`, `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`. A run with no URL prints `(skipped)` alone. The report table's Summary for that suite reads `not needed: CI skipped the job`, and `report.json`'s `ci` entry carries `notNeeded: true`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
 
 ## CI that skips draft PRs
 
@@ -98,4 +98,4 @@ The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-dr
 
 ## What the CI pass does not cover
 
-The CI job runs on ubuntu with Node 20. A CI-sourced pass therefore does not cover this machine's platform: macOS, and Node 22. Windows is not covered either; `windows-regression.yml` still checks it after merge. A change whose risk is platform-specific still runs locally: the caller passes `--local`, and CI is not consulted (under `localRuns`, a run without `--scope` that names a CI-declared suite needs `--local` too).
+The CI job runs on ubuntu with Node 20. A CI-sourced pass therefore does not cover this machine's platform: macOS, and Node 22. Windows is not covered either; `windows-regression.yml` still checks it after merge. A change whose risk is platform-specific still runs locally: the caller passes `--local`, and CI is not consulted (under `localRuns`, a run without `--scope` that names a CI-declared check needs `--local` too).

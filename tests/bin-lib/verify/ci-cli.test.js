@@ -570,6 +570,26 @@ test('under the key a red CI suite\'s flaky retry runs after every suite answere
   assert.ok(!fs.existsSync(otherMarker), 'CI answered the second suite');
 });
 
+test('AC2.2, AC2.3: one CI job answers types and lint — report records used: true for each, neither runs here, the job is read once (#6656)', { skip: SKIP }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const lintMarker = path.join(tmpDir(), 'lint-ran');
+  const r = repoWith({
+    declExtra: {
+      checks: { tests: 'npm test', types: markerCommand(typesMarker), lint: markerCommand(lintMarker) },
+      ci: { tests: ciOf('test'), types: ciOf('static'), lint: ciOf('static') },
+    },
+  });
+  const { env, calls } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']), { FAKE_GH_JOBS: 'test,static', FAKE_GH_GREEN: 'test,static', FAKE_GH_LOG: 'plain' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  for (const name of ['types', 'lint']) {
+    assert.strictEqual(reportOf(r).ci.find((c) => c.suite === name).used, true, name);
+    assert.match(res.stdout, new RegExp(`CI: ${name} — taken from test\\.yml / static`));
+  }
+  assert.ok(!fs.existsSync(typesMarker) && !fs.existsSync(lintMarker), 'neither check ran here');
+  assert.strictEqual(callLines(calls).filter((l) => /actions\/jobs\/98\/logs/.test(l)).length, 1, 'the static job is read once');
+});
+
 test('under the key a stale baseline worktree warning is printed after the no-verdict lines, never before (#5369)', { skip: SKIP }, async () => {
   const r = repoWith({ declExtra: KEY });
   const { env } = fakeGhEnv('unpushed', '');

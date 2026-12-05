@@ -160,7 +160,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
   let ci = null;
   if (raw.ci !== undefined) {
     if (!isPlainObject(raw.ci)) {
-      errors.push('ci: must be an object of suite name to {workflow, job, waitSeconds?, pollSeconds?}');
+      errors.push('ci: must be an object of check name to {workflow, job, waitSeconds?, pollSeconds?}');
     } else {
       const before = errors.length;
       const parsedCi = {};

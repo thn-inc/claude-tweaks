@@ -367,7 +367,18 @@ async function fetchCiVerdict({
   }
 }
 
+// One CI job can answer several checks (#6656): the second and later checks
+// naming it reuse the first read's verdict — same run, same log — under their
+// own name, so no gh call repeats. Returns a copy; the original is untouched.
+function reuseCiVerdict(verdict, suite, logDir) {
+  const ci = { ...verdict.ci, suite };
+  if (!verdict.used) return { ...verdict, ci };
+  const logPath = path.join(logDir, `${suite}.log`);
+  if (logPath !== verdict.result.logPath) fs.copyFileSync(verdict.result.logPath, logPath);
+  return { ...verdict, ci, result: { ...verdict.result, name: suite, logPath } };
+}
+
 module.exports = {
-  fetchCiVerdict, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
+  fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
   GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
 };

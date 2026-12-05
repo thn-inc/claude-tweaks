@@ -52,7 +52,7 @@ const {
 const { selectScope, inertDirtyPaths } = require('./lib/verify/scope');
 const { checkoutImpactContext } = require('./lib/verify/impact');
 const { substituteFile, describePath } = require('./lib/verify/file-template');
-const { fetchCiVerdict, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED } = require('./lib/verify/ci-source');
+const { fetchCiVerdict, reuseCiVerdict, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED } = require('./lib/verify/ci-source');
 const { resolveTarget, writeStagedItem } = require('./lib/stage-item/write');
 const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
@@ -1023,6 +1023,7 @@ async function main() {
   if (decl && decl.ci && sel && !parsed.stampSuite && sel.mode !== 'none') {
     let stopped = false;
     let announced = false;
+    const sharedVerdicts = new Map();
     // Under an impact declaration scopeStatusRead is null, so this is a
     // fresh status read after impact.fetch (as for startDirtyPaths); it fails
     // closed.
@@ -1046,9 +1047,13 @@ async function main() {
         announced = true;
         process.stdout.write(`CI: tree dirty only in inert paths (${ciDirtyExempt.join(', ')}) — taking CI verdicts on HEAD\n`);
       }
-      const verdict = await fetchCiVerdict({
+      // One job may answer several checks: read it once, share the verdict.
+      const sharedKey = [source.workflow, source.job, source.waitSeconds, source.pollSeconds].join('\u0000');
+      const prev = sharedVerdicts.get(sharedKey);
+      const verdict = prev ? reuseCiVerdict(prev, suite, logDir) : await fetchCiVerdict({
         suite, source, headSha: startSha, logDir, localRoot: logCwd, cwd: parsed.cwd || process.cwd(), localRuns: decl.localRuns, ciSkipped: decl.ciSkipped,
       });
+      if (!prev) sharedVerdicts.set(sharedKey, verdict);
       verdict.ci.dirtyExempt = ciDirtyExempt;
       ciAttempts.push(verdict.ci);
       if (!verdict.used) { stopped = onRequest || verdict.ci.fallback === HEAD_NOT_PUSHED; continue; }

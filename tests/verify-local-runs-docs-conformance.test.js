@@ -32,8 +32,9 @@ const LOCAL_RUNS_FACTS = [
   [/valid only together with a `ci` block/, 'valid only with a ci block'],
   [/exits 3/, 'an unanswered CI suite exits 3'],
   [/never a test failure/, 'exit 3 is never a test failure'],
-  [/`--local` never consults CI and runs each selected suite here/, '--local never consults CI and runs each selected suite here'],
-  [/exits 2/, 'an unscoped run naming a CI-declared suite exits 2'],
+  [/`--local` never consults CI and runs each selected check here/, '--local never consults CI and runs each selected check here'],
+  [/exits 2/, 'an unscoped run naming a CI-declared check exits 2'],
+  [/a chunk naming a CI-declared check \(a suite, or a CI-sourced `types`\/`lint`\) is refused/, 'a chunk naming a CI-sourced types or lint is refused (#6656)'],
   [/--allow-escape-sequences/, 'the log download passes --allow-escape-sequences'],
   [/names the run URL/, 'a logless red job names the run URL'],
   [/--stamp-suite/, 'a --stamp-suite chunk is covered'],
@@ -96,6 +97,15 @@ const CI_ENTRY_FACTS = [
   [/localRuns/, 'plugin-structure: the ci-source.js entry names localRuns'],
   [/--allow-escape-sequences/, 'plugin-structure: the ci-source.js entry names --allow-escape-sequences'],
 ];
+
+const SHARED_JOB_FACTS = [
+  [/One job may answer several checks/, 'one job may answer several checks'],
+  [/the runner reads it once/, 'the runner reads a shared job once'],
+];
+
+test('ci-source.md: the When CI answers section states that one job may answer several checks and is read once (#6656)', () => {
+  checkFacts(sectionOf(readText(CI_SOURCE), '## When CI answers'), SHARED_JOB_FACTS, 'ci-source.md "## When CI answers"');
+});
 
 test('docs/plugin-structure.md: the verify.js synopsis and the ci-source.js entry state the key, the flag and exit 3', () => {
   const text = readText(PLUGIN_STRUCTURE);

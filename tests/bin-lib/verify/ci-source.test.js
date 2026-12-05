@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 
 const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-const { fetchCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS } = require('../../../plugin/bin/lib/verify/ci-source');
+const { fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS } = require('../../../plugin/bin/lib/verify/ci-source');
 
 const SHA = 'a'.repeat(40);
 const SOURCE = { workflow: 'test.yml', job: 'test', waitSeconds: 60, pollSeconds: 20 };
@@ -77,6 +77,22 @@ test('a green CI job on HEAD is used: exit 0, log written, run id and url record
   assert.strictEqual(v.ci.prNumber, 7);
   assert.strictEqual(v.ci.fallback, null);
   assert.strictEqual(fs.readFileSync(path.join(logDir, 'tests.log'), 'utf8'), 'ℹ tests 3\n\n');
+});
+
+test('reuseCiVerdict copies the log and renames the suite (#6656)', async () => {
+  const { runner } = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('2026-10-25T17:30:00.0Z L\n')]);
+  const { v, logDir } = await call({}, { runner });
+  const before = JSON.stringify(v);
+  const copy = reuseCiVerdict(v, 'lint', logDir);
+  assert.strictEqual(copy.ci.suite, 'lint');
+  assert.strictEqual(copy.result.name, 'lint');
+  assert.strictEqual(copy.result.logPath, path.join(logDir, 'lint.log'));
+  assert.strictEqual(fs.readFileSync(copy.result.logPath, 'utf8'), fs.readFileSync(v.result.logPath, 'utf8'));
+  assert.strictEqual(JSON.stringify(v), before, 'the original verdict is unchanged');
+  assert.strictEqual(copy.ci.runId, v.ci.runId);
+  const none = { used: false, ci: { suite: 'tests', fallback: 'no-run' } };
+  assert.deepStrictEqual(reuseCiVerdict(none, 'lint', logDir), { used: false, ci: { suite: 'lint', fallback: 'no-run' } });
+  assert.strictEqual(none.ci.suite, 'tests');
 });
 
 test('a red CI job is used with exit 1 and its log normalized to the local checkout (#4347)', async () => {
