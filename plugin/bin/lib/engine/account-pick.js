@@ -90,6 +90,10 @@ async function askPicker(picker, model) {
   if (!got || typeof got !== 'object' || (got.account === undefined && got.none === undefined && got.fault === undefined)) {
     return { fault: 'the picker gave no answer' };
   }
+  if (got.account !== undefined) {
+    if (got.configDir === undefined || got.configDir === null) return { ...got, configDir: null };
+    if (typeof got.configDir !== 'string') return { fault: 'the picker gave no usable configDir' };
+  }
   return got;
 }
 

@@ -67,6 +67,7 @@ const {
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
 const pulls = require('./pulls');
+const { launchEnvFor } = require('./account-pick');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
@@ -271,7 +272,8 @@ function gapFound(end) {
 // The token is picked first (#6457): one that has run out, or none, throws NoCredentialError before anything starts, and
 // `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
 // `pick` (pickGate's, #6556): the worker runs on that account's CLAUDE_CONFIG_DIR, and its record, its started event and
-// its tally name the account; the folder goes to the launch alone. Without it the engine's own account, as before.
+// its tally name the account; the folder goes to the launch alone (a null `configDir`, the primary account, runs the
+// worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). Without it the engine's own account, as before.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
@@ -282,7 +284,7 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const picked = pick ? { account: pick.account } : {};
   mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
-  const launchEnv = pick ? { ...(s.deps.env || process.env), CLAUDE_CONFIG_DIR: pick.configDir } : s.deps.env;
+  const launchEnv = pick ? launchEnvFor(s.deps.env || process.env, pick) : s.deps.env;
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
     account: pick ? pick.account : s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
