@@ -1,5 +1,6 @@
-# macOS release check (#5881, the release gate of #5838): the full suite on
-# GitHub's standard macos-latest runner, dispatchable against any sha.
+# macOS release check (#5881, the release gate of #5838): the full suite and the
+# macos suite (the macOS-only tests, #6643) on GitHub's standard macos-latest
+# runner, dispatchable against any sha.
 #
 # Triggers: workflow_dispatch with a `sha` input (the real use), and
 # pull_request limited to this file's own path (so edits to it are proven
@@ -9,16 +10,16 @@
 # Three jobs, split so the code under test never holds the token that writes
 # its own verdict. `pending` (ubuntu, statuses: write; dispatch only) validates
 # the sha input and posts `pending`. `suite` (macos, contents: read) runs the
-# whole suite on that sha with a read-only token. `verdict` (ubuntu,
-# statuses: write; dispatch only) maps the suite step's outcome to the final
-# state. Neither status writer runs the repo's code.
+# whole suite, then the macos suite, on that sha with a read-only token.
+# `verdict` (ubuntu, statuses: write; dispatch only) maps the two steps'
+# combined outcome to the final state. Neither status writer runs the repo's code.
 #
 # The verdict is a COMMIT STATUS on the input sha, not a check run: a check run
 # from a dispatch attaches to the ref's head, not to the sha that was tested.
 # Context: macos-release-check. States:
 #   pending  the run is in progress
-#   success  the suite passed
-#   failure  the suite step ran and failed
+#   success  the whole suite and the macos suite both passed
+#   failure  the whole-suite step or the macos step ran and failed
 #   error    the run could not test the sha (an earlier step failed, the run
 #            was cancelled or timed out, or the macOS runner was lost), so there
 #            is no verdict on the code
@@ -117,7 +118,7 @@ jobs:
     # Matrix job outputs are last-writer-wins; a dispatch has one matrix entry,
     # and verdict runs on dispatch only, so the outcome it reads is that entry's.
     outputs:
-      outcome: ${{ steps.suite.outcome }}
+      outcome: ${{ (steps.suite.outcome == 'failure' || steps.macos.outcome == 'failure') && 'failure' || (steps.suite.outcome == 'success' && steps.macos.outcome == 'success' && 'success') || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -157,11 +158,21 @@ jobs:
         run: |
           # shell: bash runs with pipefail, so the step exits with npm's status, not tee's.
           npm test --silent -- --full | tee "$RUNNER_TEMP/suite.log"
+      # !cancelled() keeps this running after a failed whole-suite step, so both
+      # logs exist; no continue-on-error, so either failure turns the job red.
+      - name: Run the macos suite
+        id: macos
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          npm run test:macos --silent | tee "$RUNNER_TEMP/macos.log"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: suite-log-node-${{ matrix.node }}
-          path: ${{ runner.temp }}/suite.log
+          path: |
+            ${{ runner.temp }}/suite.log
+            ${{ runner.temp }}/macos.log
           retention-days: 7
           if-no-files-found: warn
 
@@ -178,8 +189,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.pending.outputs.sha }}
-          # Empty when the suite job never started, was cancelled, timed out or
-          # lost its runner: all map to error.
+          # failure when the whole-suite or the macos step failed, success when
+          # both passed. Empty when the suite job never started, was cancelled,
+          # timed out or lost its runner: all map to error.
           SUITE_OUTCOME: ${{ needs.suite.outputs.outcome }}
         run: |
           case "$SUITE_OUTCOME" in
