@@ -53,6 +53,23 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.189.0](https://github.com/thn-inc/claude-tweaks/compare/v6.188.0...v6.189.0) (2026-12-05)
+
+
+### Features
+
+* Check cost in the verify report ([#6627](https://github.com/thn-inc/claude-tweaks/issues/6627)) ([103367d](https://github.com/thn-inc/claude-tweaks/commit/103367dd1cdd6b627a26db0433334057e5063ddd))
+* init: never proposes a verify-scope.json `ci` block when… ([#6452](https://github.com/thn-inc/claude-tweaks/issues/6452)) ([c38a570](https://github.com/thn-inc/claude-tweaks/commit/c38a570e3da585c08e32f7f760491d2604fb45cb))
+* Take the CI verdict for conflict resolutions, type… ([#6656](https://github.com/thn-inc/claude-tweaks/issues/6656)) ([dd54a97](https://github.com/thn-inc/claude-tweaks/commit/dd54a97ec4470e281073b1f4f9fba2386a8b9c9a))
+* Test-runs declaration ([#6626](https://github.com/thn-inc/claude-tweaks/issues/6626)) ([491264e](https://github.com/thn-inc/claude-tweaks/commit/491264ede0e1f0eb4d52757062115a4306d320ad))
+
+
+### Bug Fixes
+
+* A worker that cannot log in spends the item's tries… ([#6668](https://github.com/thn-inc/claude-tweaks/issues/6668)) ([7d2b23e](https://github.com/thn-inc/claude-tweaks/commit/7d2b23ed1808b1320bc6d4917a23b99b1a464265))
+* Keep the local run-dir path out of the PR body's Resume… ([#6421](https://github.com/thn-inc/claude-tweaks/issues/6421)) ([5a161a0](https://github.com/thn-inc/claude-tweaks/commit/5a161a04c3791d905e935f28d3c455a29dfce3c1))
+* Run engine workers on the primary account with… ([#6672](https://github.com/thn-inc/claude-tweaks/issues/6672)) ([2f6b4c8](https://github.com/thn-inc/claude-tweaks/commit/2f6b4c87b98e2f885368e85527df08be52729d63))
+
 ## [6.188.0](https://github.com/thn-inc/claude-tweaks/compare/v6.187.0...v6.188.0) (2026-12-05)
 
 
