@@ -44,18 +44,18 @@ const WORKFLOW = lines(
 
 const EXPECTED_JOBS = [
   {
-    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false,
+    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false, continueOnError: false,
     steps: [
-      { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4', conditional: false, workdir: false },
-      { name: 'Install', kind: 'command', named: true, value: 'npm ci', conditional: false, workdir: false },
-      { name: 'Build', kind: 'command', named: true, value: 'npm run build', conditional: false, workdir: false },
+      { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Install', kind: 'command', named: true, value: 'npm ci', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Build', kind: 'command', named: true, value: 'npm run build', conditional: false, workdir: false, continueOnError: false, shell: null },
     ],
   },
   {
-    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false,
+    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false, continueOnError: false,
     steps: [
-      { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1', conditional: false, workdir: false },
-      { name: 'Run tests', kind: 'command', named: true, value: 'npm test', conditional: false, workdir: false },
+      { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Run tests', kind: 'command', named: true, value: 'npm test', conditional: false, workdir: false, continueOnError: false, shell: null },
     ],
   },
 ];
@@ -157,8 +157,8 @@ const stepsOf = (stepLines) => {
   return facts.jobs[0].steps;
 };
 
-const cmd = (name, value, named) => ({ name, kind: 'command', named, value, conditional: false, workdir: false });
-const act = (name, value, named = false) => ({ name, kind: 'action', named, value, conditional: false, workdir: false });
+const cmd = (name, value, named) => ({ name, kind: 'command', named, value, conditional: false, workdir: false, continueOnError: false, shell: null });
+const act = (name, value, named = false) => ({ name, kind: 'action', named, value, conditional: false, workdir: false, continueOnError: false, shell: null });
 
 test('a step with a name and neither run nor uses is skipped', () => {
   assert.deepEqual(stepsOf(['      - name: Wait', '        if: always()', '      - name: Go', '        run: x']), [
@@ -183,7 +183,7 @@ test('an unnamed literal-block step is kept with no name and its first content l
     cmd(null, '# build', false), act('y', 'y'),
   ]);
   // The block ends at the next key: a later deeper line (under `with:`) is not its first line.
-  assert.deepEqual(stepsOf(['      - shell: bash', '        run: |', '        env:', '          A: 1']), [cmd(null, null, false)]);
+  assert.deepEqual(stepsOf(['      - shell: bash', '        run: |', '        env:', '          A: 1']), [{ ...cmd(null, null, false), shell: 'bash' }]);
 });
 
 test('an unnamed folded block, continued plain value or escaped quoted value has no name and no value', () => {
@@ -300,6 +300,33 @@ test('AC1.1: a job with uses: gives that value and steps: []', () => {
 test('AC1.2: a step with if: and working-directory: is conditional and has a workdir', () => {
   const r = readWorkflowFacts('on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n        if: matrix.part == \'web\'\n        working-directory: sub\n      - run: npm run lint\n');
   assert.deepEqual(r.jobs[0].steps.map((s) => [s.conditional, s.workdir]), [[true, true], [false, false]]);
+});
+
+test('a step if: or working-directory: nested under with: sets neither conditional nor workdir', () => {
+  const r = readWorkflowFacts('on: pull_request\njobs:\n  t:\n    runs-on: x\n    steps:\n      - uses: a/b@v1\n        with:\n          if: x\n          working-directory: sub\n      - run: npm test\n        with:\n          if: y\n');
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(r.jobs[0].steps.map((s) => [s.conditional, s.workdir]), [[false, false], [false, false]]);
+});
+
+test('a job uses: as a block scalar is the empty value; a double-quoted value and a trailing comment read as the plain value', () => {
+  const r = readWorkflowFacts('on: pull_request\njobs:\n  b:\n    uses: >-\n      ./.github/workflows/x.yml\n  q:\n    uses: "./.github/workflows/y.yml"\n  c:\n    uses: ./.github/workflows/z.yml # the callee\n');
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(r.jobs.map((j) => j.uses), ['', './.github/workflows/y.yml', './.github/workflows/z.yml']);
+});
+
+test('continue-on-error on a step or a job, and a step shell:, are read as present whatever their value', () => {
+  const r = readWorkflowFacts([
+    'on: pull_request', 'jobs:',
+    '  t:', '    runs-on: x', '    continue-on-error: ${{ matrix.experimental }}', '    steps:',
+    '      - run: npm test', '        continue-on-error: false',
+    '      - run: npm test', '        shell: bash {0}',
+    "      - run: npm test", "        shell: 'sh'",
+    '      - run: npm test', '        with:', '          shell: pwsh', '          continue-on-error: true',
+    '  u:', '    runs-on: x', '    steps:', '      - run: a', '',
+  ].join('\n'));
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(r.jobs.map((j) => j.continueOnError), [true, false]);
+  assert.deepEqual(r.jobs[0].steps.map((s) => [s.continueOnError, s.shell]), [[true, null], [false, 'bash {0}'], [false, 'sh'], [false, null]]);
 });
 
 test('AC1.3: defaults and defaultsDeclared are true only when declared', () => {

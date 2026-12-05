@@ -765,6 +765,22 @@ test('a workflow the shape reader reads but the job list does not gives no sourc
   assert.deepEqual([unnamed.findings, unnamed.unparsed], [[], []]);
 });
 
+test('M2: a draft skip in a job the gating job needs is followed through needs: — the finding once, naming the suite, the gating job and the job that reads the flag', () => {
+  const text = "on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  pre:\n    if: github.event.pull_request.draft == false\n    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  test:\n    name: Test\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n";
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [{ suite: 'unit', workflow: 'ci.yml', job: 'Test' }], ciSkipped: 'not-needed' });
+  assert.deepEqual(r.findings.filter((f) => f.check === 'draft-skip-behind-job-output').map((f) => f.detail), [
+    "ci source unit (job Test) runs only when job(s) changes allow it; job pre reads the PR's draft flag, and on a draft PR a skip is never a verdict",
+  ]);
+});
+
+test('M2: a cycle in needs: terminates, and a draft read inside the cycle is still found', () => {
+  const cyc = (preKeys) => `on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  pre:\n    needs: changes\n${preKeys}    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  test:\n    name: Test\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n`;
+  const src = [{ suite: 'unit', workflow: 'ci.yml', job: 'Test' }];
+  assert.deepEqual(checksOfAll(reviewWorkflows({ workflows: [wf('ci.yml', cyc(''))], ciSources: src, ciSkipped: 'not-needed' })), []);
+  const behind = reviewWorkflows({ workflows: [wf('ci.yml', cyc('    env:\n      D: ${{ github.event.pull_request.draft }}\n'))], ciSources: src, ciSkipped: 'not-needed' });
+  assert.deepEqual(checksOfAll(behind), ['draft-skip-behind-job-output']);
+});
+
 test('CHECKS lists the eight checks in report order', () => {
   const R = 'Coexistence with the `ci` verification source';
   assert.deepEqual(Object.entries(CHECKS).slice(5), [

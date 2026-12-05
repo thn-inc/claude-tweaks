@@ -12,7 +12,13 @@
 // `npm|pnpm|yarn test` while the root `test` script is that command, or
 // `npm|pnpm|yarn run {s}` for a root script {s} that is that command. A step
 // under a step-level `if:`, a `working-directory:` or a job `defaults:` never
-// matches and only makes its job a candidate. A wrong proposal is expensive: a
+// matches and only makes its job a candidate; so does a step that may not fail
+// its job (a step or job `continue-on-error:`, a `shell:` other than bash or sh),
+// a job whose step list is not fully known (stepsKnown false), and any job of a
+// workflow whose only PR trigger is pull_request_target. ciSkipped is offered
+// only when every `if:` of the job tests only outputs of jobs in its `needs:`,
+// and each such gating job is one that skips only on its own gate (no `if:`, no
+// `needs:`, no `uses:`); otherwise a warning says why. A wrong proposal is expensive: a
 // verify against a ci source that never reports (a skipped job, a path-filtered
 // workflow, a run that waits on a draft) waits out waitSeconds on every verify
 // and then reads as a failure, so each uncertainty is a reason, never a guess.
@@ -33,13 +39,19 @@ const REASONS = {
   draft: 'the job skips draft PRs',
   ownDraft: "the job's own if: reads the PR's draft flag — not judged",
   draftBehind: (ids) => `job ${ids} reads the PR's draft flag and decides whether this job runs`,
+  mayNotFail: 'continue-on-error, or a shell other than bash or sh, may let a failing run pass — not judged',
+  partialSteps: "the job's steps are not fully read (a step alias or merge key) — not judged",
+  targetOnly: "the workflow's only PR trigger is pull_request_target, which runs the base branch's workflow — not judged",
 };
 const WARNINGS = {
   otherIf: (text) => `job-level if: ${text} can skip the job; a skipped job leaves no verdict`,
   branches: 'runs only for PRs into the filtered branches',
+  gatingSkips: (ids) => `job ${ids}, which it waits on, can itself be skipped; a skipped job leaves no verdict`,
 };
 
 const RUNNERS = ['npm', 'pnpm', 'yarn'];
+// The shells GitHub runs fail-fast (`bash --noprofile --norc -eo pipefail {0}`, `sh -e {0}`); null is no `shell:` key.
+const FAIL_FAST_SHELLS = new Set([null, 'bash', 'sh']);
 
 // The step texts (trimmed) that run `command`.
 function runnersOf(command, rootScripts) {
@@ -56,7 +68,21 @@ function runnersOf(command, rootScripts) {
 
 const isRunStep = (step) => step.kind === 'command' && typeof step.value === 'string';
 
-// { matches, near }: [{ row, job }] for the PR rows' listed jobs.
+// A step that fails its job when its command fails: no continue-on-error, and a fail-fast shell.
+const failsJob = (s) => s.continueOnError !== true && FAIL_FAST_SHELLS.has(s.shell === undefined ? null : s.shell);
+
+// Why a listed job whose steps run the command is only a candidate, or null
+// when it matches. The pre-#6452-fix-wave checks (defaults:, a step-level if:
+// or working-directory) come first, so their reason is unchanged.
+function nearReason(row, job, hit) {
+  if (job.defaults || !hit.some((s) => !s.conditional && !s.workdir)) return REASONS.near;
+  if (!Array.isArray(row.prTriggers) || !row.prTriggers.includes('pull_request')) return REASONS.targetOnly;
+  if (job.stepsKnown === false) return REASONS.partialSteps;
+  if (job.continueOnError || !hit.some((s) => !s.conditional && !s.workdir && failsJob(s))) return REASONS.mayNotFail;
+  return null;
+}
+
+// { matches: [{ row, job }], near: [{ row, job, reason }] } for the PR rows' listed jobs.
 function judgeJobs(rows, command, rootScripts) {
   const texts = runnersOf(command, rootScripts);
   const matches = [];
@@ -66,8 +92,9 @@ function judgeJobs(rows, command, rootScripts) {
     for (const job of row.listed) {
       const hit = job.steps.filter((s) => isRunStep(s) && texts.has(s.value.trim()));
       if (hit.length === 0) continue;
-      const clean = !job.defaults && hit.some((s) => !s.conditional && !s.workdir);
-      (clean ? matches : near).push({ row, job });
+      const reason = nearReason(row, job, hit);
+      if (reason === null) matches.push({ row, job });
+      else near.push({ row, job, reason });
     }
   }
   return { matches, near };
@@ -85,23 +112,35 @@ function unreadableOf(rows, extraUnreadable) {
 }
 
 // One own `if:` as 'skip' | 'draft-only' | 'unparsed' (it reads the draft flag),
-// 'needs-output' (built only from tests of other jobs' outputs, onlyTestsJobOutputs)
-// or 'other' (anything else can skip the job for its own reason).
-function ifKind(text) {
+// 'needs-output' (built only from tests of other jobs' outputs, onlyTestsJobOutputs,
+// every one of a job in the `needs:` of the job the `if:` sits on — `gate`, the
+// listed job's ifGates entry for it) or 'other' (anything else can skip the job
+// for its own reason; an output of a job outside `needs:` is always empty).
+function ifKind(text, gate) {
   const draft = classifyDraftCondition(text);
   if (draft !== 'none') return draft;
-  return onlyTestsJobOutputs(text) ? 'needs-output' : 'other';
+  if (!onlyTestsJobOutputs(text)) return 'other';
+  return gate && gate.inNeeds === false ? 'other' : 'needs-output';
 }
 
-// A job a skipped run is expected of: it has an `if:` and every one tests only job outputs.
-const onlyNeedsOutput = (job) => job.ifs.length > 0 && job.ifs.every((t) => ifKind(t) === 'needs-output');
+const kindsOf = (job) => job.ifs.map((t, i) => ifKind(t, (job.ifGates || [])[i]));
+
+// The gating ids of the job's job-output `if:`s that can skip for a reason of
+// their own (ci-source-jobs.js isPlainJob), file order, deduped.
+const gatingSkipsOf = (job) => [...new Set(kindsOf(job)
+  .flatMap((k, i) => (k === 'needs-output' ? ((job.ifGates || [])[i] || { canSkip: [] }).canSkip : [])))];
+
+// A job a skipped run is expected of: it has an `if:`, every one tests only job
+// outputs, and no gating job it names can be skipped for its own reason.
+const onlyNeedsOutput = (job) => job.ifs.length > 0 && kindsOf(job).every((k) => k === 'needs-output')
+  && gatingSkipsOf(job).length === 0;
 
 // The reason one single matching job cannot be proposed, or null.
 function singleJobReason({ row, job }) {
   if (job.templated) return REASONS.templated(job.template);
   if (row.prFilters.includes('paths') || row.prFilters.includes('paths-ignore')) return REASONS.paths;
   if (!row.types.includes('synchronize')) return REASONS.noSynchronize;
-  const kinds = job.ifs.map(ifKind);
+  const kinds = kindsOf(job);
   if (job.gate === 'draft') return REASONS.draft;
   if (kinds.includes('draft-only') || kinds.includes('unparsed')) return REASONS.ownDraft;
   if (job.gate === 'needs-output' && job.draftBehind) return REASONS.draftBehind(draftGatingJobs(job).join(', '));
@@ -110,7 +149,10 @@ function singleJobReason({ row, job }) {
 
 function warningsOf({ row, job }) {
   const out = [];
-  for (const text of job.ifs) if (ifKind(text) === 'other') out.push(WARNINGS.otherIf(text));
+  const kinds = kindsOf(job);
+  job.ifs.forEach((text, i) => { if (kinds[i] === 'other') out.push(WARNINGS.otherIf(text)); });
+  const skips = gatingSkipsOf(job);
+  if (skips.length > 0) out.push(WARNINGS.gatingSkips(skips.join(', ')));
   if (row.prFilters.includes('branches') || row.prFilters.includes('branches-ignore')) out.push(WARNINGS.branches);
   return out;
 }
@@ -133,7 +175,8 @@ function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, r
     if (declared[suite]) { sourced.push(suite); continue; }
     const { matches, near } = judgeJobs(rows, command, rootScripts);
     const reject = (reason, candidates) => notProposed.push({ suite, reason, candidates });
-    if (matches.length === 0 && near.length > 0) { reject(REASONS.near, near.map((m) => m.job.name)); continue; }
+    // Several candidates with different reasons: the first candidate's (file and job order) is the one reason.
+    if (matches.length === 0 && near.length > 0) { reject(near[0].reason, near.map((m) => m.job.name)); continue; }
     if (matches.length === 0 && unreadable.length > 0) { reject(REASONS.notRead(unreadable.map((u) => u.workflow).join(', ')), []); continue; }
     if (matches.length === 0) { reject(REASONS.none, []); continue; }
     if (matches.length > 1) { reject(REASONS.several, matches.map((m) => m.job.name)); continue; }

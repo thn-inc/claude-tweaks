@@ -1448,8 +1448,12 @@ function readConcurrency(lines, idx, end, unparsed) {
 }
 
 // Never throws. Reasons in `unparsed` arrive in detection order, deduped.
-function readWorkflowShape(text) {
-  const out = emptyWorkflowShape();
+// `opts.prTriggers` (#6452, opt-in so no existing caller sees a new field): also
+// return `prTriggers`, the PR trigger names the on: block lists, in the order
+// pull_request, pull_request_target — null when the on: block was not read.
+function readWorkflowShape(text, opts = {}) {
+  const withTriggers = opts !== null && typeof opts === 'object' && opts.prTriggers === true;
+  const out = withTriggers ? { ...emptyWorkflowShape(), prTriggers: null } : emptyWorkflowShape();
   if (typeof text !== 'string' || !text) return { ...out, unparsed: ['no on: block'] };
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   const lines = text.split(/\r?\n/);
@@ -1509,6 +1513,7 @@ function readWorkflowShape(text) {
         if (own.length > 0) out.prFiltersByTrigger[t] = own;
       }
       out.prFilters = [...filters].sort();
+      if (withTriggers) out.prTriggers = ['pull_request', 'pull_request_target'].filter((t) => triggers.has(t));
       const push = triggers.get('push');
       if (push) {
         out.pushTrigger = true;

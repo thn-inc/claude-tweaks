@@ -2,8 +2,11 @@
 // (#6452). listCiJobs turns readWorkflowSet's entries into one row per workflow
 // file, each with the jobs that file contributes to a pull request run (a local
 // reusable workflow's jobs listed under the caller as `{caller} / {callee}`),
-// their gates (draft skip, an `if:` on another job's outputs, other, none) and
-// whether a gating job reads the draft flag. resolveSource finds the listed jobs
+// their gates (draft skip, an `if:` on another job's outputs, other, none),
+// whether a gating job — or a job it needs, transitively — reads the draft flag,
+// per `if:` whether its gating ids are in the job's `needs:` and which of them
+// can skip for a reason of their own (`ifGates`), `continueOnError`, and per row
+// the PR trigger names (`prTriggers`). resolveSource finds the listed jobs
 // a declared `ci` source names; draftGatingJobs names the gating jobs that read
 // the draft flag. Pure: no fs, no spawn, and no YAML reading of its own — the
 // text goes through normalizeJobAnchors, readWorkflowShape and readWorkflowFacts
@@ -106,7 +109,7 @@ function readEntry(entry) {
   if (typeof entry.text !== 'string') return { ...base, reason: String(entry.unreadable) };
   const norm = normalizeJobAnchors(entry.text);
   if (norm.fatal) return { ...base, reason: 'anchor or alias in jobs:' };
-  const shape = readWorkflowShape(norm.text);
+  const shape = readWorkflowShape(norm.text, { prTriggers: true });
   const facts = readWorkflowFacts(norm.text);
   const reasons = uniq([...shape.unparsed, ...facts.unparsed].filter((r) => !CONCURRENCY_ONLY.has(r)));
   const triggerRead = !shape.unparsed.some((r) => PR_TRIGGER_UNREAD.has(r));
@@ -230,14 +233,48 @@ const ifOf = (parsed, id) => {
   return j && typeof j.if === 'string' ? j.if : null;
 };
 
-// Gating ids of `ifText` that sit in `parsed`'s file, and the subset of them
-// whose shape job reads the draft flag.
+const shapeJob = (parsed, id) => parsed.shape.jobs.find((s) => s.id === id);
+const factsJob = (parsed, id) => parsed.facts.jobs.find((f) => f.id === id);
+const readsDraft = (parsed, id) => (shapeJob(parsed, id) || {}).draftReference === true;
+
+// A gating job whose own skip is only ever its gate's: a job of the same file
+// with no job-level `if:`, no `needs:` and no `uses:`.
+function isPlainJob(parsed, id) {
+  const s = shapeJob(parsed, id);
+  const f = factsJob(parsed, id);
+  return s !== undefined && f !== undefined && s.if === null && f.needs.length === 0 && f.uses === null;
+}
+
+// The jobs `id` needs, transitively in the same file (cycle-safe), that read the
+// draft flag; a reader's own needs are not followed. Such a job is reached only
+// through `needs:`, never consulted as `needs.{id}.outputs`, so its
+// draftReference is normalizeJobAnchors' lower bound: a true is sound, a false
+// proves nothing and is no finding.
+function draftThroughNeeds(parsed, id) {
+  const seen = new Set([id]);
+  const queue = [id];
+  const found = [];
+  while (queue.length > 0) {
+    const f = factsJob(parsed, queue.shift());
+    for (const next of f ? f.needs : []) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      if (readsDraft(parsed, next)) found.push(next);
+      else queue.push(next);
+    }
+  }
+  return found;
+}
+
+// Gating ids of `ifText` that sit in `parsed`'s file, and the jobs that read the
+// draft flag behind them: a gating job that reads it, else the jobs it needs
+// (draftThroughNeeds) that do.
 function gatingOf(parsed, ifText) {
   if (classifyIf(ifText) !== 'needs-output') return { ids: [], draft: [] };
   const ids = [];
   const re = new RegExp(NEEDS_OUTPUT.source, 'g');
   for (let m = re.exec(ifText); m !== null; m = re.exec(ifText)) ids.push(m[1]);
-  const draft = ids.filter((id) => (parsed.shape.jobs.find((s) => s.id === id) || {}).draftReference === true);
+  const draft = uniq(ids).flatMap((id) => (readsDraft(parsed, id) ? [id] : draftThroughNeeds(parsed, id)));
   return { ids: uniq(ids), draft: uniq(draft) };
 }
 
@@ -248,6 +285,7 @@ const DRAFT_GATING = new WeakMap();
 // come from the last part (the job that holds the steps).
 function listedJob(parts, names) {
   const ifs = [];
+  const ifGates = [];
   const gatedBy = [];
   const draftGated = [];
   for (const { parsed, fjob } of parts) {
@@ -257,6 +295,7 @@ function listedJob(parts, names) {
     const g = gatingOf(parsed, text);
     gatedBy.push(...g.ids);
     draftGated.push(...g.draft);
+    ifGates.push({ inNeeds: g.ids.every((id) => fjob.needs.includes(id)), canSkip: g.ids.filter((id) => !isPlainJob(parsed, id)) });
   }
   const kinds = ifs.map(classifyIf);
   const holder = parts[parts.length - 1];
@@ -273,12 +312,14 @@ function listedJob(parts, names) {
     gatedBy: uniq(gatedBy),
     draftBehind: draftGated.length > 0,
     ifs,
+    ifGates,
     jobId: parts[0].fjob.id,
     calleeFile: parts.length > 1 ? basenameOf(parts[1].parsed.entry.workflow) : null,
     calleeJobId: parts.length > 1 ? holder.fjob.id : null,
     steps: holder.fjob.steps,
     stepsKnown: !holder.parsed.partialStepJobs.includes(holder.fjob.id),
     defaults: holder.fjob.defaults === true || holder.parsed.facts.defaultsDeclared === true,
+    continueOnError: parts.some(({ fjob }) => fjob.continueOnError === true),
   };
   DRAFT_GATING.set(job, uniq(draftGated));
   return job;
@@ -300,6 +341,7 @@ function listRow(parsed, byPath) {
     state: parsed.state,
     reason: parsed.reason,
     prTrigger: parsed.prTrigger,
+    prTriggers: shape ? shape.prTriggers : null,
     types: shape ? shape.types : [],
     prFilters: shape ? shape.prFilters : [],
     partialStepJobs: parsed.partialStepJobs,

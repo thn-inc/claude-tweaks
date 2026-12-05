@@ -3,9 +3,12 @@
 // `timeout-minutes`, whether its `strategy` holds a `matrix`, and its steps' kinds, plus whether
 // the workflow declares a top-level `concurrency` (`concurrencyDeclared`) or `defaults`
 // (`defaultsDeclared`). Each job also carries `uses` (its job-level `uses:` value when one plain or
-// quoted line, '' when the key is present with no readable value, null when absent) and `defaults`
-// (a job-level `defaults:` key); each listed step carries `conditional` (an `if:` key) and
-// `workdir` (a `working-directory:` key). Pure: it takes the workflow file's TEXT, never
+// quoted line, '' when the key is present with no readable value, null when absent), `defaults`
+// (a job-level `defaults:` key) and `continueOnError` (a job-level `continue-on-error:` key,
+// whatever its value); each listed step carries `conditional` (an `if:` key), `workdir` (a
+// `working-directory:` key), `continueOnError` (a `continue-on-error:` key, whatever its value)
+// and `shell` (its `shell:` value as written — a plain or quoted scalar's text, else the raw
+// value — or null when absent). Pure: it takes the workflow file's TEXT, never
 // reads a file, never spawns, never throws. This module holds the workflow-file schema reading by
 // the spec's Key Files design (the one place that knows the file's keys: jobs, needs, strategy,
 // steps, concurrency). It is hand-scanned, with no YAML library, because the plugin payload has
@@ -252,6 +255,8 @@ function readSteps(lines, i, end, keyIndent, jobId) {
         value: val.oneLine ? val.text : val.first,
         conditional: cur.conditional,
         workdir: cur.workdir,
+        continueOnError: cur.continueOnError,
+        shell: cur.shell,
       });
     }
     cur = null;
@@ -270,6 +275,12 @@ function readSteps(lines, i, end, keyIndent, jobId) {
       cur.conditional = true;
     } else if (kv.key === 'working-directory') {
       cur.workdir = true;
+    } else if (kv.key === 'continue-on-error') {
+      cur.continueOnError = true;
+    } else if (kv.key === 'shell') {
+      // As written: a plain or quoted scalar's text, else the raw value ('' when empty) — never null.
+      const s = readScalar(kv.rest);
+      cur.shell = s && !s.empty ? s.text : value;
     } else if (kv.key === 'run' || kv.key === 'uses') {
       const s = value === '' ? null : readScalar(kv.rest);
       cur[kv.key] = s && !s.empty ? { oneLine: true, text: s.text, first: null } : { oneLine: false, text: null, first: null };
@@ -300,7 +311,7 @@ function readSteps(lines, i, end, keyIndent, jobId) {
     if (ind === stepIndent) {
       if (tabIndent(line)) fail('tab indentation in jobs:');
       finish();
-      cur = { name: null, run: null, uses: null, pending: null, conditional: false, workdir: false };
+      cur = { name: null, run: null, uses: null, pending: null, conditional: false, workdir: false, continueOnError: false, shell: null };
       last = null;
       const after = line.slice(ind + 1);
       let sp = 0;
@@ -359,7 +370,7 @@ function readJobs(lines, start, end) {
     const own = plainValue(kv.rest);
     if (own.startsWith('{')) fail(`job ${id} flow-style map not read`);
     if (own !== '') fail(`job ${id} not read`);
-    const job = { id, name: id, needs: [], timeoutDeclared: false, matrix: false, steps: [], uses: null, defaults: false };
+    const job = { id, name: id, needs: [], timeoutDeclared: false, matrix: false, steps: [], uses: null, defaults: false, continueOnError: false };
     jobs.push(job);
     i++;
     let keyIndent = null;
@@ -407,6 +418,8 @@ function readJobs(lines, start, end) {
         job.uses = s && !s.empty ? s.text : '';
       } else if (jkv.key === 'defaults') {
         job.defaults = true;
+      } else if (jkv.key === 'continue-on-error') {
+        job.continueOnError = true;
       } else if (jkv.key === 'strategy') {
         const r = readStrategy(lines, i, end, keyIndent, jkv.rest, id);
         job.matrix = r.matrix;

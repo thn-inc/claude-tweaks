@@ -243,57 +243,57 @@ fixtureTest('push: absent, all, some, ignore and tags', (shape) => {
 
 fixtureTest('jobs: job-level if in inline, quoted, wrapped, block and folded forms', (shape) => {
   const cases = [
-    ['    if: github.event.pull_request.draft == false\n', 'github.event.pull_request.draft == false'],
-    ['    if: "github.event.pull_request.draft == false"\n', 'github.event.pull_request.draft == false'],
-    ["    if: 'github.event.pull_request.draft == false' # c\n", 'github.event.pull_request.draft == false'],
-    ['    if: ${{ !github.event.pull_request.draft }}\n', '${{ !github.event.pull_request.draft }}'],
-    ['    if: |\n      a &&\n      b\n', 'a && b'],
-    ['    if: >-\n      a\n      && b\n', 'a && b'],
-    ['    if: a\n      && b\n', 'a && b'],
-    ['    if:\n      a && b\n', 'a && b'],
+    ['    if: github.event.pull_request.draft == false\n', 'github.event.pull_request.draft == false', true],
+    ['    if: "github.event.pull_request.draft == false"\n', 'github.event.pull_request.draft == false', true],
+    ["    if: 'github.event.pull_request.draft == false' # c\n", 'github.event.pull_request.draft == false', true],
+    ['    if: ${{ !github.event.pull_request.draft }}\n', '${{ !github.event.pull_request.draft }}', true],
+    ['    if: |\n      a &&\n      b\n', 'a && b', false],
+    ['    if: >-\n      a\n      && b\n', 'a && b', false],
+    ['    if: a\n      && b\n', 'a && b', false],
+    ['    if:\n      a && b\n', 'a && b', false],
     // a plain value's comment is stripped on its first line and on a continuation line
-    ['    if: a == b # c\n', 'a == b'],
-    ['    if: a\n      && b # c\n', 'a && b'],
+    ['    if: a == b # c\n', 'a == b', false],
+    ['    if: a\n      && b # c\n', 'a && b', false],
     // a block scalar's deeper `#` line is text, never a comment
-    ['    if: |\n      a\n      # b\n', 'a # b'],
+    ['    if: |\n      a\n      # b\n', 'a # b', false],
     // the rest of YAML's double-quoted escape set decodes to the character it names
-    ["    if: \"contains(x, '\\n')\"\n", "contains(x, '\n')"],
-    ['    if: "a\\tb\\/c\\u00e9\\x41\\U0001F600\\ d\\_e\\0f\\\tg"\n', 'a\tb/c\u00e9A\u{1F600} d\u00a0e\0f\tg'],
-    ['    if: "\\a\\b\\v\\f\\r\\e\\N\\L\\P"\n', '\x07\b\v\f\r\x1b\u0085\u2028\u2029'],
+    ["    if: \"contains(x, '\\n')\"\n", "contains(x, '\n')", false],
+    ['    if: "a\\tb\\/c\\u00e9\\x41\\U0001F600\\ d\\_e\\0f\\\tg"\n', 'a\tb/c\u00e9A\u{1F600} d\u00a0e\0f\tg', false],
+    ['    if: "\\a\\b\\v\\f\\r\\e\\N\\L\\P"\n', '\x07\b\v\f\r\x1b\u0085\u2028\u2029', false],
     // a multi-line double-quoted scalar: an escaped line break joins with nothing, a plain line
     // break folds to one space, an empty line folds to a newline, and `#` inside it is text
-    ['    if: "a\\\n      b"\n', 'ab'],
-    ['    if: "a &&\n      b"\n', 'a && b'],
-    ['    if: "a\n\n      b"\n', 'a\nb'],
-    ['    if: "a &&\n      b # c"\n', 'a && b # c'],
-    ["    if: 'it''s &&\n      x'\n", "it's && x"],
-    ['    if:\n      "a == b"\n', 'a == b'],
+    ['    if: "a\\\n      b"\n', 'ab', false],
+    ['    if: "a &&\n      b"\n', 'a && b', false],
+    ['    if: "a\n\n      b"\n', 'a\nb', false],
+    ['    if: "a &&\n      b # c"\n', 'a && b # c', false],
+    ["    if: 'it''s &&\n      x'\n", "it's && x", false],
+    ['    if:\n      "a == b"\n', 'a == b', false],
     // a line break drops the line's trailing whitespace, on the first line and on a continuation
-    ['    if: "a   \n      b"\n', 'a b'],
-    ['    if: "a\n      b   \n      c"\n', 'a b c'],
+    ['    if: "a   \n      b"\n', 'a b', false],
+    ['    if: "a\n      b   \n      c"\n', 'a b c', false],
     // but an escaped space or tab before the break is text, never an escaped line break
-    ['    if: "a\\ \n      b"\n', 'a  b'],
-    ['    if: "a\\\t\n      b"\n', 'a\t b'],
-    ['    if: "a\\ \n\n      b"\n', 'a \nb'],
-    ['    if:\n      "a\\ \n      b"\n', 'a  b'],
-    ['    if: "a\n      b\\ \n      c"\n', 'a b  c'],
-    ['    if: "a\n      b\\\t\n      c"\n', 'a b\t c'],
+    ['    if: "a\\ \n      b"\n', 'a  b', false],
+    ['    if: "a\\\t\n      b"\n', 'a\t b', false],
+    ['    if: "a\\ \n\n      b"\n', 'a \nb', false],
+    ['    if:\n      "a\\ \n      b"\n', 'a  b', false],
+    ['    if: "a\n      b\\ \n      c"\n', 'a b  c', false],
+    ['    if: "a\n      b\\\t\n      c"\n', 'a b\t c', false],
     // two quoted scalars, or text after the closing quote, are plain text kept as written
-    ["    if: 'a' != 'b'\n", "'a' != 'b'"],
-    ['    if: "a" == "b"\n', '"a" == "b"'],
-    ['    if: "a"\n      && b\n', '"a" && b'],
+    ["    if: 'a' != 'b'\n", "'a' != 'b'", false],
+    ['    if: "a" == "b"\n', '"a" == "b"', false],
+    ['    if: "a"\n      && b\n', '"a" && b', false],
     // block and folded scalars carry no quoting: their text is never quote-stripped or unescaped
-    ["    if: >-\n      'x''' == y'\n", "'x''' == y'"],
-    ["    if: |\n      'a' != 'b'\n", "'a' != 'b'"],
+    ["    if: >-\n      'x''' == y'\n", "'x''' == y'", false],
+    ["    if: |\n      'a' != 'b'\n", "'a' != 'b'", false],
     // YAML quote escapes are undone: '' in single quotes, \" and \\ in double quotes
-    ["    if: 'github.actor != ''bot'''\n", "github.actor != 'bot'"],
-    ['    if: "a == \\"b\\" && c == \'\\\\\'"\n', 'a == "b" && c == \'\\\''],
+    ["    if: 'github.actor != ''bot'''\n", "github.actor != 'bot'", false],
+    ['    if: "a == \\"b\\" && c == \'\\\\\'"\n', 'a == "b" && c == \'\\\'', false],
   ];
-  for (const [body, want] of cases) {
+  for (const [body, want, draftReference] of cases) {
     bothEndings(`on: pull_request\njobs:\n  a:\n${body}    runs-on: x\n  b:\n    runs-on: y\n`, (t) => {
       const s = shape(t);
       assert.deepEqual(s.jobs, [
-        { id: 'a', if: want, stepIfCount: 0, concurrency: false, draftReference: want.includes('pull_request.draft') },
+        { id: 'a', if: want, stepIfCount: 0, concurrency: false, draftReference },
         { id: 'b', if: null, stepIfCount: 0, concurrency: false, draftReference: false },
       ], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
@@ -656,14 +656,29 @@ test('never throws: a stray CR or U+2028 left in a line reads as unparsed, not a
 });
 
 test('AC1.4: draftReference is true for the job whose step env reads the draft flag, false for its siblings', () => {
-  const r = mv.readWorkflowShape([
+  const lf = [
     'on: pull_request', 'jobs:',
     '  changes:', '    runs-on: x', '    steps:', '      - run: ./detect.sh', '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
     '  test:', '    needs: changes', "    if: needs.changes.outputs.suite == 'true'", '    runs-on: x', '    steps:', '      - run: npm test',
     '  lint:', '    runs-on: x', '    steps:', '      # github.event.pull_request.draft', '      - run: npm run lint', '',
-  ].join('\n'));
-  assert.deepEqual(r.unparsed, []);
-  assert.deepEqual(r.jobs.map((j) => [j.id, j.draftReference]), [['changes', true], ['test', false], ['lint', false]]);
+  ].join('\n');
+  for (const text of [lf, lf.replace(/\n/g, '\r\n')]) {
+    const r = mv.readWorkflowShape(text);
+    assert.deepEqual(r.unparsed, [], JSON.stringify(text.slice(0, 20)));
+    assert.deepEqual(r.jobs.map((j) => [j.id, j.draftReference]), [['changes', true], ['test', false], ['lint', false]]);
+  }
+});
+
+test('readWorkflowShape({prTriggers: true}) lists the PR triggers, null when on: is not read; with no option the field is absent', () => {
+  const read = (on) => mv.readWorkflowShape(`${on}jobs:\n  a:\n    runs-on: x\n`, { prTriggers: true }).prTriggers;
+  assert.deepEqual(read('on: pull_request\n'), ['pull_request']);
+  assert.deepEqual(read('on: pull_request_target\n'), ['pull_request_target']);
+  assert.deepEqual(read('on: [pull_request_target, pull_request]\n'), ['pull_request', 'pull_request_target']);
+  assert.deepEqual(read('on:\n  pull_request_target:\n    branches: [main]\n  push:\n'), ['pull_request_target']);
+  assert.deepEqual(read('on: push\n'), []);
+  assert.equal(read('on: &t\n  pull_request:\n'), null);
+  assert.equal(mv.readWorkflowShape('', { prTriggers: true }).prTriggers, null);
+  assert.ok(!('prTriggers' in mv.readWorkflowShape('on: pull_request\njobs:\n  a:\n    runs-on: x\n')));
 });
 
 // normalizeJobAnchors (#6452): the jobs: region with harmless anchors rewritten, fatal when an
