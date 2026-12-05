@@ -340,7 +340,7 @@ test('AC3.1: a failed append keeps stdout and exit 0 and adds one stderr line', 
 // environment the verb sees: the ambient one minus the four repo-pointing git variables, with any
 // ambient run dir neutralized (#1130), and gh pointed at an unreachable host.
 function inProcessEnv(env = {}) {
-  return hookEnv({ GH_HOST: 'localhost', GH_TOKEN: 'x', ...env });
+  return hookEnv({ GH_HOST: 'localhost', GH_TOKEN: 'x', CT_GH_CACHE_DIR: 'off', ...env });
 }
 
 function runInProcess(args, { cwd, env } = {}) {

@@ -415,7 +415,7 @@ function snapshotRecording(sources, dir, deps) {
       captions: plan.captions,
       // v1 stores the GIF locally and never probes a remote store, so this is `local-only` whatever
       // the visibility; the read stays so a store probe wired in later decides on a fail-closed answer.
-      exposure: decideExposure({ repoVisibility: readRepoVisibility(deps.gh), storeProbe: null }),
+      exposure: decideExposure({ repoVisibility: readRepoVisibility(deps.gh, { cwd: deps.cwd(), env: deps.env, homeDir: deps.homeDir }), storeProbe: null }),
       frames: plan.frames.length,
     };
   } catch (err) {

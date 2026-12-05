@@ -13,6 +13,15 @@ const {
 const { splitLedgerRow, ledgerRowCells } = require('../../../plugin/bin/lib/wrap-up/ledger-cells');
 const { readText } = require('../../helpers/read-skill');
 
+// The identity read goes through the machine cache keyed by the cwd's origin: switch it off so a
+// direct `node --test <file>` never reads or writes ~/.claude-tweaks/gh-cache (as tools/run-tests.js does).
+let priorGhCacheDir;
+test.before(() => { priorGhCacheDir = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
+test.after(() => {
+  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
+});
+
 const SAMPLE = [
   '# Open Items — Sample',
   '',

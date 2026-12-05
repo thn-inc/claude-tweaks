@@ -27,6 +27,7 @@ const { isTimeoutError, execTimeoutMsFor } = require('../shared-primitives');
 const { parseWorkBackend } = require('../work-backend');
 const { PIN_PATTERNS } = require('../set-config/write');
 const { listHeaderDirs } = require('../run-header');
+const { readRepoIdentity } = require('../gh-cache/repo-identity');
 
 const PROBE_NAMES = ['residue', 'state', 'blastRadius', 'pr', 'recordLabels', 'claim', 'ledger', 'unblocked'];
 const BIN = path.join(__dirname, '..', '..');
@@ -130,6 +131,7 @@ function defaultDeps(cwd, { env, stderr } = {}) {
   const { computeBlastRadius } = require('../blast-radius-cli');
   return {
     now: () => Date.now(),
+    ...(env ? { env } : {}),
     git: env ? (args, opts) => defaultGit(args, { ...opts, env }) : defaultGit,
     ghSync: env || stderr ? (args, opts) => defaultGhSync(args, { ...opts, ...(env ? { env } : {}), ...(stderr ? { stderr } : {}) }) : defaultGhSync,
     execFile: promisify(execFileCb),
@@ -383,7 +385,7 @@ function resolveIntegrationBranch(deps, worktree, policyValue) {
     if (name) return { branch: name, source: 'git-default' };
   } catch { /* fall through to gh */ }
   try {
-    const out = deps.ghSync(['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'], { cwd: worktree }).trim();
+    const out = readRepoIdentity({ run: (args) => deps.ghSync(args, { cwd: worktree }), cwd: worktree, env: deps.env }).defaultBranch;
     if (out) return { branch: out, source: 'gh-default' };
   } catch { /* fall through to the final fallback */ }
   return { branch: 'main', source: 'default' };

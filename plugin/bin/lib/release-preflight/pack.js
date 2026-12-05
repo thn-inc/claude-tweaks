@@ -19,6 +19,7 @@ const { resolvePolicyConfig } = require('../policy-schema.js');
 const { HELD_CONCLUSIONS } = require('../pr-checks/classify.js');
 const { wrapProbe, withTimeout } = require('../wrap-up/pack.js');
 const { ghOptions } = require('../repo-resolve.js');
+const { readRepoIdentityAsync } = require('../gh-cache/repo-identity');
 const { execTimeoutMsFor } = require('../shared-primitives');
 
 const PROBE_NAMES = ['engine', 'lastTag', 'unreleased', 'proposedVersion', 'releasePr', 'ciTip', 'openReleasePrConflict', 'hook'];
@@ -366,8 +367,9 @@ function prepare({ deps, rootArg, runDir, cwd }) {
     ciTip: async () => {
       if (needEngine() === 'local-merge') return 'n/a';
       const localSha = deps.git(['rev-parse', tipRef]).trim();
-      const repoViewArgs = ['repo', 'view', '--json', 'nameWithOwner,url'];
-      const { nameWithOwner, url } = JSON.parse(await deps.execFileAsync('gh', repoViewArgs, ghOptions(repoViewArgs, { cwd })));
+      const { nameWithOwner, url } = await readRepoIdentityAsync({
+        run: (args) => deps.execFileAsync('gh', args, ghOptions(args, { cwd })), cwd, env: deps.env,
+      });
       // #3931: `gh repo view` reads origin's host, but a bare `gh api repos/…`
       // goes to github.com — so an Enterprise origin's host rides along as
       // --hostname, unless an exported GH_HOST already names one (it wins).

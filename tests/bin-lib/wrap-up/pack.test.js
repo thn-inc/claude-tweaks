@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const os = require('node:os');
 const { readText } = require('../../helpers/read-skill');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 const {
   gatherPack, resolveInputs, resolveWorktreeBase, PROBE_NAMES, resolveRecords, headerRecords, closingRecords, memberRecords, parseLedger, namesRecordReference, isDeferredUnstaged,
@@ -174,16 +176,23 @@ test('resolveInputs resolves integrationBranch via the git-default ladder rank w
   assert.strictEqual(inputs.base, 'abc123');
 });
 
-test('resolveInputs falls back to gh repo view for the default branch when the offline git pointer is unavailable, no policy key set (#2385)', () => {
+test('resolveInputs falls back to gh repo view for the default branch when the offline git pointer is unavailable, no policy key set (#2385)', (t) => {
+  isolateGhCache(t);
+  const ghCalls = [];
   const runDir = fixtureRunDir({ withPr: false });
   const deps = okDeps({
     resolvePolicy: policyFake({}),
     git: (args) => { if (args[0] === 'rev-parse') throw new Error('no such ref'); return args[0] === 'merge-base' ? 'abc123\n' : ''; },
-    ghSync: (args) => (args[0] === 'repo' ? 'trunk\n' : ''),
+    ghSync: (args, opts) => {
+      ghCalls.push({ args, cwd: opts && opts.cwd });
+      return JSON.stringify({ nameWithOwner: 'o/r', owner: { login: 'o' }, name: 'r', url: 'https://github.com/o/r', defaultBranchRef: { name: 'trunk' }, isPrivate: false });
+    },
   });
   const inputs = resolveInputs({ runDir, cwd: '/w/tree', deps });
   assert.strictEqual(inputs.integrationBranch, 'trunk');
   assert.strictEqual(inputs.sources.integrationBranch, 'gh-default');
+  // The fallback is the case under test: the fake was asked, with the identity argv, in the worktree.
+  assert.deepStrictEqual(ghCalls, [{ args: identityArgs(null), cwd: '/w/tree' }]);
 });
 
 test('resolveInputs falls back to the literal "main" only when neither policy, git, nor gh resolve anything (#2385)', () => {

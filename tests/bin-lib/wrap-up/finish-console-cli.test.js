@@ -15,6 +15,7 @@ const path = require('node:path');
 const { chmodDenialSkip } = require('../../helpers/root');
 const { runCliSync } = require('../../helpers/run-cli');
 const { cleanGitEnv, committedRepo, initRepo } = require('../../helpers/git-fixtures');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 const CLI = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'wrap-up-engine.js');
 const { runVerify } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'wrap-up', 'engine-verify'));
@@ -635,13 +636,13 @@ test('the docs/plans fallback asks gh for the default branch through the one gh 
   const { dir, runDir } = makeScratchRepo(t, 'main');
   const ledger = path.join(dir, 'docs', 'plans', 'a-ledger.md');
   fs.writeFileSync(ledger, LEDGER_SAMPLE);
-  const env = { ...cleanGitEnv(), CT_GH_SEAM_MARK: 'injected' };
+  const env = { ...cleanGitEnv(), CT_GH_SEAM_MARK: 'injected', CT_GH_CACHE_DIR: 'off' };
   const calls = [];
-  const gh = (args, cwd, ctx) => { calls.push({ args, cwd, ctx }); return 'main\n'; };
+  const gh = (args, cwd, ctx) => { calls.push({ args, cwd, ctx }); return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }); };
   const r = run(['finish-console', '--run-dir', runDir, '--approve-all'], { cwd: dir, input: FLIP_PAYLOAD, env, deps: { gh } });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(calls.length, 1, 'one gh call: the default-branch probe');
-  assert.deepStrictEqual(calls[0].args, ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name']);
+  assert.deepStrictEqual(calls[0].args, identityArgs(null));
   assert.strictEqual(calls[0].cwd, dir);
   assert.strictEqual(calls[0].ctx.env.CT_GH_SEAM_MARK, 'injected');
   assert.match(fs.readFileSync(ledger, 'utf8'), FLIPPED_ROW);

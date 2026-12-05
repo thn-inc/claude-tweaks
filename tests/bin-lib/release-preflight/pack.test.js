@@ -3,6 +3,16 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { gatherReleasePreflight, PROBE_NAMES, isBotAuthor, isReleasePr } = require('../../../plugin/bin/lib/release-preflight/pack.js');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
+
+// The identity read goes through the machine cache keyed by the cwd's origin: switch it off so a
+// direct `node --test <file>` never reads or writes ~/.claude-tweaks/gh-cache (as tools/run-tests.js does).
+let priorGhCacheDir;
+test.before(() => { priorGhCacheDir = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
+test.after(() => {
+  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
+});
 
 const ROOT = '/repo';
 const SHA = 'a'.repeat(40);
@@ -71,7 +81,7 @@ function fakeDeps(o = {}) {
         const key = args.join(' ');
         if (key.startsWith('pr list')) return JSON.stringify(o.prs || []);
         if (key.startsWith('pr view')) return JSON.stringify({ commits: o.prCommits || [] });
-        if (key.startsWith('repo view')) return JSON.stringify({ nameWithOwner: 'o/r', url: o.repoUrl || 'https://github.com/o/r' });
+        if (key === identityArgs(null).join(' ')) return JSON.stringify({ nameWithOwner: 'o/r', owner: { login: 'o' }, name: 'r', url: o.repoUrl || 'https://github.com/o/r', defaultBranchRef: { name: 'main' }, isPrivate: false });
         if (/^api repos\/o\/r\/commits\/.*\/check-runs/.test(key)) return JSON.stringify(o.checkRuns || { total_count: 0, check_runs: [] });
         // `gh api … --jq .sha` prints the bare value, not a JSON document.
         if (key.startsWith('api repos/o/r/commits/')) return `${o.headSha || SHA}\n`;
@@ -582,4 +592,12 @@ test('default exec bounds (#5050): the async gh runner keeps the 30000 default w
   assert.strictEqual(unset.gh[0], 30000, 'unset');
   const low = await execBounds('gh', { CLAUDE_TWEAKS_GH_TIMEOUT_MS: '10000' });
   assert.strictEqual(low.gh[0], 30000, '10000');
+});
+
+test('ciTip (pr-first): the repository is read with the cached-identity argv, whose slug and url the api calls use', async () => {
+  const { deps, calls } = fakeDeps();
+  const pack = await gatherReleasePreflight({ cwd: ROOT, deps });
+  assert.strictEqual(pack.ciTip.ok, true, pack.ciTip.error);
+  assert.deepStrictEqual(calls.gh.filter((c) => c.startsWith('gh repo view')), [`gh ${identityArgs(null).join(' ')}`]);
+  assert.ok(calls.gh.some((c) => c.startsWith('gh api repos/o/r/commits/')), calls.gh.join(' | '));
 });

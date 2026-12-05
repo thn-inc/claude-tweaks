@@ -23,6 +23,7 @@ const { resolveIntegrationModel } = require('./policy-schema');
 const { resolveIntegrationBranch, bareIntegrationName } = require('./hooks/worktree-reap');
 const { ghOptions, injectedGhDeps, pickInjected } = require('./repo-resolve');
 const sharedPrimitives = require('./shared-primitives');
+const { readRepoIdentity } = require('./gh-cache/repo-identity');
 
 const PR_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
 
@@ -1201,8 +1202,8 @@ function readDefaultBranch(repoRoot, env, homeDir, stderr) {
     // windowsHide restated in the call: the windows-hide scan reads a bare
     // opts, never one wrapped in ghOptions (#4505's GH_HOST seam). The gh call
     // takes the shared gh-timeout-ms ladder (#4856); the local git fallback keeps 5000.
-    const args = ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'];
-    const name = execFileSync('gh', args, ghOptions(args, { ...opts, timeout: sharedPrimitives.GH_TIMEOUT_MS, windowsHide: true }, ghDeps)).trim();
+    const run = (args) => execFileSync('gh', args, ghOptions(args, { ...opts, timeout: sharedPrimitives.GH_TIMEOUT_MS, windowsHide: true }, ghDeps));
+    const name = readRepoIdentity({ run, cwd: repoRoot, env, homeDir }).defaultBranch;
     if (name) return name;
   } catch {}
   try {

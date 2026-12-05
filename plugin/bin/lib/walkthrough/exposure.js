@@ -2,20 +2,27 @@
 // decision is made (#4612). The packet never embeds a recording or a screenshot, in any
 // repository visibility; this decides whether a remote link may be shown at all.
 //
-// Pure: the gh runner is injected, and nothing here spawns or reads a file.
+// The gh runner is injected, and nothing here spawns: the identity read is the cached one
+// (gh-cache/repo-identity.js), which reads its own cache entry under the injected env.
 'use strict';
 
 const { EXPOSURE } = require('../wrap-up/packet-contract');
 const { checkLink, isCredentialRefusal, isImageUrl } = require('../wrap-up/packet-links');
+const { readRepoIdentity } = require('../gh-cache/repo-identity');
 
-const VISIBILITY_ARGS = ['repo', 'view', '--json', 'isPrivate'];
+// A cached identity may be older than a repository's last visibility change, and a stale
+// `public` is the answer that widens what a store may hold, so this read takes the one
+// hour the user chose at plan review (#6658) instead of the identity's 24 h TTL.
+const REPO_VISIBILITY_MAX_AGE_MS = 60 * 60 * 1000;
 
 // Only an explicit `isPrivate: true` is private. An unreadable, malformed or unexpected
-// answer counts as public, so a failed lookup can never widen what a store may hold.
-function readRepoVisibility(gh) {
+// answer, and an answer with no `isPrivate` field (null), counts as public, so a failed
+// lookup can never widen what a store may hold. `opts` is the identity reader's
+// `{ cwd, env, dir, now, homeDir }`.
+function readRepoVisibility(gh, opts = {}) {
   try {
-    const answer = JSON.parse(gh(VISIBILITY_ARGS));
-    return answer?.isPrivate === true ? 'private' : 'public';
+    const identity = readRepoIdentity({ ...opts, run: gh, maxAgeMs: REPO_VISIBILITY_MAX_AGE_MS });
+    return identity.isPrivate === true ? 'private' : 'public';
   } catch {
     return 'public';
   }
@@ -48,4 +55,4 @@ function decideExposure({ repoVisibility, storeProbe } = {}) {
   return EXPOSURE.LINKED_PRIVATE;
 }
 
-module.exports = { decideExposure, readRepoVisibility };
+module.exports = { REPO_VISIBILITY_MAX_AGE_MS, decideExposure, readRepoVisibility };

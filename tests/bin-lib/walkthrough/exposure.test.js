@@ -2,10 +2,15 @@
 // The embed/link decision for a recording (#4612): one function, a test per branch.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { decideExposure, readRepoVisibility } = require('../../../plugin/bin/lib/walkthrough/exposure');
+const { REPO_VISIBILITY_MAX_AGE_MS, decideExposure, readRepoVisibility } = require('../../../plugin/bin/lib/walkthrough/exposure');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
+const { scratchDir } = require('../../helpers/tmp-dir');
 const { EXPOSURES } = require('../../../plugin/bin/lib/wrap-up/packet-contract');
 
 const LANDING = 'https://store.example/landing/run-4612';
+// The cache is off unless a test hands the reader a temp `dir` (and a `repo`, so no origin is read).
+const OFF = { env: { CT_GH_CACHE_DIR: 'off' }, cwd: process.cwd() };
+const identity = (extra) => JSON.stringify({ nameWithOwner: 'o/r', owner: { login: 'o' }, name: 'r', url: 'https://github.com/o/r', defaultBranchRef: { name: 'main' }, isPrivate: false, ...extra });
 const probe = (extra) => ({ anonymousFetch: 'refused', url: LANDING, ...extra });
 
 test('EXPOSURES holds the three values, in order, frozen', () => {
@@ -83,21 +88,37 @@ test('every decision is one of EXPOSURES', () => {
 
 test('readRepoVisibility: isPrivate true is private, with the gh args it names', () => {
   const calls = [];
-  const gh = (args) => { calls.push(args); return '{"isPrivate":true}'; };
-  assert.equal(readRepoVisibility(gh), 'private');
-  assert.deepEqual(calls, [['repo', 'view', '--json', 'isPrivate']]);
+  const gh = (args) => { calls.push(args); return identity({ isPrivate: true }); };
+  assert.equal(readRepoVisibility(gh, OFF), 'private');
+  assert.deepEqual(calls, [identityArgs(null)]);
 });
 
 test('readRepoVisibility: anything but isPrivate true is public (fail closed)', () => {
-  for (const out of ['{"isPrivate":false}', '{}', '{"isPrivate":"yes"}', '{"isPrivate":"true"}', '{"isPrivate":1}', 'not json', '', 'null', '[]', '{"isPrivate":null}', undefined, null, 42]) {
-    assert.equal(readRepoVisibility(() => out), 'public', String(out));
+  for (const out of ['{"isPrivate":false}', '{}', '{"isPrivate":"yes"}', '{"isPrivate":"true"}', '{"isPrivate":1}', 'not json', '', 'null', '[]', '{"isPrivate":null}', identity({ isPrivate: undefined }), identity({ isPrivate: null }), undefined, null, 42]) {
+    assert.equal(readRepoVisibility(() => out, OFF), 'public', String(out));
   }
 });
 
 test('readRepoVisibility: a throwing runner is public', () => {
-  assert.equal(readRepoVisibility(() => { throw new Error('gh: not found'); }), 'public');
+  assert.equal(readRepoVisibility(() => { throw new Error('gh: not found'); }, OFF), 'public');
 });
 
 test('readRepoVisibility: a missing runner is public', () => {
-  assert.equal(readRepoVisibility(undefined), 'public');
+  assert.equal(readRepoVisibility(undefined, OFF), 'public');
+});
+
+test('Review Focus 5: visibility is served from cache under REPO_VISIBILITY_MAX_AGE_MS and re-read at it', () => {
+  assert.equal(REPO_VISIBILITY_MAX_AGE_MS, 60 * 60 * 1000);
+  const opts = { env: {}, dir: scratchDir('ct-exposure-'), repo: 'o/r' };
+  const answers = [identity({ isPrivate: false }), identity({ isPrivate: true })];
+  const calls = [];
+  const gh = (args) => { calls.push(args); return answers[calls.length - 1]; };
+  const T0 = 1_700_000_000_000;
+  assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 }), 'public');
+  // 59 minutes on: the one-hour limit has not passed, so the stored (stale) answer serves.
+  assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 + 59 * 60 * 1000 }), 'public');
+  assert.equal(calls.length, 1);
+  // At the limit the entry is too old: the repository, made private meanwhile, is re-read.
+  assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 + REPO_VISIBILITY_MAX_AGE_MS }), 'private');
+  assert.equal(calls.length, 2);
 });

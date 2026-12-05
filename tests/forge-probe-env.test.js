@@ -307,7 +307,7 @@ test("deriveMergeVerification: readDefaultBranch's gh child gets deps.env", { sk
   fs.writeFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), CI_WORKFLOW);
   fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
   fs.writeFileSync(path.join(root, '.claude-tweaks', 'policy.yml'), 'integration-branch: trunk\n');
-  const stubDir = ghStubDir('echo trunk');
+  const stubDir = ghStubDir(`echo '{"nameWithOwner":"o/r","defaultBranchRef":{"name":"trunk"}}'`);
   const env = injectedEnv({ PATH: stubDir + path.delimiter + process.env.PATH });
   assert.equal(deriveMergeVerification(root, { integrationModel: () => 'pr-first', env }), 'merge-when-green');
   const noGh = { ...process.env, PATH: pathWithOnly(['git'], { exclude: ['gh'] }) };
