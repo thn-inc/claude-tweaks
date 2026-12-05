@@ -1,6 +1,6 @@
 ---
 name: parse-signal-discipline
-description: Use when writing or reviewing a mechanized deterministic check that parses loose, real-world prose (a plan, a record body, a free-form config value) rather than a formal grammar — the check's "I could not parse this" case must be a distinguishable signal, never silently identical to "this input legitimately does not apply." Also covers a shell-out check whose tool exits non-zero for both "no match" and "could not run", and a probe in skill prose the agent runs, and a start/end snapshot guard around a run. Keywords - snapshot guard, start/end read, parse failure, could-not-parse, deterministic check, prose heuristic, silent null, false negative, mechanized check, plan-audit, exit code, git grep, skill-prose probe, fail closed, markdown fence, section heading, markdown-blocks, path with spaces.
+description: Use when writing or reviewing a mechanized deterministic check that parses loose, real-world prose (a plan, a record body, a free-form config value) rather than a formal grammar — the check's "I could not parse this" case must be a distinguishable signal, never silently identical to "this input legitimately does not apply." Also covers a shell-out check whose tool exits non-zero for both "no match" and "could not run", and a probe in skill prose the agent runs, and a start/end snapshot guard around a run, and a hand-written line-based reader of a real grammar such as GitHub workflow YAML (`plugin/bin/lib/merge-verification.js`, `plugin/bin/lib/ci-audit/workflow-facts.js`). Keywords - snapshot guard, start/end read, parse failure, could-not-parse, deterministic check, prose heuristic, silent null, false negative, mechanized check, plan-audit, exit code, git grep, skill-prose probe, fail closed, markdown fence, section heading, markdown-blocks, path with spaces, line-based reader, workflow YAML, jobs:, steps:, anchor, alias, readWorkflowShape, readWorkflowFacts, normalizeJobAnchors, real-file corpus.
 ---
 
 # Parse-Signal Discipline — Distinguish "Couldn't Parse" From "Doesn't Apply"
@@ -407,6 +407,7 @@ kept. Read it when your case matches one of these:
 33. **A reader that sorts items into in-sample, excluded and out-of-population owes the membership decision before any exclusion check, so an item that was never in the population cannot read as lost.**
 34. **A path field's pattern must accept a space.** `\S+` for a path rejects `/Users/John Smith/...`, `C:\Users\John Smith\...` and this checkout's own `.../Code Workspaces/...`. Separate list items on a delimiter a path cannot contain (`, `), and pin a POSIX and a Windows spaced path with their own tests. #6352's `evidence.js` shipped `\S+\.\w+:\d+` through six task reviews and the whole-branch review; only the fix-wave re-review caught it.
 35. **A recogniser for an optional table reads a near-miss header as a row error with the table present, never as the table's absence.** Match a header candidate loosely (case, whitespace, swapped key cells) and compare it to the exact header afterwards: an exact-match recogniser reads a typo as "no table", so a digest takes its no-table path and an approved folder loses its blockers with no signal. #6403's blockers header shipped exact-match first; the whole-branch review caught it.
+36. **A hand-written line-based reader of a real grammar owes a bound, not a list of shapes: state what it understands, scope its guarantee to what its consumer reads, and fail closed on everything else.** Each review round that enumerates YAML shapes finds one more. #5162's `readWorkflowShape` took five fix rounds and #6452's `normalizeJobAnchors` (both in `plugin/bin/lib/merge-verification.js`) nine review rounds before each converged on a rule with no shape list in it: an alias is the only way a job reads text not written in its own lines, so a gating job holding any `*` outside block-scalar content, in a file that reads the draft flag, is fatal. The positive list owes the grammar's meaning too, not only its syntax: #6452's `failsJob` (`plugin/bin/lib/init/ci-source-proposal.js`) excluded known fail-open shapes and read a `run:` step with no `shell:` as bash, but a Windows runner's default pwsh reports only the last command's exit code, so a red suite could have been proposed as a CI source. It now trusts a missing `shell:` only when the suite command is the step's last line or `runs-on:` is a plain `ubuntu-`/`macos-` label. After every change, re-run the reader over a corpus of real workflow files and diff its verdicts (#6452: 158 files, zero changes): a fixture set holds only the shapes someone already thought of. One reader under all three walks is #5444.
 
 ## When to use
 
@@ -425,12 +426,15 @@ kept. Read it when your case matches one of these:
   not ask" (fix-shape item 21).
 - Adding a validated field to a shared body composer such as `specShapedBody` that another module
   parses back, or that a batch producer fills from LLM output (fix-shape item 18).
+- Writing or extending a hand-written line-based reader of workflow YAML or another real grammar
+  (fix-shape item 36).
 
 ## When not to use
 
 - The input is validated against a real grammar or schema (JSON, YAML frontmatter with a fixed key
   set) where a parse failure is already a hard error, not a silent skip — this rule targets loose
-  prose heuristics specifically, not formal-grammar parsing.
+  prose heuristics specifically, not formal-grammar parsing. A hand-written line-based reader of
+  that grammar is not such a parser: its gaps are silent, so it is in scope (fix-shape item 36).
 - The check truly has only one kind of "not found" — no plausible reason for a caller to need to
   tell "doesn't apply" apart from "couldn't parse" for this particular input shape.
 
