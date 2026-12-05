@@ -76,8 +76,6 @@
 
 ### Task 1: Cost-log writer carries extra fields
 
-**Review risk:** medium
-
 **Files:**
 - Modify: `plugin/bin/lib/test-cost/log.js` (`appendRunLine`, `runEntryFor`)
 - Test: `tests/bin-lib/test-cost/log.test.js`
