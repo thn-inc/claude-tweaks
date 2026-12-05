@@ -424,8 +424,9 @@ function branchRules(github, slug, branch) {
 }
 
 // Whether `err`, thrown by a rules read, is that plan refusal on a private repository: a repository whose plan has no rulesets
-// holds none, so nothing there refuses the engine. False with no call unless `err` is a 403 GithubError that `refused` flagged as the plan's message;
-// then one read of the repository's visibility, since the same message on a public repository is a fault. A failed read throws.
+// holds none, so nothing there refuses the engine. False with no call unless `err` is a 403 GithubError that `refused` flagged
+// as the plan's message; then one read of the repository's visibility, since the same message on a public repository is a
+// fault. A failed read throws.
 function planAllowsNoRules(github, slug, err) {
   if (!(err instanceof Error && err.name === 'GithubError' && err.status === 403 && err.planRefusal === true)) return false;
   checkSlug(slug);
