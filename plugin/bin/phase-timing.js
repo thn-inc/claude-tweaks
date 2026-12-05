@@ -310,7 +310,9 @@ async function run(argv, deps) {
   let notRoutedLine = null;
   if (o.checkBudgets) {
     // #6631: the day's not-routed line; best-effort, a failure prints nothing.
-    try { notRoutedLine = closingLine(ensureDayNotice({ from: runDir }).answer); } catch { /* best-effort */ }
+    if (!o.json) {
+      try { notRoutedLine = closingLine(ensureDayNotice({ from: runDir, now: deps.now() }).answer); } catch { /* best-effort */ }
+    }
     const measured = { ...timing.totals };
     if (!tokens || tokens.totals.rows === 0) { delete measured.toolRoundTrips; delete measured.procedureBytes; }
     const checked = checkBudgets({ runDir, totals: measured, unattributed: timing.unattributed, deps: { cwd, gh: deps.gh, env: deps.env, stderr: deps.stderr, homeDir: deps.homeDir } });
@@ -338,6 +340,7 @@ const realDeps = {
   env: process.env,
   homeDir: () => os.homedir(),
   gh: defaultGh,
+  now: () => new Date(),
 };
 
 module.exports = { run, buildTiming, EVENTS_UNREADABLE, realDeps, parseArgs, renderMarkdown, renderDispatches, renderCiGate };
