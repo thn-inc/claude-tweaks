@@ -1,6 +1,6 @@
 card: 1
 engine: on                    # on: the loop takes items by itself. off: only items the maintainer names.
-merge-grants-from: 2026-12-04 # set to the day the loop is switched on; a grant to merge put on before this day is asked at Merge
+merge-grants-from: 2026-12-05 # set to the day the loop is switched on; a grant to merge put on before this day is asked at Merge
 tests:
   affected: npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt # leaves out the suites that need loopback (#6453) or the real ps (#6489), which the test sandbox refuses
   full: ci                    # the whole proof runs once, in CI

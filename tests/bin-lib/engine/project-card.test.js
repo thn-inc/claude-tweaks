@@ -68,7 +68,7 @@ test('AC1.1: the card validates against the project-card shape', () => {
 
 test('the card says engine: on, with merge grants counted from the day the loop was switched on', () => {
   assert.equal(card.engine, 'on');
-  assert.equal(card['merge-grants-from'], '2026-12-04');
+  assert.equal(card['merge-grants-from'], '2026-12-05');
 });
 
 test("the card names this repository's test command and CI job", () => {
