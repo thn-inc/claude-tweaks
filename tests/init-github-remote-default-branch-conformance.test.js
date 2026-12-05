@@ -44,6 +44,7 @@ const SUB_6_FACTS = [
 ];
 const SUB_7_FACTS = [
   [/^git symbolic-ref HEAD refs\/heads\/\{default\}$/m, 'AC5.1: unborn branch uses symbolic-ref'],
+  [/Any other exit \(an unborn branch, where `git branch -m` is unreliable\)/, 'AC5.1: non-zero rev-parse HEAD routes to symbolic-ref'],
   [/A failed rename reports its stderr, ends Step 9, and creates no repo/, 'AC6.1: failed rename ends Step 9 with no repo'],
   [/re-runs sub-step 5a for the new owner against the branch's current name/, 'AC8.1: returning to sub-step 3 re-runs 5a'],
 ];
@@ -67,6 +68,20 @@ test('AC7.1: sub-step 6 names the branch it pushes', () => pinsHold(SUB_6, SUB_6
 test('AC5.1, AC6.1, AC8.1: sub-step 7 clauses', () => pinsHold(SUB_7, SUB_7_FACTS));
 test('AC9.1: the failure table has a row per new condition', () => pinsHold(FAILURE_TABLE, FAILURE_FACTS));
 test('AC10.1: the init SKILL.md Step 9 paragraph mentions the branch-name offer', () => pinsHold(STEP9_SUMMARY, SUMMARY_FACTS));
+
+function assertOneQuestion(sub5a) {
+  assert.equal(sub5a.split('AskUserQuestion').length - 1, 1, '5a must ask exactly one AskUserQuestion');
+}
+
+test('AC2.1: sub-step 5a asks exactly one question', () => {
+  assertOneQuestion(SUB_5A);
+});
+
+test('AC2.1: the one-question check goes red when 5a gains a second AskUserQuestion', () => {
+  const mutated = `${SUB_5A}\nThen call \`AskUserQuestion\` again.\n`;
+  assert.notEqual(mutated, SUB_5A);
+  assert.throws(() => assertOneQuestion(mutated), /5a must ask exactly one AskUserQuestion/);
+});
 
 const RENAME_FENCE = '```bash\ngit branch -m {current} {default}\n```';
 function assertRenameBeforeCreate(sub7) {

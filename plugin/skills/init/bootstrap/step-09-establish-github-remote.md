@@ -62,7 +62,7 @@ With zero orgs, Option 1 (the personal account) is the only explicit option — 
   - `question`: `"This branch is '{current}', but {source} is '{default}'. Rename it before creating the repo?"`, `header`: `"Branch name"`, `multiSelect`: `false`
   - Option 1 — `label`: `"Rename to '{default}' (Recommended)"`, `description`: `"Runs git branch -m {current} {default} just before the repo is created, so the new repo's default branch is '{default}'."`
   - Option 2 — `label`: `"Keep '{current}'"`, `description`: `"The new repo's default branch will be '{current}'."`
-- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. `{branch}` below is the name after a chosen rename, else `{current}`.
+- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. `{branch}` below is the name after a chosen rename, else `{current}`; on a detached HEAD (5a skipped) `{branch}` is undefined, so the push clause is `", pushing the current commit"` instead.
 
 **6. Final confirmation.** One explicit summary confirm before executing — covers the whole create+link+push action, not a re-ask of sub-steps 3-5:
 
