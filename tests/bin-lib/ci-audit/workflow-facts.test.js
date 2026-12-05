@@ -44,25 +44,25 @@ const WORKFLOW = lines(
 
 const EXPECTED_JOBS = [
   {
-    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false,
+    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false,
     steps: [
-      { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4' },
-      { name: 'Install', kind: 'command', named: true, value: 'npm ci' },
-      { name: 'Build', kind: 'command', named: true, value: 'npm run build' },
+      { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4', conditional: false, workdir: false },
+      { name: 'Install', kind: 'command', named: true, value: 'npm ci', conditional: false, workdir: false },
+      { name: 'Build', kind: 'command', named: true, value: 'npm run build', conditional: false, workdir: false },
     ],
   },
   {
-    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true,
+    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false,
     steps: [
-      { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1' },
-      { name: 'Run tests', kind: 'command', named: true, value: 'npm test' },
+      { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1', conditional: false, workdir: false },
+      { name: 'Run tests', kind: 'command', named: true, value: 'npm test', conditional: false, workdir: false },
     ],
   },
 ];
 
 test('reads jobs, needs, timeout, matrix, step kinds and workflow concurrency', () => {
   const facts = readWorkflowFacts(WORKFLOW);
-  assert.deepEqual(facts, { jobs: EXPECTED_JOBS, concurrencyDeclared: true, unparsed: [] });
+  assert.deepEqual(facts, { jobs: EXPECTED_JOBS, concurrencyDeclared: true, defaultsDeclared: false, unparsed: [] });
 });
 
 test('CRLF line endings and a leading BOM read identically to LF text', () => {
@@ -101,7 +101,7 @@ test('a scalar needs reads as a one-item list', () => {
 
 test('a needs value the scanner cannot follow is unparsed with no jobs', () => {
   const facts = readWorkflowFacts(lines('on: [push]', 'jobs:', '  b:', '    needs: ${{ x }}', '    runs-on: x'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['job b needs not read'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['job b needs not read'] });
 });
 
 // --- one guard per unparsed cause: each fixture trips only that guard ---
@@ -110,32 +110,32 @@ const BASE = ['on: [push]', 'jobs:', '  a:', '    runs-on: x', '    steps:'];
 
 test('a YAML anchor is one unparsed reason and no jobs', () => {
   const facts = readWorkflowFacts(lines(...BASE, '      - name: s', '        uses: &x some/thing@v1'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['anchor or alias in jobs:'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['anchor or alias in jobs:'] });
 });
 
 test('a YAML alias is one unparsed reason and no jobs', () => {
   const facts = readWorkflowFacts(lines(...BASE, '      - name: s', '        uses: *x'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['anchor or alias in jobs:'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['anchor or alias in jobs:'] });
 });
 
 test('a tab indent is one unparsed reason and no jobs', () => {
   const facts = readWorkflowFacts(lines(...BASE, '      - name: s', '\t      run: x'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['tab indentation in jobs:'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['tab indentation in jobs:'] });
 });
 
 test('a flow-style jobs map is one unparsed reason and no jobs', () => {
   const facts = readWorkflowFacts(lines('on: [push]', 'jobs: {a: {runs-on: x}}'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['jobs: flow-style map not read'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['jobs: flow-style map not read'] });
 });
 
 test('a flow-style job map is one unparsed reason and no jobs', () => {
   const facts = readWorkflowFacts(lines('on: [push]', 'jobs:', '  a:', '    runs-on: x', '  b: {runs-on: x}'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['job b flow-style map not read'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['job b flow-style map not read'] });
 });
 
 test('a flow-style step is one unparsed reason and no jobs', () => {
   const facts = readWorkflowFacts(lines(...BASE, '      - {name: s, run: x}'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['job a steps not read'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['job a steps not read'] });
 });
 
 test('a workflow with no jobs key says so', () => {
@@ -145,7 +145,7 @@ test('a workflow with no jobs key says so', () => {
 
 test('never throws on a non-string', () => {
   for (const v of [null, undefined, 42, {}]) {
-    assert.deepEqual(readWorkflowFacts(v), { jobs: [], concurrencyDeclared: false, unparsed: ['workflow file not read'] });
+    assert.deepEqual(readWorkflowFacts(v), { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['workflow file not read'] });
   }
 });
 
@@ -157,8 +157,8 @@ const stepsOf = (stepLines) => {
   return facts.jobs[0].steps;
 };
 
-const cmd = (name, value, named) => ({ name, kind: 'command', named, value });
-const act = (name, value, named = false) => ({ name, kind: 'action', named, value });
+const cmd = (name, value, named) => ({ name, kind: 'command', named, value, conditional: false, workdir: false });
+const act = (name, value, named = false) => ({ name, kind: 'action', named, value, conditional: false, workdir: false });
 
 test('a step with a name and neither run nor uses is skipped', () => {
   assert.deepEqual(stepsOf(['      - name: Wait', '        if: always()', '      - name: Go', '        run: x']), [
@@ -196,7 +196,7 @@ test('an unnamed folded block, continued plain value or escaped quoted value has
 
 test('a job name continued on a deeper line is unparsed', () => {
   const facts = readWorkflowFacts(lines('on: [push]', 'jobs:', '  a:', '    name: Unit', '      tests', '    runs-on: x'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['job a name not read'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['job a name not read'] });
 });
 
 test('a step with both run and uses is unparsed', () => {
@@ -214,7 +214,7 @@ test('steps: [] reads as no steps; any other inline steps value is unparsed', ()
   assert.deepEqual(ok.unparsed, []);
   assert.deepEqual(ok.jobs[0].steps, []);
   const bad = readWorkflowFacts(lines('on: [push]', 'jobs:', '  a:', '    runs-on: x', '    steps: x'));
-  assert.deepEqual(bad, { jobs: [], concurrencyDeclared: false, unparsed: ['job a steps not read'] });
+  assert.deepEqual(bad, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['job a steps not read'] });
 });
 
 test('each remaining jobs-region reason is pinned by an input where only it decides', () => {
@@ -267,7 +267,7 @@ test('a matrix key nested below a strategy child does not set matrix', () => {
 
 test('a strategy value the scanner cannot follow is unparsed', () => {
   const facts = readWorkflowFacts(lines('on: [push]', 'jobs:', '  a:', '    strategy: ${{ fromJSON(x) }}'));
-  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, unparsed: ['job a strategy not read'] });
+  assert.deepEqual(facts, { jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed: ['job a strategy not read'] });
 });
 
 // --- region reasons outside jobs: and concurrency: are not this reader's ---
@@ -284,4 +284,32 @@ test('an unreadable concurrency region is unparsed and not declared', () => {
   assert.equal(facts.concurrencyDeclared, false);
   assert.deepEqual(facts.unparsed, ['anchor or alias in concurrency:']);
   assert.equal(facts.jobs.length, 1);
+});
+
+test('AC1.1: a job with uses: gives that value and steps: []', () => {
+  const r = readWorkflowFacts('on: pull_request\njobs:\n  validate:\n    name: Validate\n    uses: ./.github/workflows/x.yml\n  plain:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n');
+  assert.deepEqual(r.unparsed, []);
+  assert.equal(r.jobs[0].uses, './.github/workflows/x.yml');
+  assert.deepEqual(r.jobs[0].steps, []);
+  assert.equal(r.jobs[1].uses, null);
+  const odd = readWorkflowFacts('on: pull_request\njobs:\n  odd:\n    uses:\n  plain:\n    runs-on: x\n    steps:\n      - run: a\n');
+  assert.deepEqual(odd.unparsed, []);
+  assert.deepEqual(odd.jobs.map((j) => j.uses), ['', null]);
+});
+
+test('AC1.2: a step with if: and working-directory: is conditional and has a workdir', () => {
+  const r = readWorkflowFacts('on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n        if: matrix.part == \'web\'\n        working-directory: sub\n      - run: npm run lint\n');
+  assert.deepEqual(r.jobs[0].steps.map((s) => [s.conditional, s.workdir]), [[true, true], [false, false]]);
+});
+
+test('AC1.3: defaults and defaultsDeclared are true only when declared', () => {
+  const none = readWorkflowFacts('on: pull_request\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: a\n');
+  assert.equal(none.defaultsDeclared, false);
+  assert.equal(none.jobs[0].defaults, false);
+  const job = readWorkflowFacts('on: pull_request\njobs:\n  t:\n    runs-on: x\n    defaults:\n      run:\n        working-directory: sub\n    steps:\n      - run: a\n');
+  assert.equal(job.defaultsDeclared, false);
+  assert.equal(job.jobs[0].defaults, true);
+  const top = readWorkflowFacts('on: pull_request\ndefaults:\n  run:\n    shell: bash\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: a\n');
+  assert.equal(top.defaultsDeclared, true);
+  assert.equal(top.jobs[0].defaults, false);
 });

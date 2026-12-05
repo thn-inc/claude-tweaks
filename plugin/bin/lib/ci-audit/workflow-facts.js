@@ -1,7 +1,11 @@
 // plugin/bin/lib/ci-audit/workflow-facts.js — the workflow-file facts /claude-tweaks:ci-health
 // (#5757) reads beside run data: each job's id, name, `needs`, whether it declares a job-level
 // `timeout-minutes`, whether its `strategy` holds a `matrix`, and its steps' kinds, plus whether
-// the workflow declares a top-level `concurrency`. Pure: it takes the workflow file's TEXT, never
+// the workflow declares a top-level `concurrency` (`concurrencyDeclared`) or `defaults`
+// (`defaultsDeclared`). Each job also carries `uses` (its job-level `uses:` value when one plain or
+// quoted line, '' when the key is present with no readable value, null when absent) and `defaults`
+// (a job-level `defaults:` key); each listed step carries `conditional` (an `if:` key) and
+// `workdir` (a `working-directory:` key). Pure: it takes the workflow file's TEXT, never
 // reads a file, never spawns, never throws. This module holds the workflow-file schema reading by
 // the spec's Key Files design (the one place that knows the file's keys: jobs, needs, strategy,
 // steps, concurrency). It is hand-scanned, with no YAML library, because the plugin payload has
@@ -51,7 +55,7 @@ const JOBS_REGION_REASONS = new Set(['tab indentation in jobs:', 'anchor or alia
 const ID = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const DASH = /^ *-(?:[ \t]|$)/;
 
-const empty = (unparsed) => ({ jobs: [], concurrencyDeclared: false, unparsed });
+const empty = (unparsed) => ({ jobs: [], concurrencyDeclared: false, defaultsDeclared: false, unparsed });
 
 function leadSpaces(line) {
   let n = 0;
@@ -246,6 +250,8 @@ function readSteps(lines, i, end, keyIndent, jobId) {
         kind: cur.run ? 'command' : 'action',
         named,
         value: val.oneLine ? val.text : val.first,
+        conditional: cur.conditional,
+        workdir: cur.workdir,
       });
     }
     cur = null;
@@ -260,6 +266,10 @@ function readSteps(lines, i, end, keyIndent, jobId) {
       const s = readScalar(kv.rest);
       if (s === null || s.empty) fail(reason);
       cur.name = s.text;
+    } else if (kv.key === 'if') {
+      cur.conditional = true;
+    } else if (kv.key === 'working-directory') {
+      cur.workdir = true;
     } else if (kv.key === 'run' || kv.key === 'uses') {
       const s = value === '' ? null : readScalar(kv.rest);
       cur[kv.key] = s && !s.empty ? { oneLine: true, text: s.text, first: null } : { oneLine: false, text: null, first: null };
@@ -290,7 +300,7 @@ function readSteps(lines, i, end, keyIndent, jobId) {
     if (ind === stepIndent) {
       if (tabIndent(line)) fail('tab indentation in jobs:');
       finish();
-      cur = { name: null, run: null, uses: null, pending: null };
+      cur = { name: null, run: null, uses: null, pending: null, conditional: false, workdir: false };
       last = null;
       const after = line.slice(ind + 1);
       let sp = 0;
@@ -349,7 +359,7 @@ function readJobs(lines, start, end) {
     const own = plainValue(kv.rest);
     if (own.startsWith('{')) fail(`job ${id} flow-style map not read`);
     if (own !== '') fail(`job ${id} not read`);
-    const job = { id, name: id, needs: [], timeoutDeclared: false, matrix: false, steps: [] };
+    const job = { id, name: id, needs: [], timeoutDeclared: false, matrix: false, steps: [], uses: null, defaults: false };
     jobs.push(job);
     i++;
     let keyIndent = null;
@@ -391,6 +401,12 @@ function readJobs(lines, start, end) {
       } else if (jkv.key === 'timeout-minutes') {
         if (value === '') fail(`job ${id} timeout-minutes not read`);
         job.timeoutDeclared = true;
+      } else if (jkv.key === 'uses') {
+        // Read as one plain or quoted line; anything else is '' (never a failed read: such a job has always been read).
+        const s = readScalar(jkv.rest);
+        job.uses = s && !s.empty ? s.text : '';
+      } else if (jkv.key === 'defaults') {
+        job.defaults = true;
       } else if (jkv.key === 'strategy') {
         const r = readStrategy(lines, i, end, keyIndent, jkv.rest, id);
         job.matrix = r.matrix;
@@ -425,14 +441,25 @@ function jobsRegion(lines) {
   return start >= 0 ? { start, end: lines.length } : null;
 }
 
+// Whether a top-level (column 0) `defaults:` key exists.
+function topLevelDefaults(lines) {
+  for (const l of lines) {
+    const c = l[0];
+    if (c === undefined || c === ' ' || c === '\t' || c === '#' || l.trim() === '') continue;
+    const kv = splitKey(l);
+    if (kv && kv.key === 'defaults') return true;
+  }
+  return false;
+}
+
 function readWorkflowFacts(text) {
   if (typeof text !== 'string') return empty(['workflow file not read']);
   try {
     const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
     const shape = readWorkflowShape(body);
     const shapeReasons = shape.unparsed.filter((r) => SHAPE_REASONS.has(r));
-    const out = { jobs: [], concurrencyDeclared: shape.concurrency !== 'absent', unparsed: shapeReasons };
     const lines = body.split(/\r?\n/);
+    const out = { jobs: [], concurrencyDeclared: shape.concurrency !== 'absent', defaultsDeclared: topLevelDefaults(lines), unparsed: shapeReasons };
     const region = jobsRegion(lines);
     if (region === null) {
       if (!out.unparsed.includes('no jobs: key')) out.unparsed.push('no jobs: key');

@@ -442,7 +442,9 @@ function readyRequirement(workflows) {
 // workflow's shape from here, so every YAML-shape read stays in this one file:
 // the filters under the PR triggers, push's branch filter, each job's id, its
 // job-level `if:` text, its step-level `if:` count and job-level concurrency,
-// and the workflow-level concurrency. Line-based like the readers above, no
+// whether any non-comment line of the job (its id line up to the next job's)
+// reads the draft flag (`draftReference`, DRAFT_REF as the whole-file reader
+// uses), and the workflow-level concurrency. Line-based like the readers above, no
 // YAML library. It never guesses: a shape it cannot follow adds a reason string
 // to `unparsed`, and the review reports that workflow as unparsed rather than
 // judging it. The readers above are called, never changed.
@@ -969,6 +971,7 @@ function readJobs(lines, jobsIdx, end, unparsed) {
   const inline = stripCommentQuoteAware(afterColon(lines[jobsIdx]));
   if (inline !== '') return notRead();
   const jobs = [];
+  const starts = []; // each job's id line index, for its draftReference span
   let jobIndent = null;
   let i = jobsIdx + 1;
   while (i < end) {
@@ -978,8 +981,9 @@ function readJobs(lines, jobsIdx, end, unparsed) {
     if (jobIndent === null) jobIndent = ind;
     const m = ind === jobIndent ? JOB_ID.exec(line.slice(ind)) : null;
     if (!m || stripCommentQuoteAware(m[4]) !== '') return notRead();
-    const job = { id: m[1] || m[2] || m[3], if: null, stepIfCount: 0, concurrency: false };
+    const job = { id: m[1] || m[2] || m[3], if: null, stepIfCount: 0, concurrency: false, draftReference: false };
     jobs.push(job);
+    starts.push(i);
     i++;
     let keyIndent = null;
     // The last job key read, as walkSteps' `open`: 'key' (empty value, nothing
@@ -1034,6 +1038,12 @@ function readJobs(lines, jobsIdx, end, unparsed) {
     }
   }
   if (jobs.length === 0) unparsed.push(NOT_READ);
+  jobs.forEach((job, n) => {
+    const to = n + 1 < starts.length ? starts[n + 1] : end;
+    for (let k = starts[n]; k < to; k++) {
+      if (!lines[k].trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(lines[k]))) { job.draftReference = true; break; }
+    }
+  });
   return jobs;
 }
 

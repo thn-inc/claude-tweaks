@@ -30,11 +30,11 @@ fixtureTest('readWorkflowShape: every exported field is pinned by name — a ren
   const s = shape(MIN);
   assert.deepEqual(Object.keys(s).sort(), ['concurrency', 'draftReference', 'jobs', 'name', 'prFilters', 'prFiltersByTrigger',
     'prTrigger', 'pushBranches', 'pushBranchesIgnore', 'pushTags', 'pushTrigger', 'types', 'typesDeclared', 'unparsed']);
-  assert.deepEqual(Object.keys(s.jobs[0]).sort(), ['concurrency', 'id', 'if', 'stepIfCount']);
+  assert.deepEqual(Object.keys(s.jobs[0]).sort(), ['concurrency', 'draftReference', 'id', 'if', 'stepIfCount']);
   bothEndings(MIN, (t) => assert.deepEqual(shape(t), {
     name: null, prTrigger: false, types: [], typesDeclared: false, draftReference: false, prFilters: [], prFiltersByTrigger: {},
     pushTrigger: true, pushBranches: 'absent', pushBranchesIgnore: false, pushTags: false,
-    jobs: [{ id: 'a', if: null, stepIfCount: 0, concurrency: false }], concurrency: 'absent', unparsed: [],
+    jobs: [{ id: 'a', if: null, stepIfCount: 0, concurrency: false, draftReference: false }], concurrency: 'absent', unparsed: [],
   }));
 });
 
@@ -291,8 +291,8 @@ fixtureTest('jobs: job-level if in inline, quoted, wrapped, block and folded for
     bothEndings(`on: pull_request\njobs:\n  a:\n${body}    runs-on: x\n  b:\n    runs-on: y\n`, (t) => {
       const s = shape(t);
       assert.deepEqual(s.jobs, [
-        { id: 'a', if: want, stepIfCount: 0, concurrency: false },
-        { id: 'b', if: null, stepIfCount: 0, concurrency: false },
+        { id: 'a', if: want, stepIfCount: 0, concurrency: false, draftReference: want.includes('pull_request.draft') },
+        { id: 'b', if: null, stepIfCount: 0, concurrency: false, draftReference: false },
       ], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
     });
@@ -329,32 +329,32 @@ fixtureTest('jobs: stepIfCount counts step keys only', (shape) => {
   ].join('\n');
   bothEndings(wf, (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false, draftReference: false }]);
     assert.deepEqual(s.unparsed, []);
   });
   // an indentless step sequence and an item whose keys start on the next line
   bothEndings('on: push\njobs:\n  a:\n    steps:\n    - if: x\n      run: y\n    -\n      if: z\n    runs-on: x\n', (t) => {
-    assert.deepEqual(shape(t).jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false }]);
+    assert.deepEqual(shape(t).jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false, draftReference: false }]);
   });
   // the indentless sequence may follow the step's first key on its `- ` line, or a key on the
   // line after a bare `-`
   for (const steps of ['      - args:\n        - a\n        if: x\n', '      -\n        args:\n        - a\n        if: x\n']) {
     bothEndings(`on: push\njobs:\n  a:\n    steps:\n${steps}`, (t) => {
       const s = shape(t);
-      assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false }], JSON.stringify(t));
+      assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false, draftReference: false }], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
     });
   }
   // an indentless sequence under a job key with no inline value (valid YAML) is that key's value
   bothEndings('on: push\njobs:\n  a:\n    needs:\n    - b\n    - c\n    if: x\n    runs-on: y\n', (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: 'x', stepIfCount: 0, concurrency: false }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: 'x', stepIfCount: 0, concurrency: false, draftReference: false }]);
     assert.deepEqual(s.unparsed, []);
   });
   // an indentless sequence value under a step key (valid YAML) is that key's value
   bothEndings('on: push\njobs:\n  a:\n    steps:\n      - name: n\n        args:\n        - a\n        if: x\n', (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false, draftReference: false }]);
     assert.deepEqual(s.unparsed, []);
   });
   // a key whose value is only a comment is empty, so the sequence is still its value; and a
@@ -364,16 +364,16 @@ fixtureTest('jobs: stepIfCount counts step keys only', (shape) => {
     bothEndings(`on: push\njobs:\n  a:\n${body}`, (t) => {
       const s = shape(t);
       const steps = body.startsWith('    steps:');
-      assert.deepEqual(s.jobs, [{ id: 'a', if: steps ? null : 'x', stepIfCount: steps ? 1 : 0, concurrency: false }], JSON.stringify(t));
+      assert.deepEqual(s.jobs, [{ id: 'a', if: steps ? null : 'x', stepIfCount: steps ? 1 : 0, concurrency: false, draftReference: false }], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
     });
   }
   bothEndings('on: push\njobs:\n  build-and-test:\n    uses: ./.github/workflows/r.yml\n', (t) => {
-    assert.deepEqual(shape(t).jobs, [{ id: 'build-and-test', if: null, stepIfCount: 0, concurrency: false }]);
+    assert.deepEqual(shape(t).jobs, [{ id: 'build-and-test', if: null, stepIfCount: 0, concurrency: false, draftReference: false }]);
   });
   bothEndings('on: push\njobs:\n  a:\n    concurrency: x\n    runs-on: x\n', (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 0, concurrency: true }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 0, concurrency: true, draftReference: false }]);
     assert.equal(s.concurrency, 'absent');
   });
 });
@@ -651,4 +651,15 @@ test('never throws: a stray CR or U+2028 left in a line reads as unparsed, not a
     assert.doesNotThrow(() => { s = mv.readWorkflowShape(t); }, JSON.stringify(t));
     assert.ok(s.unparsed.length > 0, JSON.stringify(t));
   }
+});
+
+test('AC1.4: draftReference is true for the job whose step env reads the draft flag, false for its siblings', () => {
+  const r = mv.readWorkflowShape([
+    'on: pull_request', 'jobs:',
+    '  changes:', '    runs-on: x', '    steps:', '      - run: ./detect.sh', '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
+    '  test:', '    needs: changes', "    if: needs.changes.outputs.suite == 'true'", '    runs-on: x', '    steps:', '      - run: npm test',
+    '  lint:', '    runs-on: x', '    steps:', '      # github.event.pull_request.draft', '      - run: npm run lint', '',
+  ].join('\n'));
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(r.jobs.map((j) => [j.id, j.draftReference]), [['changes', true], ['test', false], ['lint', false]]);
 });
