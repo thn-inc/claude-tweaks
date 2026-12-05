@@ -24,6 +24,10 @@ One engine text often has two renderings. The `waiting` or `held` event leaves t
 
 `waitFor` scrubs twice from the same input: `s.scrub` for the event, `s.sayScrub` for the line. Text that a caller already passed through `s.scrub` reaches the terminal as `<engine folder>/...`, and the person cannot act on it. `failure` in `plugin/bin/lib/engine/run-item.js` therefore hands `waitSetup` `faultText(err)`, not its own scrubbed `text`. A new caller of `waitFor` or `waitSetup` does the same.
 
+### A wait whose content can change in one scope passes `replace`
+
+`events.startWait` keeps a scope's open wait as it is when the reason and cause match, so a later wait at the same scope with new text writes nothing, and `engine status` and the hub keep showing the first one. A wait that can recur in one scope with different content passes `waitFor`'s `replace: true` (`plugin/bin/lib/engine/item-state.js`): when the open wait's text or step differs, it is ended first and the new one starts. #6572's red base at `test · affected` (a new base sha, the cached verdict after a run's), the update's refused push, and the moved-on-GitHub wait all pass it (`run-item.js`, `waitSetup(..., AFFECTED, { replace: true })`). A setup fault's wait does not: its text is the runner's own changing words, so replacing it would write an event every pass. A step end that waits instead of moving also resets what the step's pass would reset: the red-base `put` in `testPhase` clears `restarts[keyOf(AFFECTED)]` and `silences`, or retries days apart count together toward the engine pausing itself (#6572 review, `6706f3d9a4`).
+
 ### Not every printed line has the split yet
 
 `hold` and `faulted` print the same `s.scrub` text the event carries. A new held or fault line that must name a file for the person to fix needs the same decision `waitFor` made; do not assume the terminal already shows the real path.

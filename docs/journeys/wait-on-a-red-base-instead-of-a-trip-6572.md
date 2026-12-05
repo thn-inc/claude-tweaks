@@ -58,9 +58,14 @@ files:
   - When main has not moved, Test runs again on the same commit; a second red base waits again, answered from the cache.
   - A merge that conflicts takes the conflict trip back to Build, as every conflict does.
   - A branch moved on GitHub by someone else during the update waits with `the branch {branch} moved on GitHub while the engine brought it up to date, and not by the engine`.
+  - A push of the update that GitHub refuses waits with the push's own reason and ` See docs/engine-setup.md, "A push GitHub refuses".`
+  - The item has one setup wait at `test · affected` at a time. When a pass ends in a different one (a red base on a new base sha, the cached verdict's line after a run's, a refused push, the moved-on-GitHub wait), the open wait is ended and the new one takes its place, so `engine status` and the hub show the latest reason. The same wait again writes nothing new.
+  - A red-base wait ends the Test as a pass does: the step's restart and silence counts start again, so passes days apart are never counted together toward the engine pausing itself.
 - **Red flags:**
   - Two merge commits on the item branch after one update (a kill between the push and its record should take the pushed merge on, not merge again).
   - A working copy left detached at the base after a restart.
+  - `engine status` or the hub still showing an earlier base sha or the red-base text after a later pass ended in a different wait.
+  - The engine pausing itself for two restarts or two silences in `test · affected` that a red-base wait separated.
 
 ### 5. See a failure main does not have trip back as before
 - **URL:** the item's events and `engine status`
