@@ -104,9 +104,22 @@ test('an absolute path outside root is an unmatched word named as typed', () => 
     reason: 'test-run: subset lane: /other/tests/a.test.js is not a test file of this repository (testRuns.files).',
   });
 });
-test('a bare -- ends the options: the next word is classified normally', () => {
+test('a bare -- is a separator: the next word is classified normally', () => {
   const r = run(['--', 'a.test']);
   assert.deepEqual(r.files, ['tests/a.test.js']);
+  assert.equal(r.scope, 'quick');
+});
+test('npm pass-through: -- then an option is still an option', () => {
+  assert.deepEqual(run(['--', '--full']), { scope: 'whole', files: [], reason: null });
+});
+test('an option after -- keeps its value out of the substring match', () => {
+  const r = run(['--', '-t', 'pattern', 'tests/a.test.js']);
+  assert.equal(r.scope, 'quick');
+  assert.deepEqual(r.files, ['tests/a.test.js']);
+});
+test('an absolute directory under root names the files under it', () => {
+  const r = run(['/repo/tests/sub'], { root: '/repo' });
+  assert.deepEqual(r.files, ['tests/sub/f.test.js', 'tests/sub/g.test.js']);
   assert.equal(r.scope, 'quick');
 });
 test('a backslash path is normalized', () => {

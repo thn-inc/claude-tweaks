@@ -9,7 +9,8 @@
 //   cwdRel  the call's folder relative to the root ('' at the root)
 //   root  the absolute repo root. An absolute word under it maps to its root-relative form and is then
 //         an ordinary path word; an absolute word outside it (or any, without a root) is unmatched.
-//   A bare `--` ends the options: the words after it are never option values.
+//   A bare `--` is a separator, not an option: it only clears a pending option, so the word after it is
+//   classified normally (a `-x` word after it is still an option, as in `npm test -- --full`).
 // laneOf(scope) maps a scope to the lane that runs it.
 // slowFileMs / demoteSlow apply the slow-file rule over cost-log lines (readLines output).
 
@@ -59,16 +60,14 @@ function classify({ words, entry, testFiles, exists, cwdRel, root }) {
   let unmatchedOption = null;
   let namedSomething = false;
   let prevOption = null;
-  let optionsEnded = false;
 
   for (const w of ws) {
     const word = String(w);
-    if (!optionsEnded && word === '--') {
-      optionsEnded = true;
+    if (word === '--') {
       prevOption = null;
       continue;
     }
-    if (!optionsEnded && word.startsWith('-')) {
+    if (word.startsWith('-')) {
       prevOption = word.includes('=') ? null : word;
       continue;
     }
@@ -118,7 +117,7 @@ function slowFileMs(file, lines, nowMs) {
   const mine = lines
     .filter((l) => l && l.tool === 'test-run' && l.event === 'run' && l.scope === 'quick' && l.fileCount === 1
       && Array.isArray(l.files) && l.files[0] === file
-      && typeof l.wallMs === 'number' && Number.isFinite(l.wallMs)
+      && typeof l.wallMs === 'number'
       && Date.parse(l.at) >= nowMs - WINDOW_MS)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .slice(-LAST_RUNS);
