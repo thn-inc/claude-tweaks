@@ -17,6 +17,7 @@ const path = require('node:path');
 const { readText } = require('./helpers/read-skill');
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('./helpers/strip-comments');
 const { FORMS, macosName, scanSource } = require('./helpers/macos-only-forms');
+const { MACOS_SUFFIX } = require('../tools/run-tests.js');
 
 const REPO = path.join(__dirname, '..');
 const ROOTS = [path.join(REPO, 'tests'), path.join(REPO, 'tools', 'upstream-drift', 'tests')];
@@ -29,7 +30,7 @@ function walk(dir, acc = []) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (!SKIPPED_DIRS.has(e.name)) walk(full, acc);
-    } else if (e.name.endsWith('.test.js') && !e.name.endsWith('.macos.test.js')) acc.push(full);
+    } else if (e.name.endsWith('.test.js') && !e.name.endsWith(MACOS_SUFFIX)) acc.push(full);
   }
   return acc;
 }

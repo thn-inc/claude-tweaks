@@ -117,6 +117,9 @@ jobs:
       contents: read
     # Matrix job outputs are last-writer-wins; a dispatch has one matrix entry,
     # and verdict runs on dispatch only, so the outcome it reads is that entry's.
+    # outcome: `failure` when either step failed; `success` only when both the
+    # whole-suite step and the macos step succeeded; otherwise '' (a skipped or
+    # cancelled step), which the verdict job posts as `error`, never `success`.
     outputs:
       outcome: ${{ (steps.suite.outcome == 'failure' || steps.macos.outcome == 'failure') && 'failure' || (steps.suite.outcome == 'success' && steps.macos.outcome == 'success' && 'success') || '' }}
     strategy:

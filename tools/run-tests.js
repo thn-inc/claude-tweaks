@@ -406,6 +406,8 @@ function parseRunnerOperands(rest, { cwd, repoRoot, isFile, realpath = (p) => p,
 // win32/Node<22 error so that error keeps its own message.
 // `roots === null` is an explicit `--files-from` subset, which has no root globs to fall back to:
 // its file list is passed on every platform.
+// The root globs use the extglob `!(*.macos).test.js`, not `*.test.js`: on win32 that glob is the only
+// place a whole-suite run leaves the macOS-only files out (#6643), so a plain `*.test.js` here would run them.
 // Pure: `platform`, `nodeMajor` and `concurrency` are parameters, never read from `process`.
 function buildTestArgs(files, roots, { platform, nodeMajor, concurrency, nodeFlags = [] }) {
   if (!Number.isInteger(concurrency) || concurrency < 1) {
@@ -1072,6 +1074,8 @@ if (require.main === module) {
       files = rule.files;
       leftOut = rule.left;
       if (files.length === 0) {
+        // Exit 0 on purpose: verify's `tests` check and the engine's `tests.affected` must not fail
+        // when their selection held only macOS-only files (spec #6643, Planning Decisions).
         console.error(leftOutLine(leftOut));
         process.exit(0);
       }

@@ -117,7 +117,7 @@ test('AC4.1: buildTestArgs on win32 with root globs emits the macOS-excluding gl
   assert.deepStrictEqual(list.slice(-2), ['a.test.js', 'b.test.js']);
 });
 
-test('AC4.1: the win32 exclusion glob selects no *.macos.test.js file', { skip: typeof fs.globSync !== 'function' }, () => {
+test('AC4.1: the win32 exclusion glob selects no *.macos.test.js file', { skip: typeof fs.globSync !== 'function' && 'fs.globSync needs Node >= 22' }, () => {
   const root = scratchDir('ct-macos-glob-', { realpath: true });
   for (const rel of ['a.test.js', 'b.macos.test.js', 'sub/c.test.js', 'sub/d.macos.test.js']) {
     fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -190,6 +190,8 @@ function makeRoot(entries) {
 function run(root, args, extraEnv = {}) {
   const env = slotEnv(slotDir, { TMPDIR: childTmp, TMP: childTmp, TEMP: childTmp, CT_RUN_TESTS_REPO_ROOT: root, ...extraEnv });
   delete env.CI;
+  // A CT_RUN_TESTS_PLATFORM exported in the caller's shell would flip every darwin-arm case; only extraEnv may set it.
+  if (!('CT_RUN_TESTS_PLATFORM' in extraEnv)) delete env.CT_RUN_TESTS_PLATFORM;
   return spawnSync(process.execPath, [RUNNER, ...args], { cwd: root, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
 }
 
