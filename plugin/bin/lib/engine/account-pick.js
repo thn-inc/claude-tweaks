@@ -82,8 +82,8 @@ function accountsOf(picker) {
 }
 
 // The one guard every caller of a picker asks through: it awaits `picker.pick(model)` and always answers one of
-// { account, configDir } (configDir null for the primary account) | { none } | { fault }. A throw is a fault carrying its message; so is an answer that is not an
-// object or holds none of the three.
+// { account, configDir } (configDir null for the primary account) | { none } | { fault }. A throw is a fault carrying
+// its message; so is an answer that is not an object or holds none of the three.
 async function askPicker(picker, model) {
   let got;
   try { got = await picker.pick(model); } catch (err) { return { fault: err && err.message ? err.message : String(err) }; }
@@ -94,11 +94,13 @@ async function askPicker(picker, model) {
 }
 
 // The env a worker launches with for a pick: a copy of `env` with CLAUDE_CONFIG_DIR set to the pick's folder, or removed
-// for the primary account (configDir null). Never touches its input.
+// for the primary account (configDir null). Never touches its input. Any other configDir is a TypeError that does not
+// quote the value, which could be a path.
 function launchEnvFor(env, pick) {
   const out = { ...(env || {}) };
   if (typeof pick.configDir === 'string') out.CLAUDE_CONFIG_DIR = pick.configDir;
-  else delete out.CLAUDE_CONFIG_DIR;
+  else if (pick.configDir === null) delete out.CLAUDE_CONFIG_DIR;
+  else throw new TypeError('launchEnvFor: pick.configDir must be a string or null');
   return out;
 }
 

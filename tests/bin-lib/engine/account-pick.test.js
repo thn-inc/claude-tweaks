@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf, launchEnvFor } =require('../../../plugin/bin/lib/engine/account-pick');
+const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf, launchEnvFor } = require('../../../plugin/bin/lib/engine/account-pick');
 const { run } = require('../../../plugin/bin/lib/engine-exec/exec');
 
 const made = [];
@@ -64,6 +64,8 @@ test('launchEnvFor sets CLAUDE_CONFIG_DIR for a folder pick and removes it for t
   assert.deepEqual(env, original);
   assert.deepEqual(launchEnvFor({ PATH: '/bin' }, { account: 'p', configDir: null }), { PATH: '/bin' });
   assert.deepEqual(launchEnvFor(undefined, { account: 'p', configDir: null }), {});
+  assert.throws(() => launchEnvFor({}, { account: 'p', configDir: 42 }), TypeError);
+  assert.throws(() => launchEnvFor({}, { account: 'p', configDir: undefined }), TypeError);
 });
 
 test('parsePick never echoes a configDir from a bad line into its fault', () => {
