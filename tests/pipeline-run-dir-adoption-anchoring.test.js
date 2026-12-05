@@ -133,6 +133,58 @@ for (const { label, extract } of SNIPPETS) {
   });
 }
 
+// #6421: a pr-first PR body's Resume line carries PIPELINE_RUN_DIR repository-relative; pasted
+// from a linked worktree it must name the main checkout's run, not a path under the worktree cwd.
+test('adoption anchoring (shared run-dir-resolution.md snippet): a relative .claude-tweaks/pipelines value pasted from a linked worktree adopts the main checkout run dir', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const anchored = path.join(main, '.claude-tweaks', 'pipelines', '2026-01-01T000000-record-6421');
+  fs.mkdirSync(anchored, { recursive: true });
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines', '2026-02-01T000000-record-6421'), { recursive: true });
+
+  const resolved = runResolutionWith(extractSnippet(), {
+    cwd: wt,
+    runDirEnv: '.claude-tweaks/pipelines/2026-01-01T000000-record-6421',
+    specSlug: 'record-6421',
+  });
+
+  // pwd -P output is MSYS-form under Git Bash, so compare by directory name.
+  assert.strictEqual(path.basename(resolved), path.basename(anchored));
+  assert.ok(!resolved.startsWith(wt), `must not resolve under the worktree cwd — got: ${resolved}`);
+});
+
+// The Node resolver refuses an anchored value whose real path leaves pipelines/ (isUnderPipelines); the
+// snippet must agree, or a pasted `..` escape adopts a directory anywhere under the checkout.
+test('adoption anchoring (shared run-dir-resolution.md snippet): a relative .claude-tweaks/pipelines/../.. escape is not adopted', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines'), { recursive: true });
+  fs.mkdirSync(path.join(main, 'zz6421-escape'));
+
+  const resolved = runResolutionWith(extractSnippet(), {
+    cwd: wt,
+    runDirEnv: '.claude-tweaks/pipelines/../../zz6421-escape',
+    specSlug: 'record-6421',
+  });
+
+  assert.strictEqual(resolved, '', `an escape out of pipelines/ must fall through, not be adopted — got: ${resolved}`);
+});
+
+// The bare pipelines dir is the anchored form (run-dir-guard.js's isRepoRelativeRunDir) but not a run dir;
+// read against a main-checkout cwd it would otherwise be adopted as one.
+test('adoption anchoring (shared run-dir-resolution.md snippet): the bare .claude-tweaks/pipelines value is not adopted from the main checkout', () => {
+  const main = gitRepo();
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines'), { recursive: true });
+
+  const resolved = runResolutionWith(extractSnippet(), {
+    cwd: main,
+    runDirEnv: '.claude-tweaks/pipelines',
+    specSlug: 'record-6421',
+  });
+
+  assert.strictEqual(resolved, '', `the pipelines dir itself must fall through, not be adopted — got: ${resolved}`);
+});
+
 // #2870: the reference snippet's Step-2 `find | sort | tail` ranked a legacy
 // dash-less name (20260911T…) above every canonical 2026-MM-DDT… run-id, so a
 // stale directory was adopted forever. bin/lib/hooks/run-dir-resolve.js's
