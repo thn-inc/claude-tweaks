@@ -61,10 +61,12 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { severityRank, LINE_TOLERANCE_REPRODUCTION_WIDE } = require('./coordination');
+const { severityRank, SEVERITY_RANK, LINE_TOLERANCE_REPRODUCTION_WIDE } = require('./coordination');
 
 const VERDICTS = ['confirmed', 'refuted', 'cant-tell'];
-const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
+// Derived from coordination.js's SEVERITY_RANK (ascending) so a severity added
+// there reaches the reply parser; listed highest first.
+const SEVERITIES = [...SEVERITY_RANK].reverse();
 
 function findingId(finding) {
   if (!finding || typeof finding !== 'object') throw new TypeError('findingId: finding must be an object');
@@ -343,6 +345,11 @@ function resolveTiebreak(finding, replyText, { readFile, now } = {}) {
 
   const ev = parsed.evidence;
   if (parsed.verdict === 'confirmed') {
+    // Why lower, not higher (#3945): a confirm settles that the finding is real, so the
+    // severity is the more conservative of the two judges' readings; filing at the higher
+    // would let one inflated claim escalate a confirmed finding. Drop and cant-tell take
+    // the higher because the finding then goes unfiled or to the console, where
+    // under-stating severity would hide it.
     return result({
       outcome: 'confirmed',
       severity: lower(reporterSev, tiebreakSev) || 'medium',
@@ -601,10 +608,22 @@ function checkTiebreakCoverage(dir) {
   const art = readFindingsArtifact(dir);
   if (!art.present || !art.valid) return { artifactPresent: art.present, artifactValid: art.valid, missing: [] };
   let decisions = '';
-  try { decisions = fs.readFileSync(path.join(dir, 'decisions.md'), 'utf8'); } catch { /* absent or unreadable: no lines */ }
+  try {
+    decisions = fs.readFileSync(path.join(dir, 'decisions.md'), 'utf8');
+  } catch (err) {
+    // Only an absent decisions.md means "no verdict lines". Any other read error
+    // is unreadable: fail closed as an invalid artifact, as readFindingsArtifact
+    // does, since re-running a tiebreak cannot fix a file that cannot be read.
+    if (!err || err.code !== 'ENOENT') return { artifactPresent: true, artifactValid: false, missing: [] };
+  }
   const lines = decisions.split(/\r?\n/);
+  // One regex per finding, built only when the finding is checked (the artifact
+  // is read first and an absent or bad one returns before this point).
   const missing = art.findings
-    .filter((f) => !lines.some((l) => verdictLineRe(f.id).test(l)))
+    .filter((f) => {
+      const re = verdictLineRe(f.id);
+      return !lines.some((l) => re.test(l));
+    })
     .map((f) => f.id);
   // A duplicated id is listed once, first-seen order kept.
   return { artifactPresent: true, artifactValid: true, missing: [...new Set(missing)] };
