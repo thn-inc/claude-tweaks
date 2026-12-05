@@ -19,12 +19,12 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const { parseArgs, UsageError, USAGE, EXIT_NO_VERDICT } = require('./lib/verify/args');
 const { runChecks, runOne, stopTrees } = require('./lib/verify/run');
 const {
-  resolveSuiteSlots, chooseLane, holdSlot, SlotUnavailableError,
+  resolveSuiteSlots, chooseLane, holdSlot, workerCap, SlotUnavailableError,
 } = require('./lib/verify/slot');
 const { isQuickFileCount } = require('./lib/suite-slot');
 const {
@@ -58,7 +58,10 @@ const { resolveTarget, writeStagedItem } = require('./lib/stage-item/write');
 const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
 const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guard');
-const { appendRunLine, runEntryFor } = require('./lib/test-cost/log');
+const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/test-cost/log');
+const { gatherInputs, planDeclared, commandLine, childEnv } = require('./lib/test-runs/path');
+const { splitWords } = require('./lib/test-runs/declared');
+const { resolvePluginVersion } = require('./lib/plugin-version');
 
 // One invocation's answers to git's read-only questions (#5773). A read that must see a change this
 // process may have made (the suites ran, a retry or adjudication) calls reads.invalidate() first.
@@ -131,17 +134,68 @@ function cpuCell(check) {
 // #6627: one cost-log line per check that ran here — every non-CI check, plus a
 // CI-answered check whose local retry attempts ran (its line carries the attempts'
 // sum). Never changes the verdict, exit code or output: any failure is swallowed.
-function logCheckCosts(results, cwd) {
+function logCheckCosts(results, cwd, gateFields = null) {
   try {
     const loc = reads.locations(cwd);
     if (!loc.commonDir) return;
     const top = loc.toplevel ? canonicalRealpath(loc.toplevel) : null;
     if (!top) return;
     for (const check of results) {
-      const entry = runEntryFor(check);
+      const entry = runEntryFor(check, gateFields && gateFields.get(check.name));
       if (entry) appendRunLine(loc.commonDir, entry, { worktree: top });
     }
   } catch { /* the cost log never changes a run */ }
+}
+
+// #6629: a local check whose command matches a declared testRuns command runs through the test
+// path's planning — the same command line, worker bound and entry env, and its cost line carries the
+// classifier's verdict — inside the slot the gate already holds (the path never takes a second one).
+// Only a command made wholly of quote-safe words is routed: the path re-quotes every word it
+// passes on, which would break shell syntax in a typed command. Returns the checks to run and, by
+// check name, the extra cost-line fields; any failure leaves every check untouched.
+const GATE_SAFE_COMMAND = /^[A-Za-z0-9_/.=:,+@%^\s-]+$/;
+function routeGateChecks(localCmds, { cwd, slots, lane }) {
+  const fields = new Map();
+  try {
+    const loc = reads.locations(cwd);
+    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields };
+    const root = canonicalRealpath(loc.toplevel);
+    const nowMs = Date.now();
+    const git = (args) => execFileSync('git', args, {
+      cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024,
+    });
+    const inputs = gatherInputs({ root, git, commonDir: loc.commonDir, nowMs, readLines: readCostLines });
+    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields };
+    const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    const bound = workerCap(cores, slots);
+    const build = resolvePluginVersion(process.env) ?? null;
+    const realCwd = canonicalRealpath(cwd);
+    const cmds = localCmds.map((c) => {
+      if (!GATE_SAFE_COMMAND.test(c.command)) return c;
+      const plan = planDeclared({
+        words: splitWords(c.command), root, cwd: realCwd, ...inputs, nowMs,
+      });
+      if (!plan) return c;
+      // Caller and --cmd-env values win: the path's env fills only the names the check's own
+      // environment lacks. The hold already set HELD and CT_TEST_WORKERS on process.env.
+      const base = { ...process.env, ...(c.env || {}) };
+      const full = childEnv(base, { entryName: 'verify', bound, workerEnv: inputs.testRuns.workerEnv });
+      const added = {};
+      for (const k of Object.keys(full)) if (full[k] !== base[k]) added[k] = full[k];
+      fields.set(c.name, {
+        scope: plan.scope,
+        fileCount: plan.files.length,
+        ...(plan.scope === 'quick' ? { files: plan.files } : {}),
+        lane,
+        workers: bound,
+        build,
+      });
+      return { ...c, command: commandLine(plan.entry, plan.rest, bound), env: { ...(c.env || {}), ...added } };
+    });
+    return { cmds, fields };
+  } catch {
+    return { cmds: localCmds, fields: new Map() };
+  }
 }
 
 // #4024: the stdout line under `Scope:` for an impact declaration.
@@ -1161,6 +1215,7 @@ async function main() {
   const isListed = (c) => subsetLaneNames.has(c.name) && !cmdNames.has(c.name);
   const isImpact = (c) => Boolean(impactSubset) && c.command === impactSubset.command;
   let checksHold = null;
+  let gateFields = null;
   let ranChecks = [];
   if (!(sel && sel.mode === 'none') && (localCmds.length || !ciResults.length)) {
     const fullSuiteRuns = localCmds.some((c) => c.name !== 'types' && c.name !== 'lint'
@@ -1169,11 +1224,16 @@ async function main() {
       && localCmds.every((c) => isListed(c) || (isImpact(c) && isQuickFileCount(impactSubset.files.length)));
     const files = localCmds.length === 1 && isImpact(localCmds[0]) ? impactSubset.files.length : null;
     checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
+    // #6629: a nested gate (HELD=1 inherited) leaves its checks untouched.
+    const routed = nestedRun || !localCmds.length
+      ? { cmds: localCmds, fields: null }
+      : routeGateChecks(localCmds, { cwd: parsed.cwd || process.cwd(), slots, lane: checksHold ? checksHold.lane : null });
+    gateFields = routed.fields && routed.fields.size ? routed.fields : null;
     try {
       ranChecks = await runChecks({
         // #3511: any --baseline run needs every suite's evidence — a fail-fast
         // skip makes the adjudicator refuse (baseline.js), so suites keep running.
-        cmds: localCmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: {},
+        cmds: routed.cmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: {},
         track: checksHold ? track : null,
       });
     } finally {
@@ -1485,7 +1545,7 @@ async function main() {
   // #5119: the slot the checks held — absent when they took none.
   if (checksHold) report.slot = slotReport(checksHold);
   writeReportAtomic(report, jsonPath);
-  logCheckCosts(results, parsed.cwd || process.cwd());
+  logCheckCosts(results, parsed.cwd || process.cwd(), gateFields);
 
   // Verify event (#1928): the runner is the mechanical source for the
   // tasks→test phase boundary (bin/lib/timing/derive.js). Written only when
