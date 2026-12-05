@@ -922,7 +922,8 @@ test('AC3.7: a bare run that cannot select runs the whole suite and prints why',
 });
 
 // A live full-suite holder (this process) owns the base lane's only slot: a --files-from subset must
-// run anyway from its own subset/ lane, leave the holder's lock untouched and free its own after.
+// run anyway from its own quick/ lane (one file), leave the holder's lock untouched and free its own after;
+// SLOT_LOCKS reads quick/ with readdirSync, so a run that never created that lane fails here.
 // Were it queued in the base lane it would wait until the spawnSync timeout and fail on status null.
 test('a --files-from subset does not wait behind a held full-suite slot', async () => {
   await withSandbox(...PROBE, (sb) => {

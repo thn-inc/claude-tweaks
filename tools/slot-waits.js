@@ -50,13 +50,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { isPidAlive, defaultSlotBase } = require('../plugin/bin/lib/suite-slot');
+const { isPidAlive, defaultSlotBase, LANE_NAMES, WAIT_LOG_DAY_FILE } = require('../plugin/bin/lib/suite-slot');
 
 const USAGE = 'usage: node tools/slot-waits.js [--dir <slot base>] [--since <ISO time>] [--slots <n>] [--json] [--help]';
 const DAY_MS = 86400000;
-const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const POSITIVE_INT = /^[1-9]\d*$/;
-const KNOWN_LANES = ['full', 'subset', 'quick'];
 const REPLAY_LANES = new Set(['subset', 'quick']);
 const EVENTS = new Set(['queued', 'acquired', 'released']);
 const LIMITS = Object.freeze([
@@ -93,8 +91,7 @@ function readLog(waitsDir, { since, readdir = fs.readdirSync, readFile = fs.read
   const byKey = new Map();
   let skippedLines = 0;
   for (const name of [...names].sort()) {
-    const match = DAY_FILE.exec(name);
-    if (!match || match[1] < sinceDay) continue;
+    if (!WAIT_LOG_DAY_FILE.test(name) || name.slice(0, 10) < sinceDay) continue;
     let text;
     try {
       text = readFile(path.join(waitsDir, name), 'utf8');
@@ -143,7 +140,7 @@ function summarize(runs, { slots = null, isAlive = isPidAlive, since, skippedLin
   );
   const lanes = {};
   const waitsByLane = {};
-  for (const lane of KNOWN_LANES) waitsByLane[lane] = [];
+  for (const lane of LANE_NAMES) waitsByLane[lane] = [];
   const counts = {};
   const bump = (lane, field) => {
     counts[lane] = counts[lane] || { abandoned: 0, waiting: 0 };
@@ -170,7 +167,8 @@ function summarize(runs, { slots = null, isAlive = isPidAlive, since, skippedLin
   }
 
   replayable.sort((a, b) => a.run.arrivalMs - b.run.arrivalMs);
-  const free = new Array(replaySlots).fill(-Infinity);
+  // A replay of n runs never uses more than n slots, so a huge --slots or logged limit allocates no more.
+  const free = new Array(Math.min(replaySlots, replayable.length)).fill(-Infinity);
   const before = [];
   const after = [];
   for (const { lane, run: r } of replayable) {

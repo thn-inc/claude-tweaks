@@ -100,14 +100,14 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const {
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, slotLane, resolveSlots, defaultSlotBase, SLOT_DIR_VAR,
-  QUICK_MAX_FILES,
+  isQuickFileCount,
 } = require('../plugin/bin/lib/suite-slot');
 
 // The slot lane a run takes (#5761): whole-suite, root, --full, --shard, --record-durations and win32-fallback
 // runs (roots !== null) take `full`; a subset of at most QUICK_MAX_FILES files takes `quick`, a larger one `subset`.
 function runLane({ roots, fileCount }) {
   if (roots !== null) return 'full';
-  return fileCount <= QUICK_MAX_FILES ? 'quick' : 'subset';
+  return isQuickFileCount(fileCount) ? 'quick' : 'subset';
 }
 
 // True when a Node test flag selects tests by name. It is recorded in the wait log but never changes the lane.

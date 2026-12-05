@@ -26,7 +26,7 @@ const { runChecks, runOne, stopTrees } = require('./lib/verify/run');
 const {
   resolveSuiteSlots, chooseLane, holdSlot, SlotUnavailableError,
 } = require('./lib/verify/slot');
-const { QUICK_MAX_FILES } = require('./lib/suite-slot');
+const { isQuickFileCount } = require('./lib/suite-slot');
 const {
   adjudicate, realGit, findStaleBaselineWorktrees, backOffRan, RUNNER_ERROR_RE,
 } = require('./lib/verify/baseline');
@@ -982,7 +982,7 @@ async function main() {
     // slot of its own — only once a retry will actually spawn: the quick lane
     // for at most QUICK_MAX_FILES files (#5761), the subset lane otherwise.
     const retryHold = ctx.ownSlot
-      ? holdFor(plan.files.length <= QUICK_MAX_FILES ? 'quick' : 'subset', plan.files.length)
+      ? holdFor(isQuickFileCount(plan.files.length) ? 'quick' : 'subset', plan.files.length)
       : null;
     try {
       const retried = await runRetries({
@@ -1128,7 +1128,7 @@ async function main() {
     const fullSuiteRuns = localCmds.some((c) => c.name !== 'types' && c.name !== 'lint'
       && !isImpact(c) && c.command !== toolScopedCommand && !isListed(c));
     const quick = localCmds.length > 0
-      && localCmds.every((c) => isListed(c) || (isImpact(c) && impactSubset.files.length <= QUICK_MAX_FILES));
+      && localCmds.every((c) => isListed(c) || (isImpact(c) && isQuickFileCount(impactSubset.files.length)));
     const files = localCmds.length === 1 && isImpact(localCmds[0]) ? impactSubset.files.length : null;
     checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
     try {

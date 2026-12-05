@@ -46,6 +46,12 @@ function resolveSlots(env, log, key = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot
 // The most files a run may name and still use the quick lane (#5761).
 const QUICK_MAX_FILES = 4;
 
+// Whether a run of `fileCount` test files is small enough for the quick lane: the one place both callers
+// (tools/run-tests.js, plugin/bin/verify.js) apply QUICK_MAX_FILES.
+function isQuickFileCount(fileCount) {
+  return fileCount <= QUICK_MAX_FILES;
+}
+
 // The slot lanes: `sub` is the directory under the slot base (null = the base itself), `slotsVar` the
 // knob that sets the lane's width, `defaultSlots` its width when the knob is unset or invalid.
 const LANES = Object.freeze({
@@ -397,6 +403,7 @@ function readStartedAt(lockPath) {
 
 // How many days of day files the wait log keeps (#5761).
 const WAIT_LOG_RETENTION_DAYS = 14;
+// A wait-log day file's name, `<YYYY-MM-DD>.jsonl` (UTC day); tools/slot-waits.js reads the same names.
 const DAY_FILE = /^(\d{4})-(\d{2})-(\d{2})\.jsonl$/;
 const DAY_MS = 86400000;
 
@@ -471,5 +478,5 @@ function defaultSlotBase(env, tmpdir) {
 
 module.exports = {
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
-  QUICK_MAX_FILES, LANE_NAMES, WAIT_LOG_RETENTION_DAYS,
+  QUICK_MAX_FILES, isQuickFileCount, LANE_NAMES, WAIT_LOG_RETENTION_DAYS, WAIT_LOG_DAY_FILE: DAY_FILE,
 };

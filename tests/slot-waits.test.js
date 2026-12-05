@@ -81,6 +81,27 @@ test('#5761 AC17: --slots overrides the replay slot count; the default is the hi
   assert.equal(json(['--dir', dir3, '--since', '2026-12-01T00:00:00Z']).replaySlots, 3);
 });
 
+test('#5761: wait figures use the nearest-rank rule, the value at position ceil(p × n)', () => {
+  // n = 4 separates ceil(p × n) - 1 from floor(p × n): the median is the 2nd value, not the 3rd.
+  const dir = base({
+    '2026-12-04.jsonl': [1000, 2000, 3000, 4000].flatMap((waitedMs, i) => runLines({
+      pid: 400 + i, lane: 'quick', queuedAt: `2026-12-04T1${i}:00:00.000Z`, waitedMs, heldMs: 1,
+    })),
+  });
+  const quick = json(['--dir', dir, '--since', '2026-12-01T00:00:00Z']).lanes.quick;
+  assert.deepEqual(
+    { runs: quick.runs, medianMs: quick.medianMs, p90Ms: quick.p90Ms, maxMs: quick.maxMs, totalMs: quick.totalMs },
+    { runs: 4, medianMs: 2000, p90Ms: 4000, maxMs: 4000, totalMs: 10000 },
+  );
+});
+
+test('#5761: a --slots far above the run count replays like one slot per run, without failing', () => {
+  const dir = base({ '2026-12-04.jsonl': AC17_LOG });
+  const out = json(['--dir', dir, '--since', '2026-12-01T00:00:00Z', '--slots', '4294967297']);
+  assert.equal(out.replaySlots, 4294967297);
+  assert.deepEqual(out.quickReplay.before.waitsMs, [0, 0, 0]);
+});
+
 const AC18_LOG = [
   ...runLines({ pid: 901, lane: 'quick', queuedAt: '2026-12-04T10:00:00.000Z', acquired: false }),
   ...runLines({ pid: 902, lane: 'quick', queuedAt: '2026-12-04T10:01:00.000Z', waitedMs: 2000, released: false }),

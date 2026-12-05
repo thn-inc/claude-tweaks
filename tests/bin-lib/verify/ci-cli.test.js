@@ -11,10 +11,10 @@ const path = require('path');
 const os = require('os');
 const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { execFile, execFileSync, spawn, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 
 const { slotEnv } = require('../../helpers/suite-slot-env');
-const { anchoredRunDir } = require('./cli-helpers');
+const { anchoredRunDir, runCli } = require('./cli-helpers');
 const { derivePhases } = require('../../../plugin/bin/lib/timing/derive');
 const { initRepo } = require('../../helpers/git-fixtures');
 const { encodeImpactMap, DEFAULT_MAP_NAME } = require('../../../plugin/bin/lib/verify/impact.js');
@@ -68,15 +68,6 @@ function fakeGhEnv(mode, logFile, extra = {}) {
   };
   delete env.NODE_TEST_CONTEXT;
   return { env, calls };
-}
-
-function runCli(args, { cwd, env, timeout, killSignal }) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], {
-      maxBuffer: 10 * 1024 * 1024, cwd, env, ...(timeout ? { timeout } : {}), ...(killSignal ? { killSignal } : {}),
-    },
-      (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
-  });
 }
 
 // A repo whose base commit carries a test failing for an environment reason,
