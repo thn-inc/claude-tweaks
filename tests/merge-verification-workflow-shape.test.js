@@ -920,10 +920,43 @@ test('Rule B: `&&` in an if: or an expression is no token', () => {
   });
 });
 
-test('a jobs: region whose only token is a loose one comes back unchanged, as the readers read it', () => {
-  const flowMap = job(['  a:', '    runs-on: x', '    env: { D: 1, E: *x }', '    steps:', '      - run: a']);
-  const bare = job(['  a:', '    runs-on:', '      &r', '      - x', '    steps:', '      - run: a']);
-  for (const text of [flowMap, bare]) bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }));
+test('AC4.1: the normaliser is fatal for a needs.{id}.outputs read on a #-led line of a block if:', () => {
+  const text = job(['  a:', '    runs-on: x', '    env: &e', `      D: ${DRAFT_EXPR}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *e', '    steps:', '      - run: g',
+    '  t:', '    needs: [g]', '    if: >-', "      #${{ needs.g.outputs.go == 'true' }}", '    runs-on: x', '    steps:', '      - run: t']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+});
+
+// With nothing the strict detector flags in jobs:, a token at a node start is still a form the
+// normaliser does not understand: fatal. A token-like run inside a plain or quoted scalar is not.
+const g = (lines) => ['  g:', '    runs-on: x', '    outputs:', '      go: x', ...lines, '    steps:', '      - run: g', ...consult('g')];
+const NODE_START = {
+  'S1: a flow-map anchor and a flow-map alias': job(['  a:', '    runs-on: x', `    env: {D: &d "${DRAFT_EXPR}"}`, '    steps:', '      - run: a', ...g(['    env: {E: *d}'])]),
+  'S1b: JSON-style flow-map keys': job(['  a:', '    runs-on: x', `    env: {"D":&d '${DRAFT_EXPR}'}`, '    steps:', '      - run: a', ...g(['    env: {"E":*d}'])]),
+  'S2: a top-level anchor aliased in a flow map': ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(['    env: {E: *d}']), ''].join('\n'),
+  'an alias whose name starts with - as a whole value': job(['  a:', '    runs-on: x', '    env: *-e', '    steps:', '      - run: a']),
+  'a bare alias line under runs-on:': job(['  a:', '    runs-on:', '      *r', '    steps:', '      - run: a']),
+  'a bare anchor line under runs-on:': job(['  a:', '    runs-on:', '      &r', '      - x', '    steps:', '      - run: a']),
+  'a tag before an alias': job(['  a:', '    runs-on: !!str *x', '    steps:', '      - run: a']),
+  'a flow-map alias with no draft read': job(['  a:', '    runs-on: x', '    env: { D: 1, E: *x }', '    steps:', '      - run: a']),
+};
+for (const [label, text] of Object.entries(NODE_START)) {
+  test(`AC4.1: the normaliser is fatal for ${label}, with nothing the strict detector flags in jobs:`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+  });
+}
+
+test('a token-like run inside a scalar is no node start: the text comes back unchanged', () => {
+  const texts = [
+    job(['  a:', '    runs-on: x', '    steps:', '      - run: cat *.log']),
+    job(['  a:', '    runs-on: x', '    steps:', '      - run: a && b']),
+    job(['  a:', '    if: x &y', '    runs-on: x', '    steps:', '      - run: a']),
+    job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with:', "          path: '*.md'"]),
+    job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with: { path: "*.md" }']),
+    job(['  a:', '    runs-on: x', '    strategy:', '      matrix: { os: [a, b] }', '    steps:', '      - run: a']),
+  ];
+  for (const text of texts) bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t)));
 });
 
 test('a file with aliases and no draft-flag read: the gating-job check reads nothing, no verdict change', () => {

@@ -732,6 +732,56 @@ const hasLooseToken = (line) => {
   return t.anchor || t.alias;
 };
 
+// Whether a line (comment-stripped, quoted spans blanked; never called on
+// block-scalar content) carries a looseAnchorTokens-shaped token at a node
+// start: the line's whole content, the value after a `key:`, either one after
+// `- `, `? ` or `: ` markers or after a tag (`!!str *x`), or anywhere inside a
+// value that opens a flow collection (`[` or `{`). A token-like run inside a
+// plain or quoted scalar (`cat *.log`, `x &y`, `'*.md'`) is no node start.
+// Index-based and linear: at most one key is split per line (a second
+// `key: key:` on one line is no block YAML).
+function hasNodeStartToken(line) {
+  const s = blankQuotedSpans(stripCommentQuoteAware(line));
+  let p = 0;
+  const skipBlank = () => { while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p++; };
+  // true for a token, the flow collection's verdict for `[`/`{`, null for a plain or quoted scalar.
+  const atNode = () => {
+    if (s[p] === '!') { while (p < s.length && s[p] !== ' ' && s[p] !== '\t') p++; skipBlank(); }
+    const ch = s[p];
+    if ((ch === '&' || ch === '*') && p + 1 < s.length && !/[\s&*[\]{},]/.test(s[p + 1])) return true;
+    if (ch === '[' || ch === '{') { const t = looseAnchorTokens(s.slice(p)); return t.anchor || t.alias; }
+    return null;
+  };
+  skipBlank();
+  while (p < s.length && '-?:'.includes(s[p]) && (p + 1 === s.length || s[p + 1] === ' ' || s[p + 1] === '\t')) { p++; skipBlank(); }
+  const whole = atNode();
+  if (whole !== null) return whole;
+  const kv = splitKey(s.slice(p));
+  if (kv === null) return false;
+  p = s.length - kv.rest.length;
+  skipBlank();
+  return atNode() === true;
+}
+
+// Whether the jobs: region (lines [start, end)) holds a line, outside
+// block-scalar content and whole-line comments, with a token at a node start.
+// One linear pass; a line with no `&` or `*` skips the token scan.
+function jobsHoldNodeStartToken(lines, start, end) {
+  let scalarCol = null;
+  for (let i = start; i < end; i++) {
+    const l = lines[i];
+    if (l.trim() === '') continue;
+    if (scalarCol !== null) {
+      if (leadSpaces(l) > scalarCol) continue;
+      scalarCol = null;
+    }
+    if (l.trim().startsWith('#')) continue;
+    if ((l.includes('&') || l.includes('*')) && hasNodeStartToken(l)) return true;
+    scalarCol = blockScalarColumn(l);
+  }
+  return false;
+}
+
 // The `{id}` of each `needs.{id}.outputs` in a line: the id runs as far as job-id
 // characters go, so `needs.test-shard.outputs` names test-shard, never test.
 function needsOutputsIds(line, into) {
@@ -745,8 +795,9 @@ function needsOutputsIds(line, into) {
 // Whether a job whose outputs some jobs: line reads as `needs.{id}.outputs`
 // holds a literal `*` (lines [start, end) are the jobs: region): the `*` on a
 // line that is neither block-scalar content nor a whole-line comment, with no
-// quote or comment handling and no token shape; the `needs.` text on any
-// non-comment line of the region, block-scalar content included. A job is its
+// quote or comment handling and no token shape; the `needs.` text on any line of
+// the region but a whole-line comment, every block-scalar content line included
+// (a `#`-led one too). A job is its
 // id line up to the next line at the job-id column. One linear pass.
 function gatingJobHoldsStar(lines, start, end) {
   const starJobs = new Set();
@@ -759,7 +810,7 @@ function gatingJobHoldsStar(lines, start, end) {
     if (l.trim() === '') continue;
     const inScalar = scalarCol !== null && leadSpaces(l) > scalarCol;
     if (!inScalar) scalarCol = null;
-    if (l.trim().startsWith('#')) continue;
+    if (!inScalar && l.trim().startsWith('#')) continue; // a `#`-led line inside a block scalar is content
     if (!inScalar) {
       const ind = leadSpaces(l);
       if (jobIndent === null) jobIndent = ind;
@@ -814,7 +865,8 @@ function rewriteAnchorLine(line, placeholder = '{}') {
 // raw text still report `anchor or alias in jobs:`. Lines outside jobs: are
 // untouched. A text whose jobs: region holds no anchor or alias, has no jobs:
 // key, or has a tab in its indentation comes back unchanged (the readers report
-// their own reasons). Positions are found by indentation as readJobs and
+// their own reasons); a region with nothing hasAnchorOrAlias flags but a token
+// at a node start (hasNodeStartToken) is fatal instead. Positions are found by indentation as readJobs and
 // walkSteps find them. Fatal (text null): a flagged job-id line or job-id
 // column, a `<<:` at a job's key column, a flagged line of a JOB_READ_KEYS key
 // or any flagged line deeper under one, a flagged line the walk cannot place,
@@ -864,7 +916,10 @@ function normalizeJobAnchors(text) {
     const unchanged = { fatal: false, text, partialStepJobs: [] };
     if (start < 0) return unchanged;
     const reasons = regionReasons(lines, start, end, 'jobs:');
-    if (reasons.includes('tab indentation in jobs:') || !reasons.includes('anchor or alias in jobs:')) return unchanged;
+    if (reasons.includes('tab indentation in jobs:')) return unchanged;
+    // Nothing the strict detector flags: unchanged, unless a token sits at a node start (a form
+    // with no rewrite, as on a flagged region's unflagged line).
+    if (!reasons.includes('anchor or alias in jobs:')) return jobsHoldNodeStartToken(lines, start, end) ? FATAL : unchanged;
     if (hasAnchorOrAlias(lines[start]) || hasLooseToken(lines[start])) return FATAL;
     // Whether a line reads the draft flag, judged as readJobs' draftReference judges it.
     const readsDraft = (l) => !l.trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(l));
