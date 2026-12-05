@@ -70,6 +70,8 @@ test('AC7.1: a skip option that is not the first key of the options object is st
 test('AC7.1: a skip after a nested object, a ternary skip and a suite-level skip are still forms', () => {
   assert.deepStrictEqual(scanSource(fixture('inline-skip-nested-object.txt')), [{ form: 'inline skip option', line: 4 }]);
   assert.deepStrictEqual(scanSource(fixture('inline-skip-ternary.txt')), [{ form: 'inline skip option', line: 4 }]);
+  assert.deepStrictEqual(scanSource(fixture('inline-skip-ternary-empty.txt')), [{ form: 'inline skip option', line: 4 }]);
+  assert.deepStrictEqual(scanSource(fixture('skip-on-mac-only.txt')), [], 'a not-darwin condition whose true arm is falsy skips on macOS, not elsewhere');
   assert.deepStrictEqual(scanSource(fixture('constant-skip-nested-object.txt')), [{ form: 'skip through a constant', line: 4 }]);
   assert.deepStrictEqual(scanSource(fixture('suite-skip.txt')), [{ form: 'describe-level skip', line: 4 }]);
 });

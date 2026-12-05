@@ -33,8 +33,10 @@ function lines(text, re, group = 0) {
   return out;
 }
 
-// A skip option's value: the platform not being darwin, or a ternary on darwin whose darwin arm is falsy.
-const SKIP_COND = `(?:${NOT_DARWIN}|${PLATFORM}\\s*===?\\s*${Q}\\s*\\?\\s*(?:false|0|null|undefined)\\s*:)`;
+// A skip option's value: the platform not being darwin (unless a ternary on it makes the non-darwin arm falsy,
+// which skips on macOS), or a ternary on darwin whose darwin arm is falsy (`false`, `0`, `null`, `undefined`, `''`, `""`).
+const FALSY = '(?:false|0|null|undefined|\'\'|"")';
+const SKIP_COND = `(?:${NOT_DARWIN}(?!\\s*\\?\\s*${FALSY}\\s*:)|${PLATFORM}\\s*===?\\s*${Q}\\s*\\?\\s*${FALSY}\\s*:)`;
 // An options object up to its `skip`: any text, one level of nested braces allowed (`{ env: { a: 1 }, skip: ... }`).
 const OPTS = '\\{(?:[^{}]|\\{[^{}]*\\})*?';
 const INLINE_SKIP = new RegExp(`\\b(?:test|it)\\s*\\(\\s*${TITLE}\\s*,\\s*${OPTS}\\bskip\\s*:\\s*${SKIP_COND}`, 'g');
