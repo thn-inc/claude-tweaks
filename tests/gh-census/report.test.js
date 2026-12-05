@@ -60,6 +60,16 @@ test('classifyCall', () => {
     [['api', 'repos/o/r/issues/1/comments', '-f', 'body=x'], { api: 'rest', write: true }],
     [['api', '-X', 'GET', 'search/issues', '-f', 'q=x'], { api: 'rest', write: false, endpoint: 'search/issues' }],
     [['api', 'repos/o/r/actions/runs/7/jobs?per_page=100&head_sha=abc'], { api: 'rest', write: false, endpoint: 'repos/o/r/actions/runs/N/jobs' }],
+    [['api', 'repos/o/r/issues/1', '-XPOST'], { api: 'rest', write: true }],
+    [['api', 'repos/o/r/issues/1', '-X=PATCH'], { api: 'rest', write: true }],
+    [['api', 'repos/o/r/issues/1', '--method=DELETE'], { api: 'rest', write: true }],
+    [['api', 'repos/o/r/issues/1', '--method=GET', '-fq=1'], { api: 'rest', write: false }],
+    [['api', 'repos/o/r/issues/1', '--field=x=1'], { api: 'rest', write: true }],
+    [['api', 'repos/o/r/issues/1', '-fx=1'], { api: 'rest', write: true }],
+    [['api', 'repos/o/r/issues/1', '-Fx=1'], { api: 'rest', write: true }],
+    [['api', 'repos/o/r/issues/1', '--raw-field=x=1'], { api: 'rest', write: true }],
+    [['api', 'graphql', '--field=query=mutation { x }'], { api: 'graphql', write: true }],
+    [['api', 'repos/o/r/issues', '--paginate'], { api: 'rest', write: false, paginate: true }],
     [['api', '-H', 'Accept: x', '--jq', '.a', 'rate_limit'], { api: 'rest', write: false, endpoint: 'rate_limit' }],
     [['pr', 'view', '1'], { api: 'graphql', write: false }],
     [['issue', 'view', '1'], { api: 'graphql', write: false }],
@@ -104,7 +114,7 @@ test('summarize keeps only records in the window and tallies totals', () => {
   ];
   const s = summarize(records, { from: '2026-12-05T11:00:00Z', to: '2026-12-05T12:00:00Z' });
   assert.strictEqual(s.total, 5);
-  assert.deepStrictEqual(s.totals, { restRead: 1, restWrite: 1, graphqlRead: 1, graphqlWrite: 1, none: 1 });
+  assert.deepStrictEqual(s.totals, { restRead: 1, restWrite: 1, graphqlRead: 1, graphqlWrite: 1, none: 1, paginated: 0 });
   assert.strictEqual(s.bySite[0].site, 'bin/a.js');
   assert.strictEqual(s.bySession.length, 2);
   const s2 = summarize(records, { sessions: ['s2'] });
@@ -114,14 +124,52 @@ test('summarize keeps only records in the window and tallies totals', () => {
 test('run prints totals and a per-site table; exits 2 on bad usage', async () => {
   const lines = [];
   const buf = Buffer.from(rec('2026-12-05T11:00:00Z', ['pr', 'view', '1']) + rec('2026-12-05T11:00:01Z', ['api', 'rate_limit']));
-  const code = await run({ argv: ['calls.nul'], deps: { log: (l) => lines.push(l), readFile: () => buf } });
+  const code = await run(['calls.nul'], { log: (l) => lines.push(l), readFile: () => buf });
   assert.strictEqual(code, 0);
   const out = lines.join('\n');
-  assert.match(out, /REST reads 1, REST writes 0, GraphQL reads 1 \(≈ 1 points\), GraphQL writes 0, other 0/);
+  assert.match(out, /REST reads 1, REST writes 0, GraphQL reads 1, GraphQL writes 0 \(GraphQL total ≈ 1 points\), other 0; 0 paginated/);
   assert.match(out, /bin\/verify\.js/);
   const j = [];
-  assert.strictEqual(await run({ argv: ['calls.nul', '--json'], deps: { log: (l) => j.push(l), readFile: () => buf } }), 0);
+  assert.strictEqual(await run(['calls.nul', '--json'], { log: (l) => j.push(l), readFile: () => buf }), 0);
   assert.strictEqual(JSON.parse(j.join('\n')).total, 2);
-  assert.strictEqual(await run({ argv: [], deps: { log: () => {}, err: () => {} } }), 2);
-  assert.strictEqual(await run({ argv: ['x', '--bogus'], deps: { log: () => {}, err: () => {} } }), 2);
+  assert.strictEqual(await run([], { log: () => {}, err: () => {} }), 2);
+  assert.strictEqual(await run(['x', '--bogus'], { log: () => {}, err: () => {} }), 2);
+  for (const bad of [['--session', ''], ['--session', ',']]) {
+    assert.strictEqual(await run(['x', ...bad], { log: () => {}, err: () => {}, readFile: () => buf }), 2, bad.join(' '));
+  }
+});
+
+test('parseCensus detects a record interleaved inside the field of another', () => {
+  // A's first write ends mid-field, B lands whole, then A's second write: the token before B's marker ends with GHC1.
+  const a1 = ['GHC1', 't', 1, 2, 's', '/w', 'p', 2, 'pr'].map((f) => `${f}\0`).join('') + 'vie';
+  const b = rec('2026-12-05T11:00:03Z', ['issue', 'list']);
+  const a2 = 'w\0';
+  const { records, torn } = parseCensus(Buffer.from(a1 + b + a2));
+  assert.strictEqual(torn, 1);
+  assert.strictEqual(records.length, 1);
+  assert.deepStrictEqual(records[0].argv, ['issue', 'list']);
+});
+
+test('parseCensus counts a header cut by the next marker and a non-numeric argc, once each', () => {
+  const head = ['GHC1', 't', 1, 2].map((f) => `${f}\0`).join('');
+  const r1 = parseCensus(Buffer.from(head + rec('t', ['a'])));
+  assert.deepStrictEqual([r1.torn, r1.records.length], [1, 1]);
+  const bad = ['GHC1', 't', 1, 2, 's', '/w', 'p', 'x'].map((f) => `${f}\0`).join('');
+  const r2 = parseCensus(Buffer.from(bad + rec('t', ['a'])));
+  assert.strictEqual(r2.torn, 1);
+  assert.strictEqual(r2.records.length, 1);
+});
+
+test('parseCensus counts a cut record once even with an unterminated tail', () => {
+  const cut = ['GHC1', 't', 1, 2, 's', '/w', 'p', 3, 'pr'].map((f) => `${f}\0`).join('') + 'GH';
+  assert.strictEqual(parseCensus(Buffer.from(rec('t', ['a']) + cut)).torn, 1);
+  assert.strictEqual(parseCensus(Buffer.from(rec('t', ['a']) + 'GH')).torn, 1);
+});
+
+test('summarize skips unparseable timestamps when a window is given and counts paginated calls', () => {
+  const mk = (ts, argv) => ({ ts, pid: 1, ppid: 2, session: 's', cwd: '/w', parent: 'node bin/a.js', argv });
+  const records = [mk('garbage', ['pr', 'view']), mk('2026-12-05T11:00:00Z', ['api', 'x/issues', '--paginate'])];
+  assert.strictEqual(summarize(records, { from: '2026-12-05T10:00:00Z' }).total, 1);
+  assert.strictEqual(summarize(records, {}).total, 2);
+  assert.strictEqual(summarize(records, {}).totals.paginated, 1);
 });

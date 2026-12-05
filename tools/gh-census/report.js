@@ -14,43 +14,52 @@ const path = require('path');
 const MARK = 'GHC1';
 const HEADER_FIELDS = 7; // time, pid, ppid, session, cwd, parent, argc
 
-// Splits the log into records. A record is torn when the buffer ends inside it or the next GHC1 arrives before its
-// argc arguments do; a torn record is counted and skipped, and parsing resumes at the next GHC1.
+// Splits the log into records. A record is torn when the buffer ends inside it or the next record's GHC1 arrives before its
+// argc arguments do; a torn record is counted and skipped, and parsing resumes at the next GHC1. A record appended in two
+// write()s with another record between them shows as a token that ENDS with GHC1 (the first half's last field, then the
+// intruder's marker); that token becomes a TEAR sentinel followed by the marker, so the open record is counted torn.
+const TEAR = '\u0000tear';
+
 function parseCensus(buffer) {
   const text = Buffer.isBuffer(buffer) ? buffer.toString('utf8') : String(buffer);
-  const tokens = text.split('\0');
-  let torn = 0;
+  const raw = text.split('\0');
   // The shim NUL-terminates every field, so a clean buffer ends with an empty last token; anything else is an unterminated
-  // tail, dropped here. The record it belonged to then runs short and is counted below; a tail that is only the start of
-  // a GHC1 marker belongs to no record yet, so it is counted here.
-  const tail = tokens.pop();
-  if (tail !== '' && MARK.startsWith(tail)) torn += 1;
+  // tail, dropped here.
+  const tail = raw.pop();
+  const tokens = raw.flatMap((t) => (t.length > MARK.length && t.endsWith(MARK) ? [TEAR, MARK] : [t]));
+  const breaks = (t) => t === MARK || t === TEAR;
+  let torn = 0;
+  let ranOut = false; // the last record was cut by the end of the buffer: its tail is already counted
   const records = [];
   let i = 0;
   while (i < tokens.length) {
     if (tokens[i] !== MARK) { i += 1; continue; }
     const start = i + 1;
     const head = tokens.slice(start, start + HEADER_FIELDS);
-    const cut = head.indexOf(MARK);
+    const cut = head.findIndex(breaks);
     if (head.length < HEADER_FIELDS || cut !== -1) {
       torn += 1;
-      i = cut !== -1 ? start + cut : tokens.length;
+      if (cut !== -1) i = start + cut;
+      else { ranOut = true; i = tokens.length; }
       continue;
     }
     const [ts, pid, ppid, session, cwd, parent, argc] = head;
-    const n = Number(argc);
     if (!/^\d+$/.test(argc)) { torn += 1; i = start; continue; }
+    const n = Number(argc);
     const argStart = start + HEADER_FIELDS;
     const argv = tokens.slice(argStart, argStart + n);
-    const next = argv.indexOf(MARK);
+    const next = argv.findIndex(breaks);
     if (argv.length < n || next !== -1) {
       torn += 1;
-      i = next !== -1 ? argStart + next : tokens.length;
+      if (next !== -1) i = argStart + next;
+      else { ranOut = true; i = tokens.length; }
       continue;
     }
     records.push({ ts, pid: Number(pid), ppid: Number(ppid), session, cwd, parent, argv });
     i = argStart + n;
   }
+  // A tail that is only the start of a marker (or ends in one) belongs to no open record, so it is counted here.
+  if (!ranOut && tail !== '' && (MARK.startsWith(tail) || tail.endsWith(MARK))) torn += 1;
   return { records, torn };
 }
 
@@ -63,32 +72,39 @@ const WRITE_VERBS = new Set([
   'unarchive', 'rename', 'fork', 'sync', 'upload', 'clone-template', 'link', 'unlink', 'copy', 'mark-template', 'field-create',
   'field-delete', 'item-add', 'item-create', 'item-edit', 'item-delete', 'item-archive',
 ]);
-const API_VALUE_FLAGS = new Set(['-X', '--method', '-f', '--raw-field', '-F', '--field', '-H', '--header', '--jq', '-q', '-t', '--template', '--input', '--hostname', '--cache', '-p', '--preview']);
-const API_FIELD_FLAGS = new Set(['-f', '--raw-field', '-F', '--field', '--input']);
+const API_VALUE_FLAGS = new Set(['-H', '--header', '--jq', '-q', '-t', '--template', '--input', '--hostname', '--cache', '-p', '--preview']);
 
 function classifyApi(argv) {
   let method = null;
   let hasFields = false;
   let endpoint = null;
   let mutation = false;
+  let paginate = false;
+  const field = (v) => {
+    hasFields = true;
+    if (/^query=\s*mutation\b/.test(v)) mutation = true;
+  };
   for (let i = 1; i < argv.length; i += 1) {
     const a = argv[i];
-    if (API_VALUE_FLAGS.has(a)) {
-      const v = argv[i + 1] === undefined ? '' : argv[i + 1];
-      if (a === '-X' || a === '--method') method = v.toUpperCase();
-      if (API_FIELD_FLAGS.has(a)) {
-        hasFields = true;
-        if (/^query=\s*mutation\b/.test(v)) mutation = true;
-      }
-      i += 1;
-    } else if (a.startsWith('--method=')) method = a.slice(9).toUpperCase();
+    const next = () => { i += 1; return argv[i] === undefined ? '' : argv[i]; };
+    if (a === '--paginate') paginate = true;
+    else if (a === '-X' || a === '--method') method = next().toUpperCase();
+    else if (a.startsWith('--method=')) method = a.slice(9).toUpperCase();
+    else if (a.startsWith('-X')) method = a.slice(2).replace(/^=/, '').toUpperCase();
+    else if (a === '-f' || a === '-F' || a === '--field' || a === '--raw-field') field(next());
+    else if (a.startsWith('--field=')) field(a.slice(8));
+    else if (a.startsWith('--raw-field=')) field(a.slice(12));
+    else if (/^-[fF]./.test(a)) field(a.slice(2).replace(/^=/, ''));
+    else if (a === '--input') { hasFields = true; next(); }
+    else if (a.startsWith('--input=')) hasFields = true;
+    else if (API_VALUE_FLAGS.has(a)) next();
     else if (!a.startsWith('-') && endpoint === null) endpoint = a;
   }
-  if (endpoint === 'graphql') return { api: 'graphql', write: mutation, endpoint: 'graphql' };
+  if (endpoint === 'graphql') return { api: 'graphql', write: mutation, endpoint: 'graphql', paginate };
   const write = method ? method !== 'GET' && method !== 'HEAD' : hasFields;
   // The query string is dropped (a head_sha there would make every call its own site) and numeric segments become N.
   const normalized = (endpoint || '').replace(/\?.*$/, '').replace(/\/\d+(?=\/|$)/g, '/N');
-  return { api: 'rest', write, endpoint: normalized };
+  return { api: 'rest', write, endpoint: normalized, paginate };
 }
 
 // What one `gh` invocation costs the API: which family (REST/GraphQL, or neither), and whether it changes state.
@@ -121,16 +137,18 @@ function summarize(records, { from, to, sessions } = {}) {
   const lo = from ? Date.parse(from) : -Infinity;
   const hi = to ? Date.parse(to) : Infinity;
   const want = sessions && sessions.length ? new Set(sessions) : null;
-  const totals = { restRead: 0, restWrite: 0, graphqlRead: 0, graphqlWrite: 0, none: 0 };
+  const totals = { restRead: 0, restWrite: 0, graphqlRead: 0, graphqlWrite: 0, none: 0, paginated: 0 };
   const sites = new Map();
   const sess = new Map();
   let total = 0;
   for (const r of records) {
     const t = Date.parse(r.ts);
+    if ((from || to) && Number.isNaN(t)) continue;
     if (t < lo || t > hi) continue;
     if (want && !want.has(r.session)) continue;
     const c = classifyCall(r.argv);
     total += 1;
+    if (c.paginate) totals.paginated += 1;
     totals[c.api === 'none' ? 'none' : `${c.api}${c.write ? 'Write' : 'Read'}`] += 1;
     const site = callSite(r.parent);
     const sk = [site, c.endpoint, c.api, c.write].join('\0');
@@ -150,8 +168,9 @@ function summarize(records, { from, to, sessions } = {}) {
   return { total, bySite, bySession, totals };
 }
 
+// Figures are gh invocations, not HTTP requests: a --paginate call is several requests, so those are counted apart.
 function totalsLine(t) {
-  return `REST reads ${t.restRead}, REST writes ${t.restWrite}, GraphQL reads ${t.graphqlRead} (≈ ${t.graphqlRead + t.graphqlWrite} points), GraphQL writes ${t.graphqlWrite}, other ${t.none}`;
+  return `REST reads ${t.restRead}, REST writes ${t.restWrite}, GraphQL reads ${t.graphqlRead}, GraphQL writes ${t.graphqlWrite} (GraphQL total ≈ ${t.graphqlRead + t.graphqlWrite} points), other ${t.none}; ${t.paginated} paginated`;
 }
 
 function render(s, torn) {
@@ -159,13 +178,14 @@ function render(s, torn) {
   out.push(`gh calls: ${s.total} (${torn} torn record${torn === 1 ? '' : 's'} skipped)`);
   out.push('', 'Per call site (count, api, kind, site, endpoint):');
   for (const r of s.bySite) out.push(`${String(r.count).padStart(6)}  ${r.api.padEnd(7)} ${r.write ? 'write' : 'read '}  ${r.site}  ${r.endpoint}`);
-  out.push('', totalsLine(s.totals), 'GraphQL points are counted as one per GraphQL request, not GitHub\'s own cost.');
+  out.push('', totalsLine(s.totals), 'Counts are gh calls, not HTTP requests (a paginated call is several). GraphQL points are one per GraphQL call, not GitHub\'s own cost.');
   out.push('', 'Per session (rest, graphql, writes, first, last, session, cwd):');
   for (const r of s.bySession) out.push(`${String(r.rest).padStart(6)} ${String(r.graphql).padStart(6)} ${String(r.writes).padStart(6)}  ${r.first}  ${r.last}  ${r.session || '(none)'}  ${r.cwd}`);
   return out.join('\n');
 }
 
 function parseArgs(argv) {
+  let sawSession = false;
   const opts = { file: null, from: null, to: null, sessions: [], json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -174,6 +194,7 @@ function parseArgs(argv) {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) return { error: `${a} needs a value` };
       i += 1;
+      if (a === '--session') sawSession = true;
       if (a === '--session') opts.sessions.push(...v.split(',').filter(Boolean));
       else {
         if (Number.isNaN(Date.parse(v))) return { error: `${a} is not a date: ${v}` };
@@ -184,10 +205,11 @@ function parseArgs(argv) {
     else return { error: `unexpected argument ${a}` };
   }
   if (opts.file === null) return { error: 'a calls.nul path is required' };
+  if (sawSession && opts.sessions.length === 0) return { error: '--session needs at least one id' };
   return { opts };
 }
 
-async function run({ argv, deps = {} }) {
+async function run(argv, deps = {}) {
   const log = deps.log || ((l) => process.stdout.write(`${l}\n`));
   const err = deps.err || ((l) => process.stderr.write(`${l}\n`));
   const readFile = deps.readFile || ((p) => fs.readFileSync(p));
@@ -214,5 +236,5 @@ async function run({ argv, deps = {} }) {
 module.exports = { parseCensus, classifyCall, callSite, summarize, run, parseArgs };
 
 if (require.main === module) {
-  run({ argv: process.argv.slice(2) }).then((code) => { process.exitCode = code; });
+  run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
