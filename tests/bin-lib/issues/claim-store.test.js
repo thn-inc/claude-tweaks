@@ -7,6 +7,8 @@ const {
   ensureClaimsBranch, claimsBranchExists,
 } = require('../../../plugin/bin/lib/issues/claim-store');
 const { STUB_SKIP, installStub } = require('../../helpers/path-stub');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 // Fake ghApi functions mirror release-merged.js's own ghApi shape: a
 // non-throwing function returning {stdout, failure, status} — never the
@@ -945,18 +947,21 @@ test('createClaimReader: a contents-API transport failure propagates as {failure
   assert.deepEqual(createClaimReader({ gitRunner: fakeGitRunnerAlwaysFails(), ghApi, repoSlug: 'acme/w' }).read(42), { failure: 'network-failure' });
 });
 
-test('createClaimReader: resolves the slug through runGh when none is given', () => {
-  const runGh = (args) => { assert.deepEqual(args, ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']); return 'acme/w\n'; };
+test('createClaimReader: resolves the slug through runGh when none is given', (t) => {
+  isolateGhCache(t);
+  const runGh = (args) => { assert.deepEqual(args, identityArgs(null)); return JSON.stringify({ nameWithOwner: 'acme/w' }); };
   assert.equal(createClaimReader({ gitRunner: fakeGitRunnerAlwaysFails(), runGh }).repoSlug, 'acme/w');
 });
 
-test('resolveRepoSlug: a thrown or empty gh answer resolves to null', () => {
+test('resolveRepoSlug: a thrown or empty gh answer resolves to null', (t) => {
+  isolateGhCache(t);
   assert.equal(resolveRepoSlug(() => { throw new Error('gh: not logged in'); }), null);
   assert.equal(resolveRepoSlug(() => '\n'), null);
 });
 
-test('resolveRepoSlugOrThrow: trims the slug, null on empty/absent output, rethrows a gh failure unchanged (AC1)', () => {
-  const runGh = (args) => { assert.deepEqual(args, ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']); return 'acme/w\n'; };
+test('resolveRepoSlugOrThrow: sends the identity argv, returns nameWithOwner, null on empty/absent output, rethrows a gh failure unchanged (AC1)', (t) => {
+  isolateGhCache(t);
+  const runGh = (args) => { assert.deepEqual(args, identityArgs(null)); return JSON.stringify({ nameWithOwner: 'acme/w' }); };
   assert.equal(resolveRepoSlugOrThrow(runGh), 'acme/w');
   assert.equal(resolveRepoSlugOrThrow(() => '\n'), null);
   assert.equal(resolveRepoSlugOrThrow(() => undefined), null);

@@ -88,10 +88,19 @@ function namesKey(identity, key, form) {
   return identity.url === null || urlHost(identity.url) === host;
 }
 
-function prepare({ cwd, repo, env, dir }) {
+// `homeDir` (optional function): the home a caller running against an injected environment reads
+// the cache directory and gh's hosts.yml under; a throwing one turns the cache off.
+function prepare({ cwd, repo, env, dir, homeDir }) {
   const e = env || process.env;
-  const store = dir === undefined ? cacheDir({ env: e }) : dir;
-  const key = store ? repoKey({ cwd, repo, env: e }) : null;
+  let store = dir;
+  if (store === undefined) {
+    try {
+      store = cacheDir({ env: e, ...(typeof homeDir === 'function' ? { homeDir } : {}) });
+    } catch {
+      store = null;
+    }
+  }
+  const key = store ? repoKey({ cwd, repo, env: e, homeDir }) : null;
   return { store, key: key || null, form: repo ? 'explicit' : 'cwd', args: identityArgs(repo) };
 }
 
@@ -123,13 +132,13 @@ function settle(req, stdout, now) {
   return identity;
 }
 
-function readRepoIdentity({ run, cwd, repo = null, env = process.env, dir, now = Date.now, maxAgeMs = REPO_IDENTITY_TTL_MS }) {
-  const req = prepare({ cwd, repo, env, dir });
+function readRepoIdentity({ run, cwd, repo = null, env = process.env, dir, homeDir, now = Date.now, maxAgeMs = REPO_IDENTITY_TTL_MS }) {
+  const req = prepare({ cwd, repo, env, dir, homeDir });
   return fresh(req, now, maxAgeMs) || settle(req, run(req.args), now);
 }
 
-async function readRepoIdentityAsync({ run, cwd, repo = null, env = process.env, dir, now = Date.now, maxAgeMs = REPO_IDENTITY_TTL_MS }) {
-  const req = prepare({ cwd, repo, env, dir });
+async function readRepoIdentityAsync({ run, cwd, repo = null, env = process.env, dir, homeDir, now = Date.now, maxAgeMs = REPO_IDENTITY_TTL_MS }) {
+  const req = prepare({ cwd, repo, env, dir, homeDir });
   return fresh(req, now, maxAgeMs) || settle(req, await run(req.args), now);
 }
 

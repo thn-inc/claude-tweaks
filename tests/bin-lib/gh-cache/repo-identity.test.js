@@ -331,3 +331,18 @@ test('readRepoIdentityAsync: a rejected run propagates and stores nothing; a res
   assert.equal(calls.length, 0);
   await assert.rejects(readRepoIdentityAsync({ run: async () => 'nope', repo: 'o/x', env: {}, dir }), { message: 'gh repo view: unparseable answer' });
 });
+
+test('homeDir: the cache directory is read under it, and a homeDir that throws turns the cache off instead of throwing (#6658)', () => {
+  const home = scratchDir('ct-ghc-id-home-');
+  const { run, calls } = fakeRun();
+  const base = { repo: 'o/r', env: {}, run, homeDir: () => home };
+  readRepoIdentity(base);
+  readRepoIdentity(base);
+  assert.equal(calls.length, 1, 'the second read is a hit under the injected home');
+  assert.equal(entries(path.join(home, '.claude-tweaks', 'gh-cache')).length, 1);
+  const off = fakeRun();
+  const throwing = { repo: 'o/r', env: {}, run: off.run, homeDir: () => { throw new Error('no home'); } };
+  readRepoIdentity(throwing);
+  readRepoIdentity(throwing);
+  assert.equal(off.calls.length, 2, 'no cache: one call per read, nothing thrown');
+});

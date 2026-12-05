@@ -17,7 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { readJsonFile, writeJsonFile } = require('../json-store');
-const { originUrl, gateOriginRepo, normalizeHost } = require('../repo-resolve');
+const { originUrl, gateOriginRepo, normalizeHost, injectedGhDeps } = require('../repo-resolve');
 
 const GH_CACHE_DIR_ENV = 'CT_GH_CACHE_DIR';
 const MAX_ENTRIES = { conditional: 1000, identity: 200 };
@@ -90,7 +90,9 @@ function prune(kindDir, max, stat) {
 // decides. Otherwise the cwd's origin through gateOriginRepo (which folds in
 // GH_HOST); a refusal, a throw or no spec is null. A non-empty GH_REPO makes a
 // cwd-keyed read null: gh addresses GH_REPO's repository there, not the origin.
-function repoKey({ cwd, repo, env = process.env } = {}) {
+// `homeDir` (optional function) is where gh's hosts.yml lookup falls through to for a non-github.com
+// origin, for a caller running against an injected environment that must not read os.homedir().
+function repoKey({ cwd, repo, env = process.env, homeDir } = {}) {
   if (repo) {
     const parts = String(repo).trim().split('/');
     if (parts.length < 2 || parts.length > 3 || parts.some((p) => !p)) return null;
@@ -100,7 +102,7 @@ function repoKey({ cwd, repo, env = process.env } = {}) {
   const e = env || process.env;
   if (String(e.GH_REPO || '').trim()) return null;
   try {
-    const { spec } = gateOriginRepo(originUrl(cwd, e), { env: e });
+    const { spec } = gateOriginRepo(originUrl(cwd, e), injectedGhDeps({ env: e, homeDir }));
     return spec ? `${spec.host}/${spec.owner}/${spec.repo}`.toLowerCase() : null;
   } catch {
     return null;

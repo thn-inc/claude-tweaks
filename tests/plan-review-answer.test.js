@@ -10,6 +10,17 @@ const { QUESTION_MARKER } = require('../plugin/bin/lib/issues/plan-review-answer
 const CLI = path.resolve(__dirname, '..', 'plugin', 'bin', 'plan-review-answer.js');
 const SLUG = 'o/r';
 
+// The slug read goes through the repository-identity cache (#6658): keep it off the machine cache.
+let priorGhCacheDir;
+test.before(() => {
+  priorGhCacheDir = process.env.CT_GH_CACHE_DIR;
+  process.env.CT_GH_CACHE_DIR = 'off';
+});
+test.after(() => {
+  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
+});
+
 let seq = 0;
 function comment(body, createdAt, over = {}) {
   seq += 1;
@@ -40,7 +51,7 @@ function fixture({ comments, body = BODY, labels = [], failEdit = false, editNoo
   const gh = (args) => {
     calls.push(args);
     const key = args.slice(0, 2).join(' ');
-    if (key === 'repo view') return `${SLUG}\n`;
+    if (key === 'repo view') return JSON.stringify({ nameWithOwner: SLUG });
     if (key === 'issue view') {
       views += 1;
       if (failReadAt === views) throw new Error('read blew up');

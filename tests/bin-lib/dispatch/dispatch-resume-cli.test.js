@@ -3,7 +3,7 @@
 // The CLI reads PR / labels / claim / run-dir / worktree state through injected deps and hands it to
 // the pure verdict (lib/dispatch/resume-eligibility.js); these tests drive `run(argv, deps)` with fakes
 // shaped like the real #4589 stall (draft PR #4604, run 2026-10-30T101632-record-4589).
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -24,6 +24,17 @@ const RUN = '2026-10-30T101632-record-4589';
 const URL = 'https://github.com/o/r/pull/4604';
 const OID = 'a'.repeat(40);
 const SLUG = 'o/r';
+
+// The slug read goes through the repository-identity cache (#6658): keep it off the machine cache.
+let priorGhCacheDir;
+before(() => {
+  priorGhCacheDir = process.env.CT_GH_CACHE_DIR;
+  process.env.CT_GH_CACHE_DIR = 'off';
+});
+after(() => {
+  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
+});
 const MAIN = '/repo';
 const ROOT = path.join(MAIN, '.claude-tweaks', 'pipelines');
 const ARCH = path.join(ROOT, 'archive', RUN);
@@ -105,7 +116,7 @@ function makeEnv(over = {}) {
     now: () => NOW,
     gh: (args) => {
       calls.gh.push(args);
-      if (args[0] === 'repo') return `${cfg.slug || SLUG}\n`;
+      if (args[0] === 'repo') return JSON.stringify({ nameWithOwner: cfg.slug || SLUG });
       if (args[0] === 'api' && args[1] === 'graphql' && args.some((a) => /^query=[\s\S]*c0: repository\(/.test(a))) {
         if (cfg.foreignThrows) throw new Error('foreign boom');
         return JSON.stringify({ data: cfg.foreignData || {} });

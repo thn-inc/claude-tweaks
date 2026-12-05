@@ -64,7 +64,7 @@ function ghStubDir(body) {
 }
 
 function injectedEnv(extra) {
-  const env = { ...process.env, ...extra };
+  const env = { ...process.env, CT_GH_CACHE_DIR: 'off', ...extra };
   delete env.GH_HOST;
   delete env.GH_REPO;
   return env;
@@ -74,7 +74,7 @@ test('detectIntegrationModel: the git and gh children get opts.env', { skip: STU
   _resetGhHostCache();
   const { a, gitDir } = forgePair({ origin: GH_ORIGIN });
   const marker = path.join(tmp('marker'), 'ran');
-  const stubDir = ghStubDir(`echo ran > "${marker}"`);
+  const stubDir = ghStubDir(`echo ran > "${marker}"; echo '{}'`);
   const env = injectedEnv({ GIT_DIR: gitDir, PATH: stubDir + path.delimiter + process.env.PATH });
   assert.equal(detectIntegrationModel(a), 'local-merge');
   assert.equal(fs.existsSync(marker), false);
@@ -86,7 +86,7 @@ test('detectIntegrationModel: a GitHub Enterprise origin read through opts.env s
   _resetGhHostCache();
   const { a, gitDir } = forgePair({ origin: GHE_ORIGIN });
   const marker = path.join(tmp('marker'), 'host');
-  const stubDir = ghStubDir(`printf '%s' "$GH_HOST" > "${marker}"`);
+  const stubDir = ghStubDir(`printf '%s' "$GH_HOST" > "${marker}"; echo '{}'`);
   const ghConfig = tmp('ghcfg');
   fs.writeFileSync(path.join(ghConfig, 'hosts.yml'), `${GHE_HOST}:\n`);
   const env = injectedEnv({ GIT_DIR: gitDir, GH_CONFIG_DIR: ghConfig, PATH: stubDir + path.delimiter + process.env.PATH });
@@ -99,7 +99,7 @@ test('detectIntegrationModel: a GitHub Enterprise origin read through opts.env s
 test('detectIntegrationModel: hosts.yml is read under opts.homeDir() when the env names no gh config dir', { skip: STUB_SKIP }, () => {
   const { a, gitDir } = forgePair({ origin: GHE_ORIGIN });
   const marker = path.join(tmp('marker'), 'host');
-  const stubDir = ghStubDir(`printf '%s' "$GH_HOST" > "${marker}"`);
+  const stubDir = ghStubDir(`printf '%s' "$GH_HOST" > "${marker}"; echo '{}'`);
   const home = tmp('home');
   fs.mkdirSync(path.join(home, '.config', 'gh'), { recursive: true });
   fs.writeFileSync(path.join(home, '.config', 'gh', 'hosts.yml'), `${GHE_HOST}:\n`);
@@ -136,7 +136,7 @@ test('resolveGhHost: two lookups for one cwd with different injected env each ge
 test('detectIntegrationModel: a homeDir that throws never escapes', { skip: STUB_SKIP }, () => {
   _resetGhHostCache();
   const { a, gitDir } = forgePair({ origin: GHE_ORIGIN });
-  const stubDir = ghStubDir('exit 0');
+  const stubDir = ghStubDir("echo '{}'");
   const env = injectedEnv({ GIT_DIR: gitDir, PATH: stubDir + path.delimiter + process.env.PATH });
   delete env.GH_CONFIG_DIR;
   delete env.XDG_CONFIG_HOME;
@@ -285,8 +285,8 @@ test('deriveMergeVerification: its own integration-model lookup gets deps.env, d
   fs.mkdirSync(path.join(a, '.github', 'workflows'), { recursive: true });
   fs.writeFileSync(path.join(a, '.github', 'workflows', 'ci.yml'), CI_WORKFLOW);
   const marker = path.join(tmp('marker'), 'host');
-  // Records GH_HOST on the forge probe (`repo view --json owner,name`) only; every call prints `main`.
-  const stubDir = ghStubDir(`case "$*" in *owner,name*) printf '%s' "$GH_HOST" > "${marker}";; esac\necho main`);
+  // Records GH_HOST on the forge probe (the identity read) only, answering `{}`; every other call prints `main`.
+  const stubDir = ghStubDir(`case "$*" in *owner,name*) printf '%s' "$GH_HOST" > "${marker}"; echo "{}"; exit 0;; esac\necho main`);
   const home = tmp('home');
   fs.mkdirSync(path.join(home, '.config', 'gh'), { recursive: true });
   fs.writeFileSync(path.join(home, '.config', 'gh', 'hosts.yml'), `${GHE_HOST}:\n`);

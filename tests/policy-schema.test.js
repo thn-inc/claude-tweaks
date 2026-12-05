@@ -1417,3 +1417,61 @@ test('auditPolicy from a linked worktree audits the main checkout\'s policy.yml'
   const { wt } = worktreeFixture(t, 'integration-branch: develop\nbogus-key: 1\n');
   assert.ok(auditPolicy(wt).unrecognizedKeys.includes('bogus-key'));
 });
+
+// ---- #6658: detectIntegrationModel's probe reads the repository identity through the cache ----
+{
+  const { STUB_SKIP, installStub } = require('./helpers/path-stub');
+  const { gitRepo, GH_REMOTE } = require('./helpers/integration-model');
+  const { writeEntry } = require('../plugin/bin/lib/gh-cache/store');
+  const { identityArgs } = require('../plugin/bin/lib/gh-cache/repo-identity');
+  const { detectIntegrationModel } = require('../plugin/bin/lib/policy-schema');
+  const FULL = '{"nameWithOwner":"o/n","owner":{"login":"o"},"name":"n","url":"https://github.com/o/n","defaultBranchRef":{"name":"main"},"isPrivate":false}';
+
+  // A counting gh stub: one line per call (its argv) in the log, then `body`.
+  const countingGh = (t, body) => {
+    const dir = fs.realpathSync(scratchDir('ct-idprobe-'));
+    const log = path.join(dir, 'calls');
+    fs.writeFileSync(log, '');
+    const restore = installStub('gh', `#!/bin/sh\necho "$*" >> '${log}'\n${body}\n`);
+    t.after(() => { restore(); fs.rmSync(dir, { recursive: true, force: true }); });
+    return () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  };
+  const cacheDir = (t) => {
+    const cache = fs.realpathSync(scratchDir('ct-idprobe-cache-'));
+    t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+    return cache;
+  };
+
+  test('detectIntegrationModel: a fresh cached identity answers pr-first with no gh spawn', { skip: STUB_SKIP }, (t) => {
+    const repo = gitRepo({ remote: GH_REMOTE });
+    const cache = cacheDir(t);
+    const calls = countingGh(t, 'exit 1');
+    writeEntry(cache, 'identity', 'github.com/o/n', {
+      fetchedAt: Date.now(), form: 'cwd',
+      identity: { nameWithOwner: 'o/n', owner: 'o', name: 'n', url: 'https://github.com/o/n', defaultBranch: 'main', isPrivate: false },
+    });
+    const env = { ...process.env, CT_GH_CACHE_DIR: cache };
+    assert.strictEqual(detectIntegrationModel(repo, { env }), 'pr-first');
+    assert.deepStrictEqual(calls(), []);
+  });
+
+  test('detectIntegrationModel: an empty cache sends the identity argv once, and a second call sends none', { skip: STUB_SKIP }, (t) => {
+    const repo = gitRepo({ remote: GH_REMOTE });
+    const cache = cacheDir(t);
+    const calls = countingGh(t, `echo '${FULL}'`);
+    const env = { ...process.env, CT_GH_CACHE_DIR: cache };
+    assert.strictEqual(detectIntegrationModel(repo, { env }), 'pr-first');
+    assert.strictEqual(detectIntegrationModel(repo, { env }), 'pr-first');
+    assert.deepStrictEqual(calls(), [identityArgs(null).join(' ')]);
+  });
+
+  test('detectIntegrationModel: an unparseable answer classifies as local-merge and is never cached', { skip: STUB_SKIP }, (t) => {
+    const repo = gitRepo({ remote: GH_REMOTE });
+    const cache = cacheDir(t);
+    const calls = countingGh(t, 'echo not-json');
+    const env = { ...process.env, CT_GH_CACHE_DIR: cache };
+    assert.strictEqual(detectIntegrationModel(repo, { env }), 'local-merge');
+    assert.strictEqual(detectIntegrationModel(repo, { env }), 'local-merge');
+    assert.strictEqual(calls().length, 2, 'each call retries; nothing was stored');
+  });
+}

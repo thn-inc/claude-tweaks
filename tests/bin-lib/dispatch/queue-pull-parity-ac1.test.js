@@ -13,6 +13,7 @@ const { spawnSync } = require('node:child_process');
 const { REPO, RUN_DIR_NAME, oracleSkip, normalize, assertParity, runAll } = require('./queue-pull-oracle');
 const { fakeSpawnCli } = require('./queue-pull-fixtures');
 const { PASSES } = require('../../../plugin/bin/lib/dispatch/queue-pull');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 const {
   HIT_MESSAGE, cannedLanding, POOL, PARITY_S1, MATRIX, AC1_FILES, pairJobs, assertEveryJobRan, sides, assertClean, exclusionsIn, groupedIn, ghCall,
   registerParityCleanup,
@@ -187,7 +188,7 @@ describe('#5227 parity (AC1)', { skip: oracleSkip(), timeout: 600_000 }, () => {
     assert.ok(s2.ghArgv.some((a) => a.tag === 'ok' && a.argv.some((x) => /\bc0\s*:\s*repository\(/.test(x)) && a.argv.includes('o0=acme-corp')),
       'resolve-foreign-blockers.js asked the gh shim for acme-corp/other#12');
     const s1 = R['S1-gh-miss'].module;
-    assert.ok(s1.ghArgv.some((a) => a.tag === 'ok' && a.argv.join(' ') === 'repo view --json nameWithOwner -q .nameWithOwner'), "the claim reader's slug lookup reached the gh shim");
+    assert.ok(s1.ghArgv.some((a) => a.tag === 'ok' && a.argv.join(' ') === identityArgs(null).join(' ')), "the claim reader's slug lookup reached the gh shim");
     assert.ok(s1.gitArgv.some((e) => e.argv.includes('fetch') && e.argv.some((x) => x.startsWith('claims-registry:'))), 'the claim reader fetched the sandbox claims-registry');
     for (const [name, pair] of Object.entries(R)) {
       for (const [side, r] of sides(pair)) {
