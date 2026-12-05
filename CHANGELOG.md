@@ -70,6 +70,16 @@ Three conventions follow from how this repo works, and all are visible below:
 * Keep the local run-dir path out of the PR body's Resume… ([#6421](https://github.com/thn-inc/claude-tweaks/issues/6421)) ([5a161a0](https://github.com/thn-inc/claude-tweaks/commit/5a161a04c3791d905e935f28d3c455a29dfce3c1))
 * Run engine workers on the primary account with… ([#6672](https://github.com/thn-inc/claude-tweaks/issues/6672)) ([2f6b4c8](https://github.com/thn-inc/claude-tweaks/commit/2f6b4c87b98e2f885368e85527df08be52729d63))
 
+### Highlights
+* Init now proposes taking a suite's verdict from the pull request CI job that already runs it, offers to keep those suites off your machine, and reports CI jobs that change detection or a draft check can skip.
+* Changed internal test tooling only: macOS-only tests now run as their own suite; the installed plugin is unchanged.
+* A worker that cannot log in now makes the engine wait for its account instead of spending the item's tries and holding it.
+* The engine now runs workers on the primary account with `CLAUDE_CONFIG_DIR` unset, so they use its live login instead of a stale one.
+* Added a `testRuns` key to the verify declaration, where a repository names the commands and files that make up its test runs.
+* Verification takes the verdict from CI for conflict resolutions, type checks and lint, and no longer starts a whole local suite when a CI read fails for a passing reason, so far fewer test runs land on the developer machine.
+* Pull requests opened by `/claude-tweaks:flow` no longer show the local folder path of the machine that ran them.
+* Added the CPU each verify check used to the verify report, and a local log of test-run cost that later reports read.
+
 ## [6.188.0](https://github.com/thn-inc/claude-tweaks/compare/v6.187.0...v6.188.0) (2026-12-05)
 
 
