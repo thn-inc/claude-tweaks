@@ -230,6 +230,54 @@ test('readLines skips a file that vanishes mid-read', () => {
   assert.ok(logDir);
 });
 
+const FIXED_KEYS = ['v', 'at', 'tool', 'event', 'worktree', 'check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts', 'exitCode'];
+
+test('a fixed-field entry writes exactly today\'s keys in today\'s order', () => {
+  const { dir, logDir } = tmpCommon();
+  appendRunLine(dir, entry(), { now: NOW, worktree: '/w' });
+  const obj = JSON.parse(fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8'));
+  assert.deepEqual(Object.keys(obj), FIXED_KEYS);
+});
+
+test('extra keys are written after exitCode in entry order', () => {
+  const { dir, logDir } = tmpCommon();
+  appendRunLine(dir, entry({ scope: 'quick', fileCount: 1, files: ['a.test.js'], lane: 'quick' }), { now: NOW, worktree: '/w' });
+  const obj = JSON.parse(fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8'));
+  assert.deepEqual(Object.keys(obj), [...FIXED_KEYS, 'scope', 'fileCount', 'files', 'lane']);
+  assert.deepEqual(obj.files, ['a.test.js']);
+});
+
+test('an oversize line drops command, then files and perFile', () => {
+  const { dir, logDir } = tmpCommon();
+  const files = Array.from({ length: 60 }, (_, i) => `tests/${'d'.repeat(80)}-${i}.test.js`);
+  const e = entry({ command: 'x'.repeat(300), scope: 'quick', files, perFile: { a: 1 }, lane: 'quick' });
+  const r = appendRunLine(dir, e, { now: NOW, worktree: '/w' });
+  assert.deepEqual(r, { written: true });
+  const text = fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8');
+  const obj = JSON.parse(text);
+  assert.equal(obj.command, null);
+  assert.ok(!('files' in obj));
+  assert.ok(!('perFile' in obj));
+  assert.equal(obj.scope, 'quick');
+  assert.equal(obj.lane, 'quick');
+  assert.ok(Buffer.byteLength(text) < 4096);
+});
+
+test('an entry still oversize without command, files and perFile is not written', () => {
+  const { dir } = tmpCommon();
+  const r = appendRunLine(dir, entry({ answer: 'a'.repeat(5000) }), { now: NOW, worktree: '/w' });
+  assert.deepEqual(r, { written: false, reason: 'oversize' });
+});
+
+test('runEntryFor spreads extra fields after the fixed ones; null extra changes nothing', () => {
+  const base = runEntryFor(CHECK);
+  assert.deepEqual(runEntryFor(CHECK, null), base);
+  assert.deepEqual(runEntryFor(CHECK, undefined), base);
+  const e = runEntryFor(CHECK, { scope: 'full', lane: 'full' });
+  assert.deepEqual(Object.keys(e), [...Object.keys(base), 'scope', 'lane']);
+  assert.equal(e.scope, 'full');
+});
+
 // runEntryFor: the entry a verify check owes (#6627).
 const CHECK = { name: 'tests', command: 'npm test', exitCode: 0, durationMs: 1000, cost: { cpuUserMs: 700, cpuSystemMs: 30 } };
 

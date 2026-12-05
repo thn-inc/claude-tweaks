@@ -13,6 +13,8 @@ const RETENTION_DAYS = 30;
 const MAX_LINE_BYTES = 4096;
 const COMMAND_CUT = 300;
 const DAY_MS = 86400000;
+// The line's own fields; any other key of an entry is an extra and follows exitCode.
+const FIXED_KEYS = new Set(['v', 'at', 'worktree', 'tool', 'event', 'check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts', 'exitCode']);
 const DAY_RE = /^(\d{4}-\d{2}-\d{2})\.(jsonl|notice)$/;
 const JSONL_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
@@ -55,7 +57,7 @@ function pruneOld(dir, todayUtc, fsImpl) {
 // retry attempt. A non-CI check's cost already sums its retries; a CI-answered check's line carries
 // the attempts' sum alone. An unavailable or absent cost writes null cpu fields; a timed-out check
 // has no exit code.
-function runEntryFor(check) {
+function runEntryFor(check, extra = null) {
   if (!check || check.skipped) return null;
   const attempts = check.retryAttempts || [];
   if (check.ci && attempts.length === 0) return null;
@@ -74,6 +76,7 @@ function runEntryFor(check) {
     cpuSystemMs: usable ? usable.cpuSystemMs : null,
     processStarts: null,
     exitCode,
+    ...(extra || {}),
   };
 }
 
@@ -85,7 +88,10 @@ function appendRunLine(commonDir, entry, opts) {
     const nowMs = (o.now || Date.now)();
     const at = new Date(nowMs).toISOString();
     const src = entry || {};
-    const build = (command) => JSON.stringify({
+    // Every own key of the entry that is not a fixed field rides after exitCode, in the entry's order.
+    const extras = {};
+    for (const k of Object.keys(src)) if (!FIXED_KEYS.has(k)) extras[k] = src[k];
+    const build = (command, dropBulk) => JSON.stringify({
       v: 1,
       at,
       tool: src.tool,
@@ -98,11 +104,15 @@ function appendRunLine(commonDir, entry, opts) {
       cpuSystemMs: nul(src.cpuSystemMs),
       processStarts: nul(src.processStarts),
       exitCode: nul(src.exitCode),
+      ...extras,
+      ...(dropBulk ? { files: undefined, perFile: undefined } : {}),
     }) + '\n';
     const cut = typeof src.command === 'string' ? src.command.slice(0, COMMAND_CUT) : nul(src.command);
     // "Under 4 KB": a line of MAX_LINE_BYTES or more (newline included) is too big.
-    let line = build(cut);
-    if (Buffer.byteLength(line) >= MAX_LINE_BYTES) line = build(null);
+    // Shrink in two steps: command first, then the bulky files and perFile.
+    let line = build(cut, false);
+    if (Buffer.byteLength(line) >= MAX_LINE_BYTES) line = build(null, false);
+    if (Buffer.byteLength(line) >= MAX_LINE_BYTES) line = build(null, true);
     if (Buffer.byteLength(line) >= MAX_LINE_BYTES) return { written: false, reason: 'oversize' };
 
     const dir = path.join(commonDir, LOG_DIR);
