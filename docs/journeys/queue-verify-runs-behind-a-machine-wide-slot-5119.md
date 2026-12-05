@@ -57,6 +57,7 @@ files:
   - `baselineAdjudicated.slot` records that hold. A CI-failed suite's local retry records its own hold as `checks.{suite}.retrySlot`.
   - Adjudication queues only once a rerun will actually spawn. One refused before any rerun (no `--baseline-cmd` for a failing check, an unparseable log, no failing file present at base) takes no slot and records no `baselineAdjudicated.slot`.
   - A lock dir verify.js cannot use at this point does not exit 2. The run reads `Baseline: not adjudicated — adjudication error: suite slot unavailable — {message}`.
+  - A CI-failed suite's local retry takes its slot only once a retry will spawn, and by file count: the quick lane for at most 4 failing test files, the subset lane for more. It never takes the full lane.
 - **Red flags:**
   - Adjudication reruns starting while another session's full suite is running on a one-slot machine.
   - An adjudication that refuses before any rerun still waiting behind full-lane holders.
