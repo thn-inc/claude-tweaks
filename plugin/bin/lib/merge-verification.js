@@ -732,15 +732,53 @@ const hasLooseToken = (line) => {
   return t.anchor || t.alias;
 };
 
+const isTokenStart = (s, p) => (s[p] === '&' || s[p] === '*') && p + 1 < s.length && !/[\s&*[\]{},]/.test(s[p + 1]);
+
+// Flow content s[p..] (comment-stripped, quoted spans blanked) read on from
+// `flow` ({depth, expect}: the open `[`/`{` depth, and whether the next
+// non-blank character starts a node), which it updates in place so a flow
+// collection's continuation lines read on from where the last line stopped (a
+// line break is a blank). True when a looseAnchorTokens-shaped token sits at a
+// flow node start: directly after `[`, `{`, `,` or a key's `:` (one followed by
+// a blank, a flow indicator or the line's end, or right after a closing quote),
+// blanks and a tag (`!!str *x`) between allowed. A token after any other
+// character is inside a plain scalar (`--check *.py`, `make a &b`): text. The
+// scan stops where the outermost collection closes. One pass.
+function flowNodeStartToken(s, p, flow) {
+  for (let i = p; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === ' ' || ch === '\t') continue;
+    if (ch === '[' || ch === '{') { flow.depth++; flow.expect = true; continue; }
+    if (ch === ']' || ch === '}') {
+      flow.depth = Math.max(0, flow.depth - 1);
+      flow.expect = false;
+      if (flow.depth === 0) return false;
+      continue;
+    }
+    if (ch === ',') { flow.expect = true; continue; }
+    if (ch === ':' && (i + 1 === s.length || ' \t,[]{}'.includes(s[i + 1]) || s[i - 1] === '"' || s[i - 1] === "'")) {
+      flow.expect = true;
+      continue;
+    }
+    if (!flow.expect) continue;
+    if (isTokenStart(s, i)) return true;
+    if (ch === '!') { while (i + 1 < s.length && !' \t,[]{}'.includes(s[i + 1])) i++; continue; }
+    if (ch === '?' && (i + 1 === s.length || s[i + 1] === ' ' || s[i + 1] === '\t')) continue;
+    flow.expect = false;
+  }
+  return false;
+}
+
 // Whether a line (comment-stripped, quoted spans blanked; never called on
 // block-scalar content) carries a looseAnchorTokens-shaped token at a node
 // start: the line's whole content, the value after a `key:`, either one after
-// `- `, `? ` or `: ` markers or after a tag (`!!str *x`), or anywhere inside a
-// value that opens a flow collection (`[` or `{`). A token-like run inside a
-// plain or quoted scalar (`cat *.log`, `x &y`, `'*.md'`) is no node start.
-// Index-based and linear: at most one key is split per line (a second
-// `key: key:` on one line is no block YAML).
-function hasNodeStartToken(line) {
+// `- `, `? ` or `: ` markers or after a tag (`!!str *x`), or a flow node start
+// inside a value that opens a flow collection (`[` or `{`, flowNodeStartToken,
+// which leaves `flow` open when the collection continues on the next line). A
+// token-like run inside a plain or quoted scalar (`cat *.log`, `x &y`, `'*.md'`,
+// `{ args: --check *.py }`) is no node start. Index-based and linear: at most
+// one key is split per line (a second `key: key:` on one line is no block YAML).
+function hasNodeStartToken(line, flow = { depth: 0, expect: false }) {
   const s = blankQuotedSpans(stripCommentQuoteAware(line));
   let p = 0;
   const skipBlank = () => { while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p++; };
@@ -748,8 +786,8 @@ function hasNodeStartToken(line) {
   const atNode = () => {
     if (s[p] === '!') { while (p < s.length && s[p] !== ' ' && s[p] !== '\t') p++; skipBlank(); }
     const ch = s[p];
-    if ((ch === '&' || ch === '*') && p + 1 < s.length && !/[\s&*[\]{},]/.test(s[p + 1])) return true;
-    if (ch === '[' || ch === '{') { const t = looseAnchorTokens(s.slice(p)); return t.anchor || t.alias; }
+    if (isTokenStart(s, p)) return true;
+    if (ch === '[' || ch === '{') return flowNodeStartToken(s, p, flow);
     return null;
   };
   skipBlank();
@@ -765,19 +803,27 @@ function hasNodeStartToken(line) {
 
 // Whether the jobs: region (lines [start, end)) holds a line, outside
 // block-scalar content and whole-line comments, with a token at a node start.
-// One linear pass; a line with no `&` or `*` skips the token scan.
+// A flow collection left open at a line's end makes the following lines flow
+// content (flowNodeStartToken) until it closes. One linear pass; a line with no
+// `&`, `*`, `[` or `{` outside an open flow collection skips the scan.
 function jobsHoldNodeStartToken(lines, start, end) {
   let scalarCol = null;
+  const flow = { depth: 0, expect: false };
   for (let i = start; i < end; i++) {
     const l = lines[i];
     if (l.trim() === '') continue;
+    if (flow.depth > 0) {
+      if (l.trim().startsWith('#')) continue;
+      if (flowNodeStartToken(blankQuotedSpans(stripCommentQuoteAware(l)), 0, flow)) return true;
+      continue;
+    }
     if (scalarCol !== null) {
       if (leadSpaces(l) > scalarCol) continue;
       scalarCol = null;
     }
     if (l.trim().startsWith('#')) continue;
-    if ((l.includes('&') || l.includes('*')) && hasNodeStartToken(l)) return true;
-    scalarCol = blockScalarColumn(l);
+    if (/[&*[{]/.test(l) && hasNodeStartToken(l, flow)) return true;
+    scalarCol = flow.depth > 0 ? null : blockScalarColumn(l);
   }
   return false;
 }

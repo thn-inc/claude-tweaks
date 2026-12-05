@@ -21,7 +21,9 @@
 //     `needs.` read), on a 7,000 ms budget;
 //   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string,
 //     with a `services:` alias elsewhere so the walk reads the long line (the anchor test is
-//     anchored at a value start, so it never restarts inside the run).
+//     anchored at a value start, so it never restarts inside the run);
+//   - the node-start gate's flow scan over an anchor-free jobs: region: a flow map open across
+//     40,000 lines and a 200,000-character flow map (measured 2026-12-05: 96 ms and 301 ms).
 //   The three normaliser cases were measured on 2026-12-05 (#6452), each a cold isolated run,
 //   back to back with the same run on a variant that rescans the file:
 //     40,000 jobs (load average 20-37): linear 407-1,174 ms (8.5-24.6x under budget); a rescan
@@ -99,6 +101,24 @@ test('10,000 alias-holding jobs each reading another job as needs.{id}.outputs a
   assert.equal(n.fatal, false);
   assert.deepEqual(n.partialStepJobs, []);
   assert.ok(ms < 7000, `took ${ms.toFixed(0)}ms`);
+});
+
+// The node-start gate's flow scan (final fix wave, #6452): an anchor-free jobs: region, so the
+// normaliser's early-return gate reads every line, with a flow map left open across 40,000 lines and
+// one flow map of 200,000 characters of space-led `*` runs inside a plain scalar (text, never a node
+// start). The flow state carries from line to line, so neither case rescans.
+test('a flow map open across 40,000 lines in an anchor-free jobs: stays linear', () => {
+  const text = `on: push\njobs:\n  a:\n    runs-on: x\n    env: {A: 1,\n${'      B: x *y,\n'.repeat(40000)}      C: 2}\n`;
+  const { shape: n, ms } = timed(text, normalizeJobAnchors);
+  assert.deepEqual(n, { fatal: false, text, partialStepJobs: [] });
+  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
+});
+
+test('a 200,000-character flow map in an anchor-free jobs: stays linear', () => {
+  const text = `on: push\njobs:\n  a:\n    runs-on: x\n    env: { A: x${' *y'.repeat(66666)} }\n`;
+  const { shape: n, ms } = timed(text, normalizeJobAnchors);
+  assert.deepEqual(n, { fatal: false, text, partialStepJobs: [] });
+  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
 });
 
 test('a 200,000-character alias-free line in jobs: stays linear', () => {

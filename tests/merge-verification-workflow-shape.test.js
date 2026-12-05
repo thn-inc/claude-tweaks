@@ -974,6 +974,44 @@ test('a token-like run inside a scalar is no node start: the text comes back unc
   for (const text of texts) bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t)));
 });
 
+// Final fix wave (#6452), parked Task 2 (b): inside a flow collection only a token directly after
+// `[`, `{`, `,` or a key's `:` is a node start; a space-led token inside a plain scalar there is text.
+const FLOW_SCALAR = {
+  'a glob in a flow-map value': job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with: { args: --check *.py }']),
+  'an & inside a flow sequence item': job(['  a:', '    runs-on: x', '    strategy:', '      matrix: { cmd: [make a &b] }', '    steps:', '      - run: a']),
+};
+for (const [label, text] of Object.entries(FLOW_SCALAR)) {
+  test(`parked (b): ${label} in an anchor-free workflow comes back unchanged and reads as on main`, () => {
+    bothEndings(text, (t) => {
+      assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t));
+      assert.deepEqual(readWorkflowShape(normalizeJobAnchors(t).text), readWorkflowShape(t));
+      assert.deepEqual(readWorkflowShape(t).unparsed, []);
+      assert.deepEqual(readWorkflowFacts(normalizeJobAnchors(t).text), readWorkflowFacts(t));
+      assert.deepEqual(readWorkflowFacts(t).unparsed, []);
+    });
+  });
+}
+
+// Final fix wave (#6452), parked Task 2 (a): a multi-line flow collection's continuation lines are
+// flow content to the node-start gate. C9: an alias after the line break of a flow map in a
+// consulted job; C3: an alias after a comma on a continuation line of a flow sequence there. The
+// anchor is top-level, so nothing in jobs: is flagged and only the gate can see the import.
+const FLOW_CONTINUATION = {
+  'C9: `env: {A: 1,` / `B: 2, F: *d}` in a consulted job': ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(['    env: {A: 1,', '      B: 2, F: *d}']), ''].join('\n'),
+  'C3: `env: {A: [1,` / `2, *d]}` in a consulted job': ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(['    env: {A: [1,', '      2, *d]}']), ''].join('\n'),
+};
+for (const [label, text] of Object.entries(FLOW_CONTINUATION)) {
+  test(`parked (a): ${label} is fatal, with nothing the strict detector flags in jobs:`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  });
+}
+
+test('parked (a): a plain scalar continued across lines inside a flow map is text, not a node start', () => {
+  const text = job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with: { args: --check', '          *.py, b: 1 }']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t)));
+});
+
 test('a file with aliases and no draft-flag read: the gating-job check reads nothing, no verdict change', () => {
   // The expected value is what cbf93fc68c (span pass always on) gives for the same text.
   const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
