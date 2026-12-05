@@ -2564,3 +2564,124 @@ test('a later start with no identity (the try returns null) ends the token-read 
   assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
   assert.ok(!(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir)));
 });
+
+// ---- a worker that cannot log in (#6668): the loop admits nothing while its setup wait stands, and tries that item every cycle ----
+
+const LOGIN_TEXT = 'a worker could not log in on account personal; the engine waits on that account';
+const startLoginWait = (w, { repo = W.SLUG, item = 7, account = 'personal', text = LOGIN_TEXT } = {}) => eventsModule.startWait({
+  dir: w.dir, scope: `setup:${repo}#${item}`, now: () => new Date(w.now), account: 'engine-bot',
+  event: { kind: 'waiting', repo, item, reason: 'setup', text }, record: { login: account },
+});
+const endLoginWait = (w, { repo = W.SLUG, item = 7 } = {}) => eventsModule.endWait({ dir: w.dir, scope: `setup:${repo}#${item}`, now: () => new Date(w.now), account: 'engine-bot' });
+const stubEngine = (turn) => ({
+  engineMain: async (a) => { await turn(a.loop); return { code: 0, goOn: true, signal: null, paused: false }; },
+  pauseLinesOf: () => [], SIGNAL_CODES: { SIGINT: 130 }, STAY_UP: new Set(), retryPauseComment: () => [],
+});
+const LOGIN_LINE = 'not admitting new items: a worker could not log in on account personal; that item is tried again every cycle\n';
+
+test('AC2: while a login wait is open the picker admits no new item', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const make = (admitting) => loop.makePicker({ items: ITEMS, cooldown: new Map(), waited: new Set(), now: c.now, admitting });
+  assert.strictEqual(make(() => false).pick(() => true), null);
+  assert.deepStrictEqual(make(() => true).pick(() => true), { repo: 'acme/a', number: 1 });
+  assert.deepStrictEqual(make(undefined).pick(() => true), { repo: 'acme/a', number: 1 }, 'no gate handed in: every item is admitted');
+  let open = true;
+  const p = loop.makePicker({ items: ITEMS, cooldown: new Map(), waited: new Set(), now: c.now, admitting: () => !open });
+  assert.strictEqual(p.pick(() => true), null);
+  open = false;
+  assert.deepStrictEqual(p.pick(() => true), { repo: 'acme/a', number: 1 }, 'the gate is asked at every pick');
+});
+
+test('loginWaitOf reads the open login wait from waiting.json, and none after it ends', (t) => {
+  const w = loopWorld(t);
+  assert.strictEqual(loop.loginWaitOf(w.dir), null, 'no wait');
+  eventsModule.startWait({
+    dir: w.dir, scope: `setup:${W.SLUG}#8`, now: () => new Date(w.now), account: 'engine-bot',
+    event: { kind: 'waiting', repo: W.SLUG, item: 8, reason: 'setup', text: 'some other setup fault' },
+  });
+  assert.strictEqual(loop.loginWaitOf(w.dir), null, 'a setup wait with no login record');
+  startLoginWait(w);
+  assert.deepStrictEqual(loop.loginWaitOf(w.dir), { scope: `setup:${W.SLUG}#7`, repo: W.SLUG, account: 'personal', text: LOGIN_TEXT });
+  assert.strictEqual(endLoginWait(w), true);
+  assert.strictEqual(loop.loginWaitOf(w.dir), null, 'ended');
+  fs.writeFileSync(path.join(w.dir, 'waiting.json'), '{"setup:x#1":{"login":3,"event":{"repo":"x"}}}');
+  assert.strictEqual(loop.loginWaitOf(w.dir), null, 'a login that is no string');
+  fs.writeFileSync(path.join(w.dir, 'waiting.json'), 'not json');
+  assert.strictEqual(loop.loginWaitOf(w.dir), null, 'a damaged file');
+});
+
+test('a turn that ended in a login wait is tried again next cycle: no cooldown, no strike', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const strikes = new Map();
+  const picker = () => loop.makePicker({ items: ITEMS, cooldown, waited: new Set(), strikes, now: c.now });
+  const result = { end: 'waiting', reason: 'setup', taken: true };
+  // an earlier cooldown and strike are cleared, for a picked and for an unpicked item
+  const p = picker();
+  assert.deepStrictEqual(p.pick(() => true), { repo: 'acme/a', number: 1 });
+  cooldown.set('acme/a#1', c.ms + 1000); strikes.set('acme/a#1', 2);
+  p.ended({ repo: 'acme/a', number: 1, named: false }, { ...result, login: 'personal' });
+  assert.deepStrictEqual([p.cooling('acme/a#1'), strikes.has('acme/a#1'), cooldown.has('acme/a#1')], [false, false, false], 'picked');
+  cooldown.set('acme/b#3', c.ms + 1000); strikes.set('acme/b#3', 2);
+  picker().ended({ repo: 'acme/b', number: 3, named: false }, { ...result, login: 'personal' });
+  assert.deepStrictEqual([picker().cooling('acme/b#3'), strikes.has('acme/b#3'), cooldown.has('acme/b#3')], [false, false, false], 'unpicked');
+  // contrast: the same wait with no login on an unpicked item cools it, as before
+  picker().ended({ repo: 'acme/b', number: 3, named: false }, result);
+  assert.strictEqual(picker().cooling('acme/b#3'), true);
+  assert.strictEqual(strikes.get('acme/b#3'), 1);
+});
+
+test('Review Focus 6: a login wait in a repository the loop may not take this cycle does not stop admission', async (t) => {
+  const w = loopWorld(t, {}, [W.SLUG, OTHER]);
+  startLoginWait(w);
+  assert.strictEqual(loop.loginWaitOf(w.dir, (repo) => repo !== W.SLUG), null);
+  assert.strictEqual(loop.loginWaitOf(w.dir, (repo) => repo === W.SLUG).repo, W.SLUG);
+  // through the loop, on the hub: OTHER has no token this pass (left out of it), W.SLUG has one
+  const h = loopWorld(t, { hub: true }, [W.SLUG, OTHER]);
+  writeComToken(h.dir, W.SLUG, h.now);
+  startLoginWait(h, { repo: OTHER, item: 8 });
+  h.queue.push(edit());
+  const handed = [];
+  const c = loopCli(h, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine((lp) => { handed.push(lp.pick(() => true)); })), 130, textOf(c.out));
+  assert.deepStrictEqual(handed[0], { repo: W.SLUG, number: 7 }, textOf(c.out));
+  assert.ok(!c.out.some((l) => l.startsWith('not admitting')), 'a wait the loop may not act on stops nothing and says nothing');
+});
+
+test('AC2 through the loop: a second ready item is not admitted while the first waits on its login', async (t) => {
+  const w = loopWorld(t, {}, [W.SLUG, OTHER]);
+  w.issues.set(8, W.goodIssue({ number: 8, repo: OTHER }));
+  const handed = [];
+  let first = null;
+  const turns = [
+    (lp) => { // the first turn: an item is handed out, its turn ends in a login wait, and the next pick of the same turn is none
+      first = lp.pick(() => true);
+      handed.push(first);
+      startLoginWait(w, { repo: first.repo, item: first.number });
+      lp.ended({ ...first, named: false }, { end: 'waiting', reason: 'setup', login: 'personal', taken: true, text: LOGIN_TEXT });
+      handed.push(lp.pick(() => true));
+    },
+    (lp) => { handed.push(lp.pick(() => true)); },
+    (lp) => { handed.push(lp.pick(() => true)); },
+  ];
+  let turn = 0;
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n === 2) endLoginWait(w, { repo: first.repo, item: first.number });
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine((lp) => turns[turn++](lp))), 130, textOf(c.out));
+  assert.deepStrictEqual(handed.map((h) => h && `${h.repo}#${h.number}`), [`${first.repo}#${first.number}`, null, null, `${first.repo}#${first.number}`], textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l === LOGIN_LINE).length, 1, textOf(c.out));
+});
+
+test('Review Focus 4: a new loop process admits nothing while an earlier one\'s login wait is open', async (t) => {
+  const w = loopWorld(t);
+  startLoginWait(w);
+  const handed = [];
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine((lp) => { handed.push(lp.pick(() => true)); })), 130, textOf(c.out));
+  assert.deepStrictEqual(handed, [null, null], textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l === LOGIN_LINE).length, 1, textOf(c.out));
+});
