@@ -219,9 +219,11 @@ function excerptFrom(start, lines, tap) {
   return lines.slice(start, end).join('\n');
 }
 
-// Same name rules as plugin/bin/lib/verify/extract.js's testTree, whose
-// TAP_POINT_RE / TAP_OPEN_RE produce the path elements the adjudicator
-// records: byte-for-byte, never trimmed. Group 1 is the rest of the line.
+// Modelled on plugin/bin/lib/verify/extract.js's testTree (TAP_POINT_RE /
+// TAP_OPEN_RE), whose path elements the adjudicator records. These are
+// separate declarations and not identical: whitespace handling differs
+// (`-\s` and ` ?` here, ` - ` and `# Subtest: ` there). Names are kept
+// untrimmed. Group 1 is the rest of the line.
 const TAP_NOT_OK_RE = /^\s*not ok\b(?:\s+\d+)?(?:\s+-\s)?(.*)$/;
 const TAP_DIRECTIVE_RE = / # (?:SKIP|TODO)\b/i;
 const TAP_SUBTEST_RE = /^\s*# Subtest: ?(.*)$/;
