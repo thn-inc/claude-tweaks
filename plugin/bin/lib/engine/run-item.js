@@ -284,7 +284,7 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const due = startedAt + step.due * 1000;
   const picked = pick ? { account: pick.account } : {};
   const launchEnv = pick ? launchEnvFor(s.deps.env || process.env, pick) : s.deps.env; // before the started move: a throw here must start nothing
-  mv(s,{ worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
+  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
