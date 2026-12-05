@@ -93,6 +93,14 @@ test('#6621 AC1.1: a run with no flag, or with --out alone, runs the judged legs
   assert.equal(written.proven, false);
   assert.equal(written.realTestCommand, null);
   assert.deepEqual(reached.tests.map((t) => t.command), [ATTEMPTS_COMMAND]);
+
+  // The judged install leg's own lines still print beside it.
+  const installed = rig();
+  fakeInstaller(installed);
+  assert.equal(await run([], installed.deps), 0, installed.text());
+  assert.match(installed.text(), /^install command, registry proxy: 1 admitted, 2 refused$/m);
+  assert.equal(installed.lines.filter((l) => l === REAL_NOT_RUN).length, 1);
+  assert.deepEqual(installed.tests.map((t) => t.command), [ATTEMPTS_COMMAND, ATTEMPTS_COMMAND]);
 });
 
 test('#6621 AC2.1: --real clones and runs the card\'s tests.affected, reported under its own text', async () => {
@@ -175,7 +183,7 @@ All of these, and no other change to the file:
 3. `parseArgs(argv)`: the flags object gains `real: false`. `--real` takes no value and sets `flags.real = true` (handled beside `--real-only`, which stays as it is and does not set `real`). In the value-flag branch, every name but `out` also sets `flags.real = true`, with the comment `// Every flag but --out concerns the real affected command, and so asks for it.`
 4. `prove({ ... })`: add the parameter `real = false`. In the object the full run returns, `realTestCommand` is `real ? await realTestCommand() : null`. The early `if (realOnly) return { realOnly: true, realTestCommand: await realTestCommand() };` line does not change.
 5. `run()`: pass `real: flags.real` in the `prove({ ... })` call.
-6. `printRows(result, say)`: when `result.realTestCommand` is `null`, say `REAL_NOT_RUN` in place of the install line, the `real test command (...)` line and its summary and denial lines; the `not proven:` lines after them still print.
+6. `printRows(result, say)`: when `result.realTestCommand` is `null`, say `REAL_NOT_RUN` in place of the four things that read it: the `install (the given command): …` line (`real.install`), the `real test command (...)` line, and its summary and denial lines. Everything else prints as before: the two lines of the judged install leg above them (`the install leg did not run` and `install command, registry proxy: …`) and the `not proven:` lines after them.
 7. Header comment. Replace the usage line pair with:
 
 ```
@@ -248,7 +256,7 @@ Every replacement below is exact text. Change nothing else in these files (AC8.1
 
   - Replace the paragraph "Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted." with the same paragraph followed by a new one:
 
-    "With no flag, the proof runs the legs its verdict is judged on and nothing else. It does not run the repository's own tests."
+    "With no flag, the proof runs the legs its verdict is judged on and nothing else. It does not run the repository's own tests. That default run is what a change to the sandbox or to a launch needs."
 
   - Replace the bullet "- `--real-only`: skip the attempt legs and run only the real launches." with these three bullets, in this order:
 
