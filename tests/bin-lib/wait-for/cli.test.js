@@ -21,7 +21,6 @@ let restoreGhCache = null;
 before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
 after(() => { if (restoreGhCache) restoreGhCache(); });
 
-
 const T = Date.parse('2026-11-16T00:00:00Z');
 const SID = 'sess-1';
 const ENV = { CLAUDE_CODE_SESSION_ID: SID };

@@ -16,7 +16,6 @@ let restoreGhCache = null;
 before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
 after(() => { if (restoreGhCache) restoreGhCache(); });
 
-
 const HEAD = 'c'.repeat(40);
 // #3468: the settle window reads the clock and the PR's createdAt. Ordinary fixtures model a PR created
 // long before the injected clock, so the window is closed and each keeps testing what it tested.
@@ -476,24 +475,17 @@ test('#6658: with the cache on, the base reads share one getter and the second r
     [`${BASE_SHA}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'test', status: 'completed', conclusion: 'failure' }] },
     [`${BASE_SHA}/status?per_page=100`]: { state: 'failure', total_count: 0, statuses: [] },
   };
-  const base = (extra) => {
-    const f = redWithBase(['test'], ['test']);
-    const plain = f.over.gh;
-    return { f, gh: (args) => {
-      if (args[0] === 'api' && args[1] === '-i') {
-        seen.push(args);
-        const tail = args[args.length - 1].replace('repos/{owner}/{repo}/commits/', '');
-        const inm = args.indexOf('-H') !== -1;
-        if (inm) throw Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "x"\r\n\r\n', stderr: 'gh: HTTP 304\n' });
-        return ok(`W/"${tail}"`, bodies[tail]);
-      }
-      return plain(args);
-    }, ...extra };
-  };
   for (const pass of [1, 2]) {
     const { main, runDir } = fixture({ pr: { number: 7 } });
-    const b = base();
-    const h = makeDeps(main, { ...b.f.over, gh: b.gh, ghCache });
+    const f = redWithBase(['test'], ['test']);
+    const gh = (args) => {
+      if (args[0] !== 'api' || args[1] !== '-i') return f.over.gh(args);
+      seen.push(args);
+      if (args.includes('-H')) throw Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "x"\r\n\r\n', stderr: 'gh: HTTP 304\n' });
+      const tail = args[args.length - 1].replace('repos/{owner}/{repo}/commits/', '');
+      return ok(`W/"${tail}"`, bodies[tail]);
+    };
+    const h = makeDeps(main, { ...f.over, gh, ghCache });
     assert.equal(run(['--run', runDir], h.deps), 0);
     assert.equal(h.json().state, 'inherited-red', `pass ${pass}`);
   }

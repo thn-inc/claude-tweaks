@@ -308,3 +308,16 @@ test('a 304 hit refreshes its entry, so a prune evicts an older-touched entry in
   assert.equal(readEntry(dir, 'conditional', key).body, '{"n":1}');
   assert.equal(readEntry(dir, 'conditional', 'cold'), null);
 });
+
+test('#6658: a non-304 error thrown under -i is rethrown with its stdout reduced to the body', async () => {
+  const body = '{"message":"Not Found","status":"404"}';
+  const failing = () => Object.assign(new Error('Command failed: gh api'), {
+    status: 1, stderr: 'gh: Not Found (HTTP 404)\n', stdout: `HTTP/2.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n${body}`,
+  });
+  const g = getter();
+  const run = () => { throw failing(); };
+  assert.throws(() => g.get(PATH, run), (e) => e.stdout === body && e.status === 1 && e.stderr === 'gh: Not Found (HTTP 404)\n' && /Command failed/.test(e.message));
+  await assert.rejects(g.getAsync(PATH, async () => { throw failing(); }), (e) => e.stdout === body && e.status === 1);
+  const bare = Object.assign(new Error('boom'), { stdout: 'no preamble' });
+  assert.throws(() => g.get(PATH, () => { throw bare; }), (e) => e === bare && e.stdout === 'no preamble');
+});

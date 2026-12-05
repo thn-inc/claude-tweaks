@@ -110,6 +110,17 @@ function splitResponse(stdout) {
   return { status: m ? Number(m[1]) : 0, headers, body };
 }
 
+// A non-304 error thrown under `-i` carries the status line and headers ahead of the body in its
+// stdout; callers parse that stdout as the body (a 404's JSON), so hand them the body only, as
+// without `-i`. Best effort: a non-string or preamble-less stdout is left as is, and the error is
+// otherwise untouched (status, stderr, message).
+function bodyOnlyError(err) {
+  try {
+    if (err && typeof err.stdout === 'string' && STATUS_LINE.test(err.stdout)) err.stdout = splitResponse(err.stdout).body;
+  } catch { /* leave the error as thrown */ }
+  return err;
+}
+
 function validEntry(entry) {
   return entry && typeof entry.etag === 'string' && entry.etag && typeof entry.body === 'string' ? entry : null;
 }
@@ -166,7 +177,13 @@ function conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now 
         else if (hitBody(answer) !== null) return answer.body;
       } catch { /* fall through */ }
     }
-    return settle(req, apiPath, tolerateNotModified(run)(req.args));
+    let stdout;
+    try {
+      stdout = tolerateNotModified(run)(req.args);
+    } catch (err) {
+      throw bodyOnlyError(err);
+    }
+    return settle(req, apiPath, stdout);
   }
 
   async function getAsync(apiPath, run) {
@@ -178,7 +195,13 @@ function conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now 
         if (body !== null) return body;
       } catch { /* fall through */ }
     }
-    return settle(req, apiPath, await tolerateNotModified(run)(req.args));
+    let stdout;
+    try {
+      stdout = await tolerateNotModified(run)(req.args);
+    } catch (err) {
+      throw bodyOnlyError(err);
+    }
+    return settle(req, apiPath, stdout);
   }
 
   return { enabled, get, getAsync };

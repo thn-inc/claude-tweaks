@@ -204,6 +204,26 @@ test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 3
   assert.deepEqual(seen[1], ['api', '-i', '-H', 'If-None-Match: W/"r1"', url]);
 });
 
+test('#6658: a 404 on the workflows listing through an enabled getter still reads as no workflows after the commit read', () => {
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const seen = [];
+  const gh = (args) => {
+    if (args[1] === 'graphql') return timelineBody([{ createdAt: READY }]);
+    seen.push(args);
+    const url = args[args.length - 1];
+    if (url.includes('/contents/')) {
+      throw Object.assign(new Error('Command failed: gh api'), { status: 1, stderr: 'gh: Not Found (HTTP 404)\n', stdout: `HTTP/2.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ message: 'Not Found', status: '404' })}` });
+    }
+    if (url.includes('/git/commits/')) return `HTTP/2.0 200 OK\r\nEtag: W/"c"\r\n\r\n${JSON.stringify({ sha: SHA })}`;
+    throw new Error('unexpected ' + args.join(' '));
+  };
+  const h = harness({ git: (calls) => throwingGit(calls) });
+  const read = readReadyRun({ ...h.deps, gh, ghCache }, ARGS);
+  assert.deepEqual(read, { readySince: READY, workflows: [], headRuns: [] });
+  assert.equal(seen.length, 2);
+  assert.match(seen[1][seen[1].length - 1], new RegExp(`/git/commits/${SHA}$`));
+});
+
 test('readReadyRun: the runs read is a GET path with head_sha and per_page=100 and no -f/-F', () => {
   const h = harness({ files: { [CI]: DRAFT_SKIP_READY } });
   readReadyRun(h.deps, ARGS);
