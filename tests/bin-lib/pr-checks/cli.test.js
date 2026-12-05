@@ -500,7 +500,7 @@ function redWithBase(prFailing, baseFailing, over = {}) {
     calls.push(args);
     if (args[0] === 'pr') return JSON.stringify({ headRefOid: HEAD, statusCheckRollup: prFailing.map((n) => ({ __typename: 'CheckRun', name: n, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://ci.example/${n}` })) });
     if (args[0] === 'run' && args[3] === HEAD) return '[]';
-    if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/main') return JSON.stringify({ sha: BASE_SHA });
+    if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/git/ref/heads/main') return JSON.stringify({ ref: 'refs/heads/main', object: { sha: BASE_SHA, type: 'commit' } });
     if (args[0] === 'api' && args[1] === `repos/{owner}/{repo}/commits/${BASE_SHA}/check-runs?per_page=100`) return JSON.stringify({ total_count: baseFailing.length, check_runs: baseFailing.map((n) => ({ name: n, status: 'completed', conclusion: 'failure' })) });
     if (args[0] === 'api' && args[1] === `repos/{owner}/{repo}/commits/${BASE_SHA}/status?per_page=100`) return JSON.stringify({ state: 'failure', total_count: 0, statuses: [] });
     if (args[0] === 'run' && args[3] === BASE_SHA) return '[]';
@@ -553,13 +553,13 @@ test('an unresolvable integration branch is plain red and makes no base-tip read
   }
 });
 
-test('#6658: the base tip read is a plain commits/{ref} GET (no --jq) whose .sha is taken in JS', () => {
+test('#6658: the base tip read is a plain git/ref/heads/{ref} GET (no --jq) whose .object.sha is taken in JS', () => {
   const { main, runDir } = fixture({ pr: { number: 7 } });
   const f = redWithBase(['test'], ['test']);
   const h = makeDeps(main, f.over);
   assert.equal(run(['--run', runDir], h.deps), 0);
   assert.equal(h.json().state, 'inherited-red');
-  assert.deepEqual(f.calls.find((a) => a[1] === 'repos/{owner}/{repo}/commits/main'), ['api', 'repos/{owner}/{repo}/commits/main']);
+  assert.deepEqual(f.calls.find((a) => a[1] === 'repos/{owner}/{repo}/git/ref/heads/main'), ['api', 'repos/{owner}/{repo}/git/ref/heads/main']);
 });
 
 test('#6658: with the cache on, the PR, rollup, head-run and base reads share one getter and the second run sends If-None-Match on each', () => {
@@ -587,7 +587,7 @@ test('#6658: with the cache on, the PR, rollup, head-run and base reads share on
     `repos/{owner}/{repo}/commits/${HEAD}/check-runs?per_page=100`,
     `repos/{owner}/{repo}/commits/${HEAD}/status?per_page=100`,
     `repos/{owner}/{repo}/actions/runs?head_sha=${HEAD}&per_page=100`,
-    'repos/{owner}/{repo}/commits/main',
+    'repos/{owner}/{repo}/git/ref/heads/main',
     `repos/{owner}/{repo}/commits/${BASE_SHA}/check-runs?per_page=100`,
     `repos/{owner}/{repo}/commits/${BASE_SHA}/status?per_page=100`,
     `repos/{owner}/{repo}/actions/runs?head_sha=${BASE_SHA}&per_page=100`,
@@ -617,11 +617,23 @@ test('#6658: a truncated head check-runs or status page is read-failed, never a 
 test('a non-sha base response is plain red and skips the check-runs read', () => {
   const { main, runDir } = fixture({ pr: { number: 7 } });
   const f = redWithBase(['test'], ['test']);
-  const h = makeDeps(main, { ...f.over, gh: (args) => (args[1] === 'repos/{owner}/{repo}/commits/main' ? 'Not Found\n' : f.over.gh(args)) });
+  const h = makeDeps(main, { ...f.over, gh: (args) => (args[1] === 'repos/{owner}/{repo}/git/ref/heads/main' ? 'Not Found\n' : f.over.gh(args)) });
   assert.equal(run(['--run', runDir], h.deps), 0);
   assert.equal(h.json().state, 'red');
   assert.match(h.json().baseReason, /base sha unreadable/);
   assert.equal(f.calls.some((a) => String(a[1]).includes('/check-runs')), false);
+});
+
+test('M4: a JSON ref answer with no object.sha (a commit object\'s top-level sha does not count) is base sha unreadable', () => {
+  for (const body of [{ sha: BASE_SHA }, { ref: 'refs/heads/main', object: {} }, [{ object: { sha: BASE_SHA } }]]) {
+    const { main, runDir } = fixture({ pr: { number: 7 } });
+    const f = redWithBase(['test'], ['test']);
+    const h = makeDeps(main, { ...f.over, gh: (args) => (args[1] === 'repos/{owner}/{repo}/git/ref/heads/main' ? JSON.stringify(body) : f.over.gh(args)) });
+    assert.equal(run(['--run', runDir], h.deps), 0);
+    assert.equal(h.json().state, 'red', JSON.stringify(body));
+    assert.match(h.json().baseReason, /base sha unreadable/);
+    assert.equal(f.calls.some((a) => String(a[1]).includes('/check-runs')), false);
+  }
 });
 
 test('green, pending and stale verdicts never read the base tip', () => {
@@ -648,7 +660,7 @@ test('the PR\'s own baseRefName is the comparison base, not the resolver branch'
     integrationBranch: () => 'main',
     gh: (args) => {
       if (args[0] === 'pr') return JSON.stringify({ headRefOid: HEAD, baseRefName: 'dev', statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/test' }] });
-      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/dev') { f.calls.push(args); return JSON.stringify({ sha: BASE_SHA }); }
+      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/git/ref/heads/dev') { f.calls.push(args); return JSON.stringify({ ref: 'refs/heads/dev', object: { sha: BASE_SHA, type: 'commit' } }); }
       return f.over.gh(args);
     },
   });
@@ -656,8 +668,8 @@ test('the PR\'s own baseRefName is the comparison base, not the resolver branch'
   const j = h.json();
   assert.equal(j.state, 'inherited-red');
   assert.equal(j.baseBranch, 'dev');
-  assert.equal(f.calls.some((a) => a[1] === 'repos/{owner}/{repo}/commits/dev'), true);
-  assert.equal(f.calls.some((a) => a[1] === 'repos/{owner}/{repo}/commits/main'), false);
+  assert.equal(f.calls.some((a) => a[1] === 'repos/{owner}/{repo}/git/ref/heads/dev'), true);
+  assert.equal(f.calls.some((a) => a[1] === 'repos/{owner}/{repo}/git/ref/heads/main'), false);
 });
 
 test('with no baseRefName the integration-branch resolver is the fallback base', () => {
@@ -732,13 +744,13 @@ test('a base ref name with URL-significant characters is encoded per segment in 
     ...f.over,
     gh: (args) => {
       if (args[0] === 'pr') return JSON.stringify({ headRefOid: HEAD, baseRefName: 'release/v1#x', statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/test' }] });
-      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/release/v1%23x') { f.calls.push(args); return JSON.stringify({ sha: BASE_SHA }); }
+      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/git/ref/heads/release/v1%23x') { f.calls.push(args); return JSON.stringify({ ref: 'refs/heads/release/v1#x', object: { sha: BASE_SHA, type: 'commit' } }); }
       return f.over.gh(args);
     },
   });
   assert.equal(run(['--run', runDir], h.deps), 0);
   assert.equal(h.json().state, 'inherited-red');
-  assert.equal(f.calls.some((a) => a[1] === 'repos/{owner}/{repo}/commits/release/v1%23x'), true);
+  assert.equal(f.calls.some((a) => a[1] === 'repos/{owner}/{repo}/git/ref/heads/release/v1%23x'), true);
 });
 
 test('a workflow failing at the base tip only as a run row is inherited; a superseded failed run is not', () => {

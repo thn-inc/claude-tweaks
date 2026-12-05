@@ -141,11 +141,13 @@ function readBase(deps, repoRoot, prBase) {
   let sha = null;
   try {
     // A ref name may legally carry `#` or `%`; encode each path segment so the tip read cannot resolve another branch.
+    // The ref read (a few hundred bytes), not `commits/{ref}`, whose answer carries every file and patch.
     const refPath = branch.split('/').map(encodeURIComponent).join('/');
-    const raw = String(deps.ghCache.get(`repos/{owner}/{repo}/commits/${refPath}`, deps.gh));
+    const raw = String(deps.ghCache.get(`repos/{owner}/{repo}/git/ref/heads/${refPath}`, deps.gh));
     let tip = null;
     try { tip = JSON.parse(raw); } catch { /* not JSON: reported below as an unreadable sha */ }
-    const out = tip && typeof tip.sha === 'string' ? tip.sha.trim() : raw.trim();
+    const obj = tip && typeof tip === 'object' ? tip.object : null;
+    const out = obj && typeof obj.sha === 'string' ? obj.sha.trim() : raw.trim();
     if (!/^[0-9a-f]{40}$/.test(out)) return { branch, sha: null, reason: `base sha unreadable: ${out.slice(0, 200)}` };
     sha = out;
     const checkRunsPage = JSON.parse(deps.ghCache.get(`repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, deps.gh));
