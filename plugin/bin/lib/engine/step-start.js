@@ -46,13 +46,15 @@ function takeStart(s) {
 
 // The working copy at the checkpoint's commit, else rebuilt (from the pushed branch, or at the base when nothing was
 // pushed). A commit that was under way may have moved HEAD already: finishCommit settles that one.
-function ensureCopy(s, cp) {
+// `routine`: the caller moved HEAD itself (a base run's detached checkout) and is putting it back, so the "put back" line,
+// which tells a person a recovery happened, is not said; a real recovery (a clone again, leftovers) still is.
+function ensureCopy(s, cp, { routine = false } = {}) {
   let head = null;
   try { head = workspace.headAt(at(s)); } catch { /* no working copy, or a damaged one */ }
   if (head === cp.commit || (cp.committing && head !== null)) return;
   const baseRef = s.github.defaultBranch(s.slug);
   const r = workspace.restoreTo({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, branch: cp.branch, commit: cp.commit, pushed: cp.pushed, base: cp.base, baseRef });
-  s.say(`the working copy was ${r.cloned ? 'cloned again' : 'put back'} at ${r.commit.slice(0, 7)}`);
+  if (r.cloned || !routine) s.say(`the working copy was ${r.cloned ? 'cloned again' : 'put back'} at ${r.commit.slice(0, 7)}`);
   if (r.leftover) s.say(`${r.leftover.length} earlier working copy folder(s) could not be deleted; the next start tries again`);
   if (r.commit !== cp.commit) throw new SetupFault(`the checkpoint's commit ${cp.commit.slice(0, 7)} was never pushed and is gone with the working copy`);
 }

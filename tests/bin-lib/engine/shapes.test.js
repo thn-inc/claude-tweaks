@@ -689,6 +689,15 @@ test('a project card value keeps inner blanks and drops trailing ones', () => {
   assert.strictEqual(parseProjectCard('k: a   # note\n').k, 'a');
 });
 
+test('project card: tests.baseline is optional and must be a string', () => {
+  const card = (baseline) => { const c = copy(PROJECT_CARD); c.tests.baseline = baseline; return c; };
+  assert.strictEqual(validateProjectCard(copy(PROJECT_CARD)).ok, true);
+  assert.strictEqual(validateProjectCard(card('npm test -- --full')).ok, true);
+  const bad = validateProjectCard(card(5));
+  assert.strictEqual(bad.ok, false);
+  assert.deepStrictEqual(bad.errors, ['tests.baseline must be a string']);
+});
+
 test('a project card with engine true or a bad date fails', () => {
   const card = (patch) => ({ ...copy(PROJECT_CARD), ...patch });
   for (const engine of ['yes', 'true', 'On', true, 1]) assert.strictEqual(validateProjectCard(card({ engine })).ok, false, String(engine));
@@ -704,6 +713,19 @@ test('a project card with engine true or a bad date fails', () => {
   assert.strictEqual(validateProjectCard(card({ conventions: [{ paths: 'a' }] })).ok, false);
   assert.strictEqual(validateProjectCard(card({ conventions: 'x' })).ok, false);
   assert.strictEqual(validateProjectCard(card({ guarded: [], screens: [] })).ok, true);
+});
+
+test('tests.install is optional and, when present, must be a string', () => {
+  const card = (install) => {
+    const c = copy(PROJECT_CARD);
+    if (install !== undefined) c.tests.install = install;
+    return c;
+  };
+  assert.deepStrictEqual(validateProjectCard(card()), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateProjectCard(card('pnpm install --frozen-lockfile')), { ok: true, errors: [] });
+  const bad = validateProjectCard(card(1));
+  assert.strictEqual(bad.ok, false);
+  assert.ok(bad.errors.includes('tests.install must be a string'), bad.errors.join('; '));
 });
 
 test('STEPS: every step the engine names is one of the process data', () => {

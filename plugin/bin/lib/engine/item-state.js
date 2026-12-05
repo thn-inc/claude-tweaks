@@ -127,6 +127,13 @@ function endWaits(s, ...names) {
   for (const n of names) events.endWait({ dir: s.dir, scope: scopeOf(s, n), now: s.ctx.now, account: s.account });
 }
 
+// The room the text keeps beside a suffix of the audience's own spelling (the printed line keeps real paths, so its suffix can be
+// longer than the 300): 300 less the suffix, never under TEXT_FLOOR. A negative room made collapse cut from the wrong end, and a
+// longer path must never leave less of the text; 200 is collapse's own default and holds the sentence and a first failing line
+// (the printed line's final 300 cut in s.say then trims the tail of the suffix: a caller puts what must survive, a path, first).
+const TEXT_FLOOR = 200;
+const roomFor = (suffix) => Math.max(300 - suffix.length, TEXT_FLOOR);
+
 // One `waiting` event per start of a wait (events.startWait), one printed line, and the run's result. `reason` is one of the
 // vocabulary's; `scope` says whose wait it is: the machine's (no allowance), the repository's (questions, a fault of its
 // setup) or the item's (tokens, a fault of the item's step). `where` is the step it waits at.
@@ -136,18 +143,28 @@ function endWaits(s, ...names) {
 // `suffix` ends the text after the cut (a push's own reason may be long): the words that say where the way out is written.
 // `cause` and `agent` go on the event when given (a credential wait: which credential, and cc-router's agent's word);
 // `record` goes beside the event in waiting.json (events.startWait). `account`, the picked one, replaces the engine's on the event.
-function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account } = {}) {
+// `replace`: startWait keeps an open wait of the same reason and cause as it is, so an open wait of the scope whose text or step
+// differs is ended first and the new one written in its place (a new red base, a refused push; #6572); the same wait writes nothing.
+function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account, replace = false } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
-  const room = 300 - suffix.length;
-  const one = collapse(s.scrub(text), room) + suffix;
+  const eventSuffix = s.scrub(suffix); // the suffix may name a path of this machine too (#6572)
+  const one = collapse(s.scrub(text), roomFor(eventSuffix)) + eventSuffix;
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const causeField = cause !== undefined ? { cause } : {};
   const agentField = agent !== undefined ? { agent } : {};
   const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
+  if (replace) {
+    const open = events.readWaiting(s.dir)[scopeOf(s, mine)];
+    const here = where || {};
+    if (open && open.event && (open.event.text !== one || open.event.station !== here.station || open.event.step !== here.step)) endWaits(s, mine);
+  }
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, ...accountField, text: one }, now: s.ctx.now, account: s.account, record });
   // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
-  if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
+  if (wrote.written || wrote.healed || !s.deps.quietWaits) {
+    const saidSuffix = s.sayScrub(suffix);
+    s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), roomFor(saidSuffix))}${saidSuffix}`);
+  }
   return { end: 'waiting', reason, ...causeField, text: one, taken };
 }
 

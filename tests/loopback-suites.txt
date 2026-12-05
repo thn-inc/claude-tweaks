@@ -26,3 +26,6 @@ tests/init-port-isolation-conformance.test.js
 
 # listens via plugin/bin/lib/hooks/session-start.js -> plugin/bin/lib/ports/probe.js — the session-start hook's ports line comes from the port probe, which cannot bind
 tests/hooks-event-env.test.js
+
+# listens via plugin/bin/lib/engine/registry-proxy.js — http.createServer().listen on 127.0.0.1
+tests/bin-lib/engine/registry-proxy.test.js
