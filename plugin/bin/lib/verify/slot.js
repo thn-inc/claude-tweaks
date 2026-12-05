@@ -1,10 +1,12 @@
 // plugin/bin/lib/verify/slot.js — verify.js's machine-wide suite slot (#5119):
-// pure helpers for how many slots a project's runs may hold at once, which lane
-// a run queues in and how many test workers one slot may use, plus holdSlot,
-// which takes and holds one. The lock itself lives in plugin/bin/lib/suite-slot.js.
+// pure helpers for how many slots a project's runs may hold at once, which of the
+// three lanes (full, subset, quick — #5761) a run queues in and how many test
+// workers one slot may use, plus holdSlot, which takes and holds one and writes its
+// wait-log lines. The lock and the log live in plugin/bin/lib/suite-slot.js.
 'use strict';
 
 const os = require('os');
+const path = require('path');
 const {
   acquireSlot, releaseSlot, isPidAlive, ensureOwnDir, slotLane, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
 } = require('../suite-slot');
@@ -40,12 +42,15 @@ function resolveSuiteSlots({ declared, flag }) {
 
 // The lane follows the commands that run, not the selection mode: no local
 // check means nothing to queue for (null); a run whose local checks include a
-// full-suite command takes the 'full' lane; any other run queues as 'subset'.
+// full-suite command takes the 'full' lane; a run whose every local check is
+// quick takes the 'quick' lane (#5761); any other run queues as 'subset'.
 // The caller computes fullSuiteRuns (excluding declared suites listed in
-// subsetLaneSuites, #5368).
-function chooseLane({ localCheckCount, fullSuiteRuns }) {
+// subsetLaneSuites, #5368) and quick (every local check a listed suite running
+// its declared command, or the impact subset of at most QUICK_MAX_FILES files).
+function chooseLane({ localCheckCount, fullSuiteRuns, quick = false }) {
   if (localCheckCount === 0) return null;
-  return fullSuiteRuns ? 'full' : 'subset';
+  if (fullSuiteRuns) return 'full';
+  return quick ? 'quick' : 'subset';
 }
 
 // Test-worker cap per slot: half the cores split across the slots, at least 1.
@@ -53,8 +58,12 @@ function workerCap(cores, slots) {
   return Math.max(1, Math.floor(cores / (2 * slots)));
 }
 
-// Takes one of `slots` machine-wide suite slots in `lane` ('full' or 'subset') and holds it until
-// release(). Returns null, touching nothing, when there is nothing to queue for (`lane` null) or a
+// Takes one of `slots` machine-wide suite slots in `lane` ('full', 'subset' or 'quick') and holds it
+// until release(). The same `slots` count applies in every lane (verify.js ignores the CT_TEST_*
+// count knobs). The hold writes its queued/acquired/released lines to the wait log in
+// `<slot base>/waits`, with `files` (the run's file count, or null when unknown) and tool
+// `verify.js`; a log failure is reported once through `log` and never fails the hold.
+// Returns null, touching nothing (no lock, no log line), when there is nothing to queue for (`lane` null) or a
 // parent already holds a slot for this process tree (CT_TEST_SUITE_SLOT_HELD=1), so a nested
 // verify.js or run-tests.js never waits on its own parent. While held, every child inherits
 // CT_TEST_SUITE_SLOT_HELD=1 and a CT_TEST_WORKERS cap (a value the caller set wins); release
@@ -67,7 +76,7 @@ function workerCap(cores, slots) {
 // SlotUnavailableError. `cores` defaults to the core count, read only once a slot is held, from
 // `osImpl.availableParallelism()`, or `osImpl.cpus().length` on a Node without it (before 18.14).
 function holdSlot({
-  lane, slots, source, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
+  lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
   cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,
   sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   log = (l) => process.stderr.write(`${l}\n`), proc = process,
@@ -75,12 +84,15 @@ function holdSlot({
   if (env.CT_TEST_SUITE_SLOT_HELD === '1' || lane === null) return null;
   const base = defaultSlotBase(env, tmpdir);
   const startedMs = now();
+  const waitLog = {
+    dir: path.join(base, 'waits'), lane, files, pattern: false, tool: 'verify.js', warn: log,
+  };
   let lockPath;
   try {
     ensureOwnDir(base, SLOT_DIR_VAR);
     lockPath = acquireSlot({
-      dir: slotLane(base, lane === 'subset').dir, slots, pid, cwd, isAlive, now, sleep, log,
-      label: `verify.js [${lane} lane]`, hint: slotHint(source),
+      dir: slotLane(base, lane).dir, slots, pid, cwd, isAlive, now, sleep, log,
+      label: `verify.js [${lane} lane]`, hint: slotHint(source), waitLog,
     });
   } catch (err) {
     throw new SlotUnavailableError(String((err && err.message) || err));
@@ -95,7 +107,7 @@ function holdSlot({
   const release = () => {
     if (released) return;
     released = true;
-    releaseSlot(lockPath, pid);
+    releaseSlot(lockPath, pid, { waitLog, now });
     for (const [key, value] of Object.entries(prior)) {
       if (value === undefined) delete env[key];
       else env[key] = value;
