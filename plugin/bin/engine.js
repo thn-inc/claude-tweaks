@@ -130,6 +130,8 @@ const realDeps = {
   // left to the launcher's own defaults: the real worker, the real test runner and the real process seams
   launchWorker: undefined,
   runTestCommand: undefined,
+  runInstallCommand: undefined,
+  openPackages: undefined,
   workerDeps: undefined,
 };
 
@@ -167,7 +169,7 @@ async function once(args, deps) {
 
   const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
   const boot = bootNow === undefined ? null : bootNow;
-  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now });
+  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now, accounts: accountPick.accountsOf(deps.picker) });
   let held;
   try {
     held = take();
@@ -374,7 +376,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       },
       deps: {
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
-        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn, picker: deps.picker || null,
+        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn, picker: deps.picker || null,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
         beforeStep: (s, cp) => beforeStep(dir, s, cp, loop && loop.halt),
       },
@@ -540,7 +542,9 @@ async function checkVerb(args, deps) {
   }
   if (number !== null) {
     const proc = shapes.loadProcess();
-    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !deps.picker });
+    // the running engine's recorded choice of how it picks accounts wins over this terminal's own picker (#6561)
+    const recorded = liveness.engineRunning({ dir, bootId: bootOrNull(deps), alive: deps.alive }).accounts;
+    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !(recorded ? recorded.picked : Boolean(deps.picker)) });
     for (const line of result.lines) out(line);
     return result.code;
   }

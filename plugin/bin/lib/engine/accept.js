@@ -31,7 +31,7 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -337,8 +337,10 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 // ---- wait ----
 
 // A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a
-// held item's: a reply to each /answer that cannot be carried out, the first answer wins, the later ones of the read are
-// told it was answered), then v6's verdict labels, and only then `accept:pending` put back when it was taken off by hand:
+// held item's: a reply to each /answer that cannot be carried out, the newest usable answer of the read carried out, each
+// older one told a later answer replaced it, and any answer after one a kill cut off told it was answered, or read on the
+// next pass when that one's re-run is refused), then v6's
+// verdict labels, and only then `accept:pending` put back when it was taken off by hand:
 // an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
 // is written; no clock is read and nothing accepts by silence.
 async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
@@ -348,34 +350,43 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   const reply = replier(s, all, mine, ASK);
   const { offers } = cp.question;
   let seen = null;
-  for (let i = 0; i < batch.length; i++) {
-    const c = batch[i];
+  const found = []; // the read's answers, oldest first: the newest is carried out
+  for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
     if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
-    else if (parsed.kind === 'answer') {
-      if (await stopped(s.signal)) return interruptedEnd(s);
-      // its one reply is the end's closing comment; a later answer is told it was answered (answers.lateAnswers) once the
-      // decided move puts `lastAnswer` at this one
-      const later = () => { for (const l of batch.slice(i + 1)) if (parseAnswer(l.body, offers).kind !== 'none') reply(`c${l.id}`, REPLY.already); };
-      if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, later });
-      const replied = () => {
-        reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
-        later();
-      };
-      // past the newest comment of the read: the later answers in it were replied to as "already answered" by replied()
-      const id = batch[batch.length - 1].id;
-      if (parsed.word === 'change') {
-        const refuse = (text) => reply(`c${c.id}`, text);
-        // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
-        // count and any take-out record all come from it, and the trip back rewrites the item from it
-        return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });
-      }
-      return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
-    }
+    else if (parsed.kind === 'answer') { found.push({ c, parsed }); continue; }
     seen = c.id;
+  }
+  if (found.length > 0) {
+    if (await stopped(s.signal)) return interruptedEnd(s);
+    // the newest answer, unless a kill cut off one already being carried out: that one keeps its reply and is carried out again
+    const again = interruptedCarry(s, all, mine, found.map((f) => f.c), [REPLY_ACCEPT.accepted(s.number)]);
+    const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
+    const { c, parsed } = found[at];
+    // its one reply is the end's closing comment
+    const { superseded, already } = otherReplies(reply, found, at);
+    // a take-out answers the question on both of its paths: the revert cut, or the question asked once more, whose id is
+    // past every answer of this read, so none of them is read again
+    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, others: () => { superseded(); already(); } });
+    const replied = () => {
+      reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
+      superseded();
+      already();
+    };
+    // past the newest comment of the read, for replied(): the other answers in it were replied to by it
+    const id = batch[batch.length - 1].id;
+    if (parsed.word === 'change') {
+      // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them
+      // next; an interrupted carry's refusal takes its own key, beside the carried reply already under `c{id}`
+      const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
+      // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
+      // count and any take-out record all come from it, and the trip back rewrites the item from it
+      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });
+    }
+    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
   }
   if (seen !== null) put(s, { lastAnswer: seen });
   const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, mine);

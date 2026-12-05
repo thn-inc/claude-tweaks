@@ -179,7 +179,39 @@ node tools/engine-sandbox-proof.js
 
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
+The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags aim it at a repository:
+
+- `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
+- `--ref {commit}`: the commit to clone; default the source's HEAD.
+- `--install {command}`: the install command to run before `--affected`, as a card's `tests.install` would.
+- `--real-only`: skip the attempt legs and run only the real launches.
+
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
+
+## A repository's dependencies
+
+A test command runs in a sandbox with no network, so a repository whose tests need installed packages must say how to install them. Set `tests.install` in `.claude-tweaks/project-card.yml` to a frozen-lockfile install:
+
+```
+tests:
+  install: pnpm install --frozen-lockfile
+```
+
+For a workspace in a subdirectory, use `pnpm -C {dir} install --frozen-lockfile`. The value takes the character rule of `tests.affected` (`docs/engine-files.md`).
+
+The Test step runs the install on the committed tree, before the test command. It then restores the tree again, so a tracked file the install edited does not reach the test, and runs the test command with the package manager home the install used readable and `PNPM_HOME` set. The package store and that home are made for each Test step, in `<item workers folder>/test-packages-<hex>/{store,home}`, and removed after the test command; nothing is shared between steps or items, so each dependency-backed Test step installs cold. Measured on Dispatch, that is 24 to 25 seconds per dependency-backed Test step, against 6 to 18 seconds with a shared store. An install that fails or cannot start is a setup wait with one line, never a test failure. A stopped install is interrupted. An install that moves HEAD or the index is a `tree-moved` fault, the same as a test command that moves them, and the item stays at its checkpoint.
+
+What the repository owes:
+
+- **Pin the package manager** with `packageManager` in `package.json`. The install fetches the pinned version through the registry into the Test step's own package manager home (`<item workers folder>/test-packages-<hex>/home/`), beside its package store (`.../store/`). Neither is the user's own.
+- **Keep every package on the npm registry.** The install runs behind a proxy on 127.0.0.1 that admits `registry.npmjs.org:443` and nothing else; any other host, and plain HTTP, is refused with a 403. A package that downloads a binary from another host in its build script fails the install.
+- **Expect build scripts to run.** They run inside the install sandbox: the test profile, plus writes to the step's package store and home and to pnpm's three `/private/tmp/pnpm-*-{uid}` folders, and outbound to the proxy's port alone.
+
+Two residuals follow from that sandbox, and the proof does not remove them. First, the three `/private/tmp` folders are fixed whatever `TMPDIR` is. The install sandbox may create, remove and replace entries in them, links included, and every pnpm the user runs, unsandboxed, uses those same folders. What that does to the user's own pnpm beyond holding its locks (a denial of service) was not probed. On 2026-12-04 the folders held only empty `.lock` files (`pnpm-store-operation-locks-<uid>`), and `pnpm-dir-locks-<uid>` and `pnpm-modules-swaps-<uid>` were empty between operations. Second, the registry serves whatever a lockfile names, so a lockfile is trusted as the repository's own.
+
+The store and home are per Test step because a shared pair can be altered by a build script in a way pnpm does not detect. Measured on 2026-12-04 with pnpm 12.21.0: changing a file under the store's `v11/files/` was detected (pnpm refetched it); changing the same package's copy under `v11/dir-clone-cache/` was not (a fresh clone's `node_modules` got the altered file); and changing the pinned pnpm's own files under the package manager home was not (pnpm does not verify its own copy, and every later install and test command runs it).
+
+Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Run the install leg of the sandbox proof above against a repository before relying on one.
 
 ## The account each worker runs under
 
@@ -191,7 +223,7 @@ The engine looks for `cc-router` once, at its start. Installing it while the eng
 
 Without `cc-router`, workers run under the account the engine was started under, and the `allowance.json` check applies as before.
 
-`engine status` says `account picked per step · last step: {account}` on the first path, judged by `cc-router` on the status command's own `PATH`. The account is the one the newest `started` event in `events.jsonl` carries, or `none yet` when no step has started.
+`engine status` says `account picked per step · last step: {account}` when the running engine picks accounts per step. The engine records how it picks accounts in its lock file when it starts, and `engine status` and `engine check #N` follow that record, whatever their own `PATH` holds. When no engine is running, or the running one recorded nothing (an older engine), they judge by `cc-router` on their own `PATH`, and `engine status` adds `(no running engine has recorded how it picks accounts; judged by this terminal's PATH)`. The account is the one the newest `started` event in `events.jsonl` carries, or `none yet` when no step has started.
 
 ## The first day
 
@@ -205,7 +237,7 @@ The steps in order. Each can be checked before the next.
 6. No engine is running and no item is held.
 7. `engine identity hub`. It names the repositories on the list.
 8. `engine status` a minute later: one line per repository, each with a token or with what to do.
-9. `engine check` in each checkout.
+9. `engine check` in each checkout. On a private repository whose owner's plan has no rulesets, GitHub refuses the rules reads with a 403 that names the upgrade. `engine check` then prints both "may" lines as `the plan allows no rulesets on this repository` and ok, since no rule there can refuse the engine. The same 403 on a public repository, or any other 403, still prints `could not be read`.
 10. The identity proof, against the scratch repository (`node tools/engine-identity-proof.js`, below).
 11. One named item, `engine once #N`, through to its merge. This is the proof for a branch whose rules could not be read.
 12. `engine: on` on the card, and the loop is started.
@@ -221,7 +253,7 @@ It writes to GitHub for real, so it starts only in a scratch repository. Make on
 - Private, enrolled on the hub, and on the engine's list (type `engine check` in its checkout).
 - An empty file `.engine-scratch` at the root of the default branch. It is how the repository says it is a scratch one.
 - The project card absent, or saying `engine: off`. An engine that is on would take the proof's issue.
-- One branch ruleset on the default branch (any rule, for example a rule that blocks force pushes). Without one the proof has no ruleset to read, and prints that read as `answered 404 (no ruleset on the default branch)`: GitHub answered, but nothing was proved, so the call is not counted ok. The proof is still green.
+- One branch ruleset on the default branch (any rule, for example a rule that blocks force pushes). Without one the proof has no ruleset to read, and prints that read as `answered 404 (no ruleset on the default branch)`: GitHub answered, but nothing was proved, so the call is not counted ok. The proof is still green. If the owner's plan has no rulesets, the repository cannot hold one: the proof prints the rules line as `1/3 ok, 2 answered 403 (the plan allows no rulesets on this repository)`, and is still green.
 - One workflow, `.github/workflows/engine-scratch.yml`, on the default branch, whose job is named `scratch` and fails when the pushed commit holds a file `engine-scratch-fail`. The proof pushes one branch with that file and one without, and reads the failing job's result and output. A minimal example:
 
 ```yaml
@@ -262,7 +294,7 @@ github: example-app[bot] · token from the hub · good for 60 min
 identity proof: green
 ```
 
-`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; each line says why. A person with no collaborator role is an answer too, and counts ok. The sample above is the fake GitHub's, which has no ruleset: a scratch repository prepared as above, with its one branch ruleset, prints `3/3 ok` on the rules line.
+`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; each line says why. A person with no collaborator role is an answer too, and counts ok. The sample above is the fake GitHub's, which has no ruleset: a scratch repository prepared as above, with its one branch ruleset, prints `3/3 ok` on the rules line. On a private scratch repository whose owner's plan has no rulesets, GitHub answers the rules read and the ruleset read with a 403 that names the upgrade; the proof counts both as `answered 403`, leaves them out of `{ok}`, and says why on the line. The same 403 on a public repository, or any other 403, is a refusal and fails the group.
 
 A call GitHub refuses is named, with what GitHub says it needs, and the proof goes on with the next group:
 

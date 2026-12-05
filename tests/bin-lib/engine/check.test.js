@@ -15,6 +15,7 @@ const engine = require(path.join(BIN, 'engine.js'));
 const check = require(path.join(LIB, 'engine', 'check'));
 const issuesModule = require(path.join(LIB, 'engine', 'issues'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
+const lock = require(path.join(LIB, 'engine', 'lock'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
@@ -405,6 +406,56 @@ test('engine check #N: with a picker the allowance is not read: an allowance at 
     if (expected) assert.deepStrictEqual(r.lines, [expected], label);
     else assert.match(r.lines[0], /would be taken · it waits for room/, label);
     assert.strictEqual(r.code, 0);
+  }
+});
+
+// A running engine's lock with the account-pick record it wrote at start (#6561); its pid is alive in the world unless `{ alive: false }`.
+const runningEngine = (w, accounts, { alive = true } = {}) => {
+  assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: () => new Date(w.now), accounts }).held);
+  if (alive) w.alivePids.add(777);
+};
+const PICKER = { pick: () => ({ account: 'a1', configDir: '/nowhere' }) }; // a fake: never the real cc-router
+
+test('AC5.1: engine check #N follows the running engine\'s recorded choice', async (t) => {
+  for (const [accounts, extra, expected] of [
+    [{ picked: true, ccRouter: '/opt/bin/cc-router' }, {}, `${SLUG} #7: would be taken`],
+    [{ picked: false }, { picker: PICKER }, /would be taken · it waits for room/],
+  ]) {
+    const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+    w.allowance({ weeklyLeft: 5 });
+    runningEngine(w, accounts);
+    const r = await runCli(w, f, ['check', '#7'], extra);
+    if (typeof expected === 'string') assert.deepStrictEqual(r.lines, [expected]);
+    else assert.match(r.lines[0], expected);
+    assert.strictEqual(r.code, 0);
+  }
+});
+
+test('AC5.1: engine check #N with no engine running keeps its own picker\'s verdict', async (t) => {
+  for (const [extra, expected] of [[{ picker: PICKER }, `${SLUG} #7: would be taken`], [{}, null]]) {
+    const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+    w.allowance({ weeklyLeft: 5 });
+    const r = await runCli(w, f, ['check', '#7'], extra);
+    if (expected) assert.deepStrictEqual(r.lines, [expected]);
+    else assert.match(r.lines[0], /would be taken · it waits for room/);
+    assert.strictEqual(r.code, 0);
+  }
+  // a crashed engine's leftover record (its pid is not alive) is not a running engine's choice: the allowance is still read
+  const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+  w.allowance({ weeklyLeft: 5 });
+  runningEngine(w, { picked: true, ccRouter: '/opt/bin/cc-router' }, { alive: false });
+  const r = await runCli(w, f, ['check', '#7']);
+  assert.match(r.lines[0], /would be taken · it waits for room/);
+  assert.strictEqual(r.code, 0);
+});
+
+test('AC3.1: the recorded cc-router path reaches no engine check line', async (t) => {
+  const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+  runningEngine(w, { picked: true, ccRouter: '/opt/bin/unique-cc-router-path' });
+  for (const args of [['check', '#7'], ['check']]) {
+    const r = await runCli(w, f, args);
+    assert.ok(r.lines.length > 0);
+    for (const line of r.lines) assert.ok(!line.includes('unique-cc-router-path'), line);
   }
 });
 
@@ -849,7 +900,8 @@ const rule = (type, rulesetId = 7, parameters = {}) => ({ type, parameters, rule
 // A GitHub scripted per path. `rules`: branch -> rule rows; `existing`: the branches on the remote (a branch read of another
 // is a 404); `protectedBranches`: those of them that read protected; `bypass`: ruleset id -> current_user_can_bypass;
 // `fail`: a path (no query) -> an HTTP status it is refused with, or an Error it throws. Every api call is recorded.
-function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, existing = ['main', 'claims-registry'], protectedBranches = [], bypass = {}, fail = {}, login = 'engine-app[bot]' } = {}) {
+// `isPrivate`: what `repos/{slug}` answers to a `-q .private` read. A `fail` value may be `{ status, error }` to carry its own error text.
+function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, existing = ['main', 'claims-registry'], protectedBranches = [], bypass = {}, fail = {}, login = 'engine-app[bot]', isPrivate = true } = {}) {
   const calls = [];
   const refuse = (status) => ({ stdout: null, failure: null, status, error: `gh: refused (HTTP ${status})` });
   const okJson = (v) => ({ stdout: JSON.stringify(v), failure: null, status: null });
@@ -860,8 +912,13 @@ function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, exis
     api: (args, call) => {
       calls.push(args);
       const p = String(args[0]).split('?')[0];
-      if (fail[p] !== undefined) { if (fail[p] instanceof Error) throw fail[p]; return refuse(fail[p]); }
+      if (fail[p] !== undefined) {
+        if (fail[p] instanceof Error) throw fail[p];
+        if (typeof fail[p] === 'object') return { stdout: null, failure: null, status: fail[p].status, error: fail[p].error };
+        return refuse(fail[p]);
+      }
       if (p === 'installation/repositories') return okLines(visible.map((full_name) => ({ full_name })));
+      if (/^repos\/[^/]+\/[^/]+$/.test(p) && args.includes('.private')) return { stdout: `${isPrivate}\n`, failure: null, status: null };
       if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(p)) {
         return permission === null ? okJson({ permission: null }) : okJson({ permission: permission === 'maintain' ? 'write' : permission, role_name: permission });
       }
@@ -1071,6 +1128,45 @@ test('AC16.2: a rules read GitHub refuses is could not be read with the status, 
   const cred = await blockOf(t, { fail: { 'installation/repositories': new claim.NoCredentialError(null, { text: 'GitHub refused the token for acme/widgets at 10:00 (401).' }) } });
   assert.strictEqual(cred.of(ID.reaches).state, 'unread');
   assert.strictEqual(cred.of(ID.permission).state, 'ok', 'the next line is still read');
+});
+
+// The live answer's shape (2026-12-05): the exec's `exited with 1` prefix, gh's line, then the JSON body.
+const PLAN = { status: 403, error: 'exited with 1 gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}' };
+const PLAN_WORDS = 'the plan allows no rulesets on this repository';
+const PROTECTED_WORDS_TEST = 'the branch is protected and its rules need administration to read';
+const planFail = () => ({ [`repos/${TRY_SLUG}/rules/branches/main`]: PLAN, [`repos/${TRY_SLUG}/rules/branches/claims-registry`]: PLAN });
+
+test('#6619 AC1.1: the plan 403 on a private repository makes both may lines ok with the plan wording, and the block code 0', async (t) => {
+  const b = await blockOf(t, { fail: planFail() });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'ok', text: PLAN_WORDS });
+  assert.deepStrictEqual(b.of(ID.claims), { name: ID.claims, state: 'ok', text: PLAN_WORDS });
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines.includes(okRow(ID.main, PLAN_WORDS)), lines.join('\n'));
+  assert.strictEqual(code, 0);
+});
+
+test('#6619 AC2.1: a 403 with any other message stays could not be read: GitHub answered HTTP 403, code 1', async (t) => {
+  const b = await blockOf(t, { fail: { [`repos/${TRY_SLUG}/rules/branches/main`]: 403 } });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'unread', text: 'GitHub answered HTTP 403' });
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines.includes(`  ${ID.main.padEnd(38)}could not be read: GitHub answered HTTP 403`), lines.join('\n'));
+  assert.strictEqual(code, 1);
+});
+
+test('#6619 AC3.1: the plan 403 on a public repository is still a fault', async (t) => {
+  const b = await blockOf(t, { isPrivate: false, fail: planFail() });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'unread', text: 'GitHub answered HTTP 403' });
+  assert.strictEqual(check.blockLines(HUB_HEAD, b.entries).code, 1);
+});
+
+test('#6619 the plan 403 with a visibility read that fails is could not be read with that read\'s status', async (t) => {
+  const b = await blockOf(t, { fail: { ...planFail(), [`repos/${TRY_SLUG}`]: 502 } });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'unread', text: 'GitHub answered HTTP 502' });
+});
+
+test('#6619 the plan 403 on a branch that reads protected is not proven', async (t) => {
+  const b = await blockOf(t, { fail: planFail(), protectedBranches: ['main'] });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'not-proven', text: PROTECTED_WORDS_TEST });
 });
 
 test('a 404 branch read for claims-registry judges the rules alone', async (t) => {

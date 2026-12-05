@@ -47,6 +47,24 @@ Under it, a `--scope` run takes each selected CI-declared suite from CI. The fir
 
 `--local` never consults CI and runs each selected suite here, the impact subset or, when selection falls back, the full command; the run records `local-requested`. It means the same with or without the key. With neither `--scope` nor `--local`, a run naming a CI-declared suite exits 2, because it would run that suite here unasked. A `--stamp-suite` chunk never consults CI either (`stamp-composition.md`): under the key a chunk naming a CI-declared suite is refused (exit 2) without `--local` and runs here with it. `types`, `lint` and every suite with no `ci` source need no flag.
 
+## A job CI skipped
+
+A project whose CI skips a declared job when a change does not need the suite (a job-level `if:` that reads the changed paths) can take that skip as CI's verdict. It adds one top-level key to the declaration. It is valid only together with a `ci` block and takes one value; any other value, or the key with no `ci` block, fails validation with an error starting `ciSkipped:`. The key is top-level, so a plugin build older than it ignores it.
+
+```json
+"ciSkipped": "not-needed"
+```
+
+The key declares that when this project's CI skips the declared job in a successful run, CI decided the suite was not needed for that change. Do not set it when a job-level `if:` skips for any other reason, such as a label or an actor: the skip would then pass a suite nobody ran. A skipped job is a verdict only when all three hold:
+
+1. The run was triggered by a pull request event (`pull_request` or `pull_request_target`) and completed with conclusion `success`.
+2. The PR is not a draft.
+3. The run was created at or after the PR's last ready-for-review event (any run counts when the PR was never a draft).
+
+The suite then does not run here and counts as a CI-sourced pass. No job log is downloaded, and the suite's log file names the run. Under `localRuns: "on-request"` it is a verdict, not an exit 3. When any condition fails, the suite falls back with the reason in the table below. On a draft PR a skip is never a verdict, with or without the key.
+
+A matrix job that a job-level `if:` skipped is listed by GitHub under its unexpanded name, for example `Test (${{ matrix.package }})`. The reader matches such a skipped job to the declared `job` through the template's literal parts, so `Test (packages/core)` finds it. A skipped job whose listed name is an expression alone, with no literal text, is never matched. A declared name that fits no listed job is still `ci-job-not-found`.
+
 ## Fallback reasons
 
 Without `localRuns`, every other reason except `head-not-pushed` runs the suite locally, exactly as selected (its impact subset included), and says so on stderr when it is decided (`verify.js: CI could not answer suite "{suite}" ({reason}) — running it on this machine`); `report.json`'s `ci` entry for that suite names why in `fallback`. `head-not-pushed` exits 3 in both modes, and under `localRuns` every reason does (`## Local runs on request`):
@@ -59,9 +77,12 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `pr-conflicted` | The PR has conflicts (`mergeable_state: dirty`), so it gets no `pull_request` runs. |
 | `no-ci-run-within-wait` | No run of `workflow` for HEAD appeared within `waitSeconds`. Typical causes: the workflow did not trigger, or Actions is down. |
 | `ci-run-incomplete-within-wait` | The run did not finish within `waitSeconds`. |
-| `ci-job-not-found` | The completed run has no job named `job`. |
+| `ci-job-not-found` | The completed run has no job named `job`, and no skipped job whose template name the declared name fits. |
+| `ci-job-skipped-on-draft` | The declared job was skipped and the PR is a draft. |
+| `ci-job-skipped-before-ready` | Under `ciSkipped`, the run was created before the PR was last marked ready, or the ready event could not be read. |
+| `ci-job-skipped` | The declared job was skipped and the skip is not a verdict: `ciSkipped` is absent, the run was not triggered by a pull request event, the run did not conclude `success`, or the PR's draft state could not be read. |
 | `ci-run-cancelled` | The job was cancelled, for example by a newer push. |
-| `ci-job-{conclusion}` | The job ended `skipped`, `timed_out`, or anything else that is neither success nor failure. |
+| `ci-job-{conclusion}` | The job ended `timed_out`, or anything else that is neither success nor failure. A skipped job has its own rows above. |
 | `ci-log-unavailable` | A red job's log could not be downloaded, so nothing names its failures (without `localRuns`). |
 | `gh-unavailable` / `gh-error: …` | `gh` is not installed, or a read failed. A timed-out read is retried up to 3 attempts first (1 s, then 2 s backoff); the reason then reads `gh-error after {k} attempts: …`. |
 | `local-requested` | `--local` was passed, so CI was not consulted. |
@@ -69,11 +90,11 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 
 When the exemption applies, stdout prints `CI: tree dirty only in inert paths ({paths}) — taking CI verdicts on HEAD` once, before the first CI fetch (never under `--local`). Each `ci` entry in `report.json` and the verify event carries `dirtyExempt`: the inert paths on entries CI was consulted for under the exemption, else `null`. The pass stamp's dirty rule is unchanged: only declared `generated` paths are exempted there (`stamp-composition.md`), so a tree dirty in a bookkeeping-only path still stamps `dirty: true`.
 
-stdout prints one line per CI-declared suite before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
+stdout prints one line per CI-declared suite before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`, or, for a skip taken as a verdict under `ciSkipped`, `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`. A run with no URL prints `(skipped)` alone. The report table's Summary for that suite reads `not needed: CI skipped the job`, and `report.json`'s `ci` entry carries `notNeeded: true`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
 
 ## CI that skips draft PRs
 
-The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration: with a job-level draft skip every verify falls back on `ci-job-skipped` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` before `no-ci-run-within-wait`.
+The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration: with a job-level draft skip every verify falls back on `ci-job-skipped-on-draft` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` before `no-ci-run-within-wait`.
 
 ## What the CI pass does not cover
 

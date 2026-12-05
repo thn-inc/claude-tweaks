@@ -8,6 +8,7 @@ files:
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/workspace.js
   - plugin/bin/lib/engine/pulls.js
+  - plugin/bin/lib/engine/failing-output.js
   - plugin/bin/lib/engine/run-item.js
   - tests/bin-lib/engine/merge.test.js
   - tests/bin-lib/engine/answers.test.js
@@ -28,7 +29,7 @@ files:
 - **Action:** watch or walk away. The engine opens one ready (never draft) pull request from `item/{N}-{run}`, titled from the issue, with `Closes #N.` in its body. It waits for the card's workflow run on that commit and checks again once a minute while it stays up.
 - **Should feel:** hands-off. One pull request, one CI run per pass, and nothing pushed to the branch while the pull request is open.
 - **Should understand:**
-  - A red, cancelled or timed-out run closes the pull request and sends the item back to Build with the failing job's output: `ci-red → back to build`.
+  - A red, cancelled or timed-out run closes the pull request and sends the item back to Build with the failing job's output, which leads with the failure blocks found anywhere in the job's log, then its totals, then the log's end: `ci-red → back to build`.
   - No run ten minutes after the pull request opened holds the item (`no-ci-run`).
   - A workflow that starts on a push instead of a pull request is a fault of the setup, named once.
 - **Red flags:**
@@ -54,12 +55,14 @@ files:
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
-  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero.
+  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
-  - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. A second answer to the same question draws `This question was already answered; this /answer was not carried out.`
+  - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. Two answers waiting in one read carry out the newer and tell the older `A later /answer to this question replaced this one; this /answer was not carried out.` An answer after the question was answered draws `This question was already answered; this /answer was not carried out.` The one exception to newest-wins: an answer whose `Carried out` reply was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told it was already answered. If that re-run is refused, the refusal is posted as a second reply on the same answer.
 - **Red flags:**
   - An answer from a non-admin carried out.
   - Two `Carried out` replies, or one carried out twice after a restart.
+  - An older `/answer` carried out ahead of a newer one that waited in the same read.
+  - An answer whose re-run after a restart was refused, with `Carried out` still its last reply.
   - A reply that names an account or mentions anyone.
 
 ### 4. Act by hand instead
@@ -82,7 +85,10 @@ files:
   - Before the item's folder is removed at an end without a merge, its Build workers' streams (`workers/build-*.out.jsonl` and their `.tally.jsonl`) are copied to `kept-streams/{repository name}-{issue number}-{run}/` in the engine's folder, as at Accept (#6544). A copy that fails prints one terminal line, `the Build streams could not be kept (…); the item's folder is removed all the same`, writes no event, and the end goes on.
   - A pull request that fails to close, or a `ready` that fails to come off after `stop`, keeps the claim and the item's folder. The line says so (`…; the next run closes it again`), and the next run repeats the end from there.
   - An end repeated after its closing comment failed to post, which finds the issue claimed again by another run since, posts no comment and leaves `ready` and the new claim alone: `the closing comment is not posted: the issue has been claimed again since`.
+  - An item admitted again after an end numbers its questions after the earlier admission's (`q3` after an earlier `q1` and `q2`), so every hold of the new admission posts its own question on the issue, and only answers posted after that question count for it (#6574). An `/answer` left under an earlier admission's question is never carried out for the new one.
 - **Red flags:**
+  - A hold of an item admitted again that posts no question, or whose marker line repeats a number an earlier admission's question already carries.
+  - An answer to an earlier admission's question carried out at a new hold.
   - A second closing comment.
   - This end's claim still on the issue after the end.
   - `ready` removed, or a claim released, on an issue another run has claimed since.
@@ -92,3 +98,8 @@ files:
 ## Origin
 - Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
 - Updated at wrap-up of #6544 (run `2026-12-03T165114-spec-6544`), which keeps an ended item's Build streams: step 5 says an end without a merge copies them to `kept-streams/` before the item's folder is removed.
+- Updated during the build of #6575 (run `2026-12-04T170442-spec-6575`): the `change <note>` bullet says a note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`.
+- Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): when several answers wait in one read the newest is carried out and each older one is told a later answer replaced it, except that an answer whose `Carried out` reply a kill cut off before its move is carried out again (step 3 Should understand and red flags).
+- Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 3 says a refused re-run of such an answer is posted as a second reply on it.
+- Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
+- Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.

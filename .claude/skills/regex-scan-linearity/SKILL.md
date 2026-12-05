@@ -1,6 +1,6 @@
 ---
 name: regex-scan-linearity
-description: Use when writing or changing a regex or hand-written scan in plugin/bin/ or a maintainer tool under tools/ that runs over text of unbounded length — a decision-log line, a commit message, a repo source file, a Bash command, an archived prompt or reply — or a grammar shared between a writer and a reader. Covers probing the adversarial inputs before review, the three super-linear shapes this repo has hit and their fixes, and pinning linearity in perf/ rather than tests/. Keywords - regex, linear, quadratic, backtracking, ReDoS, lookbehind, tempered token, perf/, linearity budget, npm run test:perf, wall-clock-budget-conformance.
+description: Use when writing or changing a regex or hand-written scan in plugin/bin/ or a maintainer tool under tools/ that runs over text of unbounded length — a decision-log line, a commit message, a repo source file, a Bash command, an archived prompt or reply, a test run's or CI job's log — or a grammar shared between a writer and a reader. Covers probing the adversarial inputs before review, the three super-linear shapes this repo has hit and their fixes, and pinning linearity in perf/ rather than tests/. Keywords - regex, linear, quadratic, backtracking, ReDoS, lookbehind, tempered token, perf/, linearity budget, npm run test:perf, wall-clock-budget-conformance.
 ---
 
 # Regex scan linearity
@@ -70,6 +70,14 @@ A scan that re-reads the input once per match is the same cost without a regex: 
 - **A global location regex retried from every position of a long token.** `parseReviewItems`' `/([\w./@-]+\.[\w]+):(\d+)/` took about 3.4 s on a 60000-character token and 8.6 s on `'a.'.repeat(30000)`. Fix: `locationMatches` in `tools/pipeline-cost-report/reviews.js`, one pass per run of the class.
 - **A bounded class rescanned to the same stop from every marker.** `pointerPathOf`'s `\(it is your prompt\b[^)\n]*\):` read to the same `)` or newline from each unclosed marker (about 2.9 s at 16000 markers). Fix: read each stop once.
 
+#6582's failing-output collector (`plugin/bin/lib/engine/failing-output.js`, `perf/failing-output-linearity.test.js`) met #3903's re-read cost on the scan's own state rather than its input:
+
+- **A per-event lookup that walks everything kept so far.** Opening a failure block found the largest kept block with no file by walking every kept block, so a log of many small failures cost failures × kept blocks (100k `not ok` lines at limit 50000, about 2.8 s). Fix: keep the aggregate up to date where blocks are added, replaced or removed (`noteAdded`, `noteRemoved`), and recompute it only on the next use after a removal that could lower it (`unnamedMax`). Its perf cases assert that kept blocks plus `more` add up to the input's failures, beside each clock.
+
+#6607's `matchesJobTemplate` in `plugin/bin/lib/verify/ci-source.js` matches a CI job template such as `Test (${{ matrix.package }})` against a declared name with no RegExp. It finds each literal part in order, and a part can be as long as the name:
+
+- **`String.prototype.indexOf` with a long needle is not linear.** V8's search slows when the needle's mismatch sits in its middle: `'a'.repeat(400000).indexOf('a'.repeat(k) + 'b' + 'a'.repeat(k))` took about 0.7 s at k=1000, 2.7 s at k=4000 and 5.9 s at k=16000. The obvious probe, `'b' + 'a'.repeat(k)`, took under 10 ms, so a perf case built only from it stays green with `indexOf` put back. Fix: a hand-written Knuth-Morris-Pratt search with explicit bounds (`kmpFind`), 13 ms on the k=16000 shape. Probe a needle search with the mismatch in the middle of the needle, and revert to `indexOf` to watch the case go red.
+
 ### A cap after the call does not bound the call
 
 A length cap applied to a regex's output (a slice, a truncate, a max-chars) does not bound the regex. #5222's `normalizeEventText` cut reviewer text to `EVENT_TEXT_MAX_CHARS` only after calling `normalizeTitle`, whose `/(?:\s*\.)+\s*$/` is shape 1: 80,000 dots took about 25 s. The commit step ran the same helper on the implementer's unbounded title. The bug got through build and two rounds of review, and only the high-tier reproduction lens caught it.
@@ -137,5 +145,7 @@ Run the perf suite: `npm run test:perf`.
 - `perf/workflow-shape-linearity.test.js`
 - `perf/project-card-linearity.test.js` (#6382's `parseProjectCard` trailing-blank trim, the `[ \t]+$` edge shape)
 - `perf/review-replay-branch-linearity.test.js`, `perf/review-replay-rewrite-linearity.test.js` (`tools/review-replay/`)
+- `perf/failing-output-linearity.test.js` (#6582's engine failing-output collector)
+- `perf/ci-job-template-linearity.test.js` (#6607's `matchesJobTemplate`, a literal-part search in order)
 - `plugin/bin/lib/console/finding-path.js`, `plugin/bin/lib/log-decision/aggregate-reproduction.js`
 - Domain detail stays in `code-health-focus-vertical` (item 6, generators) and `shell-scanner-bash-differential` (the write gate's caps)

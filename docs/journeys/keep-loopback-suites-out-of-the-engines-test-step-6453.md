@@ -15,7 +15,7 @@ files:
 **Persona:** a claude-tweaks maintainer whose factory engine builds items in this repository on their Mac. The engine's Test step runs the project card's `tests.affected` command inside the sandbox, which keeps loopback closed.
 **Goal:** a Test step whose failures are about the item, never about a suite that needs to open a local port or the real `ps`, and lists of left-out suites that cannot quietly grow.
 **Entry point:** `.claude-tweaks/project-card.yml`'s `tests.affected` line, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, as the engine runs it for an item.
-**Success state:** the engine's `test · affected` line reflects the item's own tests. Each of the 8 loopback suites is named in `tests/loopback-suites.txt` with the reason it listens, and `tests/engine-loopback-list.test.js` goes red for an entry that does not open loopback. The two suites that need the real `ps` are named in `tests/sandbox-refused-suites.txt`, checked by `tests/engine-refused-list.test.js`. On a commit with no item change the command passes, as `docs/engine-setup-measurements.md` records.
+**Success state:** the engine's `test · affected` line reflects the item's own tests. Each of the 9 loopback suites is named in `tests/loopback-suites.txt` with the reason it listens, and `tests/engine-loopback-list.test.js` goes red for an entry that does not open loopback. The two suites that need the real `ps` are named in `tests/sandbox-refused-suites.txt`, checked by `tests/engine-refused-list.test.js`. On a commit with no item change the command passes, as `docs/engine-setup-measurements.md` records.
 
 ## Steps
 
@@ -70,4 +70,5 @@ files:
 - Created during the build of #6453 (run `2026-12-01T184228-spec-6453`). The engine's sandboxed whole-suite run had 229 failures in #6390's measurement. Giving the test command its own `HOME` and git config, and leaving out the loopback suites, brought it to 30, measured at `abc8107ed7`.
 - Decided in the record: loopback stays closed in the sandbox, and `tests.affected` gets narrower instead.
 - Updated during the build of #6489: the refused-suites list and step 3 were added, `--exclude-from` became repeatable, and the remaining failures were fixed at their causes or left out by name. The measured command passes at `b467b0c5c`.
+- Updated at wrap-up of #6478 (run `2026-12-04T184907-spec-6478`), which added the registry proxy's suite to the loopback list: the success state now counts 9 suites.
 - Related: `prove-the-engine-sandbox-again-6383.md` (the proof that also runs the real `npm test` in the sandbox), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `run-several-test-files-through-the-runner-5547.md` (the runner's subset lane).

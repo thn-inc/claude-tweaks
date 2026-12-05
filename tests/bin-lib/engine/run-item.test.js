@@ -18,11 +18,7 @@ const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, runWith, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, SKILL_DOC, HUB_TOKEN } = require('./engine-world');
 
-const go = (w, extra) => runWith(w, runItem, extra);
-const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card });
-const sig = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.try !== undefined ? `#${e.try}` : ''}${e.reason ? `:${e.reason}` : ''}${e.outcome ? `=${e.outcome}` : ''}`;
-const seq = (w) => w.events().map(sig);
-const kinds = (w) => w.events().map((e) => e.kind);
+const { go, edit, sig, seq, kinds, secondEngine, SETUP_SCOPE } = require('./run-item-harness');
 
 // A hold is one question: the held event carries it with the row's rule, it is posted once on the issue with its marker,
 // and the checkpoint names it, its held.text one line.
@@ -71,7 +67,6 @@ function killMidBuild(w, behavior = {}) {
     go(w); // never settles
   });
 }
-const secondEngine = (w, pid = 5252) => { w.pid = pid; };
 
 // ---- AC1.1, AC2.1 ----
 
@@ -147,6 +142,66 @@ test('admit order: the claim comes before the checkpoint, the checkpoint before 
   assert.strictEqual(seq(w)[1], 'finished:schedule.workspace#1=passed');
   const admit = JSON.parse(readText(path.join(w.itemDir, 'admit.json')));
   assert.strictEqual(admit.issue.title, 'Do a thing');
+});
+
+const holdsMod = require(path.join(LIB, 'engine', 'holds'));
+const oldQuestion = (reason, ask, id) => ({ number: 7, id, login: 'engine-bot', type: 'Bot', body: holdsMod.questionText({ reason, station: 'build', repoName: 'widgets', number: 7, ask, found: ['earlier'], checked: 'earlier', offers: holdsMod.offersFor(reason), pr: null }) });
+const engineQuestions = (w) => w.comments.filter((c) => c.number === 7 && c.body.includes('<!-- engine-question'));
+
+test('AC3.1: an issue admitted again numbers its question after the earlier admission\'s and posts it', async (t) => {
+  const w = world(t);
+  w.comments.push(oldQuestion('ceiling', 1, 10), oldQuestion('third-trip-back', 2, 11));
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const posted = engineQuestions(w).filter((c) => c.id !== 10 && c.id !== 11);
+  assert.strictEqual(posted.length, 1);
+  assert.ok(posted[0].body.endsWith('<!-- engine-question widgets#7 q3 ceiling -->'), posted[0].body);
+  assert.deepStrictEqual([w.cp().question.id, w.cp().asked], [posted[0].id, 3]);
+  assert.notStrictEqual(w.cp().question.id, 10);
+});
+
+test('AC4.1: an answer to the earlier admission\'s question is not carried out at the new hold', async (t) => {
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  w.comments.push(oldQuestion('ceiling', 1, 10), { number: 7, id: 12, login: 'boss', type: 'User', body: '/answer change read the top part' });
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w);
+  // the first pass posted exactly one engine question or reply: the new question, numbered after the old q1 (the claim comment is not one)
+  const added = w.comments.filter((c) => c.id !== 10 && c.id !== 12 && (c.body.includes('<!-- engine-question') || c.body.includes('<!-- engine-reply')));
+  assert.strictEqual(added.length, 1, JSON.stringify(added.map((c) => c.body.split('\n').pop())));
+  assert.ok(added[0].body.endsWith('<!-- engine-question widgets#7 q2 ceiling -->'), added[0].body);
+  const before = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  assert.ok(!w.events().some((e) => e.kind === 'decided'));
+  assert.strictEqual(w.comments.length, before, 'no reply to the old answer');
+  assert.strictEqual(w.launches.length, 2, 'no trip back to Build');
+});
+
+test('AC5.1: a first admission writes asked 0 and its first hold is q1', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  let firstAsked;
+  // onTaken runs right after admitPath's first checkpoint.move
+  await go(w, { deps: { onTaken: () => { firstAsked = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))).asked; } } });
+  assert.strictEqual(firstAsked, 0);
+  assertAsked(w, 'ceiling'); // posts q1, cp.asked 1
+});
+
+test('AC6.1: a comments read that fails at admission claims nothing and creates no checkpoint', async (t) => {
+  const w = world(t);
+  // an open repo wait, which admission ends once its read has succeeded: the read comes first, so a failed read leaves it open
+  const scope = `repo:${SLUG}`;
+  events.startWait({ dir: w.dir, scope, event: { kind: 'waiting', repo: SLUG, item: null, reason: 'setup', text: 'a repo wait' }, now: new Date(w.now), account: 'primary' });
+  const before = w.events().length;
+  w.commentReadsDown = true;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'github']);
+  assert.strictEqual(w.blobs.size, 0, 'no claim');
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
+  assert.deepStrictEqual(Object.keys(events.readWaiting(w.dir)), [scope], 'the repo wait is still open: the read comes before endWaits');
+  assert.strictEqual(w.events().length, before, 'nothing written by the failed admission');
 });
 
 test('a claim lost to another run is a refused event with reason claimed and no planned event; a transport failure is one line and no state', async (t) => {
@@ -456,8 +511,9 @@ test('a third trip back whose question cannot be posted or read waits and leaves
     const w = world(t);
     w.queue.push(edit('v1'), edit('v2'), edit('v3'));
     for (let i = 0; i < 3; i++) w.testQueue.push({ result: { outcome: 'failed', output: `not ok ${i}\n` } });
-    w[down] = true;
-    const r = await go(w);
+    // commentReadsDown is set from the moment the item is admitted: admission itself reads the issue's comments (AC6.1) and would fault on a read that is down before it; commentsDown only fails posts, so it is down before admission
+    if (down === 'commentsDown') w[down] = true;
+    const r = await go(w, down === 'commentReadsDown' ? { deps: { onTaken: () => { w[down] = true; } } } : undefined);
     assert.deepStrictEqual([r.end, r.reason], end, down);
     assert.strictEqual(w.cp().engine, null, 'the engine that ran Test is cleared');
     assert.ok(!kinds(w).includes('held'));
@@ -862,6 +918,52 @@ test('a Test that fails with reason launch-error is a fault of the setup, not a 
   assert.deepStrictEqual([r2.end, r2.reason], ['faulted', 'tree-moved']);
   assert.ok(!kinds(w2).includes('sent-back'));
   assert.strictEqual(w2.lines.filter((l) => /moved/.test(l)).length, 1);
+});
+
+test('a moved tree is printed from the step\'s own detail: the install says install, the test command still says test command', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
+  const installRuns = [];
+  const runInstallCommand = async (o) => { installRuns.push(o); w.sh(w.workDir, 'commit', '--allow-empty', '-m', 'moved'); return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null }; };
+  const r = await go(w, { deps: { runInstallCommand } });
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'tree-moved']);
+  assert.strictEqual(installRuns.length, 1);
+  assert.strictEqual(w.testRuns.length, 0);
+  const line = w.lines.filter((l) => /moved/.test(l));
+  assert.strictEqual(line.length, 1);
+  assert.match(line[0], /while the install command ran/);
+  assert.ok(!/test command ran/.test(line[0]), line[0]);
+  assert.match(line[0], /the item stays at its checkpoint/);
+  // a move by the test command keeps today's wording
+  const w2 = world(t);
+  w2.queue.push(edit());
+  w2.testQueue.push({ act: () => w2.sh(w2.workDir, 'commit', '--allow-empty', '-m', 'moved'), result: {} });
+  const r2 = await go(w2);
+  assert.deepStrictEqual([r2.end, r2.reason], ['faulted', 'tree-moved']);
+  const line2 = w2.lines.filter((l) => /moved/.test(l));
+  assert.match(line2[0], /HEAD or the index moved while the test command ran; the committed tree is not what was tested, and the item stays at its checkpoint/);
+});
+
+test('a failed install is a setup wait naming the install, not a failed test or a trip back', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
+  const installRuns = [];
+  const runInstallCommand = async (o) => {
+    installRuns.push(o);
+    return { outcome: 'failed', reason: 'exit', code: 1, signal: null, output: 'progress\nERR_PNPM_NO_LOCKFILE no lockfile\n', cut: false, detail: null };
+  };
+  const r = await go(w, { deps: { runInstallCommand } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(installRuns.length, 1);
+  assert.strictEqual(w.testRuns.length, 0, 'the test command never ran');
+  assert.strictEqual(w.cp().roundTrips, 0);
+  assert.ok(!kinds(w).includes('sent-back'));
+  const wait = w.events().find((e) => e.kind === 'waiting' && e.reason === 'setup');
+  assert.match(wait.text, /the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE no lockfile/);
+  assert.ok(!/tests? failed/i.test(wait.text), wait.text);
+  assert.ok(w.lines.some((l) => l.includes('waiting (setup): ') && /the install command failed/.test(l)), w.lines.join(' | '));
 });
 
 test('an interrupted Test writes an interrupted event and repeats the step with no trip', async (t) => {
@@ -1380,7 +1482,6 @@ const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const SECOND_TOKEN = 'example-hub-token-not-real-0002';
-const SETUP_SCOPE = `setup:${SLUG}#7`;
 const tokenNow = (w) => JSON.parse(readText(paths.tokenFile(w.dir, HOST, SLUG)));
 
 // A client whose issue read fails with the hub's credential fault while `state.failing`, and reads the issue otherwise;

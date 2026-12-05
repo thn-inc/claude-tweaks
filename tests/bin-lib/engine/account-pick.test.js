@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker } = require('../../../plugin/bin/lib/engine/account-pick');
+const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf } = require('../../../plugin/bin/lib/engine/account-pick');
 const { run } = require('../../../plugin/bin/lib/engine-exec/exec');
 
 const made = [];
@@ -85,6 +85,29 @@ test('makePicker is null when cc-router is not on the PATH', () => {
   const dir = tmp();
   assert.equal(ccRouterPath({ PATH: dir }, 'linux'), null);
   assert.equal(makePicker({ env: { PATH: dir }, exec: () => { throw new Error('no'); }, platform: 'linux' }), null);
+});
+
+test('makePicker exposes the cc-router it resolved; accountsOf records the choice', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp();
+  const f = fakeBin(dir, '#!/bin/sh\n');
+  const picker = makePicker({ env: { PATH: dir }, exec: () => ({}) });
+  assert.equal(picker.ccRouter, ccRouterPath({ PATH: dir }));
+  assert.equal(path.resolve(picker.ccRouter), path.resolve(f));
+  assert.deepEqual(accountsOf(null), { picked: false });
+  assert.deepEqual(accountsOf(undefined), { picked: false });
+  assert.deepEqual(accountsOf({ pick() {}, ccRouter: '/p' }), { picked: true, ccRouter: '/p' });
+  assert.equal(accountsOf({ pick() {} }), null);
+  assert.equal(accountsOf({ pick() {}, ccRouter: '' }), null);
+});
+
+test('makePicker exposes an absolute cc-router even when a relative PATH entry found it', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp();
+  const f = fakeBin(dir, '#!/bin/sh\n');
+  const rel = path.relative(process.cwd(), dir);
+  assert.ok(!path.isAbsolute(ccRouterPath({ PATH: rel })));
+  const picker = makePicker({ env: { PATH: rel }, exec: () => ({}) });
+  assert.ok(path.isAbsolute(picker.ccRouter));
+  assert.equal(picker.ccRouter, path.resolve(f));
 });
 
 test('makePicker re-resolves the path each call', { skip: process.platform === 'win32' }, () => {

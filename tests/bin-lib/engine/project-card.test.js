@@ -72,7 +72,7 @@ test('the card says engine: on, with merge grants counted from the day the loop 
 });
 
 test("the card names this repository's test command and CI job", () => {
-  assert.deepEqual(card.tests, { affected: 'npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt', full: 'ci' });
+  assert.deepEqual(card.tests, { affected: 'npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt', baseline: 'npm test -- --full --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt', full: 'ci' });
   assert.deepEqual(card.ci, { workflow: 'test.yml', job: 'test', 'starts-on': 'pull-request' });
   const wf = readText(WORKFLOW);
   const jobsAt = wf.indexOf('\njobs:');

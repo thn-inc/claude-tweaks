@@ -6,11 +6,14 @@
 //    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal, except a
 //    refusal of the credential (GitHub's 401 or the integration 403): `github.api` throws NoCredentialError for it, read
 //    or write, and it passes through.
+//  - A read's GithubError also carries `planRefusal: true` when it is the plan's 403 on a private repository (`refused`
+//    below, #6619); planAllowsNoRules is its one reader.
 //  - A paginated read passes `-q '.[]'` (or the array's name) so every item is one JSON value on its own line: the
 //    listBranches pattern in claim.js.
 //  - A slug is checked with claim.js's rule and every path segment taken from a name is encoded.
 const { GithubError, checkSlug, encodePath } = require('./claim');
 const { oneLine } = require('./files');
+const { leadWithFailures } = require('./failing-output');
 
 const PERMISSIONS = ['admin', 'maintain', 'write', 'triage', 'read', 'none'];
 
@@ -37,7 +40,15 @@ const num = (n) => {
 
 const failed = (r) => r.failure !== null || r.status !== null;
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
-const refused = (what, r) => new GithubError(what, why(r), { status: r.status, failure: r.failure });
+// GitHub's refusal of a rules read on a private repository whose owner's plan has no rulesets (#6619). The plan's name varies
+// by owner type. It is read here from gh's full text (`r.error`), not from the error's message: the message is collapsed to 80
+// characters (files.oneLine) after gh's own `exited with 1 ` prefix, which cuts the sentence short.
+const PLAN_REFUSAL = /Upgrade to GitHub \S+ or make this repository public to enable this feature/;
+const refused = (what, r) => {
+  const err = new GithubError(what, why(r), { status: r.status, failure: r.failure });
+  if (r.status === 403 && PLAN_REFUSAL.test(String(r.error))) err.planRefusal = true;
+  return err;
+};
 
 function must(github, what, args, call) {
   const r = github.api(args, call);
@@ -185,8 +196,9 @@ function jobsOf(github, slug, runId) {
     .map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion || null }));
 }
 
-// The last `max` characters of a job's log, terminal escapes stripped; a failed read is the empty string (the log is a
-// help, not a fact). gh refuses a log with escape sequences unless told otherwise; a gh too old to know the flag is asked again without it.
+// A job's log of at most `max` characters, terminal escapes stripped: the failure blocks lead when there are any, else the
+// last `max` characters; a failed read is the empty string (the log is a help, not a fact).
+// gh refuses a log with escape sequences unless told otherwise; a gh too old to know the flag is asked again without it.
 function jobLog(github, slug, jobId, max) {
   checkSlug(slug);
   const p = `repos/${slug}/actions/jobs/${num(jobId)}/logs`;
@@ -195,6 +207,11 @@ function jobLog(github, slug, jobId, max) {
   if (failed(r) || typeof r.stdout !== 'string') return '';
   const text = r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b/g, '');
   if (!(max > 0)) return '';
+  let led = null;
+  try {
+    led = leadWithFailures(text, max);
+  } catch { /* the lead is a help: the tail cut below stands in */ }
+  if (led !== null) return led;
   return text.length > max ? text.slice(-max) : text;
 }
 
@@ -408,6 +425,19 @@ function branchRules(github, slug, branch) {
     }));
 }
 
+// Whether `err`, thrown by a rules read, is that plan refusal on a private repository: a repository whose plan has no rulesets
+// holds none, so nothing there refuses the engine. False with no call unless `err` is a 403 GithubError that `refused` flagged
+// as the plan's message; then one read of the repository's visibility, since the same message on a public repository is a
+// fault. A failed read throws.
+function planAllowsNoRules(github, slug, err) {
+  if (!(err instanceof Error && err.name === 'GithubError' && err.status === 403 && err.planRefusal === true)) return false;
+  checkSlug(slug);
+  const what = `the visibility of ${slug}`;
+  const out = String(must(github, what, [`repos/${slug}`, '-q', '.private'], 'read the repository')).trim();
+  if (out !== 'true' && out !== 'false') throw new GithubError(what, 'GitHub reported no visibility');
+  return out === 'true';
+}
+
 // Whether GitHub reads `branch` as protected (older-style protection or a ruleset); a branch that does not exist is not.
 function branchProtected(github, slug, branch) {
   checkSlug(slug);
@@ -444,7 +474,7 @@ function engineMatcher(github, slug) {
 }
 
 module.exports = {
-  isEngine, engineMatcher, visibleRepositories, branchRules, branchProtected, rulesetBypass,
+  isEngine, engineMatcher, visibleRepositories, branchRules, planAllowsNoRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
   branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

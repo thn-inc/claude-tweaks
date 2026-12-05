@@ -88,6 +88,16 @@ test('the first day has twelve numbered steps in storyboard order', () => {
   need.forEach((word, i) => assert.ok(items[i].includes(word), `step ${i + 1} lacks ${word}`));
 });
 
+test("the dependencies section says how a repository sets tests.install and what the install sandbox admits", () => {
+  const body = section(readText(DOC), "## A repository's dependencies");
+  for (const w of [
+    'install: pnpm install --frozen-lockfile', 'packageManager', 'test-packages-<hex>/{store,home}', 'never a test failure',
+    'admits `registry.npmjs.org:443` and nothing else', 'refused with a 403', '`tree-moved` fault', 'installs cold',
+  ]) {
+    assert.ok(body.includes(w), `the dependencies section lacks ${w}`);
+  }
+});
+
 test('the identity section says nothing under the app\'s login is an answer or a grant', () => {
   assert.ok(section(readText(DOC), "## The engine's GitHub identity").includes('never an answer or a grant'));
 });

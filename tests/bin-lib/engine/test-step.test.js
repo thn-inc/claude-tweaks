@@ -312,3 +312,309 @@ test('the detail of the runner is collapsed to one line', async () => {
   const r = await go(w, fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', detail: 'a\nb\x1b[31m' } }));
   assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(r.detail));
 });
+
+// ---- the install (#6478): the card's tests.install runs on the committed tree before the test command ----
+
+const INSTALL = 'pnpm install --frozen-lockfile';
+const CARD = { tests: { affected: 'npm test', install: INSTALL } };
+const goInstall = (w, runner, installer, extra = {}) => runTest({
+  ctx: w.ctx({ projectCard: CARD, dir: path.join(w.root, 'engine'), ...extra.ctx }), tree: w.tree, signal: extra.signal,
+  runTestCommand: runner, runInstallCommand: installer,
+});
+
+test('with tests.install the install runs first, then the test command with packages', async () => {
+  const w = world();
+  const order = [];
+  const installer = fakeRunner(w, { act: () => order.push('install') });
+  const runner = fakeRunner(w, { act: () => order.push('test') });
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.outcome, 'passed');
+  assert.deepStrictEqual(order, ['install', 'test']);
+  const o = installer.calls[0];
+  assert.strictEqual(o.command, INSTALL);
+  assert.strictEqual(o.workingCopy, w.workDir);
+  assert.strictEqual(o.outDir, w.itemDir);
+  assert.strictEqual(o.engineDir, path.join(w.root, 'engine'));
+  assert.strictEqual(o.commandOutput, PROC.worker.commandOutput);
+  assert.strictEqual(o.silence, PROC.worker.silence);
+  assert.strictEqual(runner.calls[0].command, 'npm test');
+  assert.match(path.basename(o.packages.store), /^store$/);
+  assert.strictEqual(path.dirname(o.packages.store), path.dirname(o.packages.home));
+  assert.match(path.basename(path.dirname(o.packages.home)), /^test-packages-[0-9a-f]{16}$/);
+  assert.strictEqual(path.dirname(path.dirname(o.packages.home)), w.itemDir, 'the folder lies in the output directory, beside the install\'s own test- folder');
+  assert.deepStrictEqual(runner.calls[0].packages, { home: o.packages.home });
+  assert.strictEqual(fs.existsSync(path.dirname(o.packages.home)), false, 'the per-run folder is gone after the step');
+});
+
+// A stand-in for worker's openPackages that counts opens and closes and can fail its close.
+function countingPackages(w, { note = null } = {}) {
+  const seen = { opens: 0, closes: 0, dirs: [] };
+  const fn = (outDir) => {
+    seen.opens += 1;
+    const dir = path.join(outDir, `test-packages-${seen.opens}`);
+    seen.dirs.push(dir);
+    return { dir, store: path.join(dir, 'store'), home: path.join(dir, 'home'), close() { seen.closes += 1; return note; } };
+  };
+  fn.seen = seen;
+  return fn;
+}
+const goPackaged = (w, runner, installer, openPackages, extra = {}) => runTest({
+  ctx: w.ctx({ projectCard: CARD, dir: path.join(w.root, 'engine'), ...extra.ctx }), tree: w.tree, signal: extra.signal,
+  runTestCommand: runner, runInstallCommand: installer, openPackages,
+});
+
+test('the per-run packages folder is opened once and closed once after a pass, a failed install, an interrupted install, a moved tree and a throwing test command', async () => {
+  const cases = [
+    ['a pass', (w) => [fakeRunner(w), fakeRunner(w)]],
+    ['a failed install', (w) => [fakeRunner(w), fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'x\n' } })]],
+    ['an interrupted install', (w) => [fakeRunner(w), fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' } })]],
+    ['a throwing install', (w) => [fakeRunner(w), async () => { throw new Error('refused'); }]],
+    ['a moved tree', (w) => [fakeRunner(w), fakeRunner(w, { act: (x) => x.sh('commit', '--allow-empty', '-m', 'sneaked') })]],
+    ['a throwing test command', (w) => [async () => { throw new Error('boom'); }, fakeRunner(w)]],
+  ];
+  for (const [label, make] of cases) {
+    const w = world();
+    const open = countingPackages(w);
+    const [runner, installer] = make(w);
+    await goPackaged(w, runner, installer, open);
+    assert.deepStrictEqual({ opens: open.seen.opens, closes: open.seen.closes }, { opens: 1, closes: 1 }, label);
+  }
+  // An interruption of the test command itself, and an install that is interrupted by an already aborted signal.
+  const w = world();
+  const open = countingPackages(w);
+  await goPackaged(w, fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' } }), fakeRunner(w), open);
+  assert.deepStrictEqual({ opens: open.seen.opens, closes: open.seen.closes }, { opens: 1, closes: 1 }, 'an interrupted test command');
+});
+
+test('the install and the test command get the same per-run home', async () => {
+  const w = world();
+  const open = countingPackages(w);
+  const installer = fakeRunner(w);
+  const runner = fakeRunner(w);
+  await goPackaged(w, runner, installer, open);
+  assert.strictEqual(installer.calls[0].packages.home, runner.calls[0].packages.home);
+  assert.strictEqual(installer.calls[0].packages.home, path.join(open.seen.dirs[0], 'home'));
+  assert.strictEqual(installer.calls[0].packages.store, path.join(open.seen.dirs[0], 'store'));
+  assert.strictEqual('store' in runner.calls[0].packages, false, 'the test command never gets the store');
+});
+
+test('without tests.install openPackages is never called', async () => {
+  const w = world();
+  const open = countingPackages(w);
+  const runner = fakeRunner(w);
+  const r = await runTest({ ctx: w.ctx(), tree: w.tree, runTestCommand: runner, runInstallCommand: fakeRunner(w), openPackages: open });
+  assert.strictEqual(r.outcome, 'passed');
+  assert.strictEqual(open.seen.opens, 0);
+});
+
+test('a note from close joins the detail, and is dropped when there is no detail', async () => {
+  const w = world();
+  const withDetail = await goPackaged(w, fakeRunner(w, { result: { detail: 'a note' } }), fakeRunner(w), countingPackages(w, { note: 'the package folder was left' }));
+  assert.match(withDetail.detail, /a note; the package folder was left/);
+  const w2 = world();
+  const without = await goPackaged(w2, fakeRunner(w2), fakeRunner(w2), countingPackages(w2, { note: 'the package folder was left' }));
+  assert.strictEqual(without.detail, null);
+  assert.strictEqual(without.outcome, 'passed');
+});
+
+test('a package folder that cannot be made is a setup fault and nothing runs', async () => {
+  const w = world();
+  const installer = fakeRunner(w);
+  const runner = fakeRunner(w);
+  const r = await goPackaged(w, runner, installer, () => { throw new Error('no space'); });
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /package folders .* could not be made: no space/);
+  assert.strictEqual(installer.calls.length + runner.calls.length, 0);
+});
+
+test('a failed install is a setup fault with one line, and the test command does not run', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'progress\nERR_PNPM_X boom\n' } });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed \(exit 1\): ERR_PNPM_X boom/);
+  assert.ok(!r.detail.includes('\n'));
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(status(w), '');
+});
+
+test('a failed install whose last line holds a secret-shaped value does not carry it into the detail', async () => {
+  const w = world();
+  const secret = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789AB';
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: `progress\npostinstall: token=${secret}\n` } });
+  const r = await goInstall(w, fakeRunner(w), installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /^the install command failed \(exit 1\): /);
+  assert.ok(!r.detail.includes(secret), r.detail);
+  assert.ok(!r.detail.includes('ghp_'), r.detail);
+});
+
+test('an install killed by a signal names the signal', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: null, signal: 'SIGKILL', output: 'x\n' } });
+  const r = await goInstall(w, fakeRunner(w), installer);
+  assert.match(r.detail, /the install command failed \(signal SIGKILL\): x/);
+});
+
+test('an install that cannot start is a setup fault', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', code: null, detail: 'sandbox-exec exit 71', output: '' } });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed \(sandbox-exec exit 71\)/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('an interrupted install is interrupted, not a fault, and the test command does not run', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' }, act: (x) => fs.writeFileSync(path.join(x.workDir, 'half.txt'), 'x') });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.outcome, 'interrupted');
+  assert.strictEqual(r.reason, 'pause');
+  assert.strictEqual(r.setupFault, false);
+  assert.strictEqual(r.treeMoved, false);
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(status(w), '');
+});
+
+test('an interrupted install whose put-back fails names the put-back in the detail and stays an interruption', async () => {
+  const w = world();
+  const workspace = require(path.join(ENGINE_DIR, 'workspace'));
+  const real = workspace.restoreTree;
+  let calls = 0;
+  // The first restore is the one before the install; the second, the put-back after the interruption, fails.
+  workspace.restoreTree = (...args) => {
+    calls += 1;
+    if (calls === 2) throw new Error('index is locked');
+    return real(...args);
+  };
+  const runner = fakeRunner(w);
+  let r;
+  try {
+    r = await goInstall(w, runner, fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' } }));
+  } finally {
+    workspace.restoreTree = real;
+  }
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(r.outcome, 'interrupted');
+  assert.strictEqual(r.setupFault, false);
+  assert.strictEqual(r.detail, 'the working copy could not be put back at the committed tree: index is locked');
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('an install that throws is a setup fault with the working copy put back', async () => {
+  const w = world();
+  const installer = async () => { fs.writeFileSync(path.join(w.workDir, 'half.txt'), 'x'); throw new Error('profile refused'); };
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed/);
+  assert.match(r.detail, /profile refused/);
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(status(w), '');
+});
+
+test('an install that answers with no usable outcome is a setup fault', async () => {
+  const w = world();
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, async () => null);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('an install that edits a tracked file does not change what is tested', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { act: (x) => fs.writeFileSync(path.join(x.workDir, 'a.txt'), 'rewritten by the install\n') });
+  let seen;
+  const runner = fakeRunner(w, { act: (x) => { seen = fs.readFileSync(path.join(x.workDir, 'a.txt'), 'utf8'); } });
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.outcome, 'passed');
+  assert.strictEqual(installer.calls.length, 1);
+  assert.strictEqual(seen, 'a\n');
+});
+
+test('an install that moves HEAD or the index is treeMoved, and the test command does not run', async () => {
+  const w = world();
+  const runner = fakeRunner(w);
+  const head = await goInstall(w, runner, fakeRunner(w, { act: (x) => x.sh('commit', '--allow-empty', '-m', 'sneaked') }));
+  assert.strictEqual(head.treeMoved, true);
+  assert.strictEqual(head.setupFault, true);
+  assert.strictEqual(head.outcome, 'failed');
+  assert.strictEqual(head.detail, 'HEAD or the index moved while the install command ran; the committed tree is not what would be tested');
+  assert.strictEqual(runner.calls.length, 0);
+  const w2 = world();
+  const runner2 = fakeRunner(w2);
+  const index = await goInstall(w2, runner2, fakeRunner(w2, { act: (x) => { fs.writeFileSync(path.join(x.workDir, 'b.txt'), 'b\n'); x.sh('add', 'b.txt'); } }));
+  assert.strictEqual(index.treeMoved, true);
+  assert.strictEqual(index.setupFault, true);
+  assert.strictEqual(runner2.calls.length, 0);
+});
+
+test('an install that leaves a nested repository is a setup fault naming the put-back after the install', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { act: (x) => fs.mkdirSync(path.join(x.workDir, 'nested', '.git'), { recursive: true }) });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /after the install/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a restore that fails after the install is named so, and the test command does not run', async () => {
+  const w = world();
+  const workspace = require(path.join(ENGINE_DIR, 'workspace'));
+  const real = workspace.restoreTree;
+  let calls = 0;
+  // The first restore is the one before the install; only the second, after it, fails.
+  workspace.restoreTree = (...args) => {
+    calls += 1;
+    if (calls === 2) throw new Error('index is locked');
+    return real(...args);
+  };
+  const installer = fakeRunner(w);
+  const runner = fakeRunner(w);
+  let r;
+  try {
+    r = await goInstall(w, runner, installer);
+  } finally {
+    workspace.restoreTree = real;
+  }
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(installer.calls.length, 1);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /could not be put back at the committed tree after the install: index is locked/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a failed install carries the runner\'s own notes on the same one line, inside the limit', async () => {
+  const w = world();
+  const note = 'a temporary directory was left; the registry proxy did not close';
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'ERR_PNPM_X boom\n', detail: note } });
+  const r = await goInstall(w, fakeRunner(w), installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, new RegExp(`the install command failed \\(exit 1\\): ERR_PNPM_X boom; ${note}`));
+  // A long, many-lined note stays one printable line inside the limit.
+  const long = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'boom\n', detail: `${'left over\n'.repeat(200)}` } });
+  const cut = await goInstall(w, fakeRunner(w), long);
+  assert.ok(cut.detail.length <= 400, String(cut.detail.length));
+  assert.ok(!/[\r\n]/.test(cut.detail));
+  assert.match(cut.detail, /^the install command failed \(exit 1\): boom; left over/);
+  // A launch error's detail is its reason, said once.
+  const launch = fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', code: null, detail: 'sandbox-exec exit 71', output: '' } });
+  const l = await goInstall(w, fakeRunner(w), launch);
+  assert.strictEqual(l.detail.split('sandbox-exec exit 71').length, 2);
+});
+
+test('without tests.install no install runs and the test command gets no packages key', async () => {
+  const w = world();
+  const installer = fakeRunner(w);
+  const runner = fakeRunner(w);
+  const r = await runTest({ ctx: w.ctx(), tree: w.tree, runTestCommand: runner, runInstallCommand: installer });
+  assert.strictEqual(r.outcome, 'passed');
+  assert.strictEqual(installer.calls.length, 0);
+  assert.strictEqual('packages' in runner.calls[0], false);
+});

@@ -46,6 +46,8 @@ Run the identity proof against the scratch repository (`docs/engine-setup.md`, s
 | Calling `isEngine` per comment inside a loop | Reads the login and identity source once per comparison; #6459's review moved the loops to `engineMatcher` |
 | Comparing `actor.login === github.login()` | Misses two of the hub's three spellings; the comparison scan fails |
 | Adding a row without making the call in the proof | The proof and its fake-world test fail with the call named as not made |
+| Matching GitHub's wording in a `GithubError`'s message, or faking it with error text that lacks the real shape | The message is `exited with N` plus gh's stderr and stdout, collapsed to 80 characters, so GitHub's sentence does not survive; read the full `r.error` where the result is still in hand (pulls.js `refused()` sets `planRefusal` from it, #6619) and give a fake the live shape (engine-world.js's `bad()` does) |
+| Letting a refusal that is GitHub's answer fail a proof step, or counting it ok | A 404 for a missing ruleset and the plan's 403 on a private repository are answers that prove nothing; before #6619 the plan's 403 failed the proof on a private repository whose plan has no rulesets. Pass `c.step` the `answered404` or `answeredPlan` option so the answer is counted apart and printed with its note |
 
 ## Reference
 

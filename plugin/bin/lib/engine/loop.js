@@ -29,6 +29,7 @@ const issues = require('./issues');
 const paths = require('./paths');
 const pulls = require('./pulls');
 const lock = require('./lock');
+const { accountsOf } = require('./account-pick');
 const pause = require('./pause');
 const liveness = require('./liveness');
 const { collapse, hhmm, msOf } = require('./files');
@@ -275,7 +276,7 @@ async function runLoop(args, deps, engine) {
   const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
   const boot = bootNow === undefined ? null : bootNow;
   let held;
-  try { held = lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now }); } catch (err) { out(collapse(err.message, 300)); return 1; }
+  try { held = lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now, accounts: accountsOf(deps.picker) }); } catch (err) { out(collapse(err.message, 300)); return 1; }
   if (!held.held) {
     const pid = held.owner && held.owner.pid !== null && held.owner.pid !== undefined ? held.owner.pid : 'unknown';
     out(`an engine is already running on this machine (pid ${collapse(pid, 20)}, since ${hhmm(held.owner && held.owner.since)}) · engine run starts no second one`);
