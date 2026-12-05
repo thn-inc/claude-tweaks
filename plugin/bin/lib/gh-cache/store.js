@@ -40,22 +40,33 @@ function readEntry(dir, kind, key) {
 }
 
 // Best-effort: true when the entry was written, false on any failure. Never throws.
-// `maxEntries` overrides MAX_ENTRIES[kind] (tests).
-function writeEntry(dir, kind, key, value, { maxEntries = MAX_ENTRIES[kind] } = {}) {
+// `maxEntries` overrides MAX_ENTRIES[kind] and `stat` the pruning stat call (tests).
+function writeEntry(dir, kind, key, value, { maxEntries = MAX_ENTRIES[kind], stat = fs.statSync } = {}) {
   if (!dir) return false;
   try {
     writeJsonFile(entryPath(dir, kind, key), value);
   } catch {
     return false;
   }
-  if (Number.isInteger(maxEntries) && maxEntries > 0) prune(path.join(dir, kind), maxEntries);
+  if (Number.isInteger(maxEntries) && maxEntries > 0) prune(path.join(dir, kind), maxEntries, stat);
   return true;
 }
 
-// Deletes the oldest-mtime entries beyond `max`. Only `*.json` files count: an
+// Sets an entry's mtime to now, so pruning ranks it as just used. Best effort:
+// a missing entry or any failure is ignored. Never throws.
+function touchEntry(dir, kind, key, { now = () => new Date() } = {}) {
+  if (!dir) return;
+  try {
+    const t = now();
+    fs.utimesSync(entryPath(dir, kind, key), t, t);
+  } catch { /* gone or unwritable */ }
+}
+
+// Deletes the oldest-mtime entries beyond `max`: a readdir count first, so the
+// steady state (at or under the limit) stats nothing. Only `*.json` files count: an
 // atomic write's in-flight `*.json.tmp-{pid}` file belongs to another writer.
 // A file another process removed first is skipped.
-function prune(kindDir, max) {
+function prune(kindDir, max, stat) {
   let names;
   try {
     names = fs.readdirSync(kindDir).filter((n) => n.endsWith('.json'));
@@ -66,7 +77,7 @@ function prune(kindDir, max) {
   const entries = [];
   for (const name of names) {
     const p = path.join(kindDir, name);
-    try { entries.push({ p, mtime: fs.statSync(p).mtimeMs }); } catch { /* gone */ }
+    try { entries.push({ p, mtime: stat(p).mtimeMs }); } catch { /* gone */ }
   }
   entries.sort((a, b) => a.mtime - b.mtime);
   for (const { p } of entries.slice(0, Math.max(0, entries.length - max))) {
@@ -96,4 +107,4 @@ function repoKey({ cwd, repo, env = process.env } = {}) {
   }
 }
 
-module.exports = { GH_CACHE_DIR_ENV, MAX_ENTRIES, cacheDir, readEntry, writeEntry, repoKey };
+module.exports = { GH_CACHE_DIR_ENV, MAX_ENTRIES, cacheDir, readEntry, writeEntry, touchEntry, repoKey };

@@ -6,7 +6,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const {
-  GH_CACHE_DIR_ENV, MAX_ENTRIES, cacheDir, readEntry, writeEntry, repoKey,
+  GH_CACHE_DIR_ENV, MAX_ENTRIES, cacheDir, readEntry, writeEntry, touchEntry, repoKey,
 } = require('../../../plugin/bin/lib/gh-cache/store');
 
 const home = () => path.join(path.sep, 'home', 'u');
@@ -61,6 +61,34 @@ test('writeEntry prunes the kind directory to the newest maxEntries, oldest mtim
   assert.equal(readEntry(dir, 'conditional', 'k1'), null);
   assert.deepEqual(readEntry(dir, 'conditional', 'k4'), { i: 4 });
   assert.deepEqual(readEntry(dir, 'conditional', 'k2'), { i: 2 });
+});
+
+test('writeEntry stats nothing at or under the limit, and stats each entry once past it', () => {
+  const dir = scratchDir('ct-ghc-store-');
+  let stats = 0;
+  const stat = (p) => { stats += 1; return fs.statSync(p); };
+  for (let i = 0; i < 3; i++) writeEntry(dir, 'conditional', `k${i}`, { i }, { maxEntries: 3, stat });
+  assert.equal(stats, 0, 'steady state: a readdir count only');
+  writeEntry(dir, 'conditional', 'k3', { i: 3 }, { maxEntries: 3, stat });
+  assert.equal(stats, 4, 'past the limit: every entry is stat-ed');
+  assert.equal(fs.readdirSync(path.join(dir, 'conditional')).length, 3);
+});
+
+test('touchEntry refreshes an entry so a prune evicts an older-touched one instead; a missing entry is ignored', () => {
+  const dir = scratchDir('ct-ghc-store-');
+  const at = (s) => new Date(Date.UTC(2026, 0, 1, 0, 0, s));
+  writeEntry(dir, 'conditional', 'hot', { v: 'hot' });
+  writeEntry(dir, 'conditional', 'cold', { v: 'cold' });
+  const sub = path.join(dir, 'conditional');
+  const file = (k) => fs.readdirSync(sub).map((f) => path.join(sub, f))
+    .find((p) => JSON.parse(fs.readFileSync(p, 'utf8')).v === k);
+  fs.utimesSync(file('hot'), at(1), at(1));
+  fs.utimesSync(file('cold'), at(2), at(2));
+  touchEntry(dir, 'conditional', 'hot', { now: () => at(3) });
+  assert.doesNotThrow(() => touchEntry(dir, 'conditional', 'absent'));
+  writeEntry(dir, 'conditional', 'new', { v: 'new' }, { maxEntries: 2 });
+  assert.deepEqual(readEntry(dir, 'conditional', 'hot'), { v: 'hot' });
+  assert.equal(readEntry(dir, 'conditional', 'cold'), null);
 });
 
 test('MAX_ENTRIES carries the production caps', () => {

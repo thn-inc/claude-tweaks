@@ -33,16 +33,24 @@
 // is the REST URL with {owner}/{repo} expanded. Only a `hit` answers; anything
 // else, and a thrown get, falls through to the direct conditional GET. `get`
 // (the sync path) cannot wait, so a promise from source.get reads as a miss
-// there. No source is wired today.
+// there. No source is wired today. The `url` is derived from the repository
+// key (the origin remote through gateOriginRepo, or the explicit `repo`), not
+// from gh's own base-repo resolution (`gh repo set-default`, an `upstream`
+// remote), so it can name another repository than the one gh would call; and
+// an explicit `repo` without a host keys on github.com even under a GitHub
+// Enterprise GH_HOST.
 'use strict';
-const { cacheDir, readEntry, writeEntry, repoKey } = require('./store');
+const { cacheDir, readEntry, writeEntry, touchEntry, repoKey } = require('./store');
 
 const KIND = 'conditional';
 const STATUS_LINE = /^HTTP\/\d+(?:\.\d+)? (\d{3})\b/;
 
 // rate_limit is read fresh before a rate-limit sleep; graphql is a POST; a
-// `{branch}` placeholder expands per checkout, so the key would collide across
-// branches; a leading `-` would read as a flag.
+// leading `-` would read as a flag. A `{branch}` placeholder expands per
+// checkout, so two branches would share one key: the conditional GET stays
+// correct (the server validates the sent ETag against the resource actually
+// requested), but a source `hit` has no such validation and could serve another
+// branch's body, and the shared entry would thrash between branches.
 function isCacheablePath(apiPath) {
   const p = String(apiPath || '').replace(/^\/+/, '');
   if (!p || p.startsWith('-') || /\{branch\}/.test(p)) return false;
@@ -131,7 +139,11 @@ function conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now 
 
   function settle(req, apiPath, stdout) {
     const res = splitResponse(stdout);
-    if (res.status === 304 && req.sent) return req.sent.body;
+    if (res.status === 304 && req.sent) {
+      // Refresh the served entry so pruning drops the least recently used entry, not the hottest one.
+      touchEntry(store, KIND, req.cacheKey);
+      return req.sent.body;
+    }
     if (res.status >= 200 && res.status < 300) {
       const etag = res.headers.get('etag');
       if (etag) writeEntry(store, KIND, req.cacheKey, { etag, body: res.body, storedAt: now() });

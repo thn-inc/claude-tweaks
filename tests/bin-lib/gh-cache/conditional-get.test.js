@@ -3,7 +3,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { readEntry, writeEntry } = require('../../../plugin/bin/lib/gh-cache/store');
 const {
   isCacheablePath, isNotModified, tolerateNotModified, splitResponse, conditionalGetter,
 } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
@@ -224,4 +226,85 @@ test('splitResponse parses status, case-insensitive headers and body for CRLF an
   assert.equal(lf.status, 304);
   assert.equal(lf.headers.get('etag'), '"a"');
   assert.equal(lf.body, '');
+});
+
+test('an unwritable cache dir still returns the live 2xx body, without throwing (Review Focus 4)', () => {
+  const root = scratchDir('ct-ghc-cg-');
+  const file = path.join(root, 'a-file');
+  fs.writeFileSync(file, 'x');
+  const g = conditionalGetter({ repo: 'o/r', env: {}, dir: path.join(file, 'cache') });
+  assert.equal(g.enabled, true);
+  const { run } = fakeRun([(a) => { conditional(null)(a); return ok('W/"a"', '{"n":1}'); }]);
+  assert.equal(g.get(PATH, run), '{"n":1}');
+});
+
+test('a literal owner/repo path and its {owner}/{repo} form share one cache entry', () => {
+  const g = getter();
+  const literal = 'repos/o/r/x';
+  const placeholder = 'repos/{owner}/{repo}/x';
+  const { run, calls } = fakeRun([
+    (a) => { if (a.join(' ') !== `api -i ${literal}`) throw new Error('unexpected ' + a.join(' ')); return ok('W/"a"', '{"n":1}'); },
+    (a) => {
+      if (a.join('\0') !== ['api', '-i', '-H', 'If-None-Match: W/"a"', placeholder].join('\0')) throw new Error('unexpected ' + a.join(' '));
+      throw notModified('"a"');
+    },
+  ]);
+  assert.equal(g.get(literal, run), '{"n":1}');
+  assert.equal(g.get(placeholder, run), '{"n":1}', 'the argv keeps the placeholders; the key is shared');
+  assert.equal(calls.length, 2);
+});
+
+test('getAsync: a source miss and a throwing source fall through to the conditional call', async () => {
+  for (const source of [{ get: async () => ({ status: 'miss' }) }, { get: async () => { throw new Error('hub down'); } }]) {
+    const g = getter({ source });
+    const { run, calls } = fakeRun([async (a) => { conditional(null)(a); return ok('W/"a"', '{"n":1}'); }]);
+    assert.equal(await g.getAsync(PATH, run), '{"n":1}');
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('sync get: a source returning a promise (resolving or rejecting) reads as a miss', async () => {
+  const sources = [
+    { get: () => Promise.resolve({ status: 'hit', body: '{"hub":1}' }) },
+    { get: () => Promise.reject(new Error('hub down')) },
+  ];
+  for (const source of sources) {
+    const g = getter({ source });
+    const { run, calls } = fakeRun([(a) => { conditional(null)(a); return ok('W/"a"', '{"n":1}'); }]);
+    assert.equal(g.get(PATH, run), '{"n":1}');
+    assert.equal(calls.length, 1);
+  }
+  await new Promise((r) => setImmediate(r)); // a rejection left unhandled would fail the run here
+});
+
+test('enabled is false when the repository key resolves to null (a cwd with no origin)', () => {
+  const cwd = scratchDir('ct-ghc-noorigin-');
+  execFileSync('git', ['init', '-q', cwd], { stdio: 'ignore' });
+  const g = conditionalGetter({ cwd, env: process.env, dir: scratchDir('ct-ghc-cg-') });
+  assert.equal(g.enabled, false);
+  const { run } = fakeRun([(a) => { if (a.join(' ') !== `api ${PATH}`) throw new Error('unexpected ' + a.join(' ')); return 'raw'; }]);
+  assert.equal(g.get(PATH, run), 'raw');
+});
+
+test('a 304 hit refreshes its entry, so a prune evicts an older-touched entry instead', () => {
+  const dir = scratchDir('ct-ghc-cg-');
+  const g = conditionalGetter({ repo: 'o/r', env: {}, dir });
+  const { run } = fakeRun([
+    (a) => { conditional(null)(a); return ok('W/"a"', '{"n":1}'); },
+    (a) => { conditional('W/"a"')(a); throw notModified('"a"'); },
+  ]);
+  assert.equal(g.get(PATH, run), '{"n":1}');
+  const key = 'github.com/o/r::repos/o/r/pulls/1';
+  writeEntry(dir, 'conditional', 'cold', { etag: 'c', body: 'cold' });
+  const sub = path.join(dir, 'conditional');
+  const old = (s) => new Date(Date.UTC(2020, 0, 1, 0, 0, s));
+  for (const f of fs.readdirSync(sub)) {
+    const p = path.join(sub, f);
+    const t = JSON.parse(fs.readFileSync(p, 'utf8')).body === 'cold' ? old(2) : old(1);
+    fs.utimesSync(p, t, t);
+  }
+  assert.equal(g.get(PATH, run), '{"n":1}');
+  writeEntry(dir, 'conditional', 'new', { etag: 'n', body: 'new' }, { maxEntries: 2 });
+  assert.equal(readEntry(dir, 'conditional', key).body, '{"n":1}');
+  assert.equal(readEntry(dir, 'conditional', 'cold'), null);
 });
