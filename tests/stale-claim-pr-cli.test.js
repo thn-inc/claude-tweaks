@@ -13,7 +13,7 @@ const path = require('path');
 const { run, parseArgs, realDeps } = require('../plugin/bin/stale-claim-pr');
 const { classifyPriorRun } = require('../plugin/bin/dispatch-resume');
 const { parseRepo, gateOriginRepo } = require('../plugin/bin/lib/repo-resolve');
-const { composePrEarlyBody, composeResumeLine } = require('../plugin/bin/lib/flow/pr-body');
+const { composePrEarlyBody, composeResumeLine, formatResumeLine } = require('../plugin/bin/lib/flow/pr-body');
 
 const RUN = '2026-10-31T005940-record-4596';
 const DIR = `/repo/.claude-tweaks/pipelines/${RUN}`;
@@ -30,6 +30,7 @@ function composed(extra = {}) {
   });
 }
 const RESUME = composeResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review' });
+const RESUME_ABS = formatResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review' });
 
 function ghEntry({ url = PR_URL, body, isCrossRepository = false }) {
   return { url, body, isCrossRepository };
@@ -43,7 +44,7 @@ function mcpEntry({ url = PR_URL, body, fullName = 'acme/w' }) {
 const GATE_DEPS = { env: {}, readFile: () => { throw new Error('ENOENT'); } };
 
 function fakeDeps(files, overrides = {}) {
-  const calls = { gh: [], readFile: [], stdout: [], stderr: [], ghAvailable: 0, pipelinesRoot: 0, exists: 0 };
+  const calls = { gh: [], readFile: [], stdout: [], stderr: [], ghAvailable: 0, pipelinesRoot: 0, checkoutRoot: 0, exists: 0 };
   return {
     calls,
     ghAvailable: () => { calls.ghAvailable++; return true; },
@@ -56,6 +57,8 @@ function fakeDeps(files, overrides = {}) {
       return files[p];
     },
     pipelinesRoot: () => { calls.pipelinesRoot++; throw new Error('must not probe the run dir'); },
+    // Called only on the --resume path that reads a matched body; ROOT's checkout.
+    checkoutRoot: () => { calls.checkoutRoot++; return '/repo'; },
     exists: () => { calls.exists++; throw new Error('must not probe the run dir'); },
     stdout: (s) => calls.stdout.push(s),
     stderr: (s) => calls.stderr.push(s),
@@ -262,12 +265,20 @@ test('AC3.1: a Resume line with a shell tail or a $( ) target yields resolve, ne
   }
 });
 
-test('--resume with the composed body yields resume equal to composeResumeLine', () => {
+test('--resume with the composed (relative) body yields the resume line with the absolute run dir', () => {
   const r = runBoth([ghEntry({ body: composed() })], [mcpEntry({ body: composed() })], ['--resume']);
+  const want = formatResumeLine({ runDir: '/repo/.claude-tweaks/pipelines/' + RUN, target: '#4596', nextStep: 'review' });
   for (const v of [r.gh, r.mcp]) {
-    assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME, failure: null });
+    assert.deepEqual(v, { match: true, link: PR_URL, resume: want, failure: null });
     assert.equal('resolve' in v, false);
   }
+});
+
+test('#6421 AC3.1: --resume on a body with the absolute formatted line yields that same resume', () => {
+  const abs = formatResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review' });
+  const body = `${MARKED}\n### Resume\n\n${abs}\n`;
+  const r = runBoth([ghEntry({ body })], [mcpEntry({ body })], ['--resume']);
+  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: abs, failure: null });
 });
 
 test('--resume on a body with the marker but no Resume heading yields no-resume-line', () => {
@@ -540,7 +551,7 @@ test('AC1.1: a gone run dir supersedes resolve', () => {
 
 test('AC2.1: a present run dir keeps the PR body\'s resume line', () => {
   const r = runResume(composed(), present(ROOT_RUN));
-  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME, failure: null });
+  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME_ABS, failure: null });
 });
 
 test('a present run dir keeps resolve when the PR body has no usable Resume line', () => {
@@ -551,7 +562,7 @@ test('a present run dir keeps resolve when the PR body has no usable Resume line
 test('an archiving-marker archive beside a present root is not gone', () => {
   const r = runResume(composed(),
     present(ROOT_RUN, ROOT_STATE, ARCHIVE_RUN), archiveState('archiving'));
-  for (const v of [r.gh, r.mcp]) assert.equal(v.resume, RESUME);
+  for (const v of [r.gh, r.mcp]) assert.equal(v.resume, RESUME_ABS);
 });
 
 test('an archive with a missing, unreadable or non-object run-state beside an absent root is gone', () => {
@@ -566,7 +577,7 @@ test('an archive with an unreadable or non-object run-state beside a present roo
   for (const state of ['{not json', '[]']) {
     const r = runResume(composed(),
       present(ROOT_RUN, ROOT_STATE, ARCHIVE_RUN), { [ARCHIVE_STATE]: state });
-    for (const v of [r.gh, r.mcp]) assert.equal(v.resume, RESUME, state);
+    for (const v of [r.gh, r.mcp]) assert.equal(v.resume, RESUME_ABS, state);
   }
 });
 
@@ -581,7 +592,7 @@ test('AC1.1: a root dir with no run-state.json beside an archive dir is gone, wh
 test('a root dir holding run-state.json beside an archiving archive is not gone', () => {
   const r = runResume(composed(),
     present(ROOT_RUN, ROOT_STATE, ARCHIVE_RUN), archiveState('archiving'));
-  for (const v of [r.gh, r.mcp]) assert.equal(v.resume, RESUME);
+  for (const v of [r.gh, r.mcp]) assert.equal(v.resume, RESUME_ABS);
 });
 
 test('AC1.1: a gone run dir whose slug is not record-{n} is resolve run-dir-gone, never the dispatch line', () => {
@@ -641,13 +652,13 @@ test('the CLI\'s gone verdict agrees with dispatch-resume classifyPriorRun on ar
 test('an unresolved main checkout keeps the PR body\'s resume line', () => {
   const r = runResume(composed(),
     { pipelinesRoot: () => null, exists: () => false });
-  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME, failure: null });
+  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME_ABS, failure: null });
 });
 
 test('a throwing run-dir probe keeps the PR body\'s resume line', () => {
   const r = runResume(composed(),
     { pipelinesRoot: () => ROOT, exists: () => { throw new Error('EACCES'); } });
-  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME, failure: null });
+  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME_ABS, failure: null });
 });
 
 test('--issue without --resume is a malformed invocation that probes nothing; --issue on a no-match never probes the run dir', () => {
@@ -658,12 +669,14 @@ test('--issue without --resume is a malformed invocation that probes nothing; --
   assert.equal(out(deps), '');
   assert.equal(deps.calls.readFile.length, 0);
   assert.equal(deps.calls.pipelinesRoot, 0);
+  assert.equal(deps.calls.checkoutRoot, 0);
   assert.equal(deps.calls.exists, 0);
   const none = runBoth([], [], RESUME_ARGS);
   assert.deepEqual(none.gh, NO_MATCH);
   assert.deepEqual(none.mcp, NO_MATCH);
   for (const d of [none.ghDeps, none.mcpDeps]) {
     assert.equal(d.calls.pipelinesRoot, 0);
+    assert.equal(d.calls.checkoutRoot, 0);
     assert.equal(d.calls.exists, 0);
   }
 });
@@ -674,7 +687,7 @@ test('--resume without --issue never probes the run dir', () => {
     assert.equal(d.calls.pipelinesRoot, 0);
     assert.equal(d.calls.exists, 0);
   }
-  assert.equal(r.gh.resume, RESUME);
+  assert.equal(r.gh.resume, RESUME_ABS);
 });
 
 test('malformed invocations exit 1 with usage on stderr and no stdout', () => {
@@ -716,7 +729,7 @@ test('AC1.1: the real pipelinesRoot and exists resolve an archived run in a temp
     fs.mkdirSync(archive, { recursive: true });
     fs.writeFileSync(path.join(archive, 'run-state.json'), JSON.stringify({ status: 'clean' }));
     const files = { ...claimFile(), [LISTING]: JSON.stringify([ghEntry({ body: composed() })]) };
-    const deps = fakeDeps(files, { pipelinesRoot: realDeps.pipelinesRoot, exists: realDeps.exists,
+    const deps = fakeDeps(files, { pipelinesRoot: realDeps.pipelinesRoot, checkoutRoot: realDeps.checkoutRoot, exists: realDeps.exists,
       readFile: (p) => (p in files ? files[p] : realDeps.readFile(p)) });
     process.chdir(tmp);
     assert.equal(run(['--claim-file', CLAIM, '--listing', LISTING, ...RESUME_ARGS], deps), 0);
@@ -726,9 +739,9 @@ test('AC1.1: the real pipelinesRoot and exists resolve an archived run in a temp
     const root = path.join(tmp, '.claude-tweaks', 'pipelines', RUN);
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(path.join(root, 'run-state.json'), JSON.stringify({ status: 'running' }));
-    const live = fakeDeps(files, { pipelinesRoot: realDeps.pipelinesRoot, exists: realDeps.exists });
+    const live = fakeDeps(files, { pipelinesRoot: realDeps.pipelinesRoot, checkoutRoot: realDeps.checkoutRoot, exists: realDeps.exists });
     assert.equal(run(['--claim-file', CLAIM, '--listing', LISTING, ...RESUME_ARGS], live), 0);
-    assert.equal(verdictOf(live).resume, RESUME);
+    assert.equal(verdictOf(live).resume, formatResumeLine({ runDir: path.join(fs.realpathSync(tmp), '.claude-tweaks', 'pipelines', RUN), target: '#4596', nextStep: 'review' }));
   } finally {
     process.chdir(cwd);
     fs.rmSync(tmp, { recursive: true, force: true });
