@@ -16,10 +16,13 @@
 //
 // A start is gone when its tree object is not in the working copy's store: the copy was lost and cloned again. The spec's
 // rebuild then begins the visit again at the checkpoint's commit: no trip is counted and no try is used.
+//
+// `bringUpToDate` is the one update-from-main protocol, shared by the red-base Test and the merge answer (#6614).
 const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const { removeCardFile } = require('./build');
 const { STEPS } = require('./shapes');
+const pulls = require('./pulls');
 const { SetupFault, at, put } = require('./item-state');
 
 // A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another.
@@ -73,4 +76,39 @@ function establish(s, cp) {
   return true;
 }
 
-module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish };
+// The one update-from-main protocol the red-base Test and the merge answer share (#6614): the branch is merged with the default
+// branch and pushed, and `refs/engine/base` moves to the merge's second parent (the one commit a fix on main reaches the item by)
+// before the caller's move records `commit` and `base` together. The branch's head on GitHub is read on every call: a head that is
+// neither the checkpoint's commit nor its recorded `updating` merge was moved by another hand, and nothing is merged or pushed.
+// A branch deleted on GitHub fails the head read (`pulls.branchHead` throws a GithubError), so the item is not re-pushed; that is
+// how both callers meet it.
+// -> { state: 'moved' } | { state: 'current', commit } | { state: 'merged', commit, base } | { state: 'conflict', files }
+//    | { state: 'push-refused', detail }. `beforeMerge` runs once the head is known to be ours, before any merge.
+function bringUpToDate(s, cp, { beforeMerge } = {}) {
+  const head = pulls.branchHead(s.github, s.slug, cp.branch);
+  if (head !== cp.commit && !(typeof cp.updating === 'string' && head === cp.updating)) return { state: 'moved' };
+  // a kill after `beforePush` recorded the merge: the head says whether its push went out
+  if (typeof cp.updating === 'string' && head === cp.commit) {
+    put(s, { updating: null });
+    cp = { ...cp, updating: null };
+  }
+  if (beforeMerge) beforeMerge();
+  const merged = (commit) => {
+    const base = workspace.secondParent({ ...at(s), commit });
+    workspace.setBaseRef({ ...at(s), base });
+    return { state: 'merged', commit, base };
+  };
+  if (typeof cp.updating === 'string' && head === cp.updating) {
+    ensureCopy(s, { ...cp, commit: head, pushed: true });
+    return merged(head);
+  }
+  // a base run a kill cut off leaves the copy detached at the base, and a kill after the merge an unpushed merge at HEAD
+  ensureCopy(s, cp);
+  const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => put(s, { updating: c }) });
+  if (r.state === 'current') { put(s, { updating: null }); return { state: 'current', commit: r.commit }; }
+  if (r.state === 'conflict') return { state: 'conflict', files: r.files };
+  if (r.pushed !== true) return { state: 'push-refused', detail: r.detail || null };
+  return merged(r.commit);
+}
+
+module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate };
