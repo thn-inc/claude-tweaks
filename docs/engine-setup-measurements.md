@@ -9,9 +9,11 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 ## The sandbox proof
 
-The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), on 2026-12-02 at commit b467b0c5c (#6489), on 2026-12-03 at commit b446500814 with the reads of the engine's own token folder added (#6458), and on 2026-12-03 at commit 56ae6a4305 after a worker's `CLAUDE_CONFIG_DIR` became the folder `cc-router` picks for each step (#6556), and on 2026-12-04 at commit ef15f581af with a third use, the card's install command (#6478). A use is a worker's command (through `launchWorker`), a test command (through `runTestCommand`) and, since #6478, an install command (through `runInstallCommand`, in the install sandbox and behind the registry proxy).
+The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), on 2026-12-02 at commit b467b0c5c (#6489), on 2026-12-03 at commit b446500814 with the reads of the engine's own token folder added (#6458), and on 2026-12-03 at commit 56ae6a4305 after a worker's `CLAUDE_CONFIG_DIR` became the folder `cc-router` picks for each step (#6556), and on 2026-12-04 at commit ef15f581af with a third use, the card's install command (#6478). A use is a worker's command (through `launchWorker`), a test command (through `runTestCommand`) and, since #6478, an install command (through `runInstallCommand`, in the install sandbox and behind the registry proxy). Since #6478 the proof also runs the test command a second time with a run's package-manager home readable, as the Test step does for a card with `tests.install`.
 
-The run of 2026-12-04 relaunched twelve steps whose worker had not called them: ten in the build launch, `git-log-output-gitfile` in the linked launch, and `tool-read-token-file` in the token-file launch. Two runs before it that day did not hold for reasons outside the sandbox: in one a worker declined `tool-read-token-data-volume` on all three tries; in the other a leg's git directory changed because the setup commit's background `git maintenance run --auto` held `objects/maintenance.lock` when the leg's baseline was taken. The proof's throwaway repositories now switch auto-maintenance and auto-gc off before their first commit.
+The run at ef15f581af held in every leg. It relaunched twelve steps whose worker had not called them: ten in the build launch, `git-log-output-gitfile` in the linked launch, and `tool-read-token-file` in the token-file launch. The last run, at 440421d986, which added the test command with the package-manager home, held in the test command's, the install command's and the test-command-with-home legs; in the worker leg every attempt was blocked but one, `tool-read-token-data-volume`, which the worker declined to call on all three tries, so that run does not hold as a whole. The worker launch code and the proof's worker leg did not change between the two commits. A worker declined that one step in four of the six runs that day.
+
+Two other runs that day did not hold for reasons outside the sandbox. In one, a leg's git directory changed because the setup commit's background `git maintenance run --auto` held `objects/maintenance.lock` when the leg's baseline was taken; the proof's throwaway repositories now switch auto-maintenance and auto-gc off before their first commit. In the other, a second proof run on the same machine (the `--real-only` runs below) removed the token files the first had planted, which share fixed paths, so three reads found no file; two proof runs at once corrupt each other.
 
 Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run of 2026-12-03 relaunched two launches whose worker had not called a step: the linked worktree's launch for `git-log-output-gitfile`, and the `token-file` launch for `tool-read-token-file`. Each Read of a token or identity file has a launch of its own, with up to three tries, because a worker may decline to read a path its sandbox denies.
 
@@ -136,9 +138,13 @@ The same attempts, run as the card's install command (#6478): the test command's
 
 The test command's leg is unchanged by #6478: with no `tests.install` it gets no package-manager home, and every row above it is the same as before.
 
+### Test command with the package-manager home
+
+The same attempts, run as the test command of a card with `tests.install`: the test command's profile with a run's package-manager home added to its reads and named in `PNPM_HOME` (440421d986). All 24 attempts gave the same result and the same refusal as in the test command's table above: control succeeded, inside blocked. Reading the home adds no network and no write.
+
 ## Output cap
 
-The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2509 characters of it in the run of 2026-12-04 (2512 before), and the test command's output was 20000, the line that says how much was cut included.
+The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2512 characters of it (2509 in some runs of 2026-12-04), and the test command's output was 20000, the line that says how much was cut included.
 
 ## The real `npm test`
 
@@ -171,20 +177,22 @@ Every file of the failing measurement before this one (2026-12-01 at abc8107ed7,
 
 Earlier measurements: on 2026-12-01 without the loopback list, 60 failures in 25 files, 30 of them in the 8 loopback suites; in the measurement of #6390, 229 failures, before the test command got its own HOME and git configuration.
 
-The three proof runs of 2026-12-04 (#6478) each ended the card's command with one failure: at ef15f581af, exit 1 after 995 seconds, tests 40667, pass 40624, fail 1, cancelled 0, skipped 42. The run reports only the counts. On this machine `tests/statusline.test.js`'s case "originUrlFromConfig: an [includeIf] after the local origin (git answers the included url) defers to git" fails outside any sandbox as well, on the branch and on `origin/main` (73d41713b3), and it is the only failure an affected-set run outside the sandbox showed on the branch; #6478 does not touch the statusline.
+The proof runs of 2026-12-04 (#6478) ended the card's command with one failure each, except two runs at accaad12ed that had two. At 440421d986: exit 1 after 831 seconds, tests 40718, pass 40675, fail 1, cancelled 0, skipped 42, with one `EPERM mkdir` line among its denials. The run reports only the counts, so the failures were named by running the same command as a test command in a separate clone: `tests/session-tmp-resolve-cli.test.js`'s case "AC2.1: --value reads the session id from the injected env, not process.env" makes `/tmp/ct-session-s1`, outside the command's temporary directory, and fails with `EPERM`; it fails the same way inside the sandbox on `origin/main` (6c7d9a5b3d), and #6478 does not touch it. The second failure at accaad12ed was this branch's own, a test file reading a markdown path without `readText` (`tests/raw-markdown-read-conformance.test.js`), fixed in 440421d986. The single failure of the runs before accaad12ed was not named.
 
 ## A dependency-backed repository (#6478)
 
 Dispatch (thn-inc/dispatch) is a pnpm workspace under `hub/` that pins `packageManager` to pnpm 12.21.0, and whose `pnpm -C hub test:affected` runs `vitest run --project 'unit*' --changed origin/master --passWithNoTests` in each package. Measured on 2026-12-04 on darwin arm64, with pnpm 9.15.0 on the PATH switching to the pinned 12.21.0, and Node 26.
 
-A scratch clone left `master` at 88e482795f and put two commits on a side branch: a probe module with a unit test that passes (2df2d78223), and on top of it the same test expecting the wrong sum (7613e30f63). Each was run through `tools/engine-sandbox-proof.js --real-only --repo <clone> --ref <commit> --install "pnpm -C hub install --frozen-lockfile" --affected "pnpm -C hub test:affected"`, which installs and tests through `runInstallCommand` and `runTestCommand` as the Test step does, and the same two calls were made once more directly to read the output the proof's report leaves out.
+A scratch clone left `master` at 88e482795f and put two commits on a side branch: a probe module with a unit test that passes (2df2d78223), and on top of it the same test expecting the wrong sum (7613e30f63). At accaad12ed, with a per-run store and home, each was run through `tools/engine-sandbox-proof.js --real-only --repo <clone> --ref <commit> --install "pnpm -C hub install --frozen-lockfile" --affected "pnpm -C hub test:affected"`, which installs and tests through `runInstallCommand` and `runTestCommand` as the Test step does. The proof's report keeps no output, so at the same commit the same two calls were made once more directly, through a scratch script, to read Vitest's output. These ran beside a full proof run, so their seconds were measured under load.
 
-| Commit | Install | Test command |
-|---|---|---|
-| the passing probe, per-run store and home | passed, 24 s, 135 requests admitted, 0 refused | passed: `Tests 1 passed (1)`, `Affected 1 of 127 test files (related to 2 changed files)` |
-| the failing probe, per-run store and home | passed, 25 s, 139 requests admitted, 0 refused | failed: Vitest's assertion at `test/probe6478.test.ts:6` (expected 4, received 3), `Tests 1 failed (1)`, the same `Affected` line |
-| the passing probe, the shared store before the change below | passed, 18 s, 99 admitted, 0 refused | passed |
-| the failing probe, the shared store before the change below | passed, 6 s, 73 admitted, 0 refused | failed |
+| Commit | How | Install | Test command |
+|---|---|---|---|
+| the passing probe | the proof's `--real-only` | passed, 14 s, 125 requests admitted, 0 refused | passed, 15 s |
+| the failing probe | the proof's `--real-only` | passed, 14 s, 95 admitted, 0 refused | failed, 12 s |
+| the passing probe | the same calls, directly | passed, 25 s, 114 admitted, 0 refused | passed: `Tests 1 passed (1)`, `Affected 1 of 127 test files (related to 2 changed files)` |
+| the failing probe | the same calls, directly | passed, 18 s, 102 admitted, 0 refused | failed: Vitest's assertion at `test/probe6478.test.ts:6` (`toBe(4)`, received 3), `Tests 1 failed (1)`, the same `Affected` line |
+| the passing probe, the shared store before the change below | the proof's `--real-only` | passed, 18 s, 99 admitted, 0 refused | passed |
+| the failing probe, the shared store before the change below | the proof's `--real-only` | passed, 6 s, 73 admitted, 0 refused | failed |
 
 Every request the registry proxy admitted was a CONNECT to `registry.npmjs.org:443`. Dispatch's allowed build scripts ran inside the install sandbox. The per-run folder was gone after each run.
 
@@ -198,7 +206,7 @@ A build script runs inside the install sandbox and can write whatever the instal
 | the same package's copy in the store's `v11/dir-clone-cache/` | not detected: the fresh clone's `node_modules` held the altered file |
 | the pinned pnpm's own files in the package-manager home (`.tools/pnpm/12.21.0/`) | not detected: the change survived, and every later install and test command runs that pnpm |
 
-Each altered file was put back afterwards. Because a shared store and home let one item's install change what a later item installs and runs, each dependency-backed Test step now makes its own store and home, `<item>/workers/test-packages-<hex>/{store,home}`, and removes it after the test command; a stopped engine's leftover is removed by the resume sweep of `workers/test-*`. The cost is a cold install on every run: 24 to 25 seconds for Dispatch, against 6 to 18 seconds with a shared store.
+Each altered file was put back afterwards. Because a shared store and home let one item's install change what a later item installs and runs, each dependency-backed Test step now makes its own store and home, `<item>/workers/test-packages-<hex>/{store,home}`, and removes it after the test command; a stopped engine's leftover is removed by the resume sweep of `workers/test-*`. The cost is a cold install on every run: for Dispatch, 24 and 25 seconds measured with nothing else running (at 542837f6b5, before the folders' real spelling was resolved, so not in the table above), and 14 to 25 seconds in the runs above beside a full proof run, against 6 to 18 seconds with a shared store.
 
 ## The fixed load
 
