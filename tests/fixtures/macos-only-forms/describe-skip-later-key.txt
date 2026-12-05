@@ -1,0 +1,8 @@
+const { describe, test } = require('node:test');
+const assert = require('node:assert');
+
+describe('the Seatbelt sandbox', { concurrency: 1, skip: process.platform !== 'darwin' }, () => {
+  test('writes', () => {
+    assert.ok(true);
+  });
+});

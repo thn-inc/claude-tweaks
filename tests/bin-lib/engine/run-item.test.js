@@ -871,6 +871,98 @@ test('a worker with outcome died and reason launch-error is a fault of the setup
   assert.strictEqual((await go(w)).end, 'reviewed');
 });
 
+// ---- #6668: a worker that cannot log in is a setup wait on its account ----
+
+const AUTH = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+const authDeath = (extra = {}) => ({ outcome: 'died', reason: 'exit', card: null, authFailed: AUTH, ...extra });
+const pickerOf = (w, name) => ({ pick: () => ({ account: name, configDir: path.join(w.root, `cfg-${name}`) }) });
+const openWaits = (w) => require(path.join(LIB, 'engine', 'events')).readWaiting(w.dir);
+
+test('AC1: a worker that cannot log in is a setup wait on its account: no try used, the item stays at its checkpoint', async (t) => {
+  const w = world(t);
+  w.queue.push(authDeath());
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(r.login, 'primary');
+  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:exit', 'waiting:build.implement:setup']);
+  assert.deepStrictEqual(w.cp().ends, []);
+  const text = w.events().find((e) => e.kind === 'waiting').text;
+  assert.ok(text.includes('primary') && text.includes('Failed to authenticate'), text);
+  assert.strictEqual(openWaits(w)[SETUP_SCOPE].login, 'primary');
+});
+
+test('AC1 with a picked account: the wait names the picked account', async (t) => {
+  const w = world(t);
+  w.queue.push(authDeath());
+  const r = await go(w, { deps: { picker: pickerOf(w, 'second') } });
+  assert.strictEqual(r.login, 'second');
+  assert.strictEqual(w.events().find((e) => e.kind === 'waiting').account, 'second');
+  assert.strictEqual(openWaits(w)[SETUP_SCOPE].login, 'second');
+});
+
+test('AC3: once the worker authenticates, Build resumes at try 1 of 2 with no answer, and the login wait ends', async (t) => {
+  const w = world(t);
+  w.queue.push(authDeath());
+  await go(w);
+  assert.deepStrictEqual(w.cp().ends, [], 'the login failure used no try before the resume');
+  w.queue.push(edit());
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  const buildStarts = w.events().filter((e) => e.kind === 'started' && e.station === 'build');
+  assert.deepStrictEqual(buildStarts.map((e) => e.try), [1, 1], 'the resumed worker is try 1 again');
+  assert.strictEqual(shapes.loadProcess().stations.build.find((st) => st.step === 'implement').tries, 2, 'of 2');
+  assert.ok(!kinds(w).includes('held'));
+  assert.ok(!(SETUP_SCOPE in openWaits(w)));
+});
+
+// AC4 spans two layers: the launcher gives a worker ended by a signal no `authFailed`, even on an auth-failed stream (pinned in
+// worker.test.js, "an auth-failed stream ended by a signal keeps no authFailed"); this test pins the engine's half, that a died
+// end carrying no `authFailed` is a used try.
+test('AC4: a signal death, which the launcher marks with no authFailed, is still a used try', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'died', reason: 'exit', card: null, detail: 'signal SIGKILL: no result' });
+  await go(w);
+  // the dead worker is try 1 and is recorded as an end (a used try); the run goes on to try 2, whose worker the empty queue
+  // answers with an ended one. A login wait writes no end, so a first end here is the signal death alone.
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started' && e.station === 'build').map((e) => e.try), [1, 2]);
+  assert.deepStrictEqual(w.cp().ends.map((e) => e.outcome), ['died', 'ended'], 'try 1 is a used try, died');
+  assert.strictEqual(w.cp().ends[0].reason, 'exit');
+  assert.ok(!kinds(w).includes('waiting'));
+});
+
+test('a reviewer that cannot log in is a setup wait at review, no review try used', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.reviewQueue.push({ outcome: 'died', reason: 'exit', authFailed: AUTH });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(r.login, 'primary');
+  const waiting = w.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([waiting.station, waiting.step], ['review', 'read']);
+  assert.deepStrictEqual(w.cp().ends, []);
+});
+
+test('Review Focus 7: a stop while the login wait would be written leaves no login on the result', async (t) => {
+  const w = world(t);
+  const ctl = new AbortController();
+  w.queue.push(authDeath({ act: () => ctl.abort('engine-restart') }));
+  const r = await go(w, { signal: ctl.signal });
+  assert.strictEqual(r.end, 'interrupted');
+  assert.strictEqual('login' in r, false);
+  assert.ok(!(SETUP_SCOPE in openWaits(w)));
+});
+
+test('Review Focus 3: a different setup fault after a login wait replaces it, so no stale login marker stays', async (t) => {
+  const w = world(t);
+  w.queue.push(authDeath());
+  await go(w);
+  const r = await go(w, { deps: { launchWorker: async () => { throw new Error('the sandbox is not there'); } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  const rec = openWaits(w)[SETUP_SCOPE];
+  assert.ok(!('login' in rec), JSON.stringify(rec));
+  assert.ok(rec.event.text.includes('the sandbox is not there'), rec.event.text);
+});
+
 test('a check after Build that cannot be made is a wait of the setup at that step: the worker\'s end is recorded, and the next run goes on from its tree with no second worker', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit('checked'), tokens: 333, act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); w.files.delete('.claude-tweaks/project-card.yml'); } });

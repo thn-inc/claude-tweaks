@@ -84,6 +84,21 @@ test('old check: with a picker it launches on the picked account and folder, wha
   assert.strictEqual(typeof picker.models[0], 'string');
 });
 
+test('AC3: old check: a primary pick launches with no CLAUDE_CONFIG_DIR over the engine\'s own; a folder pick sets it', async () => {
+  const env = { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/some/secondary' };
+  let dir = dueDir();
+  let l = launcher();
+  let r = await due(dir, { launch: l.launch, picker: fakePicker([{ account: 'primary-account', configDir: null }]), env });
+  assert.strictEqual(r.ran, true);
+  assert.strictEqual(l.launches[0].account, 'primary-account');
+  assert.strictEqual(Object.hasOwn(l.launches[0].env, 'CLAUDE_CONFIG_DIR'), false);
+  dir = dueDir();
+  l = launcher();
+  r = await due(dir, { launch: l.launch, picker: fakePicker([{ account: 'a3', configDir: path.join(dir, 'cfg-a3') }]), env });
+  assert.strictEqual(r.ran, true);
+  assert.strictEqual(l.launches[0].env.CLAUDE_CONFIG_DIR, path.join(dir, 'cfg-a3'));
+});
+
 test('old check: a pick with no room or a fault is an account wait, and nothing launches', async () => {
   for (const [answer, text] of [[{ none: 'no room' }, 'no account has room: no room'], [{ fault: 'cc-router engine account exited 1: boom' }, 'cc-router engine account exited 1: boom']]) {
     const dir = dueDir();
