@@ -16,7 +16,7 @@
 //    identity, a repository whose token GitHub refused on the backlog read, left out until the hub's token file holds another
 //    token (on the keychain, until the engine is started again).
 //  - listPass: one pass's list, the token gate first.
-//  - loginWaitOf (#6668): the open setup wait of a worker that could not log in, in a repository the loop may take this cycle,
+//  - loginWaitOf (#6668, loop-setup.js): the open setup wait of a worker that could not log in, in a repository the loop may take this cycle,
 //    for an item whose folder holds a readable checkpoint; while one stands the picker admits nothing new, and the item it names
 //    is handed a turn again on the next cycle, then backing off (doubling, at most every thirty minutes) while the login still
 //    fails. A named hand-over (`engine once #N`, an answer) is not gated: it is an explicit human request.
@@ -27,7 +27,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const claim = require('./claim');
-const checkpoint = require('./checkpoint');
 const events = require('./events');
 const identity = require('./identity');
 const issues = require('./issues');
@@ -50,6 +49,7 @@ const { pathScrubber } = require('./item-state');
 const { resolveValue } = require('../policy-schema');
 const {
   ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, TOKEN_READ_SCOPE, TOKEN_READ_WAIT_TEXT, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  loginWaitOf,
 } = require('./loop-setup');
 
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
@@ -181,25 +181,6 @@ function listPass({ github, dir, grants, tokenGate }) {
     list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
   }
   return { skip, list };
-}
-
-// Whether the engine folder's items/ holds a readable checkpoint for the item an event names; an unreadable one is absent.
-function holdsCheckpoint(dir, event) {
-  try { return checkpoint.readCheckpoint(checkpoint.itemDir(dir, event.repo.split('/')[1], event.item)) !== null; } catch { return false; }
-}
-
-// The open setup wait of a worker that could not log in (#6668): the first in waiting.json whose record carries a `login` (the
-// account) and whose event names a repository `may` lets the loop take, so a wait in a repository left out of this pass stops
-// nothing. It is read from the file at every ask, so a wait an earlier loop process wrote, or one a turn wrote a moment ago,
-// counts, and one that ended does not. A wait whose item folder is gone or holds no readable checkpoint (removed by hand,
-// damaged) is an item no turn can be handed, so it would never end: it counts for nothing. -> { scope, repo, account, text } | null
-function loginWaitOf(dir, may = () => true) {
-  for (const [scope, rec] of Object.entries(events.readWaiting(dir))) {
-    if (!rec || typeof rec.login !== 'string' || !rec.event || typeof rec.event.repo !== 'string' || !may(rec.event.repo)) continue;
-    if (!holdsCheckpoint(dir, rec.event)) continue;
-    return { scope, repo: rec.event.repo, account: rec.login, text: String(rec.event.text) };
-  }
-  return null;
 }
 
 // Once a cycle, after the list: every open loop wait is asked about again, so it does not outlive its cause while its

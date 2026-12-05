@@ -19,8 +19,7 @@ const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
 const { CARD_PATH } = require('./admit');
 const { atMerge } = require('./merge');
-const { SETUP_REMEDIES } = require('./loop-setup');
-const { loginWaitOf } = require('./loop');
+const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;
@@ -231,7 +230,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   // #6668: the loop admits no new item while a worker cannot log in. Said only for a wait the loop would count: a repository on
   // repositories.json, with a token; a card off hides nothing, as a held item there is still handed a turn (the loop's own gate also reads GitHub, which a status never does)
   const noLogin = loginWaitOf(dir, (repo) => readable.includes(repo));
-  if (noLogin) floor.push(`not admitting new items: a worker could not log in on account ${collapse(noLogin.account, 60)} (${collapse(noLogin.repo, 100)}#${noLogin.scope.slice(noLogin.scope.lastIndexOf('#') + 1)})`);
+  if (noLogin) floor.push(`not admitting new items: a worker could not log in on account ${collapse(noLogin.account, 60)} (${collapse(noLogin.repo, 100)}#${noLogin.item})`);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
   if (!picked && (!allowance.ok || !room.ok)) floor.push(waitingText(allowance, account));
   for (const repo of repos) {

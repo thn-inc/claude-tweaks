@@ -2610,7 +2610,7 @@ test('loginWaitOf reads the open login wait from waiting.json, and none after it
   });
   assert.strictEqual(loop.loginWaitOf(w.dir), null, 'a setup wait with no login record');
   startLoginWait(w);
-  assert.deepStrictEqual(loop.loginWaitOf(w.dir), { scope: `setup:${W.SLUG}#7`, repo: W.SLUG, account: 'personal', text: LOGIN_TEXT });
+  assert.deepStrictEqual(loop.loginWaitOf(w.dir), { scope: `setup:${W.SLUG}#7`, repo: W.SLUG, item: 7, account: 'personal', text: LOGIN_TEXT });
   assert.strictEqual(endLoginWait(w), true);
   assert.strictEqual(loop.loginWaitOf(w.dir), null, 'ended');
   writeItemCheckpoint(w, 'acme/x', 1);
