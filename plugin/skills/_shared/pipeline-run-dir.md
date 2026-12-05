@@ -56,6 +56,8 @@ linked worktree's. Resolve the root once, before any path is built:
 RUN_ROOT=$(node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" resolve-run-dir --root-only) || exit 1
 ```
 
+Any entry point that adopts a pasted `PIPELINE_RUN_DIR` in its repository-relative form (`.claude-tweaks/pipelines/<run-id>`, a PR body's Resume line since #6421) replaces it with `$RUN_ROOT/<value>` at entry and uses that absolute path from then on — a relative value read later resolves against the cwd worktree (`[IL-127]`).
+
 Resolved from the main checkout, or any subdirectory of it, `$RUN_ROOT` is the repo root's
 realpath. Resolved from inside a linked worktree, it is the main checkout instead: the command
 follows the worktree's `.git` file back to the shared repository

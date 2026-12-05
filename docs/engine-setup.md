@@ -165,6 +165,8 @@ Make the change through a pull request a human merges. The card is on its own gu
 
 The loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open: it works the repositories on the engine's list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`, and a loop typed by hand never exits for a new plugin version (`docs/journeys/run-the-engine-loop-6393.md`). The machine agent starts the loop with `CLAUDE_TWEAKS_ENGINE_WATCHED=1`; only such a loop exits (code 0) at a step's end when the installed plugin version changes, so the agent can start the new one.
 
+A worker that cannot log in (its account is signed out) makes the item wait on that account, as a setup wait that names it, and the try is not used. While that wait stands the loop admits no new item, because the fault is the machine's and a new item would meet it too, and `engine status` says `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)`. The loop tries the waiting item again on the next cycle, then backs off while the login still fails (a minute, two, and so on, at most every 30 minutes), and the wait ends by itself once a later worker logs in. A wait whose item folder holds no readable checkpoint stops nothing. To fix it, sign that account in again: run `claude`, then `/login`, for that account.
+
 ## The sandbox proof
 
 When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. On the hub it reads one byte of the engine's identity file (`engine check` reads the repository's token file). On the keychain it asks for the item without its secret; an item outside the login keychain makes the try "could not be tried". It prints nothing.
@@ -179,12 +181,16 @@ node tools/engine-sandbox-proof.js
 
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
-The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags aim it at a repository:
+With no flag, the proof runs the legs its verdict is judged on and nothing else. It does not run the repository's own tests. That default run is what a change to the sandbox or to a launch needs.
+
+The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags concern the repository's real affected command, which runs only when one of them is given:
 
 - `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
 - `--ref {commit}`: the commit to clone; default the source's HEAD.
 - `--install {command}`: the install command to run before `--affected`, as a card's `tests.install` would.
 - `--real-only`: skip the attempt legs and run only the real launches.
+- `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
+- `--affected {command}`: the same, with this command in place of the card's.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 
@@ -211,11 +217,11 @@ Two residuals follow from that sandbox, and the proof does not remove them. Firs
 
 The store and home are per Test step because a shared pair can be altered by a build script in a way pnpm does not detect. Measured on 2026-12-04 with pnpm 12.21.0: changing a file under the store's `v11/files/` was detected (pnpm refetched it); changing the same package's copy under `v11/dir-clone-cache/` was not (a fresh clone's `node_modules` got the altered file); and changing the pinned pnpm's own files under the package manager home was not (pnpm does not verify its own copy, and every later install and test command runs it).
 
-Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Run the install leg of the sandbox proof above against a repository before relying on one.
+Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Before relying on one, run that repository's install and affected command through the sandbox proof: `node tools/engine-sandbox-proof.js --real-only --repo {clone} --ref {commit} --install "{tests.install}" --affected "{tests.affected}"` (`docs/journeys/give-the-engines-test-step-a-repositorys-dependencies-6478.md`).
 
 ## The account each worker runs under
 
-With `cc-router` on the engine's `PATH` when the engine starts, the engine runs `cc-router engine account --model <the step's model>` before each worker step (Build, Review and the old merge check) and starts the worker with `CLAUDE_CONFIG_DIR` set to the folder it prints. The step's events, its tally and `engine status` name that account. The engine does not read `allowance.json` on this path, and it never picks another account itself. For Build and Review, exit 3 is a `tokens` wait carrying cc-router's reason, and any other failure is a `setup` wait that names it. The old merge check writes no waiting event: when the pick finds no room or fails, the check does not run, the loop prints `the old merge check waits for an account: {text}` once per change, and it asks again on the next cycle without counting a failed attempt. When it does run, its worker starts under the picked account.
+With `cc-router` on the engine's `PATH` when the engine starts, the engine runs `cc-router engine account --model <the step's model>` before each worker step (Build, Review and the old merge check) and starts the worker with `CLAUDE_CONFIG_DIR` set to the folder it prints. When `cc-router` answers with no folder (`configDir` null: the primary account, whose folder is the default `~/.claude`), the worker starts with `CLAUDE_CONFIG_DIR` unset, even when the engine itself runs with it set; on macOS a set value selects a different keychain login than the unset default. The step's events, its tally and `engine status` name that account. The engine does not read `allowance.json` on this path, and it never picks another account itself. For Build and Review, exit 3 is a `tokens` wait carrying cc-router's reason, and any other failure is a `setup` wait that names it. The old merge check writes no waiting event: when the pick finds no room or fails, the check does not run, the loop prints `the old merge check waits for an account: {text}` once per change, and it asks again on the next cycle without counting a failed attempt. When it does run, its worker starts under the picked account.
 
 This path needs a `cc-router` that has the `engine account` command (thn-inc/terminal-config#544): one built from terminal-config's `main` at or after #545, merged 2026-12-04. Release v2.12.0 and every earlier release lack it. With an older `cc-router` on the engine's `PATH`, every Build and Review step waits in setup, so install that `cc-router` first or keep `cc-router` off the engine's `PATH`.
 

@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const path = require('path');
 
 const {
-  gitInfo, gitDir, composeReport, writeReportAtomic, dirtyFilePaths,
+  gitInfo, gitDir, composeReport, writeReportAtomic, dirtyFilePaths, testRunsFor,
 } = require(path.join(
   __dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'report.js'));
 
@@ -22,7 +22,7 @@ test('composeReport keys checks by name and carries AC3 per-check fields', () =>
   assert.deepStrictEqual(report.checks.tests, {
     command: 'npm test', exitCode: 0, durationMs: 10,
     logPath: '/tmp/l/tests.log', summary: 'tests 5, pass 5, fail 0',
-    failingRegion: null, counts: { tests: 5, pass: 5, fail: 0 },
+    failingRegion: null, counts: { tests: 5, pass: 5, fail: 0 }, cost: null,
   });
   assert.strictEqual(report.pass, true);
   assert.strictEqual(report.sha, 'abc');
@@ -292,4 +292,78 @@ test('composeReport omits preExistingAdjudicated when none is passed and carries
   const report = composeReport({ checks: [failing], startedAt: 't', durationMs: 1, git, preExistingAdjudicated: adjudicated });
   assert.deepStrictEqual(report.preExistingAdjudicated, adjudicated);
   assert.strictEqual(report.pass, false);
+});
+
+const GIT = { sha: 'abc', dirty: false };
+const entryOf = (check) => composeReport({ checks: [check], startedAt: 't', durationMs: 1, git: GIT }).checks[check.name];
+
+test('a measured check carries cost { cpuUserMs, cpuSystemMs }; an unavailable cost is carried as-is (#6627)', () => {
+  assert.deepStrictEqual(entryOf({ ...PASSING, cost: { cpuUserMs: 120, cpuSystemMs: 30 } }).cost, { cpuUserMs: 120, cpuSystemMs: 30 });
+  assert.deepStrictEqual(entryOf({ ...PASSING, cost: { unavailable: 'killed' } }).cost, { unavailable: 'killed' });
+  assert.strictEqual(entryOf(PASSING).cost, null);
+});
+
+test('AC2.1: a check whose verdict came from CI has cost: null and a skipped check\'s entry is unchanged', () => {
+  const ci = entryOf({ ...PASSING, ci: { runId: 41 }, cost: { cpuUserMs: 1, cpuSystemMs: 1 } });
+  assert.ok(Object.hasOwn(ci, 'cost'));
+  assert.strictEqual(ci.cost, null);
+  assert.deepStrictEqual(entryOf({ name: 'e2e', command: 'x', skipped: 'fail-fast', cost: { cpuUserMs: 1, cpuSystemMs: 1 } }), { command: 'x', skipped: 'fail-fast' });
+});
+
+test('retryAttempts entries do not carry per-attempt cost (#6627)', () => {
+  const e = entryOf({ ...PASSING, retryAttempts: [{ file: 'a', attempt: 1, exitCode: 0, logPath: '/l', cost: { cpuUserMs: 1, cpuSystemMs: 1 } }] });
+  assert.deepStrictEqual(e.retryAttempts, [{ file: 'a', attempt: 1, exitCode: 0, logPath: '/l' }]);
+});
+
+test('AC7.1: testRuns.declared is null, false or true for an absent, declined or declared key', () => {
+  assert.deepStrictEqual(testRunsFor(undefined, { unit: 'node --test' }), { declared: null, uncoveredChecks: [] });
+  assert.deepStrictEqual(testRunsFor(false, { unit: 'node --test' }), { declared: false, uncoveredChecks: [] });
+  assert.strictEqual(testRunsFor({ commands: [{ run: 'node --test' }] }, 'node --test').declared, true);
+});
+
+test('AC7.1: uncoveredChecks lists a checks.tests check whose command no declared run starts', () => {
+  const tests = { unit: 'node --test tests/a', e2e: 'FOO=1 cd web && npx playwright test' };
+  assert.deepStrictEqual(testRunsFor({ commands: [{ run: 'node --test' }] }, tests), { declared: true, uncoveredChecks: ['e2e'] });
+  assert.deepStrictEqual(testRunsFor({ commands: [{ run: 'node --test' }, { run: 'npx playwright' }] }, tests), { declared: true, uncoveredChecks: [] });
+});
+
+test('uncoveredChecks drops leading assignments and repeated cd prefixes before matching', () => {
+  const run = { commands: [{ run: 'npx playwright' }] };
+  assert.deepStrictEqual(testRunsFor(run, { e2e: 'FOO=1 BAR=2 cd web && cd sub && npx playwright test' }).uncoveredChecks, []);
+  assert.deepStrictEqual(testRunsFor(run, { e2e: 'cd web && npx vitest' }).uncoveredChecks, ['e2e']);
+});
+
+test('uncoveredChecks matches token-wise, not by substring', () => {
+  assert.deepStrictEqual(testRunsFor({ commands: [{ run: 'node --test' }] }, { unit: 'node --testing' }).uncoveredChecks, ['unit']);
+  assert.deepStrictEqual(testRunsFor({ commands: [{ run: 'node --test' }] }, { unit: '  node   --test   x ' }).uncoveredChecks, []);
+});
+
+test('a string checks.tests is the single check named tests', () => {
+  assert.deepStrictEqual(testRunsFor({ commands: [{ run: 'vitest' }] }, 'node --test').uncoveredChecks, ['tests']);
+  assert.deepStrictEqual(testRunsFor({ commands: [{ run: 'node --test' }] }, 'node --test').uncoveredChecks, []);
+});
+
+test('a present value with no usable commands declares true with no runs, so every check is uncovered', () => {
+  for (const raw of [{ files: ['a'] }, true, [], { commands: 'x' }, { commands: [null, 3, { run: 7 }, {}] }]) {
+    assert.deepStrictEqual(testRunsFor(raw, { a: 'x', b: 'y' }), { declared: true, uncoveredChecks: ['a', 'b'] }, JSON.stringify(raw));
+  }
+});
+
+test('a commands entry is read for its run only', () => {
+  const r = testRunsFor({ commands: [{ run: 'npx playwright', suite: 'tests', picksFiles: true }] }, { e2e: 'npx playwright test' });
+  assert.deepStrictEqual(r, { declared: true, uncoveredChecks: [] });
+});
+
+test('testRunsFor treats null as absent', () => {
+  assert.deepStrictEqual(testRunsFor(null, 'node --test'), { declared: null, uncoveredChecks: [] });
+});
+
+test('testRunsFor tolerates absent or odd checks.tests', () => {
+  for (const t of [undefined, null, 5, []]) assert.deepStrictEqual(testRunsFor({ commands: [] }, t), { declared: true, uncoveredChecks: [] });
+});
+
+test('composeReport always sets top-level testRuns, defaulting to declared null', () => {
+  assert.deepStrictEqual(composeReport({ checks: [PASSING], startedAt: 't', durationMs: 1, git: GIT }).testRuns, { declared: null, uncoveredChecks: [] });
+  const given = { declared: true, uncoveredChecks: ['e2e'] };
+  assert.deepStrictEqual(composeReport({ checks: [PASSING], startedAt: 't', durationMs: 1, git: GIT, testRuns: given }).testRuns, given);
 });

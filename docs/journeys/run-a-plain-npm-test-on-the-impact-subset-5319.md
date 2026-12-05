@@ -23,7 +23,7 @@ files:
 - **Should understand:**
   - The selection covers every change since the checkout's merge-base with `origin/main`: committed, staged, unstaged and untracked. `{base9}` is the first nine characters of that merge-base.
   - It uses the same selection code as `verify.js --scope`, so a plain run and a scoped verify pick the same files for the same changes (`verify-only-the-tests-a-change-can-affect-4024.md`).
-  - The subset takes the subset slot lane, so it does not queue behind a sibling's whole-suite run (`run-the-suite-alongside-sibling-sessions-3969.md`).
+  - An impact subset of at most 4 files takes the quick slot lane and a larger one the subset lane, so it does not queue behind a sibling's whole-suite run (`run-the-suite-alongside-sibling-sessions-3969.md`).
   - `tests/run-tests-default-run.test.js` pins this line, the nothing-selected line and the whole-suite line in steps 2 and 3.
   - The exit code is the selected files' result. A green subset says the tests that read your change pass. It does not say the whole suite passes.
 - **Red flags:**
@@ -60,7 +60,7 @@ files:
 - **Action:** Run `npm test -- --full`, for example before pushing a change to a shared helper that you want proven locally.
 - **Should feel:** Like the old `npm test`: the whole suite, with no selection line and no map read.
 - **Should understand:**
-  - `--full` runs every test file here. So do `--shard i/n` and `--record-durations`, and so does any run where `CI` is set to a non-empty value.
+  - `--full` runs every test file here except the macOS-only `*.macos.test.js` files, which it leaves out with one ``run-tests.js: left out {n} macOS-only file{s} — `npm run test:macos` runs the macos suite`` line (`run-the-macos-only-tests-6643.md`). So do `--shard i/n` and `--record-durations`, and so does any run where `CI` is set to a non-empty value.
   - `--full` together with `--files-from` is refused, because a list already names its files.
   - CI runs the whole suite on every PR, and that run is what catches a test the map failed to select. A green local subset is a fast check, and CI stays the merge gate.
   - A failure CI reports in a file your plain run did not select reproduces with `npm test -- --full` or `node --test {file}`.
@@ -76,6 +76,7 @@ files:
 - **Should understand:**
   - `.claude-tweaks/verify-scope.json` declares more than one suite. In this repo the `journeys` suite reads the live journey tree, and `docs/journeys/**` selects it.
   - A plain `npm test` runs only the `tests` suite. The named `verify.js` command runs every selected suite.
+  - When the selection held a macOS-only `*.macos.test.js` file, the run drops it and the line names `macos` among the suites not run here.
 - **Red flags:**
   - A journey edit that selects the `journeys` suite and says nothing about it.
   - The also-selected hint naming a command that does not run the suite.
@@ -94,4 +95,6 @@ files:
 
 ## Origin
 - Created during build of #5319. A plain `npm test` had always run every test file, so a skill-prose edit paid a whole-suite run and a wait for the suite slot, while `verify.js --scope` already knew which files could be affected. The build gave the plain run the same selection, with the whole suite one flag away and on every PR.
+- Updated during build of #5761: an impact subset of at most 4 files takes the quick slot lane, a larger one the subset lane.
+- Updated at wrap-up of #6643: `--full` and the other whole-suite runs leave the macOS-only files out, and a selection that held one names `macos` as not run.
 - Related: `verify-only-the-tests-a-change-can-affect-4024.md` (the selection this run reuses) and `run-the-suite-alongside-sibling-sessions-3969.md` (the slot lanes the subset and the whole suite take).

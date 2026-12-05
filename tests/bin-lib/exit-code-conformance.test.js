@@ -13,6 +13,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { stripComments } = require('../helpers/strip-comments');
 const { readText } = require('../helpers/read-skill');
@@ -201,8 +202,7 @@ test('extractGuard selects the entry-point (last) require.main guard in hooks.js
 // `process.exit()` calls are a different case (a guard-less whole-script
 // file, not a library function invoked from another file's guard) already
 // covered by the test above's own ALLOWLIST.
-function getHealthCoreFiles() {
-  const dir = path.join(ROOT, 'plugin', 'bin', 'lib', 'health-core');
+function getHealthCoreFiles(dir = path.join(ROOT, 'plugin', 'bin', 'lib', 'health-core')) {
   return fs.readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isFile() && e.name.endsWith('.js'))
     .map((e) => path.join('plugin', 'bin', 'lib', 'health-core', e.name));
@@ -228,17 +228,18 @@ test('no plugin/bin/lib/health-core/*.js file calls process.exit() directly', ()
 });
 
 test('the health-core scoped rule actually detects a synthetic violation (discrimination check, #2053 AC3)', () => {
-  const tmpFile = path.join(ROOT, 'plugin', 'bin', 'lib', 'health-core', '__synthetic-violation.tmp.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-exit-code-health-core-'));
+  const tmpFile = path.join(tmpDir, '__synthetic-violation.tmp.js');
   const dirty = "'use strict';\nfunction cmdSomething() {\n  process.exit(1);\n}\nmodule.exports = { cmdSomething };\n";
   fs.writeFileSync(tmpFile, dirty);
   try {
-    const files = getHealthCoreFiles();
+    const files = getHealthCoreFiles(tmpDir);
     const rel = path.join('plugin', 'bin', 'lib', 'health-core', '__synthetic-violation.tmp.js');
     assert.ok(files.includes(rel), 'synthetic file should be picked up by the directory sweep');
     const hits = findDirectProcessExit(stripComments(readText(tmpFile)));
     assert.strictEqual(hits.length, 1, 'the synthetic health-core file must fail the check');
   } finally {
-    fs.unlinkSync(tmpFile);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
   // The real (post-fix) directory, with the synthetic file removed, passes clean.
   for (const rel of getHealthCoreFiles()) {

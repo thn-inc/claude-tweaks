@@ -16,7 +16,7 @@ files:
 **Persona:** A developer running several `/claude-tweaks:flow` or `/claude-tweaks:dispatch` sessions at once on one machine, in any project. The project's suites share something finite: one database server, one device, a port range, or simply memory. Before #5119 every session's `verify.js` started its suites, its flaky retries and its `--baseline` adjudication reruns the moment it reached them. With enough sessions, the shared resource starved and the reruns made it worse.
 **Goal:** Every session still gets a trustworthy verdict, but only as many suites run at once as the project says its shared resources can take.
 **Entry point:** The verification procedure (`/claude-tweaks:test`, or `/claude-tweaks:build`'s Common Step 5). It runs `verify.js` with `--default-suite-slots {slots}`, the `verify-suite-slots` policy value. Optionally the project declares `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json`.
-**Success state:** At most `suiteSlots` full suites (and, separately, `suiteSlots` subset or static runs) run at once machine-wide. Each waiting run says what it waits for and how to raise the limit, then runs in the order it arrived. An interrupted run lets its test runner tear down before the slot frees. A run nested inside a held one never deadlocks.
+**Success state:** At most `suiteSlots` full suites (and, separately, `suiteSlots` subset or static runs, and `suiteSlots` quick runs) run at once machine-wide. Each waiting run says what it waits for and how to raise the limit, then runs in the order it arrived. An interrupted run lets its test runner tear down before the slot frees. A run nested inside a held one never deadlocks.
 
 ## Steps
 
@@ -25,7 +25,7 @@ files:
 - **Action:** The verification procedure resolves `verify-suite-slots` with `resolve-policy.js`, then runs `verify.js … --default-suite-slots {slots}`.
 - **Should feel:** Unchanged on the happy path. No prompt and no extra output.
 - **Should understand:**
-  - The run took a slot in the **full lane**, because a local suite ran its full command. Had every local suite run an impact-subset or tool-scoped command, a declared suite listed in `subsetLaneSuites` (step 6), or only `types`/`lint`, it would have taken the **subset lane**.
+  - The run took a slot in the **full lane**, because a local suite ran its full command. Had every local suite run a declared suite listed in `subsetLaneSuites` (step 6) or an impact subset of at most 4 test files, it would have taken the **quick lane**; had they run a larger impact subset or a tool-scoped command, or only `types`/`lint`, the **subset lane**.
   - `report.json`'s `slot` records `lane`, `index`, `waitedMs`, `slots` and `source` (`declaration`, `flag` or `default`).
   - While the slot is held, every check sees `CT_TEST_SUITE_SLOT_HELD=1` and `CT_TEST_WORKERS` (about half the cores divided across the slots). A project that wires `CT_TEST_WORKERS` into its test command caps its own workers.
 - **Red flags:**
@@ -45,7 +45,7 @@ files:
 - **Red flags:**
   - Two full suites running at once with one slot.
   - A dispatched subagent retrying a queued call instead of ending `STATUS: BLOCKED`.
-  - A subset-lane run waiting behind a full-lane holder.
+  - A subset-lane or quick-lane run waiting behind a full-lane holder.
   - A nested `verify.js` or `tools/run-tests.js` inside a held run waiting at all. It should see `CT_TEST_SUITE_SLOT_HELD=1` and skip the lock.
 
 ### 3. A failing scoped run adjudicates against its base
@@ -57,6 +57,7 @@ files:
   - `baselineAdjudicated.slot` records that hold. A CI-failed suite's local retry records its own hold as `checks.{suite}.retrySlot`.
   - Adjudication queues only once a rerun will actually spawn. One refused before any rerun (no `--baseline-cmd` for a failing check, an unparseable log, no failing file present at base) takes no slot and records no `baselineAdjudicated.slot`.
   - A lock dir verify.js cannot use at this point does not exit 2. The run reads `Baseline: not adjudicated — adjudication error: suite slot unavailable — {message}`.
+  - A CI-failed suite's local retry takes its slot only once a retry will spawn, and by file count: the quick lane for at most 4 failing test files, the subset lane for more. It never takes the full lane.
 - **Red flags:**
   - Adjudication reruns starting while another session's full suite is running on a one-slot machine.
   - An adjudication that refuses before any rerun still waiting behind full-lane holders.
@@ -81,10 +82,10 @@ files:
 - **Action:** Declare `{ "concurrency": { "suiteSlots": N } }` in `.claude-tweaks/verify-scope.json`, or set `verify-suite-slots: N` in `.claude-tweaks/policy.yml`.
 - **Should feel:** Like describing the project, not tuning the machine. The right number depends on what the suites share, not on how many cores there are.
 - **Should understand:**
-  - A declared `suiteSlots` wins over the policy key, which wins over 1. The same count applies to both lanes.
+  - A declared `suiteSlots` wins over the policy key, which wins over 1. The same count applies to all three lanes.
   - At one slot, a 30-minute suite with 9 sessions is a queue of about 4.5 hours. Raise the count until the shared resource, not the queue, is the limit.
   - An unknown key or a non-positive `suiteSlots` fails validation. Without `--scope`, that failure prints `verify.js: concurrency ignored — {error}`, and the declaration counts as undeclared.
-  - verify.js ignores `tools/run-tests.js`'s own `CT_TEST_SUITE_SLOTS`/`CT_TEST_SUBSET_SLOTS`.
+  - verify.js ignores `tools/run-tests.js`'s own `CT_TEST_SUITE_SLOTS`/`CT_TEST_SUBSET_SLOTS`/`CT_TEST_QUICK_SLOTS`.
   - A lock dir verify.js cannot use exits 2 with `verify.js: suite slot unavailable — {message}`, never exit 1 (which reads as "checks failed").
   - When another user owns the lock dir (a shared `/tmp` on a multi-user host), the message also names the way out: set `CT_TEST_SUITE_SLOT_DIR` to a directory this user owns.
 - **Red flags:**
@@ -95,13 +96,13 @@ files:
 - **Action:** List the small declared suite at the top level: `"subsetLaneSuites": ["journeys"]`. Then run the scoped verification on a change that selects it, for example one whose `tests` suite CI answers.
 - **Should feel:** A one-second suite runs in about a second, not after minutes in the full-lane queue behind other projects' whole-suite runs.
 - **Should understand:**
-  - A listed suite running its declaration's own command does not count toward the full lane. A run whose only full-command local suites are listed takes the subset lane, and `slot.lane` says `subset`.
+  - A listed suite running its declaration's own command does not count toward the full lane. A run whose only full-command local suites are listed takes the quick lane, with no file limit, and `slot.lane` says `quick`. Mixed with `types`/`lint`, a tool-scoped command, or an impact subset of 5 or more files, it queues in the subset lane.
   - The exclusion is per suite. An unlisted declared suite in the same run still takes the full lane, and so does a `--cmd` under a listed name, because that command is the caller's, not the declaration's.
   - The key is an array of declared suite names. It can never name `impact.suite`, whose full command is the whole-suite run the full lane exists for. Each other mistake (not an array of strings, an undeclared suite, a repeated name) fails validation with its own error starting `subsetLaneSuites:`.
   - The key is top level, not in `concurrency`: a reader older than the key ignores it and keeps today's lane, so committing it never breaks a run in flight on the previous release.
 - **Red flags:**
   - A CI-answered run whose only local suite is listed still waiting for a full-lane slot.
-  - A listed suite beside an unlisted declared suite taking the subset lane.
+  - A listed suite beside an unlisted declared suite taking the quick or subset lane.
   - Listing a large suite to dodge the queue: the list is the project vouching that each suite is small.
 
 ## Origin
@@ -109,4 +110,5 @@ files:
 - Updated after #5119's review fixes: adjudication queues only once a rerun will spawn, the signal grace ends early and announces itself, slot waits no longer count toward the verify-minutes budget, a queued dispatched subagent ends `STATUS: BLOCKED`, and an other-user lock dir names `CT_TEST_SUITE_SLOT_DIR`.
 - Step 4 extended by #5150: on a signal during adjudication the slot is freed only after the per-slot scratch is removed (`holdSlot` releases in-handler only as the last signal listener). The same `concurrency` block also takes `reruns` and `timeoutPatterns`, walked in `run-a-deterministic-verification-check.md` Step 11.
 - Step 6 added during build of #5368: CI-answered runs waited 447 to 954 s in the full lane to run the one-second `journeys` suite, so a declaration can now list small suites under `subsetLaneSuites`.
+- Updated by #5761: a third, quick lane (`CT_TEST_QUICK_SLOTS` in the runner only) takes listed suites and impact subsets of at most 4 files, and every slot-taking run appends to a wait log that `node tools/slot-waits.js` summarizes.
 - Related: `run-the-suite-alongside-sibling-sessions-3969.md` (the same lock as `tools/run-tests.js` holds it in this repo) and `run-parallel-pipelines-without-per-task-full-suites-5117.md` (fewer full-suite runs per pipeline, the other half of the load problem).

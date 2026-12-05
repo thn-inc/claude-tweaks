@@ -5,6 +5,7 @@
   "description": "claude-tweaks plugin — test harness only; the plugin itself ships no runtime npm deps.",
   "scripts": {
     "test": "node tools/run-tests.js",
-    "test:perf": "node tools/run-tests.js perf"
+    "test:perf": "node tools/run-tests.js perf",
+    "test:macos": "node tools/run-tests.js --macos"
   }
 }

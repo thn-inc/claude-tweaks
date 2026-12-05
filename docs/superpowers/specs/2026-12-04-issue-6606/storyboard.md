@@ -136,7 +136,7 @@ run-tests.js: running on macOS — this worktree changes the test image (`test-c
 ```
 
 - Each of these is an ordinary run whose verdict counts, and none asks anything of the session that reads it. What each reason needs, and from whom, is in `status` (scene 8).
-- The second is what a run inside the engine's Seatbelt sandbox prints. Such a run is not written to the run log, because the sandbox refuses the write; the engine's own event log counts those runs and their durations.
+- The second is what a run prints when it can read this Mac's state file but Docker's socket refuses it, as inside a sandbox that hides the socket. Corrected on 2026-12-05, after planning #6648: the engine's own Seatbelt sandbox is not such a case. It moves `HOME` and denies reads of the account's home, so a sandboxed engine test step never finds the state file. It runs on macOS with no line and no log line, as on a Mac never switched on; the engine's own event log counts those runs and their durations.
 - A run goes to the container when its worktree's `tools/test-container/` holds what the routed image was built from.
 - The third appears when the worktree holds what `origin/main` holds, and the routed image is missing or built from older content, or the container is missing: the runner starts the one shared set-up step in the background (scene 8) and goes on without waiting for it.
 - The last two are a worktree whose `tools/test-container/` matches neither the routed image nor `origin/main`. One that holds what its merge base with `origin/main` holds is behind; one that differs from its merge base too changes the image.

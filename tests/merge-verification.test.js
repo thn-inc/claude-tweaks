@@ -505,7 +505,7 @@ function cli(args, cwd) {
   // remote) so branch (4)'s local origin/HEAD fallback is what answers — a
   // sandbox that exports GH_REPO/GH_HOST would make `gh` resolve a different,
   // real repo instead and silently break the fixture's assumption.
-  const env = { ...process.env, GH_REPO: '', GH_HOST: '' };
+  const env = { ...process.env, GH_REPO: '', GH_HOST: '', CT_GH_CACHE_DIR: 'off' };
   const r = runCliSync(CLI, args, { cwd, env });
   assert.equal(r.code, 0, r.stderr);
   return r.stdout;

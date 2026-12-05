@@ -50,4 +50,16 @@ function isUnderPipelines(realRunDir, gitRoot) {
   return isPathContained(run, realBase);
 }
 
-module.exports = { anchoredOrOutsideMessage, isUnderPipelines };
+// The repository-relative run-dir form a pr-first PR body's Resume line carries
+// (#6421): `.claude-tweaks/pipelines` and what follows, `/`-separated, the only
+// separator the composer writes. The one rule for "anchor this at the main
+// checkout": flow/pr-body.js's resumeVerdict and hooks/run-dir-resolve.js's
+// Step 1 both read it, and _shared/run-dir-resolution.md's snippet `case` is its
+// shell twin. Containment is not checked here: callers join the value onto the
+// main checkout and still require isUnderPipelines (or the parser's `..` refusal).
+function isRepoRelativeRunDir(value) {
+  return typeof value === 'string'
+    && (value === '.claude-tweaks/pipelines' || value.startsWith('.claude-tweaks/pipelines/'));
+}
+
+module.exports = { anchoredOrOutsideMessage, isUnderPipelines, isRepoRelativeRunDir };

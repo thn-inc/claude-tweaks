@@ -2,16 +2,18 @@
 // The engine's worker launcher (#6383): the only module under lib/engine/ that starts a process. It starts one bare
 // headless `claude -p` in the sandbox sandbox.js describes, keeps its token tally on disk and stops it at its limits.
 //
-// A launch resolves to { outcome, reason, detail, block, tallyFile, outputFile }.
+// A launch resolves to { outcome, reason, detail, block, tallyFile, outputFile }, plus `authFailed` on an auth death.
 //   ended        (reason null)                         a success result and exit 0
 //   died         (launch-error | exit)                 not started, or the engine could not go on recording it | any other end
+//                                                      `authFailed` (the error line, 200 characters at most) only on a died worker
+//                                                      whose stream held an authentication_failed line, no turn and no signal
 //   ceiling      (turns | context)                     stopped after a main-thread turn that would have gone on
 //   interrupted  (silence | engine-restart | pause)    stopped by the silence limit or by the caller's signal, or ended
 //                                                      by itself with that signal aborted by the time its end was seen
 // `ended` says nothing about the work. The first cause wins: a later one changes nothing, the child's own exit
 // included. A refused launch throws, with no file written. Once the spawn was tried the promise resolves and the tally
 // is closed exactly once; when the closing line itself cannot be written, `detail` says so and the next engine closes
-// the tally. `detail` may carry text the child printed: untrusted.
+// the tally. `detail` and `authFailed` may carry text the child printed: untrusted.
 //
 // Stopping. SIGTERM to the child; after KILL_GRACE_MS, or as soon as the child has exited, SIGKILL to the child and
 // its descendants. They are listed before the first signal, because a dead parent's children cannot be found any
@@ -81,6 +83,7 @@ const { createTally } = require('./tally');
 const { createFailureCollector, composeFailingOutput } = require('./failing-output');
 const { engineDir: defaultEngineDir } = require('./lock');
 const { tokensDir: tokensFolder } = require('./paths');
+const { collapse } = require('./files');
 const { startRegistryProxy } = require('./registry-proxy');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, installProfile, installEnv, pnpmTmpFolders, assertNotHome, assertPath,
@@ -629,6 +632,7 @@ function streamReader({ step, tally, outputFd }) {
   const faults = [];
   let stop = () => {};
   let result = null;
+  let authLine = null;
   const write = (what, fn) => {
     try {
       return fn();
@@ -642,6 +646,11 @@ function streamReader({ step, tally, outputFd }) {
     if (line.trim() === '') return;
     const obj = parseObject(line);
     const turn = obj && write('tally', () => tally.observe(obj));
+    if (authLine === null && obj && obj.type === 'assistant' && obj.error === 'authentication_failed') {
+      const content = obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
+      const text = content.find((c) => c && c.type === 'text' && typeof c.text === 'string');
+      authLine = text && text.text.trim() !== '' ? text.text : 'authentication_failed';
+    }
     if (turn && turn.stopReason === 'tool_use') {
       let ceiling = null;
       if (turn.turns >= step.turns) ceiling = 'turns';
@@ -661,19 +670,22 @@ function streamReader({ step, tally, outputFd }) {
     end() {
       stop = () => {};
       lines.flush();
-      return { result, faults: faults.map((f) => `the ${f.what} could not be written: ${describe(f.err)}`) };
+      // The tally's own count of main-thread turns: a turn that never got its closing delta still counts.
+      return { result, authLine, turns: tally.block().turns, faults: faults.map((f) => `the ${f.what} could not be written: ${describe(f.err)}`) };
     },
   };
 }
 
 // The outcome of a worker that nothing stopped: `ended` needs both a success result and exit 0.
-function naturalEnd({ code, exitSignal }, result, stderr) {
+function naturalEnd({ code, exitSignal }, result, stderr, { authLine, turns }) {
   const succeeded = result !== null && result.subtype === 'success' && result.is_error !== true;
   if (code === 0 && succeeded) return { outcome: 'ended', reason: null, detail: null };
   const how = exitSignal ? `signal ${exitSignal}` : `exit ${code}`;
   const said = succeeded ? null : result === null ? 'no result' : `result ${String(result.subtype)}`;
   const line = stderr.split('\n').find((l) => l.trim() !== '');
-  return { outcome: 'died', reason: 'exit', detail: [how, said, line && line.trim()].filter(Boolean).join(': ') };
+  const died = { outcome: 'died', reason: 'exit', detail: [how, said, line && line.trim()].filter(Boolean).join(': ') };
+  // A worker that could not log in says so on one line and never takes a turn; a signal's end says nothing about the login.
+  return authLine !== null && turns === 0 && !exitSignal ? { ...died, authFailed: collapse(authLine, 200) } : died;
 }
 
 // A process the next engine could not find must not run: its record is written or it is stopped.
@@ -740,8 +752,8 @@ async function launchWorker(opts, deps) {
       onStdout: reader.feed,
       onStderr: (chunk) => { stderr = (stderr + chunk).slice(0, STDERR_KEPT); },
     }, own);
-    const { result, faults } = reader.end();
-    const end = run.cause ?? (faults.length > 0 ? launchError(null) : naturalEnd(run, result, stderr));
+    const { result, authLine, turns, faults } = reader.end();
+    const end = run.cause ?? (faults.length > 0 ? launchError(null) : naturalEnd(run, result, stderr, { authLine, turns }));
     const details = [end.detail, ...faults, ...run.notes];
     const fd = outputFd;
     outputFd = null;
@@ -759,7 +771,7 @@ async function launchWorker(opts, deps) {
     }
     return {
       outcome: end.outcome, reason: end.reason, detail: details.filter(Boolean).join('; ') || null,
-      block, tallyFile, outputFile,
+      block, tallyFile, outputFile, ...(end.authFailed ? { authFailed: end.authFailed } : {}),
     };
   } finally {
     // Still open only when the launch was refused by a file that is already there; then no output file of its own stays.

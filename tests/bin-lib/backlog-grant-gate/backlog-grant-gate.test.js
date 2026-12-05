@@ -11,6 +11,10 @@ const {
   fetchAllRecords,
 } = require('../../../plugin/bin/lib/backlog-grant-gate/backlog-grant-gate');
 const recordSnapshot = require('../../../plugin/bin/lib/issues/record-snapshot');
+const { isolateGhCacheForFile } = require('../../helpers/gh-cache');
+
+// enrichRecords reads the repository identity through the machine cache keyed by this checkout's origin.
+isolateGhCacheForFile();
 const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
 
 // computeOutlook grades trust on the real clock, so a closed fixture must sit

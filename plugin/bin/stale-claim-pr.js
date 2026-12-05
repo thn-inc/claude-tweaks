@@ -40,6 +40,8 @@
 //   {"match":false,"link":null,"failure":null}                     no match
 //   {"match":true,"link":"<url>","failure":null}                   match
 //   {"match":true,"link":"<url>","resume":"<line>","failure":null} --resume
+//     (the line names its run dir absolute when a main checkout resolves from the cwd — the body's
+//     relative dir joined to it — else the body's own line)
 //   {"match":true,"link":"<url>","resolve":"no-resume-line"|"resume-line-shape"|"run-dir-gone","failure":null}
 //   {"match":false,"link":null,"failure":"<message>"}              a failed read
 // A failure (unreadable claim or listing, unparseable JSON, a `gh` error, a
@@ -124,8 +126,12 @@ const realDeps = {
   gateDeps: undefined, // the gate's and the host resolver's env/hosts.yml seam; undefined reads the real ones
   gh: defaultGh,
   readFile: (p) => fs.readFileSync(p, 'utf8'),
+  // The main checkout: the one root both the run-dir probe and a relative Resume line resolve against.
+  checkoutRoot: () => {
+    try { return mainCheckoutRoot(process.cwd()); } catch { return null; }
+  },
   pipelinesRoot: () => {
-    const root = mainCheckoutRoot(process.cwd());
+    const root = realDeps.checkoutRoot();
     return root ? path.join(root, '.claude-tweaks', 'pipelines') : null;
   },
   exists: (p) => lstatType(p).type !== 'missing',
@@ -134,8 +140,8 @@ const realDeps = {
 };
 
 // The Resume half of a --resume verdict for a matched PR body.
-function resumeFields(body, runId) {
-  const v = resumeVerdict(body, runId);
+function resumeFields(body, runId, deps) {
+  const v = resumeVerdict(body, runId, { root: deps.checkoutRoot() });
   return v.resolve ? { resolve: v.resolve } : { resume: v.resume };
 }
 
@@ -175,7 +181,7 @@ function resumeFor(opts, body, runId, deps) {
     if (runId.slice(RUN_ID_PREFIX_LENGTH) !== `record-${opts.issue}`) return { resolve: 'run-dir-gone' };
     return { resume: `\`/claude-tweaks:dispatch resume #${opts.issue}\`` };
   }
-  return resumeFields(body, runId);
+  return resumeFields(body, runId, deps);
 }
 
 function noMatch(failure = null) {

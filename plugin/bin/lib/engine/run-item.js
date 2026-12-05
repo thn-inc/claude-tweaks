@@ -64,9 +64,10 @@ const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
 const pulls = require('./pulls');
+const { launchEnvFor } = require('./account-pick');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
@@ -271,7 +272,9 @@ function gapFound(end) {
 // The token is picked first (#6457): one that has run out, or none, throws NoCredentialError before anything starts, and
 // `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
 // `pick` (pickGate's, #6556): the worker runs on that account's CLAUDE_CONFIG_DIR, and its record, its started event and
-// its tally name the account; the folder goes to the launch alone. Without it the engine's own account, as before.
+// its tally name the account; the folder goes to the launch alone (a null `configDir`, the primary account, runs the
+// worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). The launch env is built before the
+// started move, so a launchEnvFor throw starts nothing. Without it the engine's own account, as before.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
@@ -280,9 +283,9 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const { model, effort } = splitModel(cp.models[where.step]);
   const due = startedAt + step.due * 1000;
   const picked = pick ? { account: pick.account } : {};
+  const launchEnv = pick ? launchEnvFor(s.deps.env || process.env, pick) : s.deps.env; // before the started move: a throw here must start nothing
   mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
-  const launchEnv = pick ? { ...(s.deps.env || process.env), CLAUDE_CONFIG_DIR: pick.configDir } : s.deps.env;
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
     account: pick ? pick.account : s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
@@ -403,6 +406,12 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
     mv(s, over, closer);
+    if (end.authError !== undefined) {
+      // the account cannot log in (#6668): a wait on the account, the record keeping which one so the loop can try it again
+      const acct = account || s.account;
+      const waited = await waitSetup(s, `the worker could not log in on account ${acct}: ${end.authError}`, where, { ...(account ? { account } : {}), record: { login: acct }, replace: true });
+      return waited.end === 'waiting' ? { ...waited, login: acct } : waited;
+    }
     return waitSetup(s, end.fault, where, account ? { account } : {});
   }
   if (end.interrupted) {
@@ -524,41 +533,28 @@ async function commitDone(s, cp, r, began) {
 // ---- Test ----
 
 // The item's branch, merged with the default branch and pushed, is the commit to test: the branch's base is that merge's second
-// parent, the one commit a fix on main reaches the item by (#6572). Recorded in one write; no event, the pass goes on testing.
-function takeUpdate(s, cp, commit) {
-  const base = workspace.secondParent({ ...at(s), commit });
-  workspace.setBaseRef({ ...at(s), base });
+// parent (`bringUpToDate` moved `refs/engine/base` to it), the one commit a fix on main reaches the item by (#6572). Recorded in
+// one write; no event, the pass goes on testing.
+function takeUpdate(s, cp, commit, base) {
   put(s, { commit, base, pushed: true, startTree: workspace.headTree(at(s)), baseRed: null, updating: null });
   s.say(`test · affected      main moved: ${cp.branch} brought up to date at ${commit.slice(0, 7)}; tested again, no trip counted`);
 }
 
 // After a red base the item waited on setup. The next pass brings the branch up to date with the default branch first, so a fix
-// that landed there reaches the item before it is tested again (#6572). -> null: go on testing (read the checkpoint again);
-// { end }: the pass ends with `end` as its answer (a wait, a fault or a conflict's trip back).
+// that landed there reaches the item before it is tested again (#6572), by the protocol the merge answer shares (#6614).
+// -> null: go on testing (read the checkpoint again); { end }: the pass ends with `end` as its answer (a wait, a fault or a
+// conflict's trip back).
 async function updateFromMain(s, cp) {
-  if (typeof cp.updating === 'string') {
-    // a kill after `beforePush` recorded the merge: the branch's head says whether its push went out
-    const head = pulls.branchHead(s.github, s.slug, cp.branch);
-    if (head === cp.updating) {
-      ensureCopy(s, { ...cp, commit: head, pushed: true });
-      takeUpdate(s, cp, head);
-      return null;
-    }
-    if (head !== cp.commit) return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
-    put(s, { updating: null });
-    cp = { ...cp, updating: null };
-  }
-  // a base run a kill cut off leaves the copy detached at the base, and a kill after the merge an unpushed merge at HEAD
-  ensureCopy(s, cp);
-  const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => put(s, { updating: c }) });
-  if (r.state === 'current') { put(s, { updating: null }); return null; }
+  const r = bringUpToDate(s, cp);
+  if (r.state === 'moved') return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
+  if (r.state === 'current') return null;
   if (r.state === 'conflict') {
     put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
     return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
   }
   // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
-  if (r.pushed !== true) return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
-  takeUpdate(s, cp, r.commit);
+  if (r.state === 'push-refused') return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
+  takeUpdate(s, cp, r.commit, r.base);
   return null;
 }
 

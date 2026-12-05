@@ -10,6 +10,7 @@ files:
   - plugin/bin/lib/engine/pulls.js
   - plugin/bin/lib/engine/failing-output.js
   - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/step-start.js
   - tests/bin-lib/engine/merge.test.js
   - tests/bin-lib/engine/answers.test.js
   - tests/bin-lib/engine/end.test.js
@@ -55,6 +56,7 @@ files:
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
+  - When that update merges main in, the item's base moves with it. The checkpoint's `base` and the working copy's `refs/engine/base` become the merge's second parent, the main the branch now holds, in the same move that records the merged commit. If a later trip back fails Test again, the engine compares the failure with that main and not with the older one. A failure the merged main shows too waits on the setup. A failure it does not show trips back.
   - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
   - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. Two answers waiting in one read carry out the newer and tell the older `A later /answer to this question replaced this one; this /answer was not carried out.` An answer after the question was answered draws `This question was already answered; this /answer was not carried out.` The one exception to newest-wins: an answer whose `Carried out` reply was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told it was already answered. If that re-run is refused, the refusal is posted as a second reply on the same answer.
@@ -64,6 +66,7 @@ files:
   - An older `/answer` carried out ahead of a newer one that waited in the same read.
   - An answer whose re-run after a restart was refused, with `Carried out` still its last reply.
   - A reply that names an account or mentions anyone.
+  - After a `merge` answer brought the branch up to date, a later Test failure judged against the base the item had before the merge. For example, a failure main has since fixed is charged to the item, or the item waits on a red base that main no longer has.
 
 ### 4. Act by hand instead
 - **URL:** the pull request or the issue on GitHub
@@ -103,3 +106,4 @@ files:
 - Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 3 says a refused re-run of such an answer is posted as a second reply on it.
 - Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
 - Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.
+- Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 3 says a `merge` answer's update also moves the item's base to the merged main, so later Test failures are compared with the main the item now contains.

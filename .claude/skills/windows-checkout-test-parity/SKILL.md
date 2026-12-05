@@ -124,6 +124,7 @@ The first real runs (#3316) hit three Windows-only classes before any test asser
 | A test extracts regions from live skill markdown | A CRLF input proving the extractor still finds the region (`skill-prose-conformance-tests`) |
 | A path emitted as an ID in a report, JSON row or glob | `toPosix` at the producer, never on a path later opened with `fs` |
 | Behavior only a real Windows process shows (cmd.exe parsing, file locking) | A `{ skip: process.platform !== 'win32' && '<reason>' }` real-process test, kept beside the exact-string pins |
+| Behavior only a real macOS process shows (the `sandbox-exec` profile, a darwin-only tool rule) | A test in a `*.macos.test.js` file, never a darwin skip in an ordinary `*.test.js`: `tests/macos-only-tests-conformance.test.js` refuses one there (an inline `skip` option, a skip constant, `t.skip`, an early return, a describe-level skip). `npm run test:macos` (`tools/run-tests.js --macos`) runs those files and every other run leaves them out, printing a left-out line; macOS CI runs them in `macos-release-check.yml`. Keep the pure logic they exercise in the ordinary file with a `platform` parameter, so ubuntu CI still pins it (`tests/bin-lib/engine/worker.test.js` beside `worker.macos.test.js`, sharing `tests/helpers/sandbox-probe.js`, #6643) |
 
 ## Project Conventions
 

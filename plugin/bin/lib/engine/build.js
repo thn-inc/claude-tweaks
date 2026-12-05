@@ -296,6 +296,7 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
   return {
     outcome: launch.outcome, reason: launch.reason, detail: notes.filter(Boolean).join('; ') || null, block: launch.block, card,
     outputFile: launch.outputFile, tallyFile: launch.tallyFile, name, starts, try: tryNo, checkpoint: written,
+    ...(launch.authFailed ? { authFailed: launch.authFailed } : {}),
   };
 }
 

@@ -12,6 +12,7 @@ const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { STUB_SKIP, installStub } = require('./path-stub');
 const { _resetGhHostCache } = require('../../plugin/bin/lib/repo-resolve');
+const { isolateGhCache } = require('./gh-cache');
 const { composePrEarlyBody } = require('../../plugin/bin/lib/flow/pr-body');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
@@ -32,6 +33,8 @@ const CANNED = {
   }),
   'api-graphql': JSON.stringify({ data: {} }),
   'repo-view': 'main',
+  // The identity read (`repo view --json nameWithOwner,owner,…`, #6658) shares no file with the default-branch one.
+  'repo-identity': JSON.stringify({ nameWithOwner: 'acme/widgets', owner: { login: 'acme' }, name: 'widgets' }),
 };
 
 function tmp(t, prefix) {
@@ -60,6 +63,7 @@ function makeRepo(t, origin) {
 // spawn, then prints the canned answer for its first two args (`canned`
 // replaces CANNED entries by key for one case).
 function installFakeGh(t, canned = {}) {
+  isolateGhCache(t); // the in-process cases reach the identity cache through process.env
   const dir = tmp(t, 'ct-gh-seam-fake-');
   for (const [key, text] of Object.entries({ ...CANNED, ...canned })) {
     const file = path.join(dir, `${key}.json`);
@@ -72,6 +76,7 @@ function installFakeGh(t, canned = {}) {
     `printf 'GH_HOST=%s ARGS=%s\\n' "\${GH_HOST-unset}" "$*" >> '${log}'`,
     'if [ "$1" = "--version" ]; then echo "gh version 2.0.0"; exit 0; fi',
     'if [ "$1 $2" = "pr edit" ]; then cat >/dev/null; fi',
+    `case "$*" in *nameWithOwner,owner,name*) cat '${dir}'/repo-identity.json; exit 0;; esac`,
     `f='${dir}'/"$1-$2.json"`,
     'if [ -f "$f" ]; then cat "$f"; fi',
     'exit 0',
@@ -93,7 +98,7 @@ function joinSpawnLines(raw) {
 }
 
 function childEnv() {
-  const env = { ...process.env };
+  const env = { ...process.env, CT_GH_CACHE_DIR: 'off' };
   delete env.GH_HOST;
   return env;
 }

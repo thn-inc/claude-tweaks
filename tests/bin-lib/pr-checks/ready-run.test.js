@@ -4,6 +4,7 @@
 // branch on argv shape and throw `unexpected …` on anything else; argv is
 // recorded inside the runner and asserted after the call returns.
 const test = require('node:test');
+const { before, after } = test;
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -13,6 +14,15 @@ const {
   STATES, READY_EVENT_QUERY, defaultDeps, readReadyRun, readyRunState, resolveReadyRun,
 } = require('../../../plugin/bin/lib/pr-checks/ready-run');
 const { run, parseArgs, USAGE } = require('../../../plugin/bin/ready-run');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { readEntry } = require('../../../plugin/bin/lib/gh-cache/store');
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
 
 const SHA = 'a'.repeat(40);
 const PR = 7;
@@ -173,6 +183,64 @@ test('readReadyRun: the last ready event wins, and a body on a failed exit is st
   const failedEmpty = resolveReadyRun(emptyOnError.deps, ARGS);
   assert.equal(failedEmpty.state, 'read-failed');
   assert.equal(failedEmpty.reason, 'ready-event read failed: gh: something failed');
+});
+
+test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 304 serves the cached rows', () => {
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const seen = [];
+  const body = JSON.stringify({ total_count: 0, workflow_runs: [] });
+  const gh = (args) => {
+    if (args[1] === 'graphql') return timelineBody([{ createdAt: READY }]);
+    seen.push(args);
+    if (args.includes('-H')) throw Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "r1"\r\n\r\n', stderr: 'gh: HTTP 304\n' });
+    return `HTTP/2.0 200 OK\r\nEtag: W/"r1"\r\n\r\n${body}`;
+  };
+  for (let i = 0; i < 2; i++) {
+    const h = harness({ files: { '.github/workflows/test.yml': DRAFT_SKIP_DEFAULT } });
+    const read = readReadyRun({ ...h.deps, gh, ghCache }, ARGS);
+    assert.deepEqual(read.headRuns, []);
+  }
+  const url = `repos/o/r/actions/runs?head_sha=${SHA}&per_page=100`;
+  assert.deepEqual(seen[0], ['api', '-i', url]);
+  assert.deepEqual(seen[1], ['api', '-i', '-H', 'If-None-Match: W/"r1"', url]);
+});
+
+test('M2: the default getter keys on the target\'s host, so a GitHub Enterprise target never shares a github.com entry', (t) => {
+  const dir = scratchDir('ct-readyrun-ghc-');
+  const prior = { dir: process.env.CT_GH_CACHE_DIR, host: process.env.GH_HOST };
+  process.env.CT_GH_CACHE_DIR = dir;
+  delete process.env.GH_HOST;
+  t.after(() => {
+    process.env.CT_GH_CACHE_DIR = prior.dir;
+    if (prior.host === undefined) delete process.env.GH_HOST; else process.env.GH_HOST = prior.host;
+  });
+  const body = JSON.stringify({ total_count: 0, workflow_runs: [] });
+  const gh = (args) => (args[1] === 'graphql' ? timelineBody([{ createdAt: READY }]) : `HTTP/2.0 200 OK\r\nEtag: W/"r1"\r\n\r\n${body}`);
+  const h = harness({ files: { '.github/workflows/test.yml': DRAFT_SKIP_DEFAULT }, repoTarget: () => ({ ...TARGET, host: 'ghe.example.com', ghRepo: 'ghe.example.com/o/r' }) });
+  assert.deepEqual(readReadyRun({ ...h.deps, gh }, ARGS).headRuns, []);
+  const url = `repos/o/r/actions/runs?head_sha=${SHA}&per_page=100`;
+  assert.ok(readEntry(dir, 'conditional', `ghe.example.com/o/r::${url}`), 'stored under the GHE host');
+  assert.equal(readEntry(dir, 'conditional', `github.com/o/r::${url}`), null);
+});
+
+test('#6658: a 404 on the workflows listing through an enabled getter still reads as no workflows after the commit read', () => {
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const seen = [];
+  const gh = (args) => {
+    if (args[1] === 'graphql') return timelineBody([{ createdAt: READY }]);
+    seen.push(args);
+    const url = args[args.length - 1];
+    if (url.includes('/contents/')) {
+      throw Object.assign(new Error('Command failed: gh api'), { status: 1, stderr: 'gh: Not Found (HTTP 404)\n', stdout: `HTTP/2.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ message: 'Not Found', status: '404' })}` });
+    }
+    if (url.includes('/git/commits/')) return `HTTP/2.0 200 OK\r\nEtag: W/"c"\r\n\r\n${JSON.stringify({ sha: SHA })}`;
+    throw new Error('unexpected ' + args.join(' '));
+  };
+  const h = harness({ git: (calls) => throwingGit(calls) });
+  const read = readReadyRun({ ...h.deps, gh, ghCache }, ARGS);
+  assert.deepEqual(read, { readySince: READY, workflows: [], headRuns: [] });
+  assert.equal(seen.length, 2);
+  assert.match(seen[1][seen[1].length - 1], new RegExp(`/git/commits/${SHA}$`));
 });
 
 test('readReadyRun: the runs read is a GET path with head_sha and per_page=100 and no -f/-F', () => {

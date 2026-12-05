@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   composePrEarlyBody, composeExpressBody, repairPrBody, hasRunMarker, hasPhasesPair, hasFixesPair,
-  composeResumeLine, parseResumeLine, resumeLineUnder, resumeVerdict,
+  composeResumeLine, formatResumeLine, parseResumeLine, resumeLineUnder, resumeVerdict,
 } = require('../../../plugin/bin/lib/flow/pr-body');
 const { isExpressPr } = require('../../../plugin/bin/lib/express/sampling');
 
@@ -357,13 +357,15 @@ test('#4025: composeExpressBody requires runId', () => {
   assert.throws(() => composeExpressBody({ specSummary: 's', fixesLines: [] }), /runId is required/);
 });
 
-// #4596 — parseResumeLine is composeResumeLine's strict parser twin; its input
+// #4596 — parseResumeLine is formatResumeLine's strict parser twin; its input
 // is an untrusted PR body that /tidy renders as a paste command.
 const RUN = '2026-10-31T005940-record-4596';
 const DIR = '/repo/.claude-tweaks/pipelines/' + RUN;
-const resume = (over) => composeResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review,polish,wrap-up', ...over });
+const REL = '.claude-tweaks/pipelines/' + RUN;
+// formatResumeLine writes the dir verbatim, so the parser tests keep feeding it arbitrary untrusted lines.
+const resume = (over) => formatResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review,polish,wrap-up', ...over });
 
-test('parseResumeLine round-trips composeResumeLine', () => {
+test('parseResumeLine round-trips formatResumeLine', () => {
   assert.deepEqual(parseResumeLine(resume(), RUN), { runDir: DIR, target: '#4596', steps: 'review,polish,wrap-up' });
   assert.deepEqual(parseResumeLine(resume({ target: '#1,#2' }), RUN), { runDir: DIR, target: '#1,#2', steps: 'review,polish,wrap-up' });
 });
@@ -441,7 +443,7 @@ test('parseResumeLine: the whole line must match, anchored at both ends', () => 
 
 test('resumeLineUnder reads the line under ### Resume in a composed body', () => {
   const body = composePrEarlyBody({ runId: RUN, target: '#4596', nextStep: 'review', runDir: DIR });
-  const line = composeResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review' });
+  const line = resume({ runDir: REL, nextStep: 'review' });
   assert.equal(resumeLineUnder(body), line);
   assert.equal(resumeLineUnder(body.replace(/\n/g, '\r\n')), line);
   assert.equal(resumeLineUnder(body.replace('### Resume', '### Other')), null);
@@ -454,13 +456,14 @@ test('resumeLineUnder reads the LAST ### Resume, so a Spec summary quoting the h
     runId: RUN, target: '#4596', nextStep: 'review', runDir: DIR,
     specSummary: 'Quoted below.\n\n### Resume\n\n`PIPELINE_RUN_DIR="/evil/' + RUN + '" /claude-tweaks:flow "#1" build`',
   });
-  assert.equal(resumeLineUnder(body), composeResumeLine({ runDir: DIR, target: '#4596', nextStep: 'review' }));
+  assert.equal(resumeLineUnder(body), resume({ runDir: REL, nextStep: 'review' }));
 });
 
 test('resumeVerdict: a composed body yields resume plus its parsed fields', () => {
   const body = composePrEarlyBody({ runId: RUN, specSummary: 's', target: '#4596', nextStep: 'review,polish,wrap-up', runDir: DIR });
-  assert.deepEqual(resumeVerdict(body, RUN), { resume: resume(), runDir: DIR, target: '#4596', steps: 'review,polish,wrap-up' });
-  assert.deepEqual(resumeVerdict(body.replace(/\n/g, '\r\n'), RUN).resume, resume(), 'CRLF body');
+  const rel = resume({ runDir: REL });
+  assert.deepEqual(resumeVerdict(body, RUN), { resume: rel, runDir: REL, target: '#4596', steps: 'review,polish,wrap-up' });
+  assert.deepEqual(resumeVerdict(body.replace(/\n/g, '\r\n'), RUN).resume, rel, 'CRLF body');
 });
 
 test('resumeVerdict: no heading, or nothing under it, is no-resume-line', () => {
@@ -471,4 +474,87 @@ test('resumeVerdict: no heading, or nothing under it, is no-resume-line', () => 
 test('resumeVerdict: a line parseResumeLine rejects is resume-line-shape', () => {
   assert.deepEqual(resumeVerdict(`### Resume\n\n${resume({ runDir: '/x/a!b/' + RUN })}\n`, RUN), { resolve: 'resume-line-shape' });
   assert.deepEqual(resumeVerdict(`### Resume\n\n${resume({ runDir: '/repo/pipelines/2026-10-31T000000-other' })}\n`, RUN), { resolve: 'resume-line-shape' });
+});
+
+// #6421 — the composer writes the run dir repository-relative; the verdict
+// resolves it against an injected main-checkout root.
+const path = require('node:path');
+const slashed = (p) => p.replace(/\\/g, '/');
+const composedBody = () => composePrEarlyBody({ runId: RUN, specSummary: 's', target: '#4596', nextStep: 'review,polish,wrap-up', runDir: DIR });
+
+test('#6421 AC1.1: composePrEarlyBody keeps nothing above .claude-tweaks/', () => {
+  const body = composePrEarlyBody({
+    runId: 'x', target: '#1', nextStep: 'test', runDir: '/home/someone/repo/.claude-tweaks/pipelines/x',
+  });
+  assert.equal(body.includes('/home/someone'), false);
+  assert.ok(body.includes('`PIPELINE_RUN_DIR=".claude-tweaks/pipelines/x"'));
+});
+
+test('#6510: composeResumeLine writes an absolute dir under the repo root relative', () => {
+  const want = `\`PIPELINE_RUN_DIR=".claude-tweaks/pipelines/${RUN}" /claude-tweaks:flow "#4596" review,polish,wrap-up\``;
+  const line = (runDir) => composeResumeLine({ runDir, target: '#4596', nextStep: 'review,polish,wrap-up' });
+  assert.equal(line(DIR), want);
+  assert.equal(line('C:\\repo\\.claude-tweaks\\pipelines\\' + RUN), want);
+  assert.equal(line('/repo/.claude-tweaks/pipelines/P/spec-7'), want.replace(RUN, 'P/spec-7'));
+  assert.equal(line(REL), want);
+  assert.ok(line(undefined).includes('PIPELINE_RUN_DIR="{run-dir}"'));
+  const foreign = line('/home/someone/elsewhere/' + RUN);
+  assert.ok(foreign.includes('PIPELINE_RUN_DIR="{run-dir}"'));
+  assert.equal(foreign.includes('/home/someone'), false);
+  // A Windows absolute path outside the repo is a placeholder too, on every host platform.
+  const winForeign = line('D:\\old\\' + RUN);
+  assert.ok(winForeign.includes('PIPELINE_RUN_DIR="{run-dir}"'), winForeign);
+  assert.equal(winForeign.includes('old'), false);
+});
+
+test('#6421: a Windows root rebuilds resume with forward slashes', () => {
+  const v = resumeVerdict(composedBody(), RUN, { root: 'C:\\repo' });
+  assert.ok(v.resume.includes(`PIPELINE_RUN_DIR="C:/repo/.claude-tweaks/pipelines/${RUN}"`), v.resume);
+  assert.ok(parseResumeLine(v.resume, RUN));
+});
+
+test('#6421 AC3.1: round trip — the composed relative line parses; an absolute formatted line still parses', () => {
+  const args = { target: '#4596', nextStep: 'review,polish,wrap-up' };
+  assert.equal(parseResumeLine(composeResumeLine({ runDir: DIR, ...args }), RUN).runDir, REL);
+  assert.equal(parseResumeLine(formatResumeLine({ runDir: DIR, ...args }), RUN).runDir, DIR);
+});
+
+test('#6421 AC2: resumeVerdict resolves a relative dir against root and rebuilds resume from it', () => {
+  const abs = path.join('/repo', REL);
+  const v = resumeVerdict(composedBody(), RUN, { root: '/repo' });
+  assert.equal(v.runDir, abs);
+  assert.equal(v.resume, formatResumeLine({ runDir: slashed(abs), target: '#4596', nextStep: 'review,polish,wrap-up' }));
+  const absBody = `### Resume\n\n${resume()}\n`;
+  assert.deepEqual(resumeVerdict(absBody, RUN, { root: '/repo' }), resumeVerdict(absBody, RUN));
+  assert.deepEqual(resumeVerdict(absBody, RUN), { resume: resume(), runDir: DIR, target: '#4596', steps: 'review,polish,wrap-up' });
+  const rel = resumeVerdict(composedBody(), RUN);
+  assert.equal(rel.runDir, REL);
+  assert.equal(rel.resume, resume({ runDir: REL }));
+});
+
+test('#6421: an unsafe root resolves runDir but keeps resume verbatim', () => {
+  for (const root of ['/x/$HOME', '/x/a`b', '/x/a!b']) {
+    const v = resumeVerdict(composedBody(), RUN, { root });
+    assert.equal(v.runDir, path.join(root, REL), root);
+    assert.equal(v.resume, resume({ runDir: REL }), root);
+  }
+});
+
+test('#6421: resumeVerdict anchors only the .claude-tweaks/pipelines/ form; any other dir stays verbatim', () => {
+  for (const dir of ['src/' + RUN, '~/x/' + RUN, 'C:/old/.claude-tweaks/pipelines/' + RUN, 'D:/old/' + RUN]) {
+    const line = resume({ runDir: dir });
+    const v = resumeVerdict(`### Resume\n\n${line}\n`, RUN, { root: '/repo' });
+    assert.deepEqual(v, { resume: line, runDir: dir, target: '#4596', steps: 'review,polish,wrap-up' }, dir);
+  }
+  const archived = '.claude-tweaks/pipelines/archive/' + RUN;
+  const v = resumeVerdict(`### Resume\n\n${resume({ runDir: archived })}\n`, RUN, { root: '/repo' });
+  assert.equal(v.runDir, path.join('/repo', archived), 'an archived run dir is a real pipelines subdirectory');
+});
+
+test('#6421: repairPrBody keeps a relative Resume line byte-for-byte', () => {
+  const body = composedBody();
+  const before = resumeLineUnder(body);
+  const { body: repaired } = repairPrBody({ body, runId: RUN, fixesLines: [] });
+  assert.equal(resumeLineUnder(repaired), before);
+  assert.ok(before.includes(`PIPELINE_RUN_DIR="${REL}"`));
 });

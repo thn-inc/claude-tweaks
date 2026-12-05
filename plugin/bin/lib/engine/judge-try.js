@@ -5,10 +5,13 @@
 // patch, a hold, a not-run reason) stays with each caller. An end's `entry` is the shape tries.js reads.
 const tries = require('./tries');
 
-// What a launch's end says before any card or reply is read: a fault of the setup, or a stop. -> null when neither.
+// What a launch's end says before any card or reply is read: a fault of the setup (an over-limit material, a worker that could
+// not log in, a launch error), or a stop. -> null when neither.
 function launchEnd(r) {
   if (r.setupFault) return { fault: r.detail };
   if (r.refused) return { fault: `a material kind is over its limit (${r.refused.join(', ')})` };
+  // a worker that cannot log in (#6668): a fault of the account, not a try; `authError` is the launcher's error line
+  if (r.outcome === 'died' && r.authFailed) return { fault: `the worker could not log in: ${r.authFailed}`, authError: r.authFailed };
   if (r.outcome === 'died' && r.reason === 'launch-error') return { fault: r.detail || 'the worker could not be started' };
   if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason };
   return null;

@@ -215,7 +215,11 @@ test('a check that runs tools/run-tests.js under the held slot skips the lock in
   const report = reportAt(r);
   assert.deepStrictEqual(withoutWait(report.slot), { lane: 'full', index: 0, slots: 1, source: 'default' }, 'the parent held the one full-lane slot');
   assert.strictEqual(report.checks.tests.exitCode, 0);
-  assert.deepStrictEqual(fs.readdirSync(dir), [], 'the nested runner took no slot and left no ticket');
+  assert.deepStrictEqual(fs.readdirSync(dir), ['waits'], 'the nested runner took no slot and left no ticket');
+  const lines = fs.readdirSync(path.join(dir, 'waits')).flatMap((name) => fs.readFileSync(path.join(dir, 'waits', name), 'utf8').trim().split('\n').map((l) => JSON.parse(l)));
+  assert.ok(lines.length > 0, 'the parent logged its hold');
+  for (const l of lines.filter((x) => x.event === 'queued')) assert.strictEqual(l.tool, 'verify.js', 'the nested runner wrote no line');
+  assert.ok(lines.every((l) => l.pid === lines[0].pid), `one pid wrote every line: ${JSON.stringify(lines)}`);
 });
 
 test('AC7.1: a run started with CT_TEST_SUITE_SLOT_HELD=1 takes no slot (#5119)', async () => {

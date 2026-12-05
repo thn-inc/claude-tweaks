@@ -27,6 +27,7 @@
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 const { ghOptions } = require('../repo-resolve');
+const { readRepoIdentity } = require('../gh-cache/repo-identity');
 const sharedPrimitives = require('../shared-primitives');
 const { hasOriginLine, issueAuthorTrust } = require('./provenance');
 const { writeSnapshot } = require('./record-snapshot');
@@ -126,9 +127,7 @@ function attachAuthorAssociations(records, byNumber) {
 
 function resolveRepo(runner) {
   try {
-    const parsed = JSON.parse(runner(['repo', 'view', '--json', 'owner,name']));
-    const owner = parsed && parsed.owner && parsed.owner.login;
-    const repo = parsed && parsed.name;
+    const { owner, name: repo } = readRepoIdentity({ run: runner, cwd: process.cwd() });
     return typeof owner === 'string' && owner !== '' && typeof repo === 'string' && repo !== '' ? { owner, repo } : null;
   } catch {
     return null;

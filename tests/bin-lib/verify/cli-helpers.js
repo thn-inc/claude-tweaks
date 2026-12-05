@@ -28,7 +28,7 @@ function runCli(args, opts = {}) {
   const cwd = opts.cwd || tmpDir();
   return new Promise((resolve) => {
     execFile(process.execPath, [CLI, ...args], {
-      maxBuffer: 10 * 1024 * 1024, cwd, env: opts.env || { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, ...(opts.timeout ? { timeout: opts.timeout } : {}),
+      maxBuffer: 10 * 1024 * 1024, cwd, env: opts.env || { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, ...(opts.timeout ? { timeout: opts.timeout } : {}), ...(opts.killSignal ? { killSignal: opts.killSignal } : {}),
     },
       (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr, cwd }));
   });

@@ -251,15 +251,21 @@ test('AC3: when remote read fails, probe runs on local tags with reason naming t
 
 const CI1 = { tests: { workflow: 'test.yml', job: 'test', waitSeconds: 900, pollSeconds: 20 } };
 test('AC7.1: under localRuns the suite probe is not run, naming the declared CI job (#5370)', () => {
-  assert.deepStrictEqual(localRunsSkip({ localRuns: 'on-request', ci: CI1 }), {
+  assert.deepStrictEqual(localRunsSkip({ localRuns: 'on-request', suites: ['tests'], ci: CI1 }), {
     ran: false, findings: [],
     reason: 'not run on this machine — the declaration\'s localRuns "on-request" takes tests (test.yml / test) from the PR\'s CI job; /claude-tweaks:test full runs it here',
   });
 });
 test('#5370: two ci suites are both named in the skip reason', () => {
-  const r = localRunsSkip({ localRuns: 'on-request', ci: { ...CI1, e2e: { workflow: 'e2e.yml', job: 'browser' } } });
+  const r = localRunsSkip({ localRuns: 'on-request', suites: ['tests', 'e2e'], ci: { ...CI1, e2e: { workflow: 'e2e.yml', job: 'browser' } } });
   assert.match(r.reason, /takes tests \(test\.yml \/ test\), e2e \(e2e\.yml \/ browser\) from the PR's CI job/);
 });
 test('AC7.2: without the key, or with no declaration, the probe is not skipped (#5370)', () => {
-  for (const decl of [null, { localRuns: null, ci: CI1 }, { localRuns: null, ci: null }, { localRuns: 'on-request', ci: {} }]) assert.strictEqual(localRunsSkip(decl), null, JSON.stringify(decl));
+  for (const decl of [null, { localRuns: null, suites: ['tests'], ci: CI1 }, { localRuns: null, ci: null }, { localRuns: 'on-request', suites: ['tests'], ci: {} }]) assert.strictEqual(localRunsSkip(decl), null, JSON.stringify(decl));
+});
+test('#6656: a ci block naming only types/lint does not skip the suite probe, and the reason names only suites', () => {
+  const TYPES = { types: { workflow: 'ci.yml', job: 'types' }, lint: { workflow: 'ci.yml', job: 'lint' } };
+  assert.strictEqual(localRunsSkip({ localRuns: 'on-request', suites: ['tests'], ci: TYPES }), null);
+  const r = localRunsSkip({ localRuns: 'on-request', suites: ['tests'], ci: { ...TYPES, ...CI1 } });
+  assert.match(r.reason, /takes tests \(test\.yml \/ test\) from the PR's CI job/);
 });

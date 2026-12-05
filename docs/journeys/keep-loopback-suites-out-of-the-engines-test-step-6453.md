@@ -71,4 +71,4 @@ files:
 - Decided in the record: loopback stays closed in the sandbox, and `tests.affected` gets narrower instead.
 - Updated during the build of #6489: the refused-suites list and step 3 were added, `--exclude-from` became repeatable, and the remaining failures were fixed at their causes or left out by name. The measured command passes at `b467b0c5c`.
 - Updated at wrap-up of #6478 (run `2026-12-04T184907-spec-6478`), which added the registry proxy's suite to the loopback list: the success state now counts 9 suites.
-- Related: `prove-the-engine-sandbox-again-6383.md` (the proof that also runs the real `npm test` in the sandbox), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `run-several-test-files-through-the-runner-5547.md` (the runner's subset lane).
+- Related: `prove-the-engine-sandbox-again-6383.md` (the proof that, with `--real`, also runs the card's `tests.affected` in the sandbox), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `run-several-test-files-through-the-runner-5547.md` (the runner's subset and quick lanes).

@@ -138,7 +138,7 @@ reaching that gate; do not schedule `close-out` as a headless Routine for that r
 
 | Pattern | Why It Fails |
 |---------|---------------|
-| Rebasing or force-pushing a candidate, or updating one without a passing full suite | The branch is public behind its PR, so `close-out-update.md` merges `{base}` in and re-verifies; the no-update ban belongs to `_shared/github-pr-scan.md` item 11's headless sweep, where nobody is present to review a resolution, and to any update without a passing full-suite `verify.js` stamp on the new HEAD |
+| Rebasing or force-pushing a candidate, or updating one without a passing whole-suite verdict | The branch is public behind its PR, so `close-out-update.md` merges `{base}` in and re-verifies; the no-update ban belongs to `_shared/github-pr-scan.md` item 11's headless sweep, where nobody is present to review a resolution, and to any update without a passing whole-suite verdict on the new HEAD — a `verifiedHead` `verify.js` stamp at that sha, CI's verdict when the suite has a ci source, the local full run otherwise |
 | Merging an updated PR on its pre-update CI read | The update made a new HEAD — only a stamp and a CI read on that HEAD count |
 | Merging on a cached/prior CI result | The whole reason this mode exists — a `pending-review` PR can sit for weeks; step 1 always re-reads live state (AC1) |
 | Silencing the confirmation gate under `unattended` | No `autonomy`-ceiling carve-out — see `close-out-confirmation.md`; a `pending-review` PR reaching this mode means nothing upstream has yet authorized this specific merge |

@@ -152,7 +152,7 @@ The repository's own `npm test`, run as a test command in a clone of a commit wi
 
 Two runs, both through `runTestCommand` by `tools/engine-sandbox-proof.js`:
 
-- The card's command, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, which is the tool's default. Impact selection in the clone ran the whole suite. It exited 0 after 468 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
+- The card's command, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, which was the tool's default then and has needed `--real` since #6621. Impact selection in the clone ran the whole suite. It exited 0 after 468 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
 - The same command with `--full`, through `--affected`. It exited 0 after 436 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
 
 The command leaves out 10 test files: the 8 in `tests/loopback-suites.txt`, which need loopback, and the 2 in `tests/sandbox-refused-suites.txt`, which need the real `ps`. Both lists hold only suites whose failure is the sandbox doing what it was decided to do. PR CI names no exclusion list, so it runs all of them. In that work `seatbeltProfile`, `testEnv` and the rest of `plugin/bin/lib/engine/` did not change.
@@ -266,4 +266,4 @@ In the two runs before it the trial worker added its test and never called the t
 ## When to measure again
 
 - After a Claude Code upgrade, or when a step's tools or model change: measure the fixed load again with `node tools/engine-measure.js --trial`.
-- When the CLI, the v6 settings sources, `plugin/bin/lib/engine/sandbox.js` or `plugin/bin/lib/engine/worker.js` change: run the proof again with `node tools/engine-sandbox-proof.js`, and add a platform to `PROBED_PLATFORMS` only after it has run there. Both tools refuse a platform that the list does not hold, so the run on a new one needs the entry in the local checkout first, committed only once the proof holds there.
+- When the CLI, the v6 settings sources, `plugin/bin/lib/engine/sandbox.js` or `plugin/bin/lib/engine/worker.js` change: run the proof again with `node tools/engine-sandbox-proof.js --out {file}`, which runs every judged leg, and add a platform to `PROBED_PLATFORMS` only after it has run there. Add `--real` only to take the repository's own test command in the sandbox again (the two runs above): it decides nothing in the proof and takes minutes on every core. Both tools refuse a platform that the list does not hold, so the run on a new one needs the entry in the local checkout first, committed only once the proof holds there.

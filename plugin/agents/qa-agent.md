@@ -60,7 +60,7 @@ a. **Create the screenshot directory** (`mkdir -p {SCREENSHOT_PATH}` via the Bas
 
 b. **Create the trace directory** (`mkdir -p {TRACES_BASE}/<story-id>` via the Bash tool, using an absolute path) so the failure-path trace relocation (Section 6 Step 1) has somewhere to write — Playwright CLI's `tracing-stop` auto-writes its own output under `.playwright-cli/traces/` and does not create or write into `{TRACES_BASE}` directly; this directory is where the agent moves the trace to afterward.
 
-c. **Open the session at the story URL, then start trace recording immediately:**
+c. **Open the session at the story URL, then start trace recording immediately.** Add `--headed` to `open` only when the brief's `**Headed:**` is `true`; otherwise (`false` or absent) open headless:
 ```
 playwright-cli -s=<story-id> open <url>
 playwright-cli -s=<story-id> tracing-start

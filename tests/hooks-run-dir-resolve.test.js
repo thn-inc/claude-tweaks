@@ -74,12 +74,93 @@ test('env var pointing into a linked worktree NESTED inside the main checkout (.
   assert.match(out.message, /shadow|linked worktree/i);
 });
 
+test('#6421: a .claude-tweaks/pipelines/../.. escape or the bare pipelines dir is not adopted — only the isUnderPipelines guard rejects them', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6424');
+  fs.mkdirSync(path.join(main, 'zz6424-escape'));
+  const escaped = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/pipelines/../../zz6424-escape' }, specSlug: 'spec-6424' });
+  assert.strictEqual(escaped.ok, true, escaped.message);
+  assert.strictEqual(escaped.path, run);
+  // The bare pipelines dir is the anchored form but not a run dir: refused without a cwd read, so Step 2 picks.
+  const bare = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/pipelines' }, specSlug: 'spec-6424' });
+  assert.strictEqual(bare.ok, true, bare.message);
+  assert.strictEqual(bare.path, run);
+});
+
+test('#6421: only the `/`-separated form is anchored — a backslash spelling is not adopted from the main checkout', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const id = '2026-01-01T000000-spec-6427';
+  mkRunDir(main, id);
+  const newer = mkRunDir(main, '2026-02-01T000000-spec-6427'); // Step 2's pick once the value is not adopted
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: `.claude-tweaks\\pipelines\\${id}` }, specSlug: 'spec-6427' });
+  assert.strictEqual(out.ok, true, out.message);
+  assert.strictEqual(out.path, newer);
+});
+
+test('#6421: a .claude-tweaks/<other>/ spelling that normalizes into pipelines/ is not the anchored form — only the second-segment check rejects it', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  mkRunDir(main, '2026-01-01T000000-spec-6425');
+  const newer = mkRunDir(main, '2026-02-01T000000-spec-6425'); // Step 2's pick if the value is not adopted
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'zz6425'));
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/zz6425/../pipelines/2026-01-01T000000-spec-6425' }, specSlug: 'spec-6425' });
+  assert.strictEqual(out.ok, true, out.message);
+  assert.strictEqual(out.path, newer);
+});
+
+test('#6421: a refused .claude-tweaks/pipelines/ value is never read against the process cwd', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const newer = mkRunDir(main, '2026-02-01T000000-spec-6426'); // Step 2's pick once the value is not adopted
+  const shadowCwd = fs.realpathSync(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ct-6426-')));
+  const id = '2026-01-01T000000-spec-6426';
+  mkRunDir(shadowCwd, id); // a same-named shadow under the process cwd, absent from the main checkout
+  fs.mkdirSync(path.join(shadowCwd, 'zz6426-escape'));
+  const prev = process.cwd();
+  process.chdir(shadowCwd);
+  try {
+    for (const val of [`.claude-tweaks/pipelines/${id}`, '.claude-tweaks/pipelines/../../zz6426-escape']) {
+      const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: val }, specSlug: 'spec-6426' });
+      assert.strictEqual(out.ok, true, `${val}: ${out.message}`);
+      assert.strictEqual(out.path, newer, val);
+    }
+  } finally {
+    process.chdir(prev);
+    fs.rmSync(shadowCwd, { recursive: true, force: true });
+  }
+});
+
 test('env var anchored under the main checkout is accepted, even when invoked from a worktree', () => {
   const main = gitRepo();
   const wt = linkedWorktreeOf(main);
   const run = mkRunDir(main, '2026-01-01T000000-spec-5');
   const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: run }, specSlug: 'spec-5' });
   assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.path, run);
+});
+
+test('#6421: a relative .claude-tweaks/pipelines PIPELINE_RUN_DIR adopts the main checkout run dir from a linked worktree', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6421');
+  // A newer same-slug run proves the result is Step 1's adoption, not Step 2's newest match.
+  mkRunDir(main, '2026-02-01T000000-spec-6421');
+  const rel = '.claude-tweaks/pipelines/2026-01-01T000000-spec-6421';
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: rel }, specSlug: 'spec-6421' });
+  assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.path, run);
+  assert.strictEqual(out.created, false);
+});
+
+test('#6421: a .claude-tweaks/.. escape out of pipelines/ is not the anchored form — never adopted from the main checkout', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6423');
+  fs.mkdirSync(path.join(main, 'zz6423-escape'));
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/../zz6423-escape' }, specSlug: 'spec-6423' });
+  assert.strictEqual(out.ok, true, out.message);
   assert.strictEqual(out.path, run);
 });
 

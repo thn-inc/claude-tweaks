@@ -48,6 +48,11 @@ const HOOKS_JS = path.join(ROOT, 'plugin', 'bin', 'hooks.js');
 // never silently resolve against a real run dir it was not explicitly
 // pointed at.
 const CLEAN_ENV = { ...process.env, PIPELINE_RUN_DIR: '' };
+// claim-targets reads the repository identity through the gh cache: keep a direct `node --test` run off the machine cache.
+const priorGhCache = process.env.CT_GH_CACHE_DIR;
+process.env.CT_GH_CACHE_DIR = 'off';
+CLEAN_ENV.CT_GH_CACHE_DIR = 'off';
+test.after(() => { if (priorGhCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorGhCache; });
 const SPAWN_TIMEOUT_MS = 20000;
 
 // The 13 canonical Manifesto levers (manifesto.md's canonical numbering),
@@ -184,7 +189,9 @@ function makeClaimDeps({ issue, runId, contestedBy }) {
     throw new Error(`unexpected ghApi ${args.join(' ')}`);
   }
   function gh(args) {
-    if (args[0] === 'repo' && args[1] === 'view') return `${REPO}\n`;
+    if (args[0] === 'repo' && args[1] === 'view') {
+      return JSON.stringify({ nameWithOwner: REPO, owner: { login: 'acme' }, name: 'fixture-repo', url: `https://github.com/${REPO}`, defaultBranchRef: { name: 'main' }, isPrivate: false });
+    }
     if (args[0] === 'label' && args[1] === 'list') return `${BOT_IN_PROGRESS}\n`;
     if (args[0] === 'label' && args[1] === 'create') return '';
     if (args[0] === 'issue' && args[1] === 'edit') return '';

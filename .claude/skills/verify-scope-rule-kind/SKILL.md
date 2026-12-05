@@ -1,6 +1,6 @@
 ---
 name: verify-scope-rule-kind
-description: Use when adding a rule kind or a top-level key to `.claude-tweaks/verify-scope.json` (the `impact` block and `impact: true` rules are the worked example), or adding an `impact: true` rule over a path prefix no rule covered before (`.claude/**`, `perf/**`) — lists every site the change must land in, the expand-contract rule for the committed declaration that the installed plugin build reads with older code, and the load-lazily rule for anything a rule kind reads from disk or the network. Keywords - verify-scope, declaration, rule kind, impact rule, expand-contract, readDeclaration, selectScope, lazy load, fail closed, untraced-path, first-wins, rule order.
+description: Use when adding a rule kind or a top-level key to `.claude-tweaks/verify-scope.json` (the `impact` block and `impact: true` rules are the worked example), or adding an `impact: true` rule over a path prefix no rule covered before (`.claude/**`, `perf/**`), or adding a declared suite — lists every site the change must land in, the expand-contract rule for the committed declaration that the installed plugin build reads with older code, and the load-lazily rule for anything a rule kind reads from disk or the network. Keywords - verify-scope, declaration, rule kind, impact rule, expand-contract, readDeclaration, selectScope, lazy load, fail closed, untraced-path, first-wins, rule order.
 ---
 
 # Verify-scope-rule-kind
@@ -92,6 +92,22 @@ A top-level scalar that changes how `verify.js` behaves rather than which suites
    `plugin/skills` and `.claude/skills` for `verify.js`, "full suite" and "whole set", and decide
    each site's flags. A conformance test's retirement sweep pins retired phrases. It cannot find a
    site that never used one.
+
+## Adding a declared suite
+
+A new suite moves tests out of whatever selected them before. Before calling the suite done, list
+what selected its tests before the change and what selects them after, in both directions:
+
+1. **A change to the suite's own test files.** A test-path rule that names the suite covers this
+   (#6643's `tests/**/*.macos.test.js` rule with `suites: ["macos"]`, placed before `tests/**`).
+2. **A change to the code those tests read.** A suite reached only by a test-path rule never runs
+   for a code change: an impact rule adds only `impact.suite`, and rules match first-wins, so an
+   earlier rule over the code path shadows any later one. #6643 moved engine and sandbox tests into
+   `macos` and a `plugin/**` change then ran neither them nor the suite (ruling R15(b), pinned at
+   `tests/verify-scope-declaration.test.js`'s plugin-change case).
+
+Either restore the code-path selection in the same change, or name the gap in the spec's Non-Goals
+with a follow-up record. Never leave it to be found at build.
 
 ## Anti-Patterns
 

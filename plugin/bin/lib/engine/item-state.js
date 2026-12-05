@@ -154,8 +154,10 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const causeField = cause !== undefined ? { cause } : {};
   const agentField = agent !== undefined ? { agent } : {};
   const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
+  // an open login wait (#6668) is ended before any other wait of its scope is written, so its marker never stays on another fault
+  let open = events.readWaiting(s.dir)[scopeOf(s, mine)]; // read once: `replace` looks at the same wait
+  if (open && open.login !== undefined && (!record || record.login === undefined)) { endWaits(s, mine); open = undefined; }
   if (replace) {
-    const open = events.readWaiting(s.dir)[scopeOf(s, mine)];
     const here = where || {};
     if (open && open.event && (open.event.text !== one || open.event.station !== here.station || open.event.step !== here.step)) endWaits(s, mine);
   }
@@ -184,10 +186,10 @@ function allowanceGate(s, where = IMPLEMENT) {
 }
 
 // The account a worker step runs on (#6556), asked where the allowance gate is: with no picker (no cc-router) it is that
-// gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only; `configDir` is
-// never written anywhere. `none` (no account has room) is the item's tokens wait at the step; any other failure is a
-// setup wait naming it, its text unscrubbed (waitFor scrubs); a picker that throws or answers none of the three is one
-// too, never an escape to the run's failure path. `model` is the one the step launches with.
+// gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only (`configDir` is
+// null for the primary account); it is never written anywhere. `none` (no account has room) is the item's tokens wait at
+// the step; any other failure is a setup wait naming it, its text unscrubbed (waitFor scrubs); a picker that throws or
+// answers none of the three is one too, never an escape to the run's failure path. `model` is the one the step launches with.
 // -> { gate: a result | null, pick: { account, configDir } | null }
 async function pickGate(s, where, model) {
   const { picker } = s.deps;

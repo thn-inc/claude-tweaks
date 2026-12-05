@@ -9,6 +9,7 @@
 
 const { globToRegExp } = require('../issues/blast-radius');
 const { substituteFile, describePath } = require('./file-template');
+const { sumCosts } = require('../test-cost/measure');
 
 function planRetry({ failingFiles, flaky, retry, suite, unattributedCount = 0, family = 'unknown', platform = process.platform }) {
   if (!Array.isArray(failingFiles) || failingFiles.length === 0) return { retry: false, reason: 'no-parse' };
@@ -52,23 +53,27 @@ function applyRetryResults(check, attempts) {
   const files = [...new Set(attempts.map((a) => a.file))];
   const passed = files.filter((f) => attempts.some((a) => a.file === f && a.exitCode === 0));
   const failed = files.filter((f) => !passed.includes(f));
-  if (files.length > 0 && failed.length === 0) return { ...check, exitCode: 0, flakyRetried: files, retryAttempts: attempts };
-  return { ...check, flakyRetried: [], retryFailed: failed, retryAttempts: attempts };
+  // #6627: a retried check's cost is the sum of its first run and every attempt.
+  const cost = sumCosts([check.cost, ...attempts.map((a) => a.cost)]);
+  const withCost = cost ? { cost } : {};
+  if (files.length > 0 && failed.length === 0) return { ...check, exitCode: 0, flakyRetried: files, retryAttempts: attempts, ...withCost };
+  return { ...check, flakyRetried: [], retryFailed: failed, retryAttempts: attempts, ...withCost };
 }
 
 // Serial, plan order; a file stops at its first pass; the first file to
 // exhaust maxRetries ends the run (remaining files are not attempted).
 async function runRetries({
-  check, plan, maxRetries, logDir, runOne, spawnImpl, now, cwd, env = null,
+  check, plan, maxRetries, logDir, runOne, spawnImpl, now, cwd, env = null, measure = null,
 }) {
   const attempts = [];
   for (const { file, cmd } of plan.command) {
     let passed = false;
     for (let attempt = 1; attempt <= maxRetries && !passed; attempt++) {
       const r = await runOne({
-        name: retryLogName(check.name, file, attempt), command: cmd, logDir, spawnImpl, now, cwd, env,
+        name: retryLogName(check.name, file, attempt), command: cmd, logDir, spawnImpl, now, cwd, env, measure,
       });
       const record = { file, attempt, exitCode: r.exitCode, logPath: r.logPath, durationMs: r.durationMs };
+      if (r.cost !== undefined) record.cost = r.cost;
       if (r.spawnError !== undefined) record.spawnError = r.spawnError;
       attempts.push(record);
       passed = r.exitCode === 0;

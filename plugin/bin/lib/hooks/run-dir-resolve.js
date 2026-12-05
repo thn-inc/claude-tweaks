@@ -27,6 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const wtDetect = require('./worktree-detect');
 const { escapeRegExp } = require('../shared-primitives');
+const { isUnderPipelines, isRepoRelativeRunDir } = require('../run-dir-guard');
 
 function safeReal(p) {
   try { return fs.realpathSync(p); } catch { return null; }
@@ -238,7 +239,18 @@ function resolve(opts = {}) {
   // Step 1: PIPELINE_RUN_DIR env var, with the adoption-time anchoring check.
   const envVal = typeof env.PIPELINE_RUN_DIR === 'string' && env.PIPELINE_RUN_DIR ? env.PIPELINE_RUN_DIR : null;
   if (envVal) {
-    const real = safeReal(envVal);
+    // #6421: a pr-first PR body's Resume line carries the run dir repository-relative
+    // (`.claude-tweaks/pipelines/<run-id>`); anchor it at the main checkout, never the cwd.
+    // Only the isRepoRelativeRunDir form whose joined real path stays under the main
+    // checkout's pipelines dir (no `..` escape, not the bare pipelines dir) — any other value
+    // behaves as before. A refused anchored form is a non-match, never re-read against the cwd.
+    let real = null;
+    const anchoredForm = isRepoRelativeRunDir(envVal);
+    if (anchoredForm) {
+      const joined = safeReal(path.join(mainRoot, envVal));
+      if (joined && isUnderPipelines(joined, mainRoot)) real = joined;
+    }
+    if (!real && !anchoredForm) real = safeReal(envVal);
     if (real) {
       if (wtDetect.isAnchoredUnderRoot(real, mainRoot)) {
         // #208: a resurrected copy of an already-archived run-id — the env var was resolved

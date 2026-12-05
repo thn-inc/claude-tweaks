@@ -1,17 +1,25 @@
 'use strict';
 // #4347: fetchCiVerdict's CI-run read, through a fake gh runner — never the network.
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { isolateGhCache } = require('../../helpers/gh-cache');
 const os = require('os');
 const path = require('path');
 
 const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-const { fetchCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS } = require('../../../plugin/bin/lib/verify/ci-source');
+const { fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
+  RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
+} = require('../../../plugin/bin/lib/verify/ci-source');
 
 const SHA = 'a'.repeat(40);
 const SOURCE = { workflow: 'test.yml', job: 'test', waitSeconds: 60, pollSeconds: 20 };
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
 
 function tmpDir() { return scratchDir('ct-ci-source-'); }
 
@@ -79,6 +87,22 @@ test('a green CI job on HEAD is used: exit 0, log written, run id and url record
   assert.strictEqual(fs.readFileSync(path.join(logDir, 'tests.log'), 'utf8'), 'ℹ tests 3\n\n');
 });
 
+test('reuseCiVerdict copies the log and renames the suite (#6656)', async () => {
+  const { runner } = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('2026-10-25T17:30:00.0Z L\n')]);
+  const { v, logDir } = await call({}, { runner });
+  const before = JSON.stringify(v);
+  const copy = reuseCiVerdict(v, 'lint', logDir);
+  assert.strictEqual(copy.ci.suite, 'lint');
+  assert.strictEqual(copy.result.name, 'lint');
+  assert.strictEqual(copy.result.logPath, path.join(logDir, 'lint.log'));
+  assert.strictEqual(fs.readFileSync(copy.result.logPath, 'utf8'), fs.readFileSync(v.result.logPath, 'utf8'));
+  assert.strictEqual(JSON.stringify(v), before, 'the original verdict is unchanged');
+  assert.strictEqual(copy.ci.runId, v.ci.runId);
+  const none = { used: false, ci: { suite: 'tests', fallback: 'no-run' } };
+  assert.deepStrictEqual(reuseCiVerdict(none, 'lint', logDir), { used: false, ci: { suite: 'lint', fallback: 'no-run' } });
+  assert.strictEqual(none.ci.suite, 'tests');
+});
+
 test('a red CI job is used with exit 1 and its log normalized to the local checkout (#4347)', async () => {
   const { runner } = fakeGh([PULLS, PR, RUNS, jobs('failure'), logRoute(LOG)]);
   const { v, logDir } = await call({}, { runner });
@@ -114,8 +138,8 @@ test('no CI run for the head sha within the wait falls back after bounded pollin
   const { runner, calls } = fakeGh([PULLS, PR, [/\/actions\/workflows\//, { workflow_runs: [] }]]);
   const { v } = await call({}, { runner, clk });
   assert.strictEqual(v.ci.fallback, 'no-ci-run-within-wait');
-  assert.strictEqual(calls.filter((c) => c.includes('/runs?')).length, 4, 'polls at 0, 20, 40, 60 s then stops');
-  assert.strictEqual(v.ci.waitedMs, 60000);
+  assert.strictEqual(calls.filter((c) => c.includes('/runs?')).length, 6, 'polls at 0, 20, 40, 60 s, then the grace window at 90, 120 s, then stops');
+  assert.strictEqual(v.ci.waitedMs, 120000);
 });
 
 test('a run still in progress is polled until its job completes (#4347)', async () => {
@@ -159,12 +183,14 @@ test('#5437: a timed-out read is retried once after 1s and then succeeds', async
   assert.deepStrictEqual(clk.waits, [GH_RETRY_BACKOFF_MS[0]]);
 });
 
-test('#5437: a read timing out on every attempt names the attempt count; a bare signal counts as a timeout', async () => {
+test('AC4.3: a timeout is retried up to 5 attempts with 1s, 2s, 5s, 15s backoff; a bare signal counts as a timeout (#5437)', async () => {
+  assert.strictEqual(GH_MAX_ATTEMPTS, 5);
+  assert.deepStrictEqual(GH_RETRY_BACKOFF_MS, [1000, 2000, 5000, 15000]);
   for (const err of [timeoutErr(), Object.assign(new Error('spawnSync gh ETIMEDOUT'), { signal: 'SIGTERM' })]) {
     let n = 0;
     const clk = recSleep();
     const { v } = await call({}, { runner: () => { n++; throw err; }, clk });
-    assert.strictEqual(v.ci.fallback, 'gh-error after 3 attempts: spawnSync gh ETIMEDOUT');
+    assert.strictEqual(v.ci.fallback, `gh-error after ${GH_MAX_ATTEMPTS} attempts: spawnSync gh ETIMEDOUT`);
     assert.strictEqual(n, GH_MAX_ATTEMPTS);
     assert.deepStrictEqual(clk.waits, GH_RETRY_BACKOFF_MS);
   }
@@ -194,6 +220,200 @@ test('#5437: a timeout on a poll read does not end the wait', async () => {
   const runner = (args, o) => { if (/\/runs\?head_sha/.test(args[1]) && n++ === 0) throw timeoutErr(); return good.runner(args, o); };
   const { v } = await call({}, { runner, clk: recSleep() });
   assert.strictEqual(v.used, true);
+});
+
+// #6656: a rate-limited read waits for the limit's reset (or backs off) before any local run.
+const RATE_LIMITED = 'gh: API rate limit exceeded for user ID 1. (HTTP 403)';
+function rateLimitErr() { return Object.assign(new Error('x'), { stderr: RATE_LIMITED }); }
+function rateLimitedPulls(resetRoute, { failures = Infinity } = {}) {
+  const good = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('ok\n')]);
+  let n = 0;
+  const calls = [];
+  const runner = (args, o) => {
+    calls.push(args.join(' '));
+    if (args[1] === 'rate_limit') return resetRoute(args);
+    if (/\/pulls$/.test(args[1]) && n++ < failures) throw rateLimitErr();
+    return good.runner(args, o);
+  };
+  return { runner, calls };
+}
+
+test('AC4.1: a rate-limited read waits until the reported reset, then succeeds', async () => {
+  const clk = clock();
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); await clk.sleep(ms); };
+  const { runner, calls } = rateLimitedPulls((args) => {
+    assert.deepStrictEqual(args, ['api', 'rate_limit', '--jq', '.resources.core.reset']);
+    return String(Math.floor((clk.now() + 120000) / 1000));
+  }, { failures: 1 });
+  const { v } = await call({}, { runner, clk: { now: clk.now, sleep }, source: { ...SOURCE, waitSeconds: 600 } });
+  assert.strictEqual(v.used, true);
+  assert.ok(waits.some((w) => w >= 120000 && w <= 122000), `a reset wait in [120000, 122000]: ${waits}`);
+  assert.strictEqual(calls.filter((c) => c.startsWith('api rate_limit')).length, 1);
+});
+
+test('AC4.2: a reset beyond the cap backs off 30s then 60s and falls back naming the attempts', async () => {
+  assert.strictEqual(RATE_LIMIT_MAX_WAIT_MS, 600000);
+  assert.deepStrictEqual(RATE_LIMIT_BACKOFF_MS, [30000, 60000]);
+  const clk = recSleep();
+  const { runner } = rateLimitedPulls(() => String(Math.floor((clk.now() + 3600000) / 1000)));
+  const { v } = await call({}, { runner, clk });
+  assert.deepStrictEqual(clk.waits, [30000, 60000]);
+  assert.match(v.ci.fallback, /^gh-error after 3 attempts: gh: API rate limit exceeded/);
+});
+
+test('a backoff that does not fit the remaining wait budget is never slept: fall back at once (#6656)', async () => {
+  const clk = recSleep();
+  const { runner } = rateLimitedPulls(() => '0');
+  const { v } = await call({}, { runner, clk, source: { ...SOURCE, waitSeconds: 20 } });
+  assert.deepStrictEqual(clk.waits, []);
+  assert.strictEqual(v.ci.fallback, `gh-error: ${RATE_LIMITED}`);
+});
+
+test('an unreadable or past reset never sleeps negative or NaN (#6656)', async () => {
+  const resets = [
+    () => { throw new Error('rate_limit read failed'); },
+    () => '0',
+    () => 'not a number',
+    () => '',
+  ];
+  for (const reset of resets) {
+    const clk = recSleep();
+    const { runner } = rateLimitedPulls(reset);
+    const { v } = await call({}, { runner, clk });
+    assert.ok(clk.waits.length > 0);
+    for (const w of clk.waits) assert.ok(Number.isFinite(w) && w > 0, `sleep ${w}`);
+    assert.match(v.ci.fallback, /^gh-error after 3 attempts: /);
+  }
+});
+
+test('at most 3 rate-limit retries per gh call, even when every reset is near (#6656)', async () => {
+  const clk = recSleep();
+  const { runner, calls } = rateLimitedPulls(() => String(Math.floor((clk.now() + 5000) / 1000)));
+  const { v } = await call({}, { runner, clk });
+  assert.strictEqual(clk.waits.length, 3);
+  assert.strictEqual(calls.filter((c) => /\/pulls$/.test(c)).length, 4);
+  assert.match(v.ci.fallback, /^gh-error after 4 attempts: /);
+});
+
+test('the rate-limit wait budget shrinks as the wait elapses (#6656)', async () => {
+  const clk = clock();
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); await clk.sleep(ms); };
+  const { runner } = rateLimitedPulls(() => { throw new Error('rate_limit read failed'); });
+  const { v } = await call({}, { runner, clk: { now: clk.now, sleep } });
+  assert.deepStrictEqual(waits, [30000], 'the 60 s backoff no longer fits the ~30 s left');
+  assert.match(v.ci.fallback, /^gh-error after 2 attempts: gh: API rate limit exceeded/);
+});
+
+test('a secondary rate limit backs off without reading the primary reset (#6656)', async () => {
+  const SECONDARY = 'You have exceeded a secondary rate limit (HTTP 403)';
+  const clk = recSleep();
+  let resetReads = 0;
+  const good = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('ok\n')]);
+  let n = 0;
+  const runner = (args, o) => {
+    if (args[1] === 'rate_limit') { resetReads++; return String(Math.floor((clk.now() + 5000) / 1000)); }
+    if (/\/pulls$/.test(args[1]) && n++ === 0) throw Object.assign(new Error('x'), { stderr: SECONDARY });
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk });
+  assert.strictEqual(v.used, true);
+  assert.strictEqual(resetReads, 0);
+  assert.deepStrictEqual(clk.waits, [30000]);
+});
+
+test('a rate-limited poll in the grace window waits, bounded by the grace end, then succeeds (#6656)', async () => {
+  const clk = clock();
+  const start = clk.now();
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); await clk.sleep(ms); };
+  const good = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('ok\n')]);
+  const runner = (args, o) => {
+    if (args[1] === 'rate_limit') throw new Error('rate_limit read failed');
+    if (/\/runs\?head_sha/.test(args[1])) {
+      if (clk.now() < start + 90000) return JSON.stringify({ workflow_runs: [] });
+      if (clk.now() === start + 90000) throw rateLimitErr();
+    }
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk: { now: clk.now, sleep } });
+  assert.strictEqual(v.used, true);
+  assert.strictEqual(waits[waits.length - 1], 30000, 'one 30 s backoff fits the 30 s left in the grace window');
+});
+
+test('a run found in the grace window is polled at pollSeconds again (#6656)', async () => {
+  const clk = clock();
+  const start = clk.now();
+  let jobReads = 0;
+  const good = fakeGh([PULLS, PR, RUNS, [/\/actions\/runs\/41\/jobs/, () => { jobReads++; return jobs(null, 'in_progress')[1]; }]]);
+  const runner = (args, o) => {
+    if (/\/runs\?head_sha/.test(args[1]) && clk.now() < start + 90000) return JSON.stringify({ workflow_runs: [] });
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk, source: { ...SOURCE, pollSeconds: 10 } });
+  assert.strictEqual(v.ci.fallback, 'ci-run-incomplete-within-wait');
+  assert.strictEqual(jobReads, 4, 'job reads at 90, 100, 110, 120 s');
+  assert.strictEqual(v.ci.waitedMs, 120000);
+});
+
+test('isRateLimited reads the error text: primary, secondary and 429 limits only (#6656)', () => {
+  assert.strictEqual(isRateLimited(rateLimitErr()), true);
+  assert.strictEqual(isRateLimited(Object.assign(new Error('x'), { stderr: 'gh: HTTP 429 Too Many Requests' })), true);
+  assert.strictEqual(isRateLimited(Object.assign(new Error('x'), { stderr: 'You have exceeded a secondary rate limit (HTTP 403)' })), true);
+  assert.strictEqual(isRateLimited(new Error('gh: api rate limit exceeded')), true);
+  assert.strictEqual(isRateLimited(Object.assign(new Error('x'), { stderr: 'gh: Not Found (HTTP 404)' })), false);
+  assert.strictEqual(isRateLimited(timeoutErr()), false);
+  assert.strictEqual(isRateLimited(null), false);
+});
+
+test('AC4.4: no run within the wait gets one grace window before falling back', async () => {
+  assert.strictEqual(NO_RUN_GRACE_MAX_SECONDS, 300);
+  const clk = clock();
+  const start = clk.now();
+  const good = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('ok\n')]);
+  const runner = (args, o) => {
+    if (/\/runs\?head_sha/.test(args[1]) && clk.now() < start + 60000 + 30000) return JSON.stringify({ workflow_runs: [] });
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk });
+  assert.strictEqual(v.used, true);
+
+  const clk2 = clock();
+  const none = fakeGh([PULLS, PR, [/\/actions\/workflows\//, { workflow_runs: [] }]]);
+  const { v: v2 } = await call({}, { runner: none.runner, clk: clk2 });
+  assert.strictEqual(v2.ci.fallback, 'no-ci-run-within-wait');
+  assert.strictEqual(v2.ci.waitedMs, (60 + 60) * 1000);
+});
+
+test('the grace window is capped at NO_RUN_GRACE_MAX_SECONDS and polls at least every 30 s (#6656)', async () => {
+  const clk = clock();
+  const { runner, calls } = fakeGh([PULLS, PR, [/\/actions\/workflows\//, { workflow_runs: [] }]]);
+  const { v } = await call({}, { runner, clk, source: { ...SOURCE, waitSeconds: 600, pollSeconds: 10 } });
+  assert.strictEqual(v.ci.fallback, 'no-ci-run-within-wait');
+  assert.strictEqual(v.ci.waitedMs, (600 + 300) * 1000);
+  assert.strictEqual(calls.filter((c) => c.includes('/runs?')).length, 61 + 10, '61 polls in the wait, 10 in the grace');
+});
+
+test('a run incomplete at the deadline gets no grace window (#6656)', async () => {
+  const clk = clock();
+  const { runner } = fakeGh([PULLS, PR, RUNS, jobs(null, 'in_progress')]);
+  const { v } = await call({}, { runner, clk });
+  assert.strictEqual(v.ci.fallback, 'ci-run-incomplete-within-wait');
+  assert.strictEqual(v.ci.waitedMs, 60000);
+});
+
+test('a run that appears in the grace window but stays incomplete falls back at the grace end (#6656)', async () => {
+  const clk = clock();
+  const start = clk.now();
+  const good = fakeGh([PULLS, PR, RUNS, jobs(null, 'in_progress')]);
+  const runner = (args, o) => {
+    if (/\/runs\?head_sha/.test(args[1]) && clk.now() < start + 90000) return JSON.stringify({ workflow_runs: [] });
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk });
+  assert.strictEqual(v.ci.fallback, 'ci-run-incomplete-within-wait');
+  assert.strictEqual(v.ci.waitedMs, 120000);
 });
 
 test('a red job whose log cannot be fetched falls back — nothing names its failures (#4347)', async () => {
@@ -535,4 +755,80 @@ test('normalizeCiLog drops every terminal control from a CI log but SGR colour a
     'bell cr back 2J c1',
     'link unterminated ',
   ].join('\n'));
+});
+
+// #6658: unchanged polls are answered by a 304 and the conditional cache.
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const okResp = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`;
+const notModifiedErr = (etag) => Object.assign(new Error('exit 1'), {
+  stdout: `HTTP/2.0 304 Not Modified\r\nEtag: ${etag}\r\n\r\n`, stderr: 'gh: HTTP 304\n',
+});
+const RUN_IN_PROGRESS = { workflow_runs: [{ id: 41, head_sha: SHA, status: 'in_progress', html_url: 'https://example.test/runs/41' }] };
+
+function pollingRunner() {
+  const argvs = [];
+  let runsReads = 0;
+  let jobsReads = 0;
+  const runner = (args) => {
+    argvs.push(args);
+    const target = args[args.length - 1];
+    if (/\/commits\/a{40}\/pulls$/.test(target)) return okResp('W/"p"', PULLS[1]);
+    if (/\/pulls\/7$/.test(target)) return okResp('W/"pr"', PR[1]);
+    if (/\/workflows\/test\.yml\/runs\?/.test(target)) {
+      runsReads++;
+      if (runsReads === 1) return okResp('W/"r1"', RUN_IN_PROGRESS);
+      throw notModifiedErr('"r1"');
+    }
+    if (/\/actions\/runs\/41\/jobs/.test(target)) {
+      jobsReads++;
+      return okResp('W/"j' + jobsReads + '"', jobsReads === 1
+        ? { jobs: [{ id: 99, name: 'test', status: 'in_progress', conclusion: null }] }
+        : { jobs: [{ id: 99, name: 'test', status: 'completed', conclusion: 'success' }] });
+    }
+    if (/\/jobs\/99\/logs$/.test(target)) return '2026-10-25T17:30:00.0Z ok\n'; // the log read is not cached
+    throw new Error('unexpected ' + args.join(' '));
+  };
+  return { runner, argvs };
+}
+
+test('AC1.1: a repeated CI-source poll whose answer did not change is served by a 304 and the cache', async () => {
+  const { runner, argvs } = pollingRunner();
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: tmpDir() });
+  const sleeps = [];
+  const clk = clock();
+  const { v } = await call({ ghCache }, { runner, clk: { now: clk.now, sleep: async (ms) => { sleeps.push(ms); await clk.sleep(ms); } } });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  const runsReads = argvs.filter((a) => /\/workflows\/test\.yml\/runs\?/.test(a[a.length - 1]));
+  assert.strictEqual(runsReads.length, 2, 'the 304 is answered with one runner call, no retry');
+  assert.deepStrictEqual(runsReads[1].slice(0, 4), ['api', '-i', '-H', 'If-None-Match: W/"r1"']);
+  assert.deepStrictEqual(sleeps, [20000], 'only the poll sleep ran; the 304 was not retried');
+});
+
+test('AC1.1: with the cache off the recorded argv is the plain read, no -i', async () => {
+  const { runner, calls } = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('')]);
+  const ghCache = conditionalGetter({ repo: 'o/r', env: { CT_GH_CACHE_DIR: 'off' } });
+  assert.strictEqual(ghCache.enabled, false);
+  await call({ ghCache }, { runner });
+  assert.deepStrictEqual(calls, [
+    `api repos/{owner}/{repo}/commits/${SHA}/pulls`,
+    'api repos/{owner}/{repo}/pulls/7',
+    `api repos/{owner}/{repo}/actions/workflows/test.yml/runs?head_sha=${SHA}&per_page=20`,
+    'api repos/{owner}/{repo}/actions/runs/41/jobs?per_page=100',
+    'api repos/{owner}/{repo}/actions/jobs/99/logs --allow-escape-sequences',
+  ]);
+});
+
+test('AC1.2: with the cache enabled a missing-commit 422 on the pulls read is head-not-pushed, never cached', async () => {
+  const dir = tmpDir();
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir });
+  const missing = Object.assign(new Error('gh: No commit found for SHA (HTTP 422)'), {
+    stderr: 'gh: No commit found for SHA: ' + SHA + ' (HTTP 422)', stdout: 'HTTP/2.0 422 Unprocessable Entity\r\n\r\n{}',
+  });
+  const calls = [];
+  const runner = (args) => { calls.push(args); throw missing; };
+  const { v } = await call({ ghCache }, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'head-not-pushed');
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(fs.readdirSync(dir).length, 0, 'a failure is never stored');
 });

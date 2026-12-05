@@ -26,3 +26,5 @@ function countingWin32() {
 ```
 
 `tests/bin-lib/docs-health/findability.test.js` builds the same wrapper inline.
+
+One joined path can be both at once: native for `fs`, and an ID inside text a strict parser reads back. `resumeVerdict` in `plugin/bin/lib/flow/pr-body.js` (#6421) joins a PR body's relative run dir onto the main checkout, returns that `runDir` native for callers that read the filesystem, and rebuilds the paste command from `runDir.replace(/\\/g, '/')`. `RESUME_LINE_RE`'s dir class has no `\`, so a native win32 join would fail the re-parse, and the code would fall back to the body's relative line with no error, output that looks like working behavior. Pin such a site with an injected root spelled with `\` (`{ root: 'C:\\repo' }`) and assert the rebuilt line: on a POSIX host `path.join` keeps the root's `\`, so dropping the `replace` turns the test red on Linux CI too, with no win32 simulation (`tests/bin-lib/flow/pr-body.test.js`, "a Windows root rebuilds resume with forward slashes").

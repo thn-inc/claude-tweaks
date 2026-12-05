@@ -12,7 +12,10 @@
 //   --run-id     the run whose Resume line is expected (the line's run dir must
 //                end in it). Must match RUN_ID_SHAPE from lib/issues/claim-store.js;
 //                a non-matching value exits 1.
-// Output: one JSON line, exit 0, for every verdict — failure included:
+// Output: one JSON line, exit 0, for every verdict — failure included. The Resume line
+// names its run dir repository-relative; when a main checkout resolves from the cwd
+// (checkoutRoot), `runDir` is that dir made absolute and `resume` is rebuilt from it, the
+// same from any cwd, a linked worktree included; with none, both stay the body's relative line:
 //   {"resume":"<line>","runDir":"<dir>","target":"<target>","steps":"<steps>","failure":null}
 //   {"resolve":"no-resume-line"|"resume-line-shape","failure":null}
 //   {"resolve":null,"failure":"<message>"}   the body file could not be read
@@ -27,6 +30,7 @@
 
 const fs = require('fs');
 const { resumeVerdict } = require('./lib/flow/pr-body');
+const { mainCheckoutRoot } = require('./lib/hooks/worktree-detect');
 const { RUN_ID_SHAPE } = require('./lib/issues/claim-store');
 
 const USAGE = 'usage: pr-resume-line.js --body-file <path> --run-id <id> [--help]\n';
@@ -53,6 +57,10 @@ function parseArgs(argv) {
 
 const realDeps = {
   readFile: (p) => fs.readFileSync(p, 'utf8'),
+  // The main checkout a relative Resume line's run dir resolves against; a throw reads as null.
+  checkoutRoot: () => {
+    try { return mainCheckoutRoot(process.cwd()); } catch { return null; }
+  },
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
 };
@@ -75,7 +83,7 @@ function run(argv, deps) {
     deps.stdout(`${JSON.stringify({ resolve: null, failure: e && e.message ? e.message : String(e) })}\n`);
     return 0;
   }
-  deps.stdout(`${JSON.stringify({ ...resumeVerdict(body, opts.runId), failure: null })}\n`);
+  deps.stdout(`${JSON.stringify({ ...resumeVerdict(body, opts.runId, { root: deps.checkoutRoot() }), failure: null })}\n`);
   return 0;
 }
 

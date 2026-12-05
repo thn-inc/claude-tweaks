@@ -211,6 +211,35 @@ test('a branch that moved on GitHub by another hand while updating is recorded w
   assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE].event.text, r.text);
 });
 
+test('a branch that moved on GitHub by another hand with no update recorded waits on setup and merges nothing', async (t) => {
+  const w = await redBaseWait(t);
+  const branch = w.cp().branch;
+  trunkCommit(w); // main moved too: an update that skipped the head check would merge and then have its push refused
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'by hand');
+  const hand = w.sh(w.seed, 'rev-parse', 'HEAD');
+  w.sh(w.seed, 'push', 'origin', `+HEAD:refs/heads/${branch}`);
+  assert.strictEqual(w.cp().updating ?? null, null);
+  const pushes = w.pushes.length;
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(r.text.includes('moved on GitHub while the engine brought it up to date'), r.text);
+  assert.deepStrictEqual([w.remoteBranch(branch), w.pushes.length, w.sh(w.workDir, 'rev-list', '--merges', '--count', 'HEAD')], [hand, pushes, '0']);
+  assert.ok(!kinds(w).includes('sent-back'));
+});
+
+test('a branch deleted on GitHub with no update recorded faults on the head read and is not pushed again', async (t) => {
+  const w = await redBaseWait(t);
+  const branch = w.cp().branch;
+  trunkCommit(w);
+  w.sh(w.bare, 'update-ref', '-d', `refs/heads/${branch}`);
+  assert.strictEqual(w.cp().updating ?? null, null);
+  const pushes = w.pushes.length;
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'github'], JSON.stringify(r));
+  assert.ok(r.text.includes('GitHub could not be read'), r.text);
+  assert.deepStrictEqual([w.remoteBranch(branch), w.pushes.length], [null, pushes]);
+});
+
 test('an update whose push is refused waits on setup and counts no trip', async (t) => {
   const w = await redBaseWait(t);
   trunkCommit(w);

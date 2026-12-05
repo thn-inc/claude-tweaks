@@ -337,7 +337,7 @@ const POLICY_KEYS = [
   // #5563: read by release-notes-publish.js and release-local.js via policy.js readChangelogMaxReleases, from policy.yml alone. Not a Manifesto lever; policyOnly so a run config never sets a value the engines would not read.
   { key: 'changelog-max-releases', type: 'integer', min: 0, default: 0, summary: "Keeps only this many of the newest releases in CHANGELOG.md, moving the rest behind a footer that names where they are; 0 never trims.", category: 'housekeeping', tier: 'advanced', policyOnly: true },
   // #5119: reaches verify.js only as --default-suite-slots (verify.js never reads
-  // policy.yml); a declared concurrency.suiteSlots wins. Not a Manifesto lever; policyOnly so a run config never sets it.
+  // policy.yml); bin/test-run.js (ct-test-run, #6629) reads it itself; a declared concurrency.suiteSlots wins. Not a Manifesto lever; policyOnly so a run config never sets it.
   { key: 'verify-suite-slots', type: 'integer', min: 1, default: 1, summary: "Sets how many test suites verify.js may run at once on one machine when verify-scope.json declares no concurrency.suiteSlots.", category: 'housekeeping', tier: 'advanced', policyOnly: true },
   // #5932: read by bin/deferral-route.js (routeDeferral's policy-reason rule) through resolve-policy.js's resolvePolicy, so a run's config.yml overlays it via --run: neither policyOnly nor policySourceExcluded. Each element must be a DEFER_REASONS value; [] is the explicit empty list. Not a Manifesto lever.
   { key: 'deferral-digest-reasons', type: 'list', default: [], element: 'defer-reason', emptyList: true, summary: "Defer-reasons that send an agent-raised deferral to the digest instead of a record; human input and high severity still file.", category: 'pipeline-behavior', tier: 'advanced' },
@@ -1053,6 +1053,14 @@ function formatForgeDegrade(degrade) {
   return `forge detection timed out after ${degrade.timeoutMs} ms (x2)`;
 }
 
+// The home the probe's identity cache reads under (#6658): `homeDir` when given, else an injected
+// env's own HOME/USERPROFILE, so a hook given a home never reads os.homedir(); undefined otherwise.
+function probeHomeDir(env, homeDir) {
+  if (typeof homeDir === 'function') return homeDir;
+  const injected = env && (env.HOME || env.USERPROFILE);
+  return injected ? () => injected : undefined;
+}
+
 // Computed default for `integration-model` when absent from every config
 // source (run-config, policy.yml) — bin/resolve-policy.js's code twin of
 // skills/_shared/forge-detection.md's three-check ladder. Impure (shells out),
@@ -1060,6 +1068,12 @@ function formatForgeDegrade(degrade) {
 // Never throws — fails open to 'local-merge' on any error, including no git
 // remote at all (checked first, so a local-files project with no remote never
 // shells out to gh).
+//
+// The gh probe is the repository-identity read (gh-cache/repo-identity.js, #6658):
+// it needs a parseable answer, and a cached identity younger than 24 h answers 'ok'
+// with no gh spawn. Accepted trade-off: for up to 24 h after gh logs out or is
+// removed, a hit still resolves 'pr-first' and the later `gh pr create` fails loudly.
+// Only a gh answer is ever stored, never a timeout or exit.
 //
 // Bounds: the `git remote get-url origin` probe has its own fixed bound,
 // GIT_REMOTE_PROBE_TIMEOUT_MS, and never draws on the gh budget. The `gh repo
@@ -1069,7 +1083,7 @@ function formatForgeDegrade(degrade) {
 // once with the same timeout; a first attempt that exits non-zero or finds no
 // `gh` binary is definitive — one invocation, no retry. 'local-merge' therefore
 // means two different things: DETECTED (no remote, gh absent, gh exiting
-// non-zero first time — the forge really isn't there) or DEGRADED (a timeout,
+// non-zero first time or answering unparseable JSON — the forge really isn't there) or DEGRADED (a timeout,
 // then a failed retry — the forge was never reached, so the answer is a guess).
 // A degraded fallback is reported through the optional `opts.onDegrade(d)`
 // callback with `d = { reason, timeoutMs, attempts: FORGE_PROBE_ATTEMPTS }` — reason 'timeout'
@@ -1098,6 +1112,7 @@ function detectIntegrationModel(repoRoot, opts = {}) {
   // Required here, not at the top: repo-resolve -> shared-primitives lazily requires
   // policy-schema and policy back, so a load-time edge from this file would close a cycle.
   const { ghOptions, injectedGhDeps } = require('./repo-resolve');
+  const { readRepoIdentity } = require('./gh-cache/repo-identity'); // lazy for the same cycle
   const ghDeps = injectedGhDeps({ env, stderr, homeDir });
   try {
     execFileSync('git', ['remote', 'get-url', 'origin'], {
@@ -1109,15 +1124,21 @@ function detectIntegrationModel(repoRoot, opts = {}) {
   }
   if (mcpReachable === true) return 'pr-first';
   const ghTimeoutMs = resolveForgeProbeTimeoutMs(repoRoot, opts);
-  const args = ['repo', 'view', '--json', 'owner,name'];
   const probe = () => {
     try {
+      // The identity read answers from the machine cache (#6658) with no spawn; only a
+      // gh answer that parsed is ever stored, so a timeout or exit is retried next time.
       // windowsHide restated in the call: the windows-hide scan reads a bare
       // options object, never one wrapped in ghOptions (#4505's GH_HOST seam).
-      execFileSync('gh', args, ghOptions(args, {
-        cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'], timeout: ghTimeoutMs, encoding: 'utf8', windowsHide: true,
-        ...(env ? { env } : {}),
-      }, ghDeps));
+      readRepoIdentity({
+        run: (args) => execFileSync('gh', args, ghOptions(args, {
+          cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'], timeout: ghTimeoutMs, encoding: 'utf8', windowsHide: true,
+          ...(env ? { env } : {}),
+        }, ghDeps)),
+        cwd: repoRoot,
+        env: env || process.env,
+        homeDir: probeHomeDir(env, homeDir),
+      });
       return 'ok';
     } catch (err) {
       // execFileSync's `timeout` kills the child, so a timed-out probe surfaces as ETIMEDOUT or

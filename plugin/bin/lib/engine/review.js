@@ -94,6 +94,7 @@ async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal 
   return {
     outcome: launch.outcome, reason: launch.reason, detail: launch.detail || null, block: launch.block, reply,
     outputFile: launch.outputFile, tallyFile: launch.tallyFile, name, starts, try: tryNo,
+    ...(launch.authFailed ? { authFailed: launch.authFailed } : {}),
   };
 }
 

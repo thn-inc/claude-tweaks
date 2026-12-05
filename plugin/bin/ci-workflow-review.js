@@ -3,7 +3,13 @@
 // of a project's GitHub Actions PR workflows (#5162), a thin CLI over
 // plugin/bin/lib/init/ci-workflow-review.js. Shells out to nothing, reads only
 // `.github/workflows/*.y{a,}ml` and `.claude-tweaks/verify-scope.json` under
-// --root (each realpath-contained in the checkout), and never writes.
+// --root (each realpath-contained in the checkout), and never writes. Eight
+// checks: the five workflow-shape checks and three about declared `ci` sources
+// (ci-source-job-not-in-workflow, ci-source-job-skipped-on-job-output,
+// draft-skip-behind-job-output). Workflows are read through normalizeJobAnchors,
+// so a harmless anchor in jobs: no longer leaves one unparsed; a workflow that
+// holds a step alias gets check 5 reported unparsed (`step alias in jobs:
+// step-level if: not counted`) and every other check.
 // Output: `--json` (with or without --drift) is one line
 // `{reviewed, findings, unparsed}`; text is a markdown table, or under --drift
 // one line per finding / unparsed workflow; both end with a `findings: {n}`
@@ -18,6 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const { lstatType, resolveLeaf } = require('./lib/path-guard');
+const { oneLine } = require('./lib/init/one-line');
 const {
   reviewWorkflows, formatRemedy, readWorkflowSet, readCiSources, guardOpts,
 } = require('./lib/init/ci-workflow-review');
@@ -54,12 +61,6 @@ function parseArgs(argv) {
 // character (C0, DEL or C1, NEL included) or U+2028/U+2029 is printed as an
 // escape, so a value carrying a line break can never forge another report line
 // (a fake `findings: 0`). --json is already escaped by JSON.stringify.
-const oneLine = (s) => String(s).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => {
-  if (c === '\n') return '\\n';
-  if (c === '\r') return '\\r';
-  if (c === '\t') return '\\t';
-  return `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
-});
 const cell = (s) => oneLine(s).replace(/\|/g, '\\|');
 
 function summaryLine(findings, unparsed) {
@@ -133,7 +134,7 @@ function run(argv, deps = realDeps) {
       return 1;
     }
 
-    const result = reviewWorkflows({ workflows: set.workflows, ciSources: decl.ciSources });
+    const result = reviewWorkflows({ workflows: set.workflows, ciSources: decl.ciSources, ciSkipped: decl.ciSkipped });
     if (parsed.json) {
       const { reviewed, findings, unparsed } = result;
       stdout(`${JSON.stringify({ reviewed, findings, unparsed })}\n`);

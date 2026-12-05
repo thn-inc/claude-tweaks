@@ -51,11 +51,16 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
   assert.ok(fs.existsSync(DECL), 'missing .claude-tweaks/verify-scope.json');
   const r = readDeclaration(DECL);
   assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
-  assert.deepStrictEqual(r.decl.suites, ['tests', 'journeys']);
+  assert.deepStrictEqual(r.decl.suites, ['tests', 'journeys', 'macos']);
   assert.strictEqual(r.decl.checks.tests.tests, 'node tools/run-tests.js --full');
   for (const rule of r.decl.rules) {
     if (rule.match === 'docs/journeys/**') {
       assert.deepStrictEqual(rule.suites, ['journeys'], 'docs/journeys/** maps to the journeys suite only');
+      continue;
+    }
+    if (rule.match === 'tests/**/*.macos.test.js') {
+      assert.deepStrictEqual(rule.suites, ['macos'], 'a macOS-only test file maps to the macos suite only (#6643)');
+      assert.strictEqual(rule.static, true, 'a macOS-only test file keeps the static checks (#6643)');
       continue;
     }
     if (rule.impact === true) continue;
@@ -67,6 +72,7 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
   const EVERY_SUITE = ['tools/run-tests.js', 'tools/test-impact/**'];
   for (const rule of r.decl.rules) {
     if (!/^(plugin|tests|tools)\//.test(rule.match)) continue;
+    if (rule.match === 'tests/**/*.macos.test.js') continue; // #6643: its own macos rule, pinned above
     if (EVERY_SUITE.includes(rule.match)) assert.strictEqual(rule.suites, '*', `${rule.match} must map to every suite`);
     else assert.strictEqual(rule.impact, true, `${rule.match} must be an impact rule`);
   }
@@ -302,7 +308,23 @@ test('the spec AC1 pair — a skill template plus root CLAUDE.md — is impact-s
   assert.strictEqual(docs.impact.fallback, 'untraced-path: docs/skill-graph.md');
 });
 
-test('a journey-only delta runs only the journeys suite; a mixed delta stays full (#3337)', () => {
+test('AC8.1: the macos suite is declared with its own command, a retry template with {file}, subsetLaneSuites membership and no ci entry (#6643)', () => {
+  const r = readDeclaration(DECL);
+  assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+  const { decl } = r;
+  assert.strictEqual(decl.checks.tests.macos, 'node tools/run-tests.js --macos');
+  assert.ok(decl.retry.macos && decl.retry.macos.includes('{file}'), 'macos suite needs a retry template with {file}');
+  assert.ok(decl.subsetLaneSuites.includes('macos'), 'macos runs on the subset lane');
+  assert.strictEqual(decl.ci.macos, undefined, 'macos has no ci entry');
+  assert.ok(decl.ci.tests, 'the tests suite keeps its ci entry');
+});
+
+test('package.json test:macos is node tools/run-tests.js --macos (#6643)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.scripts['test:macos'], 'node tools/run-tests.js --macos');
+});
+
+test('a journey-only delta runs only the journeys suite; a journey beside a plugin file is scoped to tests and journeys, and beside tools/run-tests.js stays full (#3337)', () => {
   const { decl } = readDeclaration(DECL);
   const sel = (files) => selectScope({ decl, files, stamp: STAMP });
   const journeyOnly = sel(['docs/journeys/recover-from-a-dispatch-config-deny-3225.md']);
@@ -311,7 +333,19 @@ test('a journey-only delta runs only the journeys suite; a mixed delta stays ful
   assert.deepStrictEqual(journeyOnly.unmatched, []);
   assert.strictEqual(journeyOnly.static, false);
   assert.strictEqual(sel(['docs/journeys/a.md', 'docs/plans/x-ledger.md']).mode, 'scoped');
-  assert.strictEqual(sel(['docs/journeys/a.md', 'plugin/bin/verify.js']).mode, 'full');
+  // An impact rule selects only the impact suite, so a plugin file beside a journey no longer reaches every suite now that macos is one: the delta runs tests (impact-selected) and journeys.
+  const pluginAndJourney = sel(['docs/journeys/a.md', 'plugin/bin/verify.js']);
+  assert.strictEqual(pluginAndJourney.mode, 'scoped');
+  assert.deepStrictEqual(pluginAndJourney.suites, ['journeys', 'tests']);
+  assert.strictEqual(sel(['docs/journeys/a.md', 'tools/run-tests.js']).mode, 'full');
+  // #6643: a changed macOS-only test file selects the macos suite (and only it); a journey-only delta does not.
+  for (const f of ['tests/lib.macos.test.js', 'tests/bin-lib/engine/worker.macos.test.js']) {
+    const r = sel([f]);
+    assert.strictEqual(r.mode, 'scoped', f);
+    assert.deepStrictEqual(r.suites, ['macos'], f);
+    assert.deepStrictEqual(r.unmatched, [], f);
+  }
+  assert.ok(!journeyOnly.suites.includes('macos'));
   const files = decl.checks.tests.journeys.split(/\s+/).filter((t) => t.startsWith('tests/'));
   assert.ok(files.length > 0, 'journeys suite names no test files');
   for (const f of files) assert.ok(fs.existsSync(path.join(REPO_ROOT, f)), `journeys suite names a missing file: ${f}`);
@@ -394,13 +428,13 @@ function existsAtTag(tag, rel, cwd) {
   }
 }
 
-// Materialize {tag}'s declaration.js and every relative require it reaches, transitively, at their
+// Materialize {tag}'s `entry` module (declaration.js for the reader) and every relative require it reaches, transitively, at their
 // repo-relative paths under `dir`, then load the materialized copy. A release that adds a require is followed.
 // An extensionless target resolves as Node does: {target}.js when the tag has it, else {target}/index.js
 // (#6332: v6.180.0's reader requires the `../path-guard` directory).
-function loadReleaseReader(tag, dir, cwd = REPO_ROOT) {
+function loadReleaseModule(tag, dir, entry, cwd = REPO_ROOT) {
   const seen = new Set();
-  const queue = [READER_PATH];
+  const queue = [entry];
   while (queue.length > 0) {
     const rel = queue.shift();
     if (seen.has(rel)) continue;
@@ -417,7 +451,11 @@ function loadReleaseReader(tag, dir, cwd = REPO_ROOT) {
       else queue.push(existsAtTag(tag, `${target}.js`, cwd) ? `${target}.js` : `${target}/index.js`);
     }
   }
-  return require(path.join(dir, ...READER_PATH.split('/'))).readDeclaration;
+  return require(path.join(dir, ...entry.split('/')));
+}
+
+function loadReleaseReader(tag, dir, cwd = REPO_ROOT) {
+  return loadReleaseModule(tag, dir, READER_PATH, cwd).readDeclaration;
 }
 
 // Drop the materialized modules from require.cache (they live under `dir`; cache keys are real paths, and a
@@ -507,4 +545,48 @@ test('#6332: the release reader loader follows a directory require to its index.
     removeReaderDir(out);
     fs.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+// #6626: the installed build reads this repo's committed declaration with older code, so the top-level `testRuns`
+// key must leave the latest release's reader and scope selection untouched.
+const TEST_RUNS = {
+  commands: [{ run: 'npm test', picksFiles: true }, { run: 'npm test -- --full', suite: 'tests' }],
+  files: ['tests/**/*.test.js'],
+  workerEnv: [],
+  ignore: ['zsh tests/'],
+};
+
+test('AC6.1: the latest release\'s declaration reader parses the committed declaration plus a testRuns object or false (#6626)', (t) => {
+  withLatestReleaseReader(t, (reader, tag, dir) => {
+    const raw = JSON.parse(fs.readFileSync(DECL, 'utf8'));
+    for (const [label, value] of [['object', TEST_RUNS], ['false', false]]) {
+      const fixture = path.join(dir, `fixture-testruns-${label}.json`);
+      fs.writeFileSync(fixture, JSON.stringify({ ...raw, testRuns: value }));
+      assertReleaseReaderAccepts(reader, tag, fixture);
+    }
+  });
+});
+
+test('AC6.1: the latest release\'s scope selection picks the same suites with and without testRuns (#6626)', (t) => {
+  withLatestReleaseReader(t, (reader, tag, dir) => {
+    const { selectScope: releaseSelectScope } = loadReleaseModule(tag, dir, 'plugin/bin/lib/verify/scope.js');
+    const raw = JSON.parse(fs.readFileSync(DECL, 'utf8'));
+    const withPath = path.join(dir, 'fixture-with.json');
+    const withoutPath = path.join(dir, 'fixture-without.json');
+    fs.writeFileSync(withPath, JSON.stringify({ ...raw, testRuns: TEST_RUNS }));
+    fs.writeFileSync(withoutPath, JSON.stringify(raw));
+    const withKey = reader(withPath);
+    const withoutKey = reader(withoutPath);
+    assert.strictEqual(withKey.ok, true);
+    assert.strictEqual(withoutKey.ok, true);
+    for (const file of ['plugin/bin/verify.js', 'docs/plans/x-ledger.md', 'package.json', 'plugin/skills/test/SKILL.md']) {
+      const a = releaseSelectScope({ decl: withKey.decl, files: [file], stamp: STAMP });
+      const b = releaseSelectScope({ decl: withoutKey.decl, files: [file], stamp: STAMP });
+      assert.strictEqual(a.mode, b.mode, `${file}: mode differs`);
+      assert.deepStrictEqual(a.suites, b.suites, `${file}: suites differ`);
+    }
+    const sel = releaseSelectScope({ decl: withKey.decl, files: ['plugin/bin/verify.js'], stamp: STAMP });
+    assert.notStrictEqual(sel.mode, 'none', 'plugin/bin/verify.js selected no suites at all');
+    assert.ok(sel.suites.length > 0, 'plugin/bin/verify.js selected an empty suite list');
+  });
 });
