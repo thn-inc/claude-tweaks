@@ -11,6 +11,9 @@ const { fixtureHomeEnv } = require('./helpers/fixture-home');
 const { appendRunLine, LOG_DIR } = require('../plugin/bin/lib/test-cost/log');
 const notice = require('../plugin/bin/lib/test-cost/notice');
 
+// A fixed clock: a real one could cross a UTC midnight between two session starts and create a second day file.
+const FIXED = new Date('2026-12-05T12:00:00.000Z');
+
 const payload = (cwd) => JSON.stringify({ session_id: 'sess-6631', cwd, source: 'startup' });
 
 function fakeSpawn() {
@@ -28,13 +31,13 @@ function fixture() {
 function unrouted(repo, spellings) {
   const commonDir = path.join(repo, '.git');
   for (const spelling of spellings) {
-    appendRunLine(commonDir, { tool: 'hook', event: 'unrouted', reason: 'not-declared', spelling }, { worktree: repo });
+    appendRunLine(commonDir, { tool: 'hook', event: 'unrouted', reason: 'not-declared', spelling }, { worktree: repo, now: () => FIXED.getTime() });
   }
   return commonDir;
 }
 
 async function start(repo, env) {
-  const res = await runHookCli(['session-start'], { input: payload(repo), cwd: repo, env, deps: fakeSpawn() });
+  const res = await runHookCli(['session-start'], { input: payload(repo), cwd: repo, env, deps: { ...fakeSpawn(), now: () => FIXED } });
   assert.strictEqual(res.code, 0);
   return JSON.parse(res.stdout).hookSpecificOutput.additionalContext;
 }
@@ -61,7 +64,7 @@ test('AC9.2: a second session start the same day prints nothing about it', async
 test('no unrouted lines: nothing printed', async () => {
   const { repo, env } = fixture();
   assert.doesNotMatch(await start(repo, env), /test commands were typed/);
-  assert.ok(fs.existsSync(path.join(repo, '.git', LOG_DIR)), 'the day file is still created');
+  assert.ok(fs.existsSync(path.join(repo, '.git', LOG_DIR, 'notice-2026-12-05.json')), 'the day file is still created, named by the injected clock');
 });
 
 test('a notice-module throw leaves the other session-start output intact', async () => {

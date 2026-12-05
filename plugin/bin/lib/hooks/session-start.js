@@ -268,7 +268,7 @@ async function run(ctx) {
     // #6631: the once-a-day "not routed" line. Only the session that creates the day's notice file
     // prints it; later sessions read the frozen answer and stay silent. Spawn-free: the common dir
     // is resolved from ctx.cwd by an fs walk. Called through the module object so a test can fault it.
-    const { created, answer } = testCostNotice.ensureDayNotice({ from: ctx.cwd });
+    const { created, answer } = testCostNotice.ensureDayNotice({ from: ctx.cwd, ...(typeof ctx.now === 'function' ? { now: ctx.now() } : {}) });
     const line = created === true ? testCostNotice.sessionStartLine(answer) : null;
     if (line) parts.push(line);
   } catch { /* best-effort */ }
