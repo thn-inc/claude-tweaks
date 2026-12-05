@@ -154,7 +154,7 @@ Behaviour, inside the `jobs:` region only (lines outside it are returned untouch
 - Position is found by indentation, the way `readJobs` and `walkSteps` find it: the job-id column, each job's key column, the job-level key a deeper line sits under, and under `steps:` the step-item column and the step's key column.
 - Fatal: an anchor, alias or `<<:` on a job-id line or at the job-id column; a `<<:` at a job's key column; an anchor or alias on the line of a job-level `if`, `name`, `needs`, `uses`, `strategy`, `steps`, `concurrency`, `defaults` or `timeout-minutes` key; any flagged line under a job-level `needs:` or `strategy:` key; any flagged line the walk cannot place.
 - Step list not fully known (job id returned, file still read): a step item that is an alias; a `<<:` at a step's key column; an anchor or alias on a step's `if`, `run`, `uses` or `working-directory` line.
-- Harmless: an anchor that opens a step item; an anchor or alias as the value of any other job-level key; any flagged line deeper under such a key or deeper than a step's key column.
+- Harmless: an anchor that opens a step item; an anchor or alias as the value of any other job-level key; an anchor or alias as the value of any other key at a step's key column (`with`, `env`, `id`, `name`: the init modules read none of them); any flagged line deeper under such a key or deeper than a step's key column.
 - Fail-closed post-check: after rewriting, `regionReasons` over the rewritten `jobs:` region must hold no `anchor or alias in jobs:`; if it does, return `fatal: true`.
 
 Rewrites (indentation and any leading `- ` kept; a rewritten line carries no trailing comment):
@@ -331,6 +331,7 @@ Run the committed normaliser and both readers over `/Users/thomasholknielsen/Cod
 
 **Files:**
 - Create: `plugin/bin/lib/init/ci-source-jobs.js`
+- Modify: `plugin/bin/lib/init/ci-workflow-review.js` (Step 3: `classifyDraftCondition` and `CONCURRENCY_ONLY` move out and are imported back; no behaviour change)
 - Test: `tests/bin-lib/init/ci-source-jobs.test.js` (new)
 
 **Interfaces:**
@@ -463,6 +464,7 @@ Message: `Add ci-source-jobs — the jobs a pull request run shows, their gates,
 **Files:**
 - Modify: `plugin/bin/lib/init/ci-workflow-review.js`
 - Modify: `plugin/bin/ci-workflow-review.js`
+- Modify: `plugin/skills/init/bootstrap/step-22-ci-workflow-review.md` (the check table gains the three rows in this task, so `tests/init-ci-workflow-review-conformance.test.js`'s row-for-row test stays green at this commit; the surrounding prose is Task 7's)
 - Test: `tests/bin-lib/init/ci-workflow-review.test.js`
 - Test: `tests/bin-lib/init/ci-workflow-review-cli.test.js`
 
@@ -622,8 +624,8 @@ Message: `Review ci sources against the jobs a PR run shows — three checks, an
 
 **Interfaces:**
 - Consumes: `listCiJobs` rows, `resolveSource`, `draftGatingJobs` (Task 3).
-- Produces: `proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, rootScripts }) -> { proposed, notProposed, localRuns, ciSkipped, unreadable, prWorkflows }`
-  - Inputs: `tests` is the declaration's `checks.tests` (a command string, a `{suite: command}` map, or `null`); `toolScoped` a boolean; `ci` the declared `{suite: {workflow, job}}` map or `null`; `localRuns` / `ciSkipped` the declared values or `null`; `rows` from `listCiJobs`; `rootScripts` the root `package.json` scripts object (may be `{}`).
+- Produces: `proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, rootScripts, extraUnreadable }) -> { proposed, notProposed, localRuns, ciSkipped, unreadable, prWorkflows }`
+  - Inputs: `tests` is the declaration's `checks.tests` (a command string, a `{suite: command}` map, or `null`); `toolScoped` a boolean; `ci` the declared `{suite: {workflow, job}}` map or `null`; `localRuns` / `ciSkipped` the declared values or `null`; `rows` from `listCiJobs`; `rootScripts` the root `package.json` scripts object (may be `{}`); `extraUnreadable` an optional `[{workflow, reason}]` the caller already knows (Task 6 passes the `.github/workflows` entry when the directory could not be listed), placed first in `unreadable` and counted by rule 2 below like any other entry.
   - `proposed`: `[{ suite, workflow, job, warnings }]` in suite order; `workflow` is the row's `basename`, `job` the listed job's `name`.
   - `notProposed`: `[{ suite, reason, candidates }]` in suite order; `candidates` are listed job names.
   - `localRuns`: `true` when the result would have a `ci` block (a declared source or a proposed one) and `localRuns` is not declared.
@@ -793,7 +795,7 @@ Message: `Add ci-source-proposal — propose a ci source only for one always-rep
 - Produces:
   - `composeStarter({ workspace, rootScripts, bookkeeping, apply })` — optional `apply: { ci, localRuns, ciSkipped }`: `ci` a `{suite: {workflow, job}}` map (omitted or empty: no `ci` key), `localRuns: true` adds `"localRuns": "on-request"`, `ciSkipped: true` adds `"ciSkipped": "not-needed"`. Key order of the result: `checks`, `rules`, `ci`, `localRuns`, `ciSkipped`. Without `apply` the result is today's, deep-equal.
   - CLI usage: `usage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]`.
-  - The `ci` object: `{ proposed, notProposed, localRuns, ciSkipped, unreadable, prWorkflows }` as `proposeCiSources` returns it, with `unreadable` also carrying `{ workflow: '.github/workflows', reason }` when `readWorkflowSet` is not `ok`.
+  - The `ci` object: `{ proposed, notProposed, localRuns, ciSkipped, unreadable, prWorkflows }` as `proposeCiSources` returns it, with `unreadable` also carrying `{ workflow: '.github/workflows', reason }` when `readWorkflowSet` is not `ok` (passed to `proposeCiSources` as `extraUnreadable`, so the suites read `not judged`).
 
 Behaviour:
 - Workflows are read once per invocation with `readWorkflowSet(root)`; root scripts are `detectWorkspace`'s `rootScripts`. A `readWorkflowSet` error gives rows `[]` plus the `.github/workflows` unreadable entry, so no suite reads as "no job". Every `unreadable` entry prints `warning: skipped {workflow} — {reason}` on stderr, after the existing `skipped` warnings.
