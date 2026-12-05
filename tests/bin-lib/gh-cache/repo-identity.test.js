@@ -8,7 +8,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { writeEntry } = require('../../../plugin/bin/lib/gh-cache/store');
 const {
-  IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, readRepoIdentity, readRepoIdentityAsync,
+  IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, remotesFingerprint, readRepoIdentity, readRepoIdentityAsync,
 } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 const answer = (nwo = 'o/r', extra = {}) => {
@@ -250,6 +250,33 @@ test('I1: gh-resolved set later on the same clone invalidates its cwd entry', ()
   const after = fakeRun(() => answer('up/proj'));
   assert.equal(readRepoIdentity({ run: after.run, cwd, env, dir }).nameWithOwner, 'up/proj');
   assert.equal(after.calls.length, 1, 'the set-default answer is read live');
+});
+
+test('a cwd read never hits an explicit-form entry, even one carrying the reader\'s own remotes fingerprint', () => {
+  const cwd = gitCwd();
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  writeEntry(dir, 'identity', 'github.com/o/r', {
+    fetchedAt: Date.now(), form: 'explicit', remotes: remotesFingerprint(cwd, env), identity: IDENTITY,
+  });
+  const { run, calls } = fakeRun(() => answer('up/stream'));
+  assert.equal(readRepoIdentity({ run, cwd, env, dir }).nameWithOwner, 'up/stream');
+  assert.equal(calls.length, 1, 'the cwd read asks gh live');
+});
+
+test('a cwd-form entry is served one ms before REPO_IDENTITY_TTL_MS and re-read at it', () => {
+  const cwd = gitCwd();
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  let t = 1_000_000;
+  const { run, calls } = fakeRun();
+  readRepoIdentity({ run, cwd, env, dir, now: () => t });
+  t += REPO_IDENTITY_TTL_MS - 1;
+  readRepoIdentity({ run, cwd, env, dir, now: () => t });
+  assert.equal(calls.length, 1, 'still fresh one ms before the TTL');
+  t += 1;
+  readRepoIdentity({ run, cwd, env, dir, now: () => t });
+  assert.equal(calls.length, 2, 'the cwd entry expires at the TTL');
 });
 
 test('an entry with no form (an older shape) is a miss for a cwd read and a hit for an explicit read', () => {
