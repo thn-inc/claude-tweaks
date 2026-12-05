@@ -35,6 +35,19 @@ test('writeEntry then readEntry round-trips; a missing entry reads null', () => 
   assert.equal(readEntry(dir, 'conditional', 'other'), null);
 });
 
+test('M1: the store is its owner\'s only — new directories 0700, entries 0600, a rewritten entry too', { skip: process.platform === 'win32' ? 'POSIX modes only' : false }, () => {
+  const dir = path.join(scratchDir('ct-ghc-store-'), 'gh-cache');
+  const mode = (p) => fs.statSync(p).mode & 0o777;
+  assert.equal(writeEntry(dir, 'conditional', 'k', { etag: 'e' }), true);
+  assert.equal(mode(dir), 0o700);
+  assert.equal(mode(path.join(dir, 'conditional')), 0o700);
+  const [name] = fs.readdirSync(path.join(dir, 'conditional'));
+  const file = path.join(dir, 'conditional', name);
+  assert.equal(mode(file), 0o600);
+  assert.equal(writeEntry(dir, 'conditional', 'k', { etag: 'f' }), true);
+  assert.equal(mode(file), 0o600);
+});
+
 test('writeEntry into an unwritable dir returns false without throwing (Review Focus 4)', () => {
   const root = scratchDir('ct-ghc-store-');
   const file = path.join(root, 'a-file');
@@ -99,6 +112,14 @@ test('repoKey: an explicit repo keys on host/owner/name, lower-cased, github.com
   assert.equal(repoKey({ repo: 'o/r', env: {} }), 'github.com/o/r');
   assert.equal(repoKey({ repo: 'GHE.example.com/O/R', env: {} }), 'ghe.example.com/o/r');
   assert.equal(repoKey({ repo: 'nope', env: {} }), null);
+});
+
+test('M2: repoKey keys a bare explicit repo on an exported GH_HOST, as gh sends it there; empty or blank is github.com', () => {
+  assert.equal(repoKey({ repo: 'o/r', env: { GH_HOST: 'ACME.ghe.com.' } }), 'acme.ghe.com/o/r');
+  assert.equal(repoKey({ repo: 'o/r', env: { GH_HOST: '' } }), 'github.com/o/r');
+  assert.equal(repoKey({ repo: 'o/r', env: { GH_HOST: '  ' } }), 'github.com/o/r');
+  // A host-qualified repo names its own host whatever GH_HOST says.
+  assert.equal(repoKey({ repo: 'github.com/o/r', env: { GH_HOST: 'acme.ghe.com' } }), 'github.com/o/r');
 });
 
 test('repoKey: an explicit repo under GH_REPO still keys on repo', () => {

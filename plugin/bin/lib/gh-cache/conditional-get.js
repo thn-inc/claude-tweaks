@@ -36,9 +36,9 @@
 // there. No source is wired today. The `url` is derived from the repository
 // key (the origin remote through gateOriginRepo, or the explicit `repo`), not
 // from gh's own base-repo resolution (`gh repo set-default`, an `upstream`
-// remote), so it can name another repository than the one gh would call; and
-// an explicit `repo` without a host keys on github.com even under a GitHub
-// Enterprise GH_HOST.
+// remote), so it can name another repository than the one gh would call. An
+// explicit `repo` without a host keys on an exported GH_HOST's host, else
+// github.com (store.js repoKey), which is where gh sends it.
 'use strict';
 const { cacheDir, readEntry, writeEntry, touchEntry, repoKey } = require('./store');
 

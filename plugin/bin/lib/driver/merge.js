@@ -600,16 +600,24 @@ function parseJson(raw) {
 // The state, the rollup and the head runs are REST reads through one conditional getter per run (#6658),
 // so a poll whose answers did not change costs a free 304. The run's cwd is not the record's repository,
 // so the readers get `ctx.repo` and the runner adds `--hostname` for a host-qualified one.
+//
+// A bare owner/name reaches the default host, but `gh api` carries no --repo, so ghOptions would give it the
+// spawn cwd's origin host: bareRepoHost names the host when that differs (null when GH_HOST is exported or the
+// cwd already reaches github.com). The runner spawns in the process cwd, which deps.cwd() is.
+function bareRepoHost(deps) {
+  return explicitRepoGhHost({ host: null }, typeof deps.cwd === 'function' ? deps.cwd() : process.cwd(),
+    { env: deps.env, ...(deps.ghHostDeps || {}) });
+}
+
 function ghRest(s) {
   if (s.ghRest) return s.ghRest;
   const { ctx, deps } = s;
-  // A bare owner/name reaches the default host, but `gh api` carries no --repo, so ghOptions would give it the
-  // spawn cwd's origin host: name the host when that differs (null when GH_HOST is exported or the cwd already
-  // reaches github.com). The runner spawns in the process cwd, which deps.cwd() is.
-  const host = splitRepo(ctx.repo).host || explicitRepoGhHost({ host: null }, typeof deps.cwd === 'function' ? deps.cwd() : process.cwd(),
-    { env: deps.env, ...(deps.ghHostDeps || {}) });
+  const named = splitRepo(ctx.repo).host;
+  const host = named || bareRepoHost(deps);
   const run = host ? (args) => deps.gh([args[0], '--hostname', host, ...args.slice(1)]) : (args) => deps.gh(args);
-  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo: ctx.repo });
+  // The cache keys on the host the reads reach: a bare repo the runner sends to a named host is keyed there.
+  const repo = !named && host ? `${host}/${ctx.repo}` : ctx.repo;
+  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo });
   s.ghRest = { getter, run, repo: ctx.repo };
   return s.ghRest;
 }
@@ -1552,7 +1560,8 @@ function teardown(s) {
 // Ports Step 5: the remote branch delete, only once the worktree is gone and never for the
 // integration branch. "reference does not exist" (already deleted) is success. The branch goes
 // into the REST path encoded per segment: its `/` separators stay, while a `#`, `?` or `%` in a
-// segment cannot end or reshape the path.
+// segment cannot end or reshape the path. A bare repo names its host as ghRest does (bareRepoHost), so a
+// destructive DELETE never takes the spawn cwd's origin host.
 function deleteRemoteBranch(s, worktree) {
   const { ctx, deps } = s;
   s.stage = 'merge-delete-branch';
@@ -1565,8 +1574,10 @@ function deleteRemoteBranch(s, worktree) {
   let detail = 'deleted the remote branch';
   try {
     const target = apiTarget(ctx.repo);
+    const bareHost = target.host.length ? null : bareRepoHost(deps);
+    const hostArgs = bareHost ? ['--hostname', bareHost] : target.host;
     const ref = String(ctx.branch).split('/').map(encodeURIComponent).join('/');
-    deps.gh(['api', '-X', 'DELETE', `repos/${target.slug}/git/refs/heads/${ref}`, ...target.host]);
+    deps.gh(['api', '-X', 'DELETE', `repos/${target.slug}/git/refs/heads/${ref}`, ...hostArgs]);
   } catch (err) {
     // Unverified wording: the post-merge prose names only the phrase, matched case-insensitively.
     if (!/reference does not exist/i.test(String((err && err.stderr) || ''))) {

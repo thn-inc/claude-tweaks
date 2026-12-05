@@ -2336,6 +2336,22 @@ test('AC12: the remote delete takes a bare owner/name path; a host-qualified rep
   assert.deepEqual(gh.calls.filter((c) => isApiDelete(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/drive-7']]);
 });
 
+// M3: the DELETE carries no --repo, so ghOptions would hand a bare repo's call the spawn cwd's origin host.
+test('M3: a bare ctx.repo with a GHE cwd origin and no GH_HOST deletes the remote branch with --hostname github.com', async () => {
+  const ghe = mergeHarness({ deps: { ghHostDeps: { remoteUrl: () => 'https://acme.ghe.com/o/r.git' } } });
+  assert.equal((await merge(CTX, ghe.deps)).outcome, 'merged');
+  assert.deepEqual(ghe.calls.filter((c) => isApiDelete(c)).map((c) => c.args),
+    [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/drive-7', '--hostname', 'github.com']]);
+  // Under an exported GH_HOST gh's own default wins: the argv is the plain one.
+  const exported = mergeHarness({ deps: { env: { HARNESS: '1', GH_HOST: 'acme.ghe.com' }, ghHostDeps: { remoteUrl: () => 'https://acme.ghe.com/o/r.git' } } });
+  await merge(CTX, exported.deps);
+  assert.deepEqual(exported.calls.filter((c) => isApiDelete(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/drive-7']]);
+  // The ordinary case (cwd on github.com, the harness default) is unchanged.
+  const plain = mergeHarness();
+  await merge(CTX, plain.deps);
+  assert.deepEqual(plain.calls.filter((c) => isApiDelete(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/drive-7']]);
+});
+
 test('AC12: the remote delete encodes the branch per path segment, keeping its slashes', async () => {
   const h = mergeHarness();
   const r = await merge({ ...CTX, branch: 'feat/a#b' }, h.deps);
@@ -3876,6 +3892,26 @@ test('#6658: a host-qualified ctx.repo sends --hostname on every REST read, name
   const entry = readEntry(dir, 'conditional', 'ghe.example.com/acme/w::repos/acme/w/pulls/9');
   assert.ok(entry && /^W\//.test(entry.etag), 'the entry is keyed on the host-qualified repository');
   assert.equal(readEntry(dir, 'conditional', 'github.com/acme/w::repos/acme/w/pulls/9'), null, 'not on github.com');
+});
+
+// M2: a bare ctx.repo is keyed on the host its reads reach: the --hostname ghRest names, else GH_HOST.
+test('M2: a bare ctx.repo keys the cache on github.com under a GHE cwd origin, and on GH_HOST when one is exported', async () => {
+  const { readEntry } = require(path.join(LIB, 'gh-cache', 'store'));
+  const keyed = async (env) => {
+    const dir = cacheTmp();
+    const h = watchHarness({
+      verification: WAIT,
+      prState: seq(PENDING, { statusCheckRollup: [FAILING_CHECK] }),
+      deps: { ghCache: undefined, env: { HARNESS: '1', CT_GH_CACHE_DIR: dir, ...env }, ghHostDeps: { remoteUrl: () => 'https://acme.ghe.com/o/r.git' } },
+    });
+    conditionalServer(h);
+    await merge(CTX, h.deps);
+    return (host) => Boolean(readEntry(dir, 'conditional', `${host}/o/r::repos/o/r/pulls/9`));
+  };
+  const named = await keyed({});
+  assert.ok(named('github.com') && !named('acme.ghe.com'), 'the --hostname github.com reads are keyed on github.com');
+  const exported = await keyed({ GH_HOST: 'acme.ghe.com' });
+  assert.ok(exported('acme.ghe.com') && !exported('github.com'), 'the GH_HOST reads are keyed on GH_HOST');
 });
 
 test('#6658: a repo string the readers refuse is a state-read stop, not a call', async () => {

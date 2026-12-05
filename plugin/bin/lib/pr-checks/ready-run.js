@@ -177,8 +177,8 @@ function readReadyRun(deps, { pr, sha } = {}) {
   if (!target || !segmentOk(target.owner) || !segmentOk(target.repo)) return { reason: 'repo unresolvable from origin' };
 
   // The REST reads below poll through the conditional cache, keyed on the explicit target (not the cwd's
-  // origin); the GraphQL timeline read above them is never cached. One getter per call, injectable.
-  const cache = deps.ghCache || conditionalGetter({ repo: `${target.owner}/${target.repo}` });
+  // origin) and its host; the GraphQL timeline read above them is never cached. One getter per call, injectable.
+  const cache = deps.ghCache || conditionalGetter({ repo: `${target.host}/${target.owner}/${target.repo}` });
   const get = (apiPath) => cache.get(apiPath, deps.gh);
 
   const event = readReadyEvent(deps, target, pr);

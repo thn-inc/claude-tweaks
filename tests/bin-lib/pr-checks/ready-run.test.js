@@ -17,6 +17,7 @@ const { run, parseArgs, USAGE } = require('../../../plugin/bin/ready-run');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { readEntry } = require('../../../plugin/bin/lib/gh-cache/store');
 
 // The default getter must never read the machine cache, whoever launches the file.
 let restoreGhCache = null;
@@ -202,6 +203,24 @@ test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 3
   const url = `repos/o/r/actions/runs?head_sha=${SHA}&per_page=100`;
   assert.deepEqual(seen[0], ['api', '-i', url]);
   assert.deepEqual(seen[1], ['api', '-i', '-H', 'If-None-Match: W/"r1"', url]);
+});
+
+test('M2: the default getter keys on the target\'s host, so a GitHub Enterprise target never shares a github.com entry', (t) => {
+  const dir = scratchDir('ct-readyrun-ghc-');
+  const prior = { dir: process.env.CT_GH_CACHE_DIR, host: process.env.GH_HOST };
+  process.env.CT_GH_CACHE_DIR = dir;
+  delete process.env.GH_HOST;
+  t.after(() => {
+    process.env.CT_GH_CACHE_DIR = prior.dir;
+    if (prior.host === undefined) delete process.env.GH_HOST; else process.env.GH_HOST = prior.host;
+  });
+  const body = JSON.stringify({ total_count: 0, workflow_runs: [] });
+  const gh = (args) => (args[1] === 'graphql' ? timelineBody([{ createdAt: READY }]) : `HTTP/2.0 200 OK\r\nEtag: W/"r1"\r\n\r\n${body}`);
+  const h = harness({ files: { '.github/workflows/test.yml': DRAFT_SKIP_DEFAULT }, repoTarget: () => ({ ...TARGET, host: 'ghe.example.com', ghRepo: 'ghe.example.com/o/r' }) });
+  assert.deepEqual(readReadyRun({ ...h.deps, gh }, ARGS).headRuns, []);
+  const url = `repos/o/r/actions/runs?head_sha=${SHA}&per_page=100`;
+  assert.ok(readEntry(dir, 'conditional', `ghe.example.com/o/r::${url}`), 'stored under the GHE host');
+  assert.equal(readEntry(dir, 'conditional', `github.com/o/r::${url}`), null);
 });
 
 test('#6658: a 404 on the workflows listing through an enabled getter still reads as no workflows after the commit read', () => {
