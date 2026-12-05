@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf } = require('../../../plugin/bin/lib/engine/account-pick');
+const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf, launchEnvFor } =require('../../../plugin/bin/lib/engine/account-pick');
 const { run } = require('../../../plugin/bin/lib/engine-exec/exec');
 
 const made = [];
@@ -39,8 +39,31 @@ test('parsePick fault texts', () => {
   assert.deepEqual(parsePick({ code: 1, stdout: '', stderr: 'boom\nmore\n' }), { fault: 'cc-router engine account exited 1: boom' });
   assert.deepEqual(parsePick({ code: 1, stdout: 'a\nb\n', stderr: 'settings unreadable\n' }), { fault: 'cc-router engine account exited 1: settings unreadable' });
   assert.deepEqual(parsePick({ code: 3, stdout: 'a\nb\n' }), { fault: 'cc-router engine account printed more than one line' });
-  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"a"}' }), { fault: 'cc-router engine account printed no absolute configDir' });
   assert.deepEqual(parsePick({ code: 2, stdout: '', stderr: '' }), { fault: 'cc-router engine account exited 2: no message' });
+});
+
+test('AC1: parsePick reads a null or absent configDir as the primary account', () => {
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"primary-account","configDir":null}' }), { account: 'primary-account', configDir: null });
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"x"}' }), { account: 'x', configDir: null });
+});
+
+test('AC1: a configDir that is present but not null or absolute is still a fault', () => {
+  for (const v of ['rel/dir', '', false, 7, {}]) {
+    assert.deepEqual(parsePick({ code: 0, stdout: JSON.stringify({ account: 'x', configDir: v }) }), { fault: 'cc-router engine account printed no absolute configDir' });
+  }
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"","configDir":null}' }), { fault: 'cc-router engine account printed no account' });
+});
+
+test('launchEnvFor sets CLAUDE_CONFIG_DIR for a folder pick and removes it for the primary, never touching its input', () => {
+  const env = { PATH: '/bin', CLAUDE_CONFIG_DIR: '/some/secondary' };
+  const original = { ...env };
+  assert.deepEqual(launchEnvFor(env, { account: 'a1', configDir: ABS }), { PATH: '/bin', CLAUDE_CONFIG_DIR: ABS });
+  const primary = launchEnvFor(env, { account: 'p', configDir: null });
+  assert.deepEqual(primary, { PATH: '/bin' });
+  assert.equal(Object.hasOwn(primary, 'CLAUDE_CONFIG_DIR'), false);
+  assert.deepEqual(env, original);
+  assert.deepEqual(launchEnvFor({ PATH: '/bin' }, { account: 'p', configDir: null }), { PATH: '/bin' });
+  assert.deepEqual(launchEnvFor(undefined, { account: 'p', configDir: null }), {});
 });
 
 test('parsePick never echoes a configDir from a bad line into its fault', () => {

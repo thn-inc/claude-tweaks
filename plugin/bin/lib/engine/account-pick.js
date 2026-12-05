@@ -1,7 +1,8 @@
 'use strict';
 // The engine's account pick (#6556): before each headless worker step the engine asks
 // `cc-router engine account --model <model>` which account the step runs under. Contract with terminal-config#544:
-//  - exit 0, one stdout line: {"account":"<name>","configDir":"<absolute path>"}
+//  - exit 0, one stdout line: {"account":"<name>","configDir":"<absolute path>"}, or configDir null (or absent) for the
+//    primary account, whose worker runs with CLAUDE_CONFIG_DIR unset (terminal-config#563)
 //  - exit 3, one stdout line: {"none":"<reason>"} (no account has room; a wait, not a fault)
 //  - any other exit: a fault, the reason on stderr.
 // cc-router is run through the injected `exec` (engine-exec/exec.js) with the engine's env minus the ambient token
@@ -37,6 +38,7 @@ function parsePick({ code, stdout, stderr, error }) {
   // The fault texts name what was wrong and never quote the line: it can hold a configDir, which must not reach an event.
   if (code === 0) {
     if (obj && nonEmpty(obj.account)) {
+      if (!Object.hasOwn(obj, 'configDir') || obj.configDir === null) return { account: obj.account, configDir: null };
       if (typeof obj.configDir === 'string' && path.isAbsolute(obj.configDir)) return { account: obj.account, configDir: obj.configDir };
       return fault(`${WHO} printed no absolute configDir`);
     }
@@ -80,7 +82,7 @@ function accountsOf(picker) {
 }
 
 // The one guard every caller of a picker asks through: it awaits `picker.pick(model)` and always answers one of
-// { account, configDir } | { none } | { fault }. A throw is a fault carrying its message; so is an answer that is not an
+// { account, configDir } (configDir null for the primary account) | { none } | { fault }. A throw is a fault carrying its message; so is an answer that is not an
 // object or holds none of the three.
 async function askPicker(picker, model) {
   let got;
@@ -91,4 +93,13 @@ async function askPicker(picker, model) {
   return got;
 }
 
-module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, accountsOf, askPicker };
+// The env a worker launches with for a pick: a copy of `env` with CLAUDE_CONFIG_DIR set to the pick's folder, or removed
+// for the primary account (configDir null). Never touches its input.
+function launchEnvFor(env, pick) {
+  const out = { ...(env || {}) };
+  if (typeof pick.configDir === 'string') out.CLAUDE_CONFIG_DIR = pick.configDir;
+  else delete out.CLAUDE_CONFIG_DIR;
+  return out;
+}
+
+module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, accountsOf, askPicker, launchEnvFor };
