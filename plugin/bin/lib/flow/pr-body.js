@@ -123,7 +123,9 @@ function resumeVerdict(body, runId, { root } = {}) {
   if (line === null) return { resolve: 'no-resume-line' };
   const parsed = parseResumeLine(line, runId);
   if (!parsed) return { resolve: 'resume-line-shape' };
-  if (path.isAbsolute(parsed.runDir) || typeof root !== 'string' || root === '') return { resume: line, ...parsed };
+  // Only the form the composer writes is anchored; any other dir stays as the body says it.
+  // Only the form the composer writes is anchored; any other dir stays as the body says it.
+  if (!parsed.runDir.startsWith('.claude-tweaks/pipelines/') || typeof root !== 'string' || root === '') return { resume: line, ...parsed };
   const runDir = path.join(root, parsed.runDir);
   const rebuilt = formatResumeLine({ runDir: runDir.replace(/\\/g, '/'), target: parsed.target, nextStep: parsed.steps });
   return { resume: parseResumeLine(rebuilt, runId) ? rebuilt : line, ...parsed, runDir };

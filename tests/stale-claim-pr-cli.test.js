@@ -652,8 +652,8 @@ test('the CLI\'s gone verdict agrees with dispatch-resume classifyPriorRun on ar
 
 test('an unresolved main checkout keeps the PR body\'s resume line', () => {
   const r = runResume(composed(),
-    { pipelinesRoot: () => null, exists: () => false });
-  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME_ABS, failure: null });
+    { pipelinesRoot: () => null, checkoutRoot: () => null, exists: () => false });
+  for (const v of [r.gh, r.mcp]) assert.deepEqual(v, { match: true, link: PR_URL, resume: RESUME, failure: null });
 });
 
 test('a throwing run-dir probe keeps the PR body\'s resume line', () => {

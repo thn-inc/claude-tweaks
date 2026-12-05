@@ -153,6 +153,23 @@ test('adoption anchoring (shared run-dir-resolution.md snippet): a relative .cla
   assert.ok(!resolved.startsWith(wt), `must not resolve under the worktree cwd — got: ${resolved}`);
 });
 
+// The Node resolver refuses an anchored value whose real path leaves pipelines/ (isUnderPipelines); the
+// snippet must agree, or a pasted `..` escape adopts a directory anywhere under the checkout.
+test('adoption anchoring (shared run-dir-resolution.md snippet): a relative .claude-tweaks/pipelines/../.. escape is not adopted', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines'), { recursive: true });
+  fs.mkdirSync(path.join(main, 'zz6421-escape'));
+
+  const resolved = runResolutionWith(extractSnippet(), {
+    cwd: wt,
+    runDirEnv: '.claude-tweaks/pipelines/../../zz6421-escape',
+    specSlug: 'record-6421',
+  });
+
+  assert.strictEqual(resolved, '', `an escape out of pipelines/ must fall through, not be adopted — got: ${resolved}`);
+});
+
 // #2870: the reference snippet's Step-2 `find | sort | tail` ranked a legacy
 // dash-less name (20260911T…) above every canonical 2026-MM-DDT… run-id, so a
 // stale directory was adopted forever. bin/lib/hooks/run-dir-resolve.js's

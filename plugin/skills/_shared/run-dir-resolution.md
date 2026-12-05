@@ -7,7 +7,7 @@ detail, and the Worktree-local `--run` fallback), which none of this file's call
 `pipeline-run-dir.md` remains the canonical owner of everything around this algorithm —
 `resolve-run-dir`'s flags, Anchoring, and the guard/fallback detail — cited from there, never
 restated independently. This file owns the Resolution order below and the Bash snippet that
-implements it; `pipeline-run-dir.md`'s own intro states this split.
+implements it.
 
 ## Resolution order
 
@@ -44,8 +44,8 @@ documented in `_shared/pipeline-run-dir.md`'s "Resolving it" section).
 ```bash
 RUN_ROOT=$(node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" resolve-run-dir --root-only) || exit 1  # no root: stop and report, never guess
 RUN_ROOT=$(cd "$RUN_ROOT" && pwd -P)
-RUN_DIR="${PIPELINE_RUN_DIR:-}"
-case "$RUN_DIR" in .claude-tweaks/pipelines/*) RUN_DIR="$RUN_ROOT/$RUN_DIR" ;; esac  # a Resume line's relative form (#6421): anchor at the main checkout, not the cwd
+RUN_DIR="${PIPELINE_RUN_DIR:-}"; PIN="$RUN_ROOT"
+case "$RUN_DIR" in .claude-tweaks/pipelines/*) RUN_DIR="$RUN_ROOT/$RUN_DIR"; PIN="$RUN_ROOT/.claude-tweaks/pipelines" ;; esac  # a Resume line's relative form (#6421): anchor at the main checkout, not the cwd, and keep it under pipelines/
 if [ -n "$RUN_DIR" ]; then
   # Adoption-time anchoring check (step 1): an inherited value must resolve under $RUN_ROOT,
   # not inside whatever worktree happens to be cwd — same failure shape as an unanchored
@@ -53,7 +53,7 @@ if [ -n "$RUN_DIR" ]; then
   # Both sides are physical (pwd -P) and shell-form paths, so a symlinked prefix still matches.
   REAL_RUN_DIR=$(cd "$RUN_DIR" 2>/dev/null && pwd -P)
   case "$REAL_RUN_DIR" in
-    "$RUN_ROOT"/*) : ;;      # anchored to the main checkout — keep it
+    "$PIN"/*) : ;;           # anchored to the main checkout — keep it
     *) RUN_DIR="" ;;         # missing, or resolves outside $RUN_ROOT (e.g. inside a worktree)
   esac
 fi

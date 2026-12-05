@@ -536,6 +536,17 @@ test('#6421: an unsafe root resolves runDir but keeps resume verbatim', () => {
   }
 });
 
+test('#6421: resumeVerdict anchors only the .claude-tweaks/pipelines/ form; any other dir stays verbatim', () => {
+  for (const dir of ['src/' + RUN, '~/x/' + RUN, 'C:/old/.claude-tweaks/pipelines/' + RUN, 'D:/old/' + RUN]) {
+    const line = resume({ runDir: dir });
+    const v = resumeVerdict(`### Resume\n\n${line}\n`, RUN, { root: '/repo' });
+    assert.deepEqual(v, { resume: line, runDir: dir, target: '#4596', steps: 'review,polish,wrap-up' }, dir);
+  }
+  const archived = '.claude-tweaks/pipelines/archive/' + RUN;
+  const v = resumeVerdict(`### Resume\n\n${resume({ runDir: archived })}\n`, RUN, { root: '/repo' });
+  assert.equal(v.runDir, path.join('/repo', archived), 'an archived run dir is a real pipelines subdirectory');
+});
+
 test('#6421: repairPrBody keeps a relative Resume line byte-for-byte', () => {
   const body = composedBody();
   const before = resumeLineUnder(body);

@@ -243,16 +243,18 @@ function resolve(opts = {}) {
     // (`.claude-tweaks/pipelines/<run-id>`); anchor it at the main checkout, never the cwd.
     // Only the `.claude-tweaks/pipelines/…` form whose joined real path stays under the main
     // checkout's pipelines dir (no `..` escape, no bare `.claude-tweaks`) — any other value
-    // behaves as before.
+    // behaves as before. A refused anchored form is a non-match, never re-read against the cwd.
     let real = null;
+    let anchoredForm = false;
     if (!path.posix.isAbsolute(envVal) && !path.win32.isAbsolute(envVal)) {
       const [first, second] = envVal.split(/[\\/]/);
       if (first === '.claude-tweaks' && second === 'pipelines') {
+        anchoredForm = true;
         const joined = safeReal(path.join(mainRoot, envVal));
         if (joined && isUnderPipelines(joined, mainRoot)) real = joined;
       }
     }
-    if (!real) real = safeReal(envVal);
+    if (!real && !anchoredForm) real = safeReal(envVal);
     if (real) {
       if (wtDetect.isAnchoredUnderRoot(real, mainRoot)) {
         // #208: a resurrected copy of an already-archived run-id — the env var was resolved

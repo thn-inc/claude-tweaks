@@ -99,6 +99,28 @@ test('#6421: a .claude-tweaks/<other>/ spelling that normalizes into pipelines/ 
   assert.strictEqual(out.path, newer);
 });
 
+test('#6421: a refused .claude-tweaks/pipelines/ value is never read against the process cwd', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const newer = mkRunDir(main, '2026-02-01T000000-spec-6426'); // Step 2's pick once the value is not adopted
+  const shadowCwd = fs.realpathSync(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ct-6426-')));
+  const id = '2026-01-01T000000-spec-6426';
+  mkRunDir(shadowCwd, id); // a same-named shadow under the process cwd, absent from the main checkout
+  fs.mkdirSync(path.join(shadowCwd, 'zz6426-escape'));
+  const prev = process.cwd();
+  process.chdir(shadowCwd);
+  try {
+    for (const val of [`.claude-tweaks/pipelines/${id}`, '.claude-tweaks/pipelines/../../zz6426-escape']) {
+      const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: val }, specSlug: 'spec-6426' });
+      assert.strictEqual(out.ok, true, `${val}: ${out.message}`);
+      assert.strictEqual(out.path, newer, val);
+    }
+  } finally {
+    process.chdir(prev);
+    fs.rmSync(shadowCwd, { recursive: true, force: true });
+  }
+});
+
 test('env var anchored under the main checkout is accepted, even when invoked from a worktree', () => {
   const main = gitRepo();
   const wt = linkedWorktreeOf(main);
