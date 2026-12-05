@@ -33,7 +33,7 @@ Parse from `$ARGUMENTS` after the `qa` keyword (keyword detection, case-insensit
 
 | Variable | Default | Keyword | Description |
 |----------|---------|---------|-------------|
-| HEADED | `true` | `headless` | Set to `false` for invisible browser windows |
+| HEADED | `false` | `headed` | Set to `true` for visible browser windows. Headless is the default in every mode: a visible window on a desktop someone is using can take a real click or keystroke. The old `headless` keyword is still accepted and changes nothing |
 | STORIES_DIR | `stories` | `dir=<path>` | Directory containing story YAML files |
 | SINGLE_STORY | — | `story=<name>` | Run only matching story (substring match) |
 | TAG_FILTER | — | `tag=<tag>` | Only run stories with this tag |
