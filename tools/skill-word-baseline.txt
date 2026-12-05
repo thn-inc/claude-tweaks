@@ -25,7 +25,7 @@ plugin/skills/feedback/SKILL.md 4676
 plugin/skills/flow/SKILL.md 6992
 plugin/skills/harness-health/SKILL.md 6626
 plugin/skills/help/SKILL.md 1477
-plugin/skills/init/SKILL.md 5702
+plugin/skills/init/SKILL.md 5699
 plugin/skills/intake/SKILL.md 1888
 plugin/skills/journey-health/SKILL.md 4781
 plugin/skills/journeys/SKILL.md 2391

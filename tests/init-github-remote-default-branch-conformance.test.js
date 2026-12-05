@@ -55,7 +55,7 @@ const FAILURE_FACTS = [
   [/^\| Branch rename fails[^\n]*$/m, 'AC9.1: rename fails row'],
 ];
 const SUMMARY_FACTS = [
-  [/offers to rename the local branch to the owner's default branch when they differ/, 'AC10.1: Step 9 summary mentions the branch-name offer'],
+  [/first offering to rename a local branch that differs from the owner's default/, 'AC10.1: Step 9 summary mentions the branch-name offer'],
 ];
 
 function pinsHold(text, facts) {
