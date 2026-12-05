@@ -53,7 +53,7 @@ const OLD_SENTENCE = 'the resolved merge is not pushed, so the PR\'s CI cannot a
 
 const MERGE_FACTS = [
   [/With a `ci` block in `\.claude-tweaks\/verify-scope\.json` naming the suite, commit and push/, 'the ci path commits and pushes'],
-  [/`node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/verify\.js" --scope \.claude-tweaks\/verify-scope\.json --integration-branch \{integration-branch\} --cwd "\{worktree-path\}" --run "\$PIPELINE_RUN_DIR"`/, 'the scoped invocation from the resolved checkout'],
+  [/then a standalone `cd "\{worktree-path\}"` \(never chained: `verify\.js` checks only the checkout it runs from and refuses a `--cwd` in another checkout, #3799\), then the scoped invocation: `node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/verify\.js" --scope \.claude-tweaks\/verify-scope\.json --integration-branch \{integration-branch\} --run "\$PIPELINE_RUN_DIR"`/, 'the scoped invocation from the resolved checkout, entered by a standalone cd'],
   [/No whole suite runs on this machine/, 'no local whole suite on the ci path'],
   [/follows `test\/verification\.md`'s Push first paragraph: exit 3 re-runs it once with `--local`, logging that CI cannot answer for that suite/, 'exit 3 re-runs once with --local, reason CI cannot answer'],
   [/The resolution is unverified until CI's verdict on that head is read/, 'unverified until CI answers'],

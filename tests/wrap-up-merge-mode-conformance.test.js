@@ -314,7 +314,7 @@ const ATTENDED_FACTS = {
   renumber: /renumbers the branch's own entry and every citation the branch added, never the integration branch's/,
   'line-per-file-reported': /each file's line goes into the commit message and the closing report/,
   suite: /With no ci source \(no declaration, no `ci` block, or no source for the suite\), run the full suite through `verify\.js`/,
-  cwd: /with `--cwd "\{worktree-path\}"` and with `--local` \(no ci source answers for it, and under `localRuns` an unscoped run needs `--local`\), so it checks the resolved merge/,
+  cwd: /after a standalone `cd "\{worktree-path\}"` \(as on the ci path, `cd` back after\) and with `--local` \(no ci source answers for it, and under `localRuns` an unscoped run needs `--local`\), so it checks the resolved merge/,
   'green-gate': /Green on either path:/,
   reenter: /re-enter Step 2\.5 from the top/,
   'push-failed': /A failed push reports `pending-review`, reason `push-failed`/,
