@@ -36,7 +36,9 @@
 // there. No source is wired today. The `url` is derived from the repository
 // key (the origin remote through gateOriginRepo, or the explicit `repo`), not
 // from gh's own base-repo resolution (`gh repo set-default`, an `upstream`
-// remote), so it can name another repository than the one gh would call. An
+// remote), so it can name another repository than the one gh would call (which
+// is why the agent below is asked for a cwd read only when gh's base repository
+// is provably the origin). An
 // explicit `repo` without a host keys on an exported GH_HOST's host, else
 // github.com (store.js repoKey), which is where gh sends it.
 //
@@ -47,9 +49,33 @@
 // `notice` printed once per process) and then reads GitHub as above; `refused` rejects with
 // REFUSED_CODE and run is never called. No agent (NO_GATE) reads GitHub as above; an agent that did
 // not answer (NO_ANSWER) does too, then sends a detached directReadReport. `agent: false` never asks.
+// A hub answer has no ETag check against the resource gh actually calls, so for a cwd read (no
+// explicit `repo`) the agent is asked only when gh's base repository is provably the origin the
+// `url` names (baseIsOrigin, decided once per getter from the clone's remote configuration);
+// otherwise the read goes to GitHub as with no agent (NO_GATE), with no ask and no report.
 'use strict';
 const { cacheDir, readEntry, writeEntry, touchEntry, repoKey } = require('./store');
 const { agentClient, buildAsk, isAnswer, NO_GATE } = require('./agent-ask');
+const { remoteConfig } = require('./repo-identity');
+
+// True when gh's base repository for a cwd read is provably the origin, from `config` (the output of
+// `git config --get-regexp '^remote\.'`, or null when git failed): gh takes a remote carrying a
+// `gh-resolved` mark (`gh repo set-default`), else the highest-ranked remote by name (`upstream`, then
+// `github`, then `origin`). So: no `gh-resolved` on a remote other than origin, and, when no remote
+// carries one, no remote named upstream or github. A git failure is not provable.
+function baseIsOrigin(config) {
+  if (typeof config !== 'string') return false;
+  const names = new Set();
+  const resolved = new Set();
+  for (const line of config.split(/\r?\n/)) {
+    const m = /^remote\.(.+)\.([^.\s]+)$/.exec(line.split(' ', 1)[0]);
+    if (!m) continue;
+    names.add(m[1]);
+    if (m[2] === 'gh-resolved') resolved.add(m[1]);
+  }
+  if ([...resolved].some((name) => name !== 'origin')) return false;
+  return resolved.size > 0 || (!names.has('upstream') && !names.has('github'));
+}
 
 const REFUSED_CODE = 'GITHUB_READ_REFUSED';
 // The spec's per-process total for scripted reads' slowed waits. It does not apply to typed reads, which the
@@ -200,6 +226,7 @@ function conditionalGetter({
   cwd, env, repo, dir, source = null, now = Date.now, agent, sleepSync = defaultSleepSync, sleep = defaultSleep, session,
   askTimeoutMs,
   stderr = (text) => process.stderr.write(text),
+  readRemotes = remoteConfig,
 } = {}) {
   // `agent: false` (or null) never asks; omitted, the machine's agent is asked through the default client.
   const gate = agent === undefined ? agentClient({ env: env || process.env }) : (agent || null);
@@ -212,6 +239,15 @@ function conditionalGetter({
   }
   const key = store ? repoKey({ cwd, repo, env: env || process.env }) : null;
   const enabled = Boolean(store && key);
+  // Whether a cached-path read may ask the agent: an explicit `repo` always (the url and gh's call name the same
+  // repository); a cwd read only when gh's base repository is provably the origin. Read once, and only when it matters.
+  let askable = false;
+  if (enabled && gate && !source) {
+    if (repo) askable = true;
+    else {
+      try { askable = baseIsOrigin(readRemotes(cwd, env || process.env)); } catch { askable = false; }
+    }
+  }
 
   const plain = (apiPath) => !enabled || !isCacheablePath(apiPath);
 
@@ -286,7 +322,7 @@ function conditionalGetter({
         if (answer && typeof answer.then === 'function') answer.then(null, () => {});
         else if (hitBody(answer) !== null) return answer.body;
       } catch { /* fall through */ }
-    } else if (gate) {
+    } else if (askable) {
       let result;
       try {
         // The sync ask is bounded by the caller's time left (askTimeoutMs, a number or a function of it).
@@ -323,7 +359,7 @@ function conditionalGetter({
         const body = hitBody(await source.get(req.url));
         if (body !== null) return detailOf(body, null);
       } catch { /* fall through */ }
-    } else if (gate) {
+    } else if (askable) {
       let result;
       try { result = await gate.ask(askFor(req, fresh)); } catch { result = undefined; }
       next = decide(result);

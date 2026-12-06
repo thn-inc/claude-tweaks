@@ -742,3 +742,66 @@ test('getDetailed: a hub answer carries from hub and the answer\'s commit, check
     body: 'raw', from: 'github', commit: null, checkedAt: null, changedAt: null,
   });
 });
+
+// A hub answer has no ETag check against the resource gh calls, so a cwd read asks the agent only when gh's base
+// repository is provably the origin the ask's url names. Each clone is a scratch repo with an origin, plus `extra`
+// remotes ([name, url]) and `config` ([key, value]) entries.
+function cwdClone({ extra = [], config = [] } = {}) {
+  const cwd = scratchDir('ct-ghc-cg-clone-');
+  const git = (...args) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'ignore' });
+  execFileSync('git', ['init', '-q', cwd], { stdio: 'ignore' });
+  git('remote', 'add', 'origin', 'https://github.com/o/r.git');
+  for (const [name, url] of extra) git('remote', 'add', name, url);
+  for (const [k, v] of config) git('config', k, v);
+  return cwd;
+}
+const CLONE_ENV = { ...process.env, GH_REPO: '', GH_HOST: '' };
+
+// Reads once on each path; -> how many asks reached the transport.
+async function cwdAsks(extraGetter, cwd) {
+  const { agent, asks } = asyncAgent(W.readAnswerHub);
+  const g = conditionalGetter({ cwd, env: CLONE_ENV, dir: scratchDir('ct-ghc-cg-agent-'), agent, ...extraGetter });
+  const a = fakeRun([issueOk]);
+  const asyncBody = await g.getAsync(ISSUE, a.run);
+  const sync = syncAgent(W.readAnswerHub);
+  const s = conditionalGetter({ cwd, env: CLONE_ENV, dir: scratchDir('ct-ghc-cg-agent-'), agent: sync.agent, ...extraGetter });
+  const b = fakeRun([issueOk]);
+  const syncBody = s.get(ISSUE, b.run);
+  return { asks: asks.length + sync.asks.length, runs: a.calls.length + b.calls.length, reports: sync.reports.length, asyncBody, syncBody };
+}
+
+test('a cwd read in a clone with an upstream remote (no gh-resolved) never asks the agent and reads via run, with no report', async () => {
+  const r = await cwdAsks({}, cwdClone({ extra: [['upstream', 'https://github.com/canon/r.git']] }));
+  assert.deepEqual(r, { asks: 0, runs: 2, reports: 0, asyncBody: '{"n":1}', syncBody: '{"n":1}' });
+  const github = await cwdAsks({}, cwdClone({ extra: [['github', 'https://github.com/canon/r.git']] }));
+  assert.equal(github.asks, 0);
+  assert.equal(github.runs, 2);
+});
+
+test('a cwd read with gh-resolved on a remote other than origin never asks the agent', async () => {
+  const cwd = cwdClone({ extra: [['fork2', 'https://github.com/canon/r.git']], config: [['remote.fork2.gh-resolved', 'base']] });
+  const r = await cwdAsks({}, cwd);
+  assert.equal(r.asks, 0);
+  assert.equal(r.runs, 2);
+});
+
+test('a cwd read asks the agent when origin is the only remote, or carries gh-resolved beside an upstream', async () => {
+  const only = await cwdAsks({}, cwdClone());
+  assert.deepEqual(only, { asks: 2, runs: 0, reports: 0, asyncBody: W.readAnswerHub.body, syncBody: W.readAnswerHub.body });
+  const resolved = cwdClone({ extra: [['upstream', 'https://github.com/canon/r.git']], config: [['remote.origin.gh-resolved', 'base']] });
+  const r = await cwdAsks({}, resolved);
+  assert.equal(r.asks, 2);
+  assert.equal(r.runs, 0);
+});
+
+test('a cwd read whose remote configuration cannot be read (git failure) never asks the agent', async () => {
+  const r = await cwdAsks({ readRemotes: () => null }, cwdClone());
+  assert.equal(r.asks, 0);
+  assert.equal(r.runs, 2);
+});
+
+test('an explicit repo is still asked in a clone with an upstream remote', async () => {
+  const r = await cwdAsks({ repo: 'o/r' }, cwdClone({ extra: [['upstream', 'https://github.com/canon/r.git']] }));
+  assert.equal(r.asks, 2);
+  assert.equal(r.runs, 0);
+});
