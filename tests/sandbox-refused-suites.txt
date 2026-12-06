@@ -10,3 +10,6 @@ tests/bin-lib/run-liveness/real-ps.test.js
 
 # refused: setuid ps — the falsely-interrupted case calls pidStartTime(process.pid), and the sandbox refuses to start the setuid-root ps
 tests/bin-lib/reconcile/archive-merged-real-ps.test.js
+
+# refused: setuid ps — the entry-marker case runs ps -o args= -p on a real entry.js child, and the sandbox refuses to start the setuid-root ps
+tests/test-container-setup-real-ps.test.js
