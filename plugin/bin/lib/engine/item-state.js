@@ -75,6 +75,9 @@ function makeState({ ctx, deps, signal }) {
     settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
     exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId,
     pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir), sayScrub: pathScrubber(ctx.dir, { engineFolder: false }),
+    // the Build visit's open package folders (run-item.js's Build install, #6705); null until Build installs, closed by
+    // step-start.js's closeBuildPackages
+    buildPackages: null,
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
   s.now = () => msOf(ctx.now);
