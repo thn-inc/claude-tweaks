@@ -142,11 +142,11 @@ function gitFilesOf(runDir, pid) {
 }
 
 function buildPerFile(lines, runDir, root, gitCounted) {
-  const ownFiles = new Set(lines.filter((l) => l.own === true && l.file).map((l) => l.file));
+  const ownFiles = new Set(lines.filter((l) => l.own === true && typeof l.file === 'string' && l.file).map((l) => l.file));
   if (ownFiles.size < 2) return null;
   const byFile = new Map();
   for (const l of lines) {
-    if (!l.file) continue;
+    if (typeof l.file !== 'string' || !l.file) continue;
     const e = byFile.get(l.file) || { cpuMs: 0, nodes: 0, git: 0 };
     e.cpuMs += Number(l.cpuMs) || 0;
     e.nodes += 1;
@@ -165,8 +165,9 @@ function buildPerFile(lines, runDir, root, gitCounted) {
 
 function finishRun(run) {
   if (!run || !run.active) return OFF_RESULT;
-  const { runDir, root, gitCounted } = run;
+  const { runDir } = run;
   try {
+    const { root, gitCounted } = run;
     const lines = readLines(runDir);
     const nodeStarts = lines.length;
     let gitStarts = null;

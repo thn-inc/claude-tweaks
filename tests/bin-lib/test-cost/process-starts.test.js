@@ -196,6 +196,24 @@ test('a root that is not a string gives counts and absolute posix perFile names,
   assert.deepEqual(costFolders(tmpdir), []);
 });
 
+test('a line with a non-string file counts in nodeStarts but in no file, and does not throw', { skip: SKIP }, (t) => {
+  const res = finishRun(synthetic(t, [
+    { pid: 1, ppid: 0, cpuMs: 1, file: 5, own: true },
+    { pid: 2, ppid: 0, cpuMs: 1, file: '/repo/a.js', own: true },
+    { pid: 3, ppid: 0, cpuMs: 1, file: '/repo/b.js', own: true },
+  ]));
+  assert.equal(res.nodeStarts, 3);
+  assert.deepEqual(res.perFile.map((e) => e.file).sort(), ['a.js', 'b.js']);
+});
+
+test('finishRun removes the run folder even when reading the run throws', { skip: SKIP }, (t) => {
+  const tmpdir = tmp(t);
+  const run = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir });
+  Object.defineProperty(run, 'root', { get() { throw new Error('boom'); } });
+  assert.throws(() => finishRun(run), /boom/);
+  assert.deepEqual(costFolders(tmpdir), []);
+});
+
 test('files.json holds the files exactly as given', { skip: SKIP }, (t) => {
   const files = ['/abs/one.test.js', '/abs/two dir/two.test.js'];
   const run = startRun({ env: cleanEnv(), files, root: '/r', enabled: true, tmpdir: tmp(t) });
