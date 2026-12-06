@@ -115,7 +115,7 @@ test('AC9.2: a lock whose owner process is gone is taken over', async () => {
   );
   assert.equal(r.taken, true);
   assert.equal(ran, true);
-  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.stale.')), []);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test('an unparseable lock is taken over', async () => {
@@ -124,7 +124,7 @@ test('an unparseable lock is taken over', async () => {
   assert.deepEqual(readLockOwner(dir, { isAlive: () => true }), { pid: null, at: null, alive: false });
   const r = await withSetupLock(() => 1, { dir, pid: 5, isAlive: () => true });
   assert.deepEqual(r, { taken: true, value: 1 });
-  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.stale.')), []);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test('readLockOwner: missing lock is null, a lock with no positive integer pid is not alive', () => {
@@ -160,7 +160,7 @@ test('two takers of one stale lock: the second, interleaved between the first\'s
   assert.equal(a.taken, false);
   assert.equal(a.owner.pid, 200);
   assert.equal(readLockOwner(dir, { isAlive }).pid, 200);
-  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.stale.')), []);
+  assert.deepEqual(fs.readdirSync(dir), ['setup.lock']);
   releaseB('b');
   assert.deepEqual(await bPromise, { taken: true, value: 'b' });
 });
@@ -279,4 +279,77 @@ test('lock.write writes the state while the lock is held', async () => {
   const dir = dirFor();
   await withSetupLock((lock) => lock.write({ ...state.emptyState(), routing: { on: true, since: 'x' } }), { dir });
   assert.equal(readState(dir).routing.on, true);
+});
+
+test('withSetupLock(fn) with no dir uses the state folder CT_TEST_CONTAINER_STATE_DIR names', async (t) => {
+  const dir = dirFor();
+  const before = process.env.CT_TEST_CONTAINER_STATE_DIR;
+  process.env.CT_TEST_CONTAINER_STATE_DIR = dir;
+  t.after(() => {
+    if (before === undefined) delete process.env.CT_TEST_CONTAINER_STATE_DIR;
+    else process.env.CT_TEST_CONTAINER_STATE_DIR = before;
+  });
+  let seen = null;
+  const r = await withSetupLock(() => {
+    seen = fs.existsSync(paths(dir).lock);
+    return 'v';
+  });
+  assert.deepEqual(r, { taken: true, value: 'v' });
+  assert.equal(seen, true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('the wait makes one last attempt after the final sleep: a lock released during it is taken', async () => {
+  const dir = dirFor();
+  writeLock(dir, { pid: 111, at: 'x' });
+  let t = 0;
+  const r = await withSetupLock(() => 'got it', {
+    dir,
+    pid: 222,
+    isAlive: () => true,
+    waitMs: 500,
+    now: () => t,
+    async sleep(ms) {
+      t += ms;
+      if (t > 500) fs.unlinkSync(paths(dir).lock); // the owner releases during the sleep that crosses the limit
+    },
+  });
+  assert.deepEqual(r, { taken: true, value: 'got it' });
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('writeState leaves no temporary file when writing it fails', (t) => {
+  const dir = dirFor();
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).endsWith('.tmp')) {
+      real(file, 'partial');
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    }
+    return real(file, ...rest);
+  });
+  assert.throws(() => writeState(state.emptyState(), dir), /disk full/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('writeState removes the temporary files a killed writer left, and only those', () => {
+  const dir = dirFor();
+  fs.writeFileSync(path.join(dir, 'state.json.4242.aaaaaaaaaaaa.tmp'), 'partial');
+  fs.writeFileSync(path.join(dir, 'setup.log'), 'log');
+  writeState(state.emptyState(), dir);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['setup.log', 'state.json']);
+});
+
+test('taking the lock removes setup.lock.*.new and setup.lock.stale.* files of dead pids and leaves a live pid\'s alone', async () => {
+  const dir = dirFor();
+  const files = {
+    deadNew: 'setup.lock.999991.aaaaaaaaaaaa.new',
+    liveNew: 'setup.lock.555.bbbbbbbbbbbb.new',
+    deadStale: 'setup.lock.stale.999991.cccccccccccc',
+    liveStale: 'setup.lock.stale.555.dddddddddddd',
+  };
+  for (const f of Object.values(files)) fs.writeFileSync(path.join(dir, f), '{}');
+  const r = await withSetupLock(() => 1, { dir, pid: 5, isAlive: (pid) => pid !== 999991 });
+  assert.equal(r.taken, true);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [files.liveNew, files.liveStale].sort());
 });

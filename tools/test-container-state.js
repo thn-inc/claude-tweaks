@@ -14,6 +14,17 @@
 // that put-back finds a third process created the lock in between, two holders exist once.
 // `lock.write` checks that setup.lock still names this pid before every write, so the holder that
 // lost the file writes nothing.
+//
+// A second residual risk: an owner whose lock a taker moves aside for a moment (the taker read the
+// owner as dead, then found it alive and is putting the file back) reads `stillHeld` false for that
+// moment, its write throws LOCK_LOST, and its release is skipped; the lock is reclaimed once that pid
+// is dead.
+//
+// Debris of a process killed mid-write is swept: `writeState` (it runs under the lock) removes other
+// `state.json.*.tmp` files before it writes, and taking the lock removes `setup.lock.*.new` and
+// `setup.lock.stale.*` files whose embedded pid is not alive (a live pid's may be mid-take). When two
+// processes hold the lock for a moment (the first residual risk), removing the other's temporary state
+// file makes its rename fail, and it then writes nothing.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -68,9 +79,12 @@ function rand() {
 function writeState(state, dir = stateDir()) {
   fs.mkdirSync(dir, { recursive: true });
   const p = paths(dir);
+  for (const name of fs.readdirSync(dir)) {
+    if (/^state\.json\..*\.tmp$/.test(name)) unlinkQuiet(path.join(dir, name));
+  }
   const tmp = path.join(dir, `state.json.${process.pid}.${rand()}.tmp`);
-  fs.writeFileSync(tmp, `${JSON.stringify({ ...state, v: 1 }, null, 2)}\n`);
   try {
+    fs.writeFileSync(tmp, `${JSON.stringify({ ...state, v: 1 }, null, 2)}\n`);
     fs.renameSync(tmp, p.state);
   } catch (err) {
     unlinkQuiet(tmp);
@@ -168,6 +182,16 @@ function tryAcquire(p, { pid, now, isAlive, hooks }) {
   }
 }
 
+// Removes the files a process killed mid-take left: `setup.lock.{pid}.{rand}.new` and
+// `setup.lock.stale.{pid}.{rand}` whose pid is not alive. A live pid's file may be mid-take, so it stays.
+function sweepLockDebris(p, isAlive) {
+  for (const name of fs.readdirSync(p.dir)) {
+    const m = /^setup\.lock\.(?:(\d+)\.[0-9a-f]+\.new|stale\.(\d+)\.[0-9a-f]+)$/.exec(name);
+    if (!m) continue;
+    if (!isAlive(Number(m[1] || m[2]))) unlinkQuiet(path.join(p.dir, name));
+  }
+}
+
 function lockNamesPid(p, pid) {
   const owner = ownerOf(p.lock, () => false);
   return owner !== null && owner.pid === pid;
@@ -175,7 +199,7 @@ function lockNamesPid(p, pid) {
 
 async function withSetupLock(fn, opts = {}) {
   const {
-    dir,
+    dir = stateDir(),
     pid = process.pid,
     now = Date.now,
     isAlive = isPidAlive,
@@ -190,10 +214,11 @@ async function withSetupLock(fn, opts = {}) {
   const limit = now() + waitMs;
   const announced = new Set();
   let result;
+  let lastTry = false;
   for (;;) {
     result = tryAcquire(p, { pid, now, isAlive, hooks });
     if (result.taken) break;
-    if (waitMs <= 0) return result;
+    if (waitMs <= 0 || lastTry) return result;
     if (signal && signal.aborted) return { ...result, aborted: true };
     if (typeof onHeld === 'function' && !announced.has(result.owner.pid)) {
       announced.add(result.owner.pid);
@@ -201,8 +226,10 @@ async function withSetupLock(fn, opts = {}) {
     }
     await sleep(POLL_MS);
     if (signal && signal.aborted) return { ...result, aborted: true };
-    if (now() > limit) return result;
+    // One more attempt after the final sleep, then not taken.
+    if (now() > limit) lastTry = true;
   }
+  sweepLockDebris(p, isAlive);
   const lock = {
     stillHeld: () => lockNamesPid(p, pid),
     write(state) {
