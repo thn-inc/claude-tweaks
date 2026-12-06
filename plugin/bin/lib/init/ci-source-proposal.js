@@ -5,8 +5,9 @@
 // tool-scoped, the declared ci / localRuns / ciSkipped / draftPr values, the rows
 // listCiJobs returned, the root package.json scripts and any unreadable entries
 // the caller already knows; it returns the proposals, the suites it declines
-// with the reason, and the localRuns / ciSkipped / draftPr offers that follow (draftPr only when
-// the caller found a draft-skipping workflow a ci source names: draftSkipWithCiSource).
+// with the reason, and the localRuns / ciSkipped / draftPr offers that follow.
+// draftPr is offered only when draftSkipWithCiSource says a draft-skipping
+// workflow is named by a ci source.
 //
 // A job is proposed only when exactly one always-reporting job runs the suite's
 // command verbatim: a step's first line equals the command (trimmed), or is

@@ -665,6 +665,22 @@ test('a workflow file name with a newline never forges an `added ci.` line under
   }
 });
 
+test('--write --apply ci,draftPr writes a starter holding draftPr; --write --apply draftPr alone exits 1 and writes nothing', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const r = run(['--root', root, '--write', '--apply', 'ci,draftPr', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const parsed = readDeclaration(path.join(root, '.claude-tweaks', 'verify-scope.json'));
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  assert.equal(parsed.decl.draftPr, 'mark-ready');
+  assert.deepEqual(JSON.parse(r.stdout).applied, ['ci.tests', 'draftPr']);
+  const bare = project({ scripts: { test: 'node --test' }, workflows: {} });
+  const w = run(['--root', bare, '--write', '--apply', 'draftPr']);
+  assert.equal(w.code, 1);
+  assert.equal(w.stderr, 'init-verify-scope.js: --apply draftPr: needs a ci block — nothing written\n');
+  assert.equal(w.stdout, '');
+  assert.throws(() => fs.readFileSync(path.join(bare, '.claude-tweaks', 'verify-scope.json')), /ENOENT/);
+});
+
 test('--write --apply localRuns or ciSkipped with no ci block prints the refusal text exactly and creates no file', () => {
   for (const [keys, lines] of [
     ['localRuns', ['localRuns']], ['ciSkipped', ['ciSkipped']], ['localRuns,ciSkipped', ['localRuns', 'ciSkipped']],
