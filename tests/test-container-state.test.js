@@ -205,6 +205,55 @@ test('waitMs returns taken: false once the limit passes', async () => {
   assert.equal(r.owner.pid, 111);
 });
 
+test('an aborted signal ends the wait after one sleep, skips onHeld for an owner first seen after the abort, and leaves only the other lock', async () => {
+  const dir = dirFor();
+  writeLock(dir, { pid: 111, at: 'x' });
+  const ctl = new AbortController();
+  const held = [];
+  const sleeps = [];
+  let t = 0;
+  const r = await withSetupLock(() => 'never', {
+    dir,
+    pid: 222,
+    isAlive: () => true,
+    waitMs: 10000,
+    now: () => t,
+    signal: ctl.signal,
+    onHeld: (o) => held.push(o.pid),
+    async sleep(ms) {
+      t += ms;
+      sleeps.push(ms);
+      ctl.abort();
+      writeLock(dir, { pid: 333, at: 'y' });
+    },
+  });
+  assert.equal(r.taken, false);
+  assert.equal(r.aborted, true);
+  assert.equal(r.owner.pid, 111);
+  assert.deepEqual(sleeps, [250]);
+  assert.deepEqual(held, [111]);
+  assert.deepEqual(fs.readdirSync(dir), ['setup.lock']);
+  assert.equal(readLockOwner(dir, { isAlive: () => true }).pid, 333);
+});
+
+test('a signal aborted before the wait calls no onHeld and does not sleep', async () => {
+  const dir = dirFor();
+  writeLock(dir, { pid: 111, at: 'x' });
+  const ctl = new AbortController();
+  ctl.abort();
+  let calls = 0;
+  let t = 0;
+  const r = await withSetupLock(() => 'never', {
+    dir, pid: 222, isAlive: () => true, waitMs: 10000, now: () => t, signal: ctl.signal,
+    onHeld: () => { calls += 1; },
+    async sleep(ms) { calls += 1; t += ms; },
+  });
+  assert.equal(r.taken, false);
+  assert.equal(r.aborted, true);
+  assert.equal(calls, 0);
+  assert.deepEqual(fs.readdirSync(dir), ['setup.lock']);
+});
+
 test('lock.write refuses with LOCK_LOST when the lock no longer names this pid', async () => {
   const dir = dirFor();
   writeState(state.emptyState(), dir);

@@ -182,6 +182,7 @@ async function withSetupLock(fn, opts = {}) {
     waitMs = 0,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onHeld,
+    signal,
     hooks,
   } = opts;
   const p = paths(dir);
@@ -193,11 +194,13 @@ async function withSetupLock(fn, opts = {}) {
     result = tryAcquire(p, { pid, now, isAlive, hooks });
     if (result.taken) break;
     if (waitMs <= 0) return result;
+    if (signal && signal.aborted) return { ...result, aborted: true };
     if (typeof onHeld === 'function' && !announced.has(result.owner.pid)) {
       announced.add(result.owner.pid);
       onHeld(result.owner);
     }
     await sleep(POLL_MS);
+    if (signal && signal.aborted) return { ...result, aborted: true };
     if (now() > limit) return result;
   }
   const lock = {

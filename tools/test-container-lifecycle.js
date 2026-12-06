@@ -236,16 +236,29 @@ async function off(d, signal) {
     return 1;
   }
 
+  // `waitSignal` ends the lock wait on the person's abort and on a signal that failed.
+  const waitCtl = new AbortController();
+  if (aborted()) waitCtl.abort();
+  else if (signal) signal.addEventListener('abort', () => waitCtl.abort(), { once: true });
   let foreign = null;
+  let unreadable = null;
+  let signalFailure = null;
   const onHeld = (owner) => {
-    if (!String(d.commandOf(owner.pid)).includes('test-container.js')) {
+    const command = String(d.commandOf(owner.pid));
+    if (command === '') {
+      unreadable = owner;
+      return;
+    }
+    if (!command.includes('test-container.js')) {
       foreign = owner;
       return;
     }
     try {
       d.kill(owner.pid, 'SIGTERM');
     } catch (err) {
-      if (err && err.code !== 'ESRCH') throw err; // ended between the read and the signal
+      if (err && err.code === 'ESRCH') return; // ended between the read and the signal
+      signalFailure = { pid: owner.pid, message: err && err.message ? err.message : String(err) };
+      waitCtl.abort();
     }
   };
 
@@ -256,11 +269,11 @@ async function off(d, signal) {
       unknownFormat();
       return 1;
     }
-    const state = current || emptyState();
-    const routingOff = { on: false, since: null };
+    // Routing goes off first, so no new run enters the container during the wait below.
+    const state = { ...(current || emptyState()), routing: { on: false, since: null } };
+    lock.write(state);
 
     if (!dockerAnswers(d.docker)) {
-      lock.write({ ...state, routing: routingOff });
       out('this Mac runs every test on macOS again; Docker is not running, so the container and its image were not removed — run off again when it is');
       return 0;
     }
@@ -277,35 +290,48 @@ async function off(d, signal) {
     if (aborted()) return 1;
     if (announced) d.stdout.write(waited.left.length === 0 ? ' done\n' : ' still inside after 10 minutes\n');
 
-    const fail = (what, r) => {
-      lock.write({ ...state, routing: routingOff });
-      say(`could not remove ${what} (${String(r.stderr || r.stdout).replace(/\s+/g, ' ').trim() || `status ${r.status}`}) — routing is off; run off again to remove it`);
-      return 1;
-    };
-    let next = { ...state, routing: routingOff };
+    // Not removed is reported, not fatal: routing is already off, and a second `off` finishes the removal.
+    const notRemoved = (what, r) => say(`could not remove ${what} (${String(r.stderr || r.stdout).replace(/\s+/g, ' ').trim() || `status ${r.status}`}) — routing is off; run off again to remove it`);
     const listed = d.docker(['images', '--format', '{{.Repository}}:{{.Tag}}', CONTAINER]);
     if (d.docker(['inspect', '--type', 'container', CONTAINER, '--format', '{{.Id}}']).status === 0) {
       const removed = d.docker(['rm', '-f', CONTAINER]);
-      if (removed.status !== 0) return fail('the test container', removed);
-      next = { ...next, mount: null };
+      if (removed.status !== 0) {
+        notRemoved('the test container', removed);
+        return 0;
+      }
     }
+    // The container is gone; what the state says about it goes with it.
+    // The image stays recorded only when the one named there could not be removed (or the listing failed).
+    let next = { ...state, mount: null, docker: null, image: listed.status === 0 ? null : state.image };
+    const stateTag = state.image ? routedTag(state.image.hash) : null;
+    let failure = listed.status === 0 ? null : { what: 'the test images', result: listed };
     for (const raw of listed.status === 0 ? String(listed.stdout).split('\n') : []) {
       const tag = raw.trim();
       if (!tag.startsWith(`${CONTAINER}:`) || tag.includes('<none>')) continue;
       const removed = d.docker(['rmi', tag]);
-      if (removed.status !== 0) return fail(`the test image ${tag}`, removed);
+      if (removed.status === 0) continue;
+      if (!failure) failure = { what: `the test image ${tag}`, result: removed };
+      if (tag === stateTag) next = { ...next, image: state.image };
     }
-    lock.write({ ...next, image: null, mount: null, docker: null });
+    lock.write(next);
+    if (failure) {
+      notRemoved(failure.what, failure.result);
+      return 0;
+    }
     out('this Mac runs every test on macOS again; the container and its image are removed');
     return 0;
   }, {
-    dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: OFF_WAIT_MS, sleep: d.sleep, onHeld,
+    dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: OFF_WAIT_MS, sleep: d.sleep, onHeld, signal: waitCtl.signal,
   });
   if (taken.taken) return taken.value;
   if (aborted()) return 1;
   const owner = taken.owner && taken.owner.pid;
-  if (foreign && foreign.pid === owner) {
+  if (signalFailure) {
+    say(`could not signal the set-up step (process ${signalFailure.pid}): ${signalFailure.message} — nothing changed`);
+  } else if (foreign && foreign.pid === owner) {
     say(`the set-up lock names process ${owner}, which is not a test-container process — remove ${paths(d.dir).lock} and run off again`);
+  } else if (unreadable && unreadable.pid === owner) {
+    say(`the set-up lock is held by process ${owner}, whose command could not be read — nothing changed; run off again`);
   } else {
     say(`the set-up step (process ${owner}) did not stop — nothing changed`);
   }

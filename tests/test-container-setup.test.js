@@ -954,12 +954,10 @@ test('setup where the checkout cannot be resolved exits 2 with the line run prin
 });
 
 test('status is not implemented yet: one line on standard error and exit 2', async () => {
-  for (const command of ['status']) {
-    const stderr = collector();
-    const code = await run([command], { stderr, stdout: collector(), proc: new EventEmitter(), env: {} });
-    assert.strictEqual(code, 2);
-    assert.strictEqual(stderr.text(), `test-container.js: ${command} is not implemented yet\n`);
-  }
+  const stderr = collector();
+  const code = await run(['status'], { stderr, stdout: collector(), proc: new EventEmitter(), env: {} });
+  assert.strictEqual(code, 2);
+  assert.strictEqual(stderr.text(), 'test-container.js: status is not implemented yet\n');
 });
 
 test('withStopSignals returns the body\'s code, hands it an abort signal, and removes its handlers on every path', async () => {

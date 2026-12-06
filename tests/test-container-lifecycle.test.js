@@ -715,10 +715,11 @@ test('an abort flag set during the wait for the runs returns 1 and writes nothin
   c.world.runs = [runAt('a')];
   const ctl = new AbortController();
   c.world.before('top', () => ctl.abort());
-  const before = c.bytes();
   assert.strictEqual(await c.goOff({}, ctl.signal), 1);
   assert.strictEqual(c.out(), 'waiting for 1 run inside the container (a) …');
-  assert.strictEqual(c.bytes(), before);
+  assert.deepStrictEqual(c.state().routing, { on: false, since: null });
+  assert.strictEqual(c.state().mount, c.repo);
+  assert.strictEqual(c.state().image.hash, contentHash(c.dir));
   assert.ok(c.world.container);
   assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
 });
@@ -751,10 +752,97 @@ test('off with nothing to remove and routing already off still exits 0', async (
   assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
 });
 
-test('off that cannot remove the container records routing off, keeps what is still there and exits 1', async () => {
+test('off that cannot remove an image records routing off with the container gone and the image kept, and exits 0', async () => {
+  const c = makeRoutedCase();
+  const docker = (args) => (args[0] === 'rmi' ? { status: 1, stdout: '', stderr: 'image is in use' } : c.world.docker(args));
+  assert.strictEqual(await c.goOff({ docker }), 0);
+  assert.strictEqual(c.err(), `test-container.js: could not remove the test image ${c.tag()} (image is in use) — routing is off; run off again to remove it\n`);
+  assert.strictEqual(c.world.container, null);
+  const s = c.state();
+  assert.strictEqual(s.routing.on, false);
+  assert.strictEqual(s.mount, null);
+  assert.strictEqual(s.docker, null);
+  assert.strictEqual(s.image.hash, contentHash(c.dir), 'the image stays recorded');
+});
+
+test('routing is already off in state.json while off waits for the runs inside', async () => {
+  const c = makeRoutedCase();
+  c.world.runs = [runAt('a')];
+  const seen = [];
+  let tops = 0;
+  c.world.before('top', () => { tops += 1; if (tops === 2) c.world.runs.length = 0; });
+  const sleep = (ms) => { seen.push(c.state().routing); return c.clock.sleep(ms); };
+  assert.strictEqual(await c.goOff({ sleep }), 0);
+  assert.deepStrictEqual(seen, [{ on: false, since: null }]);
+});
+
+test('off ends with exit 1 and nothing more when the abort comes inside the first sleep of the lock wait, and signals no later owner', async () => {
+  const c = makeRoutedCase();
+  const THIRD = 7777;
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const before = c.bytes();
+  const ctl = new AbortController();
+  const kills = [];
+  const sleep = (ms) => {
+    ctl.abort();
+    fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: THIRD, at: new Date(START).toISOString() }));
+    return c.clock.sleep(ms);
+  };
+  const code = await c.goOff({
+    sleep, isAlive: (p) => p === OTHER || p === THIRD, commandOf: () => 'node tools/test-container.js setup', kill: (...a) => kills.push(a),
+  }, ctl.signal);
+  assert.strictEqual(code, 1);
+  assert.deepStrictEqual(kills, [[OTHER, 'SIGTERM']]);
+  assert.strictEqual(c.bytes(), before);
+  assert.strictEqual(c.out(), '');
+  assert.strictEqual(c.err(), '');
+});
+
+test('off neither signals nor calls foreign an owner whose command could not be read', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const before = c.bytes();
+  const kills = [];
+  assert.strictEqual(await c.goOff({ commandOf: () => '', kill: (...a) => kills.push(a) }), 1);
+  assert.deepStrictEqual(kills, []);
+  assert.strictEqual(c.err(), `test-container.js: the set-up lock is held by process ${OTHER}, whose command could not be read — nothing changed; run off again\n`);
+  assert.strictEqual(c.bytes(), before);
+});
+
+test('a foreign owner replaced during the wait by a test-container owner that stays gets the did-not-stop line, and only the second is signalled', async () => {
+  const c = makeRoutedCase();
+  const SECOND = 7777;
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  let swapped = false;
+  const sleep = (ms) => {
+    if (!swapped) {
+      swapped = true;
+      fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: SECOND, at: new Date(START).toISOString() }));
+    }
+    return c.clock.sleep(ms);
+  };
+  const kills = [];
+  const commandOf = (pid) => (pid === OTHER ? '/usr/bin/some-daemon' : 'node tools/test-container.js on');
+  assert.strictEqual(await c.goOff({ sleep, commandOf, isAlive: (p) => p === OTHER || p === SECOND, kill: (...a) => kills.push(a) }), 1);
+  assert.deepStrictEqual(kills, [[SECOND, 'SIGTERM']]);
+  assert.strictEqual(c.err(), `test-container.js: the set-up step (process ${SECOND}) did not stop — nothing changed\n`);
+});
+
+test('off reports a kill that fails for a reason other than the owner having ended, and writes nothing', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const before = c.bytes();
+  const kill = () => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); };
+  assert.strictEqual(await c.goOff({ commandOf: () => 'node tools/test-container.js setup', kill }), 1);
+  assert.strictEqual(c.err(), `test-container.js: could not signal the set-up step (process ${OTHER}): operation not permitted — nothing changed\n`);
+  assert.strictEqual(c.bytes(), before);
+  assert.strictEqual(c.out(), '');
+});
+
+test('off that cannot remove the container records routing off, keeps what is still there and exits 0', async () => {
   const c = makeRoutedCase();
   const docker = (args) => (args[0] === 'rm' ? { status: 1, stdout: '', stderr: 'busy' } : c.world.docker(args));
-  assert.strictEqual(await c.goOff({ docker }), 1);
+  assert.strictEqual(await c.goOff({ docker }), 0);
   assert.strictEqual(c.err(), 'test-container.js: could not remove the test container (busy) — routing is off; run off again to remove it\n');
   assert.strictEqual(c.state().routing.on, false);
   assert.strictEqual(c.state().mount, c.repo);
