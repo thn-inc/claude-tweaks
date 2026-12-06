@@ -14,7 +14,7 @@
 
 - No change to `tools/run-tests.js`. No `report`, no baseline, no run log, no macOS notification, no CPU or memory limit on the container, no cap on runs.
 - Tests never touch the real `~/.claude-tweaks/test-container/` or the real Docker: the state directory comes from `CT_TEST_CONTAINER_STATE_DIR` (every test sets it, or passes `dir`, to a `scratchDir`), and Docker from the injected runner or the PATH stub.
-- `tools/test-container.js` exit codes: 0 done, 1 nothing changed or a proof failed, 2 usage. A `setup` that ends without building because there is nothing for it to do (routing off, the 24-hour rule, the lock held, own content not main's, unknown state version) exits 0. A failed build is not a skip: `setup` exits 1 after recording it. No `origin/main` ref: exit 1, nothing written.
+- `tools/test-container.js` exit codes: 0 done, 1 nothing changed or a proof failed, 2 usage. A `setup` that ends without building because there is nothing for it to do (routing off, the 24-hour rule, the lock held, own content not main's, unknown state version) exits 0. No `origin/main` ref: exit 1, nothing written, whatever routing says (the check comes before the routing check). A failed build that `setup` recorded, and a container that did not start, also exit 0 with one line on standard error: the spec lists exit 1 for `on` and `off` refusing, a failed proof and no `origin/main`, and nothing else. `setup` in a directory that is not a checkout, or outside the main checkout, exits 2 with the lines `run` prints there today.
 - Closed rule for the set-up step's written result: `built-and-started`, `build-failed`, `nothing-to-do`. Any other end (killed, a signal, Docker gone mid-step, a lost lock) writes nothing, and the next `setup` reads the world, never the last result.
 - Constants in `tools/test-container/setup.js`: `WAIT_LIMIT_MS = 10 * 60 * 1000`, `RETRY_AFTER_MS = 24 * 60 * 60 * 1000`, `POLL_MS = 5000`, `CONTAINER = 'ct-tests'`. Routed image tag: `ct-tests:{contentHash}`.
 - `origin/main` is read as last fetched (`refs/remotes/origin/main`); nothing fetches.
@@ -211,14 +211,14 @@ Expected: PASS (the image and run suites unchanged and green)
 
 1. Lock held by a live owner: `{ result: 'lock-held', exit: 0, written: false, owner }`.
 2. `readState`: `{ unknownVersion: true }` gives `unknown-version`, exit 0. A missing file is `emptyState()`.
-3. Unless `force`: `routing.on !== true` gives `routing-off`, exit 0.
-4. `originHash = originContentHash(gitBytes, root)`: `null` gives `no-origin`, exit 1.
+3. `originHash = originContentHash(gitBytes, root)`: `null` gives `no-origin`, exit 1 (before the routing check, so acceptance criterion 13 holds with routing off or no state file).
+4. Unless `force`: `routing.on !== true` gives `routing-off`, exit 0.
 5. `contentHash(path.join(root, 'tools', 'test-container')) !== originHash` gives `not-main`, exit 0.
 6. Unless `force`: `state.setup` with `result === 'build-failed'`, `hash === originHash` and `now() - Date.parse(at) <= RETRY_AFTER_MS` gives `retry-later`, exit 0.
 7. `world = readWorld(docker, routedTag(originHash))`. The container is current when it is running, its `image` equals the tag, and it has a mount with `dst === main` and `rw === false`.
-8. Image exists and container current: write `nothing-to-do` (below) and return it, exit 0.
-9. Image missing: `buildImage({ dir, tag, logPath: paths(dir).log, signal })`. Status non-zero and not aborted: write `setup: { at, result: 'build-failed', error: {the last non-empty line of setup.log}, hash: originHash }`, every other key of the state untouched; return `build-failed`, exit 1.
-10. Replace the container: Task 4 adds the wait and the cleanup. In this task: `docker rm -f ct-tests` when a container exists, then `docker run -d --name ct-tests --init --restart unless-stopped --mount {mountSpec(main)} {tag} sleep infinity` (`mountSpec` moves from `tools/test-container.js` into `image.js` and is re-exported there, so the CSV quoting has one home). A start that fails: return `{ result: 'start-failed', exit: 1, written: false, error }`.
+8. Image exists and container current: remove every other routed image (Task 4 adds this cleanup; in this task the step has none), write `nothing-to-do` (below) and return it, exit 0.
+9. Image missing: `buildImage({ dir, tag, logPath: paths(dir).log, signal })`. Status non-zero and not aborted: write `setup: { at, result: 'build-failed', error: {the last non-empty line of setup.log}, hash: originHash }`, every other key of the state untouched; return `build-failed`, exit 0.
+10. Replace the container: Task 4 adds the wait and the cleanup. In this task: `docker rm -f ct-tests` when a container exists, then `docker run -d --name ct-tests --init --restart unless-stopped --mount {mountSpec(main)} {tag} sleep infinity` (`mountSpec` moves from `tools/test-container.js` into `image.js`, which defines and exports it; `tools/test-container.js` imports it and no longer defines it, so the CSV quoting has one home). A start that fails: return `{ result: 'start-failed', exit: 0, written: false, error }`.
 11. Write `built-and-started` and return it with `built`, `started: true`, `containerId` (the id `docker run -d` printed, trimmed), `buildMs`.
 
 A written result sets, under the lock through `lock.write`: `image: { hash: originHash, builtAt }` (`builtAt` from `readWorld` after the step), `mount: main`, `setup: { at: new Date(now()).toISOString(), result, error: null, hash: originHash }`; `routing` and `docker` are never touched by `runSetup`.
@@ -230,8 +230,8 @@ A written result sets, under the lock through `lock.write`: `image: { hash: orig
 | `a first set-up builds, starts the container with init, unless-stopped and the read-only mount, and records built-and-started` | `world.calls` holds `build ct-tests:{hash}` then `run ct-tests:{hash}` and no `rm`; the `run` argv holds `-d`, `--name ct-tests`, `--init`, `--restart unless-stopped`, `--mount type=bind,src={main},dst={main},readonly`, and no `--cpus`, `--memory` or `-m`; state: `image.hash`, `mount`, `setup.result === 'built-and-started'`, `setup.hash`, `setup.error === null`; `routing` unchanged; exit 0 |
 | `AC5.1: with routing off, set-up builds nothing and starts nothing, also when routing was switched off after it started and before it took the lock` | (a) state off: `world.calls` has no `build` and no `run`, `state.json` byte-identical; (b) the state is read under the lock: the test holds `setup.lock` under a live pid and calls `runSetup` (result `lock-held`), then rewrites `state.json` to routing off, releases the lock and calls `runSetup` again: `routing-off`, no `build`, no `run`. Go-red for (b): a `runSetup` that reads the state before taking the lock is given a `readState` spy asserting the lock names the set-up's pid at the read |
 | `AC6.1: set-up in a checkout whose tools/test-container differs from origin/main's exits without building and writes nothing` | an uncommitted extra file in the directory: result `not-main`, exit 0, no `build`, `state.json` byte-identical |
-| `AC13.2: with no origin/main ref set-up exits 1 and writes no state.json` | repository without the ref, no state file before: result `no-origin`, exit 1, no `state.json` after |
-| `AC8.1: a failed build records its last line and time in state.json and the whole output in setup.log` | `world.build = { status: 1, output: 'step 1\nstep 2\nboom: no space left\n' }`: `setup.result === 'build-failed'`, `setup.error === 'boom: no space left'`, `setup.at` is the clock's time, `setup.log` equals the whole output; `image`, `mount`, `routing` unchanged; no `run`; exit 1 |
+| `AC13.2: with no origin/main ref set-up exits 1 and writes no state.json` | repository without the ref, no state file before: result `no-origin`, exit 1, no `state.json` after; and with a routing-off `state.json`: the same result, bytes identical |
+| `AC8.1: a failed build records its last line and time in state.json and the whole output in setup.log` | `world.build = { status: 1, output: 'step 1\nstep 2\nboom: no space left\n' }`: `setup.result === 'build-failed'`, `setup.error === 'boom: no space left'`, `setup.at` is the clock's time, `setup.log` equals the whole output; `image`, `mount`, `routing` unchanged; no `run`; exit 0 |
 | `AC8.2: a set-up started 23 hours after a failed build does nothing` | clock advanced 23 h: `retry-later`, no `build`, `state.json` byte-identical |
 | `AC8.3: a set-up started 25 hours after a failed build builds` | clock advanced 25 h: `build` called |
 | `AC8.4: a set-up started after origin/main's content changed builds at once` | new commit on the ref (and the worktree at it) 1 minute later: `build` called with the new tag |
@@ -273,7 +273,7 @@ Waived .claude/skills/engine-crash-and-signal-tests/SKILL.md: read only; this ta
 **Interfaces:**
 - Consumes: Task 3's `runSetup`, the fake world and clock.
 - Produces: `waitForRunsToEnd({ docker, now, sleep, signal, onWait, limitMs = WAIT_LIMIT_MS }) -> Promise<{ waitedMs, left: [{ pid, worktree }] }>` (exported; Task 7's `off` uses it): reads `runsInside`; `null` or empty returns at once; otherwise calls `onWait(runs)` once with the first non-empty list, then `await sleep(POLL_MS)` and reads again, until empty or `now() - start >= limitMs`; `left` is what was still inside at the limit. A set abort flag returns at once.
-- Changes `runSetup` step 10: when a container exists and is running, `await waitForRunsToEnd(…)` first (a first set-up, or a container that is not running, does not wait). After the new container started, remove every other routed image: each line of `docker images --format '{{.Repository}}:{{.Tag}}' ct-tests` other than the current tag gets `docker rmi`; a failed removal is ignored (the next set-up tries again).
+- Changes `runSetup` step 10: when a container exists and is running, `await waitForRunsToEnd(…)` first (a first set-up, or a container that is not running, does not wait). Adds `removeOtherImages(docker, tag)` and calls it whenever the container is current, before the state is written: in step 8 (the `nothing-to-do` path) and after the new container started. It gives `docker rmi` to each line of `docker images --format '{{.Repository}}:{{.Tag}}' ct-tests` other than the current tag; a failed removal is ignored (the next set-up tries again). A set-up killed at the `rmi` call therefore leaves an old image that the next set-up, which finds the container current, still removes.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -283,6 +283,7 @@ Waived .claude/skills/engine-crash-and-signal-tests/SKILL.md: read only; this ta
 | `AC7.2: with a run that never ends, the container is replaced once 10 minutes have passed, and not before` | the run stays; at every `rm ct-tests` the hook asserts `clock.now() - start >= WAIT_LIMIT_MS`; exactly one `rm`; and the last `top` before it was at `< WAIT_LIMIT_MS + POLL_MS` |
 | `a first set-up, with no old container, does not wait` | no `top` call |
 | `the old image is removed after the new container starts` | `world.calls` ends `run ct-tests:{new}`, `rmi ct-tests:{old}`; `world.images` holds only the new tag |
+| `a set-up that finds the container current still removes an old image` | world seeded with the current image, a current container and an old `ct-tests:{old}` image (as after a kill at the `rmi` call): `rmi ct-tests:{old}` is called, no `build`, no `run`, result `nothing-to-do` |
 | `onWait receives the runs that are inside` | called once with `[{ pid, worktree }]` |
 | `AC9.1: killed after taking the lock, the next set-up ends with one running container on the current content` | see the kill harness below, point `lock` |
 | `AC9.1: killed after the build …` | point `build` (throw from a `world.before('rm', …)`/`before('run', …)` hook placed right after the build resolved) |
@@ -326,7 +327,7 @@ Expected: PASS
   - `USAGE` gains one line per new command.
   - `resolveCheckout(d) -> { main, root } | { error }`: the two `rev-parse` calls and the outside-main test that `run` has inline today, extracted and used by `run` unchanged (same messages, same exit 2 for `run`).
   - `withStopSignals(d, fn) -> Promise<number>`: installs `SIGINT` and `SIGTERM` handlers on `d.proc` that record the signal and abort an `AbortController`; calls `fn(controller.signal)`; removes the handlers; resolves `SIGNAL_EXIT[signal]` when a signal arrived, else `fn`'s code.
-  - `run(argv, deps)` stays the one entry: `setup` resolves the checkout (an `error` prints `test-container.js: cannot resolve this git checkout (…) — nothing changed` or the outside-main line and exits 1), then `withStopSignals(d, (signal) => runSetup({ root, main }, { …, signal }))` and returns the result's `exit`. A `build-failed` result prints `test-container.js: main's test image did not build — see {setup.log path}` on standard error. Every other result prints nothing.
+  - `run(argv, deps)` stays the one entry: `setup` resolves the checkout (an `error` prints the line `run` prints for it today, `test-container.js: cannot resolve this git checkout (…) — nothing run` or `test-container.js: this checkout is outside the repository's main checkout — nothing run`, and exits 2, as `run` does), then `withStopSignals(d, (signal) => runSetup({ root, main }, { …, signal }))` and returns the result's `exit`. A `build-failed` result prints `test-container.js: main's test image did not build — see {setup.log path}` on standard error, and a `start-failed` result prints `test-container.js: the test container did not start ({error})`; both exit 0. Every other result prints nothing.
 - Produces, in `tests/helpers/fake-docker.js` (the PATH stub): `info` prints `NCPU=8 Mem=25159757824`; `inspect` exits 1 with `Error response from daemon: No such container`; `top` exits 1; `run` with a `-d` argument prints a 64-hex id and exits 0 at once (a `run` without `-d` behaves as today). Update the header comment's table.
 
 - [ ] **Step 1: Write the failing tests.** Real-process tests start `node tools/test-container.js setup` (the real repository's file) with `cwd` a scratch repository that has `refs/remotes/origin/main` and its `tools/test-container/` committed, `CT_TEST_CONTAINER_STATE_DIR` a scratch dir holding a routing-on `state.json`, and the PATH stub first on `PATH`. All skip with `STUB_SKIP`.
@@ -339,8 +340,8 @@ Expected: PASS
 | `AC4.2: … and the other exits 0 without building` | same run: both exit codes are 0 |
 | `a real SIGTERM during the build ends the build, writes nothing more, removes the lock and exits 143` | `FAKE_BUILD_HANG_MS=20000`, `FAKE_BUILD_PID`; wait for the pid file (the handshake: the build has started), send `SIGTERM` to the tool; exit code 143; the build pid is gone within 5 s; `state.json` byte-identical to before; no `setup.lock`. Skip on win32 |
 | `a real SIGKILL during the build leaves a lock the next setup takes over` | same start, `SIGKILL` to the tool; `setup.lock` still names the dead pid; kill the stray fake build; a second `setup` (no hang) exits 0, `FAKE_DOCKER_LOG` holds a second `build`, state is `built-and-started`, no `setup.lock` left |
-| `a failed build exits 1 and names setup.log` | `FAKE_BUILD_EXIT=1`: exit 1, stderr is the one line, `setup.log` holds `step 1` and `last-line-marker` |
-| `setup in a checkout outside the main checkout exits 1 with the one line` | in-process, a fake `git` as `makeCheckout`'s, root outside main |
+| `a failed build is recorded, names setup.log on standard error and exits 0` | `FAKE_BUILD_EXIT=1`: exit 0, stderr is the one line, state `setup.result === 'build-failed'`, `setup.log` holds `step 1` and `last-line-marker` |
+| `setup in a checkout outside the main checkout exits 2 with the line run prints` | in-process, a fake `git` as `makeCheckout`'s, root outside main; no docker call, no state file |
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -368,14 +369,14 @@ Expected: PASS
 - Test: `tests/test-container-lifecycle.test.js`
 
 **Interfaces:**
-- Consumes: `runSetup`, `readWorld`, `routedTag`, `originContentHash`, `CONTAINER` (setup.js); `readState`, `withSetupLock`, `paths` (state); `contentHash`; `ENTRY_MARKER`; from `tools/test-container.js`: `resolveCheckout`, `withStopSignals`.
+- Consumes: `runSetup`, `readWorld`, `routedTag`, `originContentHash`, `CONTAINER` (setup.js); `readState`, `withSetupLock`, `paths` (state); `contentHash`; `ENTRY_MARKER`. `tools/test-container-lifecycle.js` never requires `tools/test-container.js` (that would be a require cycle): it reaches `resolveCheckout` and `proof` only through `d`.
 - Produces, in `tools/test-container-lifecycle.js`:
   - `on(d, signal) -> Promise<number>`, `d = { docker, gitBytes, git, buildImage, proof, dir, cwd, env, platform, pid, now, sleep, isAlive, stdin, stdout, stderr, resolveCheckout }`.
   - `formatDuration(ms)`: `42 s`, `2 min 10 s` (whole seconds).
   - `formatVm({ cpus, memBytes })`: `8 CPUs and 25 GB` (`Math.round(memBytes / 1e9)`).
   - `tailLines(text, n = 10) -> string[]`: the last `n` non-empty lines.
   - `localDate(ms)`: `YYYY-MM-DD` in local time.
-- Produces, in `tools/test-container.js`: `proofRun({ root, env, d }) -> Promise<{ code, failed: number | null }>`, the default `d.proof`: on darwin without `CT_TEST_SUITE_SLOT_HELD=1` it takes the full-lane suite slot exactly as `run` does for flags (extract `run`'s slot block into a local `takeSlot(d, { laneFlags, fileCount, root, say })` and use it in both), then runs `docker exec -i -w {root} -e CT_TEST_IN_CONTAINER=1 {-e NAME for each set PASS_ENV name} ct-tests node {root}/tools/test-container/entry.js --full` through `runClient` with standard output piped: every chunk is written through to `d.stdout`, and the last 8 KB are kept; `failed` is the number in the last `# fail N` line of that tail, or `null`. `runClient` gains an optional `onStdout` argument that switches `stdio[1]` to `'pipe'`. The slot is released in `finally`. `run` dispatches `on` through `withStopSignals`.
+- Produces, in `tools/test-container.js`: `proofRun({ root, env, d, signal }) -> Promise<{ code, failed: number | null }>`, the default `d.proof` (when `signal` aborts it kills the Docker client it started): on darwin without `CT_TEST_SUITE_SLOT_HELD=1` it takes the full-lane suite slot exactly as `run` does for flags (extract `run`'s slot block into a local `takeSlot(d, { laneFlags, fileCount, root, say })` and use it in both), then runs `docker exec -i -w {root} -e CT_TEST_IN_CONTAINER=1 {-e NAME for each set PASS_ENV name} ct-tests node {root}/tools/test-container/entry.js --full` through `runClient` with standard output piped: every chunk is written through to `d.stdout`, and the last 8 KB are kept; `failed` is the number in the last `# fail N` line of that tail, or `null`. `runClient` gains an optional `onStdout` argument that switches `stdio[1]` to `'pipe'`. The slot is released in `finally`. `run` dispatches `on` through `withStopSignals`.
 
 `on`, in order (each refusal: the line on standard error, return 1, nothing else done):
 
@@ -392,8 +393,8 @@ Expected: PASS
    - `start-failed`: `test-container.js: the test container did not start ({error}) — nothing changed`.
    - otherwise print `image      built from tools/test-container/ as on origin/main ({hash, 7 chars}), {formatDuration(buildMs)}` (or, when `built` is false, `image      {hash, 7 chars}, tools/test-container/ as on origin/main, already built`) and `container  ct-tests started, {main} mounted read-only` (or `container  ct-tests already running, {main} mounted read-only`). Remember `made = { container: started, image: built }` and the container's id (`readWorld(…).container.id`).
 8. Read the VM again with the step-4 command, parse `NCPU` and `Mem`, print `docker     {formatVm} for the VM`.
-9. Proof, with no lock held: `d.proof({ root, env, d })`.
-10. After the proof, take the lock (`waitMs: 10000`; not taken: the lock-held line) and under it read the world again:
+9. Proof, with no lock held: `d.proof({ root, env, d, signal })`. A set abort flag after it: return 1 and write nothing.
+10. After the proof, take the lock (`waitMs: 10000`). Not taken: print the lock-held line and return 1, leaving the container and image as they are (the next `on` finds them and reuses them, `built: false`); routing stays off. Under the lock, read the world again:
     - The container is missing, not running, has another id, or is not on `routedTag(hash)`: `test-container.js: the test container changed during the proof — nothing changed`; remove nothing; return 1. This is checked before the proof's code is looked at.
     - Proof `code !== 0`: `failed` a number: `test-container.js: {failed} tests failed in the container on this Mac — nothing changed`; `null`: `test-container.js: the proof run ended without a summary (exit {code}) — nothing changed`. Then `docker rm -f ct-tests` when `made.container`, `docker rmi {tag}` when `made.image`, and `lock.write` the state with `image: null`, `mount: null` for what was removed. Routing stays off. Return 1.
     - Proof passed: print `proof      the whole suite passed in the container, read through the mount, {formatDuration}`; read the state again; `lock.write({ …state, routing: state.routing.on ? state.routing : { on: true, since: localDate(now()) }, docker: { cpus, memBytes } })`; print `this Mac now runs its test suite in the Linux test container`; return 0.
@@ -416,6 +417,7 @@ Expected: PASS
 | `Review Focus 4: on in a checkout that differs from origin/main, or outside the main checkout, refuses with one line` | both lines, no `build` |
 | `Review Focus 5: a proof that ends non-zero with no summary on an unchanged container` | `{ code: 137, failed: null }` with the container untouched: the without-a-summary line, container and image removed, exit 1 |
 | `Review Focus 1: on with a state.json it cannot read refuses and leaves it` | `not json`: the format line, bytes identical |
+| `a lock that cannot be taken after the proof leaves what on made and exits 1` | another live pid takes `setup.lock` inside the `proof` fake and keeps it; the `sleep` fake advances the clock: the lock-held line, no `rm`, no `rmi`, routing off, exit 1 |
 | `since is set only by an on that switches routing from off to on` | another writer switches routing on (`since: '2026-12-01'`) during the proof: after `on`, `since` is still `2026-12-01` |
 | `proofRun runs docker exec with the entry process and --full, passes env names by name, and reads the failure count` | in `tests/test-container-lifecycle.test.js`, over a fake `spawnRun` with a `stdout` emitter emitting `…\n# fail 3\n`: the argv equals `['exec', '-i', '-w', root, '-e', 'CT_TEST_IN_CONTAINER=1', '-e', 'GH_TOKEN', 'ct-tests', 'node', path.join(root, 'tools', 'test-container', 'entry.js'), '--full']` for an env holding `GH_TOKEN`; `failed === 3`; the chunk reached `d.stdout`; on darwin the full-lane slot was acquired before and released after (recording slot as in `tests/test-container-run.test.js`) |
 
@@ -487,6 +489,8 @@ Expected: PASS
 ---
 
 ### Task 8: `status`, and the docs
+
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/test-container-lifecycle.js`
