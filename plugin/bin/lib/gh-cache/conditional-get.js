@@ -39,8 +39,52 @@
 // remote), so it can name another repository than the one gh would call. An
 // explicit `repo` without a host keys on an exported GH_HOST's host, else
 // github.com (store.js repoKey), which is where gh sends it.
+//
+// The agent (#6727) sits behind a caller's `source`: when no source was passed, a cached-path read
+// first asks the machine's agent (agent-ask.js) with a `readAsk` for the same `url`. A `hub` answer
+// is the read's answer (a non-2xx one throws the shape a direct non-2xx answer throws) and is never
+// stored; `go_ahead` waits its `delayMs` (capped by a per-process total of WAIT_TOTAL_MS, its
+// `notice` printed once per process) and then reads GitHub as above; `refused` rejects with
+// REFUSED_CODE and run is never called. No agent (NO_GATE) reads GitHub as above; an agent that did
+// not answer (NO_ANSWER) does too, then sends a detached directReadReport. `agent: false` never asks.
 'use strict';
 const { cacheDir, readEntry, writeEntry, touchEntry, repoKey } = require('./store');
+const { agentClient, buildAsk, isAnswer, NO_GATE } = require('./agent-ask');
+
+const REFUSED_CODE = 'GITHUB_READ_REFUSED';
+const WAIT_TOTAL_MS = 120000;
+
+// Per-process state shared by every getter's get and getAsync: the total slowed wait so far, and
+// whether a slowed answer's notice was already printed.
+let waitTotalMs = 0;
+let noticePrinted = false;
+function _resetWaitTotal() {
+  waitTotalMs = 0;
+  noticePrinted = false;
+}
+
+// The wait a slowed answer gets: its delayMs, cut to what is left of the process's total.
+function takeWait(delayMs) {
+  const ms = Math.max(0, Math.min(delayMs, WAIT_TOTAL_MS - waitTotalMs));
+  waitTotalMs += ms;
+  return ms;
+}
+
+// The agent's result as what the read does next. NO_ANSWER, and any value that is not a valid answer
+// (an injected agent's surprise), goes to GitHub and sends the report.
+function decide(result) {
+  if (result === NO_GATE) return { direct: true, report: false };
+  if (!isAnswer(result)) return { direct: true, report: true };
+  if (result.answer === 'hub') return { hub: result };
+  if (result.answer === 'go_ahead') return { delayMs: result.delayMs, notice: result.notice };
+  return { refuse: result };
+}
+
+function refusedError(answer) {
+  return Object.assign(new Error(answer.text), {
+    code: REFUSED_CODE, api: answer.api, percent: answer.percent, resetAt: answer.resetAt,
+  });
+}
 
 const KIND = 'conditional';
 const STATUS_LINE = /^HTTP\/\d+(?:\.\d+)? (\d{3})\b/;
@@ -137,7 +181,21 @@ function restUrl(key, expandedPath) {
   return `${base}/${expandedPath.replace(/^\/+/, '')}`;
 }
 
-function conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now } = {}) {
+function defaultSleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => { setTimeout(resolve, ms); });
+}
+
+function conditionalGetter({
+  cwd, env, repo, dir, source = null, now = Date.now, agent, sleepSync = defaultSleepSync, sleep = defaultSleep, session,
+  stderr = (text) => process.stderr.write(text),
+} = {}) {
+  // `agent: false` (or null) never asks; omitted, the machine's agent is asked through the default client.
+  const gate = agent === undefined ? agentClient({ env: env || process.env }) : (agent || null);
+  const sessionId = typeof session === 'string' ? session : ((env || process.env).CLAUDE_CODE_SESSION_ID || '');
   // cacheDir reads the home directory, which can throw (no HOME and no passwd entry): that is a cache-off read, as in
   // repo-identity.js's prepare, never a failed poll.
   let store = dir;
@@ -178,44 +236,118 @@ function conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now 
     return answer && answer.status === 'hit' && typeof answer.body === 'string' ? answer.body : null;
   }
 
-  function get(apiPath, run) {
+  function askFor(req, fresh) {
+    return buildAsk({ url: req.url, api: 'rest', origin: 'scripted', fresh: fresh === true, session: sessionId });
+  }
+
+  // A hub answer is the read's answer; a non-2xx one throws exactly the shape settle throws, with the
+  // answer's body (GitHub's reply text) as stdout.
+  function hubBody(answer, apiPath) {
+    if (answer.status >= 200 && answer.status < 300) return answer.body;
+    throw Object.assign(new Error(`gh api ${apiPath}: HTTP ${answer.status}`), { stdout: answer.body, status: answer.status });
+  }
+
+  // The wait for a go_ahead: the notice printed once per process, the delay cut to the process total.
+  function slowedWait(next) {
+    if (!noticePrinted && typeof next.notice === 'string' && next.notice) {
+      noticePrinted = true;
+      try { stderr(`${next.notice}\n`); } catch { /* a notice is best effort */ }
+    }
+    return takeWait(next.delayMs);
+  }
+
+  // A report must not delay or change the read: reportDetached returns at once, and a throw is dropped.
+  function report(req) {
+    try {
+      gate.reportDetached({ url: req.url, api: 'rest', reason: 'agent_no_answer', session: sessionId });
+    } catch { /* a report is best effort */ }
+  }
+
+  function detailOf(body, hub) {
+    const field = (name) => (hub && hub[name] !== undefined ? hub[name] : null);
+    return { body, from: hub ? 'hub' : 'github', commit: field('commit'), checkedAt: field('checkedAt'), changedAt: field('changedAt') };
+  }
+
+  function get(apiPath, run, { fresh = false } = {}) {
     if (plain(apiPath)) return run(['api', apiPath]);
     const req = prepare(apiPath);
+    let next = null;
     if (source) {
       try {
         const answer = source.get(req.url);
         if (answer && typeof answer.then === 'function') answer.then(null, () => {});
         else if (hitBody(answer) !== null) return answer.body;
       } catch { /* fall through */ }
+    } else if (gate) {
+      let result;
+      try { result = gate.askSync(askFor(req, fresh)); } catch { result = undefined; }
+      next = decide(result);
+      if (next.hub) return hubBody(next.hub, apiPath);
+      if (next.refuse) throw refusedError(next.refuse);
+      if (next.delayMs !== undefined) {
+        const ms = slowedWait(next);
+        if (ms > 0) sleepSync(ms);
+      }
     }
-    let stdout;
     try {
-      stdout = tolerateNotModified(run)(req.args);
-    } catch (err) {
-      throw bodyOnlyError(err);
+      let stdout;
+      try {
+        stdout = tolerateNotModified(run)(req.args);
+      } catch (err) {
+        throw bodyOnlyError(err);
+      }
+      return settle(req, apiPath, stdout);
+    } finally {
+      if (next && next.report) report(req);
     }
-    return settle(req, apiPath, stdout);
   }
 
-  async function getAsync(apiPath, run) {
-    if (plain(apiPath)) return run(['api', apiPath]);
+  // The async read behind getAsync and getDetailed: resolves { body, from, commit, checkedAt, changedAt }.
+  async function readDetailed(apiPath, run, fresh) {
     const req = prepare(apiPath);
+    let next = null;
     if (source) {
       try {
         const body = hitBody(await source.get(req.url));
-        if (body !== null) return body;
+        if (body !== null) return detailOf(body, null);
       } catch { /* fall through */ }
+    } else if (gate) {
+      let result;
+      try { result = await gate.ask(askFor(req, fresh)); } catch { result = undefined; }
+      next = decide(result);
+      if (next.hub) return detailOf(hubBody(next.hub, apiPath), next.hub);
+      if (next.refuse) throw refusedError(next.refuse);
+      if (next.delayMs !== undefined) {
+        const ms = slowedWait(next);
+        if (ms > 0) await sleep(ms);
+      }
     }
-    let stdout;
     try {
-      stdout = await tolerateNotModified(run)(req.args);
-    } catch (err) {
-      throw bodyOnlyError(err);
+      let stdout;
+      try {
+        stdout = await tolerateNotModified(run)(req.args);
+      } catch (err) {
+        throw bodyOnlyError(err);
+      }
+      return detailOf(settle(req, apiPath, stdout), null);
+    } finally {
+      if (next && next.report) report(req);
     }
-    return settle(req, apiPath, stdout);
   }
 
-  return { enabled, get, getAsync };
+  async function getAsync(apiPath, run, { fresh = false } = {}) {
+    if (plain(apiPath)) return run(['api', apiPath]);
+    return (await readDetailed(apiPath, run, fresh)).body;
+  }
+
+  async function getDetailed(apiPath, run, { fresh = false } = {}) {
+    if (plain(apiPath)) return detailOf(await run(['api', apiPath]), null);
+    return readDetailed(apiPath, run, fresh);
+  }
+
+  return { enabled, get, getAsync, getDetailed };
 }
 
-module.exports = { isCacheablePath, isNotModified, tolerateNotModified, splitResponse, conditionalGetter };
+module.exports = {
+  REFUSED_CODE, WAIT_TOTAL_MS, isCacheablePath, isNotModified, tolerateNotModified, splitResponse, conditionalGetter, _resetWaitTotal,
+};
