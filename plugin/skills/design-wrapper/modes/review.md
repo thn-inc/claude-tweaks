@@ -171,7 +171,7 @@ routes them.
 **(a) Lever.** Resolve the `design-critique` policy value —
 `node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --run "$PIPELINE_RUN_DIR" design-critique` — the JSON envelope (`{"design-critique":{"value":…,"source":…}}`), not `--values`, because the log line below needs `source`
 (omit `--run "$PIPELINE_RUN_DIR"` when it is unset). Log one line through `bin/log-decision.js` (never a direct append), per `../../_shared/auto-decision-log.md`:
-`node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status AUTO --section "/review" --step "review Step 3.8" --text "design-critique resolved to {value} (source: {source}). Reversibility: n/a (a policy read)."`
+`node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status AUTO --section "/review" --step "review Step 3.8" --text-file "{text-file}"` where `{text-file}` holds `design-critique resolved to {value} (source: {source}). Reversibility: n/a (a policy read).`
 `off` → skip the whole step: no roster read, no dispatch, no nudge, and `craft_critics` is **omitted**
 from the return. `auto` and `full` continue.
 
@@ -462,7 +462,7 @@ nothing — the `decisions` findings render in the review summary's **Decisions*
 auto-filed — the human acts on the `Remedy:` line or not. Never invent a mid-flow prompt for it.
 
 For each `target: "decisions"` finding from Step 4 (never a `code` finding, never a critique/audit
-finding), stage one file through `bin/stage-item.js` (never a direct write under `{run-dir}/` — from a worktree session the guard refuses it; the CLI anchors the run dir itself). Compose the body in a scratch file ending in `.md`, then run `node "${CLAUDE_PLUGIN_ROOT}/bin/stage-item.js" --run "$PIPELINE_RUN_DIR" --id "{id}" --file "{scratch}.md"` (flags per the filename rules below). The body carries: `Provider:`, `File:`, `Severity:`,
+finding), stage one file through `bin/stage-item.js` (never a direct write under `{run-dir}/` — from a worktree session the guard refuses it; the CLI anchors the run dir itself). Compose the body in a scratch file ending in `.md`, then run `node "${CLAUDE_PLUGIN_ROOT}/bin/stage-item.js" --run "$PIPELINE_RUN_DIR" --id design-decision-{n} --file "{scratch}.md"` (flags per the filename rules below). The body carries: `Provider:`, `File:`, `Severity:`,
 `Message:`, `Evidence:`, and a `Remedy:` line. Step 4 folds the Evidence cell into
 `message` as `<Finding> — <Evidence>`: split on that ` — ` separator (`Message:` before it,
 `Evidence:` after); omit `Evidence:` for `provider: wrapper` — the nudge has no table row, and its
