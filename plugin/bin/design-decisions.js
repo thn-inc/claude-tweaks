@@ -12,7 +12,7 @@
 //   uncovered, unreadable, changedOutsideRoot, totals }) — the resolver's Layer plus
 //   `root`, `decisionsDir.invalid` and `remedyRoute` ({ value, invalid }, the
 //   design-decision-remedy policy key). An invalid design-decisions-dir reports
-//   decisionsDir.status "invalid" (value null) and scans nothing; it is never read
+//   decisionsDir.status "invalid" (value null, with an `INVALID: …` reason) and scans nothing; it is never read
 //   as unset.
 //
 // --changed-files is a newline-separated file (a path with a space is one
@@ -46,6 +46,9 @@ const USAGE = 'usage: design-decisions.js --changed-files <path> [--root <dir>]'
 const FLAGS = ['--changed-files', '--root'];
 const DIR_KEY = 'design-decisions-dir';
 const REMEDY_KEY = 'design-decision-remedy';
+// What policy-schema.js's closedQuote rule refuses for this key: an opening quote that never closes
+// (what a `#` inside the quotes leaves, since parseFlatLines cuts at it) or a blank quoted value.
+const INVALID_DIR_REASON = `INVALID: ${DIR_KEY} value does not parse (unclosed quote or blank quoted value)`;
 
 // { opts } | { help: true } | { error }. A value flag needs a value: a missing or
 // `--`-led one is refused.
@@ -127,7 +130,7 @@ function run(argv, deps = realDeps) {
   const layer = deps.resolveLayer({ root, changedFiles, decisionsDir: dirInvalid ? null : dirEntry.value });
 
   const decisionsDir = dirInvalid
-    ? { ...layer.decisionsDir, status: 'invalid', invalid: true }
+    ? { ...layer.decisionsDir, status: 'invalid', reason: INVALID_DIR_REASON, invalid: true }
     : { ...layer.decisionsDir, invalid: false };
   deps.stdout(`${JSON.stringify({
     root,

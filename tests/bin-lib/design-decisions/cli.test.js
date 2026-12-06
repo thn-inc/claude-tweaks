@@ -88,10 +88,11 @@ test('#6749: an invalid design-decisions-dir reports status invalid, not unset',
   });
   const list = listFile(root, ['a.txt']);
   const out = json(call(['--root', root, '--changed-files', list], { home }));
-  assert.strictEqual(out.decisionsDir.status, 'invalid');
-  assert.strictEqual(out.decisionsDir.invalid, true);
-  assert.strictEqual(out.decisionsDir.value, null);
-  assert.strictEqual(out.decisionsDir.scanned, 0);
+  // The reason keeps every status's `CODE: detail` shape (final review M1).
+  assert.deepStrictEqual(out.decisionsDir, {
+    value: null, status: 'invalid', scanned: 0, invalid: true,
+    reason: 'INVALID: design-decisions-dir value does not parse (unclosed quote or blank quoted value)',
+  });
   assert.deepStrictEqual(out.remedyRoute, { value: null, invalid: true });
   assert.deepStrictEqual(out.parts, []);
 });

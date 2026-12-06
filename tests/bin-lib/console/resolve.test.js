@@ -2460,6 +2460,11 @@ test('#6749: the interactive console offers no-record for a design-decision row 
   assert.ok(text.includes('--resolution dismissed --reason no-record-needed'), 'the verb records the stored resolution');
   assert.ok(text.includes('--status KEPT-PROMPT'), 'logged as a human decision, never AUTO');
   assert.ok(text.includes('dismissed by a human — no-record-needed'));
+  // Final review M3: one entry per decision — the CLI's when console.json exists, a hand-logged one only without it.
+  assert.ok(text.includes('That call also logs the human\'s decision, once, as `KEPT-PROMPT`'), 'the --set-item call logs the decision');
+  assert.ok(text.includes('so its entry is the record and nothing more is logged'), 'no second entry beside the CLI\'s');
+  assert.ok(text.includes('With no `console.json` (a plain interactive run), log it yourself as the record: `log-decision.js'), 'the hand log is the no-console.json case only');
+  assert.ok(!text.includes('the logged decision below is the record'), 'the pre-fix double-log wording is gone');
 });
 
 test('#3488: resolveAll never auto-files an upstream-draft hand-off — it resolves pending', () => {

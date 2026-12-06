@@ -770,7 +770,10 @@ test('AC9.1/AC9.2: --set-item dismisses a pending design-decision item and conso
   const item = readConsole(fx.runDir).items[0];
   assert.strictEqual(item.resolution, 'dismissed');
   assert.strictEqual(item.reason, 'no-record-needed');
-  assert.match(fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8'), /Console item design-decision-3\.md \(Pending review\): dismissed by a human — no-record-needed\./);
+  // One entry, KEPT-PROMPT: a human decided, so never AUTO (final review M3).
+  const entries = fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8').split('\n').filter((l) => l.startsWith('- '));
+  assert.strictEqual(entries.length, 1);
+  assert.match(entries[0], /^- KEPT-PROMPT \d{2}:\d{2}:\d{2} — Review Console: Console item design-decision-3\.md \(Pending review\): dismissed by a human — no-record-needed\./);
   assert.deepStrictEqual(readRunResidue(fx.runDir).consoles, []);
 });
 

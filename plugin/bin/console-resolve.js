@@ -679,11 +679,15 @@ function setItem(o, runDir, { stdout, stderr, now, execFile, cwd }) {
   }
   if (r.status === 'refused') { stderr(`console-resolve.js: ${r.why} — nothing written\n`); return 5; }
   if (r.status === 'unchanged') { stdout(`console-resolve.js: ${o.setItem} already ${o.resolution} — nothing rewritten\n`); return 0; }
-  const text = o.resolution === DISMISSED_RESOLUTION
+  const dismissed = o.resolution === DISMISSED_RESOLUTION;
+  const text = dismissed
     ? `Console item ${o.setItem} (${r.item.section}): dismissed by a human — ${o.reason}`
     : `Console item ${o.setItem} (${r.item.section}): rewritten ${r.from} → ${o.resolution} after execution — ${o.reason}`;
+  // A dismissal is a human's decision, so KEPT-PROMPT, never AUTO (_shared/auto-decision-log.md's Status
+  // semantics); this entry is its one record, and review-console-interactive.md logs no second one.
+  const status = dismissed ? 'KEPT-PROMPT' : 'AUTO';
   try {
-    appendEntry({ runDir, section: '/wrap-up', entry: formatEntry({ status: 'AUTO', now: now(), step: 'Review Console', text, reversibility: 'n/a' }) });
+    appendEntry({ runDir, section: '/wrap-up', entry: formatEntry({ status, now: now(), step: 'Review Console', text, reversibility: 'n/a' }) });
   } catch (err) {
     stderr(`console-resolve.js: ${o.setItem} rewritten ${r.from} → ${o.resolution} in ${consolePath}, but the decisions.md entry could not be written (${err && err.message ? err.message : err})\n`);
     return 3;
