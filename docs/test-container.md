@@ -245,7 +245,7 @@ Per command:
 ### Two contracts for an editor of `tools/test-container/`
 
 1. **Everything in the directory is hashed into the image's identity.** That includes `setup.js`, so an edit to it, a comment included, is a new image, and only a checkout whose `tools/test-container/` matches `origin/main` runs the set-up step. After such a change merges, no Mac routes until a worktree that matches the new `origin/main` has run the step.
-2. **A run inside the container is recognised by `ENTRY_MARKER`.** `entry.js` exports `ENTRY_MARKER` (`tools/test-container/entry.js`), and `setup.js` finds runs by looking for it in the command line of each process `docker top` lists. A change to the entry process's path or command line breaks that. It is pinned by the test "a process started through the entry process is found by the marker" in `tests/test-container-setup.test.js`.
+2. **A run inside the container is recognised by `ENTRY_MARKER`.** `entry.js` exports `ENTRY_MARKER` (`tools/test-container/entry.js`), and `setup.js` finds runs by looking for it in the command line of each process `docker top` lists. A change to the entry process's path or command line breaks that. It is pinned by the test "a process started through the entry process is found by the marker" in `tests/test-container-setup-real-ps.test.js`, which needs the real `ps` and so is left out of the engine's Test step by `tests/sandbox-refused-suites.txt`; CI runs it.
 
 ## Limits and accepted risks
 
