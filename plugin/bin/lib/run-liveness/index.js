@@ -106,8 +106,8 @@ function probeCommit(target, p, now) {
   if (r.value === null) return { result: 'negative', detail: 'no-commits', absentOrOld: true };
   if (!Number.isFinite(r.value)) return { result: 'error', detail: 'invalid last-commit time' };
   const age = now - r.value;
-  if (age < LIVE_WINDOW_MS) return { result: 'positive', detail: 'recent' };
-  return { result: 'negative', detail: `age:${age}`, absentOrOld: age >= LEGACY_DEAD_MS };
+  if (age < LIVE_WINDOW_MS) return { result: 'positive', detail: 'recent', ageMs: age };
+  return { result: 'negative', detail: `age:${age}`, absentOrOld: age >= LEGACY_DEAD_MS, ageMs: age };
 }
 
 // ownerSessionId scopes the SessionEnd witness to the owner's own session
@@ -160,7 +160,7 @@ function gatherEvidence(runDir, { now = Date.now(), probes = {}, env } = {}) {
   const events = probeOwnEvents(runDir, p, now, owner ? (owner.sessionId ?? null) : undefined);
 
   const results = [pid, heartbeat, lock, commit, events.entry];
-  const evidence = PROBE_ORDER.map((probe, i) => ({ probe, result: results[i].result, detail: results[i].detail }));
+  const evidence = PROBE_ORDER.map((probe, i) => ({ probe, result: results[i].result, detail: results[i].detail, ...(Number.isFinite(results[i].ageMs) ? { ageMs: results[i].ageMs } : {}) }));
 
   const witnesses = [];
   if (pid.witness) witnesses.push('pid');
@@ -257,4 +257,21 @@ function resumeEntries(result) {
   return { lock: entry('worktree-lock'), commit: entry('last-commit') };
 }
 
-module.exports = { PROBE_ORDER, LIVE_PROBES, runIdMs, gatherEvidence, decideVerdict, runLiveness, blocksResume, resumeEntries };
+// The whole resume ladder (#4471), owned here so callers only map the kind to their
+// own output shape: lock positive -> `locked`; commit positive -> `recent-commit`
+// (commitAgeMs from the last-commit entry); any other blocking answer ->
+// `indeterminate` (entry = the lock entry unless it is negative, else the commit
+// entry); an empty log / unborn HEAD (`no-commits`) -> `indeterminate` too, as
+// "no evidence of quiet" (entry = the commit entry); else `clear`.
+function resumeVerdict(result) {
+  const { lock, commit } = resumeEntries(result);
+  if (lock.result === 'positive') return { kind: 'locked', entry: lock, commitAgeMs: null };
+  if (commit.result === 'positive') {
+    return { kind: 'recent-commit', entry: commit, commitAgeMs: Number.isFinite(commit.ageMs) ? commit.ageMs : null };
+  }
+  if (blocksResume(result)) return { kind: 'indeterminate', entry: lock.result !== 'negative' ? lock : commit, commitAgeMs: null };
+  if (commit.detail === 'no-commits') return { kind: 'indeterminate', entry: commit, commitAgeMs: null, noCommits: true };
+  return { kind: 'clear', entry: commit, commitAgeMs: null };
+}
+
+module.exports = { PROBE_ORDER, LIVE_PROBES, runIdMs, gatherEvidence, decideVerdict, runLiveness, blocksResume, resumeEntries, resumeVerdict };

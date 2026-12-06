@@ -30,8 +30,7 @@
 'use strict';
 const ctxLib = require('./context');
 const { lstatType } = require('../path-guard');
-const { runLiveness, blocksResume, resumeEntries } = require('../run-liveness');
-const { probesFor } = require('../run-liveness/probes');
+const { runLiveness, resumeVerdict } = require('../run-liveness');
 const { LIVE_WINDOW_MS } = require('../run-liveness/constants');
 
 // "On the order of minutes" (the spec's own phrasing): long enough that a
@@ -85,27 +84,23 @@ function checkResumeFreshness(runDir, opts = {}) {
   // `git log`, an unparseable time — is an `error` entry, so it fails CLOSED
   // to `indeterminate` rather than reading as "not locked" / "quiet". The raw
   // commit time is captured through the probe wrapper because the evidence
-  // entry carries only a verdict, and `recent-commit` reports `ageMs`.
-  let commitAt = null;
-  const lastCommitAt = (opts.probes && opts.probes.lastCommitAt) || probesFor(opts.env).lastCommitAt;
-  const probes = { ...(opts.probes || {}), lastCommitAt: (wt) => (commitAt = lastCommitAt(wt)) };
-  const result = runLiveness(runDir, opts.env ? { now, probes, env: opts.env } : { now, probes });
-  const { lock, commit } = resumeEntries(result);
-  if (lock.result === 'positive') return { safe: false, verdict: 'locked', reason: 'worktree lock held by a live process' };
-  if (commit.result === 'positive') {
+  // entry carries the commit age (`ageMs`), which `recent-commit` reports.
+  const result = runLiveness(runDir, { now, probes: opts.probes || {}, ...(opts.env ? { env: opts.env } : {}) });
+  // Fail CLOSED: a run genuinely stamped `interrupted` whose activity we
+  // cannot verify is not safe-by-default; `resumeVerdict` owns the ladder.
+  const v = resumeVerdict(result);
+  if (v.kind === 'locked') return { safe: false, verdict: 'locked', reason: 'worktree lock held by a live process' };
+  if (v.kind === 'recent-commit') {
     return {
       safe: false,
       verdict: 'recent-commit',
       reason: `worktree committed to within the last ${Math.round(RESUME_FRESHNESS_THRESHOLD_MS / 60000)} minutes`,
-      ageMs: now - commitAt,
+      ageMs: v.commitAgeMs,
     };
   }
-  // Fail CLOSED: a run genuinely stamped `interrupted` whose activity we
-  // cannot verify is not safe-by-default — see the Global Constraints
-  // note in the plan this module was built from.
-  if (blocksResume(result)) return { safe: false, verdict: 'indeterminate', reason: (lock.result !== 'negative' ? lock : commit).detail };
-  // An empty log / unborn HEAD is "no evidence of quiet", not "quiet".
-  if (commit.detail === 'no-commits') return { safe: false, verdict: 'indeterminate', reason: 'could not determine worktree activity' };
+  if (v.kind === 'indeterminate') {
+    return { safe: false, verdict: 'indeterminate', reason: v.noCommits ? 'could not determine worktree activity' : v.entry.detail };
+  }
 
   return { safe: true, verdict: 'stale' };
 }

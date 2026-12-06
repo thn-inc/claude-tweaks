@@ -20,7 +20,7 @@ const { lstatType } = require('../path-guard');
 const { checkBranchLanded, repoRootOf } = require('../hooks/run-integrity');
 const { resolvePrStateByNumber } = require('../reconcile/pr-state');
 const { checkResumeFreshness } = require('../hooks/resume-freshness');
-const { runLiveness, blocksResume, resumeEntries } = require('../run-liveness');
+const { runLiveness, resumeVerdict } = require('../run-liveness');
 const { safeReal } = require('../hooks/worktree-detect');
 
 // Evaluation order == this order; the first failing check wins.
@@ -57,13 +57,10 @@ function parentLiveDetail(runDir, runState, opts, deps) {
   const worktree = typeof runState.worktree === 'string' && runState.worktree ? runState.worktree : null;
   if (!worktree || lstatType(worktree).type === 'missing') return null;
   const result = runLiveness(runDir, opts.env ? { probes: deps.probes || {}, env: opts.env } : { probes: deps.probes || {} });
-  const { lock, commit } = resumeEntries(result);
-  if (lock.result === 'positive') return 'worktree lock in-use';
-  if (commit.result === 'positive') return 'worktree recently committed to';
-  if (blocksResume(result)) return `indeterminate: ${(lock.result !== 'negative' ? lock : commit).detail}`;
-  // An empty log / unborn HEAD is "no evidence of quiet", the same source
-  // checkResumeFreshness holds to indeterminate.
-  if (commit.detail === 'no-commits') return 'indeterminate: no-commits';
+  const v = resumeVerdict(result);
+  if (v.kind === 'locked') return 'worktree lock in-use';
+  if (v.kind === 'recent-commit') return 'worktree recently committed to';
+  if (v.kind === 'indeterminate') return `indeterminate: ${v.entry.detail}`;
   return null;
 }
 
