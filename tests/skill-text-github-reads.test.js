@@ -310,6 +310,26 @@ test('a missing inventory is reported as missing', () => {
   }
 });
 
+// AC10.1: the MCP route's single-issue row names gh-read.js issue beside gh issue view, so a swapped
+// step in an environment without gh still finds its issue_read mapping.
+const TRANSPORT_PATH = 'plugin/skills/_shared/github-write-transport.md';
+const singleIssueRow = (text) => text.split('\n').find((l) => l.startsWith('| Get a single issue by number'));
+function assertSingleIssueRow(text) {
+  const line = singleIssueRow(text);
+  assert.ok(line, 'github-write-transport.md has no "| Get a single issue by number" row');
+  assert.ok(line.includes('gh issue view'), 'the single-issue row does not name gh issue view');
+  assert.ok(line.includes('gh-read.js issue'), 'the single-issue row does not name gh-read.js issue');
+}
+
+test('AC10.1: the MCP single-issue row names gh-read.js issue', () => {
+  const original = readText(path.join(REPO_ROOT, TRANSPORT_PATH));
+  assertSingleIssueRow(original);
+  const line = singleIssueRow(original);
+  const mutated = original.replace(line, line.split('gh-read.js issue').join(''));
+  assert.notEqual(mutated, original);
+  assert.throws(() => assertSingleIssueRow(mutated), { message: 'the single-issue row does not name gh-read.js issue' });
+});
+
 test('live corpus: every occurrence decided, every row resolves', () => {
   const corpus = loadCorpus(REPO_ROOT);
   const mergeOccurrences = MERGE_PATH_FILES.reduce((n, f) => {
