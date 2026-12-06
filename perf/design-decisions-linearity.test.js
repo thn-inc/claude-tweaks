@@ -14,9 +14,11 @@
 //   3. the basename-stem scan over a 1 MB line repeating the stem with a word character after every
 //      occurrence (no boundary hit): an indexOf loop, never a regex built from the stem.
 // Measured on 2026-12-06 (darwin, Node 22): (1) 3-160 ms, (2) 380-480 ms, (3) 75-80 ms. With the
-// quadratic shapes restored, each case went red: (1) `(\S.*?)[ \t]*$` took 17.2 s; (3) a regex built
+// quadratic shapes restored, cases 1 and 3 went red: (1) `(\S.*?)[ \t]*$` took 17.2 s; (3) a regex built
 // from the stem with the lookbehind `(?<![A-Za-z0-9_][^]*)` took 87.7 s (the fixed-width lookbehind
-// `(?<![A-Za-z0-9_])` is linear in V8 and would not have caught it). Budgets sit at about 5× the linear time.
+// `(?<![A-Za-z0-9_])` is linear in V8 and would not have caught it). Case 2 was not proven red through this file:
+// its control is a scratch measurement of an outline grown by array spread (`outline = [...outline, e]`),
+// quadratic at about 274 ms for 10k entries and 2.2 s for 20k. Budgets sit at about 5× the linear time.
 // Lives outside tests/ for the reason the other perf/ files do: a wall-clock assertion flakes under
 // sibling-suite load (tests/wall-clock-budget-conformance.test.js).
 'use strict';
@@ -32,8 +34,9 @@ function timed(fn) {
 }
 
 test('excerptOf: a long line of spaces after a heading marker stays linear', () => {
-  const text = `#${' '.repeat(1000000)}x${' '.repeat(50000)} \n`;
+  const text = `#${' '.repeat(1000000)}x${' '.repeat(50000)}\u2028\n`;
   const { result, ms } = timed(() => excerptOf(text, []));
+  // Incidental to the fixture: the mandated regex's `.` does not match U+2028, so this line is no heading.
   assert.deepStrictEqual(result.outline, []);
   assert.ok(ms < 1000, `heading scan took ${ms.toFixed(0)} ms (budget 1000 ms)`);
 });

@@ -202,7 +202,7 @@ test('AC4.1: an unreadable scoped file is reported apart from a file that matche
   });
   assert.strictEqual(a.unreadable.length, 1);
   assert.deepStrictEqual([a.unreadable[0].role, a.unreadable[0].rel], ['scoped', `${DECISIONS}/broken.md`]);
-  assert.match(a.unreadable[0].reason, /EISDIR/);
+  assert.match(a.unreadable[0].reason, /^EISDIR: /);
   assert.deepStrictEqual(b.unreadable, []);
   assert.deepStrictEqual(b.uncovered, []);
   assert.notDeepStrictEqual(a.unreadable, b.unreadable);
@@ -226,7 +226,7 @@ test('#6749: an unreadable DESIGN.md is unreadable, never absent', () => {
   assert.strictEqual(layer.unreadable.length, 1);
   assert.deepStrictEqual([layer.unreadable[0].role, layer.unreadable[0].rel, layer.unreadable[0].path],
     ['design', 'DESIGN.md', path.join(root, 'DESIGN.md')]);
-  assert.match(layer.unreadable[0].reason, /EACCES/);
+  assert.match(layer.unreadable[0].reason, /^EACCES: permission denied, open /);
 });
 
 test('a scoped entry that is not a regular file (a FIFO) is unreadable, and is never opened', () => {
@@ -246,7 +246,7 @@ test('a scoped entry that is not a regular file (a FIFO) is unreadable, and is n
   };
   const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['x'], decisionsDir: DECISIONS }, { fsImpl });
   assert.deepStrictEqual(layer.unreadable.map((u) => [u.role, u.rel, u.reason]),
-    [['scoped', `${DECISIONS}/pipe.md`, 'not a regular file (other)']]);
+    [['scoped', `${DECISIONS}/pipe.md`, 'NOT_A_FILE: entry type is other, not a regular file']]);
   assert.deepStrictEqual(layer.parts, []);
 });
 
@@ -258,11 +258,71 @@ test('decisions dir: an unreadable directory listing is unreadable with its code
   };
   const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['x'], decisionsDir: DECISIONS }, { fsImpl });
   assert.strictEqual(layer.decisionsDir.status, 'unreadable');
-  assert.match(layer.decisionsDir.reason, /EACCES/);
+  assert.strictEqual(layer.decisionsDir.reason, 'EACCES: permission denied');
   assert.strictEqual(layer.decisionsDir.scanned, 0);
 });
 
+test('an unreadable DESIGN.md is recorded and the lookup moves on to the next candidate', () => {
+  const root = makeRoot({ 'DESIGN.md': '# Top\n', 'docs/DESIGN.md': '# Docs\n' });
+  const fsImpl = {
+    ...fs,
+    readFileSync(p, ...rest) {
+      if (String(p) === path.join(root, 'DESIGN.md')) {
+        throw Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES' });
+      }
+      return fs.readFileSync(p, ...rest);
+    },
+  };
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null }, { fsImpl });
+  assert.deepStrictEqual(layer.unreadable.map((u) => [u.role, u.rel]), [['design', 'DESIGN.md']]);
+  assert.deepStrictEqual(layer.parts.map((p) => [p.role, p.rel]), [['design', 'docs/DESIGN.md']]);
+});
+
+// Real symlinks: a Windows checkout cannot make them without developer mode, so these run on POSIX only.
+const NO_SYMLINKS = process.platform === 'win32' && 'symlinks need developer mode on Windows';
+
+test('a dangling DESIGN.md symlink is unreadable, never absent', { skip: NO_SYMLINKS }, () => {
+  const root = makeRoot({});
+  fs.symlinkSync(path.join(root, 'gone.md'), path.join(root, 'DESIGN.md'));
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null });
+  assert.deepStrictEqual(layer.parts, []);
+  assert.deepStrictEqual(layer.unreadable, [{
+    role: 'design', rel: 'DESIGN.md', path: path.join(root, 'DESIGN.md'), reason: 'DANGLING: symlink target does not resolve',
+  }]);
+});
+
+test('a scoped file symlinked outside the root is unreadable and never read', { skip: NO_SYMLINKS }, () => {
+  const parent = scratchDir('design-decisions-escape-');
+  const outside = makeRoot({ 'secret.md': scoped('["**"]') }, path.join(parent, 'outside'));
+  const root = makeRoot({ [`${DECISIONS}/.keep`]: '' }, path.join(parent, 'root'));
+  fs.symlinkSync(path.join(outside, 'secret.md'), path.join(root, DECISIONS, 'secret.md'));
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['src/a.svelte'], decisionsDir: DECISIONS });
+  assert.deepStrictEqual(layer.parts, []);
+  assert.strictEqual(layer.unreadable.length, 1);
+  assert.deepStrictEqual([layer.unreadable[0].role, layer.unreadable[0].rel], ['scoped', `${DECISIONS}/secret.md`]);
+  assert.match(layer.unreadable[0].reason, /^OUTSIDE_ROOT: resolves to /);
+});
+
+test('a decisions dir that is a dangling symlink is unreadable, not missing', { skip: NO_SYMLINKS }, () => {
+  const root = makeRoot({ 'docs/design/.keep': '' });
+  fs.symlinkSync(path.join(root, 'nowhere'), path.join(root, DECISIONS));
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['x'], decisionsDir: DECISIONS });
+  assert.deepStrictEqual(layer.decisionsDir,
+    { value: DECISIONS, status: 'unreadable', scanned: 0, reason: 'DANGLING: symlink target does not resolve' });
+});
+
+test('decisions dir: the value is joined to the root, so a leading slash still names a root-relative path', () => {
+  const root = makeRoot({ [`${DECISIONS}/a.md`]: scoped('["src/**"]') });
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['src/a'], decisionsDir: `/${DECISIONS}` });
+  assert.deepStrictEqual(layer.decisionsDir, { value: `/${DECISIONS}`, status: 'ok', scanned: 1 });
+});
+
 // ── Excerpt rules
+
+test('excerptOf: a direct caller\'s blank changed entry matches nothing', () => {
+  const ex = dd.excerptOf('# One\nalpha\n# Two\nbeta\n', ['', '  ', 'src/beta.svelte']);
+  assert.deepStrictEqual(ex.sections, [{ heading: 'Two', start: 3, end: 4, matchedBy: ['src/beta.svelte'] }]);
+});
 
 test('frontmatter comment is not a heading', () => {
   const text = '---\n# a comment in the frontmatter\nname: x\n---\n# Real\nbody\n';

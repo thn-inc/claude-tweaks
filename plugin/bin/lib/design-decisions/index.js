@@ -109,6 +109,8 @@ function hasBoundedStem(lowerText, stem) {
 // sections naming a changed file, the full heading outline, and the long lines
 // a Read of those ranges would truncate. Line numbers are 1-based, inclusive.
 function excerptOf(text, changedRel) {
+  // A blank entry's empty path and stem would match every section.
+  const rels = changedRel.filter((rel) => rel.trim() !== '');
   const { lines, count } = splitLines(text);
   const split = splitFrontmatterFence(text);
   const frontmatter = split ? [1, split.frontmatter.length + 2] : null;
@@ -124,7 +126,7 @@ function excerptOf(text, changedRel) {
     outline.push({ level: m[1].length, heading: m[2].trim(), start: n, end: count });
   }
 
-  const probes = changedRel.map((rel) => ({ rel, stem: path.posix.parse(rel).name.toLowerCase() }));
+  const probes = rels.map((rel) => ({ rel, stem: path.posix.parse(rel).name.toLowerCase() }));
   const sections = [];
   for (const { heading, start, end } of outline) {
     const body = lines.slice(start - 1, end).join('\n');
@@ -145,12 +147,21 @@ function excerptOf(text, changedRel) {
   return { frontmatter, sections, outline, longLines };
 }
 
+// Every reason has one shape, `CODE: detail`: an OS error's own code (EACCES,
+// EISDIR, ENOENT, …) when one exists, else DANGLING, OUTSIDE_ROOT or NOT_A_FILE.
+function reasonOf(code, detail) {
+  return `${code}: ${detail}`;
+}
+
 function leafFailure(leaf) {
-  return leaf.code ? `${leaf.state} (${leaf.code})` : leaf.state;
+  if (leaf.state === 'dangling') return reasonOf('DANGLING', 'symlink target does not resolve');
+  return reasonOf(leaf.code || 'EUNKNOWN', `path does not resolve (${leaf.state})`);
 }
 
 function errorReason(err) {
-  return (err && err.code) || String((err && err.message) || err);
+  const code = (err && err.code) || 'EUNKNOWN';
+  const message = String((err && err.message) || err);
+  return reasonOf(code, message.startsWith(`${code}: `) ? message.slice(code.length + 2) : message);
 }
 
 // ({ root, changedFiles, decisionsDir }, { fsImpl }) -> Layer (see the tests and #6749's spec).
@@ -184,10 +195,11 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
     if (leaf.state === 'missing') return null;
     const fail = (reason) => { unreadable.push({ role, rel, path: abs, reason }); return null; };
     if (leaf.state !== 'resolved') return fail(leafFailure(leaf));
-    if (!isAncestorOrSelf(rootReal, leaf.path)) return fail('resolves outside the root');
-    // Typed before reading: a FIFO would block the read, and a directory reads as EISDIR.
+    if (!isAncestorOrSelf(rootReal, leaf.path)) return fail(reasonOf('OUTSIDE_ROOT', `resolves to ${leaf.path}`));
+    // Typed before reading: a FIFO or socket would block the read. A directory
+    // is left to the read, which fails with its own EISDIR.
     const type = lstatType(leaf.path, { fsImpl }).type;
-    if (type !== 'file') return fail(type === 'directory' ? 'EISDIR: a directory, not a file' : `not a regular file (${type})`);
+    if (type !== 'file' && type !== 'directory') return fail(reasonOf('NOT_A_FILE', `entry type is ${type}, not a regular file`));
     let buf;
     try {
       buf = fsImpl.readFileSync(abs);
@@ -220,7 +232,7 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
 
   const dirInfo = { value: decisionsDir === undefined ? null : decisionsDir, status: 'unset', scanned: 0 };
   if (decisionsDir !== null && decisionsDir !== undefined && decisionsDir !== '') {
-    const dirAbs = path.resolve(rootAbs, decisionsDir);
+    const dirAbs = path.join(rootAbs, decisionsDir); // root-relative, as the policy key is
     const names = listDecisionsDir(dirAbs, rootReal, fsImpl, dirInfo);
     for (const name of names) {
       dirInfo.scanned += 1;
@@ -251,10 +263,10 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
 function listDecisionsDir(dirAbs, rootReal, fsImpl, dirInfo) {
   const set = (status, reason) => { dirInfo.status = status; if (reason) dirInfo.reason = reason; return []; };
   const leaf = resolveLeaf(dirAbs, { fsImpl });
-  if (leaf.state === 'missing') return set('missing', leaf.code);
+  if (leaf.state === 'missing') return set('missing', reasonOf(leaf.code, 'no such directory'));
   if (leaf.state !== 'resolved') return set('unreadable', leafFailure(leaf));
-  if (!isAncestorOrSelf(rootReal, leaf.path)) return set('outside-root', `resolves to ${leaf.path}`);
-  if (lstatType(leaf.path, { fsImpl }).type !== 'directory') return set('not-a-directory');
+  if (!isAncestorOrSelf(rootReal, leaf.path)) return set('outside-root', reasonOf('OUTSIDE_ROOT', `resolves to ${leaf.path}`));
+  if (lstatType(leaf.path, { fsImpl }).type !== 'directory') return set('not-a-directory', reasonOf('ENOTDIR', 'not a directory'));
   let names;
   try {
     names = fsImpl.readdirSync(leaf.path);
