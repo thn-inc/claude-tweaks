@@ -45,6 +45,12 @@ A child started through a synchronous spawn is not told when its parent is kille
 
 `tools/test-container.js` refuses some checkout layouts, so its real-process tests give it a scratch repository as `cwd` (`makeFixtureCheckout` in `tests/test-container-run.test.js`; `git-ground-truth-test-env`).
 
+### Stop signals around a synchronous wait, and a client a signal ends with exit 0
+
+`withStopSignals` in `tools/test-container.js` installs `SIGINT` and `SIGTERM` handlers that abort the command. No handler runs while the main thread is blocked: `takeSlot` waits for a suite slot with `Atomics.wait`, so in #6646 a Ctrl-C during `on`'s slot wait did nothing until a review caught it. `proofRun` therefore calls `stops.suspend()` for the wait, so the signal's default action ends the process, and `stops.resume()` after it. A synchronous wait added under these handlers does the same.
+
+A `docker exec -i` client stopped by `SIGTERM` exits 0 (Docker 29.9.3, recorded under `docs/test-container.md`'s Live checks), so exit 0 does not show the suite ran to its end. `on`'s proof in `tools/test-container-lifecycle.js` passes only when the client's code is 0 and `failed`, read from the suite's own `# fail N` line in the last 8 KB of output, is 0; no summary is a failed proof. A new check of a run inside the container reads the summary too, never the exit code alone.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
@@ -54,6 +60,7 @@ A child started through a synchronous spawn is not told when its parent is kille
 | Reading a green shard as proof the cache served the image | A shard that built its own image is also green; only `loaded, not built` with the new hash shows the cache worked |
 | Recording the in-image probe from an earlier build | Later Dockerfile edits (a moved prefix, an added tool) are not covered; #6645 re-ran it on the final image |
 | A plain `spawnSync('docker', ...)` for a long build | Either output is captured and invisible until the end, or streamed with no tail for the error message; a killed parent also leaves docker running |
+| Reading a `docker exec` client's exit 0 as a finished run | A client stopped by a signal also exits 0; only the suite's `# fail 0` summary shows the run ended by itself |
 
 ## Reference
 
