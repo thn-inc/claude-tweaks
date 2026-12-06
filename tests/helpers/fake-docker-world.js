@@ -206,7 +206,9 @@ function makeRepo({ symlink = true } = {}) {
   const dir = path.join(repo, 'tools', 'test-container');
   fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM scratch\n');
-  fs.writeFileSync(path.join(dir, 'run.sh'), '#!/bin/sh\necho hi\n');
+  // On win32 there is no executable bit on disk, and Git for Windows may still give a file with a shebang
+  // line mode 100755, so the two hashing paths (disk, git tree) could read it differently: no shebang there.
+  fs.writeFileSync(path.join(dir, 'run.sh'), process.platform === 'win32' ? 'echo hi\n' : '#!/bin/sh\necho hi\n');
   fs.chmodSync(path.join(dir, 'run.sh'), 0o755);
   fs.writeFileSync(path.join(dir, 'sub', 'a.txt'), 'a\n');
   if (symlink) fs.symlinkSync('Dockerfile', path.join(dir, 'link'));
