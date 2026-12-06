@@ -80,6 +80,8 @@ const ROUTED = [
   ['CI=1 npm test -- a', 'CI=1 ct-test-run -- npm test -- a'],
   ['if npm test; then echo ok; fi', 'if ct-test-run -- npm test; then echo ok; fi'],
   ['git commit -qm "a b" <<EOF\nnpm test\nEOF\nnpm test b', 'git commit -qm "a b" <<EOF\nnpm test\nEOF\nct-test-run -- npm test b'],
+  // A substitution is part of its word for the walk, so a program word inside one is not counted.
+  ['npm test $(ls tests); echo $(npm --version)', 'ct-test-run -- npm test $(ls tests); echo $(npm --version)'],
 ];
 
 test('AC2.2: a declared command in a for body and in a subshell is routed in place', () => {
@@ -95,7 +97,10 @@ test('a declared command the placement cannot prove is left with rewrite-unverif
   const fx = fixture();
   // A substituted program word, a quoted one, a body the walk reads as commands but the placement
   // skips (a shell's heredoc), and a backtick the placement does not follow.
-  for (const typed of ['X=npm; $X test', '"npm" test', 'bash <<EOF\nnpm test\nEOF', 'echo `date`; npm test']) {
+  // The last row passes the placement's count (one `npm` at a command position for the lexer, one
+  // segment with program `npm` for the walk) but at different places: only the re-walk catches it.
+  const rows = ['X=npm; $X test', '"npm" test', 'bash <<EOF\nnpm test\nEOF', 'echo `date`; npm test', 'X=npm; $X test a; (( 1 | npm ))'];
+  for (const typed of rows) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed);
     assert.equal(r.reason, 'rewrite-unverified', typed);
@@ -323,6 +328,15 @@ test('non-literal cd leaves the call with checkout-unknown', () => {
     assert.equal(r.reason, 'checkout-unknown', typed);
     assert.equal(r.spelling, 'npm test', typed);
   }
+});
+
+test('a line past the walk\'s cwd cap leaves the call with checkout-unknown', () => {
+  const fx = fixture();
+  // Five brace groups, each with its own relative cd, leave 2^5 cwds: past CWD_SET_CAP (16) the walk
+  // collapses to its start, a stand-in this module never routes from.
+  const r = run(fx, '{ cd a1; }; { cd a2; }; { cd a3; }; { cd a4; }; { cd a5; }; npm test');
+  assert.equal(r.action, 'leave');
+  assert.equal(r.reason, 'checkout-unknown');
 });
 
 test('a segment visited under cwds in two checkouts leaves the call with checkout-unknown', () => {

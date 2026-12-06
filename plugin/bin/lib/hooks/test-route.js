@@ -377,6 +377,18 @@ const LEX_BREAK = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')', '<', '>']);
 const KEEP_POSITION = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', 'time', '{']);
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
+// Past the `)` that closes the `$(` at `i`, counting parentheses only; -1 when none closes it. The
+// shared walk reads a substitution as part of its word, never as segments of its own, so the
+// placement skips it the same way.
+function substitutionEnd(text, i) {
+  let depth = 1;
+  for (let j = i + 2; j < text.length; j += 1) {
+    if (text[j] === '(') depth += 1;
+    else if (text[j] === ')' && --depth === 0) return j + 1;
+  }
+  return -1;
+}
+
 function doubleQuotedEnd(text, i) {
   for (let j = i + 1; j < text.length; j += 1) {
     const c = text[j];
@@ -384,14 +396,9 @@ function doubleQuotedEnd(text, i) {
     else if (c === '"') return j + 1;
     else if (c === '`') return -1;
     else if (c === '$' && text[j + 1] === '(') {
-      if (text[j + 2] === '(') return -1;
-      let depth = 1;
-      for (j += 2; j < text.length && depth > 0; j += 1) {
-        if (text[j] === '(') depth += 1;
-        else if (text[j] === ')') depth -= 1;
-      }
-      if (depth > 0) return -1;
-      j -= 1;
+      const end = substitutionEnd(text, j);
+      if (end < 0) return -1;
+      j = end - 1;
     }
   }
   return -1;
@@ -405,8 +412,8 @@ function ansiQuotedEnd(text, i) {
   return -1;
 }
 
-// The end of the word starting at `i`, stopping before a `$(`; -1 for a shape this reader does not
-// follow (a backtick, an arithmetic `$((`, an unterminated quote or a final backslash).
+// The end of the word starting at `i`, a `$( … )` in it included; -1 for a shape this reader does
+// not follow (a backtick, an unclosed substitution, an unterminated quote or a final backslash).
 function wordEnd(text, i) {
   while (i < text.length) {
     const c = text[i];
@@ -424,7 +431,8 @@ function wordEnd(text, i) {
     } else if (c === '`') {
       return -1;
     } else if (c === '$' && text[i + 1] === '(') {
-      return i;
+      i = substitutionEnd(text, i);
+      if (i < 0) return -1;
     } else if (c === '$' && text[i + 1] === '{') {
       const j = text.indexOf('}', i + 2);
       if (j < 0) return -1;
@@ -461,8 +469,8 @@ function skipHeredocBodies(text, i, pending) {
 // skipped, and whether a heredoc body runs to the end of the text (`unterminated`). null for a shape
 // it does not follow. This reader only proposes offsets: rewriteLine accepts a rewrite only when the
 // shared walk reads the result back as the typed line plus the inserted words, so a misread here
-// declines, never routes the wrong text. Linear in the text: each character is read once, apart
-// from a double-quoted `$(` whose parentheses are counted in one pass.
+// declines, never routes the wrong text. Linear in the text: each character is read once, a
+// `$( … )` included (substitutionEnd counts its parentheses in one pass and the read resumes after it).
 function lexCommandWords(text) {
   const words = [];
   const pending = [];
@@ -492,11 +500,6 @@ function lexCommandWords(text) {
     } else if (c === '(') {
       depth += 1;
       i += 1;
-      commandPosition = true;
-    } else if (c === '$' && text[i + 1] === '(') {
-      if (text[i + 2] === '(') return null;
-      depth += 1;
-      i += 2;
       commandPosition = true;
     } else if (c === ')') {
       if (depth === 0) return null;
