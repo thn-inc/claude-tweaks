@@ -374,7 +374,7 @@ test('a safe.directory line fails when the doc records no dubious ownership resu
 // --- the real stream wrapper, against a fake docker executable on PATH ---
 
 const { spawn } = require('child_process');
-const { installFakeDocker, writeFakeDockerDir, STUB_SKIP } = require('./helpers/fake-docker');
+const { installFakeDocker, writeFakeDockerDir, waitFor, pidAlive, STUB_SKIP } = require('./helpers/fake-docker');
 
 function streamBuild(env) {
   const restore = installFakeDocker();
@@ -402,18 +402,6 @@ test('the real stream wrapper keeps its stderr tail by bytes, not by characters'
   assert.ok(r.stderr.endsWith('é\n'));
 });
 
-async function waitUntil(fn, ms) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() > end) return null;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
-
-const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
-
 test('a SIGKILL of the process running a build leaves no docker build process alive within 5 seconds', { skip: STUB_SKIP || (process.platform === 'win32' && 'SIGKILL and re-parenting are POSIX behavior') }, async () => {
   const fake = writeFakeDockerDir();
   const work = scratchDir('ct-image-kill-', { realpath: true });
@@ -426,11 +414,11 @@ test('a SIGKILL of the process running a build leaves no docker build process al
   });
   let buildPid = null;
   try {
-    buildPid = await waitUntil(() => { try { const t = fs.readFileSync(pidFile, 'utf8'); return /^\d+$/.test(t) ? Number(t) : null; } catch (_) { return null; } }, 20000);
+    buildPid = await waitFor(() => { try { const t = fs.readFileSync(pidFile, 'utf8'); return /^\d+$/.test(t) ? Number(t) : null; } catch (_) { return null; } }, 20000);
     assert.ok(buildPid, 'the fake docker build never started');
     assert.strictEqual(pidAlive(buildPid), true);
     driverChild.kill('SIGKILL');
-    const gone = await waitUntil(() => !pidAlive(buildPid), 5000);
+    const gone = await waitFor(() => !pidAlive(buildPid), 5000);
     assert.ok(gone, 'the fake docker build is still alive 5 seconds after its parent was killed');
   } finally {
     try { driverChild.kill('SIGKILL'); } catch (_) { /* already gone */ }

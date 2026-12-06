@@ -67,4 +67,19 @@ function writeFakeDockerDir() {
   return writeStubDir('docker', SCRIPT);
 }
 
-module.exports = { installFakeDocker, writeFakeDockerDir, STUB_SKIP, STUB_SKIP_REASON };
+// Polls `fn` every 25 ms until it returns a truthy value (returned) or `ms` pass (null).
+async function waitFor(fn, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) return null;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (_) { return false; }
+}
+
+module.exports = { installFakeDocker, writeFakeDockerDir, waitFor, pidAlive, STUB_SKIP, STUB_SKIP_REASON };

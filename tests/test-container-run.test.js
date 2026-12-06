@@ -11,6 +11,7 @@ const { EventEmitter } = require('events');
 const { spawn, spawnSync } = require('child_process');
 const { scratchDir } = require('./helpers/tmp-dir.js');
 const { chmodDenialSkip } = require('./helpers/root.js');
+const { writeFakeDockerDir, waitFor, pidAlive, STUB_SKIP, STUB_SKIP_REASON } = require('./helpers/fake-docker.js');
 
 // --- entry.js ---
 
@@ -102,16 +103,6 @@ async function runEntry(fx, args, extraEnv) {
   const result = await done;
   child.stdin.destroy();
   return result;
-}
-
-async function waitFor(fn, ms) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() > end) return null;
-    await new Promise((r) => setTimeout(r, 25));
-  }
 }
 
 function pidGone(pid) {
@@ -383,7 +374,6 @@ const os = require('os');
 const { run, parseArgs, dockerRunArgs } = require('../tools/test-container.js');
 const { contentHash, ciTag } = require('../tools/test-container/image.js');
 const { slotLane, defaultSlotBase } = require('../plugin/bin/lib/suite-slot.js');
-const { writeFakeDockerDir, STUB_SKIP, STUB_SKIP_REASON } = require('./helpers/fake-docker.js');
 
 const TOOL = path.join(__dirname, '..', 'tools', 'test-container.js');
 const PID = 4242;
@@ -908,7 +898,6 @@ function startRun(fake, extraEnv, stdio) {
 }
 
 const readPid = (file) => { try { const t = fs.readFileSync(file, 'utf8'); return /^\d+$/.test(t) ? Number(t) : null; } catch (_) { return null; } };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
 
 test('a run started with standard input from /dev/null completes with exit 0 and the fake client saw no end-of-input', { skip: FAKE_DOCKER_SKIP }, async () => {
   const fake = writeFakeDockerDir();
@@ -951,7 +940,7 @@ test("AC6.3: a SIGKILL of run ends the fake client's standard input within 5 sec
     const killedAt = Date.now();
     process.kill(child.pid, 'SIGKILL');
     const verdict = await waitFor(() => { try { return fs.readFileSync(files.result, 'utf8'); } catch (_) { return null; } }, 5000);
-    const gone = await waitFor(() => !alive(clientPid), 5000);
+    const gone = await waitFor(() => !pidAlive(clientPid), 5000);
     assert.strictEqual(verdict, 'eof', `the client ended by ${verdict} after ${Date.now() - killedAt} ms`);
     assert.ok(gone, 'the fake client process is still alive');
   } finally {
