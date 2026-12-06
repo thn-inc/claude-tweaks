@@ -225,12 +225,11 @@ async function on(d, signal, stops) {
       say(stateUnreadableLine(currentRead.code));
       return 1;
     }
-    const current = currentRead.state;
-    if (current && current.unknownVersion) {
+    const state = currentRead.state;
+    if (state && state.unknownVersion) {
       unknownFormat();
       return 1;
     }
-    const state = current;
     // The Docker client exits 0 when a signal stops it, so a pass needs the suite's own `# fail 0` summary too.
     if (proof.code !== 0 || proof.failed !== 0) {
       if (typeof proof.failed !== 'number') say(`the proof run ended without a summary (exit ${proof.code}) — nothing changed`);
