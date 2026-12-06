@@ -18,12 +18,19 @@
 // file null, sets CT_COST_SEEN=1 for its children, and is never a file process. The `node --test`
 // runner (execArgv includes exactly `--test`) is never a file process either.
 
+// The cheap guards, in order; only 'candidate' needs argv[1] resolved and files.json read.
+const classify = ({ execArgv, env }) => {
+  if (!env.CT_COST_SEEN) return 'root';
+  if (env.CT_COST_FILE) return 'marked';
+  if (execArgv.includes('--test')) return 'runner';
+  return 'candidate';
+};
+
 const decide = ({ argv1, execArgv, env, files }) => {
-  const isRoot = !env.CT_COST_SEEN;
-  if (isRoot) return { file: null, own: false, isRoot };
-  if (env.CT_COST_FILE) return { file: env.CT_COST_FILE, own: false, isRoot };
-  if (execArgv.includes('--test')) return { file: null, own: false, isRoot };
-  if (argv1 && files.has(argv1)) return { file: argv1, own: true, isRoot };
+  const kind = classify({ execArgv, env });
+  const isRoot = kind === 'root';
+  if (kind === 'marked') return { file: env.CT_COST_FILE, own: false, isRoot };
+  if (kind === 'candidate' && argv1 && files.has(argv1)) return { file: argv1, own: true, isRoot };
   return { file: null, own: false, isRoot };
 };
 
@@ -34,7 +41,7 @@ try {
     const path = require('path');
 
     const env = process.env;
-    const couldBeFile = Boolean(env.CT_COST_SEEN) && !env.CT_COST_FILE && !process.execArgv.includes('--test');
+    const couldBeFile = classify({ execArgv: process.execArgv, env }) === 'candidate';
     let argv1 = null;
     let files = new Set();
     if (couldBeFile && process.argv[1] && env.CT_COST_FILES) {

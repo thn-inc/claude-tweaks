@@ -17,19 +17,21 @@ function baseEnv(extra = {}) {
   for (const k of SCRUB) delete env[k];
   return { ...env, NODE_OPTIONS: `--require "${PRELOAD}"`, ...extra };
 }
-function tmp() {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-preload-')));
+function tmp(t) {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-preload-')));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
 }
-function run(args, env) {
-  return spawnSync(process.execPath, args, { env, encoding: 'utf8', windowsHide: true });
+function run(args, env, cwd) {
+  return spawnSync(process.execPath, args, { env, cwd, encoding: 'utf8', windowsHide: true });
 }
 function lines(dir) {
   const f = path.join(dir, 'nodes.jsonl');
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 }
 
-test('AC6.1: an unwritable run folder leaves exit code and output unchanged', { skip: SKIP }, () => {
-  const d = tmp();
+test('AC6.1: an unwritable run folder leaves exit code and output unchanged', { skip: SKIP }, (t) => {
+  const d = tmp(t);
   const blocker = path.join(d, 'regular-file');
   fs.writeFileSync(blocker, 'x');
   const r = run(['-e', "console.log('ok');process.exitCode=3"], baseEnv({ CT_COST_DIR: path.join(blocker, 'sub') }));
@@ -38,9 +40,9 @@ test('AC6.1: an unwritable run folder leaves exit code and output unchanged', { 
   assert.equal(r.stderr, '');
 });
 
-test('AC5.1 (preload half): does nothing when CT_COST_DIR is unset', { skip: SKIP }, () => {
-  const d = tmp();
-  const r = run(['-e', "console.log('ok');process.exitCode=3"], baseEnv());
+test('AC5.1 (preload half): does nothing when CT_COST_DIR is unset', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const r = run(['-e', "console.log('ok');process.exitCode=3"], baseEnv(), d);
   assert.equal(r.status, 3);
   assert.equal(r.stdout, 'ok\n');
   assert.equal(r.stderr, '');
@@ -84,7 +86,8 @@ test('decide: a script outside the declared files is not a file process', () => 
   assert.deepEqual(decide(a), { file: null, own: false, isRoot: false });
 });
 
-function fixtureRun(script, envExtra, d = tmp()) {
+function fixtureRun(t, script, envExtra) {
+  const d = tmp(t);
   const scriptPath = path.join(d, 'a.test.js');
   fs.writeFileSync(scriptPath, script);
   const filesJson = path.join(d, 'files.json');
@@ -95,21 +98,25 @@ function fixtureRun(script, envExtra, d = tmp()) {
   return { d, scriptPath, runDir, env, r: run([scriptPath], env) };
 }
 
-test('AC8.1: a root whose script is a declared test file writes file:null and its child inherits no CT_COST_FILE', { skip: SKIP }, () => {
+test('AC8.1: a root whose script is a declared test file writes file:null and its child inherits no CT_COST_FILE', { skip: SKIP }, (t) => {
   const script = `const c = require('node:child_process').spawnSync(process.execPath, ['-e', 'console.log(String(process.env.CT_COST_FILE))'], { encoding: 'utf8', windowsHide: true });
 process.stdout.write(c.stdout);`;
-  const { runDir, r } = fixtureRun(script, {});
+  const { runDir, r } = fixtureRun(t, script, {});
   assert.equal(r.status, 0);
   assert.equal(r.stdout, 'undefined\n');
   const ls = lines(runDir);
   assert.equal(ls.length, 2);
-  assert.ok(ls.every((l) => l.file === null && l.own === false), JSON.stringify(ls));
+  const root = ls.find((l) => l.ppid === process.pid);
+  const child = ls.find((l) => l !== root);
+  assert.ok(root, JSON.stringify(ls));
+  assert.equal(child.ppid, root.pid);
+  for (const l of [root, child]) assert.deepEqual([l.file, l.own], [null, false]);
 });
 
-test('a file process marks its children and points GIT_TRACE2_EVENT at its own folder', { skip: SKIP }, () => {
+test('a file process marks its children and points GIT_TRACE2_EVENT at its own folder', { skip: SKIP }, (t) => {
   const script = `const c = require('node:child_process').spawnSync(process.execPath, ['-e', 'console.log(process.env.CT_COST_FILE + "|" + process.env.GIT_TRACE2_EVENT)'], { encoding: 'utf8', windowsHide: true });
 process.stdout.write(c.stdout);`;
-  const on = fixtureRun(script, { CT_COST_SEEN: '1', CT_COST_GIT: '1' });
+  const on = fixtureRun(t, script, { CT_COST_SEEN: '1', CT_COST_GIT: '1' });
   const gitDir = path.join(on.runDir, 'git-files');
   assert.deepEqual(fs.readdirSync(gitDir).length, 1);
   const own = lines(on.runDir).find((l) => l.own);
@@ -117,21 +124,21 @@ process.stdout.write(c.stdout);`;
   assert.equal(on.r.stdout, `${on.scriptPath}|${path.join(gitDir, String(own.pid))}\n`);
   assert.ok(fs.statSync(path.join(gitDir, String(own.pid))).isDirectory());
 
-  const off = fixtureRun(script, { CT_COST_SEEN: '1', GIT_TRACE2_EVENT: '/untouched' });
+  const off = fixtureRun(t, script, { CT_COST_SEEN: '1', GIT_TRACE2_EVENT: '/untouched' });
   assert.equal(off.r.stdout, `${off.scriptPath}|/untouched\n`);
   assert.equal(fs.existsSync(path.join(off.runDir, 'git-files')), false);
 });
 
-test('a worker thread writes no line', { skip: SKIP }, () => {
+test('a worker thread writes no line', { skip: SKIP }, (t) => {
   const script = `const { Worker } = require('node:worker_threads');
 new Worker('process.exit(0)', { eval: true });`;
-  const { runDir, r } = fixtureRun(script, { CT_COST_SEEN: '1' });
+  const { runDir, r } = fixtureRun(t, script, { CT_COST_SEEN: '1' });
   assert.equal(r.status, 0);
   assert.equal(lines(runDir).length, 1);
 });
 
-test('a test file reached through a symlinked directory is still its file process', { skip: SKIP }, () => {
-  const d = tmp();
+test('a test file reached through a symlinked directory is still its file process', { skip: SKIP }, (t) => {
+  const d = tmp(t);
   const realDir = path.join(d, 'real');
   fs.mkdirSync(realDir);
   const realScript = path.join(realDir, 'a.test.js');
