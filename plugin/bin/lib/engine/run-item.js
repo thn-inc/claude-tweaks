@@ -482,10 +482,14 @@ function runnerInterrupted(s, cp, where, tryNo, reason, { saySilence = null } = 
 }
 
 // Two silences in a row: a fault of the setup, which stops the engine. One line, the count reset so the next run tries the
-// step again.
+// step again. Build rewinds only its silence ends: a worker's silence is an end, but a silent install (#6705) is not, so a
+// partial or ceiling try that came before two silent installs stays used.
 function silenceFault(s, cp, where) {
   let reset = {};
-  if (where === IMPLEMENT) reset = { ends: [], last: { ...IMPLEMENT, try: 0 } };
+  if (where === IMPLEMENT) {
+    const ends = cp.ends.filter((e) => e.reason !== 'silence');
+    reset = { ends, last: { ...IMPLEMENT, try: ends.length } };
+  }
   // Review has no try 0 of its own: its visit starts where Test's pass leaves `last` (test·affected, no ends), so the
   // rewind is to that state, and the next run starts Review at try 1 on the commit Test passed, running neither again.
   else if (where === READ) reset = { ends: [], last: { ...AFFECTED, try: 1 } };
@@ -955,7 +959,7 @@ function credentialHold(s) {
 //    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;
-  try { s = makeState({ ctx, deps, signal }); s.buildPackages = null; } catch (err) {
+  try { s = makeState({ ctx, deps, signal }); } catch (err) {
     // a saved name no item folder can have (a hand-over request's, say): said once, and taken, so it stops nothing else
     const text = `${collapse(`${ctx.slug}#${ctx.number}`, 100)}: ${collapse(messageOf(err), 160)}; it cannot be worked`;
     if (deps.print) deps.print(text);

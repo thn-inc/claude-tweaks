@@ -1243,6 +1243,45 @@ test('a silent Build install is counted as a silence: one interrupted event, the
   assert.strictEqual(w2.cp().restarts.silences, undefined, 'the count is reset so the step is tried again after resume');
 });
 
+test('two silent Build installs after a used try keep that try: the silence fault rewinds only silences, never a real end', async (t) => {
+  const SILENT = { outcome: 'interrupted', reason: 'silence', code: null, signal: null, output: '', cut: false, detail: null };
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit('one', cardText('partial')));
+  const pk = countingPackages();
+  // the first engine run ends between the tries, with the item still in Build
+  const betweenTries = (s, cp) => (cp.ends.length === 1 ? { end: 'paused', reason: null } : null);
+  const r1 = await go(w, { deps: { runInstallCommand: passingInstall(w, []), openPackages: pk.openPackages, beforeStep: betweenTries } });
+  assert.strictEqual(r1.end, 'paused');
+  assert.deepStrictEqual([w.cp().ends.length, w.cp().last.try], [1, 1]);
+  const try1 = w.cp().ends[0];
+  assert.notStrictEqual(try1.reason, 'silence');
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1], 'a run that returns mid-Build closes its folders');
+  assert.ok(!fs.existsSync(pk.opened[0].dir), 'the folder is gone once the run returns');
+  // the next run installs again for try 2; two silent installs are the silence fault
+  const r2 = await go(w, { deps: { runInstallCommand: async () => SILENT, openPackages: pk.openPackages } });
+  assert.deepStrictEqual([r2.end, r2.reason], ['faulted', 'silences']);
+  assert.strictEqual(w.launches.length, 1, 'no worker starts after try 1');
+  assert.deepStrictEqual([w.cp().ends, w.cp().last.try], [[try1], 1], 'try 1\'s end is kept, so try 2 is next');
+  assert.strictEqual(w.cp().restarts.silences, undefined);
+});
+
+test('a stop that arrives after the Build install passed starts no worker and closes the folders', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const ac = new AbortController();
+  const runInstallCommand = async () => { ac.abort('pause'); return INSTALL_PASSED; };
+  const r = await go(w, { signal: ac.signal, deps: { runInstallCommand, openPackages: pk.openPackages } });
+  assert.strictEqual(r.end, 'interrupted');
+  assert.strictEqual(w.launches.length, 0, 'no worker starts');
+  assert.deepStrictEqual([w.cp().ends.length, w.cp().starts], [0, 0]);
+  assert.ok(!kinds(w).includes('started'), seq(w).join(' '));
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
+  assert.ok(!fs.existsSync(pk.opened[0].dir), 'the folder is closed');
+});
+
 test('a Build install that moves HEAD is the tree-moved fault: no worker starts, the item stays at its checkpoint', async (t) => {
   const w = world(t);
   withInstall(w);
