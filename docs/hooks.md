@@ -172,19 +172,44 @@ These fields and the file layout are as observed on the probed Claude Code versi
 
 ### Measured: hook holds and socket reach
 
-MAX_HOOK_HOLD_MS = 0
+MAX_HOOK_HOLD_MS = 60000
 
-Measured 2026-12-06 on macOS (Darwin 27.2.0) with Claude Code 2.1.325 and Node 26.13.1 (#6727, Task 0). A scratch project registered one `PreToolUse` hook for `Bash` whose command was a Node script that appended `start <ms>` to `hold.log`, slept the hold, connected to the scratch socket, appended `end <ms>` and exited 0 with no output. The registration had no `timeout` key, as the plugin's own has none. Each run was `claude -p --output-format stream-json --verbose --permission-mode bypassPermissions` in that project. A hold counts as safe for an initiator when the command's marker file `ran-{d}.txt` exists, `hold.log` has the matching `end` line and the transcript shows no hook error or timeout text.
+Measured 2026-12-06 on macOS (Darwin 27.2.0) with Claude Code 2.1.325 and Node 26.13.1 (#6727, Task 0). A scratch project registered one `PreToolUse` hook for `Bash` whose command was a Node script that appended `start <ms>` to `hold.log`, slept the hold, connected to the scratch socket, appended `end <ms>` and exited 0 with no output. The registration had no `timeout` key, as the plugin's own has none. The subagent and headless runs were `claude -p --output-format stream-json --verbose --permission-mode bypassPermissions` in that project. The top-level runs were an interactive `claude --permission-mode bypassPermissions` started in the project by a python3 `pty.fork()` driver (160x50 window), which answered the folder trust dialog (Down to `Yes, I trust this folder`, Enter), typed `Run the Bash command: echo ran > ran-{d}.txt` and Enter at the idle prompt, read the screen until the marker and the `end` line were present or 150 s passed, then sent `/exit`. A hold counts as safe for an initiator when the command's marker file `ran-{d}.txt` exists, `hold.log` has the matching `end` line and the transcript (for top-level, the captured pty output) shows no hook error or timeout text.
 
 | Initiator | 5 s | 20 s | 60 s |
 |---|---|---|---|
-| Top-level session | not measured | not measured | not measured |
+| Top-level session | safe | safe | safe |
 | Task-dispatched subagent | safe | safe | safe |
 | Headless `claude -p` | safe | safe | safe |
 
-The top-level session is `not measured` because `tmux` is not installed on the measuring machine (`command -v tmux` printed nothing), and `not measured` counts as unsafe. `MAX_HOOK_HOLD_MS` is therefore 0, although every measured hold was safe. With the value 0, typed reads are counted and refused but never slowed. This departs from the storyboard's scene 8.
+Every hold was safe for all three initiators, so `MAX_HOOK_HOLD_MS` is the longest measured duration, 60 000 ms. `tmux` is not installed on the measuring machine, so the top-level session was driven through a pty instead.
 
-Observed output, trimmed to the lines that show the outcome. Each block holds the driver's summary line, the hook's `hold.log` lines and the transcript's tool events:
+Observed output, trimmed to the lines that show the outcome. The top-level block holds the driver's summary, the hook's `hold.log` lines and the screen lines the session printed (the pty text with escape codes removed); the other blocks hold the driver's summary line, the hook's `hold.log` lines and the transcript's tool events:
+
+```text
+top-level 5 s:  label=top-5s hold=5000 elapsed_ms=29154
+                ran file exists: True mtime=1796565987989
+                start 1796565982748 hold=5000
+                end 1796565987751 hold=5000
+                screen: (running PreToolUse hooks… 0/2 · 3s)
+                screen: The command ran successfully and wrote ran to ran-5s.txt .
+                pty hook-error/timeout matches: 0
+top-level 20 s: label=top-20s hold=20000 elapsed_ms=44730
+                ran file exists: True mtime=1796566033975
+                start 1796566013663 hold=20000
+                end 1796566033667 hold=20000
+                screen: (running PreToolUse hooks… 0/2 · 3s)
+                screen: The command ran and exited cleanly, writing ran to ran-20s.txt in the working directory.
+                pty hook-error/timeout matches: 0
+top-level 60 s: label=top-60s hold=60000 elapsed_ms=84791
+                ran file exists: True mtime=1796566119265
+                start 1796566058991 hold=60000
+                end 1796566118996 hold=60000
+                screen: (running PreToolUse hooks… 0/2 · 3s)
+                screen: The command exited cleanly with no output.
+                screen: Worked for 1m 6s
+                pty hook-error/timeout matches: 0
+```
 
 ```text
 headless 5 s:  label=headless-5s mode=headless hold=5000 exit=0 signal=null elapsed_ms=16982
@@ -231,7 +256,7 @@ subagent 60 s: label=sub-60s mode=sub hold=60000 exit=0 signal=null elapsed_ms=1
                transcript hook-error/timeout lines: 0
 ```
 
-In the subagent 60 s run the parent session made a second Bash call afterwards to check the file, and that call was held 60 s too (`start 1796564902936` / `end 1796564962944`, `is_error=false`). Every marker file's mtime falls 100 ms to 220 ms after its hook's `end` line, so the command ran after the hold and not beside it. The stream-json transcript carries `hook_started`/`hook_response` events for `SessionStart` hooks only; it shows no event for the `PreToolUse` hook, so a hold leaves no trace there. Every run's stderr was empty. A 60 s hold plus the connect, about 60.01 s in all, was not killed, so the default command-hook timeout that applies with no `timeout` key is longer than 60 s.
+In the subagent 60 s run the parent session made a second Bash call afterwards to check the file, and that call was held 60 s too (`start 1796564902936` / `end 1796564962944`, `is_error=false`). Every marker file's mtime falls 100 ms to 310 ms after its hook's `end` line, so the command ran after the hold and not beside it. The top-level screen shows the hold only as a `running PreToolUse hooks…` status line, then the command's normal result. The stream-json transcript carries `hook_started`/`hook_response` events for `SessionStart` hooks only; it shows no event for the `PreToolUse` hook, so a hold leaves no trace there. Every run's stderr was empty. A 60 s hold plus the connect, about 60.01 s in all, was not killed, so the default command-hook timeout that applies with no `timeout` key is longer than 60 s.
 
 Connect from the hook process: reached
 Connect from a sandboxed Bash-tool script: refused (EPERM connect EPERM xdg/cc/github-gate.sock)
