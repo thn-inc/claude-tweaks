@@ -146,7 +146,8 @@ function apiRead(words, literal, hostFor, key) {
   if (method !== null && method.toUpperCase() !== 'GET') return null;
   const expanded = endpoint.replace(/\{owner\}/g, key.owner).replace(/\{repo\}/g, key.name);
   // gh accepts a full URL as the endpoint and sends it as is.
-  if (/^https?:\/\//i.test(expanded)) return { url: expanded, api: 'rest', detail: 'api' };
+  // gh's own check is case-sensitive: `HTTPS://…` is a path under the API root to it, and so here.
+  if (/^https?:\/\//.test(expanded)) return { url: expanded, api: 'rest', detail: 'api' };
   return { url: `${restBase(hostFor())}/${expanded.replace(/^\//, '')}`, api: 'rest', detail: 'api' };
 }
 
@@ -181,15 +182,19 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
     // in x), so a repeat visit's read replaces the first visit's. A repeat visit with no read drops it when
     // that visit's directory exists (the cd there succeeds, and gh reads that directory's repository, or
     // none), and keeps it when the directory is missing (the cd fails and gh runs where the shell was) or
-    // the walk cannot name it.
+    // the walk cannot name it. A symlink is followed, as cd follows it: a dangling one is missing.
     if (!again) segStart = reads.length;
     let dir = null;
+    const exists = (p) => {
+      const leaf = repoLib.lstatType(p).type;
+      return leaf === 'symlink' ? repoLib.resolveLeaf(p).state === 'resolved' : leaf !== 'missing';
+    };
     const settle = (read) => {
       const had = again && reads.length > segStart;
       if (read) {
         if (had) reads[segStart] = read;
         else reads.push(read);
-      } else if (had && dir !== null && repoLib.lstatType(dir).type !== 'missing') {
+      } else if (had && dir !== null && exists(dir)) {
         reads.splice(segStart, 1);
       }
     };
@@ -219,7 +224,8 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
     if (!repoLib) {
       const store = require('../gh-cache/store');
       const repoResolve = require('../repo-resolve');
-      repoLib = { repoKey: store.repoKey, ghHostIn: repoResolve.ghHostIn, normalizeHost: repoResolve.normalizeHost, lstatType: require('../path-guard').lstatType };
+      const pathGuard = require('../path-guard');
+      repoLib = { repoKey: store.repoKey, ghHostIn: repoResolve.ghHostIn, normalizeHost: repoResolve.normalizeHost, lstatType: pathGuard.lstatType, resolveLeaf: pathGuard.resolveLeaf };
     }
     dir = !lead.unprovable && typeof lead.dir === 'string' && pathImpl.isAbsolute(lead.dir) ? lead.dir : null;
     const keyOf = (spec) => {
@@ -263,33 +269,37 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
 //   - `refused` with reason `budget`: asking stops and the command is denied with the answer's text.
 //   - `go_ahead` with a delay: after the last ask the hook holds once, for the largest delay but never
 //     past `maxHoldMs` counted from the first ask, then runs the command with the answers' notices.
-//   - The asks' own round-trips count toward the ceiling: no ask after the first starts when it could
-//     end past `maxHoldMs` (elapsed + the client's askBoundMs > maxHoldMs; those reads run unasked and
-//     uncounted), so the hook adds at most max(maxHoldMs, one ask's bound): MAX_HOOK_HOLD_MS today.
+//   - The clock starts at entry, so the gate's own work (the socket check and the list) counts toward the
+//     ceiling with the asks' round-trips: no ask after the first starts when it could end past `maxHoldMs`
+//     (elapsed + the client's askBoundMs > maxHoldMs; those reads run unasked and uncounted), and the hold
+//     fills only what is left. The gate's work, asks and hold take at most maxHoldMs (MAX_HOOK_HOLD_MS)
+//     unless the work before the first ask plus that one ask's bound passes it; hook startup is outside it.
 // Fails OPEN: the block is the narrow case, and a wrong deny strands a session while a wrong allow
 // only makes the read GitHub would have served anyway. Any throw (the list, the client, the transport)
 // returns {}. Machine cost: with the gate off (CT_GITHUB_GATE=off) or no socket file, one env read and
 // one lstat decide it before typedReads runs, so a machine with no gate pays no origin `git` read per
 // Bash call; the client is built only once the command holds a typed read.
 // `deps` seams (pre-tool-use.js's run() deps bag, forwarded verbatim): `agent` (the client, default
-// agentClient({ env: ctx.env, platform }); its `askBoundMs`, else agent-ask.js's ASK_BOUND_MS), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
-// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now) and `platform`.
+// agentClient({ env: ctx.env, platform, homedir: ctx.homeDir }); its `askBoundMs`, else agent-ask.js's ASK_BOUND_MS), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
+// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now) and `platform`. The socket path's home, when
+// neither XDG_CONFIG_HOME nor HOME is in ctx.env, is the context's homeDir (docs/hooks.md), never os.homedir().
 function checkGhReadGate(ctx, deps = {}) {
   try {
+    const now = deps.now || Date.now;
+    const startedAt = now();
     const command = ctx && ctx.input && ctx.input.tool_input && ctx.input.tool_input.command;
     if (typeof command !== 'string' || !command) return {};
     const env = ctx.env;
     const platform = deps.platform || process.platform;
+    const homedir = typeof ctx.homeDir === 'function' ? ctx.homeDir : undefined;
     const agentAsk = require('../gh-cache/agent-ask');
-    const gateAbsent = deps.gateAbsent || (() => agentAsk.gateAbsent({ env, platform }));
+    const gateAbsent = deps.gateAbsent || (() => agentAsk.gateAbsent({ env, platform, homedir }));
     if (gateAbsent()) return {};
     const reads = (deps.typedReads || typedReads)(command, { cwd: ctx.cwd, env, platform, homeDir: ctx.homeDir });
     if (!reads.length) return {};
-    const agent = deps.agent || agentAsk.agentClient({ env, platform });
+    const agent = deps.agent || agentAsk.agentClient({ env, platform, homedir });
     const session = typeof ctx.input.session_id === 'string' ? ctx.input.session_id : '';
-    const now = deps.now || Date.now;
     const maxHoldMs = typeof deps.maxHoldMs === 'number' ? deps.maxHoldMs : MAX_HOOK_HOLD_MS;
-    const startedAt = now();
     let delayMs = 0;
     const notices = [];
     // The longest one ask can take (askSync's child kill bound), from the client itself.

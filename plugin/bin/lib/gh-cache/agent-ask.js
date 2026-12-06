@@ -6,10 +6,9 @@
 // askSync runs the ask in a child process (agent-ask-child.js) so a synchronous caller (the
 // PreToolUse hook, a sync getter) can wait; the child starts the ack clock when it writes the ask.
 'use strict';
-const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
-const { defaultTransport, socketPath } = require('./agent-transport');
+const { defaultTransport, socketPath, homeFor } = require('./agent-transport');
 const { lstatType: realLstatType } = require('../path-guard');
 
 const NO_GATE = 'NO_GATE';
@@ -96,9 +95,10 @@ function parseChildStdout(stdout) {
 
 // No agent to ask: the gate is off or the socket file is absent. One env read and one lstat, no
 // spawn, so a caller (the PreToolUse hook) can skip its own work on a machine with no gate.
-function gateAbsent({ env, platform = process.platform, lstatType = realLstatType }) {
+// `homedir` (optional function, the hook context's ctx.homeDir) is the home used when env has no HOME.
+function gateAbsent({ env, platform = process.platform, lstatType = realLstatType, homedir }) {
   if (env.CT_GITHUB_GATE === 'off') return true;
-  const seen = lstatType(socketPath({ env, platform, homedir: () => env.HOME || os.homedir() }));
+  const seen = lstatType(socketPath({ env, platform, homedir: homeFor(env, homedir) }));
   return (seen && typeof seen === 'object' ? seen.type : seen) === 'missing';
 }
 
@@ -113,11 +113,14 @@ function agentClient({
   answerMs = ANSWER_MS,
   lstatType = realLstatType,
   timer = defaultTimer,
+  homedir,
 } = {}) {
   // The child's own bounds match the parent's kill bound (timeout above is derived from the same values).
   const boundsArgv = ['--ack-ms', String(ackMs), '--answer-ms', String(answerMs)];
-  const resolveTransport =() => (transport !== undefined ? transport : defaultTransport({ env, platform }));
-  const noGate = () => gateAbsent({ env, platform, lstatType });
+  const resolveTransport = () => (transport !== undefined ? transport : defaultTransport({ env, platform, homedir }));
+  const noGate = () => gateAbsent({ env, platform, lstatType, homedir });
+  // The child finds the socket from its env alone: with no HOME there, it gets the caller's home as HOME.
+  const childEnv = () => (env.HOME || typeof homedir !== 'function' ? env : { ...env, HOME: homedir() });
   return {
     // The longest one askSync call can take, for a caller that budgets its asks (the PreToolUse hook).
     askBoundMs: askBound(ackMs, answerMs),
@@ -135,7 +138,7 @@ function agentClient({
           timeout: askBound(ackMs, answerMs),
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
-          env,
+          env: childEnv(),
         });
       } catch {
         return NO_ANSWER;
@@ -150,7 +153,7 @@ function agentClient({
           detached: true,
           stdio: ['pipe', 'ignore', 'ignore'],
           windowsHide: true,
-          env,
+          env: childEnv(),
         });
         child.on('error', () => {});
         child.stdin.on('error', () => {});

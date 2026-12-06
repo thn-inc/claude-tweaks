@@ -77,9 +77,15 @@ function connect(netMod, file, message, { onLine, onFail, onEnd }) {
 // Marks a promise handled without changing what an awaiter sees.
 function handled(p) { p.catch(() => {}); return p; }
 
-function defaultTransport({ env = process.env, platform = process.platform, net: netMod = net } = {}) {
+// The home a socket path falls back to without XDG_CONFIG_HOME: env.HOME, else the caller's `homedir` (the hook
+// context's ctx.homeDir), else os.homedir().
+function homeFor(env, homedir) {
+  return () => env.HOME || (typeof homedir === 'function' ? homedir() : os.homedir());
+}
+
+function defaultTransport({ env = process.env, platform = process.platform, net: netMod = net, homedir } = {}) {
   if (env.CT_GITHUB_GATE === 'off') return null;
-  const file = socketPath({ env, platform, homedir: () => env.HOME || os.homedir() });
+  const file = socketPath({ env, platform, homedir: homeFor(env, homedir) });
   return {
     ask(message) {
       let resolveAck, rejectAck, resolveAnswer, rejectAnswer;
@@ -130,4 +136,4 @@ function defaultTransport({ env = process.env, platform = process.platform, net:
   };
 }
 
-module.exports = { socketPath, defaultTransport };
+module.exports = { socketPath, defaultTransport, homeFor };

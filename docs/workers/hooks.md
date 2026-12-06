@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 f93e4edf8de3443d91a05a5f22f0f069a0234cce7b4def81f46cb19e8b85134c
+Source: docs/hooks.md sha256 1dac584a9d122dc385ddcd64c5df90558f31c996d0089a15533f58db1ee0679f
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -60,7 +60,8 @@ A short version written for workers. The long document is the source; follow the
 
 - `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"` denies.
 - Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call.
-- A hold never passes `MAX_HOOK_HOLD_MS`, counted from the first ask, and no ask after the first starts when it could end past it (elapsed plus `ASK_BOUND_MS`).
+- A hold never passes `MAX_HOOK_HOLD_MS`, counted from the gate's entry (its own work counts), and no ask after the first starts when it could end past it (elapsed plus `ASK_BOUND_MS`).
+- Without `XDG_CONFIG_HOME` or `HOME` in `ctx.env`, the socket path's home is `ctx.homeDir`, never `os.homedir()`.
 
 ## Writes from hooks
 

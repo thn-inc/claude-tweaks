@@ -18,6 +18,7 @@ const { GH_READ_GROUPS } = require('../../../plugin/bin/lib/hooks/git-command');
 const { shouldRunFull } = require('../../../plugin/bin/lib/hooks/bash-prefilter');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { initRepo, fixtureGit, cleanGitEnv } = require('../../helpers/git-fixtures');
+const { startAgentProcess, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 
 // The env every read is judged under: the runner's minus the git-location variables (an inherited
 // GIT_DIR would aim the origin read at another repo) and minus the shell's GH_REPO/GH_HOST, which
@@ -124,6 +125,19 @@ test('AC13.1: a segment the walk visits under two cwds is read in the later one,
   assert.deepEqual(reads(`(${cdTo(GADGETS)}); gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
 });
 
+test('AC13.1: a cd into a dangling symlink fails, so the earlier read is kept; a symlink to a directory is followed', { skip: process.platform === 'win32' }, () => {
+  const fs = require('node:fs');
+  const links = scratchDir('ct-ghread-links-', { realpath: true });
+  const dangling = path.join(links, 'dangling');
+  fs.symlinkSync(path.join(links, 'nowhere'), dangling);
+  const toBare = path.join(links, 'to-bare');
+  fs.symlinkSync(BARE, toBare);
+  // bash 3.2 and 5: `cd dangling || true` fails (No such file or directory), so this gh runs in widgets.
+  assert.deepEqual(reads(`${cdTo(dangling)} || true; gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
+  // bash 3.2 and 5: `{ cd to-bare; }` succeeds into bare, which has no origin, so gh reads no repository.
+  assert.deepEqual(reads(`{ ${cdTo(GADGETS)}; }; { ${cdTo(toBare)}; }; gh pr view 5`), []);
+});
+
 test('AC13.1: --hostname wins over GH_HOST, and GH_HOST over the repository key\'s host', () => {
   const env = baseEnv({ GH_HOST: 'other.example.com' });
   assert.deepEqual(reads('gh api --hostname ghe.example.com repos/o/r', { env }), [{ url: 'https://ghe.example.com/api/v3/repos/o/r', api: 'rest', detail: 'api' }]);
@@ -139,6 +153,8 @@ test('AC13.1: a host-qualified -R keeps its own host over GH_HOST; a bare -R tak
 
 test('AC13.1: gh api with an absolute https endpoint uses it as is, and a non-literal endpoint is no read', () => {
   assert.deepEqual(reads('gh api https://api.github.com/user'), [{ url: 'https://api.github.com/user', api: 'rest', detail: 'api' }]);
+  // gh's absolute-URL check is case-sensitive: an upper-case scheme is a path under the API root to it.
+  assert.deepEqual(reads('gh api HTTPS://api.github.com/user'), [{ url: 'https://api.github.com/HTTPS://api.github.com/user', api: 'rest', detail: 'api' }]);
   assert.deepEqual(reads('gh api "$EP"'), []);
   assert.deepEqual(reads('gh api repos/$O/r'), []);
 });
@@ -225,8 +241,19 @@ test('AC16.3: MAX_HOOK_HOLD_MS equals the value docs/hooks.md records, and the d
   }
   assert.match(section, /^Connect from the hook process: (reached|refused)\b.*$/m);
   assert.match(section, /^Connect from a sandboxed Bash-tool script: (reached|refused)\b.*$/m);
-  // The win32 line holds a measured result, never the pending marker.
-  assert.match(section, /^Connect from Node on win32: (reached|refused\b.*)$/m);
+  // The win32 line holds a result (reached, refused or not measured, the last two with their cause), never the pending marker.
+  assert.match(section, WIN32_REACH_LINE);
+});
+
+// The AC16.3 win32 line's grammar, checked on its own so a widened pattern cannot start admitting the pending marker.
+const WIN32_REACH_LINE = /^Connect from Node on win32: (reached|refused \(.+\)|not measured \(.+\))$/m;
+test('AC16.3: the win32 reach line accepts reached, refused (…) and not measured (…), and rejects the pending marker', () => {
+  for (const ok of ['reached', 'refused (EPERM connect)', 'not measured (listen failed with EACCES; no connect was tried)']) {
+    assert.match(`Connect from Node on win32: ${ok}`, WIN32_REACH_LINE, ok);
+  }
+  for (const bad of ['measured in Task 9', 'not measured', 'refused', 'pending (measured in Task 9)']) {
+    assert.doesNotMatch(`Connect from Node on win32: ${bad}`, WIN32_REACH_LINE, bad);
+  }
 });
 
 // ---- checkGhReadGate ----
@@ -353,6 +380,35 @@ test('Ruling 5: at exactly maxHoldMs minus one ask\'s bound the next read is sti
   assert.equal(agent.asks.length, 2);
   assert.deepEqual(result, { deny: wire.readAnswerRefused.text });
   assert.deepEqual(sleeps, []);
+});
+
+test('Ruling 24: the clock starts at entry, so the socket check and the list count toward maxHoldMs', () => {
+  let t = 1000;
+  const viaGateAbsent = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50, now: () => t, gateAbsent: () => { t += 30; return false; } });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), viaGateAbsent.deps), { notice: SLOWED.notice });
+  assert.deepEqual(viaGateAbsent.sleeps, [20], 'the 30 ms the socket check took came off the hold');
+  t = 1000;
+  const viaList = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50, now: () => t, typedReads: () => { t += 45; return [{ url: ISSUE_5, api: 'graphql', detail: 'issue view' }]; } });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), viaList.deps), { notice: SLOWED.notice });
+  assert.deepEqual(viaList.sleeps, [5], 'the 45 ms the list took came off the hold');
+});
+
+// Minor 5: the socket path's home comes from the hook context (ctx.homeDir) when the env has no HOME, never from
+// os.homedir(). The agent runs in a child process (askSync's spawnSync blocks this one) at {home}/.config/cc;
+// this process's own HOME points at an empty dir, so a fallback to os.homedir() finds no socket and allows.
+test('Minor 5: with HOME unset, the gate finds the agent under ctx.homeDir', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
+  const home = agentTempDir();
+  const agent = await startAgentProcess({ dir: path.join(home, '.config'), verdict: { ack: true, answer: wire.readAnswerRefused } });
+  t.after(async () => { await agent.close(); require('node:fs').rmSync(home, { recursive: true, force: true }); });
+  const savedHome = process.env.HOME;
+  process.env.HOME = scratchDir('ct-ghread-nohome-');
+  t.after(() => { if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome; });
+  const env = { ...ENV };
+  for (const k of ['HOME', 'XDG_CONFIG_HOME', 'CT_GITHUB_GATE']) delete env[k];
+  const ctx = { ...gateCtx('gh issue view 5', { env }), homeDir: () => home };
+  // The default gateAbsent and agent client, which are what read the home; the list is stubbed.
+  const deps = { sleepSync: () => {}, typedReads: () => [{ url: ISSUE_5, api: 'graphql', detail: 'issue view' }] };
+  assert.deepEqual(checkGhReadGate(ctx, deps), { deny: wire.readAnswerRefused.text });
 });
 
 test('ASK_BOUND_MS and a default client\'s askBoundMs are the askSync child\'s kill bound', () => {
