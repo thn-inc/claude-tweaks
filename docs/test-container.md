@@ -122,7 +122,7 @@ The build and cache steps live once, in the composite action `.github/actions/te
 
 Two places save the entry because of how GitHub Actions scopes caches: an entry saved by a pull request's run is readable only by that pull request, while an entry saved on main is readable by every pull request based on main. Without `test-image.yml`, every new pull request would build the image before its shards could start. With it, a pull request that does not change `tools/test-container/` has the same hash as main, finds main's entry in `build-image`, and builds nothing. A pull request that does change `tools/test-container/` has a new hash, misses, and builds and saves its own image in its own `build-image` job.
 
-`test-image.yml` has no path filter on purpose (on a hit it looks the entry up and ends, and after a cache eviction the next push to main saves the image again) and never cancels a build in progress, because a cancelled build saves nothing. It can first run only after the change that adds it is merged; until then a pull request's `build-image` builds and saves under its own ref. The check after that merge: the first run on main shows a cache miss and a save, and the next new pull request's `build-image` shows a hit and no build.
+`test-image.yml` has no path filter on purpose (on a hit it looks the entry up and ends, and after a cache eviction the next push to main saves the image again) and never cancels a build in progress, because a cancelled build saves nothing. It triggers only on main, so before the change that adds it was merged it was run on a throwaway branch instead (see "`test-image.yml` on a runner, before the merge" under Live checks): a miss, a build and a save, then a hit on the next push. What that could not show is a pull request reading the entry saved on main; until main holds one, a pull request's `build-image` builds and saves under its own ref. The check after the merge: the first run on main shows a cache miss and a save, and the next new pull request's `build-image` shows a hit and no build.
 
 Unchanged by this work: `test-impact-map.yml` still runs the whole suite on x86 Ubuntu on every push to main, and `windows-regression.yml` and `macos-release-check.yml` are as they were.
 
@@ -385,3 +385,22 @@ From a linked worktree, Docker Desktop on arm64, Docker client forwarding standa
 - `node tools/test-container.js run tests/statusline.test.js` exited 0 (211 pass, 0 fail inside the container) and printed the two `image` lines on standard error (`image      built from this worktree's tools/test-container/ ({hash}), 5.6s`, then `image      {hash} removed`). Straight afterwards `docker images ct-tests-run` listed nothing and `docker ps -a` showed no container of the run.
 - A fixture test that writes a file beside itself failed under `run` (exit 1) with `EROFS: read-only file system, open '<worktree>/tests/zz-probe-6645-x'`, and passed in a direct host run (`node --test`). The fixture was deleted afterwards.
 - `SIGKILL` of the `run` process during a run (the Docker client was never signalled): the container was gone 751 ms later, and no `run-tests.js` process was left on the host. The image tagged `ct-tests-run:{hash}-{pid}` stayed until the next `run`, which removed it in its stale-image step. (Host `ps` cannot see container processes on Docker Desktop, so the container's disappearance is the evidence, not the host process list.)
+
+### CI inside the image, on this change
+
+Pull request #6687, workflow `test.yml`, all on `ubuntu-24.04-arm`:
+
+- Run 47582146618 (first green run, a cold cache for a changed image): `build-image` built and saved the image in 91 s; the four shards and `test` passed.
+- Run 47583745049 (a push that changed nothing under `tools/test-container/`): `build-image` printed `Cache hit for: test-image-66fb8e4a…` and built nothing (3 s). Every shard printed `Cache restored from key: test-image-66fb8e4a…`, `Loaded image: ct-tests-ci:66fb8e4a…` and `image      66fb8e4a… loaded, not built`. In one shard the restore took 2 s, `docker load` 10 s and the tests 89 s. The `test` job's merged log ended with one summary, `# tests 41924`, `# pass 41897`, `# fail 0`, `# skipped 27`, equal to the sum of the four shard summaries (11310 + 10942 + 9452 + 10220 tests).
+- Run 47586097822 (the final image, after the comment-only Dockerfile edits): `build-image` printed `Cache not found` for `test-image-ac2698f4…`, built, and printed `Cache saved`; every shard printed `loaded, not built`; `test` ended `# tests 41926`, `# pass 41899`, `# fail 0`, `# skipped 27`.
+
+The saved image is about 116 MB in the cache (the repository limit is 10 GB), and restoring and loading it (about 12 s) is faster than building it (91 s).
+
+### `test-image.yml` on a runner, before the merge
+
+`test-image.yml` triggers only on a push to main, and GitHub dispatches only workflows that already exist on the default branch, so it was run from a throwaway branch (`ci-probe/6645-clean`, since deleted) whose tip differed from this change only by `ci-probe/**` added to the workflow's `push.branches`. The probe commits were made on a temporary index, so the feature branch never carried the widened trigger.
+
+- Run 47587129738 (first push): success in 2 min 16 s. `Cache not found for input keys: test-image-ac2698f4…`, although the pull request's own ref held an entry under the same key at that moment, which is the ref scoping described above; then the build, and `Cache saved with key: test-image-ac2698f4…`.
+- Run 47587373194 (a second, empty commit pushed to the same branch): success in 6 s. `Cache hit for: test-image-ac2698f4…`; no build and no save.
+
+Not shown by the probe: a pull request reading the entry that a run on main saved. The probe branch's cache entry was deleted with the branch.
