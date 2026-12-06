@@ -5,10 +5,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { run, parseArgs } = require('../../../plugin/bin/pr-checks');
 const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify');
 const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { cleanGitEnv } = require('../../helpers/git-fixtures');
 const { startAgent, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 
@@ -1373,8 +1375,6 @@ test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false o
   const { main, runDir } = fixture({ pr: { number: 7 } });
   // The default getter keys the cache on the checkout's origin; the fake .git has none, so give it one.
   // cleanGitEnv: an inherited GIT_DIR/GIT_WORK_TREE would init and add the remote to another repository.
-  const { execFileSync } = require('child_process');
-  const { cleanGitEnv } = require('../../helpers/git-fixtures');
   fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
   execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });

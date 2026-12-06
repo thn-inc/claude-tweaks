@@ -2670,7 +2670,7 @@ function run(ctx, deps = {}) {
   const decided = out.json && out.json.hookSpecificOutput && out.json.hookSpecificOutput.permissionDecision;
   if (!decided && ctx.input && ctx.input.tool_name === 'Bash') {
     let readGate = {};
-    try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, deps) || {}; } catch { readGate = {}; }
+    try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, deps) || {}; } catch { /* costs only this gate: readGate stays {} */ }
     if (typeof readGate.deny === 'string') {
       const deny = denyResult(readGate.deny);
       // Merged, not replaced: no gate decided (permissionDecision is unset), but out.json may still carry other

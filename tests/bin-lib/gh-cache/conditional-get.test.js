@@ -585,7 +585,6 @@ test('askTimeoutMs (a number or a function of the time left) is passed to the sy
   const seen = [];
   const agent = { askSync: (ask, opts) => { seen.push(opts); return 'NO_GATE'; }, ask: async (ask, opts) => { seen.push(opts); return 'NO_GATE'; }, reportDetached() {} };
   const anyRun = () => ok('W/"i"', '{"n":1}');
-  const run = anyRun;
   const none = agentGetter(agent).g;
   none.get(ISSUE, anyRun);
   assert.deepEqual(seen, [undefined]);
@@ -596,7 +595,7 @@ test('askTimeoutMs (a number or a function of the time left) is passed to the sy
   fn.get(ISSUE, anyRun);
   left = 40;
   fn.get(ISSUE, anyRun);
-  await fn.getAsync(ISSUE, run).catch(() => {});
+  await fn.getAsync(ISSUE, anyRun).catch(() => {});
   assert.deepEqual(seen, [{ timeoutMs: 1234 }, { timeoutMs: 900 }, { timeoutMs: 40 }, undefined], 'the async ask is never bounded');
 });
 

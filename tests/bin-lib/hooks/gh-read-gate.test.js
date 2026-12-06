@@ -8,6 +8,7 @@
 // tests/hooks-gh-read-gate.test.js).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { typedReads, checkGhReadGate, MAX_HOOK_HOLD_MS, TYPED_READS } = require('../../../plugin/bin/lib/hooks/gh-read-gate');
@@ -126,7 +127,6 @@ test('AC13.1: a segment the walk visits under two cwds is read in the later one,
 });
 
 test('AC13.1: a cd into a dangling symlink fails, so the earlier read is kept; a symlink to a directory is followed', { skip: process.platform === 'win32' }, () => {
-  const fs = require('node:fs');
   const links = scratchDir('ct-ghread-links-', { realpath: true });
   const dangling = path.join(links, 'dangling');
   fs.symlinkSync(path.join(links, 'nowhere'), dangling);
@@ -399,7 +399,7 @@ test('the clock starts at entry, so the socket check and the list count toward m
 test('with HOME unset, the gate finds the agent under ctx.homeDir', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
   const home = agentTempDir();
   const agent = await startAgentProcess({ dir: path.join(home, '.config'), verdict: { ack: true, answer: wire.readAnswerRefused } });
-  t.after(async () => { await agent.close(); require('node:fs').rmSync(home, { recursive: true, force: true }); });
+  t.after(async () => { await agent.close(); fs.rmSync(home, { recursive: true, force: true }); });
   const savedHome = process.env.HOME;
   process.env.HOME = scratchDir('ct-ghread-nohome-');
   t.after(() => { if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome; });

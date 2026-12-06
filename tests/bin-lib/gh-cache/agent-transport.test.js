@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { socketPath, defaultTransport } = require('../../../plugin/bin/lib/gh-cache/agent-transport');
 const { startAgent, tempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
@@ -146,5 +147,5 @@ test('CT_GITHUB_GATE=off returns a null transport', () => {
 });
 
 test('startAgent refuses a dir whose socket path is over the Unix-socket limit, with a clear message', async () => {
-  await assert.rejects(startAgent({ dir: path.join(require('os').tmpdir(), 'x'.repeat(120)) }), /Unix-socket limit/);
+  await assert.rejects(startAgent({ dir: path.join(os.tmpdir(), 'x'.repeat(120)) }), /Unix-socket limit/);
 });

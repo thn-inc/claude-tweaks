@@ -45,7 +45,8 @@ function wireFixture() {
     }
     return v;
   };
-  return strip(JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'fixtures', 'github-read-wire.json'), 'utf8')));
+  const fixturePath = require('path').join(__dirname, '..', 'fixtures', 'github-read-wire.json');
+  return strip(JSON.parse(require('fs').readFileSync(fixturePath, 'utf8')));
 }
 
 module.exports = { isolateGhCache, isolateGhCacheForFile, wireFixture };
