@@ -153,7 +153,7 @@ test('a file process whose run folder is gone creates nothing', { skip: SKIP }, 
   assert.equal(fs.existsSync(runDir), false, 'the removed run folder is not recreated');
 });
 
-test('a test file reached through a symlinked directory is still its file process',{ skip: SKIP }, (t) => {
+test('a test file reached through a symlinked directory is still its file process', { skip: SKIP }, (t) => {
   const d = tmp(t);
   const realDir = path.join(d, 'real');
   fs.mkdirSync(realDir);

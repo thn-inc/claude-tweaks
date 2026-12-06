@@ -431,7 +431,35 @@ test('counter on: a child run that throws before collect still removes the count
   }
 });
 
-test('a throwing readLines fails open to quick', async () => {
+test('counter on: the slot hold\'s beforeRelease (the signal teardown) removes the active counter run folder', POSIX, async () => {
+  const fx = makeFixture();
+  const privateTmp = fs.mkdtempSync(path.join(fx.dir, 'tmp-'));
+  const savedTmp = process.env.TMPDIR;
+  process.env.TMPDIR = privateTmp;
+  try {
+    const costFolders = () => fs.readdirSync(privateTmp).filter((n) => n.startsWith('ct-cost-'));
+    let captured = null;
+    const seen = { during: null, afterTeardown: null };
+    const spawnImpl = (command, opts) => {
+      // a signal arrives while the counted child runs: the hold's handler calls beforeRelease first
+      seen.during = costFolders().length;
+      captured();
+      seen.afterTeardown = costFolders().length;
+      return cp.spawn(command, { ...opts, stdio: 'ignore' });
+    };
+    const deps = countedDeps(fx, [], spawnImpl);
+    deps.holdSlot = (o) => { captured = o.beforeRelease; return realDeps.holdSlot(o); };
+    await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps });
+    assert.equal(seen.during, 1, 'a counted run folder exists while the child runs');
+    assert.equal(seen.afterTeardown, 0, 'the teardown removed it');
+    assert.deepEqual(costFolders(), []);
+  } finally {
+    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+    cleanup(fx);
+  }
+});
+
+test('a throwing readLines fails open to quick',async () => {
   const fx = makeFixture();
   try {
     const out = [];

@@ -11,9 +11,13 @@
 // processes started outside a test file's own process tree are counted at run level only. A
 // user-set GIT_TRACE2_EVENT is never overridden: git starts and every figure derived from them are null.
 //
-// Interrupting verify.js itself (SIGINT/SIGTERM): the signal teardown calls removeActiveRuns, which removes
-// every run folder this process started and has not finished, so none waits for the 24 h sweep (a SIGKILL
-// still does). A late descendant cannot recreate a removed folder: the preload makes folders non-recursively.
+// Interrupting verify.js or test-run (SIGINT/SIGTERM/SIGHUP): the slot hold's signal teardown calls
+// removeActiveRuns, which removes every run folder this process started and has not finished. That holds
+// only while a hold installed a handler: with no hold (holdSlot returned null: an inherited
+// CT_TEST_SUITE_SLOT_HELD=1) or a bounded wait that timed out, a signal leaves the folder for the 24 h
+// sweep, as a SIGKILL does. The test-run wiring is tested through its injected holdSlot; verify.js's
+// (beforeRelease: killAndClean) has no test seam and is checked by reading only. A late descendant cannot
+// recreate a removed folder: the preload makes folders non-recursively.
 //
 // POSIX-only in practice: measure.prepare reports unavailable on win32, so this is never started there.
 

@@ -368,7 +368,7 @@ test('git starts are read from the folder each line names, so a reused pid does 
   assert.deepEqual(pf, { 'a.js': 3, 'b.js': 2 });
 });
 
-test('perFile keeps the 10 highest cpuMs',{ skip: SKIP }, (t) => {
+test('perFile keeps the 10 highest cpuMs', { skip: SKIP }, (t) => {
   const lines = [];
   for (let i = 0; i < 12; i++) lines.push({ pid: 100 + i, ppid: 1, cpuMs: i * 10, file: `/repo/t${i}.test.js`, own: true });
   const res = finishRun(synthetic(t, lines));
