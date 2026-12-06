@@ -1064,35 +1064,43 @@ test('setup over the stub builds, starts and records built-and-started, and prin
   }
 });
 
-let twoSetups = null;
-// Both children start in the same tick over one docker log; the one that takes the lock hangs 1500 ms in its build.
-function twoSetupRun() {
-  if (twoSetups) return twoSetups;
-  twoSetups = (async () => {
-    const fake = writeFakeDockerDir();
-    try {
-      const fx = setupFixture();
-      const env = { FAKE_BUILD_HANG_MS: '1500' };
-      const a = startSetup(fake, fx, env);
-      const b = startSetup(fake, fx, env);
-      const results = await Promise.all([a.done, b.done]);
-      return { results, builds: dockerArgvs(fx).filter((x) => x[0] === 'build').length, fx };
-    } finally {
-      fake.remove();
-    }
-  })();
-  return twoSetups;
+// The first child's fake build stays alive until the wait file exists; its pid file is the handshake that the
+// first child holds the lock with its build under way. Only then does the second child start.
+async function twoSetupRun() {
+  const fake = writeFakeDockerDir();
+  let first = null;
+  let buildPid = null;
+  try {
+    const fx = setupFixture();
+    const waitFile = path.join(fx.out, 'build.go');
+    first = startSetup(fake, fx, { FAKE_BUILD_PID: fx.buildPid, FAKE_BUILD_WAIT_FILE: waitFile });
+    buildPid = await waitFor(() => readPidFile(fx.buildPid), 20000);
+    assert.ok(buildPid, 'the first build never started');
+    const second = await startSetup(fake, fx).done;
+    fs.writeFileSync(waitFile, 'go');
+    const firstResult = await first.done;
+    return {
+      first: firstResult, second, builds: dockerArgvs(fx).filter((x) => x[0] === 'build').length,
+      result: readState(fx.sd).setup.result,
+    };
+  } finally {
+    if (first) killQuietly(first.child.pid);
+    if (buildPid) killQuietly(buildPid);
+    fake.remove();
+  }
 }
 
-test('AC4.1: two setup processes started together: exactly one builds', { skip: STUB_SKIP }, async () => {
-  const { builds } = await twoSetupRun();
-  assert.strictEqual(builds, 1);
+test('AC4.1: two setup processes: while one builds, exactly one builds', { skip: STUB_SKIP }, async () => {
+  const r = await twoSetupRun();
+  assert.strictEqual(r.builds, 1);
+  assert.strictEqual(r.first.code, 0, r.first.stderr);
+  assert.strictEqual(r.result, 'built-and-started');
 });
 
-test('AC4.2: two setup processes started together: the other exits 0 without building', { skip: STUB_SKIP }, async () => {
-  const { results } = await twoSetupRun();
-  assert.deepStrictEqual(results.map((r) => r.code), [0, 0]);
-  assert.deepStrictEqual(results.map((r) => r.stdout + r.stderr), ['', '']);
+test('AC4.2: two setup processes: the other exits 0 without building and prints nothing', { skip: STUB_SKIP }, async () => {
+  const r = await twoSetupRun();
+  assert.deepStrictEqual({ code: r.second.code, out: r.second.stdout + r.second.stderr }, { code: 0, out: '' });
+  assert.strictEqual(r.builds, 1);
 });
 
 test('a real SIGTERM during the build ends the build, writes nothing more, removes the lock and exits 143', { skip: STUB_SKIP }, async () => {
