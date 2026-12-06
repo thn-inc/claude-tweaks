@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const MOD = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'console', 'item-resolution');
-const { CONSOLE_LOCK, REWRITE_FROM, REWRITE_ONLY_IN, rewriteItemResolution } = require(MOD);
+const { CONSOLE_LOCK, REWRITE_FROM, REWRITE_ONLY_IN, REWRITE_TARGETS, CARRY_REWRITE_FROM, DISMISSED_RESOLUTION, DISMISS_REWRITE_FROM, DISMISS_ID_PREFIX, DISMISS_REASON, rewriteItemResolution } = require(MOD);
 const { SECTIONS } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'console', 'resolve'));
 
 const AT = '2026-10-25T12:00:00.000Z';
@@ -151,4 +151,80 @@ test('#4636: an approve item outside Reference repairs is refused for pending an
   assert.strictEqual(r.status, 'refused');
   assert.match(r.why, /section Skill updates, not rewritable to pending \(only a Reference repairs item\)/);
   assert.strictEqual(fs.readFileSync(consolePath, 'utf8'), bytes);
+});
+
+const DD = (over = {}) => {
+  const stored = STORED();
+  stored.items[0] = { id: 'design-decision-3.md', section: 'Pending review', resolution: 'pending', reason: 'design-decision-human-remedy', ...over };
+  return stored;
+};
+const dismiss = (consolePath, over = {}) => call(consolePath, { id: 'design-decision-3.md', resolution: 'dismissed', reason: 'no-record-needed', ...over });
+
+test('AC9.1: a pending design-decision-3.md rewrites to dismissed with reason no-record-needed', () => {
+  const consolePath = consoleFile(DD());
+  const r = dismiss(consolePath);
+  assert.strictEqual(r.status, 'rewrote');
+  assert.strictEqual(r.from, 'pending');
+  const item = JSON.parse(fs.readFileSync(consolePath, 'utf8')).items[0];
+  assert.strictEqual(item.resolution, 'dismissed');
+  assert.strictEqual(item.reason, 'no-record-needed');
+  assert.strictEqual(item.rewrittenFrom, 'pending');
+  assert.strictEqual(item.rewrittenAt, AT);
+});
+
+test('AC9.2: dismissed is refused for every other prefix, by the prefix guard alone', () => {
+  for (const id of ['polish-suggestion-1.md', 'visual-review-1.md', 'sdd-ruling-1.md', 'plan-citation-1.md', 'wrap-up-reference-1.md', 'leftover-1.md', 'xdesign-decision-1.md', 'design-decision']) {
+    const consolePath = consoleFile(DD({ id }));
+    const bytes = fs.readFileSync(consolePath, 'utf8');
+    const r = dismiss(consolePath, { id });
+    assert.strictEqual(r.status, 'refused', id);
+    assert.match(r.why, new RegExp(`item ${id} is not a design-decision-\\* item, not rewritable to dismissed \\(only a design-decision-\\* item\\)`), id);
+    assert.strictEqual(fs.readFileSync(consolePath, 'utf8'), bytes, id);
+  }
+});
+
+test('#6749: a design-decision item that is not pending is refused by the from-check alone', () => {
+  const consolePath = consoleFile(DD({ resolution: 'apply' }));
+  const bytes = fs.readFileSync(consolePath, 'utf8');
+  const r = dismiss(consolePath);
+  assert.strictEqual(r.status, 'refused');
+  assert.match(r.why, /item design-decision-3\.md is apply, not rewritable to dismissed \(only pending → dismissed\)/);
+  assert.strictEqual(fs.readFileSync(consolePath, 'utf8'), bytes);
+});
+
+test('#6749: a dismissed rewrite takes only reason no-record-needed; any other reason is refused and the file is unchanged', () => {
+  assert.strictEqual(DISMISS_REASON, 'no-record-needed');
+  const consolePath = consoleFile(DD());
+  const bytes = fs.readFileSync(consolePath, 'utf8');
+  const r = dismiss(consolePath, { reason: 'other' });
+  assert.strictEqual(r.status, 'refused');
+  assert.strictEqual(r.why, 'a dismissed rewrite takes only reason no-record-needed');
+  assert.strictEqual(fs.readFileSync(consolePath, 'utf8'), bytes);
+});
+
+test('#6749: the dismissed guards also refuse an already-dismissed item (no unchanged success for a refused call)', () => {
+  const other = consoleFile(DD({ id: 'sdd-ruling-1.md', resolution: 'dismissed' }));
+  const otherBytes = fs.readFileSync(other, 'utf8');
+  const a = dismiss(other, { id: 'sdd-ruling-1.md' });
+  assert.strictEqual(a.status, 'refused');
+  assert.match(a.why, /not a design-decision-\* item/);
+  assert.strictEqual(fs.readFileSync(other, 'utf8'), otherBytes);
+  const dd = consoleFile(DD({ resolution: 'dismissed' }));
+  const ddBytes = fs.readFileSync(dd, 'utf8');
+  const b = dismiss(dd, { reason: 'other' });
+  assert.strictEqual(b.status, 'refused');
+  assert.strictEqual(b.why, 'a dismissed rewrite takes only reason no-record-needed');
+  assert.strictEqual(fs.readFileSync(dd, 'utf8'), ddBytes);
+  assert.strictEqual(dismiss(dd).status, 'unchanged');
+});
+
+test('#6749: REWRITE_FROM, REWRITE_ONLY_IN and CARRY_REWRITE_FROM are unchanged; REWRITE_TARGETS adds dismissed', () => {
+  assert.deepStrictEqual(REWRITE_FROM, { 'keep-staged': ['apply'], pending: ['approve'] });
+  assert.deepStrictEqual(REWRITE_ONLY_IN, { pending: 'Reference repairs' });
+  assert.deepStrictEqual(CARRY_REWRITE_FROM, ['apply', 'approve', 'filed']);
+  assert.deepStrictEqual(REWRITE_TARGETS, ['keep-staged', 'pending', 'carried', 'dismissed']);
+  assert.strictEqual(DISMISSED_RESOLUTION, 'dismissed');
+  assert.deepStrictEqual(DISMISS_REWRITE_FROM, ['pending']);
+  assert.ok(Object.isFrozen(DISMISS_REWRITE_FROM));
+  assert.strictEqual(DISMISS_ID_PREFIX, 'design-decision-');
 });

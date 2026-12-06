@@ -554,12 +554,17 @@ function parseStatus(out) {
 
 function readWorktreeState(ctx) {
   const { deps } = ctx;
-  if (!deps.exists(ctx.worktreePath)) return { exists: false, worktreeDirty: [], worktreeBranch: null };
+  if (!deps.exists(ctx.worktreePath)) return { exists: false, worktreeDirty: [], worktreeBranch: null, worktreeHeadSha: null };
   const out = read('git status (stalled worktree)', () => deps.git([
     '-C', ctx.worktreePath, '--no-optional-locks', 'status', '--porcelain', '-b', '-z',
   ]));
   const parsed = parseStatus(out);
-  return { exists: true, worktreeDirty: parsed.dirty, worktreeBranch: parsed.branch };
+  // #4755: the worktree's own HEAD, compared by the verdict to the PR's headRefOid.
+  const headSha = read('git rev-parse HEAD (stalled worktree)', () => nonEmptyString(String(deps.git([
+    '-C', ctx.worktreePath, '--no-optional-locks', 'rev-parse', '--verify', '--end-of-options', 'HEAD',
+  ])).trim()));
+  if (headSha === null) throw new Exit(4, 'git rev-parse HEAD (stalled worktree): output was empty');
+  return { exists: true, worktreeDirty: parsed.dirty, worktreeBranch: parsed.branch, worktreeHeadSha: headSha };
 }
 
 // A reaped worktree is recreated from the local head branch when one exists: its tip, and where else
@@ -674,6 +679,7 @@ function runVerdict(ctx) {
     worktreePath: ctx.worktreePath,
     worktreeDirty: wt.worktreeDirty,
     worktreeBranch: wt.worktreeBranch,
+    worktreeHeadSha: wt.worktreeHeadSha,
     issueState: record.issueState,
     openBlockers,
     localBranchSha: local.localBranchSha,
