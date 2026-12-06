@@ -75,8 +75,9 @@ function runEntryFor(check, extra = null) {
     wallMs: check.ci ? attemptMs : (check.durationMs || 0) + attemptMs,
     cpuUserMs: usable ? usable.cpuUserMs : null,
     cpuSystemMs: usable ? usable.cpuSystemMs : null,
-    processStarts: null,
+    processStarts: usable && usable.processStarts !== undefined ? usable.processStarts : null,
     exitCode,
+    ...(usable && usable.perFile ? { perFile: usable.perFile } : {}),
     ...(extra || {}),
   };
 }

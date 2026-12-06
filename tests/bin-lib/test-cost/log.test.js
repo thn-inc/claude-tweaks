@@ -304,6 +304,28 @@ test('runEntryFor spreads extra fields after the fixed ones; null extra changes 
   assert.equal(e.scope, 'full');
 });
 
+test('runEntryFor carries the cost\'s processStarts and perFile; omits perFile when the cost has none', () => {
+  const perFile = [{ file: 'a.test.js', cpuMs: 5, processStarts: 3 }];
+  const counted = runEntryFor({ ...CHECK, cost: { cpuUserMs: 700, cpuSystemMs: 30, processStarts: 9, perFile } });
+  assert.equal(counted.processStarts, 9);
+  assert.deepEqual(counted.perFile, perFile);
+  assert.deepEqual(Object.keys(counted).slice(-2), ['exitCode', 'perFile']);
+  const nulled = runEntryFor({ ...CHECK, cost: { cpuUserMs: 700, cpuSystemMs: 30, processStarts: null } });
+  assert.equal(nulled.processStarts, null);
+  assert.equal('perFile' in nulled, false);
+  const unavailable = runEntryFor({ ...CHECK, cost: { unavailable: 'killed' } });
+  assert.equal(unavailable.processStarts, null);
+  assert.equal('perFile' in unavailable, false);
+});
+
+test('runEntryFor: a CI-answered check sums the attempts\' processStarts only when each has one, and drops perFile', () => {
+  const att = (n) => ({ file: 'a', exitCode: 0, durationMs: 1, cost: { cpuUserMs: 1, cpuSystemMs: 1, processStarts: n, perFile: [{ file: 'a', cpuMs: 1, processStarts: n }] } });
+  const e = runEntryFor({ ...CHECK, ci: { runId: 1 }, retryAttempts: [att(2), att(3)] });
+  assert.equal(e.processStarts, 5);
+  assert.equal('perFile' in e, false);
+  assert.equal(runEntryFor({ ...CHECK, ci: { runId: 1 }, retryAttempts: [att(2), att(null)] }).processStarts, null);
+});
+
 test('runEntryFor: a non-CI check\'s wallMs is its durationMs plus every attempt\'s, exactly', () => {
   const e = runEntryFor({
     ...CHECK,

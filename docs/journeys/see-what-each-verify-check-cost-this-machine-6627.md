@@ -2,6 +2,8 @@
 files:
   - plugin/bin/lib/test-cost/measure.js
   - plugin/bin/lib/test-cost/log.js
+  - plugin/bin/lib/test-cost/process-starts.js
+  - plugin/bin/lib/test-cost/preload.js
   - plugin/bin/lib/verify/run.js
   - plugin/bin/lib/verify/flaky.js
   - plugin/bin/lib/verify/report.js
@@ -36,7 +38,7 @@ files:
 - **Action:** Open the report a later tool or a reviewer reads.
 - **Should feel:** Additive. Every key that was there before is unchanged.
 - **Should understand:**
-  - Each non-skipped check has `cost`: `{ "cpuUserMs", "cpuSystemMs" }`, or `{ "unavailable": "no POSIX shell" | "killed" | "unreadable" | "spawn failed" }`, or `null` for a check whose verdict came from CI. A skipped check's entry has no `cost` key.
+  - Each non-skipped check has `cost`: `{ "cpuUserMs", "cpuSystemMs", "processStarts" }` (`processStarts` is `null` when the process-start counter is off, and a `perFile` list of the costliest test files is added when the counter found them), or `{ "unavailable": "no POSIX shell" | "killed" | "unreadable" | "spawn failed" }`, or `null` for a check whose verdict came from CI. A skipped check's entry has no `cost` key.
   - A flaky-retried check's cost is the sum of its first run and every local retry.
   - The top-level `testRuns: { declared, uncoveredChecks }` says whether `.claude-tweaks/verify-scope.json` declares `testRuns` (`true`, `false` for declined, `null` for absent) and which `checks.tests` checks start with no declared `run`. Since #6626 it reads the validated declaration and judges coverage with the test-runs matcher; a malformed `testRuns` stops a `--scope` run with exit 2 before any report is written (`declare-a-repositorys-test-runs-6626.md`).
   - On Windows every check is `{ "unavailable": "no POSIX shell" }`: the check's command is never rewrapped there, because the measurement must not change which shell reads it.
@@ -49,7 +51,7 @@ files:
 - **Action:** Look at today's file after a run.
 - **Should feel:** Quiet bookkeeping. One JSON line per locally run check, shared by every worktree of the repository.
 - **Should understand:**
-  - Each line carries `v: 1`, `at`, `tool: "verify"`, `event: "run"`, `worktree`, `check`, `command` (cut at 300 characters), `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts: null` and `exitCode`. Lines stay under 4 KB.
+  - Each line carries `v: 1`, `at`, `tool: "verify"`, `event: "run"`, `worktree`, `check`, `command` (cut at 300 characters), `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts` (null when the process-start counter did not run) and `exitCode`. Lines stay under 4 KB.
   - A CI-answered check writes a line only when a local retry ran for it, carrying that retry's cost; its report entry stays `cost: null`.
   - Day files and notice files older than 30 days (by the date in the file name) are deleted when a new day's file starts.
   - Outside a git repository nothing is logged and nothing fails.
@@ -68,6 +70,7 @@ files:
   - A check stopping or hanging after a status in the 145–150 range (stop and continue signals are never re-raised).
 
 ## Origin
+- Updated during build of #6628 (`cost` and the cost-log line carry `processStarts`, and `perFile` when found; the process-start counter ships switched off, so both read `null`/absent until `COUNTER_ENABLED` is flipped after a quiet-machine overhead measurement).
 - Updated during build of #6626 (the report's `testRuns` block now reads the validated key).
 - Created during build of #6627 (the CPU half of #5888's local-test-cost measurement; part of the local-machine-cost order, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/`).
 - Related: `queue-verify-runs-behind-a-machine-wide-slot-5119.md` (the slot that limits how many suites run at once) and `run-a-deterministic-verification-check.md` (the verification procedure this column extends).

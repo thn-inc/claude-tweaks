@@ -24,6 +24,7 @@
 // whose child died that way also leaves a core of /bin/sh.
 
 const { lstatType } = require('../path-guard');
+const { startRun, finishRun, COUNTER_ENABLED } = require('./process-starts');
 
 const SH = '/bin/sh';
 
@@ -41,7 +42,11 @@ function findPosixShell({ platform = process.platform, exists = defaultExists } 
   return exists(SH) ? SH : null;
 }
 
-function prepare(command, { timesFile, platform = process.platform, findShell } = {}) {
+// `env` (the child's environment) is what the process-start counter extends: with it, the result carries
+// the env to spawn with and the counter's `run`; without it no counter starts and no `env` key is added.
+function prepare(command, {
+  timesFile, platform = process.platform, findShell, env, files, root, enabled = COUNTER_ENABLED,
+} = {}) {
   const shell = (findShell || (() => findPosixShell({ platform })))();
   if (platform === 'win32' || !shell) return { unavailable: 'no POSIX shell' };
   const quoted = `'${String(timesFile).replace(/'/g, "'\\''")}'`;
@@ -49,7 +54,9 @@ function prepare(command, { timesFile, platform = process.platform, findShell } 
     `( ${command}\n); __ct_s=$?; command times 2>/dev/null > ${quoted}; ` +
     `case $__ct_s in ${RERAISE_STATUSES.join('|')}) kill -$((__ct_s-128)) $$;; esac; ` +
     'exit $__ct_s';
-  return { command: wrapped, timesFile };
+  if (!env) return { command: wrapped, timesFile };
+  const run = startRun({ env, files, root, enabled });
+  return { command: wrapped, timesFile, env: run.env, run };
 }
 
 // bash 4+ prints `times` with the locale's decimal separator: `0m0,006s`.
@@ -74,8 +81,7 @@ function parseTimes(text) {
   return { cpuUserMs: user, cpuSystemMs: system };
 }
 
-function collect(prepared, { exitCode, timedOut, spawnError, readFile } = {}) {
-  if (prepared.unavailable) return prepared;
+function cpuCost(prepared, { exitCode, timedOut, spawnError, readFile }) {
   if (timedOut) return { unavailable: 'killed' };
   if (spawnError) return { unavailable: 'spawn failed' };
   let parsed = null;
@@ -88,18 +94,37 @@ function collect(prepared, { exitCode, timedOut, spawnError, readFile } = {}) {
   return { unavailable: exitCode === null ? 'killed' : 'unreadable' };
 }
 
+// The CPU figures plus the counter's `processStarts` (null when it did not run) and, when it found one,
+// `perFile`. An unavailable result is returned as is, without counts. The run folder goes in every case.
+function collect(prepared, opts = {}) {
+  if (prepared.unavailable) return prepared;
+  let counts;
+  try {
+    const cost = cpuCost(prepared, opts);
+    if (cost.unavailable) return cost;
+    counts = finishRun(prepared.run);
+    return { ...cost, processStarts: counts.processStarts, ...(counts.perFile ? { perFile: counts.perFile } : {}) };
+  } finally {
+    if (!counts) finishRun(prepared.run);
+  }
+}
+
 function sumCosts(costs) {
   let any = false;
   let cpuUserMs = 0;
   let cpuSystemMs = 0;
+  let processStarts = 0;
+  let counted = true;
   for (const c of costs || []) {
     if (!c) continue;
     if (c.unavailable) return c;
     any = true;
     cpuUserMs += c.cpuUserMs;
     cpuSystemMs += c.cpuSystemMs;
+    if (typeof c.processStarts === 'number') processStarts += c.processStarts;
+    else counted = false;
   }
-  return any ? { cpuUserMs, cpuSystemMs } : null;
+  return any ? { cpuUserMs, cpuSystemMs, processStarts: counted ? processStarts : null } : null;
 }
 
 module.exports = { RERAISE_STATUSES, findPosixShell, prepare, parseTimes, collect, sumCosts };

@@ -332,11 +332,11 @@ test('applyRetryResults: cost is the sum of the check and every attempt; one una
     { file: 'a', attempt: 1, exitCode: 1, cost: { cpuUserMs: 20, cpuSystemMs: 2 } },
     { file: 'a', attempt: 2, exitCode: 0, cost: { cpuUserMs: 30, cpuSystemMs: 3 } },
   ];
-  assert.deepStrictEqual(applyRetryResults(check, attempts).cost, { cpuUserMs: 150, cpuSystemMs: 15 });
+  assert.deepStrictEqual(applyRetryResults(check, attempts).cost, { cpuUserMs: 150, cpuSystemMs: 15, processStarts: null });
   const dead = applyRetryResults(check, [{ ...attempts[0], cost: { unavailable: 'killed' } }, attempts[1]]);
   assert.deepStrictEqual(dead.cost, { unavailable: 'killed' });
   // attempts alone (the check itself unmeasured) still sum
-  assert.deepStrictEqual(applyRetryResults({ name: 'tests', exitCode: 1 }, attempts).cost, { cpuUserMs: 50, cpuSystemMs: 5 });
+  assert.deepStrictEqual(applyRetryResults({ name: 'tests', exitCode: 1 }, attempts).cost, { cpuUserMs: 50, cpuSystemMs: 5, processStarts: null });
 });
 
 test('applyRetryResults: no cost anywhere leaves the check without a cost key (#6627)', () => {
@@ -355,7 +355,7 @@ test('runRetries: attempt records carry cost only when the runOne result has one
   const out = await runRetries({ check: { name: 'tests', exitCode: 1 }, plan, maxRetries: 2, logDir: '/l', runOne, spawnImpl: null, now: () => 0, measure });
   assert.deepStrictEqual(seen, [measure, measure]);
   assert.deepStrictEqual(out.retryAttempts.map((a) => a.cost), [{ cpuUserMs: 5, cpuSystemMs: 1 }, { cpuUserMs: 5, cpuSystemMs: 1 }]);
-  assert.deepStrictEqual(out.cost, { cpuUserMs: 10, cpuSystemMs: 2 });
+  assert.deepStrictEqual(out.cost, { cpuUserMs: 10, cpuSystemMs: 2, processStarts: null });
   const { runOne: plain } = fakeRunOne({ a: [1] });
   const out2 = await runRetries({ check: { name: 'tests', exitCode: 1 }, plan, maxRetries: 1, logDir: '/l', runOne: plain, spawnImpl: null, now: () => 0 });
   assert.ok(!('cost' in out2.retryAttempts[0]));

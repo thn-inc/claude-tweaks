@@ -131,8 +131,9 @@ test('AC1.1: runs the command, passes exit code and output, appends one run line
     assert.deepEqual(lines[0].files, ['tests/a.test.js']);
     assert.equal(lines[0].lane, 'quick');
     assert.equal(lines[0].exitCode, 3);
+    // AC5.1 (test-run line): the counter ships off, so the line carries processStarts null and no perFile key
     assert.equal(lines[0].processStarts, null);
-    assert.equal(lines[0].perFile, null);
+    assert.equal('perFile' in lines[0], false);
   } finally { cleanup(fx); }
 });
 
@@ -357,6 +358,105 @@ test('AC4.3: a SIGTERM to the entry forwards to the child, appends one run line 
     const locks = fs.readdirSync(path.join(fx.slots, 'quick')).filter((n) => /^slot-.*\.lock$/.test(n));
     assert.deepEqual(locks, []);
   } finally { cleanup(fx); }
+});
+
+// The counter seam (#6628): deps.counterEnabled forces the counter on; the child gets prepared.env.
+function countedDeps(fx, seen, spawnImpl) {
+  const env = envFor(fx);
+  for (const k of ['CT_COST_DIR', 'CT_COST_FILES', 'CT_COST_FILE', 'CT_COST_SEEN', 'CT_COST_GIT', 'GIT_TRACE2_EVENT', 'NODE_OPTIONS']) delete env[k];
+  return {
+    ...realDeps,
+    counterEnabled: true,
+    cwd: () => fx.root,
+    env,
+    git: (args) => git(fx.root, args),
+    spawn: spawnImpl || ((command, opts) => {
+      seen.push(opts.env);
+      return cp.spawn(command, { ...opts, stdio: 'ignore' });
+    }),
+    stdout: () => {},
+    stderr: () => {},
+  };
+}
+
+test('counter on: the child is spawned with the counter env and the line carries a numeric processStarts', POSIX, async () => {
+  const fx = makeFixture();
+  try {
+    const seen = [];
+    const code = await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps: countedDeps(fx, seen) });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].NODE_OPTIONS, /--require ".*preload\.js"/);
+    assert.ok(seen[0].CT_COST_DIR);
+    const line = runLines(fx)[0];
+    assert.equal(typeof line.processStarts, 'number');
+    assert.ok(line.processStarts >= 1, String(line.processStarts));
+    assert.equal(fs.existsSync(seen[0].CT_COST_DIR), false, 'the run folder is gone');
+  } finally { cleanup(fx); }
+});
+
+test('counter on: the declared test files reach the run as absolute paths under the canonical root', POSIX, async () => {
+  const fx = makeFixture();
+  try {
+    const seen = [];
+    const spawnImpl = (command, opts) => {
+      seen.push({ env: opts.env, files: JSON.parse(fs.readFileSync(opts.env.CT_COST_FILES, 'utf8')) });
+      return cp.spawn(command, { ...opts, stdio: 'ignore' });
+    };
+    await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps: countedDeps(fx, [], spawnImpl) });
+    const expected = LETTERS.map((l) => path.join(fs.realpathSync(fx.root), 'tests', `${l}.test.js`));
+    assert.ok(seen[0].files.length >= LETTERS.length);
+    for (const f of expected) assert.ok(seen[0].files.includes(f), f);
+  } finally { cleanup(fx); }
+});
+
+test('counter on: a child run that throws before collect still removes the counter run folder', POSIX, async () => {
+  const fx = makeFixture();
+  // os.tmpdir() follows TMPDIR: a private one shows exactly what this run left behind
+  const privateTmp = fs.mkdtempSync(path.join(fx.dir, 'tmp-'));
+  const savedTmp = process.env.TMPDIR;
+  process.env.TMPDIR = privateTmp;
+  try {
+    const deps = countedDeps(fx, []);
+    // the first clock read after the slot is held is the one right after `prepare`, before the child starts
+    let armed = false;
+    const realNow = deps.now;
+    deps.holdSlot = (o) => { const h = realDeps.holdSlot(o); armed = true; return h; };
+    deps.now = () => { if (armed) throw new Error('clock exploded'); return realNow(); };
+    await assert.rejects(runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps }), /clock exploded/);
+    assert.deepEqual(fs.readdirSync(privateTmp).filter((n) => n.startsWith('ct-cost-')), []);
+  } finally {
+    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+    cleanup(fx);
+  }
+});
+
+test('counter on: the slot hold\'s beforeRelease (the signal teardown) removes the active counter run folder', POSIX, async () => {
+  const fx = makeFixture();
+  const privateTmp = fs.mkdtempSync(path.join(fx.dir, 'tmp-'));
+  const savedTmp = process.env.TMPDIR;
+  process.env.TMPDIR = privateTmp;
+  try {
+    const costFolders = () => fs.readdirSync(privateTmp).filter((n) => n.startsWith('ct-cost-'));
+    let captured = null;
+    const seen = { during: null, afterTeardown: null };
+    const spawnImpl = (command, opts) => {
+      // a signal arrives while the counted child runs: the hold's handler calls beforeRelease first
+      seen.during = costFolders().length;
+      captured();
+      seen.afterTeardown = costFolders().length;
+      return cp.spawn(command, { ...opts, stdio: 'ignore' });
+    };
+    const deps = countedDeps(fx, [], spawnImpl);
+    deps.holdSlot = (o) => { captured = o.beforeRelease; return realDeps.holdSlot(o); };
+    await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps });
+    assert.equal(seen.during, 1, 'a counted run folder exists while the child runs');
+    assert.equal(seen.afterTeardown, 0, 'the teardown removed it');
+    assert.deepEqual(costFolders(), []);
+  } finally {
+    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+    cleanup(fx);
+  }
 });
 
 test('a throwing readLines fails open to quick', async () => {
