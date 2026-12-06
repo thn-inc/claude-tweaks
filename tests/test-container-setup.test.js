@@ -10,12 +10,15 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { scratchDir } = require('./helpers/tmp-dir.js');
-const { waitFor, pidAlive } = require('./helpers/fake-docker.js');
-const { contentHash } = require('../tools/test-container/image.js');
+const { waitFor, pidAlive, writeFakeDockerDir, STUB_SKIP } = require('./helpers/fake-docker.js');
+const { makeWorld, fakeClock } = require('./helpers/fake-docker-world.js');
+const { contentHash, mountSpec } = require('../tools/test-container/image.js');
+const { paths, emptyState, readState, writeState, readLockOwner } = require('../tools/test-container-state.js');
 const { ENTRY_MARKER } = require('../tools/test-container/entry.js');
 const {
   originContentHash, defaultGitBytes, parseRuns, runsInside, routedTag, CONTAINER, WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS,
-} =require('../tools/test-container/setup.js');
+  runSetup, buildImage,
+} = require('../tools/test-container/setup.js');
 
 const ENTRY = path.join(__dirname, '..', 'tools', 'test-container', 'entry.js');
 const WIN32 = process.platform === 'win32';
@@ -179,4 +182,346 @@ test('runsInside returns null when docker top fails', () => {
 test('runsInside parses docker top output', () => {
   const docker = () => ({ status: 0, stdout: TOP, stderr: '' });
   assert.deepStrictEqual(runsInside(docker), [{ pid: 22307, worktree: 'w1' }]);
+});
+
+// ---- runSetup: the decide / build / start / record step ----
+
+const SELF = 4242; // the set-up's own pid in these tests
+const OTHER = 9999; // a live other owner
+const HOUR = 60 * 60 * 1000;
+const START = Date.parse('2026-12-06T10:00:00.000Z');
+const VERBS = /^(build|run|rm|rmi) /;
+
+// A scratch repository, a scratch state folder, a world and a clock; `go(opts)` is one `runSetup` call.
+function makeCase({ routing = true, state = undefined, symlink = false } = {}) {
+  const { repo, dir } = makeRepo({ symlink });
+  const sd = scratchDir('ct-setup-state-', { realpath: true });
+  const world = makeWorld();
+  const clock = fakeClock(START);
+  if (state !== undefined) fs.writeFileSync(paths(sd).state, state);
+  else if (routing !== null) writeState({ ...emptyState(), routing: { on: routing, since: routing ? '2026-12-01T00:00:00.000Z' : null } }, sd);
+  const c = { repo, dir, sd, world, clock, tag: () => routedTag(contentHash(dir)) };
+  c.deps = (extra = {}) => ({
+    docker: world.docker, gitBytes: defaultGitBytes, buildImage: world.buildImage, dir: sd,
+    pid: SELF, now: clock.now, sleep: clock.sleep, isAlive: (p) => p === OTHER, ...extra,
+  });
+  c.go = (opts = {}, extra = {}) => runSetup({ root: repo, main: repo, ...opts }, c.deps(extra));
+  c.stateBytes = () => fs.readFileSync(paths(sd).state, 'utf8');
+  c.state = () => readState(sd);
+  c.verbs = () => world.calls.filter((x) => VERBS.test(x));
+  c.commit = (name) => {
+    fs.writeFileSync(path.join(dir, name), `${name}\n`);
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', name]);
+    git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  };
+  return c;
+}
+
+test('a first set-up builds, starts the container with init, unless-stopped and the read-only mount, and records built-and-started', async () => {
+  const c = makeCase();
+  const before = c.state();
+  const r = await c.go();
+  const tag = c.tag();
+  assert.deepStrictEqual(c.verbs(), [`build ${tag}`, `run ${tag}`]);
+  const argv = c.world.runArgs[0];
+  const has = (...seq) => argv.some((_, i) => seq.every((s, j) => argv[i + j] === s));
+  assert.ok(has('-d'));
+  assert.ok(has('--name', 'ct-tests'));
+  assert.ok(has('--init'));
+  assert.ok(has('--restart', 'unless-stopped'));
+  assert.ok(has('--mount', `type=bind,src=${c.repo},dst=${c.repo},readonly`));
+  assert.ok(has('--mount', mountSpec(c.repo)));
+  for (const flag of ['--cpus', '--memory', '-m']) assert.ok(!argv.includes(flag), `no ${flag}`);
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, true);
+  assert.strictEqual(r.built, true);
+  assert.strictEqual(r.started, true);
+  assert.strictEqual(r.containerId, c.world.container.id);
+  const s = c.state();
+  assert.strictEqual(s.image.hash, contentHash(c.dir));
+  assert.ok(typeof s.image.builtAt === 'string' && s.image.builtAt.length > 0);
+  assert.strictEqual(s.mount, c.repo);
+  assert.strictEqual(s.setup.result, 'built-and-started');
+  assert.strictEqual(s.setup.hash, contentHash(c.dir));
+  assert.strictEqual(s.setup.error, null);
+  assert.deepStrictEqual(s.routing, before.routing);
+  assert.strictEqual(s.docker, before.docker);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('AC5.1: with routing off, set-up builds nothing and starts nothing, also when routing was switched off after it started and before it took the lock', async () => {
+  // (a) the state says off
+  const a = makeCase({ routing: false });
+  const bytes = a.stateBytes();
+  const ra = await a.go();
+  assert.strictEqual(ra.result, 'routing-off');
+  assert.strictEqual(ra.exit, 0);
+  assert.strictEqual(ra.written, false);
+  assert.deepStrictEqual(a.verbs(), []);
+  assert.strictEqual(a.stateBytes(), bytes);
+
+  // (b) the state is read under the lock: a set-up that finds the lock held is the one that started before
+  // routing went off; the next one takes the lock and reads the new state.
+  const b = makeCase({ routing: true });
+  fs.writeFileSync(paths(b.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const held = await b.go();
+  assert.strictEqual(held.result, 'lock-held');
+  writeState({ ...emptyState(), routing: { on: false, since: null } }, b.sd);
+  fs.unlinkSync(paths(b.sd).lock);
+  const reads = [];
+  const readStateSpy = (d) => { reads.push(readLockOwner(d)); return readState(d); };
+  const rb = await b.go({}, { readState: readStateSpy });
+  assert.strictEqual(rb.result, 'routing-off');
+  assert.deepStrictEqual(b.verbs(), []);
+  assert.strictEqual(reads.length, 1);
+  assert.strictEqual(reads[0] && reads[0].pid, SELF, 'the state is read while the lock names the set-up');
+});
+
+test('AC6.1: set-up in a checkout whose tools/test-container differs from origin/main\'s exits without building and writes nothing', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  fs.writeFileSync(path.join(c.dir, 'extra.txt'), 'uncommitted\n');
+  const r = await c.go();
+  assert.strictEqual(r.result, 'not-main');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, false);
+  assert.deepStrictEqual(c.verbs(), []);
+  assert.strictEqual(c.stateBytes(), bytes);
+});
+
+test('AC13.2: with no origin/main ref set-up exits 1 and writes no state.json', async () => {
+  const none = makeCase({ routing: null });
+  git(none.repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  const r = await none.go();
+  assert.strictEqual(r.result, 'no-origin');
+  assert.strictEqual(r.exit, 1);
+  assert.strictEqual(r.written, false);
+  assert.ok(!fs.existsSync(paths(none.sd).state), 'no state.json written');
+
+  const off = makeCase({ routing: false });
+  git(off.repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  const bytes = off.stateBytes();
+  const r2 = await off.go();
+  assert.strictEqual(r2.result, 'no-origin');
+  assert.strictEqual(r2.exit, 1);
+  assert.strictEqual(off.stateBytes(), bytes);
+});
+
+test('AC8.1: a failed build records its last line and time in state.json and the whole output in setup.log', async () => {
+  const c = makeCase();
+  const before = c.state();
+  const output = 'step 1\nstep 2\nboom: no space left\n';
+  c.world.build = { status: 1, output };
+  const r = await c.go();
+  assert.strictEqual(r.result, 'build-failed');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, true);
+  const s = c.state();
+  assert.strictEqual(s.setup.result, 'build-failed');
+  assert.strictEqual(s.setup.error, 'boom: no space left');
+  assert.strictEqual(s.setup.at, new Date(START).toISOString());
+  assert.strictEqual(s.setup.hash, contentHash(c.dir));
+  assert.strictEqual(fs.readFileSync(paths(c.sd).log, 'utf8'), output);
+  assert.strictEqual(s.image, before.image);
+  assert.strictEqual(s.mount, before.mount);
+  assert.deepStrictEqual(s.routing, before.routing);
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`]);
+});
+
+test('AC8.2: a set-up started 23 hours after a failed build does nothing', async () => {
+  const c = makeCase();
+  c.world.build = { status: 1, output: 'boom\n' };
+  await c.go();
+  const bytes = c.stateBytes();
+  c.world.calls.length = 0;
+  c.clock.advance(23 * HOUR);
+  const r = await c.go();
+  assert.strictEqual(r.result, 'retry-later');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, false);
+  assert.deepStrictEqual(c.verbs(), []);
+  assert.strictEqual(c.stateBytes(), bytes);
+});
+
+test('AC8.3: a set-up started 25 hours after a failed build builds', async () => {
+  const c = makeCase();
+  c.world.build = { status: 1, output: 'boom\n' };
+  await c.go();
+  c.world.calls.length = 0;
+  c.clock.advance(25 * HOUR);
+  await c.go();
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`]);
+});
+
+test('AC8.4: a set-up started after origin/main\'s content changed builds at once', async () => {
+  const c = makeCase();
+  c.world.build = { status: 1, output: 'boom\n' };
+  await c.go();
+  const oldTag = c.tag();
+  c.world.calls.length = 0;
+  c.commit('new.txt');
+  c.clock.advance(60 * 1000);
+  await c.go();
+  assert.notStrictEqual(c.tag(), oldTag);
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`]);
+});
+
+test('force skips the routing check and the 24-hour rule', async () => {
+  const c = makeCase({ routing: false });
+  writeState({ ...emptyState(), setup: { at: new Date(START).toISOString(), result: 'build-failed', error: 'x', hash: contentHash(c.dir) } }, c.sd);
+  const plain = await c.go();
+  assert.strictEqual(plain.result, 'routing-off');
+  const r = await c.go({ force: true });
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`, `run ${c.tag()}`]);
+  assert.strictEqual(c.state().routing.on, false, 'set-up never touches routing');
+});
+
+test('an image that exists with a current container is nothing-to-do, and the state gains the image and mount it lacked', async () => {
+  const c = makeCase();
+  const tag = c.tag();
+  c.world.images.add(tag);
+  c.world.container = { id: 'abc123', image: tag, running: true, mount: { src: c.repo, dst: c.repo, rw: false } };
+  const r = await c.go();
+  assert.strictEqual(r.result, 'nothing-to-do');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, true);
+  assert.deepStrictEqual(c.verbs(), []);
+  const s = c.state();
+  assert.strictEqual(s.setup.result, 'nothing-to-do');
+  assert.strictEqual(s.image.hash, contentHash(c.dir));
+  assert.strictEqual(s.mount, c.repo);
+});
+
+test('a container that is stopped, on another image or without the read-only mount is replaced', async () => {
+  const tag = (c) => c.tag();
+  const variants = [
+    (c) => ({ id: 'a', image: tag(c), running: false, mount: { src: c.repo, dst: c.repo, rw: false } }),
+    (c) => ({ id: 'b', image: 'ct-tests:old', running: true, mount: { src: c.repo, dst: c.repo, rw: false } }),
+    (c) => ({ id: 'c', image: tag(c), running: true, mount: { src: c.repo, dst: c.repo, rw: true } }),
+    (c) => ({ id: 'd', image: tag(c), running: true, mount: { src: c.repo, dst: '/elsewhere', rw: false } }),
+  ];
+  for (const make of variants) {
+    const c = makeCase();
+    c.world.images.add(c.tag());
+    c.world.container = make(c);
+    const r = await c.go();
+    assert.strictEqual(r.result, 'built-and-started');
+    assert.strictEqual(r.built, false, 'the image existed');
+    assert.deepStrictEqual(c.verbs(), ['rm ct-tests', `run ${c.tag()}`]);
+  }
+});
+
+test('a container that does not start is start-failed and writes nothing', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  c.world.before('run', () => { c.world.container = { id: 'squatter', image: 'x', running: true, mount: null }; });
+  c.world.images.add(c.tag());
+  const r = await c.go();
+  assert.strictEqual(r.result, 'start-failed');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, false);
+  assert.ok(typeof r.error === 'string' && r.error.length > 0);
+  assert.strictEqual(c.stateBytes(), bytes);
+});
+
+test('an unknown state version is left alone', async () => {
+  const c = makeCase({ state: '{ "v": 2 }\n' });
+  const bytes = c.stateBytes();
+  const r = await c.go();
+  assert.strictEqual(r.result, 'unknown-version');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, false);
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.strictEqual(c.stateBytes(), bytes);
+});
+
+test('AC4.2: a set-up that finds the lock held exits 0 without building', async () => {
+  const c = makeCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const bytes = c.stateBytes();
+  const r = await c.go();
+  assert.strictEqual(r.result, 'lock-held');
+  assert.strictEqual(r.exit, 0);
+  assert.strictEqual(r.written, false);
+  assert.strictEqual(r.owner.pid, OTHER);
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd).pid, OTHER, 'the other owner\'s lock is left in place');
+});
+
+test('the lock is held from before the world is read until after state.json is written', async () => {
+  const c = makeCase();
+  const seen = [];
+  const owner = () => { const o = readLockOwner(c.sd); return o && o.pid; };
+  for (const verb of ['image inspect', 'build', 'run']) c.world.before(verb, () => seen.push([verb, owner()]));
+  const r = await c.go({}, { readState: (d) => { seen.push(['readState', owner()]); return readState(d); } });
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.deepStrictEqual(seen.map(([v]) => v), ['readState', 'image inspect', 'build', 'run', 'image inspect']);
+  for (const [verb, pid] of seen) assert.strictEqual(pid, SELF, `the lock names the set-up at ${verb}`);
+  assert.strictEqual(readLockOwner(c.sd), null, 'released after the write');
+  assert.strictEqual(c.state().setup.result, 'built-and-started');
+});
+
+test('an abort during the build ends the set-up with nothing written and the lock released', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  c.world.build = { status: 0, output: '', hold: true };
+  const ac = new AbortController();
+  const p = c.go({}, { signal: ac.signal });
+  await waitFor(() => c.world.calls.some((x) => x.startsWith('build ')), 5000);
+  ac.abort();
+  const r = await p;
+  assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'aborted', exit: 1, written: false });
+  assert.deepStrictEqual(c.verbs().filter((x) => x.startsWith('run')), []);
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('a git that cannot be started rejects and leaves the lock released and nothing written', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  const missing = () => { throw Object.assign(new Error('spawnSync git ENOENT'), { code: 'ENOENT' }); };
+  await assert.rejects(c.go({}, { gitBytes: missing }), { code: 'ENOENT' });
+  assert.strictEqual(readLockOwner(c.sd), null);
+  assert.strictEqual(c.stateBytes(), bytes);
+});
+
+test('buildImage writes the whole output to the log and kills the build when the signal aborts', { skip: STUB_SKIP }, async () => {
+  const stub = writeFakeDockerDir();
+  const tmp = scratchDir('ct-setup-build-', { realpath: true });
+  const logPath = path.join(tmp, 'setup.log');
+  const base = { ...process.env, PATH: stub.envPath };
+  try {
+    fs.writeFileSync(logPath, 'stale text from an earlier build\n');
+    const done = await buildImage({ dir: tmp, tag: 'ct-tests:x', logPath, env: base });
+    assert.deepStrictEqual(done, { status: 0, aborted: false });
+    assert.strictEqual(fs.readFileSync(logPath, 'utf8').split('\n').sort().join('\n'), ['', 'fake-build-stdout', 'last-line-marker', 'step 1'].join('\n'));
+
+    const pidFile = path.join(tmp, 'build.pid');
+    const ac = new AbortController();
+    const p = buildImage({
+      dir: tmp, tag: 'ct-tests:x', logPath, signal: ac.signal,
+      env: { ...base, FAKE_BUILD_HANG_MS: '60000', FAKE_BUILD_PID: pidFile },
+    });
+    const pid = await waitFor(() => { try { return Number(fs.readFileSync(pidFile, 'utf8')) || null; } catch (_) { return null; } }, 10000);
+    assert.ok(pid, 'the stub build never started');
+    ac.abort();
+    const r = await p;
+    assert.strictEqual(r.aborted, true);
+    assert.notStrictEqual(r.status, 0);
+    assert.ok(await waitFor(() => !pidAlive(pid), 5000), 'the build process is gone within 5 seconds');
+  } finally {
+    stub.remove();
+  }
+});
+
+test('buildImage resolves status 1 with the message in the log when docker cannot be started', async () => {
+  const tmp = scratchDir('ct-setup-build-', { realpath: true });
+  const logPath = path.join(tmp, 'setup.log');
+  const r = await buildImage({ dir: tmp, tag: 'ct-tests:x', logPath, env: { PATH: path.join(tmp, 'no-such-bin') } });
+  assert.deepStrictEqual(r, { status: 1, aborted: false });
+  assert.match(fs.readFileSync(logPath, 'utf8'), /ENOENT|spawn/);
 });

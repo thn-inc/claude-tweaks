@@ -112,4 +112,12 @@ function ciTag(hash) {
   return `ct-tests-ci:${hash}`;
 }
 
-module.exports = { contentHash, hashEntries, build, defaultDocker, makeDocker, ciTag };
+// The `--mount` value that bind-mounts the main checkout read-only at its own path. Docker parses it as
+// CSV: a field holding a comma or a double quote is quoted, with the quote doubled.
+function mountSpec(main) {
+  if (!/[",]/.test(main)) return `type=bind,src=${main},dst=${main},readonly`;
+  const field = (s) => `"${s.replace(/"/g, '""')}"`;
+  return `type=bind,${field(`src=${main}`)},${field(`dst=${main}`)},readonly`;
+}
+
+module.exports = { contentHash, hashEntries, build, defaultDocker, makeDocker, ciTag, mountSpec };

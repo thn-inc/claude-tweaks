@@ -6,10 +6,13 @@
 //   2. A run inside the container is recognised by `ENTRY_MARKER` in its command line (`parseRuns`).
 // Maintainer tooling: nothing under tools/ ships.
 
+const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
-const { hashEntries } = require('./image.js');
+const { spawnSync, spawn: childSpawn } = require('child_process');
+const { hashEntries, contentHash, mountSpec } = require('./image.js');
 const { ENTRY_MARKER } = require('./entry.js');
+const { stateDir, paths, emptyState, readState, withSetupLock } = require('../test-container-state.js');
+const { isPidAlive } = require('../../plugin/bin/lib/suite-slot.js');
 
 const WAIT_LIMIT_MS = 10 * 60 * 1000;
 const RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -93,6 +96,158 @@ function runsInside(docker) {
   return parseRuns(r.stdout, null);
 }
 
+// What docker holds for `tag` and for the container: { imageExists, builtAt, container }, where container is
+// null or { id, running, image, mounts: [{ src, dst, rw }] }. A call that fails reads as "not there".
+function readWorld(docker, tag) {
+  const img = docker(['image', 'inspect', tag, '--format', '{{.Created}}']);
+  const imageExists = img.status === 0;
+  const builtAt = imageExists ? String(img.stdout).trim() || null : null;
+  const c = docker(['inspect', '--type', 'container', CONTAINER, '--format', '{{json .}}']);
+  let container = null;
+  if (c.status === 0) {
+    let info = null;
+    try { info = JSON.parse(c.stdout); } catch (_) { info = null; }
+    if (info && typeof info === 'object') {
+      container = {
+        id: info.Id,
+        running: !!(info.State && info.State.Running),
+        image: info.Config && info.Config.Image,
+        mounts: (info.Mounts || []).map((m) => ({ src: m.Source, dst: m.Destination, rw: m.RW })),
+      };
+    }
+  }
+  return { imageExists, builtAt, container };
+}
+
+// Runs `docker build -t {tag} {dir}` with both output streams going to `logPath` (truncated first) and
+// standard input ignored. Aborting `signal` sends the child SIGTERM. Resolves { status, aborted } on close;
+// a spawn error resolves { status: 1 } with its message in the log. `env` (default process.env) is the
+// child's environment.
+function buildImage({ dir, tag, logPath, signal, spawn = childSpawn, env = process.env }) {
+  const fd = fs.openSync(logPath, 'w');
+  if (signal && signal.aborted) {
+    fs.closeSync(fd);
+    return Promise.resolve({ status: 1, aborted: true });
+  }
+  return new Promise((resolve) => {
+    let aborted = false;
+    let settled = false;
+    let child;
+    const onAbort = () => {
+      aborted = true;
+      try { child.kill('SIGTERM'); } catch (_) { /* already gone */ }
+    };
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve({ status, aborted });
+    };
+    try {
+      child = spawn('docker', ['build', '-t', tag, dir], { stdio: ['ignore', fd, fd], windowsHide: true, env });
+    } catch (err) {
+      fs.writeSync(fd, `${err.message}\n`);
+      fs.closeSync(fd);
+      finish(1);
+      return;
+    }
+    fs.closeSync(fd);
+    child.on('error', (err) => {
+      try { fs.appendFileSync(logPath, `${err.message}\n`); } catch (_) { /* the log is best effort here */ }
+      finish(1);
+    });
+    child.on('close', (code) => finish(code === null || code === undefined ? 1 : code));
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+const ABORTED = { result: 'aborted', exit: 1, written: false };
+
+const lastLine = (file) => {
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return null; }
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.length ? lines[lines.length - 1] : null;
+};
+
+// The set-up step: decide whether main's test image and container need building or starting, do it, and
+// record the result. See the plan's Task 3 for the numbered order; everything from the state read on runs
+// under setup.lock, and the abort flag is read after every await.
+async function runSetup({ root, main, force = false }, deps = {}) {
+  const dir = deps.dir || stateDir();
+  const docker = deps.docker;
+  const gitBytes = deps.gitBytes || defaultGitBytes;
+  const build = deps.buildImage || buildImage;
+  const pid = deps.pid || process.pid;
+  const now = deps.now || Date.now;
+  const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const isAlive = deps.isAlive || isPidAlive;
+  const signal = deps.signal;
+  const readStateFn = deps.readState || readState;
+  const aborted = () => !!(signal && signal.aborted);
+
+  const outcome = await withSetupLock(async (lock) => {
+    if (aborted()) return ABORTED;
+    const read = readStateFn(dir);
+    if (read && read.unknownVersion) return { result: 'unknown-version', exit: 0, written: false };
+    const state = read || emptyState();
+
+    const hash = originContentHash(gitBytes, root);
+    if (hash === null) return { result: 'no-origin', exit: 1, written: false };
+    if (!force && !(state.routing && state.routing.on === true)) return { result: 'routing-off', exit: 0, written: false };
+    if (contentHash(path.join(root, IMAGE_DIR)) !== hash) return { result: 'not-main', exit: 0, written: false };
+    const last = state.setup;
+    if (!force && last && last.result === 'build-failed' && last.hash === hash && now() - Date.parse(last.at) <= RETRY_AFTER_MS) {
+      return { result: 'retry-later', exit: 0, written: false };
+    }
+
+    const tag = routedTag(hash);
+    const world = readWorld(docker, tag);
+    const c = world.container;
+    const current = !!c && c.running && c.image === tag && c.mounts.some((m) => m.dst === main && m.rw === false);
+
+    const write = (result, extra, builtAt) => {
+      const next = {
+        ...state, image: { hash, builtAt }, mount: main,
+        setup: { at: new Date(now()).toISOString(), result, error: null, hash },
+      };
+      lock.write(next);
+      return { result, exit: 0, written: true, hash, ...extra };
+    };
+
+    if (world.imageExists && current) return write('nothing-to-do', { built: false, started: false }, world.builtAt);
+
+    let built = false;
+    let buildMs = 0;
+    if (!world.imageExists) {
+      const t0 = now();
+      const b = await build({ dir: path.join(root, IMAGE_DIR), tag, logPath: paths(dir).log, signal });
+      if (aborted() || b.aborted) return ABORTED;
+      if (b.status !== 0) {
+        const error = lastLine(paths(dir).log) || `docker build failed (status ${b.status})`;
+        lock.write({ ...state, setup: { at: new Date(now()).toISOString(), result: 'build-failed', error, hash } });
+        return { result: 'build-failed', exit: 0, written: true, hash, error };
+      }
+      built = true;
+      buildMs = now() - t0;
+    }
+
+    if (c) docker(['rm', '-f', CONTAINER]);
+    const started = docker([
+      'run', '-d', '--name', CONTAINER, '--init', '--restart', 'unless-stopped', '--mount', mountSpec(main), tag, 'sleep', 'infinity',
+    ]);
+    if (started.status !== 0) {
+      return { result: 'start-failed', exit: 0, written: false, error: String(started.stderr || started.stdout).trim() };
+    }
+    const containerId = String(started.stdout).trim();
+    return write('built-and-started', { built, started: true, containerId, buildMs }, readWorld(docker, tag).builtAt);
+  }, { dir, pid, now, isAlive, waitMs: 0, sleep });
+
+  if (!outcome.taken) return { result: 'lock-held', exit: 0, written: false, owner: outcome.owner };
+  return outcome.value;
+}
+
 module.exports = {
   WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS, CONTAINER, routedTag, defaultGitBytes, originContentHash, parseRuns, runsInside,
+  readWorld, buildImage, runSetup,
 };

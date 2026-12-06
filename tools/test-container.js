@@ -17,7 +17,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
-const { contentHash, build, defaultDocker, ciTag } = require('./test-container/image.js');
+const { contentHash, build, defaultDocker, ciTag, mountSpec } = require('./test-container/image.js');
 const suiteSlot = require('../plugin/bin/lib/suite-slot.js');
 const { runLane } = require('./run-tests.js');
 
@@ -43,13 +43,6 @@ function parseArgs(argv) {
 }
 
 // The `docker run` argv. Elements, never a joined string, so a space in a path survives.
-// Docker parses --mount as CSV: a field holding a comma or a double quote is quoted, with the quote doubled.
-function mountSpec(main) {
-  if (!/[",]/.test(main)) return `type=bind,src=${main},dst=${main},readonly`;
-  const field = (s) => `"${s.replace(/"/g, '""')}"`;
-  return `type=bind,${field(`src=${main}`)},${field(`dst=${main}`)},readonly`;
-}
-
 function dockerRunArgs({ main, root, tag, env, operands }) {
   const envArgs = [];
   for (const name of PASS_ENV) if (env[name] !== undefined) envArgs.push('-e', name);
