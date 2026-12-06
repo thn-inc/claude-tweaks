@@ -53,7 +53,7 @@ Absence of `ui-stack:` (a pre-#357 record, or a record whose specify pass predat
 
 See `_shared/design-wrapper-handling.md` for the canonical return-shape contract and the "why skips don't fail" rationale.
 
-The `loaded` set is enriched beyond Impeccable references: per `_shared/design-craft.md`, it also carries craft principles assembled by the wrapper's principles step — Emil Kowalski's skills, when installed, plus the contract file itself — and the `.impeccable/design.json` sidecar from the wrapper's project-design-context step (the decisions layer). Forward all of it to implementers exactly like the pre-existing references — no separate handling; the same `context_size` summarize-vs-inline rule covers the larger set.
+The `loaded` set is enriched beyond Impeccable references: per `_shared/design-craft.md`, it also carries craft principles assembled by the wrapper's principles step — Emil Kowalski's skills, when installed, plus the contract file itself — and the `.impeccable/design.json` sidecar and any matched scoped decision files from the wrapper's project-design-context step (the decisions layer). Forward all of it to implementers exactly like the pre-existing references — no separate handling; the same `context_size` summarize-vs-inline rule covers the larger set.
 
 ## Where the loaded references go
 

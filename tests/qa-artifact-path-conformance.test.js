@@ -16,8 +16,13 @@ test('qa-procedures SCREENSHOTS_BASE carries the artifacts prefix', () => {
   const md = read('plugin/skills/test/qa-procedures.md');
   assert.ok(md.includes('| SCREENSHOTS_BASE | `' + PREFIX + '` |'),
     'SCREENSHOTS_BASE default must be ' + PREFIX);
-  assert.ok(md.includes('RUN_DIR="' + PREFIX + '/'),
+  const step = md.split(/^10\. /m)[1].split(/^11\. /m)[0];
+  assert.ok(step.includes('"/' + PREFIX + '/"'),
     'RUN_DIR construction must build under ' + PREFIX);
+  assert.ok(step.includes('resolve-run-dir --root-only'),
+    'RUN_DIR must be anchored at the main checkout root');
+  assert.ok(!/\bRUN_DIR=/.test(step),
+    'step 10 must assign no shell variable');
 });
 
 test('journey-health reader glob matches the writer prefix', () => {

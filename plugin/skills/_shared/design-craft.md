@@ -13,17 +13,18 @@ Canonical procedure for how a dispatch that will write or modify UI code assembl
 
 | Class | Members | Character |
 |---|---|---|
-| **Decisions** | `DESIGN.md`, resolved via `_shared/visual-html-output.md`'s three-path lookup, plus the sidecar `.impeccable/design.json` (project root — upstream fixes its location, so no fallback glob) | Project-specific and durable: records of choices this project already made. Authoritative where they speak. Never written by anything in this plugin — upstream Impeccable owns both files. |
+| **Decisions** | `DESIGN.md`, resolved via `_shared/visual-html-output.md`'s three-path lookup, plus the sidecar `.impeccable/design.json` (project root — upstream fixes its location, so no fallback glob), plus — when policy key `design-decisions-dir` names a directory — the project's scoped decision files there, each declaring the changed files it governs in a frontmatter `covers:` list of repo-relative globs (resolved by `bin/design-decisions.js`; only design-wrapper `review` mode Step 3.8 and `pre-build` mode load them — `explore`, polish and visual-review's follow-up load `DESIGN.md` and the sidecar only) | Project-specific and durable: records of choices this project already made. Authoritative where they speak. Never written by anything in this plugin — upstream Impeccable owns `DESIGN.md` and the sidecar, and the project owns its scoped files. |
 | **Principles** | Emil Kowalski's skills (when installed — resolution procedure below) plus Impeccable reference files | Generic craft, live-loaded at dispatch time. Reference-file *selection* is delegated to `skills/design-wrapper/modes/pre-build.md` Step 3 — this contract states the source classes and rules, not a duplicate file list. |
 
 ## The authority rule
 
 **Conflict → decisions win; silence → principles govern.**
 
-Two refinements, both part of the rule:
+Three refinements, all part of the rule:
 
 - **(a) Scope is per-sub-topic.** "Speaks" means the decisions address the specific property or behavior at hand, not the general area. Worked example: a `DESIGN.md` that defines colors and typography but no motion tokens has spoken on color and is silent on motion — for a button whose color `DESIGN.md` sets, the color comes from `DESIGN.md`, and the motion of that same button's hover transition is governed by principles.
 - **(b) Decisions-internal tie-break.** The sidecar extends `DESIGN.md`; it never overrides it — upstream defines `.impeccable/design.json` as carrying what the frontmatter schema can't hold. On a direct disagreement between the two, `DESIGN.md` wins.
+- **(c) Scoped files.** A scoped file extends `DESIGN.md` for the surfaces its `covers:` globs match; on a direct conflict `DESIGN.md` wins, mirroring (b). A file whose `covers:` is missing or does not parse is reported `uncovered` — never silently applied, never silently dropped.
 
 Content overlap between decisions and principles is accepted as a cost: there is no dedup rule. The consumer's existing `context_size` summarize-vs-inline mechanism (`modes/pre-build.md`'s Output-to-caller block) is the only volume control.
 
@@ -91,7 +92,11 @@ follow an unnamed, uninstructed path (`skills/_shared/subagent-output-contract.m
 what's in their prompt; a bare path string reaches nothing). A **named** path paired with an
 explicit "read this file first" instruction is not that case — it works whenever the dispatched
 agent carries the `Read` tool (`modes/review.md` Step 3.8 (e) item 3's instructed read of the
-decisions layer is the one consumer that takes this exception; #1863) — but this contract's own
+decisions layer is the one consumer that takes this exception, #1863 — for a part over the Read
+tool's single-read limit that read is a ranged read: the named path, the line ranges to read, a
+heading outline and a statement that the excerpt is partial, per
+`skills/design-wrapper/decisions-layer.md`, #6749) — but this contract's own
 writing-time assembly names no such exception: `pre-build`/`explore` inline every source class
 unconditionally, regardless of agent tooling. Volume is governed by the consumer's existing
-`context_size` summarize-vs-inline mechanism; this contract adds no size handling of its own.
+`context_size` summarize-vs-inline mechanism; this contract's writing-time assembly adds no size
+handling of its own.

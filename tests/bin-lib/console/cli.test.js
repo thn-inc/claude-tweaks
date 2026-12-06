@@ -758,6 +758,45 @@ test('#4636: --set-item refuses pending for an approve item outside Reference re
   assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8'), '');
 });
 
+const DD_ITEM = (id = 'design-decision-3.md') => `${JSON.stringify({ resolved: true, mode: 'auto-resolve', items: [{ id, section: 'Pending review', resolution: 'pending', reason: 'design-decision-human-remedy' }] })}\n`;
+const SET_DISMISSED = (runDir, id = 'design-decision-3.md', reason = 'no-record-needed') => ['--run', runDir, '--set-item', id, '--resolution', 'dismissed', '--reason', reason];
+
+test('AC9.1/AC9.2: --set-item dismisses a pending design-decision item and console-residue no longer lists it (#6749)', async () => {
+  const fx = mainCheckoutWithRun({ staged: { 'design-decision-3.md': 'x' }, consoleJson: DD_ITEM() });
+  assert.deepStrictEqual(readRunResidue(fx.runDir).consoles[0].items.map((i) => [i.id, i.resolution]), [['design-decision-3.md', 'pending']]);
+  const { d, out } = baseDeps(fx, []);
+  assert.strictEqual(await run(SET_DISMISSED(fx.runDir), d), 0);
+  assert.match(out(), /^console-resolve\.js: design-decision-3\.md rewritten pending → dismissed in .*console\.json$/m);
+  const item = readConsole(fx.runDir).items[0];
+  assert.strictEqual(item.resolution, 'dismissed');
+  assert.strictEqual(item.reason, 'no-record-needed');
+  // One entry, KEPT-PROMPT: a human decided, so never AUTO (final review M3).
+  const entries = fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8').split('\n').filter((l) => l.startsWith('- '));
+  assert.strictEqual(entries.length, 1);
+  assert.match(entries[0], /^- KEPT-PROMPT \d{2}:\d{2}:\d{2} — Review Console: Console item design-decision-3\.md \(Pending review\): dismissed by a human — no-record-needed\./);
+  assert.deepStrictEqual(readRunResidue(fx.runDir).consoles, []);
+});
+
+test('AC9.2: --set-item dismissed on another prefix exits 5 and writes nothing (#6749)', async () => {
+  const fx = mainCheckoutWithRun({ consoleJson: DD_ITEM('sdd-ruling-1.md') });
+  const before = fs.readFileSync(path.join(fx.runDir, 'console.json'), 'utf8');
+  const { d, err } = baseDeps(fx, []);
+  assert.strictEqual(await run(SET_DISMISSED(fx.runDir, 'sdd-ruling-1.md'), d), 5);
+  assert.match(err(), /not a design-decision-\* item, not rewritable to dismissed .* — nothing written/);
+  assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'console.json'), 'utf8'), before);
+  assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8'), '');
+});
+
+test('#6749: --set-item dismissed with a reason other than no-record-needed exits 5 and writes nothing', async () => {
+  const fx = mainCheckoutWithRun({ consoleJson: DD_ITEM() });
+  const before = fs.readFileSync(path.join(fx.runDir, 'console.json'), 'utf8');
+  const { d, err } = baseDeps(fx, []);
+  assert.strictEqual(await run(SET_DISMISSED(fx.runDir, 'design-decision-3.md', 'other'), d), 5);
+  assert.match(err(), /a dismissed rewrite takes only reason no-record-needed — nothing written/);
+  assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'console.json'), 'utf8'), before);
+  assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8'), '');
+});
+
 test('--set-item whose decisions.md entry cannot be written exits 3 naming the landed rewrite (#4170)', async () => {
   const fx = mainCheckoutWithRun({ consoleJson: `${JSON.stringify({ resolved: true, mode: 'auto-resolve', items: [{ id: 'leftover-1.md', section: 'Queue writes', resolution: 'apply', reason: 'r' }] })}\n` });
   fs.rmSync(path.join(fx.runDir, 'decisions.md'));

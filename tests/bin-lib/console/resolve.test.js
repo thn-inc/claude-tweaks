@@ -2406,7 +2406,7 @@ test('#4038: every design-decision item, the nudge included, classifies pending 
 });
 
 test('#4038: resolveAll never applies a design-decision item — it resolves pending, not "patch validated"', () => {
-  const body = 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: /impeccable:impeccable document\n';
+  const body = 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: record it in DESIGN.md — edit it by hand, or run /impeccable:impeccable document\n';
   const runDir = fixture({ staged: { 'design-decision-1.md': body, 'polish-suggestion-1.md': 'polish' } });
   const items = resolveAll({ runDir, policy: 'console-auto', deps: deps() }).items;
   const item = items.find((i) => i.id === 'design-decision-1.md');
@@ -2423,6 +2423,52 @@ test('#4038: review-console-appendix.md keeps design-decision-* out of the apply
   assert.ok(applyList, 'the apply-executes list is present');
   assert.ok(!applyList[1].includes('design-decision-'), applyList[1]);
   assert.ok(text.includes('pending — design-decision-human-remedy'));
+});
+
+test('#6749 expand-contract: an old-remedy and a new-remedy design-decision item both resolve pending with the human-remedy reason', () => {
+  const runDir = fixture({ staged: {
+    'design-decision-1.md': 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: /impeccable:impeccable document\n',
+    'design-decision-2.md': 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: record it in DESIGN.md — edit it by hand, or run /impeccable:impeccable document\n',
+  } });
+  const items = resolveAll({ runDir, policy: 'console-auto', deps: deps() }).items;
+  for (const id of ['design-decision-1.md', 'design-decision-2.md']) {
+    const item = items.find((i) => i.id === id);
+    assert.ok(item, id);
+    assert.strictEqual(item.resolution, 'pending', id);
+    assert.strictEqual(item.reason, 'design-decision-human-remedy', id);
+  }
+});
+
+test('#6749: the appendix states the new remedy, the dismissal command, and drops the hand-edit ban', () => {
+  const text = APPENDIX.replace(/\s+/g, ' ');
+  assert.ok(text.includes('pending — design-decision-human-remedy'));
+  assert.ok(text.includes("--set-item '{name}' --resolution dismissed --reason no-record-needed"));
+  assert.ok(text.includes('record it in'));
+  const carriesBan = (s) => /never editing `DESIGN\.md` by hand/.test(s.replace(/\s+/g, ' '));
+  assert.ok(!carriesBan(APPENDIX), 'the live appendix drops the hand-edit ban');
+  assert.ok(/A `design-decision-\*` item a human settled `no-record-needed` resolves `dismissed` too/.test(text), 'the dismissed bullet names it');
+  // go-red control: the same matcher flags the frozen pre-change bullet
+  const frozen = 'Approving it means running that command,\n  never editing `DESIGN.md` by hand — `DESIGN.md` stays upstream-owned.';
+  assert.ok(carriesBan(frozen), 'the matcher catches the old wording');
+});
+
+test('#6749: the interactive console offers no-record for a design-decision row and records dismissed, not only a deletion', () => {
+  const text = readText(path.join(ROOT, 'plugin', 'skills', 'wrap-up', 'review-console-interactive.md')).replace(/\s+/g, ' ');
+  assert.ok(/\*\*`design-decision-\*` rows \(Pending review, #6749\):\*\*/.test(text));
+  assert.ok(/`no-record \{#\}`/.test(text));
+  assert.ok(text.includes('no-record-needed'));
+  assert.ok(text.includes('--resolution dismissed --reason no-record-needed'), 'the verb records the stored resolution');
+  assert.ok(text.includes('--status KEPT-PROMPT'), 'logged as a human decision, never AUTO');
+  assert.ok(text.includes('dismissed by a human — no-record-needed'));
+  // Final review M3: one entry per decision — the CLI's when console.json exists, a hand-logged one only without it.
+  assert.ok(text.includes('That call also logs the human\'s decision, once, as `KEPT-PROMPT`'), 'the --set-item call logs the decision');
+  assert.ok(text.includes('so its entry is the record and nothing more is logged'), 'no second entry beside the CLI\'s');
+  assert.ok(text.includes('With no `console.json` (a plain interactive run), or a `console.json` that is not auto-resolved (the PR-rendered console, which `--set-item` always refuses), skip `--set-item` and log it yourself as the record: `log-decision.js'), 'the hand log is the case --set-item cannot write');
+  assert.ok(!text.includes('the logged decision below is the record'), 'the pre-fix double-log wording is gone');
+  // Re-review N2: exit 3 has two causes; stderr decides whether a re-run is right.
+  assert.ok(text.includes('On `--set-item` exit 3 (a failed write), stderr says whether the rewrite landed: after `could not write {console.json}` nothing landed, so re-run it once'), 'a console.json write failure is re-run');
+  assert.ok(text.includes('after `rewritten …, but the decisions.md entry could not be written` the resolution stands — report it and never re-run `--set-item`'), 'a landed rewrite is never re-run');
+  assert.ok(!text.includes('exits 3 (the resolution landed, its log entry did not)'), 'the single-cause wording is gone');
 });
 
 test('#3488: resolveAll never auto-files an upstream-draft hand-off — it resolves pending', () => {
