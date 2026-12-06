@@ -38,7 +38,7 @@ files:
 
 ### 4. Mix the forms or run from the wrong place — terminal
 - **Action:** Run `node tools/test-container.js run tests/a.test.js --full`, or `run` with nothing after it, or `run` from a clone outside the repository's main checkout, or with Docker not installed or not running.
-- **Expect:** A usage error prints `test-container.js: {reason}` and the two usage lines, exit 2. Outside the main checkout: `test-container.js: this checkout is outside the repository's main checkout — nothing run`, exit 2. Without Docker: `test-container.js: docker is not installed or not on PATH — nothing run`, exit 1, before any suite slot is taken. With Docker installed but not running: `test-container.js: docker cannot list images ({reason}) — nothing run`, exit 1, also before any slot.
+- **Expect:** A usage error prints `test-container.js: {reason}` and the usage lines (one per form of the tool, the lifecycle commands of `switch-a-mac-to-the-linux-test-container-6646.md` included), exit 2. Outside the main checkout: `test-container.js: this checkout is outside the repository's main checkout — nothing run`, exit 2. Without Docker: `test-container.js: docker is not installed or not on PATH — nothing run`, exit 1, before any suite slot is taken. With Docker installed but not running: `test-container.js: docker cannot list images ({reason}) — nothing run`, exit 1, also before any slot.
 - **Should feel:** Told what is wrong in one line, with nothing started.
 - **Red flags:** A slot wait before either Docker line; a container started for a mixed form.
 
