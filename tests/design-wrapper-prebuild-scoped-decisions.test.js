@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { readText } = require('./helpers/read-skill');
-const { missingFactsOf, assertEachPatternGoesRed, lineStartingWith } = require('./helpers/conformance-asserts');
+const { missingFactsOf, assertEachPatternGoesRed, lineStartingWith, sectionOf } = require('./helpers/conformance-asserts');
 const { commandWithContinuations, rowWithContinuations, treeEntryWithContinuations } = require('./helpers/plugin-structure-entry');
 
 const ROOT = path.join(__dirname, '..');
@@ -59,6 +59,7 @@ test('AC11.1: no Key Files loads no scoped file and writes one missed note', () 
 
 const MISSED_FACTS = [
   [/Each `uncovered` or `unreadable` entry adds one `missed` note naming the file and its reason/, 'uncovered and unreadable each become a missed note'],
+  [/A `decisionsDir\.status` other than `ok` or `unset` \(`missing`, `not-a-directory`, `outside-root`, `unreadable`, `invalid`\) loads no scoped file and adds one `missed` note naming the status and its `reason`/, 'a bad decisionsDir status becomes a missed note'],
   [/A resolver failure loads no scoped file and adds one `missed` note naming the exit, per `\.\.\/decisions-layer\.md`'s Failure handling/, 'a resolver failure becomes a missed note'],
 ];
 
@@ -71,13 +72,24 @@ test('#6749: uncovered, unreadable and a resolver failure each become a missed n
 
 const WHEN_FACTS = [
   [/matched scoped decision files/, 'When this runs lists the matched scoped decision files'],
+];
+
+test('#6749: When this runs names the matched scoped decision files', () => {
+  const when = sectionOf(PREBUILD, '## When this runs');
+  const missing = missingFactsOf(WHEN_FACTS);
+  assert.deepEqual(missing(when), []);
+  assertEachPatternGoesRed(when, WHEN_FACTS, missing);
+});
+
+const TERMINAL_FACTS = [
   [/no `PRODUCT\.md`\/`DESIGN\.md`\/sidecar or scoped file read/, 'the terminal track reads no scoped file'],
 ];
 
-test('#6749: When this runs and the terminal track name the scoped files', () => {
-  const missing = missingFactsOf(WHEN_FACTS);
-  assert.deepEqual(missing(PREBUILD), []);
-  assertEachPatternGoesRed(PREBUILD, WHEN_FACTS, missing);
+test('#6749: the terminal track reads no scoped file', () => {
+  const step3 = PREBUILD.slice(PREBUILD.indexOf('### Step 3:'), PREBUILD.indexOf('### Step 4:'));
+  const missing = missingFactsOf(TERMINAL_FACTS);
+  assert.deepEqual(missing(step3), []);
+  assertEachPatternGoesRed(step3, TERMINAL_FACTS, missing);
 });
 
 const BUILD_FACTS = [
@@ -104,7 +116,7 @@ test('#6749: skill-graph names the resolver edges from review and pre-build', ()
 test('#6749: plugin-structure lists the CLI, the sub-file and the dismissed set-item shape', () => {
   const cli = commandWithContinuations(STRUCTURE, 'node plugin/bin/design-decisions.js');
   assert.notEqual(cli, '', 'plugin-structure has no design-decisions.js command line');
-  assert.match(cli, /--root <dir> --changed-files <file>/);
+  assert.match(cli, /--changed-files <file> \[--root <dir>\]/);
   assert.match(cli, /exit 0 printed, 1 unreadable --changed-files\/policy\.yml or --root not a directory, 2 malformed/);
 
   const row = rowWithContinuations(STRUCTURE, '| design-wrapper |');
