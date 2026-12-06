@@ -50,9 +50,9 @@ for (const f of [${JSON.stringify(a)}, ${JSON.stringify(b)}]) {
   const run = startRun({ env, files: [a, b], root: d, enabled, tmpdir, git, preloadPath });
   const r = spawnSync(process.execPath, [runner], { env: run.env, windowsHide: true });
   assert.equal(r.status, 0, String(r.stderr));
-  const spawned = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length;
   const aOut = fs.readFileSync(path.join(d, 'a.out'), 'utf8').trim();
   const kinds = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  const spawned = kinds.length;
   const nodeSpawns = kinds.filter((k) => k !== 'git').length;
   const gitSpawns = kinds.filter((k) => k === 'git').length;
   return { d, run, spawned, nodeSpawns, gitSpawns, aOut, a, b };

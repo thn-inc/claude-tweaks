@@ -459,7 +459,7 @@ test('counter on: the slot hold\'s beforeRelease (the signal teardown) removes t
   }
 });
 
-test('a throwing readLines fails open to quick',async () => {
+test('a throwing readLines fails open to quick', async () => {
   const fx = makeFixture();
   try {
     const out = [];
