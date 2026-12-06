@@ -91,6 +91,14 @@ function parseChildStdout(stdout) {
   return isAnswer(parsed) ? parsed : NO_ANSWER;
 }
 
+// No agent to ask: the gate is off or the socket file is absent. One env read and one lstat, no
+// spawn, so a caller (the PreToolUse hook) can skip its own work on a machine with no gate.
+function gateAbsent({ env, platform = process.platform, lstatType = realLstatType }) {
+  if (env.CT_GITHUB_GATE === 'off') return true;
+  const seen = lstatType(socketPath({ env, platform, homedir: () => env.HOME || os.homedir() }));
+  return (seen && typeof seen === 'object' ? seen.type : seen) === 'missing';
+}
+
 function agentClient({
   env = process.env,
   platform = process.platform,
@@ -106,12 +114,7 @@ function agentClient({
   // The child's own bounds match the parent's kill bound (timeout above is derived from the same values).
   const boundsArgv = ['--ack-ms', String(ackMs), '--answer-ms', String(answerMs)];
   const resolveTransport =() => (transport !== undefined ? transport : defaultTransport({ env, platform }));
-  // No agent to ask: the gate is off or the socket file is absent.
-  const noGate = () => {
-    if (env.CT_GITHUB_GATE === 'off') return true;
-    const seen = lstatType(socketPath({ env, platform, homedir: () => env.HOME || os.homedir() }));
-    return (seen && typeof seen === 'object' ? seen.type : seen) === 'missing';
-  };
+  const noGate = () => gateAbsent({ env, platform, lstatType });
   return {
     ask(ask) {
       // The async ask runs its timeouts on `timer`; the sync child keeps its own clock.
@@ -153,4 +156,4 @@ function agentClient({
   };
 }
 
-module.exports = { NO_GATE, NO_ANSWER, isAnswer, askAgent, reportDirectRead, buildAsk, agentClient };
+module.exports = { NO_GATE, NO_ANSWER, isAnswer, askAgent, reportDirectRead, buildAsk, gateAbsent, agentClient };

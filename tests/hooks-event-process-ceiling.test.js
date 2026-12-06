@@ -27,6 +27,7 @@ const { readText } = require('./helpers/read-skill');
 const REPO = path.join(__dirname, '..');
 const CONVERTED = [
   'tests/hooks-dispatcher.test.js',
+  'tests/hooks-gh-read-gate.test.js',
   'tests/hooks-run-attribution.test.js',
   'tests/run-integrity.test.js',
   'tests/skill-invocation.test.js',

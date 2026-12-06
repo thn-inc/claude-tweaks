@@ -2649,7 +2649,9 @@ function runInner(ctx, indeterminateTargets, warnings, deps) {
 // checkDispatchPromptGate's `mainCheckoutRoot`, `readRunState` and
 // `loadTaskPrompt` (#4589, that module's header comment), and
 // checkInflightPrGate's `readPrBody`, `mainCheckoutRoot`, `readRunState`,
-// `readDecisions` and `fsImpl` (#6143, inflight-pr-gate.js's header comment). The production
+// `readDecisions` and `fsImpl` (#6143, inflight-pr-gate.js's header comment), and
+// checkGhReadGate's `agent`, `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`, `now` and
+// `platform` (#6727, gh-read-gate.js's comment above checkGhReadGate). The production
 // call site (bin/hooks.js's `main()`) calls `mod.run({...})` with a single argument, so
 // `deps` is always `{}` there; only a test passes a second argument. Adding
 // this parameter is what lets a test exercise checkBookkeepingStampsGate's
@@ -2659,9 +2661,23 @@ function run(ctx, deps = {}) {
   ctxLib.requireEnv(ctx);
   const indeterminateTargets = [];
   const warnings = [];
-  const out = runInner(ctx, indeterminateTargets, warnings, deps) || {};
+  let out = runInner(ctx, indeterminateTargets, warnings, deps) || {};
 
   const notes = [...warnings];
+  // #6727: a Bash call no gate decided asks the machine's agent before each typed gh read
+  // (gh-read-gate.js's header comment). Required lazily inside the try, as runInner requires
+  // inflight-pr-gate.js: a load fault there, or any throw, costs only this gate and allows.
+  const decided = out.json && out.json.hookSpecificOutput && out.json.hookSpecificOutput.permissionDecision;
+  if (!decided && ctx.input && ctx.input.tool_name === 'Bash') {
+    let readGate = {};
+    try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, deps) || {}; } catch { readGate = {}; }
+    if (typeof readGate.deny === 'string') {
+      const deny = denyResult(readGate.deny);
+      out = { ...out, ...deny, json: { ...(out.json || {}), ...deny.json } };
+    } else if (typeof readGate.notice === 'string' && readGate.notice) {
+      notes.push(readGate.notice);
+    }
+  }
   if (indeterminateTargets.length) {
     // Deliberately says the check could not RUN, not that a policy was
     // skipped. Reaching here means findPolicyFile found a policy.yml

@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 91fca12944afd3b4675d4bb83d0cf4b4156eb4e3a72e6b676831443f09c43115
+Source: docs/hooks.md sha256 6cfb0a0c31ea0eeba8ed7405ce7cc1bed77f36962a4d2f313944752e73e75dd8
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -55,6 +55,12 @@ A short version written for workers. The long document is the source; follow the
 
 - `guard-rewrite.js` only rewrites, in a linked worktree only; it never emits `permissionDecision` and never throws.
 - It requires only `path`, `bin/lib/path-guard` and `bin/lib/shared-primitives`; keep it so.
+
+## GitHub read gate
+
+- `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"` denies.
+- Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call.
+- A hold never passes `MAX_HOOK_HOLD_MS`, counted from the first ask.
 
 ## Writes from hooks
 

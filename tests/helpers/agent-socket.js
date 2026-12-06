@@ -97,4 +97,58 @@ async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) 
   };
 }
 
-module.exports = { startAgent, tempDir, WIN32_SOCKET_REACH, MAX_SOCKET_PATH_BYTES };
+// The same fake agent in a child process, for a caller that blocks this process while it waits on
+// the agent (askSync's spawnSync, a real `node hooks.js` child): an in-process server could not
+// answer until the wait was over. `verdict` is what onAsk returns for every ask ('silent',
+// 'garbage', { ack: true, answer }, …). The child prints one `{"ready":true}` line, then one
+// `{"ask":…}` or `{"report":…}` line per message; asks and reports fill as those lines arrive.
+// close() kills that child by its own pid and removes `dir`.
+async function startAgentProcess({ dir, verdict = 'silent' }) {
+  const { spawn } = require('child_process');
+  const child = spawn(process.execPath, [__filename, '--serve', dir, JSON.stringify(verdict)], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+  });
+  const asks = [];
+  const reports = [];
+  let buf = '';
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => reject(new Error(`agent process exited early (code ${code})`)));
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = JSON.parse(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+        if (line.ready) resolve();
+        else if (line.ask) asks.push(line.ask);
+        else if (line.report) reports.push(line.report);
+      }
+    });
+  });
+  child.removeAllListeners('exit');
+  return {
+    path: path.join(dir, 'cc', 'github-gate.sock'),
+    env: { XDG_CONFIG_HOME: dir },
+    asks,
+    reports,
+    async close() {
+      if (child.exitCode === null && child.signalCode === null) {
+        const gone = new Promise((resolve) => child.once('exit', resolve));
+        child.kill();
+        await gone;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+module.exports = { startAgent, startAgentProcess, tempDir, WIN32_SOCKET_REACH, MAX_SOCKET_PATH_BYTES };
+
+if (require.main === module && process.argv[2] === '--serve') {
+  const verdict = JSON.parse(process.argv[4]);
+  const say = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+  startAgent({ dir: process.argv[3], onAsk: (ask) => { say({ ask }); return verdict; }, onReport: (report) => say({ report }) })
+    .then(() => say({ ready: true }));
+}

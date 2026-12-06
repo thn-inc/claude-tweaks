@@ -21,7 +21,8 @@
 // never answered from the hub. The `api` column is the budget gh itself spends (measured with
 // GH_DEBUG=api, the user's planning decision), not the URL's kind.
 //
-// Pure apart from repoKey's origin read: it never spawns gh and never touches the agent socket. The
+// typedReads is pure apart from repoKey's origin read: it never spawns gh and never touches the agent
+// socket (checkGhReadGate, below, is what asks the agent). The
 // repository modules load only once a segment is a gh read on the list. `env` is the hook context's
 // and is required (a hook-only helper; ctxLib.assertEnvObject).
 'use strict';
@@ -252,4 +253,65 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
   return reads;
 }
 
-module.exports = { typedReads, MAX_HOOK_HOLD_MS, TYPED_READS };
+// checkGhReadGate(ctx, deps) -> { deny: string } | { notice: string } | {} — pre-tool-use.js's run()
+// calls it for a Bash call no other gate decided, and turns `deny` into denyResult and `notice` into
+// a systemMessage note. Each typed read asks the agent once, in order (origin 'typed', fresh false,
+// session the payload's session_id or '' without one, detail the read's command words):
+//   - NO_GATE, NO_ANSWER, `hub`, `go_ahead` with delayMs 0, `refused` with reason `watch`, another
+//     reason or none: the command runs, with no output. After NO_ANSWER a directReadReport goes to the
+//     agent through a detached child the hook does not wait for.
+//   - `refused` with reason `budget`: asking stops and the command is denied with the answer's text.
+//   - `go_ahead` with a delay: after the last ask the hook holds once, for the largest delay but never
+//     past `maxHoldMs` counted from the first ask (the asks' own round-trips count toward the ceiling,
+//     so the hook adds at most MAX_HOOK_HOLD_MS), then runs the command with the answers' notices.
+// Fails OPEN: the block is the narrow case, and a wrong deny strands a session while a wrong allow
+// only makes the read GitHub would have served anyway. Any throw (the list, the client, the transport)
+// returns {}. Machine cost: with the gate off (CT_GITHUB_GATE=off) or no socket file, one env read and
+// one lstat decide it before typedReads runs, so a machine with no gate pays no origin `git` read per
+// Bash call; the client is built only once the command holds a typed read.
+// `deps` seams (pre-tool-use.js's run() deps bag, forwarded verbatim): `agent` (the client, default
+// agentClient({ env: ctx.env, platform })), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
+// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now) and `platform`.
+function checkGhReadGate(ctx, deps = {}) {
+  try {
+    const command = ctx && ctx.input && ctx.input.tool_input && ctx.input.tool_input.command;
+    if (typeof command !== 'string' || !command) return {};
+    const env = ctx.env;
+    const platform = deps.platform || process.platform;
+    const agentAsk = require('../gh-cache/agent-ask');
+    const gateAbsent = deps.gateAbsent || (() => agentAsk.gateAbsent({ env, platform }));
+    if (gateAbsent()) return {};
+    const reads = (deps.typedReads || typedReads)(command, { cwd: ctx.cwd, env, platform, homeDir: ctx.homeDir });
+    if (!reads.length) return {};
+    const agent = deps.agent || agentAsk.agentClient({ env, platform });
+    const session = typeof ctx.input.session_id === 'string' ? ctx.input.session_id : '';
+    const now = deps.now || Date.now;
+    const maxHoldMs = typeof deps.maxHoldMs === 'number' ? deps.maxHoldMs : MAX_HOOK_HOLD_MS;
+    const startedAt = now();
+    let delayMs = 0;
+    const notices = [];
+    for (const read of reads) {
+      const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail }));
+      if (answer === agentAsk.NO_ANSWER) {
+        agent.reportDetached({ url: read.url, api: read.api, reason: 'agent_no_answer', session });
+      } else if (answer && answer.answer === 'refused' && answer.reason === 'budget') {
+        return { deny: answer.text };
+      } else if (answer && answer.answer === 'go_ahead' && answer.delayMs > 0) {
+        delayMs = Math.max(delayMs, answer.delayMs);
+        if (typeof answer.notice === 'string' && answer.notice && !notices.includes(answer.notice)) notices.push(answer.notice);
+      }
+    }
+    if (!delayMs) return {};
+    const holdMs = Math.max(0, Math.min(delayMs, maxHoldMs - (now() - startedAt)));
+    if (holdMs > 0) (deps.sleepSync || sleepSync)(holdMs);
+    return notices.length ? { notice: notices.join(' ') } : {};
+  } catch {
+    return {};
+  }
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+module.exports = { typedReads, checkGhReadGate, MAX_HOOK_HOLD_MS, TYPED_READS };

@@ -3,12 +3,17 @@
 // Bash command's segments and returns one { url, api, detail } per read on the list, keyed on the
 // repository gh would address from that segment's cwd. The URL is for counting only; every other gh
 // command, a write-shaped `gh api` call and an unreadable or mutating graphql query return nothing.
+// checkGhReadGate asks the agent once per read and turns the answers into a deny, a notice or nothing;
+// its cases here run in-process on a recording agent, sleep and clock (the real entry is
+// tests/hooks-gh-read-gate.test.js).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { typedReads, MAX_HOOK_HOLD_MS, TYPED_READS } = require('../../../plugin/bin/lib/hooks/gh-read-gate');
+const { typedReads, checkGhReadGate, MAX_HOOK_HOLD_MS, TYPED_READS } = require('../../../plugin/bin/lib/hooks/gh-read-gate');
+const { NO_ANSWER, NO_GATE } = require('../../../plugin/bin/lib/gh-cache/agent-ask');
+const { wireFixture } = require('../../helpers/gh-cache');
+const { readText } = require('../../helpers/read-skill');
 const { GH_READ_GROUPS } = require('../../../plugin/bin/lib/hooks/git-command');
 const { shouldRunFull } = require('../../../plugin/bin/lib/hooks/bash-prefilter');
 const { scratchDir } = require('../../helpers/tmp-dir');
@@ -197,12 +202,180 @@ test('TYPED_READS details are the closed list, and its groups are exactly GH_REA
   assert.equal(GH_READ_GROUPS.program, 'gh');
 });
 
-test('MAX_HOOK_HOLD_MS is the measured value docs/hooks.md records', () => {
-  const doc = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'docs', 'hooks.md'), 'utf8');
-  const m = /^MAX_HOOK_HOLD_MS = (\d+)$/m.exec(doc);
-  assert.ok(m, 'docs/hooks.md lost its MAX_HOOK_HOLD_MS line');
+test('AC16.3: MAX_HOOK_HOLD_MS equals the value docs/hooks.md records, and the doc holds three hold durations per initiator and the connect results', () => {
+  const doc = readText(path.join(__dirname, '..', '..', '..', 'docs', 'hooks.md'));
+  const start = doc.indexOf('### Measured: hook holds and socket reach');
+  assert.ok(start >= 0, 'docs/hooks.md lost its measurement sub-section');
+  const rest = doc.slice(doc.indexOf('\n', start) + 1);
+  const next = rest.search(/^#{2,3} /m);
+  const section = next === -1 ? rest : rest.slice(0, next);
+  const m = /^MAX_HOOK_HOLD_MS = (\d+)$/m.exec(section);
+  assert.ok(m, 'the sub-section lost its MAX_HOOK_HOLD_MS line');
   assert.equal(MAX_HOOK_HOLD_MS, Number(m[1]));
-  assert.equal(MAX_HOOK_HOLD_MS, 60000);
+  assert.ok([0, 5000, 20000, 60000].includes(MAX_HOOK_HOLD_MS));
+  assert.match(section, /^\| Initiator \| 5 s \| 20 s \| 60 s \|$/m);
+  for (const initiator of ['Top-level session', 'Task-dispatched subagent', 'Headless `claude -p`']) {
+    const row = new RegExp(`^\\| ${initiator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\|(.*)\\|$`, 'm').exec(section);
+    assert.ok(row, `no table row for ${initiator}`);
+    const cells = row[1].split('|').map((c) => c.trim());
+    assert.equal(cells.length, 3, `${initiator}: ${row[0]}`);
+    for (const cell of cells) assert.match(cell, /^(safe|unsafe|killed|timed out)\b/, `${initiator}: ${row[0]}`);
+  }
+  assert.match(section, /^Connect from the hook process: (reached|refused)\b.*$/m);
+  assert.match(section, /^Connect from a sandboxed Bash-tool script: (reached|refused)\b.*$/m);
+  // Task 9 replaces the pending marker with the measured result.
+  assert.match(section, /^Connect from Node on win32: (reached|refused\b.*|measured in Task 9)$/m);
+});
+
+// ---- checkGhReadGate ----
+
+const wire = wireFixture();
+const SESSION = wire.readAsk.session;
+const ISSUE_5 = `${B}/issues/5`;
+const PR_6 = `${B}/pulls/6`;
+const SLOWED = wire.readAnswerGoAheadSlowed;
+
+// A recording agent that answers each ask from `answers` in turn (a function answer is called).
+function fakeAgent(answers) {
+  const queue = [...answers];
+  const rec = { asks: [], reports: [] };
+  rec.client = {
+    askSync(ask) {
+      rec.asks.push(ask);
+      const next = queue.shift();
+      return typeof next === 'function' ? next(ask) : next;
+    },
+    reportDetached(report) { rec.reports.push(report); },
+  };
+  return rec;
+}
+
+const gateCtx = (command, { session = SESSION, env = ENV } = {}) => ({
+  input: { tool_name: 'Bash', tool_input: { command }, ...(session === null ? {} : { session_id: session }) },
+  cwd: WIDGETS,
+  env,
+  homeDir: () => WIDGETS,
+});
+
+// The deps every case shares: the gate present, a recording sleep and a clock that never moves.
+function gateDeps(agent, extra = {}) {
+  const sleeps = [];
+  return { sleeps, deps: { agent: agent.client, gateAbsent: () => false, sleepSync: (ms) => sleeps.push(ms), now: () => 1000, ...extra } };
+}
+
+test('checkGhReadGate asks once per read with origin typed, fresh false, the session and the detail', () => {
+  const agent = fakeAgent([wire.readAnswerHub, wire.readAnswerGoAhead]);
+  const { sleeps, deps } = gateDeps(agent);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6'), deps), {});
+  assert.deepEqual(agent.asks, [
+    { ...wire.readAsk, url: ISSUE_5, api: 'graphql', origin: 'typed', fresh: false, session: SESSION, detail: 'issue view' },
+    { ...wire.readAsk, url: PR_6, api: 'graphql', origin: 'typed', fresh: false, session: SESSION, detail: 'pr view' },
+  ]);
+  assert.deepEqual(sleeps, []);
+  assert.deepEqual(agent.reports, []);
+});
+
+test('checkGhReadGate: NO_GATE, a hub answer and go_ahead with delayMs 0 run with no output; NO_ANSWER also reports', () => {
+  for (const answer of [NO_GATE, wire.readAnswerHub, { ...wire.readAnswerGoAhead, delayMs: 0 }]) {
+    const agent = fakeAgent([answer]);
+    const { sleeps, deps } = gateDeps(agent);
+    assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), {}, JSON.stringify(answer));
+    assert.deepEqual(sleeps, []);
+    assert.deepEqual(agent.reports, []);
+  }
+  const agent = fakeAgent([NO_ANSWER]);
+  const { deps } = gateDeps(agent);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), {});
+  assert.deepEqual(agent.reports, [{ ...wire.directReadReport, url: ISSUE_5, api: 'graphql', session: SESSION }]);
+});
+
+test('checkGhReadGate: refused for the budget denies with its text; for a watch, another reason or none, it runs', () => {
+  const { deps } = gateDeps(fakeAgent([wire.readAnswerRefused]));
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), { deny: wire.readAnswerRefused.text });
+  const noReason = { ...wire.readAnswerRefused };
+  delete noReason.reason;
+  for (const answer of [wire.readAnswerWatchRefused, { ...wire.readAnswerRefused, reason: 'other' }, noReason]) {
+    const other = gateDeps(fakeAgent([answer]));
+    assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), other.deps), {}, JSON.stringify(answer));
+  }
+});
+
+test('AC15.3: an agent whose askSync throws allows the command', () => {
+  const { deps } = gateDeps(fakeAgent([() => { throw new Error('transport broke'); }]));
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), {});
+});
+
+test('AC16.1: delayMs above maxHoldMs holds maxHoldMs and allows with the notice', () => {
+  const { sleeps, deps } = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50 });
+  assert.ok(SLOWED.delayMs > 50);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), { notice: SLOWED.notice });
+  assert.deepEqual(sleeps, [50]);
+});
+
+test('AC16.2: maxHoldMs 0 allows at once with the notice', () => {
+  const { sleeps, deps } = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 0 });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), { notice: SLOWED.notice });
+  assert.deepEqual(sleeps, []);
+});
+
+test('Ruling 5: the time the asks took counts toward maxHoldMs, and a hold is never negative', () => {
+  const clock = (times) => { const q = [...times]; return () => q.shift(); };
+  const shortened = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50, now: clock([1000, 1030]) });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), shortened.deps), { notice: SLOWED.notice });
+  assert.deepEqual(shortened.sleeps, [20]);
+  const spent = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50, now: clock([1000, 1080]) });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), spent.deps), { notice: SLOWED.notice });
+  assert.deepEqual(spent.sleeps, []);
+});
+
+test('Review Focus 1: a refusal on the second read denies; two slowed answers hold once at the larger delay with one notice', () => {
+  const refusedSecond = fakeAgent([{ ...SLOWED, delayMs: 30 }, wire.readAnswerRefused]);
+  const a = gateDeps(refusedSecond);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6'), a.deps), { deny: wire.readAnswerRefused.text });
+  assert.deepEqual(a.sleeps, []);
+  assert.equal(refusedSecond.asks.length, 2);
+  const b = gateDeps(fakeAgent([{ ...SLOWED, delayMs: 10 }, { ...SLOWED, delayMs: 40 }]));
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6'), b.deps), { notice: SLOWED.notice });
+  assert.deepEqual(b.sleeps, [40]);
+});
+
+test('Review Focus 2: with no session_id the hook asks once with session \'\'', () => {
+  const agent = fakeAgent([wire.readAnswerHub]);
+  const { deps } = gateDeps(agent);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5', { session: null }), deps), {});
+  assert.equal(agent.asks.length, 1);
+  assert.equal(agent.asks[0].session, '');
+});
+
+// The agent getter records any build of the client.
+function watchedDeps(extra) {
+  const seen = { agent: 0, typedReads: 0 };
+  const deps = {
+    sleepSync: () => {},
+    typedReads: (...args) => { seen.typedReads += 1; return typedReads(...args); },
+    ...extra,
+  };
+  Object.defineProperty(deps, 'agent', { enumerable: true, get() { seen.agent += 1; return fakeAgent([wire.readAnswerHub]).client; } });
+  return { seen, deps };
+}
+
+test('A Bash command with no typed read never builds the agent', () => {
+  const { seen, deps } = watchedDeps({ gateAbsent: () => false });
+  assert.deepEqual(checkGhReadGate(gateCtx('ls -la && gh --version'), deps), {});
+  assert.equal(seen.typedReads, 1);
+  assert.equal(seen.agent, 0);
+});
+
+test('Ruling 20: with the gate off or no socket file, typedReads is not called and the agent is not built', () => {
+  const off = watchedDeps({});
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5', { env: { ...ENV, CT_GITHUB_GATE: 'off' } }), off.deps), {});
+  assert.deepEqual(off.seen, { agent: 0, typedReads: 0 });
+  const noSocket = watchedDeps({});
+  // tools/run-tests.js sets CT_GITHUB_GATE=off for every file: drop it, so only the missing socket decides.
+  const env = { ...ENV, XDG_CONFIG_HOME: scratchDir('ct-ghread-nosock-') };
+  delete env.CT_GITHUB_GATE;
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5', { env }), noSocket.deps), {});
+  assert.deepEqual(noSocket.seen, { agent: 0, typedReads: 0 });
 });
 
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
