@@ -167,3 +167,117 @@ These fields and the file layout are as observed on the probed Claude Code versi
 - Environment spoofing from a session's Bash child: one that clears `CLAUDECODE` and `CLAUDE_CODE_SESSION_ID` and runs `drive.js #N` under a pty takes the terminal path, and one that points `CLAUDE_CONFIG_DIR` at a directory holding a forged transcript passes the transcript check. The session path is the default for a model-run `drive.js`, not a barrier; this is the same class as the label added by hand.
 - A launcher that sets neither `CC_POSTURE` nor `CC_LAUNCHED_BY`, gives the session a terminal and puts the command on the launch line: no transcript field separates a launch line from a typed one (the probe above), and condition 4 passes when no launcher variable is set, so a launcher is covered only once it marks its sessions. `cc` is covered by thn-inc/claude-user-config#50.
 - A wrapper that gives `drive.js #N` a terminal outside a session (`docs/driver.md`).
+
+## GitHub read gate
+
+`bin/lib/hooks/gh-read-gate.js`'s `checkGhReadGate` (#6727), which `pre-tool-use.js`'s `run()` requires lazily inside a try for a `Bash` call after `runInner`, when no other gate set a `permissionDecision`. It asks the machine's agent (cc-router), at the Unix socket `$XDG_CONFIG_HOME/cc/github-gate.sock` (else `~/.config/cc/github-gate.sock`, with `~` the env's `HOME`, else the context's `homeDir`), before each GitHub read typed by hand, so the agent can count it against the machine's GitHub budget, slow it, or refuse it.
+
+- **The list.** `typedReads` returns one read per typed `gh` call on a closed list: `issue view`, `issue list`, `pr view`, `pr checks`, `pr diff`, `pr list`, `run list`, `run view`, `run watch`, `repo view`, `label list`, `release view`, `release list`, and `gh api <path>` with no write method and no body field, or `gh api graphql` whose literal `query=` holds no `mutation`. The repository is `-R`/`--repo` (`repo view`'s positional), else `GH_REPO` (the call's own literal prefix over the env), else the origin of the segment's cwd (`cd other && gh pr view 5` reads `other`'s). A read whose repository does not resolve is left alone. The URL is for counting only; a typed read is never answered from the hub. The Bash prefilter reaches pre-tool-use for a command holding the word `gh` beside any of the list's group words (`GH_READ_GROUPS`).
+- **The ask.** One per read, in command order, through `agent-ask.js`'s `askSync` (a child process; ack within 200 ms, answer within 5 s): `origin: 'typed'`, `fresh: false`, `session` the payload's `session_id` (`''` when there is none), `detail` the command's words (`issue view`). The wire is `tests/fixtures/github-read-wire.json`.
+- **The outcomes.** No agent (`NO_GATE`), an agent that did not acknowledge or answered garbage (`NO_ANSWER`), an answer `hub`, an answer `go_ahead` with `delayMs` 0, and an answer `refused` with `reason: "watch"`, another reason or none: the command runs, with no output from the hook. After `NO_ANSWER` the hook also sends a `directReadReport` through a detached child it does not wait for. An answer `go_ahead` with a delay: after the last ask the hook holds once, for the largest delay but no longer than `MAX_HOOK_HOLD_MS` counted from its first ask, then lets the command run and shows the answers' `notice` (deduplicated) as a `systemMessage` (warn tier). An answer `refused` with `reason: "budget"`: the hook stops asking and denies the command (block tier), with the answer's `text` as the reason.
+- **`MAX_HOOK_HOLD_MS` (60 000 ms, `gh-read-gate.js`)** is the longest the hook may hold a typed read: the sub-section below measured 60 s as safe for all three initiators. The gate's clock starts when `checkGhReadGate` is entered, so its own work (the socket check and the list) and the asks' round-trips count inside it: the hold is shortened by the time spent so far, and no ask after the first starts when it could end past the ceiling (time spent so far plus one ask's bound, `askSync`'s 7.2 s child kill bound, `ASK_BOUND_MS` in `agent-ask.js`, over 60 000 ms), so the gate's own work, its asks and its hold take at most 60 000 ms (the work before the first ask plus one ask's bound, if that were longer: the first read is always asked). Hook startup is outside it. With the ceiling at 0 the command runs at once and the notice is still shown. The hook keeps no state between calls: each slowed command shows the notice, and the read path's 120 000 ms per-process total does not apply to typed reads. No other hook holds a call.
+- **Fail-open.** The block is the narrow case: a wrong deny strands a session, while a wrong allow only makes the read GitHub would have served anyway. Any error in the list, the client or the transport, and a load fault in `gh-read-gate.js`, allows the command.
+- **Cost on a machine with no gate.** With `CT_GITHUB_GATE=off` or no socket file, one env read and one `lstat` decide it before `typedReads` runs, so no origin `git` read is spent per Bash call; the client is built only once the command holds a typed read. `tools/run-tests.js` sets `CT_GITHUB_GATE=off` for every test file.
+- **Knowingly uncounted.** A getter built with `agent: false`; a path `isCacheablePath` refuses; a getter whose cache is off (no cache dir or no repository key); a cwd-keyed scripted read in a clone whose gh base repository is not provably the origin (a `gh-resolved` mark on another remote, or an `upstream`/`github` remote), which reads GitHub directly because a hub answer keyed on the origin could name another repository; a `gh` call spawned by a script, which the hook never sees; a `gh search` read, which spends GitHub's separate search budget the wire's `api` cannot name; a read on a machine with no gate; a read made while the agent is silent and its report is lost; a later read in a command whose earlier asks leave less than one ask's bound of `MAX_HOOK_HOLD_MS`, which runs unasked; a read inside `$(…)`, a backtick or a `bash -c` string, which the walk does not parse; and the `ls` aliases of `list` (`gh pr ls`, `gh issue ls`, `gh run ls`, `gh release ls`, `gh label ls`), which spend the same budget. Counted under the wrong repository (the cwd's, or the env's `GH_REPO`/`GH_HOST`): a repository set by an earlier `export GH_REPO=…;` in the same command or cleared by an `env -u GH_REPO`/`env -i` prefix, and a read after a `cd` inside `if … fi`.
+
+### Measured: hook holds and socket reach
+
+MAX_HOOK_HOLD_MS = 60000
+
+Measured 2026-12-06 on macOS (Darwin 27.2.0) with Claude Code 2.1.325 and Node 26.13.1 (#6727, Task 0). A scratch project registered one `PreToolUse` hook for `Bash` whose command was a Node script that appended `start <ms>` to `hold.log`, slept the hold, connected to the scratch socket, appended `end <ms>` and exited 0 with no output. The registration had no `timeout` key, as the plugin's own has none. The subagent and headless runs were `claude -p --output-format stream-json --verbose --permission-mode bypassPermissions` in that project. The top-level runs were an interactive `claude --permission-mode bypassPermissions` started in the project by a python3 `pty.fork()` driver (160x50 window), which answered the folder trust dialog (Down to `Yes, I trust this folder`, Enter), typed `Run the Bash command: echo ran > ran-{d}.txt` and Enter at the idle prompt, read the screen until the marker and the `end` line were present or 150 s passed, then sent `/exit`. A hold counts as safe for an initiator when the command's marker file `ran-{d}.txt` exists, `hold.log` has the matching `end` line and the transcript (for top-level, the captured pty output) shows no hook error or timeout text.
+
+| Initiator | 5 s | 20 s | 60 s |
+|---|---|---|---|
+| Top-level session | safe | safe | safe |
+| Task-dispatched subagent | safe | safe | safe |
+| Headless `claude -p` | safe | safe | safe |
+
+Every hold was safe for all three initiators, so `MAX_HOOK_HOLD_MS` is the longest measured duration, 60 000 ms. `tmux` is not installed on the measuring machine, so the top-level session was driven through a pty instead.
+
+Observed output, trimmed to the lines that show the outcome. The top-level block holds the driver's summary, the hook's `hold.log` lines and the screen lines the session printed (the pty text with escape codes removed); the other blocks hold the driver's summary line, the hook's `hold.log` lines and the transcript's tool events:
+
+```text
+top-level 5 s:  label=top-5s hold=5000 elapsed_ms=29154
+                ran file exists: True mtime=1796565987989
+                start 1796565982748 hold=5000
+                end 1796565987751 hold=5000
+                screen: (running PreToolUse hooks… 0/2 · 3s)
+                screen: The command ran successfully and wrote ran to ran-5s.txt .
+                pty hook-error/timeout matches: 0
+top-level 20 s: label=top-20s hold=20000 elapsed_ms=44730
+                ran file exists: True mtime=1796566033975
+                start 1796566013663 hold=20000
+                end 1796566033667 hold=20000
+                screen: (running PreToolUse hooks… 0/2 · 3s)
+                screen: The command ran and exited cleanly, writing ran to ran-20s.txt in the working directory.
+                pty hook-error/timeout matches: 0
+top-level 60 s: label=top-60s hold=60000 elapsed_ms=84791
+                ran file exists: True mtime=1796566119265
+                start 1796566058991 hold=60000
+                end 1796566118996 hold=60000
+                screen: (running PreToolUse hooks… 0/2 · 3s)
+                screen: The command exited cleanly with no output.
+                screen: Worked for 1m 6s
+                pty hook-error/timeout matches: 0
+```
+
+```text
+headless 5 s:  label=headless-5s mode=headless hold=5000 exit=0 signal=null elapsed_ms=16982
+               ran file exists: true
+               start 1796564639553 hold=5000
+               end 1796564644560 hold=5000
+               tool_use Bash parent=- input={"command":"echo ran > ran-headless-5s.txt",...}
+               tool_result parent=- is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+headless 20 s: label=headless-20s mode=headless hold=20000 exit=0 signal=null elapsed_ms=31594
+               ran file exists: true
+               start 1796564656881 hold=20000
+               end 1796564676885 hold=20000
+               tool_result parent=- is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+headless 60 s: label=headless-60s mode=headless hold=60000 exit=0 signal=null elapsed_ms=69200
+               ran file exists: true
+               start 1796564685581 hold=60000
+               end 1796564745585 hold=60000
+               tool_result parent=- is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+```
+
+```text
+subagent 5 s:  label=sub-5s mode=sub hold=5000 exit=0 signal=null elapsed_ms=22493
+               ran file exists: true
+               start 1796564773625 hold=5000
+               end 1796564778628 hold=5000
+               tool_use Agent parent=- ...
+               tool_use Bash parent=toolu_01SzcXfzZsPqX64ghALGwQTo input={"command":"echo ran > ran-sub-5s.txt",...}
+               tool_result parent=toolu_01SzcXfzZsPqX64ghALGwQTo is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+subagent 20 s: label=sub-20s mode=sub hold=20000 exit=0 signal=null elapsed_ms=38313
+               ran file exists: true
+               start 1796564797091 hold=20000
+               end 1796564817094 hold=20000
+               tool_result parent=toolu_01HvsgXBWsVau8msqD7AEmaZ is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+subagent 60 s: label=sub-60s mode=sub hold=60000 exit=0 signal=null elapsed_ms=141645
+               ran file exists: true
+               start 1796564835688 hold=60000
+               end 1796564895697 hold=60000
+               tool_result parent=toolu_014PjEPAYuQ6PfHU7WLdpeG3 is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+```
+
+In the subagent 60 s run the parent session made a second Bash call afterwards to check the file, and that call was held 60 s too (`start 1796564902936` / `end 1796564962944`, `is_error=false`). Every marker file's mtime falls 100 ms to 310 ms after its hook's `end` line, so the command ran after the hold and not beside it. The top-level screen shows the hold only as a `running PreToolUse hooks… 0/2` status line, then the command's normal result. The `0/2` counts two PreToolUse hooks: the top-level session ran a second `PreToolUse` hook beside the scratch one (not identified; the scratch project registered only one, so it came from the session's user-level configuration). The stream-json transcripts show no PreToolUse hook events, so whether the subagent and headless runs had it too is not known. The stream-json transcript carries `hook_started`/`hook_response` events for `SessionStart` hooks only; it shows no event for the `PreToolUse` hook, so a hold leaves no trace there. Every run's stderr was empty. A 60 s hold plus the connect, about 60.01 s in all, was not killed, so the default command-hook timeout that applies with no `timeout` key is longer than 60 s. Only that margin was measured, not 60 s plus a full ask round-trip (up to about 5.2 s), so the hook counts its own work and its asks' round-trips inside the 60 000 ms ceiling: it holds for the smaller of the delay and 60 000 ms less the time spent since the gate was entered, and starts no further ask that could end past 60 000 ms, so the gate's work, asks and hold take at most 60 000 ms (hook startup is outside it).
+
+Connect from the hook process: reached
+Connect from a sandboxed Bash-tool script: refused (EPERM connect EPERM xdg/cc/github-gate.sock)
+Connect from Node on win32: not measured (a Node listen on the test server's socket path failed with EACCES on the windows-latest runner; no connect was tried)
+
+Reach from Node on win32 is not measured. In the `windows-regression.yml` dispatch on this branch (run 47675387909, windows-latest, `WIN32_SOCKET_REACH` set true for the run), the test agent's `net.createServer().listen()` on a filesystem socket path failed with `EACCES`, so no client connect was tried and every round-trip test that starts such a server failed. One runner sample does not show that Node cannot reach the socket: Node and libuv support AF_UNIX on Windows, so the cause may be the runner. The question stays open for thn-inc/terminal-config#574, until it offers a transport Node can reach there. Meanwhile the gate is off on Windows by absence: `gateAbsent` is true while no socket file exists, and a present-but-unconnectable socket fails open as NO_GATE, so a Windows session reads GitHub directly either way.
+
+The hook and the script connected to a throwaway `net.createServer().listen()` socket at `{scratch}/xdg/cc/github-gate.sock`, by the relative path `xdg/cc/github-gate.sock`: the absolute scratch path was longer than macOS's 104-byte socket path limit (the real `~/.config/cc/github-gate.sock` is well inside it). The hook reached the server in every non-pty run (`hook reached: ok`). The sandboxed script ran in a `claude -p` session started with `--settings '{"sandbox":{"enabled":true}}'`; the Bash call did not set `dangerouslyDisableSandbox`, and it printed `bash refused: EPERM connect EPERM xdg/cc/github-gate.sock`. Retried with the socket's absolute path allowed, the same script printed `bash reached: ok` and the server logged both callers (`server accepted: ["hook","bash"]`). The setting a machine needs for a sandboxed Bash-tool script to reach the gate is `sandbox.network.allowUnixSockets` listing the socket's absolute path:
+
+```json
+{ "sandbox": { "enabled": true, "network": { "allowUnixSockets": ["<config dir>/cc/github-gate.sock"] } } }
+```
+
+where `<config dir>` is `$XDG_CONFIG_HOME`, else `~/.config`, written out as an absolute path.

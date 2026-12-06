@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 f11dd420408e04c67ad311884f17773542e0481a57627d9af6fd849013f7c19e
+Source: docs/hooks.md sha256 2ffb5aa45883002842fcbf40e9429374dd7d9d189446dce97be5cfcb9cff65d6
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -55,6 +55,13 @@ A short version written for workers. The long document is the source; follow the
 
 - `guard-rewrite.js` only rewrites, in a linked worktree only; it never emits `permissionDecision` and never throws.
 - It requires only `path`, `bin/lib/path-guard` and `bin/lib/shared-primitives`; keep it so.
+
+## GitHub read gate
+
+- `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"` denies.
+- Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call.
+- A hold never passes `MAX_HOOK_HOLD_MS`, counted from the gate's entry (its own work counts), and no ask after the first starts when it could end past it (elapsed plus `ASK_BOUND_MS`).
+- Without `XDG_CONFIG_HOME` or `HOME` in `ctx.env`, the socket path's home is `ctx.homeDir`, never `os.homedir()`.
 
 ## Writes from hooks
 

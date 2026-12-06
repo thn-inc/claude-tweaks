@@ -617,7 +617,7 @@ function ghRest(s) {
   const run = host ? (args) => deps.gh([args[0], '--hostname', host, ...args.slice(1)]) : (args) => deps.gh(args);
   // The cache keys on the host the reads reach: a bare repo the runner sends to a named host is keyed there.
   const repo = !named && host ? `${host}/${ctx.repo}` : ctx.repo;
-  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo });
+  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo, agent: false });
   s.ghRest = { getter, run, repo: ctx.repo };
   return s.ghRest;
 }
@@ -667,7 +667,8 @@ function gateReads(s, word) {
   }
   let r;
   try {
-    r = deps.node(bin('ready-run.js'), ['--pr', String(ctx.pr), '--sha', read.headRefOid],
+    // --direct: the merge step's own read never asks the machine's agent (#6727), as ghRest's getter does not.
+    r = deps.node(bin('ready-run.js'), ['--pr', String(ctx.pr), '--sha', read.headRefOid, '--direct'],
       { cwd: ctx.mainCheckout, timeout: CLI_TIMEOUT_MS, env: deps.env });
   } catch (err) {
     return fail(`ready-run read failed: ${errorText(err)}`);
