@@ -223,8 +223,8 @@ test('AC16.3: MAX_HOOK_HOLD_MS equals the value docs/hooks.md records, and the d
   }
   assert.match(section, /^Connect from the hook process: (reached|refused)\b.*$/m);
   assert.match(section, /^Connect from a sandboxed Bash-tool script: (reached|refused)\b.*$/m);
-  // Task 9 replaces the pending marker with the measured result.
-  assert.match(section, /^Connect from Node on win32: (reached|refused\b.*|measured in Task 9)$/m);
+  // The win32 line holds a measured result, never the pending marker.
+  assert.match(section, /^Connect from Node on win32: (reached|refused\b.*)$/m);
 });
 
 // ---- checkGhReadGate ----

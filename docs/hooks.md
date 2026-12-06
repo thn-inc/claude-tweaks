@@ -270,7 +270,9 @@ In the subagent 60 s run the parent session made a second Bash call afterwards t
 
 Connect from the hook process: reached
 Connect from a sandboxed Bash-tool script: refused (EPERM connect EPERM xdg/cc/github-gate.sock)
-Connect from Node on win32: measured in Task 9
+Connect from Node on win32: refused (EACCES listen EACCES: permission denied, on the test server's github-gate.sock path)
+
+Measured by the `windows-regression.yml` dispatch on this branch (run 47675387909, windows-latest, `WIN32_SOCKET_REACH` set true for the run): the test agent's `net.createServer().listen()` on a filesystem socket path failed with `EACCES` on win32, so no connect from Node could be tried, and every round-trip test in `agent-transport.test.js`, `agent-ask.test.js` and `hooks-gh-read-gate.test.js` that starts one failed. The gate is off on Windows until thn-inc/terminal-config#574 offers a transport Node can reach there.
 
 The hook and the script connected to a throwaway `net.createServer().listen()` socket at `{scratch}/xdg/cc/github-gate.sock`, by the relative path `xdg/cc/github-gate.sock`: the absolute scratch path was longer than macOS's 104-byte socket path limit (the real `~/.config/cc/github-gate.sock` is well inside it). The hook reached the server in every non-pty run (`hook reached: ok`). The sandboxed script ran in a `claude -p` session started with `--settings '{"sandbox":{"enabled":true}}'`; the Bash call did not set `dangerouslyDisableSandbox`, and it printed `bash refused: EPERM connect EPERM xdg/cc/github-gate.sock`. Retried with the socket's absolute path allowed, the same script printed `bash reached: ok` and the server logged both callers (`server accepted: ["hook","bash"]`). The setting a machine needs for a sandboxed Bash-tool script to reach the gate is `sandbox.network.allowUnixSockets` listing the socket's absolute path:
 

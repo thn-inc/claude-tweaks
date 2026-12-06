@@ -52,8 +52,8 @@ test('AC18.3: XDG_CONFIG_HOME set and unset select the two documented paths', ()
 });
 
 test('AC18.4: the round-trip tests are skipped on win32 only while WIN32_SOCKET_REACH is false', () => {
-  assert.equal(typeof WIN32_SOCKET_REACH, 'boolean');
-  assert.equal(SKIP_ROUND_TRIP, process.platform === 'win32' && !WIN32_SOCKET_REACH);
+  assert.equal(WIN32_SOCKET_REACH, false);
+  assert.equal(SKIP_ROUND_TRIP, process.platform === 'win32');
 });
 
 test('a regular file at the socket path rejects with NO_GATE', async () => {
