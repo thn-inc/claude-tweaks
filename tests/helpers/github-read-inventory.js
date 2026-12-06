@@ -1,0 +1,208 @@
+'use strict';
+// tests/helpers/github-read-inventory.js — #6728: the checker behind tests/skill-text-github-reads.test.js.
+// It finds every typed gh issue view / gh pr view / gh pr checks occurrence under the swept roots,
+// maps each to its row in docs/reference/github-read-text-inventory.md (keyed by file, trimmed line
+// text and occurrence number), and reports every way the skill text and the inventory disagree, plus
+// the gh-read.js call shape every skill line must keep (served fields only, no -q/--jq). Each
+// violation is one string starting "{file}:{line}: " (a stale row: "{file}: ").
+const fs = require('node:fs');
+const path = require('node:path');
+const { readText } = require('./read-skill');
+
+const INVENTORY_PATH = 'docs/reference/github-read-text-inventory.md';
+const ROOTS = ['plugin/skills', 'plugin/agents', 'plugin/workflows'];
+const CLOSED_REASONS = ['merge step', 'unserved', 'no gh', 'names, does not run', 'watch'];
+const MERGE_PATH_FILES = [
+  'plugin/skills/_shared/pr-first-merge.md',
+  'plugin/skills/_shared/pr-first-merge-appendix.md',
+  'plugin/skills/dispatch/close-out.md',
+  'plugin/skills/dispatch/close-out-update.md',
+  'plugin/skills/dispatch/settle-and-merge.md',
+];
+const MCP_ROUTE_FILES = ['plugin/skills/_shared/github-write-transport.md', 'plugin/skills/dispatch/mcp-transport.md'];
+const READ_STATES = ['green', 'red', 'pending', 'read-failed'];
+
+// The one occurrence pattern: gh, an optional -R/--repo and its value, then one of the three commands.
+const OCCURRENCE_RE = /\bgh(?:\s+(?:-R|--repo)\s+\S+)?\s+(issue view|pr view|pr checks)\b/;
+const GH_READ_CALL_RE = /gh-read\.js"?\s+(issue|pr)\b/g;
+const PR_CHECKS_CALL_RE = /pr-checks\.js/g;
+// Where one gh-read.js call's flags end: a code span's close, a shell separator, or the next command.
+const CALL_END_RE = /`|;|&&|\|\||\s\|\s|\)|\bgh\s|gh-read\.js/;
+const JQ_FLAG_RE = /(?:^|\s)(?:-q|--jq)(?=\s|=|$)/;
+
+const splitLines = (text) => text.split(/\r?\n/);
+
+// Logical lines: a line ending in "\" is joined with the lines it continues onto, keyed by its first line.
+function logicalLines(text) {
+  const lines = splitLines(text);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const first = i;
+    let joined = lines[i];
+    while (/\\\s*$/.test(lines[i]) && i + 1 < lines.length) {
+      joined = joined.replace(/\\\s*$/, ' ') + lines[++i];
+    }
+    out.push({ line: first + 1, first: lines[first], joined });
+  }
+  return out;
+}
+
+function findOccurrences(text) {
+  return logicalLines(text)
+    .filter((l) => OCCURRENCE_RE.test(l.joined))
+    .map((l) => ({ line: l.line, text: l.first.trim() }));
+}
+
+function resolveRow(text, rowText, occurrence) {
+  const lines = splitLines(text);
+  let seen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === rowText && ++seen === occurrence) return i + 1;
+  }
+  return null;
+}
+
+// Table rows only; cells split on a | not preceded by a backslash, and \| unescaped. A row that does
+// not have the four cells, an integer occurrence and a known outcome comes back with malformed set.
+function parseInventory(md) {
+  const rows = [];
+  for (const raw of splitLines(md)) {
+    const line = raw.trim();
+    if (!line.startsWith('|')) continue;
+    const cells = line.replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+    if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
+    if (cells[0] === 'File') continue;
+    const entry = { row: rows.length + 1, file: cells[0], text: cells[1], occurrence: Number(cells[2]), outcome: null, reason: null };
+    const outcome = cells[3] || '';
+    if (outcome === 'swapped' || outcome === 'swapped, fresh') entry.outcome = outcome;
+    else if (outcome.startsWith('kept:')) { entry.outcome = 'kept'; entry.reason = outcome.slice('kept:'.length).trim(); }
+    if (cells.length !== 4 || !Number.isInteger(entry.occurrence) || entry.occurrence < 1 || entry.outcome === null) entry.malformed = true;
+    rows.push(entry);
+  }
+  return rows;
+}
+
+function loadCorpus(root) {
+  const corpus = new Map();
+  const walk = (rel) => {
+    const abs = path.join(root, rel);
+    if (!fs.existsSync(abs)) return;
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const child = rel + '/' + entry.name;
+      if (entry.isDirectory()) walk(child);
+      else if (entry.isFile()) corpus.set(child, readText(path.join(root, child)));
+    }
+  };
+  for (const r of ROOTS) walk(r);
+  return corpus;
+}
+
+// The flags of one gh-read.js call: from the call to the first CALL_END_RE match after it.
+function callSegment(text, start) {
+  const rest = text.slice(start);
+  const end = rest.search(CALL_END_RE);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+function requestedFields(segment) {
+  const fields = [];
+  const re = /--(?:json|raw)\s+(\S+)/g;
+  let m;
+  while ((m = re.exec(segment)) !== null) {
+    for (const token of m[1].replace(/^["']|["']$/g, '').split(',')) {
+      if (token && !token.includes('{')) fields.push(token);
+    }
+  }
+  return fields;
+}
+
+// Each gh-read.js call on a logical line: unserved fields and -q/--jq.
+function ghReadCallViolations(file, lline, served) {
+  const out = [];
+  for (const m of lline.joined.matchAll(GH_READ_CALL_RE)) {
+    const segment = callSegment(lline.joined, m.index + m[0].length);
+    for (const field of requestedFields(segment)) {
+      if (!served[m[1]].includes(field)) out.push(file + ':' + lline.line + ': gh-read.js ' + m[1] + ' asks for unserved field ' + field);
+    }
+    if (JQ_FLAG_RE.test(segment)) out.push(file + ':' + lline.line + ': gh-read.js line carries -q/--jq');
+  }
+  return out;
+}
+
+// The states missing from the clause holding each pr-checks.js call: from the call to the first
+// "; ", ". " or the end of the line.
+function missingReadStates(lineText) {
+  const missing = new Set();
+  for (const m of lineText.matchAll(PR_CHECKS_CALL_RE)) {
+    const rest = lineText.slice(m.index + m[0].length);
+    const end = rest.search(/; |\. /);
+    const clause = end === -1 ? rest : rest.slice(0, end);
+    for (const s of READ_STATES) if (!clause.includes('`' + s + '`')) missing.add(s);
+  }
+  return READ_STATES.filter((s) => missing.has(s));
+}
+
+function violations(opts = {}) {
+  const root = opts.root || path.resolve(__dirname, '..', '..');
+  const files = opts.files || loadCorpus(root);
+  let inventory = opts.inventory;
+  if (inventory === undefined) {
+    const invPath = path.join(root, INVENTORY_PATH);
+    if (!fs.existsSync(invPath)) return [INVENTORY_PATH + ': inventory is missing'];
+    inventory = readText(invPath);
+  }
+  const served = opts.served || require(path.join(root, 'plugin/bin/gh-read.js')).SERVED_FIELDS;
+  const readPrChecks = opts.readPrChecks !== false;
+  const out = [];
+
+  // Rows: resolve each to its line, then check its outcome against that line.
+  const rowAt = new Map();
+  for (const r of parseInventory(inventory)) {
+    if (r.malformed) { out.push(INVENTORY_PATH + ': inventory row ' + r.row + ' is malformed'); continue; }
+    const text = files.get(r.file);
+    const line = text === undefined ? null : resolveRow(text, r.text, r.occurrence);
+    const isOccurrence = line !== null && findOccurrences(text).some((o) => o.line === line);
+    // A kept row exists for an occurrence; a kept row on a line that types no command is stale.
+    if (line === null || (r.outcome === 'kept' && !isOccurrence)) {
+      out.push(r.file + ': inventory row ' + r.row + ' names an occurrence that no longer exists');
+      continue;
+    }
+    rowAt.set(r.file + ':' + line, r);
+    const at = r.file + ':' + line + ': ';
+    const lineText = splitLines(text)[line - 1];
+    const inMergePath = MERGE_PATH_FILES.includes(r.file);
+    const mergeStep = r.outcome === 'kept' && r.reason === 'merge step';
+    if (r.outcome === 'kept' && !CLOSED_REASONS.includes(r.reason)) { out.push(at + 'kept reason "' + r.reason + '" is not in the closed list — add a reason to `github-read-text-inventory.md`\'s closed list'); continue; }
+    if (mergeStep && !inMergePath) { out.push(at + 'merge step is valid only in the five merge-path files'); continue; }
+    if (inMergePath && !mergeStep) { out.push(at + 'an occurrence in a merge-path file must be kept: merge step'); continue; }
+    if (r.outcome === 'kept') continue;
+    if (isOccurrence) continue; // reported below as an occurrence whose row is not kept
+    const namesGhRead = /gh-read\.js/.test(lineText);
+    const namesPrChecks = /pr-checks\.js/.test(lineText);
+    if (!namesGhRead && !namesPrChecks) { out.push(at + "swapped row's line names neither gh-read.js nor pr-checks.js"); continue; }
+    if (r.outcome === 'swapped, fresh') {
+      if (!namesGhRead) out.push(at + 'swapped, fresh applies to gh-read.js lines only');
+      else if (!/(?:^|\s)--fresh\b/.test(lineText)) out.push(at + 'swapped, fresh row lacks --fresh');
+    } else if (namesPrChecks && readPrChecks) {
+      for (const s of missingReadStates(lineText)) out.push(at + 'rewritten pr checks step does not name ' + s);
+    }
+  }
+
+  // Occurrences: each needs a row, and that row kept. Every gh-read.js call: served fields, no -q/--jq.
+  for (const [file, text] of files) {
+    for (const o of findOccurrences(text)) {
+      const lline = logicalLines(text).find((l) => l.line === o.line);
+      const name = '`gh ' + lline.joined.match(OCCURRENCE_RE)[1] + '`';
+      const r = rowAt.get(file + ':' + o.line);
+      if (!r) out.push(file + ':' + o.line + ': types ' + name + ' with no inventory row');
+      else if (r.outcome !== 'kept') out.push(file + ':' + o.line + ': types ' + name + ' but its row is not kept');
+    }
+    for (const l of logicalLines(text)) out.push(...ghReadCallViolations(file, l, served));
+  }
+  return out;
+}
+
+module.exports = {
+  INVENTORY_PATH, ROOTS, CLOSED_REASONS, MERGE_PATH_FILES, MCP_ROUTE_FILES, READ_STATES,
+  findOccurrences, resolveRow, parseInventory, loadCorpus, violations,
+};
