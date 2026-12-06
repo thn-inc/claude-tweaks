@@ -27,3 +27,9 @@ Append-only, git-tracked record of every `/claude-tweaks:specify` decomposition 
 - Sub-issues in this batch: 9
 - `ceremony:standard` sub-issues (8): #6051, #6052, #6053, #6055, #6056, #6057, #6059, #6060
 - Transcript pointer (this session): sessionId 832cc791-665f-4db2-8463-efc5bfccf2cf, host Thomass-MacBook-Pro-3376.local, cwd /Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/plan-with-spec-design
+
+### 2026-12-06T09:14:24.110Z
+
+- Sub-issues in this batch: 3
+- `ceremony:standard` sub-issues (3): #6727, #6728, #6729
+- Transcript pointer (this session): sessionId fac56c3d-c761-44cf-aa9d-3ce520f8820c, host Thomass-MacBook-Pro-3376.local, cwd /Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/design-issue-3234

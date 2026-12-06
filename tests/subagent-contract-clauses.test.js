@@ -280,7 +280,7 @@ test('subagent-output-contract.md states the Scratch rule inside Input Disciplin
 // Bash call, no heredoc, no && chain — because the harness Bash guard refuses both by shape.
 // Four prose sites carry it; each must state the canonical fragment verbatim and none may
 // keep the pre-#3519 "mkdir -p + a redirect/heredoc" wording.
-const SHELL_SAFE_RECIPE = 'via Bash, one plain command per call — `mkdir -p` as its own call, the file written by one plain `printf` redirect or `node -e` call, `rm` as its own call; never a heredoc or an `&&` chain, which the harness Bash guard refuses by shape';
+const SHELL_SAFE_RECIPE = 'via Bash, one plain command per call — `mkdir -p` as its own call, the file written by one plain `printf` redirect or `node -e` call, `rm` as its own call; never a heredoc or an `&&` chain, a convention that avoids every shape the worktree guard refuses';
 
 function assertShellSafeScratchRecipe(text, label, expectedCount) {
   assert.strictEqual(
@@ -401,6 +401,81 @@ test('refutation and gap-sweep SCRATCH lines forbid a ; sequence and a carried s
       `the ${label} SCRATCH line must carry the ; / carried-variable ban exactly once (#3876)`,
     );
   }
+});
+
+// #3822: scratch-worktree.md §7's table is the source of truth for what the guard refuses. A
+// dispatch prompt must not claim a shape §7 marks `passes` is refused. The passing shapes are
+// read from the table's Verdict column; each keyword below stands for one table row, and the
+// test fails if its row is gone or no longer `passes` (so the keyword list follows the table).
+const SECTION7_SHAPE_KEYWORDS = [
+  ['`;`-separated sequence', /`;` (chain|sequence)s?/],
+  ['`for` / `while` loop', /\bloops?\b/],
+  ['assign-then-use', /(variable assigned and then used|assign-then-use)/],
+  ['Standalone heredoc', /heredocs?/],
+  ['2-command `&&` chain', /`&&` (chain|sequence)s?/],
+];
+
+function section7PassingShapes() {
+  const doc = readText(path.join(ROOT, 'plugin', 'skills', '_shared', 'scratch-worktree.md'));
+  const s7 = doc.slice(doc.indexOf('## 7. Shell constraint'));
+  return s7
+    .split('\n')
+    .filter((l) => l.startsWith('|'))
+    .map((l) => l.replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim()))
+    .filter((cells) => cells.length === 6 && cells[2] === 'passes')
+    .map((cells) => cells[0]);
+}
+
+// Sentences of `text` that claim a shape is refused: the shape pattern and a refusal word together.
+function refusedShapeClaims(text) {
+  const passing = section7PassingShapes();
+  const claims = [];
+  for (const [rowKey, pattern] of SECTION7_SHAPE_KEYWORDS) {
+    if (!passing.some((s) => s.includes(rowKey))) continue;
+    for (const sentence of text.split(/(?<=[.;])\s+/)) {
+      if (pattern.test(sentence) && /refused by shape|guard refuses by shape|are refused|is refused|harness refuses/.test(sentence)) {
+        claims.push(`${rowKey}: ${sentence.slice(0, 120)}`);
+      }
+    }
+  }
+  return claims;
+}
+
+test('§7 table still marks the shapes the dispatch prompts must not call refused as passes (#3822)', () => {
+  const passing = section7PassingShapes();
+  for (const [rowKey] of SECTION7_SHAPE_KEYWORDS) {
+    assert.ok(passing.some((s) => s.includes(rowKey)), `§7 has no passes row for ${rowKey}; update SECTION7_SHAPE_KEYWORDS`);
+  }
+});
+
+test('no dispatch prompt lists a §7-passing shape as refused (#3822)', () => {
+  const skills = path.join(ROOT, 'plugin', 'skills');
+  const files = [
+    ['_shared', 'subagent-dispatch-core.md'],
+    ['_shared', 'subagent-output-contract.md'],
+    ['dispatch', 'task-prompt.md'],
+    ['flow', 'context-handoff.md'],
+    ['review', 'step3-lens-dispatch.md'],
+    ['review', 'step3-debate-and-refutation.md'],
+    ['review', 'step3-tiebreak.md'],
+  ];
+  for (const parts of files) {
+    const claims = refusedShapeClaims(readText(path.join(skills, ...parts)));
+    assert.deepStrictEqual(claims, [], `${parts.join('/')} calls a §7-passing shape refused`);
+  }
+});
+
+test('go-red control: a pre-#3822 refused-shape claim is caught (#3822)', () => {
+  const OLD = '`&&`/`;` chains, a variable assigned and then used in the same call, loops, and heredocs are refused by shape, not just discouraged.';
+  assert.ok(refusedShapeClaims(OLD).length > 0);
+});
+
+test('dispatch rule says a dispatched agent may be guard-isolated, not that every one is (#3822)', () => {
+  const start = DISPATCH_CORE.indexOf(PLAIN_COMMAND_RULE);
+  const rule = DISPATCH_CORE.slice(start, DISPATCH_CORE.indexOf('\n', start));
+  assert.doesNotMatch(rule, /as every dispatch under `worktree-always` does/);
+  assert.match(rule, /\*\*may\*\* be guard-isolated/);
+  assert.ok(rule.includes(SHELL_SHAPES_CITATION));
 });
 
 test('go-red control: the pre-#3675 Scratch path fails the citation assertion (#3675)', () => {
