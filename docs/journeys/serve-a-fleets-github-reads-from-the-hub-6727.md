@@ -56,6 +56,7 @@ files:
   - The repository is the `-R`/`--repo` value, else `GH_REPO`, else the cwd's origin at that segment. A `cd other-repo && gh …` is counted against the other repository.
   - The gate's own time, its asks and its hold together add at most 60 000 ms to a Bash call. That is the hold measured safe for a top-level session, a subagent and a headless `claude -p` run. An ask that could end past that is not started.
   - A machine with no socket file pays one file check per `gh` read and spawns no `git`.
+  - The hook's Bash prefilter (`plugin/bin/lib/hooks/bash-prefilter.js`) sends a `gh` call to this check only when its words also hold a read group (`issue`, `pr`, `run`, `api`, `repo`, `label` or `release`), so `gh --version` or `gh config list` still takes the hook's fast skip path.
   - Uncounted by design: `gh search`, writes, a `gh` call a script spawns, reads hidden in `$(…)` or `bash -c`, and `gh … ls` aliases. `docs/hooks.md`'s "GitHub read gate" section lists them all.
 - **Red flags:**
   - A Bash call denied for anything other than a budget refusal.
