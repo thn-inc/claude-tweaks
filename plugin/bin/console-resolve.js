@@ -20,7 +20,8 @@
 // It needs no ceiling (it only records what already happened). Exit 0 rewrote or
 // already there, 2 malformed, 3 --run not anchored or the write failed, 5 refused
 // (no console.json, not this CLI's shape, unknown/duplicate id, resolution not
-// rewritable), 6 (control mode) the carried fact could not be written. `--resolution pending` rewrites one stored item `approve` → `pending` (#4636): a
+// rewritable), 6 (control mode) the carried fact could not be written. `--resolution dismissed --reason no-record-needed` (#6749) rewrites one
+// pending `design-decision-*` item a human settled as needing no record (any other id or reason: exit 5; never carried). `--resolution pending` rewrites one stored item `approve` → `pending` (#4636): a
 // Reference-repairs row whose staged diff no longer applies at Phase 4 (`reference-repair-stale`).
 //
 // Third shape (#4636): `--run <dir> --check-repair <file> [--full]` re-runs the reference-repair
@@ -155,7 +156,7 @@ const { effectiveCeiling, bookkeepingPermissions } = require('./lib/issues/auton
 const { extractPendingGrantedAt, partitionGrantComments } = require('./lib/issues/grant-maturation');
 const { writeFileAtomic } = require('./lib/atomic-write');
 const { unresolvedItems, splitMissing, formatResidueLines, consoleResidueItems } = require('./lib/console/residue');
-const { REWRITE_FROM, CARRY_REWRITE_FROM, REWRITE_TARGETS, REWRITE_ONLY_IN, rewriteItemResolution } = require('./lib/console/item-resolution');
+const { REWRITE_FROM, CARRY_REWRITE_FROM, REWRITE_TARGETS, REWRITE_ONLY_IN, DISMISSED_RESOLUTION, rewriteItemResolution } = require('./lib/console/item-resolution');
 const { planMemoryWrite, resolveMemoryTarget, MEMORY_REVERT_COMMAND } = require('./lib/console/memory-write');
 const { decisionFactFor, upstreamDecisionFact } = require('./lib/console/decision-facts');
 const { convergeResidue, composeResidueProposal, RESIDUE_FAILED } = require('./lib/console/residue-convergence');
@@ -185,7 +186,7 @@ function issueUrlRepo(url) {
 }
 
 const USAGE = 'usage: console-resolve.js --run <dir> --policy console-auto [--dry-run] [--json]  (exit 6: carried decision facts could not be written)\n'
-  + '       console-resolve.js --run <dir> --set-item <id> --resolution keep-staged|pending|carried --reason <text> [--ledger <path>]  (carried and --ledger: control mode only, --ledger on a ledger-record-* or bundle-* id, else exit 2; exit 5 refused incl. a refused ledger path; exit 6 carried fact could not be written)\n'
+  + '       console-resolve.js --run <dir> --set-item <id> --resolution keep-staged|pending|carried|dismissed --reason <text> [--ledger <path>]  (carried and --ledger: control mode only, --ledger on a ledger-record-* or bundle-* id, else exit 2; exit 5 refused incl. a refused ledger path; exit 6 carried fact could not be written)\n'
   + '       console-resolve.js --run <dir> --check-repair <file> [--full]\n'
   + '       console-resolve.js --run <dir> --recheck-merge  (takes no other flag; stdout `recheck-merge merge` or `recheck-merge leave-open`, both exit 0, every other exit means do not merge; exit 2 malformed, 3 unanchored, lock not taken, decisions.md or console.json unreadable, or a write failed, 5 console.json unparseable)\n'
   + '       console-resolve.js --run <dir> --ceiling  (read-only; takes no other flag; exit 3 unanchored or policy unreadable)\n'
@@ -269,7 +270,7 @@ function parseArgs(argv) {
     if (out.setItem === '') throw new UsageError('--set-item requires a non-empty id');
     if (!out.resolution || !out.reason) throw new UsageError('--set-item requires --resolution and --reason (both non-empty)');
     if (out.ledger === '') throw new UsageError('--ledger requires a non-empty path');
-    if (!REWRITE_TARGETS.includes(out.resolution)) throw new UsageError(`--resolution must be one of ${Object.keys(REWRITE_FROM).join(', ')} (got ${out.resolution})`);
+    if (!REWRITE_TARGETS.includes(out.resolution)) throw new UsageError(`--resolution must be one of ${[...Object.keys(REWRITE_FROM), DISMISSED_RESOLUTION].join(', ')} (got ${out.resolution})`);
     return out;
   }
   if (out.resolution !== null || out.reason !== null) throw new UsageError('--resolution and --reason require --set-item');
@@ -678,7 +679,9 @@ function setItem(o, runDir, { stdout, stderr, now, execFile, cwd }) {
   }
   if (r.status === 'refused') { stderr(`console-resolve.js: ${r.why} — nothing written\n`); return 5; }
   if (r.status === 'unchanged') { stdout(`console-resolve.js: ${o.setItem} already ${o.resolution} — nothing rewritten\n`); return 0; }
-  const text = `Console item ${o.setItem} (${r.item.section}): rewritten ${r.from} → ${o.resolution} after execution — ${o.reason}`;
+  const text = o.resolution === DISMISSED_RESOLUTION
+    ? `Console item ${o.setItem} (${r.item.section}): dismissed by a human — ${o.reason}`
+    : `Console item ${o.setItem} (${r.item.section}): rewritten ${r.from} → ${o.resolution} after execution — ${o.reason}`;
   try {
     appendEntry({ runDir, section: '/wrap-up', entry: formatEntry({ status: 'AUTO', now: now(), step: 'Review Console', text, reversibility: 'n/a' }) });
   } catch (err) {

@@ -5,7 +5,9 @@
 // This rewrites it to `keep-staged` (an unresolved resolution the residue
 // reader already surfaces), recording what it replaced and when. A Reference-repairs
 // `approve` whose staged diff no longer applies at Phase 4 goes to `pending` the same way (#4636);
-// that rewrite is refused for an `approve` item in any other section.
+// that rewrite is refused for an `approve` item in any other section. A pending `design-decision-*` item goes to
+// `dismissed` (#6749, "no record needed") — only that id prefix, only reason `no-record-needed`; console-residue's
+// unresolved set does not hold `dismissed`, so the item stops being residue.
 //
 // Consumed by bin/console-resolve.js's `--set-item` shape. Run-dir anchoring is
 // the caller's job (resolveTarget). The read-modify-write runs under
@@ -27,7 +29,14 @@ const REWRITE_FROM = Object.freeze({ 'keep-staged': Object.freeze(['apply']), pe
 // original table stays byte-equal for the suites that pin it; REWRITE_TARGETS is every rewritable resolution.
 const CARRIED_RESOLUTION = 'carried';
 const CARRY_REWRITE_FROM = Object.freeze(['apply', 'approve', 'filed']);
-const REWRITE_TARGETS = Object.freeze([...Object.keys(REWRITE_FROM), CARRIED_RESOLUTION]);
+// `dismissed` (#6749): a human settles a pending design-decision item as "no record needed". Scoped by id prefix, not
+// section (a design-decision-* row sits in a section other rewrites also use), so it is its own pair beside
+// REWRITE_ONLY_IN; REWRITE_FROM stays byte-equal for the suites that pin it. The reason is fixed: only DISMISS_REASON.
+const DISMISSED_RESOLUTION = 'dismissed';
+const DISMISS_REWRITE_FROM = Object.freeze(['pending']);
+const DISMISS_ID_PREFIX = 'design-decision-';
+const DISMISS_REASON = 'no-record-needed';
+const REWRITE_TARGETS = Object.freeze([...Object.keys(REWRITE_FROM), CARRIED_RESOLUTION, DISMISSED_RESOLUTION]);
 // target resolution -> the one console section whose items it may replace (absent: any section).
 const REWRITE_ONLY_IN = Object.freeze({ pending: 'Reference repairs' });
 
@@ -48,7 +57,11 @@ function rewriteItemResolution({ consolePath, id, resolution, reason, at }) {
     if (matches.length > 1) return { status: 'refused', why: `console.json holds ${matches.length} items with id ${id}` };
     const item = matches[0];
     if (item.resolution === resolution) return { status: 'unchanged', item };
-    const allowed = resolution === CARRIED_RESOLUTION ? CARRY_REWRITE_FROM : REWRITE_FROM[resolution] || [];
+    if (resolution === DISMISSED_RESOLUTION) {
+      if (!id.startsWith(DISMISS_ID_PREFIX)) return { status: 'refused', why: `item ${id} is not a ${DISMISS_ID_PREFIX}* item, not rewritable to ${resolution} (only a ${DISMISS_ID_PREFIX}* item)` };
+      if (reason !== DISMISS_REASON) return { status: 'refused', why: `a dismissed rewrite takes only reason ${DISMISS_REASON}` };
+    }
+    const allowed = resolution === CARRIED_RESOLUTION ? CARRY_REWRITE_FROM : resolution === DISMISSED_RESOLUTION ? DISMISS_REWRITE_FROM : REWRITE_FROM[resolution] || [];
     if (!allowed.includes(item.resolution)) return { status: 'refused', why: `item ${id} is ${item.resolution}, not rewritable to ${resolution} (only ${allowed.join('/') || 'nothing'} → ${resolution})` };
     const onlyIn = REWRITE_ONLY_IN[resolution];
     if (onlyIn && item.section !== onlyIn) return { status: 'refused', why: `item ${id} is in section ${item.section}, not rewritable to ${resolution} (only a ${onlyIn} item)` };
@@ -60,4 +73,4 @@ function rewriteItemResolution({ consolePath, id, resolution, reason, at }) {
   });
 }
 
-module.exports = { CONSOLE_LOCK, REWRITE_FROM, CARRY_REWRITE_FROM, REWRITE_TARGETS, REWRITE_ONLY_IN, rewriteItemResolution };
+module.exports = { CONSOLE_LOCK, REWRITE_FROM, CARRY_REWRITE_FROM, REWRITE_TARGETS, REWRITE_ONLY_IN, DISMISSED_RESOLUTION, DISMISS_REWRITE_FROM, DISMISS_ID_PREFIX, DISMISS_REASON, rewriteItemResolution };
