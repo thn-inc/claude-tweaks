@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { runCliSync, spawnCli } = require('../../helpers/run-cli');
+const { readText } = require('../../helpers/read-skill');
 
 const CLI = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'design-decisions.js');
 const DECISIONS = 'docs/design/decisions';
@@ -180,7 +181,7 @@ test('--help prints usage and exits 0', () => {
 });
 
 test('spawnCli smoke: shebang, one JSON line on stdout, exit 0', () => {
-  assert.ok(fs.readFileSync(CLI, 'utf8').startsWith('#!/usr/bin/env node\n'));
+  assert.ok(readText(CLI).startsWith('#!/usr/bin/env node\n'));
   const { root, home } = project({ 'DESIGN.md': '# Design\n' });
   const list = listFile(root, ['a.txt']);
   const res = spawnCli(CLI, ['--root', root, '--changed-files', list], { env: { ...process.env, HOME: home, USERPROFILE: home } });
