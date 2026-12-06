@@ -51,7 +51,7 @@ Parse from `$ARGUMENTS` after the `qa` keyword (keyword detection, case-insensit
 > **Parallel execution:** Use parallel tool calls aggressively — reading each discovered story YAML file (step 4) is an independent, read-only operation and should run concurrently.
 
 1. **Retry mode check:** If RETRY_RUN_DIR is set:
-   a. Read `{RETRY_RUN_DIR}/report.json`
+   a. If RETRY_RUN_DIR is relative, first print the main checkout root (step 10's first command, one plain command) and resolve it against that root; then read `{RETRY_RUN_DIR}/report.json`
    b. Extract the list of story IDs with `"status": "FAIL"`
    c. If no failures found, report "No failures to retry in {RETRY_RUN_DIR}" and stop
    d. Continue discovery as normal, but filter to only the failed story IDs
@@ -72,7 +72,7 @@ Parse from `$ARGUMENTS` after the `qa` keyword (keyword detection, case-insensit
     ```bash
     node -e 'const d=new Date();const s=d.toISOString().replace(/[-T:.Z]/g,"").slice(0,14);console.log(process.argv[1]+"/.claude-tweaks/artifacts/screenshots/qa/"+s.slice(0,8)+"_"+s.slice(8,14)+"_"+require("crypto").randomBytes(3).toString("hex"))' -- "<printed root>"
     ```
-    The printed line is `RUN_DIR`, an absolute path. Paste it literally into every later use — step 11, the report paths, `retry={RUN_DIR}`, `qa-stamp.js --report`, and the dispatch substitutions. A `retry=` value may be absolute or relative; resolve a relative one against the printed root.
+    The printed line is `RUN_DIR`, an absolute path. Paste it literally into every later use — step 11, the report paths, `retry={RUN_DIR}`, `qa-stamp.js --report`, and the dispatch substitutions. A relative `retry=` value is resolved against the printed root in step 1a.
 11. For each story, build its `SCREENSHOT_PATH` by literal substitution of the printed `RUN_DIR` (absolute, as `qa-prompts.md` requires):
     - `{RUN_DIR}/{file-stem}/{story-id-or-slug}/`
     - Example: `/repo/.claude-tweaks/artifacts/screenshots/qa/20260210_143022_a1b2c3/myapp-customer/checkout-flow-completes/`
