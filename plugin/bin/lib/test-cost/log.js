@@ -15,7 +15,8 @@ const COMMAND_CUT = 300;
 const DAY_MS = 86400000;
 // The line's own fields; any other key of an entry is an extra and follows exitCode.
 const FIXED_KEYS = new Set(['v', 'at', 'worktree', 'tool', 'event', 'check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts', 'exitCode']);
-const DAY_RE = /^(\d{4}-\d{2}-\d{2})\.(jsonl|notice)$/;
+// Also the day's notice file (notice.js) and its crash-left temp files `notice-<day>.json.tmp-*`.
+const DAY_RE = /^(?:(\d{4}-\d{2}-\d{2})\.(?:jsonl|notice)|notice-(\d{4}-\d{2}-\d{2})\.json(?:\.tmp-.+)?)$/;
 const JSONL_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
 function dayOf(isoString) {
@@ -43,7 +44,7 @@ function pruneOld(dir, todayUtc, fsImpl) {
   for (const name of names) {
     const m = DAY_RE.exec(name);
     if (!m) continue;
-    const t = dayMs(m[1]);
+    const t = dayMs(m[1] || m[2]);
     if (Number.isNaN(t) || (today - t) / DAY_MS <= RETENTION_DAYS) continue;
     try {
       impl.unlinkSync(path.join(dir, name));
@@ -74,8 +75,9 @@ function runEntryFor(check, extra = null) {
     wallMs: check.ci ? attemptMs : (check.durationMs || 0) + attemptMs,
     cpuUserMs: usable ? usable.cpuUserMs : null,
     cpuSystemMs: usable ? usable.cpuSystemMs : null,
-    processStarts: null,
+    processStarts: usable && usable.processStarts !== undefined ? usable.processStarts : null,
     exitCode,
+    ...(usable && usable.perFile ? { perFile: usable.perFile } : {}),
     ...(extra || {}),
   };
 }

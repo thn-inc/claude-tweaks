@@ -152,6 +152,15 @@ test("AC5.1: starting a new day's file deletes a day file dated 31 days earlier 
   assert.deepEqual(names, ['2026-11-05.jsonl', '2026-11-05.notice', '2026-11-06.jsonl', '2026-12-05.jsonl', 'README']);
 });
 
+test('retention deletes notice-<day>.json and notice-<day>.json.tmp-* files older than 30 days and keeps day 30', () => {
+  const { dir, logDir } = tmpCommon();
+  fs.mkdirSync(logDir, { recursive: true });
+  const names = ['notice-2026-11-04.json', 'notice-2026-11-04.json.tmp-123-ab', 'notice-2026-11-05.json', 'notice-2026-11-05.json.tmp-123-ab', 'notice-2026-11-05.txt'];
+  for (const n of names) fs.writeFileSync(path.join(logDir, n), 'x');
+  appendRunLine(dir, entry(), { now: NOW, worktree: '/w' });
+  assert.deepEqual(fs.readdirSync(logDir).sort(), ['2026-12-05.jsonl', 'notice-2026-11-05.json', 'notice-2026-11-05.json.tmp-123-ab', 'notice-2026-11-05.txt']);
+});
+
 test('retention does not run when the day file already existed', () => {
   const { dir, logDir } = tmpCommon();
   fs.mkdirSync(logDir, { recursive: true });
@@ -293,6 +302,28 @@ test('runEntryFor spreads extra fields after the fixed ones; null extra changes 
   const e = runEntryFor(CHECK, { scope: 'full', lane: 'full' });
   assert.deepEqual(Object.keys(e), [...Object.keys(base), 'scope', 'lane']);
   assert.equal(e.scope, 'full');
+});
+
+test('runEntryFor carries the cost\'s processStarts and perFile; omits perFile when the cost has none', () => {
+  const perFile = [{ file: 'a.test.js', cpuMs: 5, processStarts: 3 }];
+  const counted = runEntryFor({ ...CHECK, cost: { cpuUserMs: 700, cpuSystemMs: 30, processStarts: 9, perFile } });
+  assert.equal(counted.processStarts, 9);
+  assert.deepEqual(counted.perFile, perFile);
+  assert.deepEqual(Object.keys(counted).slice(-2), ['exitCode', 'perFile']);
+  const nulled = runEntryFor({ ...CHECK, cost: { cpuUserMs: 700, cpuSystemMs: 30, processStarts: null } });
+  assert.equal(nulled.processStarts, null);
+  assert.equal('perFile' in nulled, false);
+  const unavailable = runEntryFor({ ...CHECK, cost: { unavailable: 'killed' } });
+  assert.equal(unavailable.processStarts, null);
+  assert.equal('perFile' in unavailable, false);
+});
+
+test('runEntryFor: a CI-answered check sums the attempts\' processStarts only when each has one, and drops perFile', () => {
+  const att = (n) => ({ file: 'a', exitCode: 0, durationMs: 1, cost: { cpuUserMs: 1, cpuSystemMs: 1, processStarts: n, perFile: [{ file: 'a', cpuMs: 1, processStarts: n }] } });
+  const e = runEntryFor({ ...CHECK, ci: { runId: 1 }, retryAttempts: [att(2), att(3)] });
+  assert.equal(e.processStarts, 5);
+  assert.equal('perFile' in e, false);
+  assert.equal(runEntryFor({ ...CHECK, ci: { runId: 1 }, retryAttempts: [att(2), att(null)] }).processStarts, null);
 });
 
 test('runEntryFor: a non-CI check\'s wallMs is its durationMs plus every attempt\'s, exactly', () => {

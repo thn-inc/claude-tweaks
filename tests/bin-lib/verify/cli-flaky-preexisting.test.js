@@ -495,6 +495,36 @@ test('preExisting: a narrowed scoped run reports fixed as not computed, never 0 
   });
 });
 
+async function passingPreExistingRun(preExisting) {
+  const r = preExistingRepo({ preExisting });
+  fs.writeFileSync(path.join(r.repo, 'fail.js'), 'process.exit(0);\n');
+  r.git('add', '.');
+  r.git('commit', '-q', '-m', 'make the suite pass');
+  const res = await runCli(r.args, { cwd: r.repo });
+  const report = JSON.parse(fs.readFileSync(path.join(r.gitDir, 'claude-tweaks-verify', 'report.json'), 'utf8'));
+  return { r, res, report };
+}
+
+test('#3765 preExisting: a raw-pass full-scope run prints the not-needed line and carries preExistingUnused, with exit code and stamp unchanged', async () => {
+  const withDecl = await passingPreExistingRun(['tests/a.test.js']);
+  assert.strictEqual(withDecl.res.code, 0, withDecl.res.stderr);
+  assert.match(withDecl.res.stdout, /^Pre-existing: none of the 1 declared preExisting entries was needed in this run: tests\/a\.test\.js$/m);
+  assert.doesNotMatch(withDecl.res.stdout, /stale|remove/i);
+  assert.deepStrictEqual(withDecl.report.preExistingUnused, { declared: ['tests/a.test.js'], mode: 'full' });
+  const without = await passingPreExistingRun([]);
+  assert.strictEqual(without.res.code, withDecl.res.code);
+  assert.doesNotMatch(without.res.stdout, /was needed in this run/);
+  assert.strictEqual('preExistingUnused' in without.report, false);
+  const strip = (s) => { const { sha, at, reportPath, fullSha, ...rest } = s; return rest; };
+  assert.deepStrictEqual(strip(stampOf(withDecl.r.gitDir)), strip(stampOf(without.r.gitDir)));
+});
+
+test('#3765 preExisting: a failing run prints no not-needed line', async () => {
+  const r = preExistingRepo();
+  const { stdout } = await runCli(r.args, { cwd: r.repo });
+  assert.doesNotMatch(stdout, /was needed in this run/);
+});
+
 test('AC1.3 preExisting: unattributed failures sum across failing checks — types and lint with one each refuse as unattributed-failures: 2 (#3481)', async () => {
   const log = ['ℹ tests 3', 'ℹ pass 1', 'ℹ fail 2', '', '✖ failing tests:', '',
     'test at tests/known-shallow.test.js:1:1', '✖ x (1ms)', '', 'test at tests/helper.js:2:1', '✖ y (1ms)'].join('\n');

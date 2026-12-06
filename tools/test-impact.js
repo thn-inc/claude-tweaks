@@ -207,14 +207,17 @@ async function trace(args, deps) {
       deps.err(`test-impact.js trace: ${built.lost} traced process(es) could not record a read (tests: ${named}) — no map written`);
       return 1;
     }
+    if (built.headerless > 0) {
+      deps.err(`test-impact.js trace: ${built.headerless} trace file(s) without a test header could not be attributed to a test — no map written`);
+      return 1;
+    }
     const tests = Object.keys(built.map.tests).length;
     if (tests === 0) {
       deps.err(`test-impact.js trace: the run left no parseable trace file in ${traceDir} — no map written`);
       return 1;
     }
-    if (built.skipped || built.headerless) {
-      deps.err(`test-impact.js trace: ${built.skipped} unparseable trace line(s) (their tests kept for every change), ` +
-        `${built.headerless} trace file(s) without a header skipped`);
+    if (built.skipped) {
+      deps.err(`test-impact.js trace: ${built.skipped} unparseable trace line(s) (their tests kept for every change)`);
     }
     const text = `${JSON.stringify(built.map)}\n`;
     writeMap(deps, out, text);

@@ -8,7 +8,7 @@ What `verify.js` records about a check's CPU cost (#6627) — the report fields,
 
 | `cost` value | Meaning |
 |--------------|---------|
-| `{ "cpuUserMs": n, "cpuSystemMs": n }` | User and system CPU the check's command and its waited-for descendants spent |
+| `{ "cpuUserMs": n, "cpuSystemMs": n, "processStarts": n \| null, "perFile": [...] }` | User and system CPU the check's command and its waited-for descendants spent. `processStarts` is the count of node and git processes the run started (a floor; `null` when the process-start counter is off or git starts could not be counted). `perFile` is present only when the counter found at least two test files with a process of their own: up to 10 `{ file, cpuMs, processStarts }` entries, highest `cpuMs` first |
 | `{ "unavailable": "no POSIX shell" }` | Windows: the check is never rewrapped, even with Git Bash present, because `shell: true` there is `cmd.exe` and a POSIX wrapper would change the dialect |
 | `{ "unavailable": "killed" }` | The check ended by its timeout, or its shell was killed before it wrote the times file. No partial figure |
 | `{ "unavailable": "unreadable" }` | A numeric exit with an empty or unreadable times file |
@@ -35,8 +35,9 @@ Known divergence, fail closed: wherever the unmeasured shell would have ended wi
 
 Each locally run check appends one JSON line to `<git-common-dir>/claude-tweaks-test-costs/<UTC day>.jsonl`:
 
-`{ v: 1, at, tool: "verify", event: "run", worktree, check, command, wallMs, cpuUserMs, cpuSystemMs, processStarts: null, exitCode }`
+`{ v: 1, at, tool: "verify", event: "run", worktree, check, command, wallMs, cpuUserMs, cpuSystemMs, processStarts, exitCode, perFile? }`
 
+- `processStarts` is the count of node and git processes the check started, a floor (`lib/test-cost/process-starts.js` and its `preload.js`), and `null` whenever the counter did not run (switched off, no POSIX shell, a user `GIT_TRACE2_EVENT`, a failed git probe). `perFile` (the 10 costliest test files, each `{ file, cpuMs, processStarts }`) is present only for a runner that starts one node process per test file.
 - One line per locally run check, never per attempt: `wallMs` is the check's `durationMs` plus its retry attempts', and the cpu fields are the summed cost. A timed-out check logs `exitCode: null`.
 - A CI-answered check writes no line unless local retries ran for it; then one line carries the attempts' summed cost and the last attempt's exit code.
 - An unavailable or absent cost, such as a check with no times file, logs null cpu fields.
@@ -44,4 +45,6 @@ Each locally run check appends one JSON line to `<git-common-dir>/claude-tweaks-
 
 Reader rules: skip any line that does not parse or whose `v` is not 1, and pass unknown `event` values and unknown fields through. `v` is bumped only on a breaking change.
 
-Retention is 30 days, by the filename date, never the mtime: when a call creates the day's file it deletes every `<YYYY-MM-DD>.jsonl` and `<YYYY-MM-DD>.notice` in that directory dated more than 30 days before today (UTC), so day 30 is kept and day 31 is deleted.
+Retention is 30 days, by the filename date, never the mtime: when a call creates the day's file (log or notice) it deletes every `<YYYY-MM-DD>.jsonl`, `<YYYY-MM-DD>.notice`, `notice-<YYYY-MM-DD>.json` (the day's not-routed notice) and its `notice-<YYYY-MM-DD>.json.tmp-*` leftovers in that directory dated more than 30 days before today (UTC), so day 30 is kept and day 31 is deleted.
+
+A closed run's `timing.json` `totals` carries five sums of this log for the run's worktree and time window, appended at every close (a kept file gains them when absent): `testRuns`, `testCoreSeconds`, `testProcessStarts`, `unroutedTestCalls`, `testBuilds` (no log, no repository or any failure: `0`, `0`, `null`, `0`, `[]`). The day's notice file `notice-<UTC day>.json` is `{ "v": 1, "at": "<ISO>", "notRouted": { "count": N, "spellings": [...] } }`, created once per day; `phase-timing.js --check-budgets` and session start print one not-routed line from it.

@@ -39,6 +39,7 @@ const { classify, laneOf, demoteSlow } = require('./classify');
 const { globToRegExp } = require('../issues/blast-radius');
 const { lstatType, canonicalRealpath } = require('../path-guard');
 const { prepare, collect } = require('../test-cost/measure');
+const { finishRun, removeActiveRuns } = require('../test-cost/process-starts');
 const { workerCap } = require('../verify/slot');
 
 const DAY_MS = 86400000;
@@ -287,7 +288,7 @@ async function runTestPath({ words, deps }) {
       tool: 'test-run',
       maxWaitMs: plan.lane === 'quick' ? limit : null,
       env: privateEnv,
-      beforeRelease: () => {},
+      beforeRelease: () => removeActiveRuns(),
       cores: deps.cores,
       proc,
       cwd,
@@ -320,23 +321,35 @@ async function runTestPath({ words, deps }) {
 
   let code = 1;
   let timesDir = null;
+  let prepared = null;
+  let collected = false;
   try {
     const line = commandLine(plan.entry, plan.rest, bound);
     // A private directory: a predictable name directly in a shared tmpdir could be a planted symlink the
     // wrapper's `>` redirect would write through. Without one, the run starts unmeasured.
     try { timesDir = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'ct-test-run-')); } catch (_err) { timesDir = null; }
-    const prepared = timesDir ? prepare(line, { timesFile: path.join(timesDir, 'times') }) : { unavailable: 'no temp dir' };
+    const baseEnv = childEnv(privateEnv, { entryName: 'test-run', bound, workerEnv: inputs.testRuns.workerEnv });
+    prepared = timesDir
+      ? prepare(line, {
+        timesFile: path.join(timesDir, 'times'),
+        env: baseEnv,
+        files: (inputs.testFiles || []).map((f) => path.join(root, f)),
+        root,
+        enabled: deps.counterEnabled,
+      })
+      : { unavailable: 'no temp dir' };
     const startMs = deps.now();
     const result = await runChild({
       command: prepared.command || line,
       cwd,
-      env: childEnv(privateEnv, { entryName: 'test-run', bound, workerEnv: inputs.testRuns.workerEnv }),
+      env: prepared.env || baseEnv,
       spawn: deps.spawn,
       proc,
       onSpawnError: (err) => deps.stderr(`test-run: could not start the command — ${err.message}\n`),
     });
     const wallMs = deps.now() - startMs;
     code = result.forwarded ? 128 + os.constants.signals[result.forwarded] : result.code;
+    collected = true;
     const cost = collect(prepared, {
       exitCode: result.signal ? null : result.code,
       spawnError: result.spawnError,
@@ -353,12 +366,14 @@ async function runTestPath({ words, deps }) {
         wallMs,
         cpuUserMs: usable ? usable.cpuUserMs : null,
         cpuSystemMs: usable ? usable.cpuSystemMs : null,
-        processStarts: null,
+        processStarts: usable && usable.processStarts !== undefined ? usable.processStarts : null,
         exitCode: code,
-        perFile: null,
+        ...(usable && usable.perFile ? { perFile: usable.perFile } : {}),
       }, { worktree: root, now: deps.now });
     }
   } finally {
+    // The counter's run folder goes when the run ended before `collect` (a throw from the child run).
+    if (prepared && prepared.run && !collected) finishRun(prepared.run);
     if (timesDir) { try { fsImpl.rmSync(timesDir, { recursive: true, force: true }); } catch (_err) { /* best effort */ } }
     if (held) held.release();
   }

@@ -34,7 +34,7 @@ const {
   sniffFamily, extractFailingRegion, parseCounts, summaryLine, extractFailingFiles, stripAnsi, unattributedFailureCount,
 } = require('./lib/verify/extract');
 const { planRetry, runRetries, flakyCaveatLines } = require('./lib/verify/flaky');
-const { matchPreExisting, trackedFiles, newAndFixed } = require('./lib/verify/pre-existing');
+const { matchPreExisting, trackedFiles, newAndFixed, unusedOnPass } = require('./lib/verify/pre-existing');
 const { composeReport, writeReportAtomic, dirtyFilePaths, testRunsFor } = require('./lib/verify/report');
 const { createGitReads } = require('./lib/verify/git-reads');
 const {
@@ -59,6 +59,7 @@ const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
 const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guard');
 const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/test-cost/log');
+const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
 const { splitWords } = require('./lib/test-runs/declared');
 const { resolvePluginVersion } = require('./lib/plugin-version');
@@ -161,14 +162,14 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
   const envs = new Map();
   try {
     const loc = reads.locations(cwd);
-    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields, envs };
+    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields, envs, files: [], root: null };
     const root = canonicalRealpath(loc.toplevel);
     const nowMs = Date.now();
     const git = (args) => execFileSync('git', args, {
       cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024,
     });
     const inputs = gatherInputs({ root, git, commonDir: loc.commonDir, nowMs, readLines: readCostLines });
-    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields, envs };
+    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields, envs, files: [], root };
     const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
     const bound = workerCap(cores, slots);
     const build = resolvePluginVersion(process.env) ?? null;
@@ -194,9 +195,10 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
       envs.set(c.name, env);
       return { ...c, command: viaLine ? commandLine(plan.entry, plan.rest, bound) : c.command, env };
     });
-    return { cmds, fields, envs };
+    // The counter's declared test files, absolute on the canonical root (testFiles is null when git failed).
+    return { cmds, fields, envs, files: (inputs.testFiles || []).map((f) => path.join(root, f)), root };
   } catch {
-    return { cmds: localCmds, fields: new Map(), envs: new Map() };
+    return { cmds: localCmds, fields: new Map(), envs: new Map(), files: [], root: null };
   }
 }
 
@@ -662,6 +664,10 @@ async function main() {
   // rebuilds with declared-only suites carrying their --cmd-env), falling
   // back to the parsed --cmd entries.
   const routedEnvs = new Map();
+  // The process-start counter's inputs (#6628): the declared test files and the root, set where the
+  // gate's checks are routed; the retry runs before that point, and a nested gate leaves them empty.
+  let countedFiles = [];
+  let countedRoot = null;
   const envOf = (name) => {
     if (routedEnvs.has(name)) return routedEnvs.get(name);
     const declared = cmds.find((c) => c.name === name) || parsed.cmds.find((c) => c.name === name);
@@ -1020,6 +1026,14 @@ async function main() {
   });
   const track = new Set();
   const killTracked = (signal) => stopTrees(track, signal);
+  // the checks' counter run folders go with them: collect never runs once the signal handler exits
+  const killAndClean = (signal) => {
+    try {
+      killTracked(signal);
+    } finally {
+      removeActiveRuns();
+    }
+  };
   // Every hold's queue wait, summed: the verify event carries it, so the
   // timing derivation counts this run's work, not its wait (report.durationMs
   // stays wall-clock).
@@ -1027,7 +1041,7 @@ async function main() {
   // `files` is the hold's test-file count for the wait log, null when unknown (#5761).
   const holdFor = (lane, files = null) => {
     const hold = holdSlot({
-      lane, slots, source: slotSource, files, beforeRelease: killTracked,
+      lane, slots, source: slotSource, files, beforeRelease: killAndClean,
     });
     if (hold) slotWaitedMs += hold.waitedMs;
     return hold;
@@ -1076,7 +1090,7 @@ async function main() {
     try {
       const retried = await runRetries({
         check: result, plan, maxRetries: decl.flaky.maxRetries,
-        logDir: ctx.logDir, runOne: (ctx.track || retryHold) ? trackedRunOne : runOne, spawnImpl: ctx.spawnImpl, now: ctx.now, cwd: ctx.cwd, env: envOf(result.name), measure: {},
+        logDir: ctx.logDir, runOne: (ctx.track || retryHold) ? trackedRunOne : runOne, spawnImpl: ctx.spawnImpl, now: ctx.now, cwd: ctx.cwd, env: envOf(result.name), measure: { files: countedFiles, root: countedRoot },
       });
       // The retry's own hold is recorded on the retried check, as `retrySlot` —
       // report.slot stays the checks' hold alone.
@@ -1230,15 +1244,17 @@ async function main() {
     checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
     // #6629: a nested gate (HELD=1 inherited) leaves its checks untouched.
     const routed = nestedRun || !localCmds.length
-      ? { cmds: localCmds, fields: null }
+      ? { cmds: localCmds, fields: null, files: [], root: null }
       : routeGateChecks(localCmds, { cwd: parsed.cwd || process.cwd(), slots, lane: checksHold ? checksHold.lane : null });
+    countedFiles = routed.files;
+    countedRoot = routed.root;
     gateFields = routed.fields && routed.fields.size ? routed.fields : null;
     if (routed.envs) for (const [name, env] of routed.envs) routedEnvs.set(name, env);
     try {
       ranChecks = await runChecks({
         // #3511: any --baseline run needs every suite's evidence — a fail-fast
         // skip makes the adjudicator refuse (baseline.js), so suites keep running.
-        cmds: routed.cmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: {},
+        cmds: routed.cmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: { files: countedFiles, root: countedRoot },
         track: checksHold ? track : null,
       });
     } finally {
@@ -1544,6 +1560,11 @@ async function main() {
   // so a consumer reads it instead of re-deriving it from the adjudication fields.
   const effectivePass = report.pass || adjudicatedPass || preExistingPass;
   report.effectivePass = effectivePass;
+  // #3765: report-only — never read by the exit code, the stamp or stamp matching.
+  const preExistingUnused = unusedOnPass({
+    rawPass, preExisting: decl ? decl.preExisting : null, mode: sel ? sel.mode : STAMP_SUITE_MODE, allRan: results.every((c) => !c.skipped),
+  });
+  if (preExistingUnused) report.preExistingUnused = preExistingUnused;
   // #4347: one entry per CI-declared suite this run considered — absent when
   // the declaration names no `ci` source, so such a report is unchanged.
   if (ciAttempts.length) report.ci = ciAttempts;
@@ -1889,6 +1910,9 @@ async function main() {
         }
       }
     }
+  }
+  if (preExistingUnused) {
+    lines.push('', `Pre-existing: none of the ${preExistingUnused.declared.length} declared preExisting entries was needed in this run: ${preExistingUnused.declared.join(', ')}`);
   }
   lines.push('', `report: ${jsonPath}`);
   process.stdout.write(`${lines.join('\n')}\n`);

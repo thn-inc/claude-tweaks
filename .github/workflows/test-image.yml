@@ -1,0 +1,41 @@
+# Saves the test image's cache entry from main (#6645).
+#
+# test.yml runs the suite's shards inside the image built from tools/test-container/. GitHub
+# Actions caches are scoped by ref: an entry a pull request saves is readable only by that pull
+# request, while an entry saved on main is readable by every pull request whose base is main. So
+# this workflow runs the shared action (.github/actions/test-image) on every push to main, and a
+# new pull request's build-image job finds the entry and builds nothing. A pull request that does
+# change tools/test-container/ has a new content hash, misses, and builds and saves its own image
+# in its build-image job, exactly as before.
+#
+# No path filter on purpose: on a hit this job looks the entry up and ends, and after a cache
+# eviction the next push to main saves the image again. A build in progress is never cancelled,
+# because a cancelled build would save nothing. The concurrency group is keyed on the commit, not
+# the ref: with one group per ref, GitHub cancels a run that is still pending when a newer push to
+# main queues behind it, and a push that changed the image could lose its save.
+name: test-image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: test-image-${{ github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tools
+            .github/actions
+      - name: Build and cache the image
+        uses: ./.github/actions/test-image

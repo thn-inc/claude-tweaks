@@ -28,7 +28,9 @@ const checkFacts = (text, facts, label) => {
 const COST_FACTS = [
   [/`cost` per check/, 'report.json carries a cost per check'],
   [/`\{ "cpuUserMs": n/, 'cpuUserMs'],
-  [/"cpuSystemMs": n \}`/, 'cpuSystemMs'],
+  [/"cpuSystemMs": n[,}]/, 'cpuSystemMs'],
+  [/"processStarts": n/, 'processStarts'],
+  [/`perFile` is present only when/, 'perFile is conditional'],
   [/`\{ "unavailable": "no POSIX shell" \}`/, 'unavailable: no POSIX shell'],
   [/`\{ "unavailable": "killed" \}`/, 'unavailable: killed'],
   [/`\{ "unavailable": "unreadable" \}`/, 'unavailable: unreadable'],

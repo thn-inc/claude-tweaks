@@ -30,6 +30,7 @@
     { "match": "tools/**", "impact": true, "suites": "*", "static": true },
     { "match": ".claude/**", "impact": true, "suites": "*", "static": true },
     { "match": ".github/workflows/**", "impact": true, "suites": "*", "static": true },
+    { "match": ".github/actions/**", "impact": true, "suites": "*", "static": true },
     { "match": "perf/**", "impact": true, "suites": "*", "static": true },
     { "match": ".release-please-manifest.json", "impact": true, "suites": "*", "static": true },
     { "match": "docs/journeys/**", "suites": ["journeys"], "static": false },
