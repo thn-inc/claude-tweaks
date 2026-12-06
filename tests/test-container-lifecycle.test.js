@@ -691,6 +691,30 @@ test('Review Focus 2: off never signals a lock owner that is not a test-containe
   assert.ok(c.world.container, 'nothing removed');
 });
 
+// A reused pid: its command line mentions the file, but it is not node running it.
+const MENTIONS_ONLY = ['vim tools/test-container.js', 'grep -rn test-container.js tools', 'node /x/node_modules/eslint/bin/eslint.js tools/test-container.js'];
+
+test('off never signals a lock owner whose command only mentions test-container.js', async () => {
+  for (const command of MENTIONS_ONLY) {
+    const c = makeRoutedCase();
+    fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+    const kills = [];
+    assert.strictEqual(await c.goOff({ commandOf: () => command, kill: (...a) => kills.push(a) }), 1, command);
+    assert.deepStrictEqual(kills, [], command);
+    assert.strictEqual(c.err(), `test-container.js: the set-up lock names process ${OTHER}, which is not a test-container process — remove ${paths(c.sd).lock} and run off again\n`, command);
+  }
+});
+
+test('off signals node running test-container.js from a checkout path that holds a space, and with a node flag before the script', async () => {
+  for (const command of ['/opt/homebrew/bin/node /Users/x/Code Workspaces/ct/tools/test-container.js setup', 'node --max-old-space-size=4096 tools/test-container.js on']) {
+    const c = makeRoutedCase();
+    fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+    const kills = [];
+    assert.strictEqual(await c.goOff({ commandOf: () => command, kill: (...a) => kills.push(a) }), 1, command);
+    assert.deepStrictEqual(kills, [[OTHER, 'SIGTERM']], command);
+  }
+});
+
 test('off signals a test-container owner once, and says the set-up did not stop when it stays after the wait', async () => {
   const c = makeRoutedCase();
   fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
@@ -1227,6 +1251,19 @@ test('A5: status names a lock owner that is not a test-container process, and ke
     fs.writeFileSync(paths(d.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
     assert.strictEqual(await status(d.d({ commandOf: () => command })), 0);
     assert.strictEqual(lines(d)[3], `set-up     running now (process ${OTHER})`);
+  }
+});
+
+test('on and status read an owner whose command only mentions test-container.js as not a test-container process', async () => {
+  for (const command of MENTIONS_ONLY) {
+    const c = makeCase();
+    fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+    assert.strictEqual(await c.go({ commandOf: () => command }), 1, command);
+    assert.strictEqual(c.err(), `test-container.js: the set-up lock names process ${OTHER}, which is not a test-container process — remove ${paths(c.sd).lock} and run on again\n`, command);
+    const s = makeRoutedCase();
+    fs.writeFileSync(paths(s.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+    assert.strictEqual(await status(s.d({ commandOf: () => command })), 0, command);
+    assert.strictEqual(lines(s)[3], `set-up     lock held by process ${OTHER}, which is not a test-container process — remove ${paths(s.sd).lock}`, command);
   }
 });
 

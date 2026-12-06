@@ -34,13 +34,24 @@ function tryReadState(dir) {
   }
 }
 
-// The lock owner's command read three ways, as `off` reads it: 'foreign' (a command that is not a test-container
-// process), 'unreadable' (no command could be read), or 'test-container'. Without `d.commandOf` nothing is known.
+// True when `command` (a `ps -o command=` line) is node running this tool: it has a `node` word, and the first
+// `.js` word after it is test-container.js. Words, not arguments: ps does not quote, and a checkout path may hold
+// spaces. A command that only mentions the file (an editor, a grep, another node script) is not one.
+function isTestContainerCommand(command) {
+  const words = command.split(/\s+/);
+  const node = words.findIndex((w) => path.basename(w) === 'node');
+  if (node === -1) return false;
+  const script = words.slice(node + 1).find((w) => w.endsWith('.js'));
+  return script !== undefined && path.basename(script) === 'test-container.js';
+}
+
+// The lock owner's command read three ways: 'foreign' (a command that is not a test-container process),
+// 'unreadable' (no command could be read), or 'test-container'. Without `d.commandOf` nothing is known.
 function ownerKind(d, pid) {
   if (typeof d.commandOf !== 'function') return 'test-container';
   const command = String(d.commandOf(pid));
   if (command === '') return 'unreadable';
-  return command.includes('test-container.js') ? 'test-container' : 'foreign';
+  return isTestContainerCommand(command) ? 'test-container' : 'foreign';
 }
 
 // `42 s`, `2 min 10 s`, whole seconds.
@@ -307,7 +318,7 @@ async function off(d, signal) {
       unreadable = owner;
       return;
     }
-    if (!command.includes('test-container.js')) {
+    if (!isTestContainerCommand(command)) {
       foreign = owner;
       return;
     }
