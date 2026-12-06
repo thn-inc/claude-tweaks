@@ -11,7 +11,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { scratchDir } = require('./helpers/tmp-dir.js');
 const { waitFor, pidAlive, writeFakeDockerDir, STUB_SKIP } = require('./helpers/fake-docker.js');
-const { makeWorld, fakeClock } = require('./helpers/fake-docker-world.js');
+const { makeWorld, fakeClock, GIT_ENV, git, makeRepo } = require('./helpers/fake-docker-world.js');
 const { contentHash, mountSpec } = require('../tools/test-container/image.js');
 const { paths, emptyState, readState, writeState, readLockOwner } = require('../tools/test-container-state.js');
 const { ENTRY_MARKER } = require('../tools/test-container/entry.js');
@@ -27,39 +27,6 @@ const ENTRY = path.join(__dirname, '..', 'tools', 'test-container', 'entry.js');
 const TOOL = path.join(__dirname, '..', 'tools', 'test-container.js');
 const WIN32 = process.platform === 'win32';
 const NO_SYMLINKS = WIN32 && 'symlinks and POSIX ps are not available on Windows';
-
-const GIT_ENV = (() => {
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
-  return env;
-})();
-
-function git(repo, args) {
-  const r = spawnSync('git', [
-    '-c', 'core.autocrlf=false', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
-    ...args,
-  ], { cwd: repo, env: GIT_ENV, encoding: 'utf8', windowsHide: true });
-  assert.strictEqual(r.status, 0, r.stderr);
-  return r.stdout.trim();
-}
-
-// A scratch repository with tools/test-container/ committed and refs/remotes/origin/main set to HEAD.
-function makeRepo({ symlink = true } = {}) {
-  const repo = scratchDir('ct setup repo ', { realpath: true });
-  git(repo, ['init', '-q']);
-  const dir = path.join(repo, 'tools', 'test-container');
-  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM scratch\n');
-  fs.writeFileSync(path.join(dir, 'run.sh'), '#!/bin/sh\necho hi\n');
-  fs.chmodSync(path.join(dir, 'run.sh'), 0o755);
-  fs.writeFileSync(path.join(dir, 'sub', 'a.txt'), 'a\n');
-  if (symlink) fs.symlinkSync('Dockerfile', path.join(dir, 'link'));
-  fs.writeFileSync(path.join(repo, 'README'), 'outside\n');
-  git(repo, ['add', '-A']);
-  git(repo, ['commit', '-q', '-m', 'one']);
-  git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-  return { repo, dir };
-}
 
 test('originContentHash equals contentHash for a directory committed as origin/main, with an executable file and a symlink', () => {
   const { repo, dir } = makeRepo({ symlink: !NO_SYMLINKS });
@@ -986,8 +953,8 @@ test('setup where the checkout cannot be resolved exits 2 with the line run prin
   assert.deepStrictEqual(c.world.calls, []);
 });
 
-test('on, off and status are not implemented yet: one line on standard error and exit 2', async () => {
-  for (const command of ['on', 'off', 'status']) {
+test('off and status are not implemented yet: one line on standard error and exit 2', async () => {
+  for (const command of ['off', 'status']) {
     const stderr = collector();
     const code = await run([command], { stderr, stdout: collector(), proc: new EventEmitter(), env: {} });
     assert.strictEqual(code, 2);

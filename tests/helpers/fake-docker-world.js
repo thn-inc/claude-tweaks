@@ -176,4 +176,42 @@ function fakeClock(startMs) {
   };
 }
 
-module.exports = { makeWorld, fakeClock, CONTAINER };
+const GIT_ENV = (() => {
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
+  return env;
+})();
+
+function git(repo, args) {
+  const assert = require('node:assert');
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('git', [
+    '-c', 'core.autocrlf=false', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
+    ...args,
+  ], { cwd: repo, env: GIT_ENV, encoding: 'utf8', windowsHide: true });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+// A scratch repository with tools/test-container/ committed and refs/remotes/origin/main set to HEAD.
+function makeRepo({ symlink = true } = {}) {
+  const fs = require('fs');
+  const path = require('path');
+  const { scratchDir } = require('./tmp-dir.js');
+  const repo = scratchDir('ct setup repo ', { realpath: true });
+  git(repo, ['init', '-q']);
+  const dir = path.join(repo, 'tools', 'test-container');
+  fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Dockerfile'), 'FROM scratch\n');
+  fs.writeFileSync(path.join(dir, 'run.sh'), '#!/bin/sh\necho hi\n');
+  fs.chmodSync(path.join(dir, 'run.sh'), 0o755);
+  fs.writeFileSync(path.join(dir, 'sub', 'a.txt'), 'a\n');
+  if (symlink) fs.symlinkSync('Dockerfile', path.join(dir, 'link'));
+  fs.writeFileSync(path.join(repo, 'README'), 'outside\n');
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-q', '-m', 'one']);
+  git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  return { repo, dir };
+}
+
+module.exports = { makeWorld, fakeClock, CONTAINER, GIT_ENV, git, makeRepo };

@@ -1,0 +1,212 @@
+'use strict';
+
+// The test container's `on` command (#6646): prove the whole suite inside main's test container, then
+// switch routing on. It never requires tools/test-container.js (a require cycle): `resolveCheckout` and
+// `proof` come in through `d`. Scene lines go to `d.stdout`, refusals (`test-container.js: …`) to `d.stderr`.
+// Maintainer tooling: nothing under tools/ ships.
+
+const fs = require('fs');
+const path = require('path');
+const { contentHash } = require('./test-container/image.js');
+const { runSetup, readWorld, routedTag, originContentHash, CONTAINER } = require('./test-container/setup.js');
+const { paths, readState, emptyState, withSetupLock } = require('./test-container-state.js');
+const { isPidAlive } = require('../plugin/bin/lib/suite-slot.js');
+
+const LABEL = 'test-container.js';
+const INFO_ARGS = ['info', '--format', 'NCPU={{.NCPU}} Mem={{.MemTotal}}'];
+const LOCK_WAIT_MS = 10000;
+
+// `42 s`, `2 min 10 s`, whole seconds.
+function formatDuration(ms) {
+  const total = Math.round(ms / 1000);
+  if (total < 60) return `${total} s`;
+  return `${Math.floor(total / 60)} min ${total % 60} s`;
+}
+
+// `8 CPUs and 25 GB`
+function formatVm({ cpus, memBytes }) {
+  return `${cpus} CPUs and ${Math.round(memBytes / 1e9)} GB`;
+}
+
+// The last `n` non-empty lines of `text`.
+function tailLines(text, n = 10) {
+  return String(text).split(/\r?\n/).filter((l) => l.trim() !== '').slice(-n);
+}
+
+// `YYYY-MM-DD` in the machine's local time zone.
+function localDate(ms) {
+  const t = new Date(ms);
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+}
+
+// { cpus, memBytes } from `docker info --format 'NCPU=… Mem=…'`, or null when Docker does not answer.
+function readVm(docker) {
+  const r = docker(INFO_ARGS);
+  if (r.errorCode === 'ENOENT' || r.status !== 0) return null;
+  const m = /NCPU=(\d+)\s+Mem=(\d+)/.exec(String(r.stdout));
+  return m ? { cpus: Number(m[1]), memBytes: Number(m[2]) } : null;
+}
+
+async function on(d, signal) {
+  const out = (line) => d.stdout.write(`${line}\n`);
+  const say = (line) => d.stderr.write(`${LABEL}: ${line}\n`);
+  const aborted = () => !!(signal && signal.aborted);
+
+  if (!(d.stdin && d.stdin.isTTY && d.stdout && d.stdout.isTTY)) {
+    say('`on` and `off` change every session\'s runs on this Mac, so only a person at a terminal runs them — nothing changed');
+    return 1;
+  }
+  if (d.platform !== 'darwin') {
+    say('the container saves CPU only on macOS — nothing changed');
+    return 1;
+  }
+  const unknownFormat = () => say('state.json has a format this checkout does not know — nothing changed');
+  const first = readState(d.dir);
+  if (first && first.unknownVersion) {
+    unknownFormat();
+    return 1;
+  }
+  if (first && first.routing && first.routing.on === true) {
+    out(`this Mac already runs its test suite in the Linux test container (since ${first.routing.since})`);
+    return 0;
+  }
+  const dockerDown = () => say('Docker is not running — nothing changed');
+  if (!readVm(d.docker)) {
+    dockerDown();
+    return 1;
+  }
+  const co = d.resolveCheckout(d);
+  if (co.error) {
+    say(co.error.replace(new RegExp(`^${LABEL}: `), '').replace(/ — nothing run$/, ' — nothing changed'));
+    return 1;
+  }
+  const { root, main } = co;
+  const noOrigin = () => say('no origin/main to build the test image from — nothing changed');
+  const notMain = () => say('this checkout\'s tools/test-container/ is not what origin/main holds — nothing changed');
+  const originHash = originContentHash(d.gitBytes, root);
+  if (originHash === null) {
+    noOrigin();
+    return 1;
+  }
+  if (contentHash(path.join(root, 'tools', 'test-container')) !== originHash) {
+    notMain();
+    return 1;
+  }
+
+  const r = await runSetup({ root, main, force: true }, {
+    docker: d.docker, gitBytes: d.gitBytes, buildImage: d.buildImage, dir: d.dir, pid: d.pid, now: d.now,
+    sleep: d.sleep, isAlive: d.isAlive, signal,
+  });
+  switch (r.result) {
+    case 'lock-held':
+      say(`the set-up lock is held by process ${r.owner && r.owner.pid} — nothing changed`);
+      return 1;
+    case 'docker-down':
+      dockerDown();
+      return 1;
+    case 'build-failed': {
+      let log = '';
+      try { log = fs.readFileSync(paths(d.dir).log, 'utf8'); } catch (_) { log = ''; }
+      for (const line of tailLines(log, 10)) d.stderr.write(`${line}\n`);
+      say('main\'s test image did not build — nothing changed');
+      return 1;
+    }
+    case 'aborted':
+      return 1;
+    case 'start-failed':
+      say(`the test container did not start (${r.error}) — nothing changed`);
+      return 1;
+    case 'unknown-version':
+      unknownFormat();
+      return 1;
+    case 'no-origin':
+      noOrigin();
+      return 1;
+    case 'not-main':
+      notMain();
+      return 1;
+    case 'built-and-started':
+    case 'nothing-to-do':
+      break;
+    default:
+      say(`the set-up step ended with ${r.result} — nothing changed`);
+      return 1;
+  }
+
+  const short = r.hash.slice(0, 7);
+  const tag = routedTag(r.hash);
+  out(r.built
+    ? `image      built from tools/test-container/ as on origin/main (${short}), ${formatDuration(r.buildMs)}`
+    : `image      ${short}, tools/test-container/ as on origin/main, already built`);
+  out(r.started
+    ? `container  ${CONTAINER} started, ${main} mounted read-only`
+    : `container  ${CONTAINER} already running, ${main} mounted read-only`);
+  const made = { container: !!r.started, image: !!r.built };
+  const madeContainer = readWorld(d.docker, tag).container;
+  const madeId = madeContainer ? madeContainer.id : null;
+
+  const vm = readVm(d.docker);
+  if (!vm) {
+    dockerDown();
+    return 1;
+  }
+  out(`docker     ${formatVm(vm)} for the VM`);
+  if (aborted()) return 1;
+
+  const t0 = d.now();
+  let proof;
+  try {
+    proof = await d.proof({ root, env: d.env, d, signal });
+  } catch (_) {
+    if (aborted()) return 1;
+    proof = { code: 1, failed: null };
+  }
+  if (aborted()) return 1;
+  const proofMs = d.now() - t0;
+
+  const taken = await withSetupLock(async (lock) => {
+    const c = readWorld(d.docker, tag).container;
+    if (!c || !c.running || c.id !== madeId || c.image !== tag) {
+      say('the test container changed during the proof — nothing changed');
+      return 1;
+    }
+    const current = readState(d.dir);
+    if (current && current.unknownVersion) {
+      unknownFormat();
+      return 1;
+    }
+    const state = current;
+    if (proof.code !== 0) {
+      say(typeof proof.failed === 'number'
+        ? `${proof.failed} tests failed in the container on this Mac — nothing changed`
+        : `the proof run ended without a summary (exit ${proof.code}) — nothing changed`);
+      if (made.container) d.docker(['rm', '-f', CONTAINER]);
+      if (made.image) d.docker(['rmi', tag]);
+      if (state && (made.container || made.image)) {
+        lock.write({
+          ...state,
+          ...(made.image ? { image: null } : {}),
+          ...(made.container ? { mount: null } : {}),
+        });
+      }
+      return 1;
+    }
+    out(`proof      the whole suite passed in the container, read through the mount, ${formatDuration(proofMs)}`);
+    const base = state || emptyState();
+    lock.write({
+      ...base,
+      routing: base.routing && base.routing.on ? base.routing : { on: true, since: localDate(d.now()) },
+      docker: { cpus: vm.cpus, memBytes: vm.memBytes },
+    });
+    out('this Mac now runs its test suite in the Linux test container');
+    return 0;
+  }, { dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: LOCK_WAIT_MS, sleep: d.sleep });
+  if (!taken.taken) {
+    say(`the set-up lock is held by process ${taken.owner && taken.owner.pid} — nothing changed`);
+    return 1;
+  }
+  return taken.value;
+}
+
+module.exports = { on, formatDuration, formatVm, tailLines, localDate };

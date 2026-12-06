@@ -12,7 +12,8 @@
 // message here goes to standard error, so a shard log that tees standard output ends in the runner's summary.
 //   node tools/test-container.js setup                  the set-up step (#6646): build and start main's test container;
 //                                                       prints a line only for a failed build or a container that did not start
-// `on`, `off` and `status` parse but are not implemented yet. A SIGINT or SIGTERM during `setup` aborts it (exit 130/143).
+//   node tools/test-container.js on                     prove the whole suite in the container, then route runs there (#6646)
+// `off` and `status` parse but are not implemented yet. A SIGINT or SIGTERM during `setup` or `on` aborts it (exit 130/143).
 // Maintainer tooling: nothing under tools/ ships.
 
 const fs = require('fs');
@@ -24,7 +25,8 @@ const { contentHash, build, defaultDocker, ciTag, mountSpec } = require('./test-
 const suiteSlot = require('../plugin/bin/lib/suite-slot.js');
 const { runLane } = require('./run-tests.js');
 const { stateDir, paths } = require('./test-container-state.js');
-const { runSetup, defaultGitBytes, buildImage } = require('./test-container/setup.js');
+const { runSetup, defaultGitBytes, buildImage, CONTAINER } = require('./test-container/setup.js');
+const { on } = require('./test-container-lifecycle.js');
 
 const LABEL = 'test-container.js';
 const RUN_REPO = 'ct-tests-run';
@@ -109,7 +111,7 @@ function lineForwarder(stderr) {
 // never ended: it closes only when this process dies, which the client forwards to the entry as
 // end-of-input. `stop` is run()'s one record of a stop signal: a signal that arrives while the client runs is
 // forwarded to it. Resolves to the client's exit code, or 130/143 when a stop signal arrived.
-function runClient(d, args, stop) {
+function runClient(d, args, stop, onStdout) {
   return new Promise((resolve) => {
     const forwarder = lineForwarder(d.stderr);
     let settled = false;
@@ -120,9 +122,10 @@ function runClient(d, args, stop) {
       forwarder.flush();
       resolve(stop.signal ? SIGNAL_EXIT[stop.signal] : code);
     };
-    const child = d.spawnRun('docker', args, { stdio: ['pipe', 'inherit', 'pipe'], env: d.env, windowsHide: true });
+    const child = d.spawnRun('docker', args, { stdio: ['pipe', onStdout ? 'pipe' : 'inherit', 'pipe'], env: d.env, windowsHide: true });
     stop.child = child;
     if (child.stdin) child.stdin.on('error', () => {});
+    if (onStdout) child.stdout.on('data', onStdout);
     child.stderr.on('data', (chunk) => forwarder.push(chunk));
     child.on('error', (err) => {
       d.stderr.write(`${LABEL}: could not start docker: ${oneLine(err.message)}\n`);
@@ -169,9 +172,70 @@ async function withStopSignals(d, fn) {
   }
 }
 
-// `setup` is the one command implemented here so far; the others answer "not implemented yet".
+// Takes a suite slot in the lane a host run of the same operands would take (`laneFlags`: runner flags name a
+// full run, else `fileCount` files decide). Returns { lockPath, waitLog } for `d.slot.releaseSlot`.
+function takeSlot(d, { laneFlags, fileCount, root, say }) {
+  const laneName = runLane({ roots: laneFlags ? [] : null, fileCount });
+  const slotBase = suiteSlot.defaultSlotBase(d.env, os.tmpdir());
+  d.slot.ensureOwnDir(slotBase, suiteSlot.SLOT_DIR_VAR);
+  const lane = suiteSlot.slotLane(slotBase, laneName);
+  const waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: fileCount, pattern: false, tool: LABEL };
+  const lockPath = d.slot.acquireSlot({
+    dir: lane.dir,
+    slotsVar: lane.slotsVar,
+    label: LABEL,
+    waitLog,
+    slots: suiteSlot.resolveSlots(d.env, (m) => say(m), lane.slotsVar, LABEL, lane.defaultSlots),
+    pid: d.pid,
+    cwd: root,
+    isAlive: d.isAlive,
+    now: d.now,
+    sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+    log: (m) => say(m),
+  });
+  return { lockPath, waitLog };
+}
+
+// The proof run `on` makes: the whole suite through the entry process inside the running container, with
+// standard output written through to `d.stdout` and its last 8 KB kept for the `# fail N` summary. Aborting
+// `signal` kills the Docker client. Resolves { code, failed }, `failed` a number or null.
+async function proofRun({ root, env, d, signal }) {
+  if (signal && signal.aborted) return { code: 1, failed: null };
+  const say = (line) => d.stderr.write(`${line}\n`);
+  const stop = { signal: null, child: null };
+  const onAbort = () => { if (stop.child) stop.child.kill('SIGTERM'); };
+  let slotted = null;
+  let tail = Buffer.alloc(0);
+  try {
+    if (d.platform === 'darwin' && env.CT_TEST_SUITE_SLOT_HELD !== '1') {
+      slotted = takeSlot(d, { laneFlags: true, fileCount: 0, root, say });
+    }
+    const envArgs = [];
+    for (const name of PASS_ENV) if (env[name] !== undefined) envArgs.push('-e', name);
+    const args = [
+      'exec', '-i', '-w', root, '-e', 'CT_TEST_IN_CONTAINER=1', ...envArgs,
+      CONTAINER, 'node', path.join(root, 'tools', 'test-container', 'entry.js'), '--full',
+    ];
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const code = await runClient(d, args, stop, (chunk) => {
+      d.stdout.write(chunk);
+      tail = Buffer.concat([tail, Buffer.from(chunk)]);
+      if (tail.length > 8192) tail = tail.subarray(tail.length - 8192);
+    });
+    const counts = [...tail.toString('utf8').matchAll(/^# fail (\d+)$/gm)];
+    return { code, failed: counts.length ? Number(counts[counts.length - 1][1]) : null };
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+    if (slotted) d.slot.releaseSlot(slotted.lockPath, d.pid, { waitLog: slotted.waitLog });
+  }
+}
+
+// `setup` and `on` are implemented here; the others answer "not implemented yet".
 async function runCommand(command, d) {
   const say = (line) => d.stderr.write(`${line}\n`);
+  if (command === 'on') {
+    return withStopSignals(d, (signal) => on({ ...d, resolveCheckout, proof: d.proof || proofRun }, signal));
+  }
   if (command !== 'setup') {
     say(`${LABEL}: ${command} is not implemented yet`);
     return 2;
@@ -251,24 +315,7 @@ async function run(argv, deps = {}) {
     if (d.platform === 'darwin' && d.env.CT_TEST_SUITE_SLOT_HELD !== '1') {
       // The lane a host run of the same operands would take: file operands name a subset, flags a full run.
       const fileCount = parsed.kind === 'files' ? parsed.operands.length : 0;
-      const laneName = runLane({ roots: parsed.kind === 'flags' ? [] : null, fileCount });
-      const slotBase = suiteSlot.defaultSlotBase(d.env, os.tmpdir());
-      d.slot.ensureOwnDir(slotBase, suiteSlot.SLOT_DIR_VAR);
-      const lane = suiteSlot.slotLane(slotBase, laneName);
-      waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: fileCount, pattern: false, tool: LABEL };
-      lockPath = d.slot.acquireSlot({
-        dir: lane.dir,
-        slotsVar: lane.slotsVar,
-        label: LABEL,
-        waitLog,
-        slots: suiteSlot.resolveSlots(d.env, (m) => say(m), lane.slotsVar, LABEL, lane.defaultSlots),
-        pid: d.pid,
-        cwd: root,
-        isAlive: d.isAlive,
-        now: d.now,
-        sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-        log: (m) => say(m),
-      });
+      ({ lockPath, waitLog } = takeSlot(d, { laneFlags: parsed.kind === 'flags', fileCount, root, say }));
     }
 
     // From here a stop signal is recorded (and forwarded to the container client once it runs) instead of
@@ -326,7 +373,7 @@ async function run(argv, deps = {}) {
   }
 }
 
-module.exports = { run, parseArgs, dockerRunArgs, resolveCheckout, withStopSignals };
+module.exports = { run, parseArgs, dockerRunArgs, resolveCheckout, withStopSignals, proofRun };
 
 if (require.main === module) {
   run(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
