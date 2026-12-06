@@ -908,7 +908,7 @@ function runnerChildEnv(env, { runRoot, templateDir }) {
   // CT_FACTORY_POLICY_FILE moves its file off ~/.claude-tweaks/factory-policy.yml, so a suite cannot pass or
   // fail on the developer's own factory setup.
   const { CLAUDE_TWEAKS_FACTORY_POLICY: _factory, ...inherited } = env;
-  return { ...gitFixtureConfigEnv(inherited), ...(templateDir ? { GIT_TEMPLATE_DIR: templateDir } : {}), TMPDIR: runRoot, TMP: runRoot, TEMP: runRoot, CT_TEST_SUITE_SLOT_HELD: '1', CT_HOOKS_REPO_INFO_STORE: path.join(runRoot, 'repo-info-cache.json'), CT_FACTORY_POLICY_FILE: path.join(runRoot, 'factory-policy.absent.yml'), CT_GH_CACHE_DIR: 'off' };
+  return { ...gitFixtureConfigEnv(inherited), ...(templateDir ? { GIT_TEMPLATE_DIR: templateDir } : {}), TMPDIR: runRoot, TMP: runRoot, TEMP: runRoot, CT_TEST_SUITE_SLOT_HELD: '1', CT_HOOKS_REPO_INFO_STORE: path.join(runRoot, 'repo-info-cache.json'), CT_FACTORY_POLICY_FILE: path.join(runRoot, 'factory-policy.absent.yml'), CT_GH_CACHE_DIR: 'off', CT_GITHUB_GATE: 'off' };
 }
 
 module.exports = {
