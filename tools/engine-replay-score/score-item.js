@@ -153,8 +153,9 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
   const st = installed.stopped;
   if (aborted || (st && st.outcome === 'interrupted' && st.reason !== 'silence')) {
     if (packages) packages.close();
-    const why = aborted ? (signal.reason === 'pause' ? 'pause' : 'engine-restart') : st.reason;
-    stop(`the Build install was stopped (${why})`);
+    let stoppedBy = st && st.reason;
+    if (aborted) stoppedBy = signal.reason === 'pause' ? 'pause' : 'engine-restart';
+    stop(`the Build install was stopped (${stoppedBy})`);
   }
   if (st) stop(`the dependencies could not be installed: ${st.detail || st.reason || st.outcome}`);
   const buildCtx = packages ? { ...ctx, packages } : ctx;
