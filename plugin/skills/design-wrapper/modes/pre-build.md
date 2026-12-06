@@ -4,7 +4,7 @@ Invoked via `/claude-tweaks:design-wrapper pre-build <spec>`. Returns `{mode, re
 
 ## When this runs
 
-Called by `/claude-tweaks:build` before implementation. Lazy-loads Impeccable reference files, project design context (`PRODUCT.md` + `DESIGN.md` + the `.impeccable/design.json` sidecar), and craft principles per `_shared/design-craft.md` into the build subagent's context. Does not modify code — read-only enrichment.
+Called by `/claude-tweaks:build` before implementation. Lazy-loads Impeccable reference files, project design context (`PRODUCT.md` + `DESIGN.md` + the `.impeccable/design.json` sidecar + matched scoped decision files), and craft principles per `_shared/design-craft.md` into the build subagent's context. Does not modify code — read-only enrichment.
 
 ## Preconditions
 
@@ -26,7 +26,7 @@ When `<spec>` is a record reference, resolve via the run's materialized file (`{
 
 **Terminal track (`surface_track === "terminal"` — see `../terminal-routing.md`):** the always-load
 set is `_shared/terminal-ux.md` plus `_shared/design-craft.md` only — no Impeccable references, no
-Emil skills, no `PRODUCT.md`/`DESIGN.md`/sidecar read; `missed` stays empty (nothing on this track
+Emil skills, no `PRODUCT.md`/`DESIGN.md`/sidecar or scoped file read; `missed` stays empty (nothing on this track
 has an install to miss). Skip the keyword rules and Steps 4–5 below for this track.
 
 Reference selection rules (inspect the spec body) — Impeccable 4.5's own load order (its `SKILL.md` Modes section and Setup steps: load the request's playbook, then read `craft-floor.md` immediately before any UI edit):
@@ -48,6 +48,7 @@ Reference files live inside the Impeccable plugin's skill directory. The wrapper
 Missing files are not errors — they mean `/impeccable:impeccable init` and `document` have not been run yet. Read each discovered file and include it in the loaded set.
 
 - **Sidecar:** additionally load `.impeccable/design.json` at the project root — Impeccable 4.x's sidecar (motion tokens, shadow/elevation tokens, breakpoints, component snippets). Root only, **no fallback glob** — upstream fixes its location. A missing sidecar is not an error. Exactly one permutation writes a `missed` note: `DESIGN.md` found but the sidecar absent — the only state where a sidecar is expected to exist, since upstream's `document` flow creates it alongside `DESIGN.md`. Every other found/absent combination stays silent, by design. The sidecar is forwarded exactly like any other loaded file and counted by `context_size`.
+- **Scoped decision files:** write the spec's `### Key Files` paths (repo-relative, one per line) to a session temp list (`node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" KEY_FILES_LIST=design-decisions-key-files.txt`, written with the Write tool, as `../decisions-layer.md`'s Run the resolver describes) and run `node "${CLAUDE_PLUGIN_ROOT}/bin/design-decisions.js" --root "{repo}" --changed-files "{KEY_FILES_LIST}"`. Each `parts` entry with `role: "scoped"` joins `loaded` whole, whatever its `delivery` — `context_size` stays the volume control. An `excerpts`-delivery part is read page by page with Read's offset/limit through its last line, and when its `longestLine` is over 2,000 each line Read truncates (`awk 'length > 2000 {print NR}' '{path}'` lists them, `{path}` single-quoted with any `'` written `'\''`, since a scoped file's name is the project's and a double-quoted `$(…)` in it would run) is read whole with `../decisions-layer.md`'s long-line recipe. Each `uncovered` or `unreadable` entry adds one `missed` note naming the file and its reason. A `decisionsDir.status` other than `ok` or `unset` (`missing`, `not-a-directory`, `outside-root`, `unreadable`, `invalid`) loads no scoped file and adds one `missed` note naming the status and its `reason`. With no Key Files, load no scoped file; run the resolver on an empty list, and add one `missed` note whenever the record names no Key Files, whatever `decisionsDir.status` says (unset included): `scoped decision files not loaded — the record names no Key Files`. A resolver failure loads no scoped file and adds one `missed` note naming the exit, per `../decisions-layer.md`'s Failure handling.
 
 ### Step 5: Load craft principles (Emil skills + the contract itself)
 
