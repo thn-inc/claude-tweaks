@@ -13,8 +13,8 @@ const { scratchDir } = require('./helpers/tmp-dir.js');
 const { makeWorld, fakeClock, git, makeRepo } = require('./helpers/fake-docker-world.js');
 const { contentHash } = require('../tools/test-container/image.js');
 const { paths, emptyState, readState, writeState } = require('../tools/test-container-state.js');
-const { routedTag, defaultGitBytes } = require('../tools/test-container/setup.js');
-const { on, formatDuration, formatVm, tailLines, localDate } = require('../tools/test-container-lifecycle.js');
+const { routedTag, defaultGitBytes, runSetup } = require('../tools/test-container/setup.js');
+const { on, off, formatDuration, formatVm, tailLines, localDate } = require('../tools/test-container-lifecycle.js');
 const { run, resolveCheckout, proofRun, withStopSignals } = require('../tools/test-container.js');
 const { slotLane, defaultSlotBase } = require('../plugin/bin/lib/suite-slot.js');
 
@@ -567,4 +567,206 @@ test('proofRun takes the slot with the stop handlers off, has them back when the
   assert.deepStrictEqual(await proofRun({ root: '/r', env, d: d2, signal: ctl.signal }), { code: 1, failed: null });
   assert.deepStrictEqual(events2, ['acquire', 'release']);
   assert.deepStrictEqual(spawn2.spawns, []);
+});
+
+// ---- off ----
+
+const CLOSING = 'this Mac runs every test on macOS again; the container and its image are removed';
+const CLOSING_NO_DOCKER = 'this Mac runs every test on macOS again; Docker is not running, so the container and its image were not removed — run off again when it is';
+const runAt = (worktree, pid = 4711) => `${pid}               node /w/${worktree}/tools/test-container/entry.js a.test.js`;
+
+// A case whose state says routing is on, with the image and container the set-up step would have made.
+function makeRoutedCase(opts = {}) {
+  const c = makeCase({ routing: true, ...opts });
+  const tag = c.tag();
+  c.world.images.add(tag);
+  c.world.container = { id: 'fakeid1', image: tag, running: true, mount: { src: c.repo, dst: c.repo, rw: false } };
+  writeState({
+    ...c.state(), image: { hash: contentHash(c.dir), builtAt: '2026-04-22T01:48:20.724354564Z' }, mount: c.repo,
+    docker: { cpus: 8, memBytes: 25159757824 },
+  }, c.sd);
+  c.goOff = (over = {}, signal = undefined) => off(c.d(over), signal);
+  return c;
+}
+
+test('AC1.1: off without a terminal prints the terminal line, exits 1 and leaves state.json byte-identical', async () => {
+  for (const over of [{ stdin: { isTTY: false } }, { stdout: collector(false) }]) {
+    const c = makeRoutedCase();
+    const before = c.bytes();
+    assert.strictEqual(await c.goOff(over), 1);
+    assert.strictEqual(c.err(), `${TERMINAL}\n`);
+    assert.deepStrictEqual(c.world.calls, []);
+    assert.strictEqual(c.bytes(), before);
+  }
+});
+
+test('off with a state.json it cannot read refuses and leaves it', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).state, 'not json');
+  assert.strictEqual(await c.goOff(), 1);
+  assert.strictEqual(c.err(), 'test-container.js: state.json has a format this checkout does not know — nothing changed\n');
+  assert.strictEqual(c.bytes(), 'not json');
+  assert.deepStrictEqual(c.world.calls, []);
+});
+
+test('off waits for the run inside, names its worktree, removes the container and the image, and writes routing off', async () => {
+  const c = makeRoutedCase();
+  c.world.runs = [runAt('engine-answers')];
+  let tops = 0;
+  c.world.before('top', () => { tops += 1; if (tops === 2) c.world.runs.length = 0; });
+  assert.strictEqual(await c.goOff(), 0);
+  assert.strictEqual(c.out(), `waiting for 1 run inside the container (engine-answers) … done\n${CLOSING}\n`);
+  assert.strictEqual(c.err(), '');
+  assert.deepStrictEqual(c.world.calls.slice(-2), ['rm ct-tests', `rmi ${c.tag()}`]);
+  assert.strictEqual(c.world.container, null);
+  assert.strictEqual(c.world.images.size, 0);
+  const s = c.state();
+  assert.deepStrictEqual(s.routing, { on: false, since: null });
+  assert.strictEqual(s.image, null);
+  assert.strictEqual(s.mount, null);
+  assert.strictEqual(s.docker, null);
+  assert.strictEqual(fs.existsSync(paths(c.sd).lock), false);
+});
+
+test('off removes every ct-tests image the listing shows, not only the one in state.json', async () => {
+  const c = makeRoutedCase();
+  c.world.images.add('ct-tests:older');
+  assert.strictEqual(await c.goOff(), 0);
+  assert.strictEqual(c.world.images.size, 0);
+});
+
+test('off with two runs of two worktrees prints both, and after 10 minutes removes the container anyway', async () => {
+  const c = makeRoutedCase();
+  c.world.runs = [runAt('a', 1), runAt('b', 2), runAt('a', 3)];
+  assert.strictEqual(await c.goOff(), 0);
+  assert.strictEqual(c.out(), `waiting for 3 runs inside the container (a, b) … still inside after 10 minutes\n${CLOSING}\n`);
+  assert.strictEqual(c.world.container, null);
+  assert.strictEqual(c.state().routing.on, false);
+});
+
+test('AC10.1: off during a build ends the build, and a set-up that then gets the lock does nothing', async () => {
+  const c = makeCase({ routing: true });
+  c.world.build = { status: 0, output: 'building\n', hold: true };
+  const ctlA = new AbortController();
+  let building;
+  const started = new Promise((resolve) => { building = resolve; });
+  c.world.before('build', () => building());
+  const stateBefore = c.bytes();
+  const deps = { docker: c.world.docker, gitBytes: defaultGitBytes, buildImage: c.world.buildImage, dir: c.sd, pid: OTHER, now: c.clock.now, sleep: c.clock.sleep, isAlive: (p) => p === OTHER, signal: ctlA.signal };
+  const setup = runSetup({ root: c.repo, main: c.repo }, deps);
+  let afterSetup = null;
+  setup.then(() => { afterSetup = c.bytes(); });
+  await started;
+  assert.ok(c.world.calls.includes(`build ${c.tag()}`));
+  const kills = [];
+  const code = await off(c.d({
+    commandOf: () => 'node tools/test-container.js setup',
+    kill: (pid, sig) => { kills.push([pid, sig]); ctlA.abort(); },
+  }));
+  assert.strictEqual(code, 0);
+  assert.deepStrictEqual(kills, [[OTHER, 'SIGTERM']]);
+  const ended = await setup;
+  assert.strictEqual(ended.result, 'aborted');
+  assert.strictEqual(ended.written, false);
+  assert.strictEqual(afterSetup, stateBefore, 'the aborted set-up wrote nothing');
+  assert.deepStrictEqual(c.state().routing, { on: false, since: null });
+  const again = await runSetup({ root: c.repo, main: c.repo }, { ...deps, signal: undefined });
+  assert.strictEqual(again.result, 'routing-off');
+  assert.strictEqual(c.world.calls.filter((x) => x.startsWith('build ')).length, 1);
+});
+
+test('Review Focus 2: off never signals a lock owner that is not a test-container process', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const before = c.bytes();
+  const kills = [];
+  assert.strictEqual(await c.goOff({ commandOf: () => '/usr/bin/some-daemon', kill: (...a) => kills.push(a) }), 1);
+  assert.deepStrictEqual(kills, []);
+  assert.strictEqual(c.err(), `test-container.js: the set-up lock names process ${OTHER}, which is not a test-container process — remove ${paths(c.sd).lock} and run off again\n`);
+  assert.strictEqual(c.out(), '');
+  assert.strictEqual(c.bytes(), before);
+  assert.ok(c.world.container, 'nothing removed');
+});
+
+test('off signals a test-container owner once, and says the set-up did not stop when it stays after the wait', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const before = c.bytes();
+  const kills = [];
+  assert.strictEqual(await c.goOff({ commandOf: () => 'node /x/tools/test-container.js setup', kill: (...a) => kills.push(a) }), 1);
+  assert.deepStrictEqual(kills, [[OTHER, 'SIGTERM']]);
+  assert.strictEqual(c.err(), `test-container.js: the set-up step (process ${OTHER}) did not stop — nothing changed\n`);
+  assert.strictEqual(c.bytes(), before);
+});
+
+test('off ignores a lock owner that ended between the read and the signal', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const kill = () => {
+    fs.unlinkSync(paths(c.sd).lock);
+    throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+  };
+  assert.strictEqual(await c.goOff({ commandOf: () => 'node tools/test-container.js on', kill }), 0);
+  assert.strictEqual(c.state().routing.on, false);
+});
+
+test('an abort flag set during the wait for the runs returns 1 and writes nothing more', async () => {
+  const c = makeRoutedCase();
+  c.world.runs = [runAt('a')];
+  const ctl = new AbortController();
+  c.world.before('top', () => ctl.abort());
+  const before = c.bytes();
+  assert.strictEqual(await c.goOff({}, ctl.signal), 1);
+  assert.strictEqual(c.out(), 'waiting for 1 run inside the container (a) …');
+  assert.strictEqual(c.bytes(), before);
+  assert.ok(c.world.container);
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+});
+
+test('Review Focus 3: off with Docker not running writes routing off and says what was left', async () => {
+  const c = makeRoutedCase();
+  c.world.dockerUp = false;
+  assert.strictEqual(await c.goOff(), 0);
+  assert.strictEqual(c.out(), `${CLOSING_NO_DOCKER}\n`);
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+  const s = c.state();
+  assert.deepStrictEqual(s.routing, { on: false, since: null });
+  assert.strictEqual(s.image.hash, contentHash(c.dir), 'the image stays recorded');
+  assert.strictEqual(s.mount, c.repo);
+
+  c.world.dockerUp = true;
+  c.stdout = collector();
+  assert.strictEqual(await c.goOff(), 0);
+  assert.strictEqual(c.out(), `${CLOSING}\n`);
+  assert.strictEqual(c.world.container, null);
+  assert.strictEqual(c.world.images.size, 0);
+  assert.strictEqual(c.state().image, null);
+});
+
+test('off with nothing to remove and routing already off still exits 0', async () => {
+  const c = makeCase({ routing: null });
+  assert.strictEqual(await off(c.d()), 0);
+  assert.strictEqual(c.out(), `${CLOSING}\n`);
+  assert.deepStrictEqual(c.state().routing, { on: false, since: null });
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+});
+
+test('off that cannot remove the container records routing off, keeps what is still there and exits 1', async () => {
+  const c = makeRoutedCase();
+  const docker = (args) => (args[0] === 'rm' ? { status: 1, stdout: '', stderr: 'busy' } : c.world.docker(args));
+  assert.strictEqual(await c.goOff({ docker }), 1);
+  assert.strictEqual(c.err(), 'test-container.js: could not remove the test container (busy) — routing is off; run off again to remove it\n');
+  assert.strictEqual(c.state().routing.on, false);
+  assert.strictEqual(c.state().mount, c.repo);
+  assert.ok(c.world.images.has(c.tag()), 'the image waits for the container');
+});
+
+test('run(["off"]) dispatches through the stop signals and leaves no listener', async () => {
+  const c = makeCase();
+  const proc = new EventEmitter();
+  const stderr = collector();
+  const code = await run(['off'], { ...c.d({ stderr, stdin: { isTTY: false } }), proc });
+  assert.strictEqual(code, 1);
+  assert.strictEqual(stderr.text(), `${TERMINAL}\n`);
+  assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
 });

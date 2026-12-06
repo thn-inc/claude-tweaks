@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { contentHash } = require('./test-container/image.js');
-const { runSetup, readWorld, routedTag, originContentHash, dockerAnswers, CONTAINER } = require('./test-container/setup.js');
+const { runSetup, readWorld, routedTag, originContentHash, dockerAnswers, waitForRunsToEnd, CONTAINER } = require('./test-container/setup.js');
 const { paths, readState, emptyState, withSetupLock } = require('./test-container-state.js');
 const { isPidAlive } = require('../plugin/bin/lib/suite-slot.js');
 
@@ -215,4 +215,101 @@ async function on(d, signal, stops) {
   return taken.value;
 }
 
-module.exports = { on, formatDuration, formatVm, tailLines, localDate };
+const OFF_WAIT_MS = 60000;
+
+// The test container's `off` command: stop a build under way, wait for the runs inside the container, remove the
+// container and every ct-tests image, and write routing off. Routing is written off even when Docker does not
+// answer, so a run started afterwards goes to macOS. `off` takes no suite slot, so it ignores the stop wiring.
+async function off(d, signal) {
+  const out = (line) => d.stdout.write(`${line}\n`);
+  const say = (line) => d.stderr.write(`${LABEL}: ${line}\n`);
+  const aborted = () => !!(signal && signal.aborted);
+  const unknownFormat = () => say('state.json has a format this checkout does not know — nothing changed');
+
+  if (!(d.stdin && d.stdin.isTTY && d.stdout && d.stdout.isTTY)) {
+    say('`on` and `off` change every session\'s runs on this Mac, so only a person at a terminal runs them — nothing changed');
+    return 1;
+  }
+  const first = readState(d.dir);
+  if (first && first.unknownVersion) {
+    unknownFormat();
+    return 1;
+  }
+
+  let foreign = null;
+  const onHeld = (owner) => {
+    if (!String(d.commandOf(owner.pid)).includes('test-container.js')) {
+      foreign = owner;
+      return;
+    }
+    try {
+      d.kill(owner.pid, 'SIGTERM');
+    } catch (err) {
+      if (err && err.code !== 'ESRCH') throw err; // ended between the read and the signal
+    }
+  };
+
+  const taken = await withSetupLock(async (lock) => {
+    if (aborted()) return 1;
+    const current = readState(d.dir);
+    if (current && current.unknownVersion) {
+      unknownFormat();
+      return 1;
+    }
+    const state = current || emptyState();
+    const routingOff = { on: false, since: null };
+
+    if (!dockerAnswers(d.docker)) {
+      lock.write({ ...state, routing: routingOff });
+      out('this Mac runs every test on macOS again; Docker is not running, so the container and its image were not removed — run off again when it is');
+      return 0;
+    }
+
+    let announced = false;
+    const waited = await waitForRunsToEnd({
+      docker: d.docker, now: d.now, sleep: d.sleep, signal,
+      onWait: (runs) => {
+        announced = true;
+        const trees = [...new Set(runs.map((r) => r.worktree))].join(', ');
+        d.stdout.write(`waiting for ${runs.length} run${runs.length === 1 ? '' : 's'} inside the container (${trees}) …`);
+      },
+    });
+    if (aborted()) return 1;
+    if (announced) d.stdout.write(waited.left.length === 0 ? ' done\n' : ' still inside after 10 minutes\n');
+
+    const fail = (what, r) => {
+      lock.write({ ...state, routing: routingOff });
+      say(`could not remove ${what} (${String(r.stderr || r.stdout).replace(/\s+/g, ' ').trim() || `status ${r.status}`}) — routing is off; run off again to remove it`);
+      return 1;
+    };
+    let next = { ...state, routing: routingOff };
+    const listed = d.docker(['images', '--format', '{{.Repository}}:{{.Tag}}', CONTAINER]);
+    if (d.docker(['inspect', '--type', 'container', CONTAINER, '--format', '{{.Id}}']).status === 0) {
+      const removed = d.docker(['rm', '-f', CONTAINER]);
+      if (removed.status !== 0) return fail('the test container', removed);
+      next = { ...next, mount: null };
+    }
+    for (const raw of listed.status === 0 ? String(listed.stdout).split('\n') : []) {
+      const tag = raw.trim();
+      if (!tag.startsWith(`${CONTAINER}:`) || tag.includes('<none>')) continue;
+      const removed = d.docker(['rmi', tag]);
+      if (removed.status !== 0) return fail(`the test image ${tag}`, removed);
+    }
+    lock.write({ ...next, image: null, mount: null, docker: null });
+    out('this Mac runs every test on macOS again; the container and its image are removed');
+    return 0;
+  }, {
+    dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: OFF_WAIT_MS, sleep: d.sleep, onHeld,
+  });
+  if (taken.taken) return taken.value;
+  if (aborted()) return 1;
+  const owner = taken.owner && taken.owner.pid;
+  if (foreign && foreign.pid === owner) {
+    say(`the set-up lock names process ${owner}, which is not a test-container process — remove ${paths(d.dir).lock} and run off again`);
+  } else {
+    say(`the set-up step (process ${owner}) did not stop — nothing changed`);
+  }
+  return 1;
+}
+
+module.exports = { on, off, formatDuration, formatVm, tailLines, localDate };

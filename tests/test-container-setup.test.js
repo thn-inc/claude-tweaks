@@ -953,8 +953,8 @@ test('setup where the checkout cannot be resolved exits 2 with the line run prin
   assert.deepStrictEqual(c.world.calls, []);
 });
 
-test('off and status are not implemented yet: one line on standard error and exit 2', async () => {
-  for (const command of ['off', 'status']) {
+test('status is not implemented yet: one line on standard error and exit 2', async () => {
+  for (const command of ['status']) {
     const stderr = collector();
     const code = await run([command], { stderr, stdout: collector(), proc: new EventEmitter(), env: {} });
     assert.strictEqual(code, 2);

@@ -13,7 +13,8 @@
 //   node tools/test-container.js setup                  the set-up step (#6646): build and start main's test container;
 //                                                       prints a line only for a failed build or a container that did not start
 //   node tools/test-container.js on                     prove the whole suite in the container, then route runs there (#6646)
-// `off` and `status` parse but are not implemented yet. A SIGINT or SIGTERM during `setup` or `on` aborts it (exit 130/143).
+//   node tools/test-container.js off                    stop a build under way, remove the container and image, route runs to macOS (#6646)
+// `status` parses but is not implemented yet. A SIGINT or SIGTERM during `setup`, `on` or `off` aborts it (exit 130/143).
 // Maintainer tooling: nothing under tools/ ships.
 
 const fs = require('fs');
@@ -26,7 +27,7 @@ const suiteSlot = require('../plugin/bin/lib/suite-slot.js');
 const { runLane } = require('./run-tests.js');
 const { stateDir, paths } = require('./test-container-state.js');
 const { runSetup, defaultGitBytes, buildImage, CONTAINER } = require('./test-container/setup.js');
-const { on } = require('./test-container-lifecycle.js');
+const { on, off } = require('./test-container-lifecycle.js');
 
 const LABEL = 'test-container.js';
 const RUN_REPO = 'ct-tests-run';
@@ -81,6 +82,16 @@ function defaultGit(args, cwd) {
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(String(r.stderr || `git exited ${r.status}`).trim());
   return r.stdout.replace(/\r?\n$/, '');
+}
+
+// The command line of process `pid`, or '' when it cannot be read.
+function defaultCommandOf(pid) {
+  try {
+    const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', windowsHide: true });
+    return r.status === 0 ? String(r.stdout).trim() : '';
+  } catch (_) {
+    return '';
+  }
 }
 
 const oneLine = (s) => String(s).replace(/\s+/g, ' ').trim();
@@ -253,11 +264,14 @@ async function proofRun({ root, env, d, signal, stops }) {
   }
 }
 
-// `setup` and `on` are implemented here; the others answer "not implemented yet".
+// `setup`, `on` and `off` are implemented here; the others answer "not implemented yet".
 async function runCommand(command, d) {
   const say = (line) => d.stderr.write(`${line}\n`);
   if (command === 'on') {
     return withStopSignals(d, (signal, stops) => on({ ...d, resolveCheckout, proof: d.proof || proofRun }, signal, stops));
+  }
+  if (command === 'off') {
+    return withStopSignals(d, (signal) => off(d, signal));
   }
   if (command !== 'setup') {
     say(`${LABEL}: ${command} is not implemented yet`);
@@ -284,7 +298,8 @@ async function run(argv, deps = {}) {
     docker: defaultDocker, git: defaultGit, cwd: process.cwd(), env: process.env, platform: process.platform,
     pid: process.pid, now: Date.now, isAlive: suiteSlot.isPidAlive, stderr: process.stderr, spawnRun: spawn,
     slot: suiteSlot, proc: process, gitBytes: defaultGitBytes, buildImage, stdout: process.stdout, stdin: process.stdin,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), ...deps,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    kill: (pid, sig) => process.kill(pid, sig), commandOf: defaultCommandOf, ...deps,
   };
   if (!d.dir) d.dir = stateDir(d.env);
   const say = (line) => d.stderr.write(`${line}\n`);
