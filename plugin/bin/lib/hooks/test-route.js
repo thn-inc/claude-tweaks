@@ -245,10 +245,29 @@ function checkoutOf(root, s) {
   return s.checkouts.get(root);
 }
 
+// The part of `cwd` a `cd` spelled: the path below the nearest ancestor-or-self of the payload cwd
+// that holds it (a `cd ..` spells nothing new; an absolute `cd` elsewhere spells its whole path). A
+// glob character there is one bash may expand; one in the payload cwd's own path is a folder name.
+function cdSpelled(cwd, s) {
+  const { isPathContained } = require('../shared-primitives');
+  const p = s.pathImpl;
+  let base = s.cwd;
+  while (!isPathContained(cwd, base, { orEqual: true, pathImpl: p })) {
+    const up = p.dirname(base);
+    if (up === base) return cwd;
+    base = up;
+  }
+  return p.relative(base, cwd);
+}
+
 // The checkout a cwd the walk handed over sits in, or null when it is unknown (Planning Decision 4).
 function cwdCheckout(cwd, s) {
-  if (typeof cwd !== 'string' || !s.pathImpl.isAbsolute(cwd) || GLOB_CHAR_RE.test(cwd)) return null;
+  if (typeof cwd !== 'string' || !s.pathImpl.isAbsolute(cwd)) return null;
   if (s.cwds.has(cwd)) return s.cwds.get(cwd);
+  if (GLOB_CHAR_RE.test(cdSpelled(cwd, s))) {
+    s.cwds.set(cwd, null);
+    return null;
+  }
   const { lstatType, canonicalRealpath } = require('../path-guard');
   const real = canonicalRealpath(cwd, s.realpath ? { realpath: s.realpath } : {});
   const root = real && lstatType(real).type === 'directory' ? s.checkoutRoot(real) : null;
@@ -592,14 +611,6 @@ function rewriteLine(command, s, routed) {
 
 // --- the decision ---
 
-const TEST_WORD_SPLIT_RE = /[\s;&|()<>`"'$={}\\]+/;
-
-// Whether `text` names a test word (TRIGGER_WORDS, or one of `extra`) as a whole word anywhere: an
-// unread line is reported only when it may have been a test call.
-function mentionsTestWord(text, extra) {
-  return text.split(TEST_WORD_SPLIT_RE).some((w) => TRIGGER_WORDS.includes(w) || extra.includes(w));
-}
-
 const LOGGED = new Set(['declared', 'absent', 'invalid']);
 
 function result(s, fields) {
@@ -633,10 +644,11 @@ const STEPS = Object.freeze([
   Object.freeze({
     name: 'scan',
     run(s) {
+      // Any line not read to its end, in a checkout whose declaration step 2 read (declared, no
+      // `testRuns` key, or invalid); spelled as the line itself.
       const unread = () => {
-        const words = s.base.entry ? s.base.entry.words : [];
-        if (!LOGGED.has(s.base.status) || !mentionsTestWord(s.command, words)) return result(s, { action: 'leave' });
-        return result(s, { action: 'leave', reason: 'unread-line', worktree: s.baseRoot });
+        if (!LOGGED.has(s.base.status)) return result(s, { action: 'leave' });
+        return result(s, { action: 'leave', reason: 'unread-line', spelling: cut(s.command), worktree: s.baseRoot });
       };
       if (s.command.length > MAX_LINE) return unread();
       try {
@@ -663,9 +675,6 @@ const STEPS = Object.freeze([
       const candidates = [];
       for (const seg of s.segments) {
         if (!seg.read) continue;
-        if (seg.read.bypass) {
-          return result(s, { action: 'bypass', reason: 'bypass', spelling: cut(seg.read.words.join(' ')), worktree: segmentCheckout(seg, s) });
-        }
         seg.checkout = segmentCheckout(seg, s);
         seg.decl = checkoutOf(seg.checkout === null ? s.baseRoot : seg.checkout, s);
         if (seg.decl.status !== 'declared') continue;
@@ -690,6 +699,10 @@ const STEPS = Object.freeze([
         });
         if (missing) return leave(missing, 'no-permission-rule');
       }
+      // A bypass assignment on a later segment is no bypass (the bypass step reads the line's start
+      // only), but routing past the user's own assignment cannot be shown to keep what was typed.
+      const assigned = candidates.find((seg) => seg.read.bypass);
+      if (assigned) return leave(assigned, 'rewrite-unverified');
       const command = rewriteLine(s.command, s, candidates);
       if (command === null) return leave(candidates[0], 'rewrite-unverified');
       return result(s, { action: 'route', command, spelling: cut(candidates[0].match.run), worktree: candidates[0].checkout });

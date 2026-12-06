@@ -22,9 +22,10 @@ const DECL = {
 
 // A checkout with a `.git` directory, a `sub/` folder and (unless `decl` is null) a verify declaration
 // holding `decl` (an object, or a string written as is), plus a temp folder and a home folder for env.
-function fixture(decl = DECL) {
+// `name` is the checkout folder's name.
+function fixture(decl = DECL, name = 'repo') {
   const base = scratchDir('ct-test-route-', { realpath: true });
-  const root = path.join(base, 'repo');
+  const root = path.join(base, name);
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.mkdirSync(path.join(root, 'sub'));
   fs.mkdirSync(path.join(root, '.claude-tweaks'));
@@ -114,9 +115,16 @@ test('AC3.1: CT_TEST_RUN_DIRECT=1 npm test is a bypass', () => {
   assert.equal(r.action, 'bypass');
   assert.equal(r.reason, 'bypass');
   assert.equal(r.spelling, 'npm test');
-  const mid = run(fx, 'cd sub && CT_TEST_RUN_DIRECT=1 npm test a');
-  assert.equal(mid.action, 'bypass');
-  assert.equal(mid.spelling, 'npm test a');
+});
+
+test('a bypass assignment on a later segment is no bypass, and its line is left whole', () => {
+  const fx = fixture();
+  for (const typed of ['cd sub && CT_TEST_RUN_DIRECT=1 npm test a', 'npm test a; CT_TEST_RUN_DIRECT=1 npm test b']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'rewrite-unverified', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
 });
 
 test('AC6.1: auto mode with no rule leaves the call and reports no-permission-rule', () => {
@@ -241,9 +249,17 @@ test('AC10.1: a line the scanner cannot read to its end is left and reported unr
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed.slice(0, 40));
     assert.equal(r.reason, 'unread-line', typed.slice(0, 40));
+    assert.equal(r.spelling, typed.slice(0, 80), typed.slice(0, 40));
   }
-  // A line naming no test word is left with nothing to log.
-  assert.equal(run(fx, 'echo "unterminated').reason, undefined);
+  // Test word or not: any unread line in a checkout whose declaration was read is logged.
+  const commit = run(fx, 'git commit -m "unterminated');
+  assert.equal(commit.reason, 'unread-line');
+  assert.equal(commit.spelling, 'git commit -m "unterminated');
+  assert.equal(run(fixture(BASE), 'git commit -m "unterminated').reason, 'unread-line');
+  // testRuns: false (step 2 stops) logs nothing.
+  const declined = run(fixture({ ...BASE, testRuns: false }), 'git commit -m "unterminated');
+  assert.equal(declined.action, 'leave');
+  assert.equal(declined.reason, undefined);
 });
 
 test('AC14.1: the exact allow string counts in each file', () => {
@@ -339,6 +355,19 @@ test('a glob cd target that also exists as a literal folder leaves the call with
   const r = run(fx, 'cd [w] && npm test');
   assert.equal(r.action, 'leave');
   assert.equal(r.reason, 'checkout-unknown');
+});
+
+test('a glob character in the checkout\'s own path is a folder name, not a glob', () => {
+  const fx = fixture(DECL, 'repo[x]');
+  assert.equal(run(fx, 'npm test').command, 'ct-test-run -- npm test');
+  assert.equal(run(fx, 'cd sub && npm test').action, 'route');
+  // A cd back up out of a folder adds nothing a shell could expand.
+  const up = run({ ...fx, root: path.join(fx.root, 'sub') }, 'cd .. && npm test');
+  assert.equal(up.action, 'route');
+  // What a cd spells is still read for a glob.
+  fs.mkdirSync(path.join(fx.root, '[w]'));
+  fs.mkdirSync(path.join(fx.root, 'w', '.git'), { recursive: true });
+  assert.equal(run(fx, 'cd [w] && npm test').reason, 'checkout-unknown');
 });
 
 test('a cd target that is a file, not a folder, leaves the call with checkout-unknown', () => {
