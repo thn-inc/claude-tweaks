@@ -417,7 +417,7 @@ function recordingSlot(events) {
     acquired,
     ensureOwnDir() {},
     acquireSlot(opts) { events.push('acquire'); acquired.push(opts); return `${opts.dir}/lock`; },
-    releaseSlot(lock, pid) { events.push('release'); acquired.released = [lock, pid]; },
+    releaseSlot() { events.push('release'); },
   };
 }
 
@@ -822,16 +822,6 @@ function startRun(fake, extraEnv, stdio) {
   return { child, files };
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn, ms) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() > end) return null;
-    await sleep(25);
-  }
-}
 const readPid = (file) => { try { const t = fs.readFileSync(file, 'utf8'); return /^\d+$/.test(t) ? Number(t) : null; } catch (_) { return null; } };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
 
