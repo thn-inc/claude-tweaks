@@ -577,7 +577,8 @@ test('CLI: malformed --pr/--sha/--root, a trailing bare flag, an empty value and
     assert.equal(h.ghCalls.length + h.gitCalls.length, 0);
   }
   assert.ok(parseArgs(['--pr', '7']).error);
-  assert.deepEqual(parseArgs(['--pr', '7', '--sha', SHA, '--root', '/r']), { pr: 7, sha: SHA, root: '/r', help: false });
+  assert.deepEqual(parseArgs(['--pr', '7', '--sha', SHA, '--root', '/r']), { pr: 7, sha: SHA, root: '/r', direct: false, help: false });
+  assert.deepEqual(parseArgs(['--pr', '7', '--direct', '--sha', SHA]), { pr: 7, sha: SHA, root: null, direct: true, help: false });
 });
 
 test('CLI: --help prints USAGE built from STATES and exits 0 without probing', () => {

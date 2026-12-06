@@ -667,7 +667,8 @@ function gateReads(s, word) {
   }
   let r;
   try {
-    r = deps.node(bin('ready-run.js'), ['--pr', String(ctx.pr), '--sha', read.headRefOid],
+    // --direct: the merge step's own read never asks the machine's agent (#6727), as ghRest's getter does not.
+    r = deps.node(bin('ready-run.js'), ['--pr', String(ctx.pr), '--sha', read.headRefOid, '--direct'],
       { cwd: ctx.mainCheckout, timeout: CLI_TIMEOUT_MS, env: deps.env });
   } catch (err) {
     return fail(`ready-run read failed: ${errorText(err)}`);

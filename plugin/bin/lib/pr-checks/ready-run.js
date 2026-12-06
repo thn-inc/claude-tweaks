@@ -178,7 +178,8 @@ function readReadyRun(deps, { pr, sha } = {}) {
 
   // The REST reads below poll through the conditional cache, keyed on the explicit target (not the cwd's
   // origin) and its host; the GraphQL timeline read above them is never cached. One getter per call, injectable.
-  const cache = deps.ghCache || conditionalGetter({ repo: `${target.host}/${target.owner}/${target.repo}` });
+  // `deps.agent === false` (bin/ready-run.js --direct, the merge step's read, #6727) never asks the machine's agent.
+  const cache = deps.ghCache || conditionalGetter({ repo: `${target.host}/${target.owner}/${target.repo}`, agent: deps.agent });
   const get = (apiPath) => cache.get(apiPath, deps.gh);
 
   const event = readReadyEvent(deps, target, pr);
