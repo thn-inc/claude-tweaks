@@ -14,7 +14,8 @@
 //                       with FAKE_BUILD_PID it first writes its pid there, and with FAKE_BUILD_HANG_MS=N
 //                       it stays alive N ms before producing its output and exiting; with
 //                       FAKE_BUILD_WAIT_FILE it instead stays alive until that file exists (polled every
-//                       25 ms), then produces its output and exits as usual, or exits 3 after 20000 ms
+//                       25 ms), then produces its output and exits as usual, or after 20000 ms
+//                       prints "fake-docker: FAKE_BUILD_WAIT_FILE never appeared" on stderr and exits 3
 //   info                prints "NCPU=8 Mem=25159757824", exit 0
 //   inspect, top        exit 1 (no such container; inspect also prints "Error response from daemon: No such container")
 //   run -d              prints a 64-hex container id and exits 0 at once (the set-up step's detached start)
@@ -47,7 +48,11 @@ if (cmd === 'image') {
     const started = Date.now();
     const poll = setInterval(() => {
       if (fs.existsSync(process.env.FAKE_BUILD_WAIT_FILE)) { clearInterval(poll); finish(); }
-      else if (Date.now() - started > 20000) { clearInterval(poll); process.exit(3); }
+      else if (Date.now() - started > 20000) {
+        clearInterval(poll);
+        process.stderr.write('fake-docker: FAKE_BUILD_WAIT_FILE never appeared\\n');
+        process.exit(3);
+      }
     }, 25);
   } else if (process.env.FAKE_BUILD_HANG_MS) setTimeout(finish, Number(process.env.FAKE_BUILD_HANG_MS));
   else finish();

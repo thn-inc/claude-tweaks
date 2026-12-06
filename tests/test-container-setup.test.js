@@ -966,13 +966,15 @@ test('setup in-process: a stop signal during the build aborts it, writes nothing
 
 test('setup in a checkout outside the main checkout exits 2 with the line run prints', async () => {
   const c = makeCase();
+  const bytes = c.stateBytes();
   const outside = scratchDir('ct-setup-outside-', { realpath: true });
   const fakeGit = (args) => (args.includes('--git-common-dir') ? path.join(c.repo, '.git') : outside);
   const r = await runSetupCommand(c, { git: fakeGit, cwd: outside });
   assert.strictEqual(r.code, 2);
   assert.strictEqual(r.stderr, "test-container.js: this checkout is outside the repository's main checkout — nothing run\n");
   assert.deepStrictEqual(c.world.calls, []);
-  assert.strictEqual(readState(c.sd).setup, null, 'state.json untouched');
+  assert.strictEqual(c.stateBytes(), bytes, 'state.json byte-identical');
+  assert.deepStrictEqual(fs.readdirSync(c.sd).sort(), ['state.json'], 'nothing else written to the state folder');
 });
 
 test('setup where the checkout cannot be resolved exits 2 with the line run prints', async () => {
@@ -1064,42 +1066,49 @@ test('setup over the stub builds, starts and records built-and-started, and prin
   }
 });
 
-// The first child's fake build stays alive until the wait file exists; its pid file is the handshake that the
-// first child holds the lock with its build under way. Only then does the second child start.
+// Both children start together over one docker log and one wait file: the fake build of whichever takes the
+// lock stays alive until the wait file exists, so the one that closes first is the one that found the lock held.
+// Only then is the wait file created.
 async function twoSetupRun() {
   const fake = writeFakeDockerDir();
-  let first = null;
-  let buildPid = null;
+  const children = [];
+  let fx = null;
   try {
-    const fx = setupFixture();
+    fx = setupFixture();
     const waitFile = path.join(fx.out, 'build.go');
-    first = startSetup(fake, fx, { FAKE_BUILD_PID: fx.buildPid, FAKE_BUILD_WAIT_FILE: waitFile });
-    buildPid = await waitFor(() => readPidFile(fx.buildPid), 20000);
-    assert.ok(buildPid, 'the first build never started');
-    const second = await startSetup(fake, fx).done;
+    const env = (n) => ({ FAKE_BUILD_PID: path.join(fx.out, `build-${n}.pid`), FAKE_BUILD_WAIT_FILE: waitFile });
+    const a = startSetup(fake, fx, env('a'));
+    const b = startSetup(fake, fx, env('b'));
+    children.push(a.child, b.child);
+    const tagged = [a.done.then((r) => ({ who: 'a', r })), b.done.then((r) => ({ who: 'b', r }))];
+    const loser = await Promise.race(tagged);
     fs.writeFileSync(waitFile, 'go');
-    const firstResult = await first.done;
+    const winner = (await Promise.all(tagged)).find((t) => t.who !== loser.who);
     return {
-      first: firstResult, second, builds: dockerArgvs(fx).filter((x) => x[0] === 'build').length,
-      result: readState(fx.sd).setup.result,
+      loser: loser.r, winner: winner.r, builds: dockerArgvs(fx).filter((x) => x[0] === 'build').length,
+      result: readState(fx.sd).setup.result, lock: fs.existsSync(paths(fx.sd).lock),
     };
   } finally {
-    if (first) killQuietly(first.child.pid);
-    if (buildPid) killQuietly(buildPid);
+    for (const child of children) killQuietly(child.pid);
+    for (const n of ['a', 'b']) {
+      const pid = fx && readPidFile(path.join(fx.out, `build-${n}.pid`));
+      if (pid) killQuietly(pid);
+    }
     fake.remove();
   }
 }
 
-test('AC4.1: two setup processes: while one builds, exactly one builds', { skip: STUB_SKIP }, async () => {
+test('AC4.1: two setup processes started together: exactly one builds', { skip: STUB_SKIP }, async () => {
   const r = await twoSetupRun();
   assert.strictEqual(r.builds, 1);
-  assert.strictEqual(r.first.code, 0, r.first.stderr);
+  assert.deepStrictEqual([r.winner.code, r.loser.code], [0, 0]);
   assert.strictEqual(r.result, 'built-and-started');
+  assert.strictEqual(r.lock, false, 'no setup.lock left');
 });
 
-test('AC4.2: two setup processes: the other exits 0 without building and prints nothing', { skip: STUB_SKIP }, async () => {
+test('AC4.2: two setup processes started together: the other exits 0 without building', { skip: STUB_SKIP }, async () => {
   const r = await twoSetupRun();
-  assert.deepStrictEqual({ code: r.second.code, out: r.second.stdout + r.second.stderr }, { code: 0, out: '' });
+  assert.deepStrictEqual({ code: r.loser.code, out: r.loser.stdout + r.loser.stderr }, { code: 0, out: '' });
   assert.strictEqual(r.builds, 1);
 });
 
