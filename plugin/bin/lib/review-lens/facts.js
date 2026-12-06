@@ -50,7 +50,7 @@ const FACT_NAMES = Object.freeze([
 const KIND_NAMES = Object.freeze(['prose', 'source', 'test', 'config', 'workflow']);
 // How far above a spawn line a loop header is searched (and the converse for a header added around a spawn).
 const LOOP_LOOKBACK_LINES = 40;
-const PER_CALL_PATH_RES = [/(^|\/)hooks\.(?:js|sh)$/, /(^|\/)lib\/hooks\//, /(^|\/)tools\/run-tests\.js$/, /(^|\/)bin\/verify\.js$/];
+const PER_CALL_PATH_RES = [/(^|\/)hooks\.js$/, /(^|\/)lib\/hooks\//, /(^|\/)tools\/run-tests\.js$/, /(^|\/)bin\/verify\.js$/];
 
 const PROSE_EXT_RE = /\.(?:md|markdown|txt)$/i;
 const WORKFLOW_RE = /(^|\/)\.github\/workflows\//;

@@ -442,15 +442,15 @@ const HOOKS_JSON_MATCHERS = [
 const SESSION_EVENTS = ['SessionStart', 'SessionEnd', 'PreCompact'];
 const verbOf = (event) => event.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
 
+const expectedHook = (event) => (SESSION_EVENTS.includes(event)
+  ? { type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verbOf(event)}` }
+  : { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', verbOf(event)] });
+
 function assertRegistrationForm(json) {
   for (const [event, groups] of Object.entries(json.hooks)) {
     for (const group of groups) {
       assert.equal(group.hooks.length, 1, `${event}/${group.matcher}: one hook per group`);
-      const [hook] = group.hooks;
-      const expected = SESSION_EVENTS.includes(event)
-        ? { type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verbOf(event)}` }
-        : { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', verbOf(event)] };
-      assert.deepEqual(hook, expected, `${event}/${group.matcher}`);
+      assert.deepEqual(group.hooks[0], expectedHook(event), `${event}/${group.matcher}`);
     }
   }
 }

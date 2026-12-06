@@ -979,7 +979,9 @@ test('hooks.json registers a matcher-less UserPromptSubmit group invoking hooks.
   assert.ok(Array.isArray(groups), 'expected a UserPromptSubmit array');
   assert.strictEqual(groups.length, 1);
   assert.ok(!('matcher' in groups[0]), 'Claude Code ignores matchers for UserPromptSubmit, so none is registered');
-  assert.ok(groups[0].hooks.some((h) => h.type === 'command' && h.command === 'node' && h.args[1] === 'user-prompt-submit' && h.args[0] === '${CLAUDE_PLUGIN_ROOT}/bin/hooks.js'));
+  assert.strictEqual(groups[0].hooks.length, 1);
+  assert.strictEqual(groups[0].hooks[0].type, 'command');
+  assert.deepStrictEqual([groups[0].hooks[0].command, groups[0].hooks[0].args], ['node', ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', 'user-prompt-submit']]);
 });
 
 test('hooks.json registers ONE unconditional PostToolUse handler for Bash (#3074)', () => {

@@ -4,11 +4,11 @@
 //
 // hooks.json registers ONE unconditional Bash handler per tool-use event, so
 // EVERY Bash tool call spawns `node bin/hooks.js` twice (pre + post; the exec-form
-// registration, #6700). What keeps
-// that affordable is the skip path: bash-prefilter.js decides before
-// bin/hooks.js's heavy requires load. This pins that the skip path stays a thin
-// layer over bare Node startup. Lives outside tests/ for the same reason
-// perf/statusline-render.test.js does (wall-clock under sibling-suite load).
+// registration, #6700). What keeps that affordable is the skip path:
+// bash-prefilter.js decides before bin/hooks.js's heavy requires load. This pins
+// that the skip path stays a thin layer over bare Node startup. Lives outside
+// tests/ for the same reason perf/statusline-render.test.js does (wall-clock
+// under sibling-suite load).
 'use strict';
 
 const { test, after } = require('node:test');
