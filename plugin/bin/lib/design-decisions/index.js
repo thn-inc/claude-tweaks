@@ -149,7 +149,7 @@ function excerptOf(text, changedRel) {
 
 // Every reason has one shape, `CODE: detail`: an OS error's own code (EACCES,
 // EISDIR, ENOENT, …) when one exists, else DANGLING, OUTSIDE_ROOT, NOT_A_FILE or
-// NOT_A_DIRECTORY.
+// NOT_A_DIRECTORY, and EUNKNOWN for a failure that carries no code.
 function reasonOf(code, detail) {
   return `${code}: ${detail}`;
 }
@@ -267,7 +267,8 @@ function listDecisionsDir(dirAbs, rootReal, fsImpl, dirInfo) {
   if (leaf.state === 'missing') return set('missing', reasonOf(leaf.code, 'no such directory'));
   if (leaf.state !== 'resolved') return set('unreadable', leafFailure(leaf));
   if (!isAncestorOrSelf(rootReal, leaf.path)) return set('outside-root', reasonOf('OUTSIDE_ROOT', `resolves to ${leaf.path}`));
-  if (lstatType(leaf.path, { fsImpl }).type !== 'directory') return set('not-a-directory', reasonOf('NOT_A_DIRECTORY', `entry type is ${lstatType(leaf.path, { fsImpl }).type}`));
+  const { type } = lstatType(leaf.path, { fsImpl });
+  if (type !== 'directory') return set('not-a-directory', reasonOf('NOT_A_DIRECTORY', `entry type is ${type}`));
   let names;
   try {
     names = fsImpl.readdirSync(leaf.path);
