@@ -18,8 +18,8 @@ const FIX = path.join(__dirname, '..', '..', 'fixtures', 'timing', 'record-1535'
 // The complete environment each in-process call sees.
 const cliEnv = () => ({ ...process.env });
 // In-process: the CLI's run() under runCli, mapped onto { status, stdout, stderr }.
-async function run(args, { env = cliEnv(), cwd, allowRealRunner } = {}) {
-  const r = await runCli(CLI, args, { env, cwd, allowRealRunner });
+async function run(args, { env = cliEnv(), cwd, allowRealRunner, deps } = {}) {
+  const r = await runCli(CLI, args, { env, cwd, allowRealRunner, deps });
   return { status: r.code, stdout: r.stdout, stderr: r.stderr };
 }
 // The engine's Test step gives every writable folder a .claude-tweaks ancestor (#6570), so a real run dir
@@ -703,7 +703,7 @@ function budgetTree({ config = 'ceremony-profile: fast-lane\n', policy = 'fast-l
   return { root, dir, id, envPath };
 }
 // The stub gh is found through the injected PATH, so the real gh seam runs (allowRealRunner).
-const runIn = (cwd, envPath, args) => run(args, { cwd, env: { ...process.env, PATH: envPath }, allowRealRunner: true });
+const runIn = (cwd, envPath, args, deps) => run(args, { cwd, env: { ...process.env, PATH: envPath }, allowRealRunner: true, deps });
 const TC_SESSION = path.join(TC_FIX, 'session.jsonl');
 const stagedFiles = (dir) => (fs.existsSync(path.join(dir, 'staged')) ? fs.readdirSync(path.join(dir, 'staged')) : []);
 
@@ -1024,4 +1024,82 @@ test('AC6.1: require() prints nothing and leaves process.exitCode undefined', ()
   assert.deepStrictEqual(writes, []);
   assert.strictEqual(process.exitCode, before);
   assert.strictEqual(process.exitCode, undefined);
+});
+
+// --- #6631: the not-routed line in the closing lines --------------------------
+// budgetTree's `.git` directory is the common dir; the day's notice file lives under it.
+function noticeDir(root) { return path.join(root, '.git', 'claude-tweaks-test-costs'); }
+// The CLI's clock is injected (deps.now), so the notice day never depends on the real UTC day.
+const NOW = new Date('2026-12-06T12:00:00.000Z');
+const nowDeps = { now: () => NOW };
+const NOTICE_DAY = NOW.toISOString().slice(0, 10);
+function writeNotice(root, notRouted) {
+  fs.mkdirSync(noticeDir(root), { recursive: true });
+  fs.writeFileSync(path.join(noticeDir(root), `notice-${NOTICE_DAY}.json`), JSON.stringify({ v: 1, at: NOW.toISOString(), notRouted }) + '\n');
+}
+const NOT_ROUTED_LINE = /^Not routed: 2 test call\(s\) in the last 14 days did not go through the test path \(e\.g\. npm t; jest --ci\)\. This line is for the maintainer: add the spellings to `testRuns` or `ignore` in `\.claude-tweaks\/verify-scope\.json`; do not edit the declaration in this run\.$/m;
+function writeUnrouted(root) {
+  const { appendRunLine } = require('../../../plugin/bin/lib/test-cost/log');
+  for (const spelling of ['npm t', 'npm t', 'jest --ci']) {
+    appendRunLine(path.join(root, '.git'), { tool: 'hook', event: 'unrouted', reason: 'undeclared', spelling }, { worktree: root, now: () => NOW.getTime() });
+  }
+}
+
+test('AC10.1: --check-budgets prints the not-routed line the day\'s file holds, before the Budget line, and nothing when the file says count 0', async () => {
+  const { root, dir, envPath } = budgetTree();
+  writeNotice(root, { count: 2, spellings: ['npm t', 'jest --ci'] });
+  const r = await runIn(root, envPath, ['--run', dir, '--transcript', TC_SESSION, '--check-budgets', '--markdown'], nowDeps);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, NOT_ROUTED_LINE);
+  const out = r.stdout.trimEnd().split('\n');
+  assert.match(out[out.length - 2], /^Not routed: 2 test call\(s\)/);
+  assert.match(out[out.length - 1], /^Budget \(/);
+
+  const zero = budgetTree();
+  writeNotice(zero.root, { count: 0, spellings: [] });
+  const z = await runIn(zero.root, zero.envPath, ['--run', zero.dir, '--transcript', TC_SESSION, '--check-budgets', '--markdown'], nowDeps);
+  assert.equal(z.status, 0, z.stderr);
+  assert.doesNotMatch(z.stdout, /Not routed/);
+  assert.match(z.stdout, /^Budget \(/m);
+});
+
+test('#6631: a close that creates the day file still prints, and --json prints no line', async () => {
+  const fresh = budgetTree();
+  writeUnrouted(fresh.root);
+  const c = await runIn(fresh.root, fresh.envPath, ['--run', fresh.dir, '--transcript', TC_SESSION, '--check-budgets', '--markdown'], nowDeps);
+  assert.equal(c.status, 0, c.stderr);
+  assert.match(c.stdout, new RegExp(NOT_ROUTED_LINE.source.replace('Not routed: 2 ', 'Not routed: 3 '), 'm'));
+  assert.ok(fs.existsSync(path.join(noticeDir(fresh.root), `notice-${NOTICE_DAY}.json`)));
+
+  const { root, dir, envPath } = budgetTree();
+  writeNotice(root, { count: 2, spellings: ['npm t', 'jest --ci'] });
+  const json = await runIn(root, envPath, ['--run', dir, '--transcript', TC_SESSION, '--check-budgets', '--json'], nowDeps);
+  assert.equal(json.status, 0, json.stderr);
+  assert.doesNotThrow(() => JSON.parse(json.stdout));
+  assert.doesNotMatch(json.stdout, /Not routed/);
+
+  const skipped = budgetTree();
+  writeUnrouted(skipped.root);
+  const s = await runIn(skipped.root, skipped.envPath, ['--run', skipped.dir, '--transcript', TC_SESSION, '--check-budgets', '--json'], nowDeps);
+  assert.equal(s.status, 0, s.stderr);
+  assert.equal(fs.existsSync(path.join(noticeDir(skipped.root), `notice-${NOTICE_DAY}.json`)), false, '--json does not touch the notice file');
+});
+
+test('#6631: the line prints alone when no budget line follows', async () => {
+  const { root, dir, envPath } = budgetTree();
+  writeNotice(root, { count: 2, spellings: ['npm t', 'jest --ci'] });
+  const r = await withNoAncestor(dir, () => runIn(root, envPath, ['--run', dir, '--transcript', TC_SESSION, '--check-budgets', '--markdown'], nowDeps));
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /^Budget \(/m);
+  assert.match(r.stdout, NOT_ROUTED_LINE);
+  const out = r.stdout.trimEnd().split('\n');
+  assert.match(out[out.length - 1], /^Not routed: 2 test call\(s\)/);
+});
+
+test('#6631: without --check-budgets nothing about it is printed', async () => {
+  const { root, dir, envPath } = budgetTree();
+  writeNotice(root, { count: 2, spellings: ['npm t', 'jest --ci'] });
+  const r = await runIn(root, envPath, ['--run', dir, '--transcript', TC_SESSION, '--markdown'], nowDeps);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /Not routed/);
 });

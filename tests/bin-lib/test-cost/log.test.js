@@ -152,6 +152,15 @@ test("AC5.1: starting a new day's file deletes a day file dated 31 days earlier 
   assert.deepEqual(names, ['2026-11-05.jsonl', '2026-11-05.notice', '2026-11-06.jsonl', '2026-12-05.jsonl', 'README']);
 });
 
+test('retention deletes notice-<day>.json and notice-<day>.json.tmp-* files older than 30 days and keeps day 30', () => {
+  const { dir, logDir } = tmpCommon();
+  fs.mkdirSync(logDir, { recursive: true });
+  const names = ['notice-2026-11-04.json', 'notice-2026-11-04.json.tmp-123-ab', 'notice-2026-11-05.json', 'notice-2026-11-05.json.tmp-123-ab', 'notice-2026-11-05.txt'];
+  for (const n of names) fs.writeFileSync(path.join(logDir, n), 'x');
+  appendRunLine(dir, entry(), { now: NOW, worktree: '/w' });
+  assert.deepEqual(fs.readdirSync(logDir).sort(), ['2026-12-05.jsonl', 'notice-2026-11-05.json', 'notice-2026-11-05.json.tmp-123-ab', 'notice-2026-11-05.txt']);
+});
+
 test('retention does not run when the day file already existed', () => {
   const { dir, logDir } = tmpCommon();
   fs.mkdirSync(logDir, { recursive: true });

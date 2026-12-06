@@ -15,6 +15,7 @@ const { reconcile } = require('../reconcile');
 const { HOOK_FORGE_PROBE_TIMEOUT_MS } = require('../policy-schema');
 const { DEFAULT_TTL_MS } = require('../reconcile/cache');
 const { STATUS_FILENAME } = require('../reconcile/background-spawn');
+const testCostNotice = require('../test-cost/notice');
 const portsEnsure = require('../ports/ensure');
 const { BLOCK_SIZE: PORTS_BLOCK_SIZE } = require('../ports/registry');
 const { INTERACTION_STYLE_DIRECTIVE } = require('./interaction-style');
@@ -262,6 +263,14 @@ async function run(ctx) {
           "Relay this list once, in your first reply to the user, one line per item with its command — do not proceed silently without mentioning it, and never run it yourself: no human has reviewed these items, so acting on one (apply, /claude-tweaks:capture, drop) or marking a run reviewed is the user's call, and you do it only when they ask in this session.",
       ));
     }
+  } catch { /* best-effort */ }
+  try {
+    // #6631: the once-a-day "not routed" line. Only the session that creates the day's notice file
+    // prints it; later sessions read the frozen answer and stay silent. Spawn-free: the common dir
+    // is resolved from ctx.cwd by an fs walk. Called through the module object so a test can fault it.
+    const { created, answer } = testCostNotice.ensureDayNotice({ from: ctx.cwd, ...(typeof ctx.now === 'function' ? { now: ctx.now() } : {}) });
+    const line = created === true ? testCostNotice.sessionStartLine(answer) : null;
+    if (line) parts.push(line);
   } catch { /* best-effort */ }
   try {
     // reconcile() resolves the shared main checkout internally the same way

@@ -5,7 +5,7 @@ description: Use when writing or converting a test for a `plugin/bin/hooks.js` h
 
 # Hook event in-process tests
 
-`docs/hooks.md`'s "In-process entry" section owns the contract: the context the event tail builds (`{ input, runDir, runState, ownedRun, cwd, env, homeDir, spawn }`), `realDeps`, and the reads that stay on the real process. `docs/journeys/run-a-hook-event-in-process-from-a-test-5377.md` walks through reading a red test. This skill is the procedure for a change on the event path. A verb is not an event: a verb test goes through `runCli` (`hooks-js-verb-registration`), and any other CLI follows `gh-api-module-pattern`'s `cli-wrapper-contract.md`.
+`docs/hooks.md`'s "In-process entry" section owns the contract: the context the event tail builds (`{ input, runDir, runState, ownedRun, cwd, env, homeDir, spawn, now }`), `realDeps`, and the reads that stay on the real process. `docs/journeys/run-a-hook-event-in-process-from-a-test-5377.md` walks through reading a red test. This skill is the procedure for a change on the event path. A verb is not an event: a verb test goes through `runCli` (`hooks-js-verb-registration`), and any other CLI follows `gh-api-module-pattern`'s `cli-wrapper-contract.md`.
 
 ## Rules
 

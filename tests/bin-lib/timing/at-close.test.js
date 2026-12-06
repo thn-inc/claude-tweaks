@@ -107,22 +107,261 @@ test('AC9.2: a run whose slug has no transcript → phase rows, no totals.tokens
   }
 });
 
-test('AC3.1: a timing.json with token totals is byte-identical after writeTimingAtClose', async () => {
+// #6631: a run dir inside a temp repository so the cost log's common dir resolves, with the five test-cost keys.
+const { appendRunLine } = require('../../../plugin/bin/lib/test-cost/log');
+const { TOTAL_KEYS } = require('../../../plugin/bin/lib/test-cost/totals');
+const costLine = (over) => ({ tool: 'test-run', event: 'run', check: null, command: 'node --test', wallMs: 10, cpuUserMs: 1000, cpuSystemMs: 500, processStarts: null, exitCode: 0, ...over });
+
+function repoRun(root, wt, name = 'run-x') {
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const pipelines = path.join(repo, '.claude-tweaks', 'pipelines');
+  fs.mkdirSync(pipelines, { recursive: true });
+  return { runDir: closedRun(pipelines, name, wt), commonDir: path.join(repo, '.git') };
+}
+
+function putCost(commonDir, wt, entry, at = Date.now() - 1000) {
+  assert.deepEqual(appendRunLine(commonDir, entry, { now: () => at, worktree: wt }), { written: true });
+}
+
+const withoutKeys = (o) => { const c = JSON.parse(JSON.stringify(o)); for (const k of TOTAL_KEYS) delete c.totals[k]; return c; };
+
+test('AC1.1: a closed run\'s timing.json totals carry the five keys summed from the log', async () => {
+  for (const tokens of [false, true]) {
+    const root = tmpRoot();
+    try {
+      const cfg = path.join(root, 'cfg');
+      const wt = path.join(root, 'wt-a');
+      const { runDir, commonDir } = repoRun(root, wt);
+      putCost(commonDir, wt, costLine({ cpuUserMs: 1000, cpuSystemMs: 500, processStarts: 4, build: 'b1' }));
+      putCost(commonDir, wt, costLine({ tool: 'whole-suite', cpuUserMs: 2000, cpuSystemMs: 100, processStarts: 6, build: 'b1' }));
+      putCost(commonDir, wt, costLine({ tool: 'node', event: 'unrouted' }));
+      if (tokens) writeTranscript(cfg, wt, [A, B]);
+      const r = await writeTimingAtClose(runDir, { tokens, env: { CLAUDE_CONFIG_DIR: cfg } });
+      assert.equal(r.status, 'written');
+      assert.equal(r.tokens, tokens);
+      const t = readTiming(runDir).totals;
+      assert.equal(Object.hasOwn(t, 'tokens'), tokens);
+      assert.deepStrictEqual(TOTAL_KEYS.map((k) => t[k]), [2, 3.6, 10, 1, ['b1']]);
+      // Appended after the existing keys, in order (the token pass adds its own keys after them).
+      assert.deepStrictEqual(Object.keys(t).filter((k) => TOTAL_KEYS.includes(k)), TOTAL_KEYS);
+      assert.ok(Object.keys(t).indexOf('testRuns') > Object.keys(t).indexOf('minutes'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('AC1.2: the close window resolves: counted lines write testRuns above 0 on the written and the kept path', async () => {
+  const root = tmpRoot();
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir, commonDir } = repoRun(root, wt);
+    putCost(commonDir, wt, costLine());
+    assert.equal((await writeTimingAtClose(runDir, { tokens: false })).status, 'written');
+    assert.equal(readTiming(runDir).totals.testRuns, 1);
+    // Kept path: a file with token totals and no five keys is filled from the same window.
+    const kept = repoRun(path.join(root, 'k'), wt, 'run-k');
+    putCost(kept.commonDir, wt, costLine());
+    putCost(kept.commonDir, wt, costLine());
+    const file = path.join(kept.runDir, 'timing.json');
+    fs.writeFileSync(file, '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}},"budget":{"tokens":1}}');
+    assert.equal((await writeTimingAtClose(kept.runDir, { env: { CLAUDE_CONFIG_DIR: path.join(root, 'cfg') } })).status, 'kept');
+    assert.equal(readTiming(kept.runDir).totals.testRuns, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AC5.1: no cost log closes with 0, 0, null, 0, [] and no SKIP', async () => {
+  const root = tmpRoot();
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir } = repoRun(root, wt);
+    const r = await writeTimingAtClose(runDir, { tokens: false });
+    assert.equal(r.status, 'written');
+    assert.deepStrictEqual(TOTAL_KEYS.map((k) => readTiming(runDir).totals[k]), [0, 0, null, 0, []]);
+    assert.deepStrictEqual(skipLines(runDir), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AC6.1: a timing.json already holding token totals ends with the five keys, everything else byte-equal', async () => {
   const root = tmpRoot();
   try {
     const cfg = path.join(root, 'cfg');
-    const wtA = path.join(root, 'wt-a');
-    const runDir = closedRun(root, 'run', wtA);
-    writeTranscript(cfg, wtA, [OTHER, OTHER]);
+    const wt = path.join(root, 'wt-a');
+    const { runDir, commonDir } = repoRun(root, wt);
+    putCost(commonDir, wt, costLine());
+    writeTranscript(cfg, wt, [OTHER, OTHER]);
     const file = path.join(runDir, 'timing.json');
-    fs.writeFileSync(file, '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}},"budget":{"tokens":1}}');
-    const before = fs.readFileSync(file);
+    const original = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0},"minutes":3},"budget":{"tokens":1}}';
+    fs.writeFileSync(file, original);
     const r = await writeTimingAtClose(runDir, { env: { CLAUDE_CONFIG_DIR: cfg } });
     assert.deepStrictEqual(r, { status: 'kept', tokens: true, skip: null });
-    assert.ok(before.equals(fs.readFileSync(file)));
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepStrictEqual(Object.keys(after.totals), ['tokens', 'minutes', ...TOTAL_KEYS]);
+    assert.equal(after.totals.testRuns, 1);
+    assert.equal(JSON.stringify(withoutKeys(after)), JSON.stringify(JSON.parse(original)));
+    const once = fs.readFileSync(file);
     const sync = writePhaseTimingSync(runDir);
     assert.equal(sync.status, 'kept');
-    assert.ok(before.equals(fs.readFileSync(file)));
+    assert.ok(once.equals(fs.readFileSync(file)));
+    assert.equal((await writeTimingAtClose(runDir, { env: { CLAUDE_CONFIG_DIR: cfg } })).status, 'kept');
+    assert.ok(once.equals(fs.readFileSync(file)));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a spec-N child gets no totals', async () => {
+  const root = tmpRoot();
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir } = repoRun(root, wt);
+    const child = path.join(runDir, 'spec-1');
+    fs.mkdirSync(child);
+    const r = await writeTimingAtClose(child, { tokens: false });
+    assert.equal(r.status, 'not-top-level');
+    assert.equal(fs.existsSync(path.join(child, 'timing.json')), false);
+    // The close returns before the kept fill, so call the fill itself: its own spec-N guard is what holds.
+    const childFile = path.join(child, 'timing.json');
+    const childBefore = '{"totals":{"tokens":{"input":1}}}';
+    fs.writeFileSync(childFile, childBefore);
+    assert.equal(atClose.fillKeptTestTotals(child), null);
+    assert.equal(fs.readFileSync(childFile, 'utf8'), childBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// fillKeptTestTotals called directly: a run dir with a token-bearing timing.json and a real derive.
+function keptFillFixture(root) {
+  const { runDir } = repoRun(root, path.join(root, 'wt-a'));
+  const file = path.join(runDir, 'timing.json');
+  const before = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}}}\n';
+  fs.writeFileSync(file, before);
+  const { derivePhaseTiming } = require('../../../plugin/bin/lib/timing/run-timing');
+  return { runDir, file, before, fresh: derivePhaseTiming(runDir) };
+}
+
+test('kept fill: run-state.json moved to the archive twin while the totals are computed, timing.json left behind → nothing written in either, the SKIP names the archive', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, before, fresh } = keptFillFixture(root);
+    const twin = path.join(path.dirname(runDir), 'archive', path.basename(runDir));
+    fs.mkdirSync(twin, { recursive: true });
+    const realEvents = fresh.events;
+    // The spread of { ...fresh, runDir } reads this getter: an archive's per-entry move lands mid-compute.
+    const base = { ...fresh };
+    Object.defineProperty(base, 'events', { enumerable: true, get() { fs.renameSync(path.join(runDir, 'run-state.json'), path.join(twin, 'run-state.json')); return realEvents; } });
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: base }), /condition: kept test-cost totals not written \(run dir was archived during the close\) → fallback: timing\.json kept without the five keys/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.equal(fs.existsSync(path.join(twin, 'timing.json')), false);
+    assert.equal(fs.existsSync(path.join(runDir, '.timing.lock')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: the archive moves run-state.json and timing.json to the twin mid-fill → the fill is retried once at the twin', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, before, fresh } = keptFillFixture(root);
+    const twin = path.join(path.dirname(runDir), 'archive', path.basename(runDir));
+    fs.mkdirSync(twin, { recursive: true });
+    const realEvents = fresh.events;
+    const base = { ...fresh };
+    let moved = false;
+    Object.defineProperty(base, 'events', { enumerable: true, get() {
+      if (!moved) {
+        moved = true;
+        fs.renameSync(path.join(runDir, 'run-state.json'), path.join(twin, 'run-state.json'));
+        fs.renameSync(file, path.join(twin, 'timing.json'));
+      }
+      return realEvents;
+    } });
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: base }), null);
+    const filled = JSON.parse(fs.readFileSync(path.join(twin, 'timing.json'), 'utf8'));
+    assert.ok(Object.hasOwn(filled.totals, 'testRuns'));
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: a timing.json that already holds testRuns returns null even when the close\'s derive failed', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file } = keptFillFixture(root);
+    const filled = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0},"testRuns":2}}\n';
+    fs.writeFileSync(file, filled);
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: null }), null);
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: { ok: false, error: 'bad' } }), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), filled);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: testRuns written by another closer between the pre-check and the lock is not recomputed', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, fresh } = keptFillFixture(root);
+    const filled = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0},"testRuns":9}}\n';
+    const base = { ...fresh };
+    const realRunState = fresh.runState;
+    // fresh.runState is read after the pre-check and before the lock.
+    Object.defineProperty(base, 'runState', { enumerable: true, get() { fs.writeFileSync(file, filled); return realRunState; } });
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: base }), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), filled);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: a vanished run dir, a throw while computing, and a derive that failed each return one SKIP', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, before, fresh } = keptFillFixture(root);
+    const throwing = { ...fresh };
+    Object.defineProperty(throwing, 'events', { enumerable: true, get() { throw new Error('boom'); } });
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: throwing }), /not written \(boom\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: null }), /not written \(timing could not be derived\)/);
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: { ok: false, error: 'bad events' } }), /not written \(timing could not be derived: bad events\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    const gone = path.join(root, 'gone');
+    assert.match(atClose.fillKeptTestTotals(gone, { fresh }), /not written \(run dir was archived during the close\)/);
+    assert.equal(fs.existsSync(gone), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a kept close that cannot take the timing lock logs one SKIP and leaves the file without the five keys', async () => {
+  const root = tmpRoot();
+  const { acquireLock, releaseLock } = require('../../../plugin/bin/lib/file-lock');
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir } = repoRun(root, wt);
+    const file = path.join(runDir, 'timing.json');
+    const before = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}}}\n';
+    fs.writeFileSync(file, before);
+    const held = acquireLock(path.join(runDir, '.timing.lock'), { waitMs: 0, env: {} });
+    assert.ok(held);
+    let r;
+    try {
+      r = await writeTimingAtClose(runDir, { env: { CLAUDE_CONFIG_DIR: path.join(root, 'cfg') }, boundMs: 100 });
+    } finally {
+      releaseLock(held);
+    }
+    assert.equal(r.status, 'kept');
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    const skips = timingSkips(runDir);
+    assert.equal(skips.length, 1, JSON.stringify(skips));
+    assert.match(skips[0], /condition: kept test-cost totals not written \(timing\.json lock not acquired within \d+ ms\) → fallback: timing\.json kept without the five keys/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -989,7 +1228,8 @@ test('keptKeepsWaits: a kept timing.json carrying questions gives the rewritten 
     }));
     const before = fs.readFileSync(path.join(runDir, 'timing.json'));
     assert.equal((await writeTimingAtClose(runDir)).status, 'kept');
-    assert.ok(before.equals(fs.readFileSync(path.join(runDir, 'timing.json'))));
+    // The kept file gains only the five test-cost keys (#6631); everything else is as it was.
+    assert.equal(JSON.stringify(withoutKeys(readTiming(runDir))), JSON.stringify(JSON.parse(before.toString('utf8'))));
     const qs = readYield(runDir).steps.flatMap((s) => s.questions);
     assert.equal(qs.length, 1);
     assert.equal(typeof qs[0].waitedMinutes, 'number');

@@ -44,4 +44,6 @@ Each locally run check appends one JSON line to `<git-common-dir>/claude-tweaks-
 
 Reader rules: skip any line that does not parse or whose `v` is not 1, and pass unknown `event` values and unknown fields through. `v` is bumped only on a breaking change.
 
-Retention is 30 days, by the filename date, never the mtime: when a call creates the day's file it deletes every `<YYYY-MM-DD>.jsonl` and `<YYYY-MM-DD>.notice` in that directory dated more than 30 days before today (UTC), so day 30 is kept and day 31 is deleted.
+Retention is 30 days, by the filename date, never the mtime: when a call creates the day's file (log or notice) it deletes every `<YYYY-MM-DD>.jsonl`, `<YYYY-MM-DD>.notice`, `notice-<YYYY-MM-DD>.json` (the day's not-routed notice) and its `notice-<YYYY-MM-DD>.json.tmp-*` leftovers in that directory dated more than 30 days before today (UTC), so day 30 is kept and day 31 is deleted.
+
+A closed run's `timing.json` `totals` carries five sums of this log for the run's worktree and time window, appended at every close (a kept file gains them when absent): `testRuns`, `testCoreSeconds`, `testProcessStarts`, `unroutedTestCalls`, `testBuilds` (no log, no repository or any failure: `0`, `0`, `null`, `0`, `[]`). The day's notice file `notice-<UTC day>.json` is `{ "v": 1, "at": "<ISO>", "notRouted": { "count": N, "spellings": [...] } }`, created once per day; `phase-timing.js --check-budgets` and session start print one not-routed line from it.
