@@ -38,13 +38,15 @@
 //
 // What a step starts from: step-start.js. What a stop of the engine (Ctrl-C) means to a phase: item-state.js.
 //
-// The Build install (#6705). When the card names `tests.install`, Build runs it (test-step.js installStep) once per visit in this
-// engine run, after the try's start is established and before its first worker, into package folders under `workers/` that
-// both tries share: `s.buildPackages` holds them, the worker is handed their home, and the sweep before each launch keeps them.
-// They live only in this engine run's memory: they are closed when the item leaves Build (any other phase), when the run ends
-// or throws, and when a new visit begins or the copy is cloned again (step-start.js closeBuildPackages), so the next launch
-// installs afresh; a later engine run resuming the visit installs again, and a folder a dead engine left is swept. The install
-// writes no event and no checkpoint, and uses no try: a failure is a setup wait at build · implement, a stop is the stop.
+// The Build install (#6705). When the card names `tests.install`, Build runs it (test-step.js installStep) after the try's start
+// is established and before the worker, into package folders under `workers/`: `s.buildPackages` holds them, the worker is
+// handed their home, and the sweep before each launch keeps them, so a second try that follows in the same runItem call uses
+// the same install. They live only in this runItem call's memory: they are closed when the item leaves Build (any other phase),
+// when runItem returns or throws (a wait between the tries, at the pick, the material limits or a process not accounted for,
+// returns it too), and when a new visit begins or the copy is cloned again (step-start.js closeBuildPackages); the next launch
+// after any of these installs again, and a folder a dead engine left is swept. The install writes no checkpoint and uses no try:
+// a failure is a setup wait at build · implement, a stop of the engine is the stop, and an install its runner ended (a silence)
+// is an `interrupted` event counted as Test's is (runnerInterrupted).
 //
 // Prints. Text from issues, cards, git and tools goes through `collapse` before it is printed or written to an event.
 const fs = require('node:fs');
@@ -306,21 +308,25 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
 
 
 // The card's install for this Build visit (header, "The Build install"), on the working copy establish put at the try's start.
-// -> null to go on to the launch (the folders on `s.buildPackages`, or none without `tests.install`), else a result. It runs
-// after the pick, so a failure's wait names the picked account as the brief-limits wait does; its text goes unscrubbed to
-// waitSetup, which scrubs the event and keeps the real path for the terminal line.
-async function buildInstall(s, cp, pick) {
-  if (s.buildPackages) return null;
+// -> undefined to go on to the launch (the folders on `s.buildPackages`, or none without `tests.install`), else what the phase
+// returns (null: the next pass tries the step again). It runs after the pick, so a failure's wait names the picked account as
+// the brief-limits wait does; its text goes unscrubbed to waitSetup, which scrubs the event and keeps the real path for the
+// terminal line. Only a stop of the engine is the stop: an install the runner itself ended (a silence, counted as Test's is)
+// is one `interrupted` event at build · implement with the runner's reason, as Test's command is (runnerInterrupted).
+async function buildInstall(s, pick, tryNo) {
+  if (s.buildPackages) return undefined;
+  const cp = checkpoint.readCheckpoint(s.itemDir);
   const { projectCard } = checkpoint.readAdmit(s.itemDir);
   const ctx = { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard };
   const r = await installStep({ ctx, tree: cp.startTree, signal: s.signal, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages });
   if (!r.stopped) {
     s.buildPackages = r.packages;
     // installStep looks at no signal of its own: a stop during the install is seen here, before anything starts
-    return r.packages && await stopped(s.signal) ? interruptedEnd(s) : null;
+    return r.packages && await stopped(s.signal) ? interruptedEnd(s) : undefined;
   }
   const st = r.stopped;
-  if (await stopped(s.signal) || st.outcome === 'interrupted') return interruptedEnd(s);
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  if (st.outcome === 'interrupted') return runnerInterrupted(s, cp, IMPLEMENT, tryNo, st.reason, { saySilence: 'the install was silent; the next pass installs again' });
   if (st.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${st.detail || 'HEAD or the index moved while the install command ran'}, and the item stays at its checkpoint`);
   return waitSetup(s, st.detail || 'the install command could not be run', IMPLEMENT, pick ? { account: pick.account } : {});
 }
@@ -353,8 +359,8 @@ async function implementPhase(s, cp) {
   if (held) return held;
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
-  const installed = await buildInstall(s, cp, pick);
-  if (installed) return installed;
+  const installed = await buildInstall(s, pick, tryNo);
+  if (installed !== undefined) return installed;
 
   const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick });
   let r;
@@ -459,6 +465,19 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   const { entry } = end;
   mv(s, { ...over, ...end.patch }, closer);
   s.say(`${word}${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}${entry.card ? ` · card ${entry.card}` : ''} · try ${tryNo} of ${allTries}`);
+  return null;
+}
+
+// A step with no worker stopped by its own runner (Test's command, Build's install), the engine not stopped: one `interrupted`
+// event at `where` with the runner's reason. A silence is counted on `restarts.silences` and the step is tried again by the next
+// pass (`saySilence` says so in one line); the second in a row is the silence fault. Any other reason ends the run with that word.
+function runnerInterrupted(s, cp, where, tryNo, reason, { saySilence = null } = {}) {
+  const silent = reason === 'silence';
+  const silences = (cp.restarts.silences || 0) + (silent ? 1 : 0);
+  mv(s, { engine: null, restarts: silent ? { ...cp.restarts, silences } : cp.restarts }, { kind: 'interrupted', ...where, try: tryNo, reason });
+  if (!silent) { s.say(`${stepColumn(where)}stopped (${reason})`); return { end: 'interrupted', reason }; }
+  if (silences >= 2) return silenceFault(s, checkpoint.readCheckpoint(s.itemDir), where);
+  if (saySilence) s.say(`${stepColumn(where)}${saySilence}`);
   return null;
 }
 
@@ -621,13 +640,7 @@ async function testPhase(s, cp) {
     if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${r.detail || 'HEAD or the index moved while the test command ran; the committed tree is not what was tested'}, and the item stays at its checkpoint`);
     return waitSetup(s, r.detail || 'the test command could not be run', AFFECTED);
   }
-  const interruptedMove = (reason) => {
-    const silent = reason === 'silence';
-    const silences = (cp.restarts.silences || 0) + (silent ? 1 : 0);
-    mv(s, { engine: null, restarts: silent ? { ...cp.restarts, silences } : cp.restarts }, { kind: 'interrupted', ...base, reason });
-    if (!silent) { s.say(`test · affected      stopped (${reason})`); return { end: 'interrupted', reason }; }
-    return silences >= 2 ? silenceFault(s, checkpoint.readCheckpoint(s.itemDir), AFFECTED) : null;
-  };
+  const interruptedMove = (reason) => runnerInterrupted(s, cp, AFFECTED, 1, reason);
   if (stop || r.outcome === 'interrupted') return interruptedMove(stop ? stopReason(s.signal) : r.reason);
   if (r.outcome === 'failed') {
     const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });

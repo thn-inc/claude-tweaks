@@ -1200,13 +1200,58 @@ test('an interrupted Build install is an interruption, not a wait and not a try'
       return { outcome: 'interrupted', reason: 'pause', code: null, signal: null, output: '', cut: false, detail: null };
     };
     const r = await go(w, { signal: ac.signal, deps: { runInstallCommand, openPackages: pk.openPackages } });
-    assert.strictEqual(r.end, 'interrupted', how);
-    if (how === 'signal') assert.strictEqual(r.reason, 'pause');
+    // a stop of the engine is the stop, with no event; the runner's own interruption keeps its reason, in one interrupted event
+    assert.deepStrictEqual([r.end, r.reason], ['interrupted', 'pause'], how);
     assert.strictEqual(w.launches.length, 0, how);
     assert.deepStrictEqual([w.cp().ends.length, w.cp().starts], [0, 0], how);
-    assert.ok(!kinds(w).includes('waiting') && !kinds(w).includes('interrupted') && !kinds(w).includes('started'), `${how}: ${seq(w).join(' ')}`);
+    assert.ok(!kinds(w).includes('waiting') && !kinds(w).includes('started'), `${how}: ${seq(w).join(' ')}`);
+    assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('interrupted')), how === 'signal' ? [] : ['interrupted:build.implement#1:pause'], how);
+    if (how === 'outcome') assert.ok(w.lines.some((l) => /build · implement\s+stopped \(pause\)/.test(l)), w.lines.join(' | '));
     assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1], how);
   }
+});
+
+test('a silent Build install is counted as a silence: one interrupted event, the step tried again; a second in a row is the silence fault', async (t) => {
+  const SILENT = { outcome: 'interrupted', reason: 'silence', code: null, signal: null, output: '', cut: false, detail: null };
+  // one silence: counted, the run goes on and the next pass installs again
+  const w = world(t);
+  withInstall(w);
+  let silencesAtLaunch = null;
+  const one = edit('one');
+  w.queue.push({ ...one, act: (a) => { silencesAtLaunch = w.cp().restarts.silences; return one.act(a); } });
+  let calls = 0;
+  const r = await go(w, { deps: { runInstallCommand: async () => (++calls === 1 ? SILENT : INSTALL_PASSED), beforeStep: atChecks } });
+  assert.strictEqual(r.end, 'built', 'the engine\'s run is not ended');
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(silencesAtLaunch, 1);
+  assert.deepStrictEqual(seq(w).filter((e) => e.includes('build.implement')), ['interrupted:build.implement#1:silence', 'started:build.implement#1', 'finished:build.implement#1=ended']);
+  assert.strictEqual(w.lines.filter((l) => /the install was silent/.test(l)).length, 1);
+  // two in a row: the silence fault, which pauses the engine; no worker starts
+  const w2 = world(t);
+  withInstall(w2);
+  w2.queue.push(edit());
+  const r2 = await go(w2, { deps: { runInstallCommand: async () => SILENT } });
+  assert.deepStrictEqual([r2.end, r2.reason, r2.stop], ['faulted', 'silences', true]);
+  assert.strictEqual(w2.launches.length, 0);
+  assert.deepStrictEqual(seq(w2).filter((e) => e.startsWith('interrupted')), ['interrupted:build.implement#1:silence', 'interrupted:build.implement#1:silence']);
+  assert.ok(w2.lines.some((l) => /two silences in a row in build · implement/.test(l)), w2.lines.join(' | '));
+  assert.strictEqual(w2.cp().restarts.silences, undefined, 'the count is reset so the step is tried again after resume');
+});
+
+test('a Build install that moves HEAD is the tree-moved fault: no worker starts, the item stays at its checkpoint', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const runInstallCommand = async () => { w.sh(w.workDir, 'commit', '--allow-empty', '-m', 'moved'); return INSTALL_PASSED; };
+  const r = await go(w, { deps: { runInstallCommand, openPackages: pk.openPackages } });
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'tree-moved']);
+  assert.strictEqual(w.launches.length, 0);
+  assert.ok(!kinds(w).includes('started') && !kinds(w).includes('waiting'), seq(w).join(' '));
+  const line = w.lines.filter((l) => /moved/.test(l));
+  assert.strictEqual(line.length, 1, w.lines.join(' | '));
+  assert.match(line[0], /widgets#7: HEAD or the index moved while the install command ran; the committed tree is not what would be tested, and the item stays at its checkpoint/);
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
 });
 
 test('a new Build visit or a re-cloned copy installs again into a new folder, and the old folder is closed', async (t) => {
