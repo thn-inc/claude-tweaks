@@ -110,6 +110,9 @@ test('AC13.1: a segment the walk visits under two cwds is read in the later one,
   assert.deepEqual(reads(`cd ${GADGETS} || true; gh pr view 5`), gadgets5);
   // A later visit with no read keeps the earlier one: bash 3.2 and 5 run this gh in widgets.
   assert.deepEqual(reads(`cd ${path.join(BARE, 'missing')} || true; gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
+  // A later visit with no read in a directory that exists drops the earlier read: bash 3.2 and 5 run this gh
+  // in bare, which has no origin, so gh reads no repository and nothing is counted.
+  assert.deepEqual(reads(`{ cd ${GADGETS}; }; { cd ${BARE}; }; gh pr view 5`), []);
   // A subshell's cd is undone: bash 3.2 and 5 run this gh in widgets.
   assert.deepEqual(reads(`(cd ${GADGETS}); gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
 });
@@ -118,6 +121,19 @@ test('AC13.1: --hostname wins over GH_HOST, and GH_HOST over the repository key\
   const env = baseEnv({ GH_HOST: 'other.example.com' });
   assert.deepEqual(reads('gh api --hostname ghe.example.com repos/o/r', { env }), [{ url: 'https://ghe.example.com/api/v3/repos/o/r', api: 'rest', detail: 'api' }]);
   assert.deepEqual(reads('gh api repos/o/r', { env }), [{ url: 'https://other.example.com/api/v3/repos/o/r', api: 'rest', detail: 'api' }]);
+});
+
+test('AC13.1: a host-qualified -R keeps its own host over GH_HOST; a bare -R takes GH_HOST', () => {
+  // repo-resolve.js's resolveRepoTarget (#4794) ranks a typed host-qualified --repo above GH_HOST, as gh does.
+  const env = baseEnv({ GH_HOST: 'other.example.com' });
+  assert.deepEqual(reads('gh pr view 5 -R ghe.example.com/o/r', { env }), [{ url: 'https://ghe.example.com/api/v3/repos/o/r/pulls/5', api: 'graphql', detail: 'pr view' }]);
+  assert.deepEqual(reads('gh pr view 5 -R o/r', { env }), [{ url: 'https://other.example.com/api/v3/repos/o/r/pulls/5', api: 'graphql', detail: 'pr view' }]);
+});
+
+test('AC13.1: gh api with an absolute https endpoint uses it as is, and a non-literal endpoint is no read', () => {
+  assert.deepEqual(reads('gh api https://api.github.com/user'), [{ url: 'https://api.github.com/user', api: 'rest', detail: 'api' }]);
+  assert.deepEqual(reads('gh api "$EP"'), []);
+  assert.deepEqual(reads('gh api repos/$O/r'), []);
 });
 
 test('AC13.1: GH_REPO, in the env or as the call\'s own literal prefix, names the repository', () => {

@@ -14,7 +14,8 @@
 // positional of `gh repo view`), else GH_REPO (the call's own literal prefix over `env`), else the
 // origin of the cwd the walk holds for that segment (`cd other && gh pr view 5` reads `other`'s), through
 // gh-cache/store.js's repoKey, which reads `git remote get-url origin` and never calls gh. `{base}` is
-// restUrl's base for the host from --hostname, else GH_HOST, else the repository key's. When no
+// restUrl's base for the host from --hostname, else GH_HOST, else the repository key's (a host-qualified
+// -R or GH_REPO keeps its own host over GH_HOST); a full `https://…` api endpoint is used as is. When no
 // repository resolves (no origin and no -R or GH_REPO, a cwd the walk lost, a GH_REPO/GH_HOST prefix whose
 // value the text cannot show), the command is left alone. The URL is for counting only: a typed read is
 // never answered from the hub. The `api` column is the budget gh itself spends (measured with
@@ -65,16 +66,18 @@ const API_QUERY_FLAGS = Object.freeze(['-f', '-F', '--field', '--raw-field']);
 const MUTATION_RE = /\bmutation\b/i;
 
 // pflag's reading of the words after the subcommand: each value flag in `valueFlags` as { name, value,
-// at } (`at` the index of the word that holds the value), and the positionals in order. A long flag
+// at } (`at` the index of the word that holds the value), and the positionals in order (`positionalAt` their indices). A long flag
 // takes `--name=value` or the next word; a short cluster's first value letter takes the rest of the
 // cluster (one leading `=` dropped) or, when nothing is left, the next word. `--` ends the flags.
 function readArgs(words, valueFlags) {
   const flags = [];
   const positionals = [];
+  const positionalAt = [];
+  const positional = (i) => { positionals.push(words[i]); positionalAt.push(i); };
   for (let i = 0; i < words.length; i += 1) {
     const a = words[i];
-    if (a === '--') { positionals.push(...words.slice(i + 1)); break; }
-    if (a === '-' || !a.startsWith('-')) { positionals.push(a); continue; }
+    if (a === '--') { for (let j = i + 1; j < words.length; j += 1) positional(j); break; }
+    if (a === '-' || !a.startsWith('-')) { positional(i); continue; }
     let name;
     let glued = '';
     if (a.startsWith('--')) {
@@ -91,7 +94,7 @@ function readArgs(words, valueFlags) {
     if (glued !== '') flags.push({ name, value: glued.replace(/^=/, ''), at: i });
     else { flags.push({ name, value: i + 1 < words.length ? words[i + 1] : '', at: i + 1 }); i += 1; }
   }
-  return { flags, positionals };
+  return { flags, positionals, positionalAt };
 }
 
 const lastValue = (flags, names) => {
@@ -120,9 +123,10 @@ const restBase = (host) => (host === 'github.com' ? 'https://api.github.com' : `
 // `gh api …`: { url, api, detail } or null. `words` follow `api`; `literal(i)` says whether word i is a
 // single literal token; `key` is the resolved repository ({ host, owner, name }), `hostFor()` the base's host.
 function apiRead(words, literal, hostFor, key) {
-  const { flags, positionals } = readArgs(words, API_FLAGS);
+  const { flags, positionals, positionalAt } = readArgs(words, API_FLAGS);
   const endpoint = positionals[0];
-  if (endpoint === undefined) return null;
+  // An endpoint the text cannot show (`gh api "$EP"`) names no URL to count.
+  if (endpoint === undefined || !literal(positionalAt[0])) return null;
   if (endpoint === 'graphql') {
     // Readable only through a single literal `query=` token after a field flag; `--input` and `-F query=@file`
     // read the query from a file the text does not show.
@@ -139,8 +143,10 @@ function apiRead(words, literal, hostFor, key) {
   if (flags.some((f) => API_BODY_FLAGS.includes(f.name))) return null;
   const method = lastValue(flags, ['-X', '--method']);
   if (method !== null && method.toUpperCase() !== 'GET') return null;
-  const expanded = endpoint.replace(/\{owner\}/g, key.owner).replace(/\{repo\}/g, key.name).replace(/^\//, '');
-  return { url: `${restBase(hostFor())}/${expanded}`, api: 'rest', detail: 'api' };
+  const expanded = endpoint.replace(/\{owner\}/g, key.owner).replace(/\{repo\}/g, key.name);
+  // gh accepts a full URL as the endpoint and sends it as is.
+  if (/^https?:\/\//i.test(expanded)) return { url: expanded, api: 'rest', detail: 'api' };
+  return { url: `${restBase(hostFor())}/${expanded.replace(/^\//, '')}`, api: 'rest', detail: 'api' };
 }
 
 // A listed group read: { url, api, detail } or null.
@@ -171,12 +177,20 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
     // The walk visits a segment once per cwd it may run in (after `{ cd x; }` or `cd x || …`), each repeat
     // right after the first, and the later visit is the cwd past the cd. Bash runs the command once, there
     // when the cd succeeded (bash 3.2 and 5 run `{ cd x; }; gh pr view 5` and `cd x || true; gh pr view 5`
-    // in x), so a repeat visit's read replaces the first visit's, and one with no read keeps it.
+    // in x), so a repeat visit's read replaces the first visit's. A repeat visit with no read drops it when
+    // that visit's directory exists (the cd there succeeds, and gh reads that directory's repository, or
+    // none), and keeps it when the directory is missing (the cd fails and gh runs where the shell was) or
+    // the walk cannot name it.
     if (!again) segStart = reads.length;
-    const push = (read) => {
-      if (!read) return;
-      if (again && reads.length > segStart) reads[segStart] = read;
-      else reads.push(read);
+    let dir = null;
+    const settle = (read) => {
+      const had = again && reads.length > segStart;
+      if (read) {
+        if (had) reads[segStart] = read;
+        else reads.push(read);
+      } else if (had && dir !== null && repoLib.lstatType(dir).type !== 'missing') {
+        reads.splice(segStart, 1);
+      }
     };
     const lead = commandWord(tokens, quoting, effCwd);
     if (lead.index === -1) return;
@@ -204,9 +218,9 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
     if (!repoLib) {
       const store = require('../gh-cache/store');
       const repoResolve = require('../repo-resolve');
-      repoLib = { repoKey: store.repoKey, ghHostIn: repoResolve.ghHostIn, normalizeHost: repoResolve.normalizeHost };
+      repoLib = { repoKey: store.repoKey, ghHostIn: repoResolve.ghHostIn, normalizeHost: repoResolve.normalizeHost, lstatType: require('../path-guard').lstatType };
     }
-    const dir = !lead.unprovable && typeof lead.dir === 'string' && pathImpl.isAbsolute(lead.dir) ? lead.dir : null;
+    dir = !lead.unprovable && typeof lead.dir === 'string' && pathImpl.isAbsolute(lead.dir) ? lead.dir : null;
     const keyOf = (spec) => {
       let key;
       if (spec) key = repoLib.repoKey({ repo: spec, env: segEnv });
@@ -218,21 +232,22 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
       }
       if (!key) return null;
       const [host, owner, name] = key.split('/');
-      return { host, owner, name };
+      // A host-qualified spec (`-R host/o/r`) keeps its own host over GH_HOST, as gh and repo-resolve.js's
+      // resolveRepoTarget (#4794) rank it; repoKey already folds GH_HOST into a bare `o/r`.
+      return { host, owner, name, qualified: Boolean(spec) && String(spec).trim().split('/').length === 3 };
     };
     const ownRepo = String(segEnv.GH_REPO || '').trim() || null;
     let read;
     if (row) {
-      read = groupRead(row, words.slice(3), (key) => repoLib.ghHostIn(segEnv) || key.host, keyOf, ownRepo);
+      read = groupRead(row, words.slice(3), (key) => (key.qualified ? key.host : repoLib.ghHostIn(segEnv) || key.host), keyOf, ownRepo);
     } else {
       const key = keyOf(ownRepo);
-      if (!key) return;
       const apiWords = words.slice(2);
       const hostname = lastValue(readArgs(apiWords, API_FLAGS).flags, ['--hostname']);
       const hostFor = () => (hostname ? repoLib.normalizeHost(hostname) : null) || repoLib.ghHostIn(segEnv) || key.host;
-      read = apiRead(apiWords, (i) => literal(i + 2), hostFor, key);
+      read = key ? apiRead(apiWords, (i) => literal(i + 2), hostFor, key) : null;
     }
-    push(read);
+    settle(read);
   }, keepLost({ pathImpl }));
   return reads;
 }
