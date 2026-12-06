@@ -20,7 +20,7 @@ const { resolveScope } = require('./lib/residue/scope');
 const { hasTestScript } = require('./lib/residue/detect-test-script');
 const { probeWorktrees, defaultIsDirty } = require('./lib/residue/probes/worktrees');
 const { probeBranches } = require('./lib/residue/probes/branches');
-const { probeForge } = require('./lib/residue/probes/forge');
+const { probeForge, readPrStates } = require('./lib/residue/probes/forge');
 const { probeSuite, localRunsSkip } = require('./lib/residue/probes/suite');
 const { readDeclaration, DECLARATION_PATH } = require('./lib/verify/declaration');
 const { probeRelease } = require('./lib/residue/probes/release');
@@ -162,7 +162,7 @@ function run(argv, deps = {}) {
   // ran:false on every invocation of a perfectly healthy repo.
   // probeRelease adapts its own bare-args call to resolveRemoteRef internally (#3023).
   const results = filterResultsByScope([
-    probeWorktrees({ scope, cliScope: opts.scope, isDirty: (worktreePath) => defaultIsDirty(worktreePath, { env: d.env }) }),
+    probeWorktrees({ scope, cliScope: opts.scope, prStateByBranch: opts.scope === 'blast-radius' ? null : readPrStates(run), isDirty: (worktreePath) => defaultIsDirty(worktreePath, { env: d.env }) }),
     probeBranches({ scope, integrationBranch: opts.integrationBranch, run: git }),
     probeForge({ scope, run, ownPr: opts.ownPr }),
     suiteResult,
