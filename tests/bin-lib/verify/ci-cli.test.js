@@ -1202,8 +1202,31 @@ test('under the key a draft PR still runs the suite here and names ci-job-skippe
   const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(marker), 'the suite runs here');
-  assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped-on-draft\)$/m);
-  assert.ok(res.stderr.includes('CI could not answer check "tests" (ci-job-skipped-on-draft) — running it on this machine'), res.stderr);
+  assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped-on-draft — PR #7 is a draft/m);
+  assert.ok(res.stderr.includes('CI could not answer check "tests" (ci-job-skipped-on-draft'), res.stderr);
+});
+
+const DRAFT_REMEDY_7 = 'PR #7 is a draft and CI skips drafts — mark it ready (gh pr ready 7) for a CI verdict, or declare "draftPr": "mark-ready"';
+
+test('AC4.1: a draft skip prints the PR and the remedy on stderr and stdout (#5173)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const { env } = fakeGhEnv('skipped', '', { FAKE_GH_DRAFT: '1' });
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(res.stderr.includes(`verify.js: CI could not answer check "tests" (ci-job-skipped-on-draft — ${DRAFT_REMEDY_7}) — running it on this machine`), res.stderr);
+  assert.ok(res.stdout.includes(`CI: tests — ran locally (ci-job-skipped-on-draft — ${DRAFT_REMEDY_7})`), res.stdout);
+  const ci = reportOf(r).ci[0];
+  assert.strictEqual(ci.prNumber, 7);
+  assert.strictEqual(ci.draft, true);
+});
+
+test('AC4.1: under localRuns on-request the no-verdict line carries the same text (#5173)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: { ...SKIPPED, ...KEY } });
+  const { env } = fakeGhEnv('skipped', '', { FAKE_GH_DRAFT: '1' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 3, res.stdout + res.stderr);
+  assert.ok(res.stderr.includes(`CI could not answer (ci-job-skipped-on-draft — ${DRAFT_REMEDY_7})`), res.stderr);
 });
 
 test('without the key a skipped job runs the suite here as ci-job-skipped and asks for no ready event (#6607)', { skip: SKIP }, async () => {
