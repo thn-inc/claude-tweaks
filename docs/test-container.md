@@ -525,3 +525,22 @@ The saved image is about 116 MB in the cache (the repository limit is 10 GB), an
 - Run 47587373194 (a second, empty commit pushed to the same branch): success in 6 s. `Cache hit for: test-image-ac2698f4…`; no build and no save.
 
 Not shown by the probe: a pull request reading the entry that a run on main saved. The probe branch's cache entry was deleted with the branch.
+
+### The routed container, on the Mac
+
+Made at commit `5e820baf46` on 2026-12-06 (Docker 29.9.3, Docker Desktop on arm64), in a scratch clone of the branch with `refs/remotes/origin/main` set to its `HEAD`, and with `CT_TEST_CONTAINER_STATE_DIR` naming a scratch folder whose `state.json` said routing on. The real state folder was never touched. `on`, `off` and a restart of Docker Desktop need a person at a terminal and were not run here.
+
+- `node tools/test-container.js setup` exited 0 in 10.9 s (the image's layers were in the build cache) and recorded `built-and-started`. `status` then printed:
+
+  ```
+  routing    on since 2026-12-06
+  image      0f2a1a8, tools/test-container/ as on origin/main — container running
+  docker     8 CPUs and 25 GB for the VM
+  set-up     last run 2026-12-06 10:09, built and started
+  ```
+
+- `docker inspect ct-tests` showed one bind mount of the clone at its own path with `"RW":false`, and `init=true restart=unless-stopped nanoCpus=0 memory=0 running=true`.
+- A replace with a run inside. A test that sleeps 45 s was started with `docker exec -i -w <clone> ct-tests node <clone>/tools/test-container/entry.js tests/zz-live-sleep.test.js`. A comment line was then appended to the clone's `tools/test-container/Dockerfile` and committed, `origin/main` was moved to that commit, and `setup` was run. While it waited, `status` printed `image      0f2a1a8, older than origin/main's tools/test-container/ (0a1461c) — container running` and `set-up     running now, waiting for 1 run inside the container (ct-live-clone)`. The run inside ended 46.1 s after its start with `# pass 1`, `# fail 0`, exit 0 and `ct-test-entry: {"cpu_s":0.4,"exit":0}`. The container was replaced 52.1 s after that start (a new container id, on `ct-tests:0a1461c…`), `setup` exited 0, and `docker images ct-tests` listed only the new tag.
+- `SIGTERM` to `setup` during a build. With `RUN sleep 90` appended to the clone's Dockerfile, `setup` was signalled 15 s in, when `setup.log` ended at `#13 [10/10] RUN sleep 90`. It exited 143, `setup.lock` was gone, `state.json` was byte-identical, and no new `ct-tests` tag appeared in 12 listings over the next 120 s: the daemon's build stopped with its client.
+- `SIGTERM` to the `docker exec -i` client of a run inside. At the first `docker top ct-tests` after the signal, the entry process and the test were gone. The client itself exited 0.
+- Cleanup: `docker rm -f ct-tests`, then `docker rmi` of the remaining tag. `docker ps -a --filter name=ct-tests` and `docker images ct-tests` then listed nothing.
