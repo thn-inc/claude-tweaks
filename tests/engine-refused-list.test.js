@@ -26,8 +26,10 @@ const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
 
 // A cause is checked by proving the suite's code (comments blanked) reaches what the sandbox refuses.
 const CAUSES = {
-  // The real probe for this process: `pidStartTime(process.pid)` with no second argument, so no injected exec.
-  'setuid ps': (code) => /run-liveness\/process-probe/.test(code) && /\bpidStartTime\(\s*process\.pid\s*\)/.test(code),
+  // The real probe for this process: `pidStartTime(process.pid)` with no second argument, so no injected exec;
+  // or the suite starts `ps` itself (#6751).
+  'setuid ps': (code) => (/run-liveness\/process-probe/.test(code) && /\bpidStartTime\(\s*process\.pid\s*\)/.test(code))
+    || /\b(?:spawnSync|spawn|execFileSync|execFile)\(\s*(['"`])(?:\/bin\/)?ps\1/.test(code),
 };
 
 // [{ entry, cause }] — cause is what follows `# refused: ` in the comment line right above the entry, up to the
@@ -76,10 +78,11 @@ test('AC7.1 AC7.2: every listed suite exists, names a known cause above it, and 
   assert.deepEqual(refusedProblems(text), []);
 });
 
-test('AC7.1: the list holds exactly the two files that moved, and nothing else', () => {
+test('AC7.1: the list holds exactly the three files that moved, and nothing else', () => {
   assert.deepEqual([...readExcludeList(read(LIST), { exists })].sort(), [
     'tests/bin-lib/reconcile/archive-merged-real-ps.test.js',
     'tests/bin-lib/run-liveness/real-ps.test.js',
+    'tests/test-container-setup-real-ps.test.js',
   ]);
 });
 
@@ -122,6 +125,15 @@ test('AC7.2: a pidStartTime call only in a comment, or without the process-probe
   assert.deepEqual(only("const p = require('x/run-liveness/process-probe');\n// pidStartTime(1)\n").length, 1);
   assert.deepEqual(only('pidStartTime(process.pid);\n').length, 1);
   assert.deepEqual(only("require('../run-liveness/process-probe'); pidStartTime(process.pid);\n"), []);
+});
+
+test('#6751: a suite that starts ps itself passes; a ps spawn only in a comment, or of another program, does not', () => {
+  const only = (src) => refusedProblems(`${COMMENT}${REAL}\n`, { readFn: () => src });
+  assert.deepEqual(only("spawnSync('ps', ['-o', 'args=', '-p', '1']);\n"), []);
+  assert.deepEqual(only("execFileSync('/bin/ps', ['-p', '1']);\n"), []);
+  assert.equal(only("// spawnSync('ps', ['-p', '1']);\n").length, 1);
+  assert.equal(only("spawnSync('pstree', []);\n").length, 1);
+  assert.equal(only("spawnSync('git', ['ps']);\n").length, 1);
 });
 
 test('AC8.1: the CI workflow names no exclusion list, so CI runs every suite', () => {

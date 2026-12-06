@@ -15,7 +15,7 @@ files:
 **Persona:** a claude-tweaks maintainer whose factory engine builds items in this repository on their Mac. The engine's Test step runs the project card's `tests.affected` command inside the sandbox, which keeps loopback closed.
 **Goal:** a Test step whose failures are about the item, never about a suite that needs to open a local port or the real `ps`, and lists of left-out suites that cannot quietly grow.
 **Entry point:** `.claude-tweaks/project-card.yml`'s `tests.affected` line, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, as the engine runs it for an item.
-**Success state:** the engine's `test · affected` line reflects the item's own tests. Each of the 9 loopback suites is named in `tests/loopback-suites.txt` with the reason it listens, and `tests/engine-loopback-list.test.js` goes red for an entry that does not open loopback. The two suites that need the real `ps` are named in `tests/sandbox-refused-suites.txt`, checked by `tests/engine-refused-list.test.js`. On a commit with no item change the command passes, as `docs/engine-setup-measurements.md` records.
+**Success state:** the engine's `test · affected` line reflects the item's own tests. Each of the 9 loopback suites is named in `tests/loopback-suites.txt` with the reason it listens, and `tests/engine-loopback-list.test.js` goes red for an entry that does not open loopback. The three suites that need the real `ps` are named in `tests/sandbox-refused-suites.txt`, checked by `tests/engine-refused-list.test.js`. On a commit with no item change the command passes, as `docs/engine-setup-measurements.md` records.
 
 ## Steps
 
@@ -47,8 +47,8 @@ files:
 - **Action:** after tracing the failure to the sandbox refusing a program on purpose (today: the setuid-root `ps`), add the file's repo path on its own line, under a `# refused: setuid ps — {which test, and what the sandbox refuses}` comment.
 - **Should feel:** earned, not easy. A test bug is fixed; only a traced refusal is listed.
 - **Should understand:**
-  - `tests/engine-refused-list.test.js` accepts an entry only when the file exists, the comment right above it names a known cause, and the suite's code calls `pidStartTime(process.pid)` from the process probe.
-  - The same test pins the list to its two entries, so a third one is a deliberate edit to the test too.
+  - `tests/engine-refused-list.test.js` accepts an entry only when the file exists, the comment right above it names a known cause, and the suite's code calls `pidStartTime(process.pid)` from the process probe or starts `ps` itself.
+  - The same test pins the list to its three entries, so a fourth one is a deliberate edit to the test too.
 - **Red flags:**
   - An entry whose suite fails for any other reason, or whose cause was not traced.
   - A suite that runs nowhere: CI must run every listed suite.
