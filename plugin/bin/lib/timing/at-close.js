@@ -174,6 +174,8 @@ function fillKeptTestTotals(dir, { deadlineAt = Date.now() + module.exports.PHAS
     const needRunState = fresh.runState !== null;
     const fillIn = (d) => underTimingLock(d, { deadlineAt, capMs: module.exports.PHASE_LOCK_WAIT_MS, needRunState, onMiss: (waitMs) => ({ skip: skipFor(`timing.json lock not acquired within ${waitMs} ms`) }) }, (vacated) => {
       const existing = readExisting(d);
+      // The twin before the archive's move reached timing.json: the fill did not happen, say so.
+      if (d !== dir && !isObj(existing)) return { skip: skipFor('run dir was archived during the close') };
       if (!isObj(existing) || !isObj(existing.totals) || Object.hasOwn(existing.totals, 'testRuns')) return { skip: null };
       addTestTotals(existing, { ...fresh, runDir: d });
       if (vacated()) return vanished();

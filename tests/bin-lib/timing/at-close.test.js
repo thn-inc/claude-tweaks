@@ -246,7 +246,7 @@ function keptFillFixture(root) {
   return { runDir, file, before, fresh: derivePhaseTiming(runDir) };
 }
 
-test('kept fill: run-state.json moved to the archive twin while the totals are computed, timing.json left behind → nothing written in either, no SKIP (the twin has nothing to fill)', () => {
+test('kept fill: run-state.json moved to the archive twin while the totals are computed, timing.json left behind → nothing written in either, the SKIP names the archive', () => {
   const root = tmpRoot();
   try {
     const { runDir, file, before, fresh } = keptFillFixture(root);
@@ -256,7 +256,7 @@ test('kept fill: run-state.json moved to the archive twin while the totals are c
     // The spread of { ...fresh, runDir } reads this getter: an archive's per-entry move lands mid-compute.
     const base = { ...fresh };
     Object.defineProperty(base, 'events', { enumerable: true, get() { fs.renameSync(path.join(runDir, 'run-state.json'), path.join(twin, 'run-state.json')); return realEvents; } });
-    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: base }), null);
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: base }), /condition: kept test-cost totals not written \(run dir was archived during the close\) → fallback: timing\.json kept without the five keys/);
     assert.equal(fs.readFileSync(file, 'utf8'), before);
     assert.equal(fs.existsSync(path.join(twin, 'timing.json')), false);
     assert.equal(fs.existsSync(path.join(runDir, '.timing.lock')), false);
@@ -299,6 +299,22 @@ test('kept fill: a timing.json that already holds testRuns returns null even whe
     fs.writeFileSync(file, filled);
     assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: null }), null);
     assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: { ok: false, error: 'bad' } }), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), filled);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: testRuns written by another closer between the pre-check and the lock is not recomputed', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, fresh } = keptFillFixture(root);
+    const filled = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0},"testRuns":9}}\n';
+    const base = { ...fresh };
+    const realRunState = fresh.runState;
+    // fresh.runState is read after the pre-check and before the lock.
+    Object.defineProperty(base, 'runState', { enumerable: true, get() { fs.writeFileSync(file, filled); return realRunState; } });
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: base }), null);
     assert.equal(fs.readFileSync(file, 'utf8'), filled);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
