@@ -498,8 +498,8 @@ command for a **human** to run; this mode never invokes either — the wrapper w
 every condition.
 
 Log one line per file written through `bin/log-decision.js`, never a direct append to `decisions.md`, per `../../_shared/auto-decision-log.md`:
-`node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status STAGED --section "/review" --step "review Step 5.5" --text "{text}"`
-with `{text}`: `decisions finding from {provider} on {file} staged at staged/{filename}. Remedy: {remedy}. Reversibility: high (staged only). Surface at Review Console.`
+`node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status STAGED --section "/review" --step "review Step 5.5" --text-file "{text-file}"`
+where `{text-file}` is resolved with `node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" DECISION_TEXT=decision-text-{run-id}-design-decision.md` and written with the Write tool (the file name and remedy are git- or user-supplied text, never a quoted `--text`) to hold one line: `decisions finding from {provider} on {file} staged at staged/{filename}. Remedy: {remedy}. Reversibility: high (staged only). Surface at Review Console.`
 
 If either CLI exits non-zero, surface a one-time skip and continue (Step 5's cache-write recovery rule);
 the finding still renders in the summary, and `decisions_staged` counts only files `stage-item.js` reported written.

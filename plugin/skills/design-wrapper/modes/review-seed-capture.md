@@ -53,7 +53,8 @@ Three rules on the write itself:
 3. **An identical existing value is not rewritten at all** — no API call, no log entry. Re-running
    `/claude-tweaks:review` on an unchanged build must not churn the record.
 
-Log one `AUTO` entry through `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status AUTO --section "/review" --step "review Step 3.6" --text "{text}"` (never a direct write to `decisions.md`; `../../_shared/auto-decision-log.md`) for a write,
+Log one `AUTO` entry through `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status AUTO --section "/review" --step "review Step 3.6" --text-file "{text-file}"` (never a direct write to `decisions.md`; `../../_shared/auto-decision-log.md`) for a write.
+Resolve `{text-file}` with `node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" DECISION_TEXT=decision-text-{run-id}-seed-capture.md` and write the one-line text there with the Write tool (the artifact path and record values are git- or user-supplied, never a quoted `--text`),
 naming the record, the artifact the contract came from, and the seed. Reversibility is high: the
 line is one edit to a record body.
 
