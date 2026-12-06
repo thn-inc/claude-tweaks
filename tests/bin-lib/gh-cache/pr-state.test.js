@@ -226,7 +226,7 @@ test('a malformed answer throws; a non-sha never reaches gh', () => {
 // from the cache: same pull fields, same rollup, same rows.
 test('with the cache on, a second read sends If-None-Match on every REST read and a 304 returns the same result', () => {
   for (const f of Object.values(FIXTURES)) {
-    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-') });
+    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-'), agent: false });
     const plain = restRunner(f);
     const calls = [];
     const run = (args) => {
@@ -295,4 +295,18 @@ test('a pull answer with no state string throws, never reads as a state', () => 
   for (const body of [{ head: { sha: f.head } }, { state: null, head: { sha: f.head } }, { state: 3 }]) {
     assert.throws(() => readPullRest({ getter: plainGetter(), run: () => JSON.stringify(body), pr: f.pr }), /no state/);
   }
+});
+
+// #6727: `fresh` rides on the pull read only; the rollup and runs reads pass no third argument.
+test('readPullRest forwards fresh (false by default) to the getter, and the other readers pass none', () => {
+  const f = FIXTURES.finished;
+  const seen = [];
+  const getter = { get: (apiPath, run, ...rest) => { seen.push({ apiPath, rest }); return run(['api', apiPath]); } };
+  const run = restRunner(f);
+  readPullRest({ getter, run, pr: f.pr });
+  readPullRest({ getter, run, pr: f.pr, fresh: true });
+  readRollupRest({ getter, run, sha: f.head });
+  readHeadRunsRest({ getter, run, sha: f.head });
+  assert.deepEqual(seen.slice(0, 2).map((s) => s.rest), [[{ fresh: false }], [{ fresh: true }]]);
+  assert.ok(seen.slice(2).every((s) => s.rest.length === 0), 'rollup and runs reads pass no options');
 });

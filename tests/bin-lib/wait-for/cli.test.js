@@ -7,9 +7,9 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { runCli } = require('../../helpers/run-cli');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { conditionalGetter, REFUSED_CODE, _resetWaitTotal } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { appendStop, appendWait, stopsPath, waitsPath } = require('../../../plugin/bin/lib/wait-for/marker');
 
 const CLI = path.resolve(__dirname, '../../../plugin/bin/wait-for.js');
@@ -628,8 +628,76 @@ test('realDeps.runner\'s gh call passes ghOptions, windowsHide and the gh timeou
   assert.deepEqual(r.args, ['api', 'repos/{owner}/{repo}/actions/runs/5']);
   assert.equal(r.opts.windowsHide, true);
   assert.equal(r.opts.timeout, GH_TIMEOUT_MS);
-  const short = runRealRunner({ run: 5 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 1500 }, '{"conclusion":"","status":"queued"}');
+  // A fixed clock: the gh timeout is what is left of the read's bound, so a moving clock would shave milliseconds off it.
+  const short = runRealRunner({ run: 5 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 1500, now: () => 0 }, '{"conclusion":"","status":"queued"}');
   assert.equal(short.opts.timeout, 1500, 'the gh timeout is capped by the poll timeout');
+});
+
+// #6727 (Important 2): a --run read asks the machine's agent in-process, and a slowed answer blocks for its delayMs
+// before the read. The getter wait-for builds cuts that wait to what is left of the read's timeoutMs, and the gh call
+// after it gets only the rest, so the call stays inside its bound. A fake clock that the recording sleep advances
+// stands in for time: the bound is checked in logic, never on the wall clock.
+test('AC9.2 (wait-for): a slowed agent answer\'s wait is clamped to the read\'s remaining time, and gh gets only the rest', () => {
+  const slowed = wireFixture().readAnswerGoAheadSlowed; // delayMs 5000
+  const read = (timeoutMs) => {
+    _resetWaitTotal();
+    let t = 1000;
+    const slept = [];
+    const ghTimeouts = [];
+    const cp = require('child_process');
+    const real = cp.execFileSync;
+    const key = require.resolve('../../../plugin/bin/wait-for.js');
+    const saved = require.cache[key];
+    let result;
+    try {
+      cp.execFileSync = (_f, _a, o) => { ghTimeouts.push(o.timeout); return 'HTTP/2.0 200 OK\r\nEtag: W/"q"\r\n\r\n{"status":"queued","conclusion":null}'; };
+      delete require.cache[key];
+      const { realDeps, ciGetter } = require(key);
+      const agent = { askSync: () => slowed, reportDetached: () => {} };
+      const ghCache = ciGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-slow-'), agent, stderr: () => {} });
+      const sleepSync = (ms) => { slept.push(ms); t += ms; };
+      try {
+        result = realDeps.runner({ run: 7 }, { cwd: os.tmpdir(), env: {}, timeoutMs, ghCache, now: () => t, sleepSync });
+      } catch (e) {
+        result = e;
+      }
+    } finally {
+      cp.execFileSync = real;
+      if (saved) require.cache[key] = saved; else delete require.cache[key];
+    }
+    return { slept, ghTimeouts, result, elapsed: t - 1000 };
+  };
+  assert.equal(slowed.delayMs, 5000);
+  const short = read(2000);
+  assert.deepEqual(short.slept, [2000], 'the 5000 ms wait is cut to the 2000 ms the read has left');
+  assert.deepEqual(short.ghTimeouts, [], 'no gh call starts with no time left');
+  assert.ok(short.result instanceof Error && /no time left/.test(short.result.message), String(short.result));
+  assert.ok(short.elapsed <= 2000, `the read ended within its bound: ${short.elapsed} ms`);
+  const roomy = read(8000);
+  assert.deepEqual(roomy.slept, [5000], 'a wait that fits is taken whole');
+  assert.deepEqual(roomy.ghTimeouts, [3000], 'gh gets what is left of the 8000 ms bound');
+  assert.deepEqual(roomy.result, { status: 'queued', conclusion: null });
+});
+
+test('a --run read bounds the sync agent ask by the read\'s remaining time', () => {
+  const cp = require('child_process');
+  const real = cp.execFileSync;
+  const key = require.resolve('../../../plugin/bin/wait-for.js');
+  const saved = require.cache[key];
+  let t = 1000;
+  const bounds = [];
+  try {
+    cp.execFileSync = () => 'HTTP/2.0 200 OK\r\nEtag: W/"q"\r\n\r\n{"status":"queued","conclusion":null}';
+    delete require.cache[key];
+    const { realDeps, ciGetter } = require(key);
+    const agent = { askSync: (_ask, opts) => { bounds.push(opts && opts.timeoutMs); return 'NO_GATE'; }, reportDetached: () => {} };
+    const ghCache = ciGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-askbound-'), agent, stderr: () => {} });
+    realDeps.runner({ run: 7 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 8000, ghCache, now: () => t, sleepSync: () => {} });
+  } finally {
+    cp.execFileSync = real;
+    if (saved) require.cache[key] = saved; else delete require.cache[key];
+  }
+  assert.deepEqual(bounds, [8000], 'the ask gets the 8000 ms the read has left');
 });
 
 // Calls realDeps.runner with a cache-enabled getter and a scripted gh: each answer is a string (a 2xx -i
@@ -655,7 +723,7 @@ function pollRun(getter, answers, seen) {
 }
 
 test('#6658: a --run poll sends If-None-Match, a 304 keeps the earlier status, a later 200 ends the wait', () => {
-  const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-ghc-') });
+  const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-ghc-'), agent: false });
   const ok = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\n\r\n${JSON.stringify(body)}`;
   const seen = [];
   const answers = [
@@ -799,4 +867,29 @@ test('fractional monotonic time through the real runner: execFileSync only ever 
   assert.equal(r.code, 3, r.stderr);
   assert.ok(timeouts.length > 1);
   assert.ok(timeouts.every(Number.isInteger), timeouts.join(','));
+});
+
+// #6727: a refused read (the machine's read gate said no) throws out of the real --run reader like any
+// other failed read: the first one ends the call (exit 2), a later one is counted and polling continues.
+test('AC9.2 (AC9.4, wait-for): ci --run 7 counts a refused read in readFailures', async (t) => {
+  const refused = wireFixture().readAnswerRefused;
+  const refusal = () => Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+  const reads = [
+    () => JSON.stringify({ status: 'in_progress', conclusion: null }),
+    () => { throw refusal(); },
+    () => JSON.stringify({ status: 'completed', conclusion: 'success' }),
+  ];
+  const ghCache = { get: () => reads.shift()() };
+  const { realDeps } = require('../../../plugin/bin/wait-for.js');
+  const runner = (query, o) => realDeps.runner(query, { ...o, ghCache });
+  const dir = tmp(t);
+  const r = await callWith(['ci', '--run', '7'], { c: clock(T), dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.out.state, 'completed');
+  assert.equal(r.out.readFailures, 1);
+  // A refusal on the very first read ends the call like any first-read failure.
+  const refuseFirst = (query, o) => realDeps.runner(query, { ...o, ghCache: { get: () => { throw refusal(); } } });
+  const first = await callWith(['ci', '--run', '7'], { c: clock(T), dir: tmp(t), deps: { runner: refuseFirst, cwd: () => dir } });
+  assert.equal(first.code, 2);
+  assert.ok(first.stderr.includes(refused.text), first.stderr);
 });

@@ -5,11 +5,14 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { run, parseArgs } = require('../../../plugin/bin/pr-checks');
 const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { cleanGitEnv } = require('../../helpers/git-fixtures');
+const { startAgent, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 
 // The default getter must never read the machine cache, whoever launches the file.
 let restoreGhCache = null;
@@ -563,7 +566,7 @@ test('#6658: the base tip read is a plain git/ref/heads/{ref} GET (no --jq) whos
 });
 
 test('#6658: with the cache on, the PR, rollup, head-run and base reads share one getter and the second run sends If-None-Match on each', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-'), agent: false });
   const seen = [];
   for (const pass of [1, 2]) {
     const { main, runDir } = fixture({ pr: { number: 7 } });
@@ -1326,4 +1329,87 @@ test('USAGE names prEventSettle? among the envelope keys', () => {
   const h = makeDeps(main);
   assert.equal(run(['--help'], h.deps), 0);
   assert.match(h.out.join(''), /prints \{[^}]*prEventSettle\?[^}]*\}/);
+});
+
+// #6727: a run's own PR read asks for a fresh answer (the agent's cached copy may lag the run's own push);
+// a --pr read is a poll of someone else's PR and takes the cache.
+function recordingGhCache(h, reads) {
+  h.deps.ghCache = {
+    get: (apiPath, runCall, opts) => { reads.push({ apiPath, opts }); return runCall(['api', apiPath]); },
+  };
+}
+
+test('AC7.3: pr-checks --run reads the pull with fresh true and --pr with false', () => {
+  const PULL = 'repos/{owner}/{repo}/pulls/7';
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  const viaRun = makeDeps(main); const runReads = [];
+  recordingGhCache(viaRun, runReads);
+  assert.equal(run(['--run', runDir], viaRun.deps), 0);
+  assert.deepEqual(runReads.find((r) => r.apiPath === PULL).opts, { fresh: true });
+  for (const r of runReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+
+  const viaPr = prDeps(main); const prReads = [];
+  recordingGhCache(viaPr, prReads);
+  assert.equal(run(['--pr', '7'], viaPr.deps), 0);
+  assert.deepEqual(prReads.find((r) => r.apiPath === PULL).opts, { fresh: false });
+  for (const r of prReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+});
+
+// The same claim through the real run() wrapper and the default getter: a recording ghCache override
+// would stay green if run() stopped forwarding opts. The pull's ask must carry the flag on the wire.
+test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false on --pr to the agent', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+  const agent = await startAgent({ dir: agentTempDir(), onAsk: () => 'close' });
+  t.after(() => agent.close());
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-gc-'));
+  created.push(cacheDir);
+  // The four git-location variables too: run()'s default getter reads origin through process.env, so an
+  // inherited GIT_DIR (a git hook, an exporting shell) would key the read on another repository.
+  const GIT_LOCATION = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+  const saved = Object.fromEntries(['CT_GH_CACHE_DIR', 'CT_GITHUB_GATE', 'XDG_CONFIG_HOME', ...GIT_LOCATION].map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CT_GH_CACHE_DIR = cacheDir;
+  process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
+  delete process.env.CT_GITHUB_GATE;
+  for (const k of GIT_LOCATION) delete process.env[k];
+  const pullAsks = () => agent.asks.filter((a) => /\/pulls\/7$/.test(a.url));
+  // askSync blocks this process, so the in-process fake agent records the ask only once the event loop
+  // turns: poll for it (bounded) rather than sleeping a fixed time.
+  const settle = async (n) => { for (let i = 0; i < 100 && pullAsks().length < n; i += 1) await new Promise((r) => setTimeout(r, 20)); };
+
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  // The default getter keys the cache on the checkout's origin; the fake .git has none, so give it one.
+  // cleanGitEnv: an inherited GIT_DIR/GIT_WORK_TREE would init and add the remote to another repository.
+  fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
+  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  assert.equal(execFileSync('git', ['-C', main, 'remote', 'get-url', 'origin'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true }).trim(),
+    'https://github.com/o/r.git', 'the origin landed in the fixture checkout, not in an inherited GIT_DIR');
+  assert.equal(run(['--run', runDir], makeDeps(main).deps), 0);
+  await settle(1);
+  assert.ok(pullAsks().length >= 1, 'the --run pull read asked the agent');
+  assert.equal(pullAsks()[0].fresh, true);
+
+  const before = pullAsks().length;
+  assert.equal(run(['--pr', '7'], prDeps(main).deps), 0);
+  await settle(before + 1);
+  assert.ok(pullAsks().length > before, 'the --pr pull read asked the agent');
+  assert.equal(pullAsks()[before].fresh, false);
+});
+
+test('AC9.1 (AC9.4, pr-checks): --pr 5 with a refusing read prints read-failed, reason = the refusal text, exit 0', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const h = prDeps(main);
+  h.deps.ghCache = {
+    get: () => { throw Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt }); },
+  };
+  assert.equal(run(['--pr', '5'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'read-failed');
+  assert.equal(j.pr, 5);
+  assert.equal(j.reason, refused.text);
+  // Any other failure keeps its prefix.
+  const other = prDeps(main, { gh: () => { throw new Error('HTTP 502'); } });
+  assert.equal(run(['--pr', '5'], other.deps), 0);
+  assert.match(other.json().reason, /^PR read failed: .*HTTP 502/);
 });
