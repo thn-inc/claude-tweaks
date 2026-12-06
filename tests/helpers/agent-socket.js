@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 
 // Whether the round-trip tests run on win32. Defined once here; Task 9 flips it after measuring.
-const WIN32_SOCKET_REACH = false;
+const WIN32_SOCKET_REACH = true;
 
 const MAX_SOCKET_PATH_BYTES = 103;
 
