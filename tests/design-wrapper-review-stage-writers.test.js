@@ -117,11 +117,23 @@ test('AC10.1: decisions_layer is in the return with its five fields and omitted 
   assert.match(outputToCaller, /After a resolver failure the same five fields come from the hand-resolved two-file fallback/);
 });
 
+// Final review M4: an unreadable DESIGN.md is not absence, and a part-less layer still reports its stragglers.
+test('#6749: absence is no part and no unreadable entry; a part-less layer with stragglers still returns files: 0', () => {
+  const step38d = slice(review, '**(d) Decisions layer.**', '**(e) Dispatch.**').replace(/\s+/g, ' ');
+  assert.match(step38d, /When the resolver reports no part \(no `DESIGN\.md`, no sidecar, no scoped part\) and no `unreadable` entry, note it: \(e\) sends the literal absence sentence instead/);
+  assert.match(step38d, /No part but an `unreadable` entry is not absence: \(e\) sends its unreadable sentence, never the absence sentence, and no nudge fires\./);
+  assert.match(step4.replace(/\s+/g, ' '), /decisions are absent \(Step 3\.8 \(b\)\/\(d\): no part and no `unreadable` entry\)/);
+  assert.match(outputToCaller, /or \(d\) found no decisions layer — no part, no `uncovered` and no `unreadable` entry\. With no part but an `uncovered` or `unreadable` entry it is still emitted, with `files: 0`, so the summary names those files\./);
+  assert.equal((summaryTemplate.match(/excerpts of \{excerpted paths\} \| nothing, when `files` is 0\}/g) || []).length, 2, 'both line forms cover files: 0');
+});
+
 test('AC10.2: the review summary renders one Decisions layer line in both forms', () => {
-  const line = /\*\*Decisions layer:\*\* \{bytes\} across \{files\} file\(s\) — critics received \{all of it \| excerpts of \{excerpted paths\}\}/g;
+  const line = /\*\*Decisions layer:\*\* \{bytes\} across \{files\} file\(s\) — critics received \{all of it \| excerpts of \{excerpted paths\} \| nothing, when `files` is 0\}/g;
   assert.equal((summaryTemplate.match(line) || []).length, 2, 'compact block and Design Quality section');
   assert.match(summaryTemplate, /resolver unavailable \(\{reason\}\) — critics received an instructed read of \{the files found\}/);
-  assert.match(summaryTemplate, /Omit this table, the `critic:\{provider\}` note, and the "Findings are advisory" note below it when the wrapper's `findings` is empty/);
+  // Final review M2: keyed on rendered rows, not an empty array, and naming both lines the section keeps.
+  assert.match(summaryTemplate, /Omit this table, the `critic:\{provider\}` note, and the "Findings are advisory" note below it when no finding renders in this table — the wrapper's `findings` is empty, or every entry is a `target: "decisions"` finding \(the section then shows only the Decisions layer line, and the Design\/Audit Health line when present\)/);
+  assert.doesNotMatch(summaryTemplate, /note below it when the wrapper's `findings` is empty \(/);
   assert.match(summaryTemplate, /the wrapper never edits a decision file/);
   assert.match(summaryTemplate, /\{the finding's remedy, verbatim\}/);
   assert.match(codeModeSteps, /A `decisions_layer` field .* renders the section's one `Decisions layer:` line/);

@@ -242,9 +242,9 @@ Its JSON names `DESIGN.md` (three-path lookup, as in (b)), the root sidecar `.im
 and — when policy key `design-decisions-dir` names a directory — each scoped decision file whose
 `covers:` globs match a changed file, per `../../_shared/design-craft.md`'s **The two source classes**
 (its Decisions row), each with its **absolute path**, size and `delivery` (`full` or `excerpts`).
-(e) item 3 sends the critic an instructed read of those paths, never the file content itself. On `surface_track === "terminal"`, skip this resolution — no decisions layer exists on this track; (e) item 3 sends the literal absence sentence, and the critic resolves at the plugin path per `../terminal-routing.md`. When the resolver reports no `DESIGN.md`, no sidecar and no scoped
-part, note it: (e) sends the literal absence sentence instead, and Step 4's absence-nudge conditions
-read this result.
+(e) item 3 sends the critic an instructed read of those paths, never the file content itself. On `surface_track === "terminal"`, skip this resolution — no decisions layer exists on this track; (e) item 3 sends the literal absence sentence, and the critic resolves at the plugin path per `../terminal-routing.md`. When the resolver reports no part (no `DESIGN.md`, no sidecar, no scoped
+part) and no `unreadable` entry, note it: (e) sends the literal absence sentence instead, and Step 4's absence-nudge conditions
+read this result. No part but an `unreadable` entry is not absence: (e) sends its unreadable sentence, never the absence sentence, and no nudge fires.
 
 **(e) Dispatch.** One `Task()` per available critic.
 
@@ -408,7 +408,7 @@ finding:
 - These findings join the same `findings` array as critique / audit / finish-review. Step 5's cache filter admits the `code` findings (`source === "audit" || (source === "craft-critic" && target === "code")`) as polish context; a `decisions` finding never enters the cache — Step 5.5 stages it for a human instead.
 
 **Absence-nudge (wrapper-emitted).** When **all** of: the lever from Step 3.8 (a) is `auto`;
-`surface_track === "web"`; Step 2 resolved ≥ 1 file; and decisions are absent (Step 3.8 (b)/(d)) —
+`surface_track === "web"`; Step 2 resolved ≥ 1 file; and decisions are absent (Step 3.8 (b)/(d): no part and no `unreadable` entry) —
 append exactly one finding:
 
 ```json
@@ -547,7 +547,7 @@ entirely when zero (see Output to caller).
 }
 ```
 
-`decisions_layer` is built from Step 3.8 (d)'s resolver output and is **omitted entirely** when Step 3.8 did not dispatch, or (d) found no decisions layer. `files` and `bytes` come from `totals`; `delivery` is `excerpts` when any delivered part was excerpted, else `full`; `excerpted` and `uncovered` are repo-relative arrays, empty when none; `unreadable` (same form) appears only when non-empty. After a resolver failure the same five fields come from the hand-resolved two-file fallback (`bytes` from one `wc -c` of the files found, `delivery: "full"`, empty arrays) with `"unresolved": "<reason>"` beside them. `/claude-tweaks:review` renders its one `Decisions layer:` line from it.
+`decisions_layer` is built from Step 3.8 (d)'s resolver output and is **omitted entirely** when Step 3.8 did not dispatch, or (d) found no decisions layer — no part, no `uncovered` and no `unreadable` entry. With no part but an `uncovered` or `unreadable` entry it is still emitted, with `files: 0`, so the summary names those files. `files` and `bytes` come from `totals`; `delivery` is `excerpts` when any delivered part was excerpted, else `full`; `excerpted` and `uncovered` are repo-relative arrays, empty when none; `unreadable` (same form) appears only when non-empty. After a resolver failure the same five fields come from the hand-resolved two-file fallback (`bytes` from one `wc -c` of the files found, `delivery: "full"`, empty arrays) with `"unresolved": "<reason>"` beside them. `/claude-tweaks:review` renders its one `Decisions layer:` line from it.
 
 `finish_review` is built from Step 3.7 and is **omitted entirely** when that step did not run — no
 contract found, or the agent unavailable — the same omission convention `design_contract` and

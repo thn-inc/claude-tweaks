@@ -21,7 +21,7 @@ When **all** of the following hold, render the compact block below instead of th
 
 **Review effort:** {tier} ({derivation source, same format as the full template's Review effort line})
 **Status:** Spec compliance {met | skipped — fast-lane | n/a — no spec} · Tests pass · QA {status} · Findings 0 · Hindsight clean · Simplification {none needed | skipped — /build simplified at {sha}} · Visual {status, one word} · Design Quality {skipped ({reason}) | 0 findings} · Fan-out leftovers 0
-{only when the design wrapper returned decisions_layer:} **Decisions layer:** {bytes} across {files} file(s) — critics received {all of it | excerpts of {excerpted paths}}{; uncovered (never sent): {paths}}{; unreadable: {paths}} — or, when `unresolved` is present, **Decisions layer:** {bytes} across {files} file(s), resolver unavailable ({reason}) — critics received an instructed read of {the files found}. (`{bytes}` rendered with a `B` unit.)
+{only when the design wrapper returned decisions_layer:} **Decisions layer:** {bytes} across {files} file(s) — critics received {all of it | excerpts of {excerpted paths} | nothing, when `files` is 0}{; uncovered (never sent): {paths}}{; unreadable: {paths}} — or, when `unresolved` is present, **Decisions layer:** {bytes} across {files} file(s), resolver unavailable ({reason}) — critics received an instructed read of {the files found}. (`{bytes}` rendered with a `B` unit.)
 {only when 3j printed a table:} **Skill load delta:** {N} entry point(s) moved (a grouped `{count} entries:` row counts as {count}) — largest ΔClosure {signed bytes} on {entry, or a grouped row's first name and "+{count−1} more"}
 {only when a lens fell back to single-read coverage — `step3-tier-variants.md`'s partner-died paragraph:} **Coverage caveat:** {every affected lens with its reason, e.g. 3b (timed out), 3c (unavailable)} — single-read coverage, findings unconfirmed
 {only when Step 3 found no Agent tool — `step3-tier-variants.md`'s run-level no-Agent note:} **Independence: degraded** — no Agent tool in this host; every lens and tiebreak was judged by the reviewer itself{only when this review runs in the same `/claude-tweaks:flow` call whose step list also ran `build` (omitted when that is unknown, e.g. a standalone review), append "; the reviewer is the same session that ran this build's implementation"}
@@ -132,7 +132,7 @@ Possible QA statuses (the four canonical values from qa-reporting.md's Status de
 
 {Include when the design wrapper returned `result: advisory` with findings, or when it returned `decisions_layer`. Omit when the wrapper skipped (non-frontend, no Impeccable, kill-switch disabled).}
 
-{If the wrapper returned `decisions_layer`: render the same line as the compact block above — **Decisions layer:** {bytes} across {files} file(s) — critics received {all of it | excerpts of {excerpted paths}}{; uncovered (never sent): {paths}}{; unreadable: {paths}} — or, when `unresolved` is present, **Decisions layer:** {bytes} across {files} file(s), resolver unavailable ({reason}) — critics received an instructed read of {the files found}.}
+{If the wrapper returned `decisions_layer`: render the same line as the compact block above — **Decisions layer:** {bytes} across {files} file(s) — critics received {all of it | excerpts of {excerpted paths} | nothing, when `files` is 0}{; uncovered (never sent): {paths}}{; unreadable: {paths}} — or, when `unresolved` is present, **Decisions layer:** {bytes} across {files} file(s), resolver unavailable ({reason}) — critics received an instructed read of {the files found}.}
 
 {If the wrapper returned `score_trend`: render one line above the findings table — **Design Health:** {critique.current}/{critique.max} ({arrow}{delta} from {previous}/{max}, or "first captured score" when `previous` is null) · **Audit Health:** {audit.current}/{audit.max} ({same format}), where `{arrow}` is `↑` for a positive delta, `↓` for a negative delta (render the absolute value), or `→` for zero change. Omit either clause when that score type's key is absent from `score_trend`. Omit this line entirely when `score_trend` is absent from the wrapper's return.}
 
@@ -140,7 +140,7 @@ Possible QA statuses (the four canonical values from qa-reporting.md's Status de
 |------|--------|----------|----------|---------|------------|
 | {file} | {critique/audit/finish-review/critic:{provider}} | {info/warning/error} | {category} | {message} | {suggestion if present} |
 
-{Omit this table, the `critic:{provider}` note, and the "Findings are advisory" note below it when the wrapper's `findings` is empty (the section then shows only the Decisions layer line).}
+{Omit this table, the `critic:{provider}` note, and the "Findings are advisory" note below it when no finding renders in this table — the wrapper's `findings` is empty, or every entry is a `target: "decisions"` finding (the section then shows only the Decisions layer line, and the Design/Audit Health line when present).}
 
 {`critic:{provider}` rows are `target: "code"` findings only — a `decisions` finding never renders in this table; it renders under the Decisions sub-heading below (standalone) or is staged for the Review Console (pipeline).}
 

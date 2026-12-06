@@ -36,6 +36,9 @@ const STEP4_FACTS = [
   [/node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/design-decisions\.js" --root "\{repo\}" --changed-files "\{KEY_FILES_LIST\}"/, 'Step 4 call literal'],
   [/`role: "scoped"` joins `loaded`/, 'a scoped part joins loaded'],
   [/`context_size` stays the volume control/, 'context_size stays the volume control'],
+  // Final review M6: "whole" for an excerpts part is reachable through Read's limits.
+  [/An `excerpts`-delivery part is read page by page with Read's offset\/limit through its last line/, 'an excerpts part is read page by page'],
+  [/each line Read truncates .* is read whole with `\.\.\/decisions-layer\.md`'s long-line recipe/, 'its long lines use the long-line recipe'],
 ];
 
 test('AC11.1: pre-build runs the resolver on Key Files and loads each matched scoped part', () => {
@@ -63,7 +66,7 @@ const MISSED_FACTS = [
   [/A resolver failure loads no scoped file and adds one `missed` note naming the exit, per `\.\.\/decisions-layer\.md`'s Failure handling/, 'a resolver failure becomes a missed note'],
 ];
 
-test('#6749: uncovered, unreadable and a resolver failure each become a missed note', () => {
+test('#6749: uncovered, unreadable, a bad decisionsDir status and a resolver failure each become a missed note', () => {
   const step4 = step4Of(PREBUILD);
   const missing = missingFactsOf(MISSED_FACTS);
   assert.deepEqual(missing(step4), []);
