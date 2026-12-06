@@ -351,4 +351,5 @@ function conditionalGetter({
 
 module.exports = {
   REFUSED_CODE, WAIT_TOTAL_MS, isCacheablePath, isNotModified, tolerateNotModified, splitResponse, conditionalGetter, _resetWaitTotal,
+  defaultSleepSync,
 };
