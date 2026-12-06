@@ -117,13 +117,14 @@ function agentClient({
 } = {}) {
   // The child's own bounds match the parent's kill bound (timeout above is derived from the same values).
   const boundsArgv = ['--ack-ms', String(ackMs), '--answer-ms', String(answerMs)];
+  const askBoundMs = askBound(ackMs, answerMs);
   const resolveTransport = () => (transport !== undefined ? transport : defaultTransport({ env, platform, homedir }));
   const noGate = () => gateAbsent({ env, platform, lstatType, homedir });
   // The child finds the socket from its env alone: with no HOME there, it gets the caller's home as HOME.
   const childEnv = () => (env.HOME || typeof homedir !== 'function' ? env : { ...env, HOME: homedir() });
   return {
     // The longest one askSync call can take, for a caller that budgets its asks (the PreToolUse hook).
-    askBoundMs: askBound(ackMs, answerMs),
+    askBoundMs,
     ask(ask) {
       // The async ask runs its timeouts on `timer`; the sync child keeps its own clock.
       return askAgent(ask, { transport: resolveTransport(), ackMs, answerMs, timer });
@@ -135,7 +136,7 @@ function agentClient({
         res = spawnSync(execPath, [CHILD, ...boundsArgv], {
           input: JSON.stringify(ask),
           encoding: 'utf8',
-          timeout: askBound(ackMs, answerMs),
+          timeout: askBoundMs,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
           env: childEnv(),

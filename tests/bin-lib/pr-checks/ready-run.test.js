@@ -14,7 +14,7 @@ const {
   STATES, READY_EVENT_QUERY, defaultDeps, readReadyRun, readyRunState, resolveReadyRun,
 } = require('../../../plugin/bin/lib/pr-checks/ready-run');
 const { run, parseArgs, USAGE } = require('../../../plugin/bin/ready-run');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { readEntry } = require('../../../plugin/bin/lib/gh-cache/store');
@@ -249,7 +249,6 @@ test('#6658: a 404 on the workflows listing through an enabled getter still read
 // #6727: a refused read (the machine's read gate said no) is a failed runs read: read-failed, with the
 // gate's text in the reason, never a green or a "no runs" verdict.
 test('AC9.3 (AC9.4, ready-run): a refused runs read is read-failed carrying the refusal text', () => {
-  const { wireFixture } = require('../../helpers/gh-cache');
   const refused = wireFixture().readAnswerRefused;
   const refusal = Object.assign(new Error(refused.text), { code: 'GITHUB_READ_REFUSED', api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
   const h = harness({ files: { [CI]: DRAFT_SKIP_READY } });

@@ -7,9 +7,9 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { runCli } = require('../../helpers/run-cli');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { conditionalGetter, REFUSED_CODE, _resetWaitTotal } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { appendStop, appendWait, stopsPath, waitsPath } = require('../../../plugin/bin/lib/wait-for/marker');
 
 const CLI = path.resolve(__dirname, '../../../plugin/bin/wait-for.js');
@@ -638,8 +638,6 @@ test('realDeps.runner\'s gh call passes ghOptions, windowsHide and the gh timeou
 // after it gets only the rest, so the call stays inside its bound. A fake clock that the recording sleep advances
 // stands in for time: the bound is checked in logic, never on the wall clock.
 test('AC9.2 (wait-for): a slowed agent answer\'s wait is clamped to the read\'s remaining time, and gh gets only the rest', () => {
-  const { wireFixture } = require('../../helpers/gh-cache');
-  const { _resetWaitTotal } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
   const slowed = wireFixture().readAnswerGoAheadSlowed; // delayMs 5000
   const read = (timeoutMs) => {
     _resetWaitTotal();
@@ -853,8 +851,6 @@ test('fractional monotonic time through the real runner: execFileSync only ever 
 // #6727: a refused read (the machine's read gate said no) throws out of the real --run reader like any
 // other failed read: the first one ends the call (exit 2), a later one is counted and polling continues.
 test('AC9.2 (AC9.4, wait-for): ci --run 7 counts a refused read in readFailures', async (t) => {
-  const { wireFixture } = require('../../helpers/gh-cache');
-  const { REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
   const refused = wireFixture().readAnswerRefused;
   const refusal = () => Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
   const reads = [

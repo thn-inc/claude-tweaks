@@ -4,7 +4,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const os = require('os');
 const path = require('path');
 
@@ -836,7 +836,6 @@ test('AC1.2: with the cache enabled a missing-commit 422 on the pulls read is he
 // #6727: a refused read (the machine's read gate said no) is a failed read: the CI source falls back with
 // the gate's text in its reason, and no gh call is made or retried.
 test('AC9.3 (AC9.4, ci-source): a refused read falls back with the refusal text and sends no gh call', async () => {
-  const { wireFixture } = require('../../helpers/gh-cache');
   const refused = wireFixture().readAnswerRefused;
   const refusal = Object.assign(new Error(refused.text), { code: 'GITHUB_READ_REFUSED', api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
   let asked = 0;

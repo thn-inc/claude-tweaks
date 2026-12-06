@@ -82,7 +82,7 @@ function parseArgs(argv) {
 // The one line naming an unserved field and the command that serves it.
 function remedy(kind, n, field) {
   if (kind === 'pr' && field === 'statusCheckRollup') return `field ${field} is not served by gh-read.js; use pr-checks.js --pr ${n}`;
-  return `field ${field} is not served by gh-read.js; use gh ${kind === 'pr' ? 'pr' : 'issue'} view ${n} --json ${field}`;
+  return `field ${field} is not served by gh-read.js; use gh ${kind} view ${n} --json ${field}`;
 }
 
 function rawText(field, value) {
