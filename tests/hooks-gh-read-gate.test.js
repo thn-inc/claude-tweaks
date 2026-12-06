@@ -76,7 +76,9 @@ test('AC15.2: readAnswerWatchRefused and a refused answer with no reason allow g
   }
 });
 
-test('AC15.3: a transport that throws allows the command', { skip: SKIP, timeout: 30000 }, async (t) => {
+// The thrown-transport case is in-process (tests/bin-lib/hooks/gh-read-gate.test.js): over the wire,
+// an unreadable line reaches the hook as NO_ANSWER.
+test('AC15.3: an unreadable answer from the agent allows the command', { skip: SKIP, timeout: 30000 }, async (t) => {
   const agent = await startAgentProcess({ dir: tempDir(), verdict: 'garbage' });
   t.after(() => agent.close());
   const { code, json } = await hook(agent, 'gh issue view 5');

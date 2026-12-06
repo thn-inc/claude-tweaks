@@ -262,8 +262,10 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
 //     agent through a detached child the hook does not wait for.
 //   - `refused` with reason `budget`: asking stops and the command is denied with the answer's text.
 //   - `go_ahead` with a delay: after the last ask the hook holds once, for the largest delay but never
-//     past `maxHoldMs` counted from the first ask (the asks' own round-trips count toward the ceiling,
-//     so the hook adds at most MAX_HOOK_HOLD_MS), then runs the command with the answers' notices.
+//     past `maxHoldMs` counted from the first ask, then runs the command with the answers' notices.
+//   - The asks' own round-trips count toward the ceiling: no ask after the first starts once
+//     `maxHoldMs` has passed (those reads run unasked and uncounted), so the hook adds at most
+//     maxHoldMs plus one ask (askSync's child is killed at 2000 + ackMs + answerMs, 7.2 s).
 // Fails OPEN: the block is the narrow case, and a wrong deny strands a session while a wrong allow
 // only makes the read GitHub would have served anyway. Any throw (the list, the client, the transport)
 // returns {}. Machine cost: with the gate off (CT_GITHUB_GATE=off) or no socket file, one env read and
@@ -290,7 +292,11 @@ function checkGhReadGate(ctx, deps = {}) {
     const startedAt = now();
     let delayMs = 0;
     const notices = [];
-    for (const read of reads) {
+    for (let i = 0; i < reads.length; i += 1) {
+      // The asks count toward the ceiling too: once maxHoldMs has passed, the remaining reads run
+      // unasked and uncounted. The first read is always asked.
+      if (i > 0 && now() - startedAt >= maxHoldMs) break;
+      const read = reads[i];
       const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail }));
       if (answer === agentAsk.NO_ANSWER) {
         agent.reportDetached({ url: read.url, api: read.api, reason: 'agent_no_answer', session });

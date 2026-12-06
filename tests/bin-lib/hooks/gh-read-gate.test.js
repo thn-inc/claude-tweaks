@@ -328,6 +328,16 @@ test('Ruling 5: the time the asks took counts toward maxHoldMs, and a hold is ne
   assert.deepEqual(spent.sleeps, []);
 });
 
+test('Ruling 5: once the asks have taken maxHoldMs, no further read is asked, the command runs and the hold is 0', () => {
+  // Every askSync advances the clock 30 ms; maxHoldMs 50 is passed after the second ask.
+  let t = 1000;
+  const agent = fakeAgent([() => { t += 30; return SLOWED; }, () => { t += 30; return SLOWED; }, () => { t += 30; return wire.readAnswerRefused; }]);
+  const { sleeps, deps } = gateDeps(agent, { maxHoldMs: 50, now: () => t });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6 && gh issue list'), deps), { notice: SLOWED.notice });
+  assert.equal(agent.asks.length, 2, 'the third read was not asked');
+  assert.deepEqual(sleeps, []);
+});
+
 test('Review Focus 1: a refusal on the second read denies; two slowed answers hold once at the larger delay with one notice', () => {
   const refusedSecond = fakeAgent([{ ...SLOWED, delayMs: 30 }, wire.readAnswerRefused]);
   const a = gateDeps(refusedSecond);

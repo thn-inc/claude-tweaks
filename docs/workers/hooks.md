@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 6cfb0a0c31ea0eeba8ed7405ce7cc1bed77f36962a4d2f313944752e73e75dd8
+Source: docs/hooks.md sha256 e89254fcad518b2540e55eaf20594c291ef07c2fcf63c492936378d0c3c9bff5
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -60,7 +60,7 @@ A short version written for workers. The long document is the source; follow the
 
 - `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"` denies.
 - Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call.
-- A hold never passes `MAX_HOOK_HOLD_MS`, counted from the first ask.
+- A hold never passes `MAX_HOOK_HOLD_MS`, counted from the first ask, and no ask after the first starts once it has passed.
 
 ## Writes from hooks
 

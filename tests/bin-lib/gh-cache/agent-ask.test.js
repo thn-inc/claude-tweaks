@@ -238,9 +238,18 @@ async function startNeverClosing(t) {
 test('Ruling 9: a report to a never-closing agent resolves within the bound', rt, async (t) => {
   const agent = await startNeverClosing(t);
   const transport = defaultTransport({ env: agent.env, platform: process.platform });
-  const t0 = Date.now();
-  assert.equal(await A.reportDirectRead(wire.directReadReport, { transport, answerMs: 300 }), undefined);
-  assert.ok(Date.now() - t0 < 3000, 'bounded');
+  // A recording timer: the report waits on it alone (the agent never closes), so firing it is what
+  // ends the wait, and it must have been armed with answerMs.
+  const armed = [];
+  let fire = null;
+  const timer = (ms) => { armed.push(ms); return new Promise((resolve) => { fire = resolve; }); };
+  let settled = false;
+  const done = A.reportDirectRead(wire.directReadReport, { transport, answerMs: 300, timer }).then((v) => { settled = true; return v; });
+  for (let i = 0; i < 150 && !agent.received.join('').includes('\n'); i += 1) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(armed, [300]);
+  assert.equal(settled, false, 'the report still waits on a never-closing agent until the timer fires');
+  fire();
+  assert.equal(await done, undefined);
   assert.equal(agent.received.join('').trim(), JSON.stringify(wire.directReadReport));
 });
 
