@@ -23,9 +23,11 @@
   - prose that names the command without telling the session to run it (describes another step, an error message, a quoted output signature) → `kept: names, does not run`;
   - a watch command (`gh pr checks --watch`) → `kept: watch`;
   - a field outside `SERVED_FIELDS` (comments, reviews, files, commits, `statusCheckRollup`, …), a bare call with no `--json` (its default view prints comments), a filter that is more than one field, `gh pr checks --required` → `kept: unserved`; a call mixing served and unserved fields is kept whole;
-  - otherwise swap → `swapped`, or `swapped, fresh` when inside the same numbered step or fenced block the text first writes to that same issue/PR (edit, label change, comment, push) and then reads it.
+  - a call with no number argument (`gh issue view --json labels`) whose fields are served takes the record number the step already names, written in as `{n}`; where the step names no record, the line is `kept: unserved`;
+  - a `gh pr checks` call carrying `--repo`/`-R` → `kept: unserved` (`pr-checks.js` has no `--repo`; Planning Decisions);
+  - otherwise swap → `swapped`, or `swapped, fresh` when inside the same numbered step or fenced block the text first writes to that same issue/PR (edit, label change, comment, push) and then reads it. `swapped, fresh` applies to `gh-read.js` lines only: a `pr-checks.js` read after a write is `swapped` (`pr-checks.js` has no `--fresh`; Planning Decisions).
 - **Swap rules:** `gh issue view {n} --json {fields}` → `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json {fields}`; `gh pr view {n} --json {fields}` → `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" pr {n} --json {fields}`; a `--repo`/`-R` value is carried over as `--repo`; a one-field filter becomes `--raw` (`--json body -q .body` → `--raw body`, `--json headRefOid -q .headRefOid` → `--raw headRefOid`, `--json labels -q '.labels[].name'` → `--raw labels`); no swapped line gains a `jq` or `node -e` step and no `gh-read.js` line carries `-q`/`--jq`; `swapped, fresh` appends `--fresh`. `gh pr checks {n}` → `node "${CLAUDE_PLUGIN_ROOT}/bin/pr-checks.js" --pr {n}`, and the step's text is rewritten by the spec's table: it names `green`, `red` (failing checks in `failing`), `inherited-red` where it read base failures, `pending`, `no-ci`, and `read-failed`/`gh-absent` for a failed read — each mapped to what the step already did for that outcome. A subagent prompt that tells the agent to run one of the commands is swapped the same way, with the plugin root written out as the dispatching skill already writes it for its other commands.
-- Edit in place: change only the command text on a swapped line (and, for `pr checks`, that step's outcome wording). Don't reformat adjacent prose.
+- Edit in place: change only the command text on a swapped line (and, for `pr checks`, that step's outcome wording). Don't reformat adjacent prose. **One exception (Planning Decisions, Reading B):** a swapped scripted read whose existing failure branch (`|| …`, or `2>/dev/null` on the call) would also catch exit 4 drops `2>/dev/null` on that call and gains an exit-4 branch ahead of the existing fallback — e.g. `STATE=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$DEP" --raw state) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; STATE=OPEN; …existing… }` — so a refused read stops with its stderr visible while exit 1 keeps the existing fallback. Known lines at plan time: `plugin/skills/dispatch/queue-pull-script.md:167`, `plugin/skills/backlog/refine-mode.md:399`; check every swapped line with a `||` or `2>/dev/null` for the same shape.
 - Rail: `RAIL_BYTES` = 52,500 B (`plugin/bin/lib/skill-audit/budgets.js`), checked by `tests/bin-lib/skill-audit/context-cost.test.js` per file and per composed bundle. Plan-time sizes within 10% of the rail: `_shared/github-pr-scan.md` 52,426 (pr-scan bundle), `dispatch/queue-pull-script.md` 52,483, `test/verification.md` 52,500, `tidy/step-6-auto.md` 52,476, `tidy/scan-procedures.md` 51,615, `_shared/issue-claims.md` 50,974 (claims bundle), `wrap-up/cleanup-procedures-execution.md` 49,253, `release/execute.md` 48,155, `wrap-up/verification-brief-parent-gate.md` 47,580; Composed bundles (plan-audit headroom): `pr-scan` 52,487 B (13 B headroom — `_shared/github-pr-scan.md` swaps must be offset by cuts in that file), `merge` 52,456 B (44 B — `_shared/pr-checklist-refresh.md` composes into it), `claims` 50,512 B. A swap adds ~35 B per line. Remedy, named up front: cut provenance narrative from the same file (`docs/skill-authoring.md` "Instruction-prose diet") to fit; never move a section into a "read X now" split, never fence a raw file.
 - Commit tests only where the task asks for them or the repo already keeps tests for this kind of change, sized like the neighboring test files; scratch checks stay scratch. Touch only what the task requires — a pre-existing bug you notice is a follow-up to report, not a fix to fold in, unless the task cannot work without it. Don't reformat or "improve" adjacent code; edit in place rather than rewrite when the result is the same.
 - Governing skill `skill-prose-conformance-tests` (applies to the test file), quoted verbatim:
@@ -76,11 +78,11 @@ Waived AC11.1: the whole suite on the pull request's CI is read by the pipeline'
     - `kept reason "{reason}" is not in the closed list — add a reason to \`github-read-text-inventory.md\`'s closed list`
     - `merge step is valid only in the five merge-path files`
     - `an occurrence in a merge-path file must be kept: merge step`
-    - `swapped, fresh row lacks --fresh`
+    - `swapped, fresh row lacks --fresh` (a `swapped, fresh` row on a `pr-checks.js` line is itself a violation: `swapped, fresh applies to gh-read.js lines only`)
     - `swapped row's line names neither gh-read.js nor pr-checks.js`
     - `gh-read.js {kind} asks for unserved field {field}` (fields from `--json a,b` and `--raw f`; a token containing `{` is a placeholder and skipped; kind from `gh-read.js" issue|pr`)
     - `gh-read.js line carries -q/--jq`
-    - `rewritten pr checks step does not name {state}` — for a `swapped`/`swapped, fresh` row whose line names `pr-checks.js`, each of `READ_STATES` must appear backticked in the section from the nearest preceding markdown heading to the next one.
+    - `rewritten pr checks step does not name {state}` — for a `swapped` row whose line names `pr-checks.js`, each of `READ_STATES` must appear backticked in the **clause holding the call**: the text from the `pr-checks.js` call to the first `; `, `. ` (period then space) or end of line after it. (A heading-to-heading section is not enough: `dispatch/resume-confirmation.md:44` already carries `pending`, `red` and `read-failed` from an unrelated ready-run clause later on the same line.)
     - `inventory is missing` (`{INVENTORY_PATH}: ` prefix) when the file does not exist.
 
 - [ ] **Step 1: Write the synthetic-input tests** in `tests/skill-text-github-reads.test.js`, each building a `files` Map and an `inventory` string by hand and calling `violations({files, inventory, served: {issue:['number','body','labels'], pr:['headRefOid','state']}})`:
@@ -90,7 +92,7 @@ Waived AC11.1: the whole suite on the pull request's CI is read by the pipeline'
   - `AC5.1: an unserved field on a gh-read.js line fails` — `--json number,comments` → `gh-read.js issue asks for unserved field comments`; `--raw headRefOid` on `pr` → `[]`; `--json {fields}` → `[]`.
   - `AC6.1: a swapped, fresh row without --fresh fails` → `swapped, fresh row lacks --fresh`.
   - `AC7.1: a gh-read.js line with -q fails` → `gh-read.js line carries -q/--jq`.
-  - `AC8.1/AC8.2: a rewritten pr checks step names green, red, pending and read-failed` — a section naming all four → `[]`; the same section with `pending` removed → `rewritten pr checks step does not name pending` and only that state.
+  - `AC8.1/AC8.2: a rewritten pr checks step names green, red, pending and read-failed` — a clause naming all four → `[]`; the same clause with `pending` removed → `rewritten pr checks step does not name pending` and only that state; a line whose call clause ends at `; ` and whose four states all sit after it → all four messages (the resume-confirmation shape).
   - Review Focus: `mixed line`, `continuation`, `duplicate text`, `escaped pipe`, `repo flag` (Review Focus items 1-5) — each a minimal pair: the compliant input → `[]`, the broken twin → its one named message.
   - Every control first asserts `assert.notEqual(mutated, original)` and matches its violation by its own message body.
 
@@ -141,6 +143,7 @@ git commit -m "Add the GitHub-read inventory checker and its conformance test (#
 - Modify: `plugin/skills/_shared/pr-run-comments.md` (4 occurrence lines)
 - Modify: `plugin/skills/_shared/scratch-worktree.md` (3 occurrence lines)
 - Create: `docs/reference/github-read-text-inventory.md`
+- Modify: `tests/skill-text-github-reads.test.js` (Step 0's AC10.1 test)
 
 **Interfaces:**
 - Consumes: `tests/helpers/github-read-inventory.js` (Task 1) — `violations`, `loadCorpus`, `findOccurrences`.
@@ -255,6 +258,7 @@ git commit -m "Swap accept, assess-agent-autonomy, backlog, build, capture, chal
 **Review risk:** high
 
 **Files:**
+- Modify: `tests/skill-text-github-reads.test.js` (Step 0's AC3.1 test)
 - Modify: `plugin/skills/dispatch/close-out-confirmation.md` (2 occurrence lines)
 - Read (merge-path, never modified): `plugin/skills/dispatch/close-out-update.md`
 - Read (merge-path, never modified): `plugin/skills/dispatch/close-out.md`
