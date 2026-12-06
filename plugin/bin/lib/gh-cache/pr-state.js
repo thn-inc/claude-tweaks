@@ -170,4 +170,4 @@ function readHeadRunsRest({ getter, run, sha, repo }) {
   });
 }
 
-module.exports = { splitRepo, readPullRest, readRollupRest, readHeadRunsRest };
+module.exports = { splitRepo, repoBase, readPullRest, readRollupRest, readHeadRunsRest };
