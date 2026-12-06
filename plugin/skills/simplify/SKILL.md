@@ -67,6 +67,7 @@ Invoke the `code-simplifier:code-simplifier` subagent on the scoped files. Follo
 ```
 SCOPE (required):
 - Files to simplify: {space-separated relative paths from Step 1}
+- Read every listed file (or, under a diff-range scope, its hunks) before replying; a `READ` line that says the file was not read fails this dispatch.
 - Constraints: preserve all behavior; never expand scope beyond the listed files; never replace a literal expected value in a test assertion with the production constant or function it checks (a test-local constant is fine). Do not run `git commit`, `git merge`, `git push`, or any other git mutation — edit the working tree only and return control; the caller commits (Step 4's "Note on committing").
 
 OUTPUT FORMAT (required):
