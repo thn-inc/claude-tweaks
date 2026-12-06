@@ -421,30 +421,59 @@ perShell('hooks.sh AC8.1: no node: every event but session-start is silent', (sh
   }
 });
 
-const HOOKS_JSON_ROWS = [
-  ['SessionStart', null, 'session-start'],
-  ['UserPromptSubmit', null, 'user-prompt-submit'],
-  ['SessionEnd', null, 'session-end'],
-  ['PreCompact', null, 'pre-compact'],
+// Event/matcher pairs, in file order: pinned before and after the exec-form flip
+// so a dropped or reordered matcher still fails.
+const HOOKS_JSON_MATCHERS = [
+  ['SessionStart', null],
+  ['UserPromptSubmit', null],
+  ['SessionEnd', null],
+  ['PreCompact', null],
   ...['Bash', 'Edit', 'Write', 'NotebookEdit', 'ExitWorktree', 'AskUserQuestion', 'Agent', 'Task']
-    .map((m) => ['PreToolUse', m, 'pre-tool-use']),
+    .map((m) => ['PreToolUse', m]),
   ...['Bash', 'Write', 'Skill', 'AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
-    .map((m) => ['PostToolUse', m, 'post-tool-use']),
-  ['PostToolUseFailure', 'Bash', 'post-tool-use-failure'],
-  ['SubagentStop', null, 'subagent-stop'],
-].map(([event, matcher, verb]) => [event, matcher, `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verb}`, ['command', 'type']]);
+    .map((m) => ['PostToolUse', m]),
+  ['PostToolUseFailure', 'Bash'],
+  ['SubagentStop', null],
+];
 
-test('hooks.sh AC1.1: every hooks.json registration is the launcher form with its old event verb', () => {
-  const json = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin', 'hooks', 'hooks.json'), 'utf8'));
-  const rows = [];
+// Only these events keep the sh launcher; every other event, future ones included, is exec form.
+const SESSION_EVENTS = ['SessionStart', 'SessionEnd', 'PreCompact'];
+const verbOf = (event) => event.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+
+function assertRegistrationForm(json) {
   for (const [event, groups] of Object.entries(json.hooks)) {
     for (const group of groups) {
       assert.equal(group.hooks.length, 1, `${event}/${group.matcher}: one hook per group`);
       const [hook] = group.hooks;
-      rows.push([event, group.matcher === undefined ? null : group.matcher, hook.command, Object.keys(hook).sort()]);
+      const expected = SESSION_EVENTS.includes(event)
+        ? { type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verbOf(event)}` }
+        : { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', verbOf(event)] };
+      assert.deepEqual(hook, expected, `${event}/${group.matcher}`);
     }
   }
-  assert.deepEqual(rows, HOOKS_JSON_ROWS);
+}
+
+const readHooksJson = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin', 'hooks', 'hooks.json'), 'utf8'));
+
+test('AC1.1 AC1.2 AC1.3: hooks.json registration form is keyed by event', () => {
+  const json = readHooksJson();
+  const pairs = [];
+  for (const [event, groups] of Object.entries(json.hooks)) {
+    for (const group of groups) pairs.push([event, group.matcher === undefined ? null : group.matcher]);
+  }
+  assert.deepEqual(pairs, HOOKS_JSON_MATCHERS);
+  assertRegistrationForm(json);
+});
+
+test('AC1.4: turning one per-call registration back to shell form fails the form check', () => {
+  const json = readHooksJson();
+  json.hooks.PreToolUse[0].hooks[0] = { type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" pre-tool-use' };
+  assert.throws(() => assertRegistrationForm(json), assert.AssertionError);
+});
+
+test('Review Focus 5: an unknown event is classified as exec form', () => {
+  assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', 'permission-denied'] }] }] } });
+  assert.throws(() => assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" permission-denied' }] }] } }), assert.AssertionError);
 });
 
 // AC10.1: session-start saves process.execPath where the launcher's second
