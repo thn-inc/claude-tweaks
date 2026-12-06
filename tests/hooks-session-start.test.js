@@ -418,6 +418,49 @@ test('worktree-always nudge appears when policy is on and session is not yet iso
   assert.match(ctx, /Adopt-or-create/);
 });
 
+// --- #6700: off-PATH node warning (hooks.sh exports CLAUDE_TWEAKS_NODE_OFF_PATH=1) ---
+
+const offPathRun = (project, value) => runSessionStart({
+  input: {}, runDir: null, runState: null, cwd: project,
+  env: { ...process.env, CLAUDE_TWEAKS_NODE_OFF_PATH: value },
+});
+
+test('AC5.1: CLAUDE_TWEAKS_NODE_OFF_PATH=1 adds the off-PATH warning', async () => {
+  const out = await offPathRun(tmpProject(), '1');
+  const ctx = out.json.hookSpecificOutput.additionalContext;
+  assert.ok(ctx.includes(sessionStart.NODE_OFF_PATH_WARNING));
+  assert.match(sessionStart.NODE_OFF_PATH_WARNING, /not on the PATH this session started with/);
+  assert.match(sessionStart.NODE_OFF_PATH_WARNING, /per-tool-call/);
+  assert.match(sessionStart.NODE_OFF_PATH_WARNING, /command -v node/);
+});
+
+test('AC5.2 AC5.3: no off-PATH warning without the variable, or with 0 or empty', async () => {
+  const unset = { ...process.env };
+  delete unset.CLAUDE_TWEAKS_NODE_OFF_PATH;
+  const outs = [
+    await runSessionStart({ input: {}, runDir: null, runState: null, cwd: tmpProject(), env: unset }),
+    await offPathRun(tmpProject(), '0'),
+    await offPathRun(tmpProject(), ''),
+  ];
+  for (const out of outs) {
+    assert.ok(!out.json.hookSpecificOutput.additionalContext.includes(sessionStart.NODE_OFF_PATH_WARNING));
+  }
+});
+
+test('AC5.1: a worktree-always project adds the stop-editing sentence', async () => {
+  const on = gitProject();
+  withPolicy(on, 'worktree-always: true\n');
+  const outOn = await offPathRun(on, '1');
+  assert.ok(outOn.json.hookSpecificOutput.additionalContext.includes(sessionStart.NODE_OFF_PATH_STOP_EDITS));
+
+  const off = gitProject();
+  withPolicy(off, 'worktree-always: false\n');
+  const outOff = await offPathRun(off, '1');
+  const ctxOff = outOff.json.hookSpecificOutput.additionalContext;
+  assert.ok(ctxOff.includes(sessionStart.NODE_OFF_PATH_WARNING));
+  assert.ok(!ctxOff.includes(sessionStart.NODE_OFF_PATH_STOP_EDITS));
+});
+
 // --- #137: resolved-build line, complementing (not replacing) the routine preamble ---
 
 function tmpPluginRoot(version) {

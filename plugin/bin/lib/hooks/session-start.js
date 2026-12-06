@@ -42,6 +42,9 @@ function advisoryBanner(header, lines, trailer) {
 // whose whole point is to report what it did).
 const FAST_CHECKS = ['mirror', 'red-tip', 'console'];
 
+const NODE_OFF_PATH_WARNING = 'claude-tweaks: node is not on the PATH this session started with — the launcher found one elsewhere for the session hooks only. Every per-tool-call claude-tweaks guard (the write gate, the commit and push checks, the worktree-always guard, run event logging) is off for this session. Tell the user this in your next reply. The fix is to quit and restart Claude Code from a shell where `command -v node` prints a path.';
+const NODE_OFF_PATH_STOP_EDITS = 'claude-tweaks: this project sets worktree-always, and its guard is off this session — stop making repository edits until Claude Code is restarted from a shell where node resolves.';
+
 // #137: complements (never replaces) the seven-copy routine preamble
 // paragraph (skills/_shared/routine-template-schema.md) that reports the
 // resolved build in a routine firing's own *output* -- readable back from a
@@ -500,6 +503,7 @@ async function run(ctx) {
       });
     }
   } catch { /* best-effort */ }
+  let worktreeAlwaysOn = false;
   try {
     // Cheap fs-only pre-check: if no policy.yml exists anywhere in the
     // ancestor chain, there is definitely nothing to enforce — skip forking
@@ -511,6 +515,7 @@ async function run(ctx) {
       const { repoRoot, isLinkedWorktree } = wtDetect.repoInfo(ctx.cwd, {}, { env });
       if (repoRoot) {
         const { on, matchedKey } = policy.resolveWorktreeAlways(repoRoot);
+        worktreeAlwaysOn = on;
         parts.push(
           `claude-tweaks: worktree-always: ${on ? 'ON' : 'OFF'} (${matchedKey ? `matched key: ${matchedKey}` : 'no key'})`,
         );
@@ -570,8 +575,14 @@ async function run(ctx) {
       }
     }
   } catch { /* best-effort */ }
+  // #6700: hooks.sh exports this when it found node off the session's PATH, so the
+  // per-tool-call hooks (exec-form, plain `node`) cannot run this session.
+  if (env.CLAUDE_TWEAKS_NODE_OFF_PATH === '1') {
+    parts.push(NODE_OFF_PATH_WARNING);
+    if (worktreeAlwaysOn) parts.push(NODE_OFF_PATH_STOP_EDITS);
+  }
   if (!parts.length) return {};
   return { json: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } } };
 }
 
-module.exports = { run, FAST_CHECKS, resolveBuildLine, saveNodePath };
+module.exports = { run, FAST_CHECKS, resolveBuildLine, saveNodePath, NODE_OFF_PATH_WARNING, NODE_OFF_PATH_STOP_EDITS };
