@@ -63,20 +63,62 @@ function parseCovers(content) {
   } else if (rest.startsWith('[')) {
     if (!rest.endsWith(']')) return { status: 'unparseable', reason: 'covers: inline list is not closed' };
     const inner = rest.slice(1, -1);
-    entries = inner.trim() === '' ? [] : inner.split(',').map((e) => e.trim());
+    entries = inner.trim() === '' ? [] : splitInline(inner);
   } else {
     return { status: 'unparseable', reason: 'covers: is not a list' };
   }
   if (entries.length === 0) return { status: 'unparseable', reason: 'covers: is an empty list' };
-  const globs = entries.map(unquote);
-  if (globs.some((g) => g === '')) return { status: 'unparseable', reason: 'covers: has an empty entry' };
+  const globs = [];
+  for (const entry of entries) {
+    const g = unquote(entry);
+    if (g.reason) return { status: 'unparseable', reason: g.reason };
+    if (g.glob === '') return { status: 'unparseable', reason: 'covers: has an empty entry' };
+    globs.push(g.glob);
+  }
   return { status: 'ok', globs };
 }
 
+// An inline list's entries, split at each comma outside quotes, so a quoted
+// comma stays in its entry and is refused there as a comma, never split into
+// two halves that each match nothing.
+function splitInline(inner) {
+  const entries = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (quote !== null) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === ',') { entries.push(inner.slice(start, i).trim()); start = i + 1; }
+  }
+  entries.push(inner.slice(start).trim());
+  return entries;
+}
+
+// One entry -> { glob } or { reason }. An entry no glob could match is refused
+// rather than kept (#6749 final review I2): one that still starts or ends with a
+// quote once unquoted, one holding an unquoted YAML ` #` comment, and one using
+// `{`, `}` or `,` (a brace form globToRegExp has no grammar for). Kept, each
+// would match nothing and drop its file silently: neither matched nor uncovered.
+const QUOTE_REASON = 'covers: an entry has an unclosed or stray quote';
+const COMMENT_REASON = 'covers: an entry holds a # comment, which covers: does not read';
+const BRACE_REASON = 'covers: an entry uses {, } or a comma, which covers: globs do not support';
+
 function unquote(entry) {
   const q = entry[0];
-  if (entry.length >= 2 && (q === '"' || q === "'") && entry.endsWith(q)) return entry.slice(1, -1).trim();
-  return entry;
+  let glob = entry;
+  if (q === '"' || q === "'") {
+    const close = entry.indexOf(q, 1);
+    if (close === -1) return { reason: QUOTE_REASON };
+    const after = entry.slice(close + 1);
+    if (after !== '') return { reason: /^[ \t]+#/.test(after) ? COMMENT_REASON : QUOTE_REASON };
+    glob = entry.slice(1, close).trim();
+  } else {
+    if (/(?:^|[ \t])#/.test(entry)) return { reason: COMMENT_REASON };
+    if (entry.endsWith('"') || entry.endsWith("'")) return { reason: QUOTE_REASON };
+  }
+  if (/[{},]/.test(glob)) return { reason: BRACE_REASON };
+  return { glob };
 }
 
 // -> { bytes, lines, longestLine, delivery }. `bytes` is the raw buffer length;
@@ -105,9 +147,45 @@ function hasBoundedStem(lowerText, stem) {
   }
 }
 
-// text, changed repo-relative POSIX paths -> the frontmatter range, the leaf
-// sections naming a changed file, the full heading outline, and the long lines
-// a Read of those ranges would truncate. Line numbers are 1-based, inclusive.
+// Names that say which framework or source root a file sits in, not which
+// surface it is: route-file stems (SvelteKit, Next, Nuxt, Remix, Astro, Deno
+// and Rust module entry points) and the source roots those files sit directly
+// under. Probing one would match every section that mentions the convention
+// (#6749 final review I1: `src/routes/checkout/+page.svelte` matched a Cart
+// section that cited `+page.svelte`, and never Checkout).
+const GENERIC_NAMES = new Set([
+  '+page', '+layout', '+server', '+error', 'page', 'layout', 'index', 'route', 'default', 'loading',
+  'error', 'template', '_app', '_layout', '_document', 'main', 'mod',
+  'src', 'app', 'lib', 'routes', 'pages', 'components',
+]);
+
+// Generic: in GENERIC_NAMES (whole, or up to its first '.', so `+page.server`
+// is `+page`'s), or two characters or fewer.
+function isGenericName(name) {
+  const lower = name.toLowerCase();
+  return lower.length <= 2 || GENERIC_NAMES.has(lower) || GENERIC_NAMES.has(lower.split('.')[0]);
+}
+
+// The word a changed path is probed by: its basename stem, or — when the stem
+// is generic — the nearest ancestor directory that is not, skipping route-group
+// `(…)` and dynamic `[…]` segments. null when no such name exists (the path
+// probe alone then applies). Lowercased: stems compare case-insensitively.
+function stemProbe(rel) {
+  const { dir, name } = path.posix.parse(rel);
+  if (!isGenericName(name)) return name.toLowerCase();
+  const segments = dir === '' ? [] : dir.split('/');
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i];
+    const wrapped = (seg.startsWith('(') && seg.endsWith(')')) || (seg.startsWith('[') && seg.endsWith(']'));
+    if (!wrapped && !isGenericName(seg)) return seg.toLowerCase();
+  }
+  return null;
+}
+
+// text, changed repo-relative POSIX paths -> the frontmatter range, the
+// sections naming a changed file (each running through its subsections), the
+// full heading outline, and the long lines a Read of those ranges would
+// truncate. Line numbers are 1-based, inclusive.
 function excerptOf(text, changedRel) {
   // A blank entry's empty path and stem would match every section.
   const rels = changedRel.filter((rel) => rel.trim() !== '');
@@ -126,16 +204,35 @@ function excerptOf(text, changedRel) {
     outline.push({ level: m[1].length, heading: m[2].trim(), start: n, end: count });
   }
 
-  const probes = rels.map((rel) => ({ rel, stem: path.posix.parse(rel).name.toLowerCase() }));
+  // Each heading's subtree end: the line before the next heading of the same or
+  // a shallower level, else the last line. One pass with a stack.
+  const subtreeEnd = outline.map(() => count);
+  const open = [];
+  outline.forEach((h, i) => {
+    while (open.length && outline[open[open.length - 1]].level >= h.level) subtreeEnd[open.pop()] = h.start - 1;
+    open.push(i);
+  });
+
+  // A heading is matched by its own lines (heading to next heading); its range
+  // then runs through its subtree. A matched heading inside the last range sent
+  // is a descendant of it: subtrees nest or are disjoint. It folds into that
+  // range, adding its changed files, so no line is sent twice.
+  const probes = rels.map((rel) => ({ rel, stem: stemProbe(rel) }));
   const sections = [];
-  for (const { heading, start, end } of outline) {
+  outline.forEach(({ heading, start, end }, i) => {
     const body = lines.slice(start - 1, end).join('\n');
     const lower = body.toLowerCase();
     const matchedBy = probes
-      .filter(({ rel, stem }) => body.includes(rel) || hasBoundedStem(lower, stem))
+      .filter(({ rel, stem }) => body.includes(rel) || (stem !== null && hasBoundedStem(lower, stem)))
       .map(({ rel }) => rel);
-    if (matchedBy.length) sections.push({ heading, start, end, matchedBy });
-  }
+    if (!matchedBy.length) return;
+    const last = sections[sections.length - 1];
+    if (last && start <= last.end) {
+      for (const rel of matchedBy) if (!last.matchedBy.includes(rel)) last.matchedBy.push(rel);
+    } else {
+      sections.push({ heading, start, end: subtreeEnd[i], matchedBy });
+    }
+  });
 
   const longLines = [];
   const ranges = [...(frontmatter ? [frontmatter] : []), ...sections.map((s) => [s.start, s.end])];
@@ -207,7 +304,7 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
     } catch (err) {
       return fail(errorReason(err));
     }
-    return { text: buf.toString('utf8'), bytes: buf.length };
+    return { text: buf.toString('utf8'), bytes: buf.length, real: leaf.path };
   }
 
   function partOf(role, abs, rel, { text, bytes }, extra = {}) {
@@ -219,11 +316,12 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
 
   // The first candidate that reads; one that exists but will not read is
   // recorded as unreadable on the way past.
+  let designReal = null;
   for (const candidate of DESIGN_MD_CANDIDATES) {
     const abs = path.join(rootAbs, candidate);
     const rel = relativeDisplayId(rootAbs, abs);
     const read = readInside('design', abs, rel);
-    if (read) { parts.push(partOf('design', abs, rel, read)); break; }
+    if (read) { parts.push(partOf('design', abs, rel, read)); designReal = read.real; break; }
   }
 
   const sidecarAbs = path.join(rootAbs, SIDECAR_REL);
@@ -236,8 +334,12 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
     const dirAbs = path.join(rootAbs, decisionsDir); // root-relative, as the policy key is
     const names = listDecisionsDir(dirAbs, rootReal, fsImpl, dirInfo);
     for (const name of names) {
-      dirInfo.scanned += 1;
       const abs = path.join(dirAbs, name);
+      // The DESIGN.md part itself (`design-decisions-dir: docs/design` holds
+      // docs/design/DESIGN.md) is no scoped file: skipped, and not counted.
+      const leaf = designReal === null ? null : resolveLeaf(abs, { fsImpl });
+      if (leaf && leaf.state === 'resolved' && leaf.path === designReal) continue;
+      dirInfo.scanned += 1;
       const rel = relativeDisplayId(rootAbs, abs);
       const read = readInside('scoped', abs, rel);
       if (!read) continue;

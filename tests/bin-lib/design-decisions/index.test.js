@@ -131,10 +131,8 @@ test('AC3.1: a 300 KB DESIGN.md is excerpts with frontmatter, every matching sec
   assert.strictEqual(part.delivery, 'excerpts');
   assert.deepStrictEqual(part.excerpt, {
     frontmatter: [1, 4],
-    sections: [
-      { heading: 'Checkout', start: checkoutStart, end: checkoutStart + 2, matchedBy: changed },
-      { heading: 'Buttons', start: buttonsStart, end: buttonsStart + 1, matchedBy: ['src/lib/checkout.svelte'] },
-    ],
+    // Checkout's range runs through its Buttons subsection, which matches too and folds into it.
+    sections: [{ heading: 'Checkout', start: checkoutStart, end: buttonsStart + 1, matchedBy: changed }],
     outline,
     longLines: [],
   });
@@ -365,7 +363,7 @@ test('CRLF file measures as its LF text', () => {
   assert.strictEqual(mCrlf.bytes, mLf.bytes + 7);
   assert.deepStrictEqual(dd.excerptOf(crlf, ['src/checkout.svelte']), dd.excerptOf(lf, ['src/checkout.svelte']));
   assert.deepStrictEqual(dd.excerptOf(lf, ['src/checkout.svelte']).sections,
-    [{ heading: 'Checkout', start: 4, end: 5, matchedBy: ['src/checkout.svelte'] }]);
+    [{ heading: 'Checkout', start: 4, end: 7, matchedBy: ['src/checkout.svelte'] }]); // through its `## Other` child
   assert.deepStrictEqual(dd.parseCovers(crlf), { status: 'ok', globs: ['a/**'] });
 });
 
@@ -390,8 +388,60 @@ test('section matching: path substring is case-sensitive; the stem is lowercased
 test('longLines: only lines in the frontmatter or a matched section, ascending', () => {
   const long = 'z'.repeat(READ_LINE_CHAR_CAP + 1);
   const atCap = 'z'.repeat(READ_LINE_CHAR_CAP);
-  const text = ['---', long, '---', '# Matched', 'a.svelte', atCap, long, '# Unmatched', long].join('\n') + '\n';
-  assert.deepStrictEqual(dd.excerptOf(text, ['src/a.svelte']).longLines, [2, 7]);
+  const text = ['---', long, '---', '# Matched', 'alpha.svelte', atCap, long, '# Unmatched', long].join('\n') + '\n';
+  assert.deepStrictEqual(dd.excerptOf(text, ['src/alpha.svelte']).longLines, [2, 7]);
+});
+
+// #6749 (final review I1): a route file's stem is the framework's, not the surface's.
+function routeDesign() {
+  return [
+    '# Design', 'intro',
+    '## Checkout', 'Payment form layout.',
+    '### Buttons', 'Primary buttons are blue.',
+    '## Cart', 'Cart rows follow the +page.svelte conventions.',
+  ].join('\n') + '\n';
+}
+
+test('AC2 route path: a +page stem probes its directory, so Checkout and its Buttons are sent and Cart is not', () => {
+  const pad = ['## Pad', ...Array(READ_LINE_CAP).fill('filler line')].join('\n') + '\n';
+  const root = makeRoot({ 'DESIGN.md': routeDesign() + pad });
+  const changed = 'src/routes/checkout/+page.svelte';
+  const [part] = dd.resolveDecisionsLayer({ root, changedFiles: [changed], decisionsDir: null }).parts;
+  assert.strictEqual(part.delivery, 'excerpts');
+  assert.deepStrictEqual(part.excerpt.sections, [{ heading: 'Checkout', start: 3, end: 6, matchedBy: [changed] }]);
+  // Every generic stem form, and a multi-dot one, probes the same directory.
+  for (const rel of ['src/routes/checkout/+page.server.ts', 'app/checkout/page.tsx', 'pages/checkout/index.vue', 'src/routes/checkout/+layout.svelte']) {
+    assert.deepStrictEqual(dd.excerptOf(routeDesign(), [rel]).sections.map((s) => s.heading), ['Checkout'], rel);
+  }
+});
+
+test('I1: route-group (…) and dynamic […] segments are skipped on the way to the nearest named directory', () => {
+  const text = ['# Product', 'Product cards.', '# Shop', 'The shop group.', '# Slug', 'Slug pages.'].join('\n') + '\n';
+  const ex = dd.excerptOf(text, ['src/routes/product/(shop)/[slug]/+page.svelte']);
+  assert.deepStrictEqual(ex.sections.map((s) => s.heading), ['Product']);
+  // A generic stem with no named directory above it probes by its path alone.
+  assert.deepStrictEqual(dd.excerptOf('# Index\nindex page\n# Routes\nroutes\n', ['src/routes/+page.svelte']).sections, []);
+});
+
+test('I1: a stem of two characters or fewer probes its directory; a three-character stem is still probed', () => {
+  const text = ['# AB', 'The ab widget.', '# Checkout', 'Checkout rules.', '# Nav', 'Nav rules.'].join('\n') + '\n';
+  assert.deepStrictEqual(dd.excerptOf(text, ['src/checkout/ab.svelte']).sections.map((s) => s.heading), ['Checkout']);
+  assert.deepStrictEqual(dd.excerptOf(text, ['src/other/nav.svelte']).sections.map((s) => s.heading), ['Nav']);
+});
+
+test('I1: a matched heading pulls in its descendant sections; a matching descendant folds into it', () => {
+  const text = [
+    '# Top', 'intro',
+    '## Checkout', 'checkout rules',
+    '### Buttons', 'blue',
+    '#### Sizes', 'large',
+    '### Links', 'links are underlined',
+    '## Cart', 'rows',
+  ].join('\n') + '\n';
+  const ex = dd.excerptOf(text, ['src/checkout.svelte', 'src/links.svelte']);
+  assert.deepStrictEqual(ex.sections, [{ heading: 'Checkout', start: 3, end: 10, matchedBy: ['src/checkout.svelte', 'src/links.svelte'] }]);
+  // A last section's subtree runs to the end of the file.
+  assert.deepStrictEqual(dd.excerptOf(text, ['src/cart.svelte']).sections, [{ heading: 'Cart', start: 11, end: 12, matchedBy: ['src/cart.svelte'] }]);
 });
 
 // ── Changed files
@@ -456,4 +506,59 @@ test('parseCovers: inline, block, scalar, empty, duplicate key, no frontmatter',
   assert.deepStrictEqual(dd.parseCovers(fm('covers: [a]\ncovers: [b]')), { status: 'unparseable', reason: 'covers: appears more than once' });
   assert.deepStrictEqual(dd.parseCovers('# No frontmatter\ncovers: [a]\n'), { status: 'missing', reason: 'no frontmatter' });
   assert.deepStrictEqual(dd.parseCovers(fm('title: x')), { status: 'missing', reason: 'no covers: key' });
+});
+
+// #6749 (final review I2): an entry no glob can match is uncovered — never in parts, never absent.
+function coversLayer(files) {
+  const root = makeRoot(Object.fromEntries(Object.entries(files).map(([name, body]) => [`${DECISIONS}/${name}`, `---\n${body}\n---\n# D\n`])));
+  return dd.resolveDecisionsLayer({ root, changedFiles: ['src/routes/checkout/+page.svelte'], decisionsDir: DECISIONS });
+}
+
+test('I2: an entry still starting or ending with a quote after unquoting is uncovered', () => {
+  const reason = 'covers: an entry has an unclosed or stray quote';
+  const layer = coversLayer({
+    'a.md': 'covers:\n  - "src/routes/checkout/**',
+    'b.md': 'covers:\n  - src/routes/checkout/**"',
+    'c.md': 'covers: ["src/routes/checkout/**]',
+    'd.md': 'covers:\n  - "src/routes/checkout/**"x',
+  });
+  assert.deepStrictEqual(layer.uncovered, ['a.md', 'b.md', 'c.md', 'd.md'].map((n) => ({ rel: `${DECISIONS}/${n}`, reason })));
+  assert.deepStrictEqual(layer.parts, []);
+});
+
+test('I2: an entry holding an unquoted # comment is uncovered; a # inside quotes is part of the glob', () => {
+  const reason = 'covers: an entry holds a # comment, which covers: does not read';
+  const layer = coversLayer({
+    'a.md': 'covers:\n  - "src/routes/checkout/**" # checkout',
+    'b.md': 'covers:\n  - src/routes/checkout/** # checkout',
+    'c.md': 'covers:\n  - #src/routes/checkout/**',
+    'd.md': 'covers: ["src/routes/checkout/** #x"]',
+  });
+  assert.deepStrictEqual(layer.uncovered, ['a.md', 'b.md', 'c.md'].map((n) => ({ rel: `${DECISIONS}/${n}`, reason })));
+  assert.deepStrictEqual(layer.parts, []);
+  assert.deepStrictEqual(dd.parseCovers('---\ncovers: ["src/a #b/**"]\n---\n'), { status: 'ok', globs: ['src/a #b/**'] });
+});
+
+test('I2: an entry using a brace or a comma is uncovered, and the inline split never hides one', () => {
+  const reason = 'covers: an entry uses {, } or a comma, which covers: globs do not support';
+  const layer = coversLayer({
+    'a.md': 'covers: ["src/{checkout,cart}/**"]',
+    'b.md': 'covers: [src/{checkout,cart}/**]',
+    'c.md': 'covers:\n  - src/routes/{checkout}/**',
+    'd.md': "covers:\n  - 'src/routes/checkout/**,src/cart/**'",
+  });
+  assert.deepStrictEqual(layer.uncovered, ['a.md', 'b.md', 'c.md', 'd.md'].map((n) => ({ rel: `${DECISIONS}/${n}`, reason })));
+  assert.deepStrictEqual(layer.parts, []);
+});
+
+test('M5: the decisions dir\'s own DESIGN.md is the design part, never an uncovered scoped file', () => {
+  const root = makeRoot({
+    'docs/design/DESIGN.md': '---\nname: shop\n---\n# Design\n',
+    'docs/design/checkout.md': scoped('["src/**"]'),
+    'docs/design/README.md': '# How we record decisions\n',
+  });
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['src/a.svelte'], decisionsDir: 'docs/design' });
+  assert.deepStrictEqual(layer.parts.map((p) => [p.role, p.rel]), [['design', 'docs/design/DESIGN.md'], ['scoped', 'docs/design/checkout.md']]);
+  assert.deepStrictEqual(layer.uncovered, [{ rel: 'docs/design/README.md', reason: 'no frontmatter' }]);
+  assert.deepStrictEqual(layer.decisionsDir, { value: 'docs/design', status: 'ok', scanned: 2 });
 });

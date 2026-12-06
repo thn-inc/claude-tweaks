@@ -4,7 +4,7 @@
 //
 // excerptOf (plugin/bin/lib/design-decisions/index.js) scans a project's DESIGN.md and scoped decision
 // files, which nobody bounds: a generated file can carry one multi-megabyte line or hundreds of thousands
-// of headings, and the scan runs inside design-wrapper review. Three shapes, each timed with its verdict:
+// of headings, and the scan runs inside design-wrapper review. Four shapes, each timed with its verdict:
 //   1. the ATX heading regex on a long line. The text group is `\S.*` trimmed afterwards; a trailing
 //      `[ \t]*$` group (`(\S.*?)[ \t]*$`) is quadratic on a space run that `$` then fails after. A line
 //      cannot end in a non-`.` character once split on '\n' and stripped of '\r', so the fixture ends its
@@ -19,6 +19,11 @@
 // `(?<![A-Za-z0-9_])` is linear in V8 and would not have caught it). Case 2 was not proven red through this file:
 // its control is a scratch measurement of an outline grown by array spread (`outline = [...outline, e]`),
 // quadratic at about 274 ms for 10k entries and 2.2 s for 20k. Budgets sit at about 5× the linear time.
+//   4. section selection over 200,000 headings that all match, alternating `#` and `##` (final review
+//      I1: a matched heading's range runs through its subtree, and a matched descendant folds into it).
+//      Measured 2026-12-06: 120-240 ms. Its control is a scratch measurement of a fold that searches every
+//      earlier section for the one holding a heading, instead of only the last: 88 ms at 10k sections,
+//      294 ms at 20k and 1.4 s at 40k — quadratic, about 8.6 s at this case's 100k.
 // Lives outside tests/ for the reason the other perf/ files do: a wall-clock assertion flakes under
 // sibling-suite load (tests/wall-clock-budget-conformance.test.js).
 'use strict';
@@ -55,4 +60,12 @@ test('excerptOf: a 1 MB line repeating the stem with no word boundary stays line
   assert.deepStrictEqual(result.outline, [{ level: 1, heading: 'Panel', start: 1, end: 2 }]);
   assert.deepStrictEqual(result.sections, []);
   assert.ok(ms < 500, `stem scan took ${ms.toFixed(0)} ms (budget 500 ms)`);
+});
+
+test('excerptOf: 200,000 matching headings select their subtree ranges in linear time', () => {
+  const text = '# checkout\n## checkout\n'.repeat(100000);
+  const { result, ms } = timed(() => excerptOf(text, ['src/checkout.svelte']));
+  assert.strictEqual(result.sections.length, 100000);
+  assert.deepStrictEqual(result.sections[99999], { heading: 'checkout', start: 199999, end: 200000, matchedBy: ['src/checkout.svelte'] });
+  assert.ok(ms < 2500, `section selection took ${ms.toFixed(0)} ms (budget 2500 ms)`);
 });
