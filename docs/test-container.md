@@ -1,6 +1,6 @@
 # Test container
 
-The test container is a pinned Linux image (`tools/test-container/`) plus a command that runs this repository's tests inside it (`tools/test-container.js run`). CI runs its test shards in the same image, so a run on a maintainer's Mac gives the verdict CI gives. The motivation is in #6606 (the same tests cost two to four times more CPU on macOS than in a Linux container on the same Mac); the order this belongs to is #6645. Everything here is maintainer tooling: nothing under `tools/` ships with the plugin (`docs/decisions/0015-*`).
+The test container is a pinned Linux image (`tools/test-container/`) plus a command that runs this repository's tests inside it (`tools/test-container.js run`). CI runs its test shards in the same image, so a run on a maintainer's Mac gives the verdict CI gives. The motivation is in #6606 (the same tests cost two to four times more CPU on macOS than in a Linux container on the same Mac); the order this belongs to is #6642, whose part #6645 added the image and `run`. Its part #6646 adds a long-lived container on a Mac and the `on`, `off`, `setup` and `status` commands that manage it; see "The routed container on a Mac" below. Everything here is maintainer tooling: nothing under `tools/` ships with the plugin (`docs/decisions/0015-*`).
 
 ## Running tests in the image
 

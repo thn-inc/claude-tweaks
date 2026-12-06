@@ -62,6 +62,12 @@ files:
 - **Should feel:** Safe to interrupt at any moment; the next command picks up from what is there.
 - **Red flags:** A build still running in Docker a minute after the Ctrl-C; a `setup.lock` left behind; a half-written `state.json`.
 
+### 8. Change the lifecycle code — editor, then terminal
+- **Action:** Edit `tools/test-container-lifecycle.js`, `tools/test-container-state.js` or `tools/test-container/setup.js`, then run `node tools/run-tests.js tests/test-container-lifecycle.test.js tests/test-container-setup.test.js tests/test-container-state.test.js`.
+- **Expect:** The three suites pin steps 1 to 7's lines, refusals, exit codes and state-folder writes without Docker: `tests/helpers/fake-docker-world.js` gives them an in-process fake Docker, a fake clock and a scratch repository, and the real-process cases in `tests/test-container-setup.test.js` put the `docker` stub from `tests/helpers/fake-docker.js` on PATH. A changed line or exit code in a step above fails its test; update the test, `docs/test-container.md` and this journey together.
+- **Should feel:** Checked without Docker; real Docker stays the live check recorded in `docs/test-container.md`.
+- **Red flags:** A green run after a refusal stopped ending in `nothing changed`; a test that starts the real `docker`.
+
 ## Origin
 - Created during the build of #6646 (run `2026-12-06T065432-spec-6646`), the part of order #6642 that adds the routed container's lifecycle. The set-up step, the replace with a run inside and the stop signals were checked on real Docker and are recorded in `docs/test-container.md` under "Live checks"; steps 2, 4 and 6 from a real terminal are the maintainer's check.
 - Related: `run-tests-inside-the-test-image-6645.md` (the same image, one throwaway container per run), `queue-verify-runs-behind-a-machine-wide-slot-5119.md` (the suite slot the proof takes), `take-the-full-suite-verdict-from-ci-4347.md`.
