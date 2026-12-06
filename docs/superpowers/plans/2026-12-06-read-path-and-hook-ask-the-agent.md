@@ -51,7 +51,7 @@ Governing project-skill rules (quoted verbatim): see the `## Governing rules` ap
 ## Review Focus
 
 1. A Bash command holding two or more `gh` reads (`gh pr view 5 && gh pr checks 5`): asked once per read, one budget refusal denies the whole command, the hold is the largest delay capped at `MAX_HOOK_HOLD_MS`, notices deduplicated — Task 8 test.
-2. A hook payload with no `session_id` or a non-string one: the ask is skipped and the command runs (the fixture types `session` as a uuid the agent maps to its session; a session-less ask has nothing to map) — Task 8 test.
+2. A hook payload with no `session_id` or a non-string one (and a script with no `CLAUDE_CODE_SESSION_ID`): the ask still goes out with `session: ''`, so the read is counted and can be slowed or refused (spec `## Planning Decisions`, decided by the user) — Task 8 test, Task 4 test.
 3. A socket path that exists but is not a socket / refuses connect (`ECONNREFUSED` on a stale file left by a dead agent): NO_GATE, no report, the read runs — Task 2 test.
 4. An agent that writes the acknowledgement and the answer in one TCP chunk, or splits one line across chunks: the transport frames on `\n`, never on chunk boundaries — Task 2 test.
 5. A `gh api` typed read with a `{owner}/{repo}` placeholder or a leading `/` (`gh api /repos/{owner}/{repo}/pulls/5`): expanded from the repo key, one `/` in the URL — Task 7 test.
@@ -87,6 +87,7 @@ Failure paths:
 ### Task 2: Wire fixture, transport, and the test switch
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `tests/fixtures/github-read-wire.json` (verbatim; Step 1)
@@ -118,6 +119,7 @@ Failure paths:
 ### Task 3: The client and the sync child
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/gh-cache/agent-ask.js`
@@ -126,7 +128,7 @@ Failure paths:
 
 **Interfaces:**
 - Consumes: `defaultTransport`, `socketPath` (Task 2).
-- Produces: `NO_GATE = 'NO_GATE'`, `NO_ANSWER = 'NO_ANSWER'`; `isAnswer(obj) -> boolean` (one of the fixture's answer shapes: `answer` ∈ `hub|go_ahead|refused`, `hub` with numeric `status` and string `body`, `go_ahead` with finite `delayMs >= 0`, `refused` with string `text`); `askAgent(ask, { transport, ackMs = 200, answerMs = 5000, timer }) -> Promise<answer | NO_GATE | NO_ANSWER>` (`timer(ms) -> Promise` default an unref'd `setTimeout`; the spec's `now` is replaced by `timer`, since a clock cannot fire a timeout); `reportDirectRead(report, { transport }) -> Promise<void>` (never throws); `buildAsk({ url, api, origin, fresh, session, detail }) -> object` (exactly the fixture `readAsk` keys, plus `detail` only when given); `agentClient({ env, platform, transport, spawnSync, spawn, execPath, ackMs, answerMs }) -> { ask(ask) -> Promise<result>, askSync(ask) -> result, reportDetached(report) -> void }`.
+- Produces: `NO_GATE = 'NO_GATE'`, `NO_ANSWER = 'NO_ANSWER'`; `isAnswer(obj) -> boolean` (one of the fixture's answer shapes: `answer` ∈ `hub|go_ahead|refused`, `hub` with numeric `status` and string `body`, `go_ahead` with finite `delayMs >= 0`, `refused` with string `text`); `askAgent(ask, { transport, ackMs = 200, answerMs = 5000, timer }) -> Promise<answer | NO_GATE | NO_ANSWER>` (`timer(ms) -> Promise` default an unref'd `setTimeout`; the spec's `now` is replaced by `timer`, since a clock cannot fire a timeout); `reportDirectRead(report, { transport }) -> Promise<void>` (never throws); `buildAsk({ url, api, origin, fresh, session, detail }) -> object` (exactly the fixture `readAsk` keys, plus `detail` only when given); `agentClient({ env, platform, transport, spawnSync, spawn, execPath, ackMs, answerMs, lstatType }) -> { ask(ask) -> Promise<result>, askSync(ask) -> result, reportDetached(report) -> void }` — `lstatType(path)` defaults to `path-guard`'s `lstatType` and is the seam a sync-path test sets (`() => 'socket'`) so its stub child is reached.
 - Produces (child protocol): `node agent-ask-child.js` reads one `readAsk` JSON on stdin, prints one line — the answer's JSON, `"NO_GATE"` or `"NO_ANSWER"` — exit 0 always; `node agent-ask-child.js --report` reads one `directReadReport` and sends it, exit 0 always.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -158,7 +160,7 @@ Failure paths:
 - Produces: `conditionalGetter({ cwd, env, repo, dir, source = null, now, agent, sleepSync, sleep, session, stderr }) -> { enabled, get(apiPath, run, { fresh = false } = {}), getAsync(apiPath, run, { fresh = false } = {}), getDetailed(apiPath, run, { fresh = false } = {}) -> Promise<{ body, from: 'hub'|'github', commit, checkedAt, changedAt }> }`. `agent` default `agentClient({ env })`; `agent: false` never asks. `session` default `env.CLAUDE_CODE_SESSION_ID || ''`. `sleepSync(ms)` default `Atomics.wait` on a fresh `Int32Array(new SharedArrayBuffer(4))`; `sleep(ms)` default a `setTimeout` promise; `stderr` default `process.stderr.write`. Also export `REFUSED_CODE = 'GITHUB_READ_REFUSED'` and `WAIT_TOTAL_MS = 120000`.
 - Ask point: only on the cached path (`!plain(apiPath)`), after a caller's `source` (asked first, as today; the agent is asked only when no `source` was passed), before `tolerateNotModified(run)` — the 304 logic is unchanged.
 
-- [ ] **Step 1: Write the failing tests** (build the agent as `agentClient({ transport: fake })` for the async path; the sync path's agent as `agentClient({ spawnSync: stubChild(answer) })`; the cache dir via `tests/helpers/gh-cache.js`'s temp dir; asks/answers from `wireFixture()`):
+- [ ] **Step 1: Write the failing tests** (build the agent as `agentClient({ transport: fake })` for the async path; the sync path's agent as `agentClient({ env: {}, spawnSync: stubChild(answer), lstatType: () => 'socket' })` (the socket pre-check must pass for the stub to be reached); the cache dir via `tests/helpers/gh-cache.js`'s temp dir; asks/answers from `wireFixture()`):
   - `AC1.1: a 2xx hub answer resolves its body, run is never called, the cache dir gains no entry` (`getAsync('repos/{owner}/{repo}/issues/3234', run)`).
   - `AC1.2: a hub answer with status 404 rejects with status 404 and the answer body as stdout, as a direct 404 does` (compare with a direct 404 through `run`).
   - `AC2.1: go_ahead (delayMs 0) gives run the same args and returns the same value as an agent:false getter over the same cache`.
@@ -167,6 +169,7 @@ Failure paths:
   - `AC5.1: never-acknowledging transport → run is called, then one report whose key set deep-equals the fixture directReadReport's, reason agent_no_answer`; `AC5.2: a throwing report leaves the read's result unchanged`; `AC5.3: ack then silence → NO_ANSWER after answerMs`; `AC5.4: failed connect → run called, no report`.
   - `AC6.1: one table-driven test runs the five cases of AC1–AC5 against the sync get with a stub child` (report goes through `reportDetached`, recorded by the stub).
   - `AC7.2: fresh is true in the ask only when the caller passed { fresh: true }`.
+  - Review Focus 2: with no `CLAUDE_CODE_SESSION_ID` in `env`, the getter still asks, with `session: ''`; with it set, `session` is its value.
   - `AC8.1 (getter half): agent:false never calls the transport` (transport whose every method throws).
   - getDetailed: hub answer → `{ body, from: 'hub', commit, checkedAt, changedAt }` copied from the answer; GitHub → the three `null`, `from: 'github'`; plain path → `from: 'github'`.
 - [ ] **Step 2: Run to verify they fail.** Run: `node --test tests/bin-lib/gh-cache/conditional-get.test.js` — Expected: FAIL (the AC1.1 case calls `run`).
@@ -269,7 +272,7 @@ Proof(public-contract): `gh-read.js` is a new public CLI and the read path's ask
 | `gh api <path>` (no `-X`/`--method` other than GET; no `-f`/`-F`/`--field`/`--raw-field`/`--input`) | `{base}/<path>` with `{owner}`/`{repo}` expanded, one leading `/` dropped | rest | `api` |
 | `gh api graphql` with a readable `query=` value holding no `mutation` | `{base}/graphql` | graphql | `api graphql` |
 
-  A listed command with no number is asked under the URL without it. `gh search …` stays off the list: it spends GitHub's separate search budget, which the wire's `api` (`rest` | `graphql`) cannot name — `docs/hooks.md` lists it as knowingly uncounted. The `api` column follows the measured facts above (gh spends GraphQL for those commands), refining the spec's implied `rest`; the URL is for counting only.
+  A listed command with no number is asked under the URL without it. `gh search …` stays off the list: it spends GitHub's separate search budget, which the wire's `api` (`rest` | `graphql`) cannot name — `docs/hooks.md` lists it as knowingly uncounted. The `api` column is the budget gh actually spends, per the measured facts above and the user's planning decision (spec `## Planning Decisions`); the URL is for counting only.
 
 - [ ] **Step 1: Write the failing tests:**
   - `AC13.1: typedReads returns the expected { url, api, detail } per row` — one table-driven case per row above (cwd a temp git repo with `origin` = `https://github.com/acme/widgets.git`), plus one with `--hostname ghe.example.com` (`https://ghe.example.com/api/v3/…`), plus one after `cd {other-repo} &&` (the other repo's key), plus Review Focus 5 (`gh api /repos/{owner}/{repo}/pulls/5`); and the empty list for `gh pr merge 5`, `gh issue edit 5 --add-label x`, `gh pr create`, `gh api -X POST repos/o/r/issues`, `gh api repos/o/r/issues -f title=x`, `gh api graphql -f query='mutation { … }'`, `gh search issues foo`, and any read in a cwd with no origin and no `-R`.
@@ -294,7 +297,7 @@ Proof(public-contract): `gh-read.js` is a new public CLI and the read path's ask
 **Interfaces:**
 - Consumes: `typedReads`, `MAX_HOOK_HOLD_MS` (Task 7); `agentClient`, `buildAsk` (Task 3); `denyResult` (pre-tool-use.js, passed in, as `inflight-pr-gate.js` takes it).
 - `deps` seams: `agent` (default `agentClient({ env: ctx.env, platform })`), `sleepSync`, `maxHoldMs` (default `MAX_HOOK_HOLD_MS`).
-- Outcomes per read (asked sequentially, `origin: 'typed'`, `fresh: false`, `session: ctx.input.session_id`, `detail` from the table): NO_GATE / NO_ANSWER / hub / `go_ahead` with `delayMs` 0 → run, no output (NO_ANSWER also `reportDetached`); `go_ahead` with a delay → hold `min(largest delayMs, maxHoldMs)` once after all asks, then run with the notice(s) deduplicated; `refused` with `reason: 'budget'` → stop asking, deny with its `text`; `refused` with `reason: 'watch'`, any other reason or none → run. No `session_id` string → no ask, run.
+- Outcomes per read (asked sequentially, `origin: 'typed'`, `fresh: false`, `session: ctx.input.session_id`, `detail` from the table): NO_GATE / NO_ANSWER / hub / `go_ahead` with `delayMs` 0 → run, no output (NO_ANSWER also `reportDetached`); `go_ahead` with a delay → hold `min(largest delayMs, maxHoldMs)` once after all asks, then run with the notice(s) deduplicated; `refused` with `reason: 'budget'` → stop asking, deny with its `text`; `refused` with `reason: 'watch'`, any other reason or none → run. No `session_id` string → ask with `session: ''` (spec `## Planning Decisions`).
 
 - [ ] **Step 1: Write the failing tests:**
   - `AC15.1: readAnswerRefused denies gh issue view 5 with the answer text as the reason` (real entry; stdout JSON `hookSpecificOutput.permissionDecision === 'deny'`, exit 0).
@@ -303,7 +306,7 @@ Proof(public-contract): `gh-read.js` is a new public CLI and the read path's ask
   - `AC15.4: a never-acknowledging agent allows once 200 ms passed and one directReadReport is sent` (real entry; poll `agent.reports` up to 3 s for the detached child's report; assert it deep-equals the fixture key set with `url` for issue 5).
   - `AC16.1: delayMs above maxHoldMs holds maxHoldMs and allows with the notice` (in-process, `sleepSync` recorder, `maxHoldMs: 50`); `AC16.2: maxHoldMs 0 allows at once with the notice` (`sleepSync` not called).
   - `AC16.3: MAX_HOOK_HOLD_MS equals the value docs/hooks.md records, and the doc holds three hold durations per initiator and the connect results` (parse the sub-section Task 1 wrote: the `MAX_HOOK_HOLD_MS = N` line, the 3×3 table, the connect lines).
-  - Review Focus 1 (two reads: refusal on the second denies; two slowed answers hold once at the larger delay; one notice) and Review Focus 2 (no `session_id` → no ask, `agent.asks` empty).
+  - Review Focus 1 (two reads: refusal on the second denies; two slowed answers hold once at the larger delay; one notice) and Review Focus 2 (no `session_id` → one ask whose `session` is `''`).
   - A Bash command with no typed read never builds the agent (`deps.agent` getter not touched).
   - No test asserts an elapsed wall-clock time (`tests/wall-clock-budget-conformance.test.js`): "once 200 ms passed" is asserted as the outcome (allowed, report sent), with the time bounded only by the injected or real timeout.
 - [ ] **Step 2: Run to verify they fail.** Run: `node --test tests/hooks-gh-read-gate.test.js` — Expected: FAIL (AC15.1: the command is allowed).
