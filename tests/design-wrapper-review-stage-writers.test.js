@@ -121,7 +121,7 @@ test('AC10.2: the review summary renders one Decisions layer line in both forms'
   const line = /\*\*Decisions layer:\*\* \{bytes\} across \{files\} file\(s\) — critics received \{all of it \| excerpts of \{excerpted paths\}\}/g;
   assert.equal((summaryTemplate.match(line) || []).length, 2, 'compact block and Design Quality section');
   assert.match(summaryTemplate, /resolver unavailable \(\{reason\}\) — critics received an instructed read of \{the files found\}/);
-  assert.match(summaryTemplate, /Omit this table when the wrapper's `findings` is empty/);
+  assert.match(summaryTemplate, /Omit this table, the `critic:\{provider\}` note, and the "Findings are advisory" note below it when the wrapper's `findings` is empty/);
   assert.match(summaryTemplate, /the wrapper never edits a decision file/);
   assert.match(summaryTemplate, /\{the finding's remedy, verbatim\}/);
   assert.match(codeModeSteps, /A `decisions_layer` field .* renders the section's one `Decisions layer:` line/);

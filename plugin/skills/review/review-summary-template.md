@@ -140,7 +140,7 @@ Possible QA statuses (the four canonical values from qa-reporting.md's Status de
 |------|--------|----------|----------|---------|------------|
 | {file} | {critique/audit/finish-review/critic:{provider}} | {info/warning/error} | {category} | {message} | {suggestion if present} |
 
-{Omit this table when the wrapper's `findings` is empty (the section then shows only the Decisions layer line).}
+{Omit this table, the `critic:{provider}` note, and the "Findings are advisory" note below it when the wrapper's `findings` is empty (the section then shows only the Decisions layer line).}
 
 {`critic:{provider}` rows are `target: "code"` findings only — a `decisions` finding never renders in this table; it renders under the Decisions sub-heading below (standalone) or is staged for the Review Console (pipeline).}
 
