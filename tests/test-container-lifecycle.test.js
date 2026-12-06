@@ -14,7 +14,7 @@ const { makeWorld, fakeClock, git, makeRepo } = require('./helpers/fake-docker-w
 const { contentHash } = require('../tools/test-container/image.js');
 const { paths, emptyState, readState, writeState } = require('../tools/test-container-state.js');
 const { routedTag, defaultGitBytes, runSetup } = require('../tools/test-container/setup.js');
-const { on, off, formatDuration, formatVm, tailLines, localDate } = require('../tools/test-container-lifecycle.js');
+const { on, off, status, formatDuration, formatVm, tailLines, localDate } = require('../tools/test-container-lifecycle.js');
 const { run, resolveCheckout, proofRun, withStopSignals } = require('../tools/test-container.js');
 const { slotLane, defaultSlotBase } = require('../plugin/bin/lib/suite-slot.js');
 
@@ -856,5 +856,195 @@ test('run(["off"]) dispatches through the stop signals and leaves no listener', 
   const code = await run(['off'], { ...c.d({ stderr, stdin: { isTTY: false } }), proc });
   assert.strictEqual(code, 1);
   assert.strictEqual(stderr.text(), `${TERMINAL}\n`);
+  assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
+});
+
+// ---- status ----
+
+const lines = (c) => c.out().split('\n').slice(0, -1);
+const SETUP_TIME = '\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d';
+const DID_NOT_BUILD = "main's test image did not build — fix tools/test-container/ on main, or run on again";
+
+function snapshotDir(dir) {
+  const files = {};
+  for (const name of fs.readdirSync(dir)) files[name] = fs.readFileSync(path.join(dir, name), 'utf8');
+  return files;
+}
+
+test('status on a Mac that was never switched on prints routing off, image none, the live VM and set-up never run', async () => {
+  const c = makeCase({ routing: null });
+  const nested = path.join(c.sd, 'not-made-yet');
+  assert.strictEqual(await status(c.d({ dir: nested })), 0);
+  assert.deepStrictEqual(lines(c), [
+    'routing    off',
+    'image      none',
+    'docker     8 CPUs and 25 GB for the VM',
+    'set-up     never run',
+  ]);
+  assert.strictEqual(c.err(), '');
+  assert.strictEqual(fs.existsSync(nested), false, 'not even the state folder is made');
+});
+
+test('status after on prints the four scene lines', async () => {
+  const c = makeCase();
+  assert.strictEqual(await c.go(), 0);
+  c.stdout = collector();
+  assert.strictEqual(await status(c.d()), 0);
+  const got = lines(c);
+  assert.strictEqual(got.length, 4);
+  assert.strictEqual(got[0], `routing    on since ${localDate(START)}`);
+  assert.strictEqual(got[1], `image      ${contentHash(c.dir).slice(0, 7)}, tools/test-container/ as on origin/main — container running`);
+  assert.strictEqual(got[2], 'docker     8 CPUs and 25 GB for the VM, as when routing was switched on');
+  assert.match(got[3], new RegExp(`^set-up     last run ${SETUP_TIME}, built and started$`));
+});
+
+test('status after a second set-up that had nothing to do says so', async () => {
+  const c = makeCase();
+  await c.go();
+  const r = await runSetup({ root: c.repo, main: c.repo }, {
+    docker: c.world.docker, gitBytes: defaultGitBytes, buildImage: c.world.buildImage, dir: c.sd, pid: SELF, now: c.clock.now,
+    sleep: c.clock.sleep, isAlive: () => false,
+  });
+  assert.strictEqual(r.result, 'nothing-to-do');
+  c.stdout = collector();
+  await status(c.d());
+  assert.match(lines(c)[3], new RegExp(`^set-up     last run ${SETUP_TIME}, nothing to do$`));
+});
+
+test('AC12.1: status after a failed build shows at most 10 lines of build output and the path of setup.log', async () => {
+  const c = makeCase();
+  const built = Array.from({ length: 14 }, (_, i) => `build line ${i + 1}`);
+  c.world.build = { status: 1, output: `${built.join('\n')}\n`, hold: false };
+  assert.strictEqual(await c.go(), 1);
+  c.stdout = collector();
+  assert.strictEqual(await status(c.d()), 0);
+  const got = lines(c);
+  assert.strictEqual(got.length, 3 + 1 + 10 + 1);
+  assert.match(got[3], new RegExp(`^set-up     last run ${SETUP_TIME}, ${DID_NOT_BUILD}$`));
+  assert.deepStrictEqual(got.slice(4, 14), built.slice(4).map((l) => `           ${l}`));
+  assert.strictEqual(got[14], `           full output: ${paths(c.sd).log}`);
+
+  fs.writeFileSync(paths(c.sd).log, 'one\ntwo\nthree\n');
+  c.stdout = collector();
+  await status(c.d());
+  assert.deepStrictEqual(lines(c).slice(4), ['           one', '           two', '           three', `           full output: ${paths(c.sd).log}`]);
+
+  fs.unlinkSync(paths(c.sd).log);
+  c.stdout = collector();
+  await status(c.d());
+  assert.deepStrictEqual(lines(c).slice(4), [`           full output: ${paths(c.sd).log}`]);
+});
+
+test('status beside a state that needs someone says what and who', async () => {
+  const down = makeRoutedCase();
+  down.world.dockerUp = false;
+  assert.strictEqual(await status(down.d()), 0);
+  assert.deepStrictEqual(lines(down), [
+    'routing    on since 2026-12-09',
+    `image      ${contentHash(down.dir).slice(0, 7)}, tools/test-container/ as on origin/main — container state unknown`,
+    'docker     Docker is not running — start Docker Desktop',
+    'set-up     never run',
+  ]);
+
+  const failed = makeCase();
+  failed.world.build = { status: 1, output: 'boom\n', hold: false };
+  await failed.go();
+  failed.stdout = collector();
+  await status(failed.d());
+  assert.ok(lines(failed).some((l) => l.endsWith(`, ${DID_NOT_BUILD}`)));
+});
+
+test('status names the worktrees whose runs are still inside while the step waits', async () => {
+  const c = makeRoutedCase();
+  c.world.container = { ...c.world.container, image: 'ct-tests:oldold' };
+  c.world.images.add('ct-tests:oldold');
+  c.world.runs = [runAt('a', 1), runAt('b', 2)];
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const before = snapshotDir(c.sd);
+  assert.strictEqual(await status(c.d()), 0);
+  assert.strictEqual(lines(c)[3], 'set-up     running now, waiting for 2 runs inside the container (a, b)');
+  assert.deepStrictEqual(snapshotDir(c.sd), before);
+
+  c.world.runs = [runAt('a', 1)];
+  c.stdout = collector();
+  await status(c.d());
+  assert.strictEqual(lines(c)[3], 'set-up     running now, waiting for 1 run inside the container (a)');
+
+  c.world.runs = [];
+  c.stdout = collector();
+  await status(c.d());
+  assert.strictEqual(lines(c)[3], `set-up     running now (process ${OTHER})`);
+
+  const idle = makeCase();
+  fs.writeFileSync(paths(idle.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  await status(idle.d());
+  assert.strictEqual(lines(idle)[3], `set-up     running now (process ${OTHER})`);
+
+  const dead = makeCase();
+  fs.writeFileSync(paths(dead.sd).lock, JSON.stringify({ pid: 31337, at: new Date(START).toISOString() }));
+  await status(dead.d());
+  assert.strictEqual(lines(dead)[3], 'set-up     never run');
+});
+
+test('status reads an older image, a changed VM and an unreadable state', async () => {
+  const origin = contentHash(makeRoutedCase().dir);
+  const older = makeRoutedCase();
+  const stale = 'a'.repeat(64);
+  writeState({ ...older.state(), image: { hash: stale, builtAt: null } }, older.sd);
+  await status(older.d());
+  assert.strictEqual(lines(older)[1], `image      ${stale.slice(0, 7)}, older than origin/main's tools/test-container/ (${origin.slice(0, 7)}) — container running`);
+
+  const moved = makeRoutedCase({ world: { cpus: 4, memBytes: 8e9 } });
+  await status(moved.d());
+  assert.strictEqual(lines(moved)[2], 'docker     4 CPUs and 8 GB for the VM now; 8 CPUs and 25 GB when routing was switched on');
+
+  const unrecorded = makeRoutedCase();
+  writeState({ ...unrecorded.state(), docker: null }, unrecorded.sd);
+  await status(unrecorded.d());
+  assert.strictEqual(lines(unrecorded)[2], 'docker     8 CPUs and 25 GB for the VM');
+
+  const unreadable = makeRoutedCase();
+  fs.writeFileSync(paths(unreadable.sd).state, 'not json');
+  assert.strictEqual(await status(unreadable.d()), 0);
+  assert.deepStrictEqual(lines(unreadable), [
+    'routing    unknown: state.json has a format this checkout does not know — update this checkout',
+    'docker     8 CPUs and 25 GB for the VM',
+  ]);
+  assert.strictEqual(unreadable.bytes(), 'not json');
+
+  const noOrigin = makeRoutedCase();
+  git(noOrigin.repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  assert.strictEqual(await status(noOrigin.d()), 0);
+  assert.strictEqual(lines(noOrigin)[1], `image      ${contentHash(noOrigin.dir).slice(0, 7)} — container running`);
+
+  const noCheckout = makeRoutedCase();
+  assert.strictEqual(await status(noCheckout.d({ git: () => { throw new Error('no git here'); } })), 0);
+  assert.strictEqual(lines(noCheckout)[1], `image      ${contentHash(noCheckout.dir).slice(0, 7)} — container running`);
+  assert.strictEqual(noCheckout.err(), '');
+
+  const stopped = makeRoutedCase();
+  stopped.world.container = { ...stopped.world.container, running: false };
+  await status(stopped.d());
+  assert.ok(lines(stopped)[1].endsWith(' — container not running'));
+  const gone = makeRoutedCase();
+  gone.world.container = null;
+  await status(gone.d());
+  assert.ok(lines(gone)[1].endsWith(' — no container'));
+});
+
+test('status runs without a terminal and writes nothing', async () => {
+  const c = makeRoutedCase();
+  const before = snapshotDir(c.sd);
+  assert.strictEqual(await status(c.d({ stdin: { isTTY: false }, stdout: Object.assign(c.stdout, { isTTY: false }), platform: 'linux' })), 0);
+  assert.strictEqual(lines(c).length, 4);
+  assert.deepStrictEqual(snapshotDir(c.sd), before);
+  assert.ok(!c.world.calls.some((x) => /^(rm|rmi|run|build) /.test(x)), 'status only reads');
+});
+
+test('run(["status"]) prints the lines, exits 0 and leaves no listener', async () => {
+  const c = makeCase({ routing: null });
+  const proc = new EventEmitter();
+  assert.strictEqual(await run(['status'], { ...c.d(), proc }), 0);
+  assert.strictEqual(lines(c)[0], 'routing    off');
   assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
 });

@@ -127,8 +127,110 @@ Two places save the entry because of how GitHub Actions scopes caches: an entry 
 
 Unchanged by this work: `test-impact-map.yml` still runs the whole suite on x86 Ubuntu on every push to main, and `windows-regression.yml` and `macos-release-check.yml` are as they were.
 
+## The routed container on a Mac
+
+`run` starts a throwaway container for every call. On a Mac, #6646 adds a second way to use the same image: one long-lived container, `ct-tests`, that stays up between runs, so a run pays no container start and no image build. Four commands manage it. **No run is routed into the container yet**: the part that sends `tools/run-tests.js` runs there is #6648, so for now `on` proves the container and records that routing is on, and nothing reads that record. The `baseline` and `report` lines of the design's `on` and `status` output belong to the report part (#6647) and are not printed.
+
+```
+node tools/test-container.js on
+node tools/test-container.js off
+node tools/test-container.js setup
+node tools/test-container.js status
+```
+
+Each takes no operands (`on 3` is a usage error, exit 2). Messages: a refusal is `test-container.js: {text}` on standard error; the result lines below go to standard output. Every line quoted here is printed as quoted.
+
+### `on`
+
+Run by a person at a terminal: `on` changes how every session's runs behave on this Mac, so it refuses when standard input or standard output is not a terminal. It then:
+
+1. Checks that the platform is macOS and that Docker answers, that `state.json` is readable, and that the calling checkout can be resolved, has an `origin/main` ref, and holds the same `tools/test-container/` as `origin/main` (contents compared by hash). Each failed check prints one refusal line and exits 1; nothing is built. If routing is already on it prints `this Mac already runs its test suite in the Linux test container (since {date})` and exits 0.
+2. Runs the set-up step (below) with the 24-hour retry rule off, so a failed build is tried again. A held lock, a failed build (its last 10 lines of output go to standard error first), a container that did not start, or a Docker that stopped answering ends `on` with one refusal line and exit 1.
+3. Prints what it made:
+   - `image      built from tools/test-container/ as on origin/main ({hash7}), {duration}`, or `image      {hash7}, tools/test-container/ as on origin/main, already built`
+   - `container  ct-tests started, {main checkout} mounted read-only`, or `container  ct-tests already running, {main checkout} mounted read-only`
+   - `docker     {n} CPUs and {m} GB for the VM`, the Docker VM's size as Docker reports it.
+4. Runs the whole suite once inside the container (`docker exec` of the entry process with `--full`, the same way `run` does, through the same suite slot a full host run takes), with the output passing through. This is the proof. While `on` waits for the suite slot, Ctrl-C ends it at once, as it does for `run`; the container and image it made stay, and the next `on` reuses them.
+5. Takes the set-up lock and asks Docker again before it changes anything. If the proof passed and the container is still the one `on` started, it prints `proof      the whole suite passed in the container, read through the mount, {duration}`, writes routing on with today's date and the VM's size into `state.json`, and prints `this Mac now runs its test suite in the Linux test container`. Exit 0.
+
+A proof that fails prints `test-container.js: {n} tests failed in the container on this Mac — nothing changed` (or `the proof run ended without a summary (exit {code}) — nothing changed` when the runner left no `# fail` line, for example Docker killed it for memory), removes the container and image this `on` made (not ones that were already there), and exits 1 with routing unchanged. After a failed proof `state.json` forgets the mount only when the container's removal succeeded, and the image only when the image's removal succeeded, so it never says something is gone that is still there. If the container was replaced or removed while the proof ran, `on` prints `test-container.js: the test container changed during the proof — nothing changed` and removes nothing. If Docker does not answer when `on` returns to it after the proof, it prints `test-container.js: Docker is not running — nothing changed` and removes nothing.
+
+### `off`
+
+Also terminal-only (same refusal line). Under the set-up lock, `off`:
+
+1. Writes routing off first, before it waits for anything, so no new run enters a container that is about to be removed. A Ctrl-C after that leaves routing off and the container in place for the next `off`.
+2. If Docker does not answer, stops there: `this Mac runs every test on macOS again; Docker is not running, so the container and its image were not removed — run off again when it is`, exit 0.
+3. Waits for the runs inside the container (the same wait the set-up step uses, up to 10 minutes), printing `waiting for {n} run{s} inside the container ({worktrees}) …` and then ` done` or ` still inside after 10 minutes`. After 10 minutes it removes the container anyway.
+4. Removes the container and every `ct-tests:` image, writes the mount, VM and image out of `state.json`, and prints `this Mac runs every test on macOS again; the container and its image are removed`.
+
+A container or image that cannot be removed is reported on standard error (`test-container.js: could not remove {what} ({reason}) — routing is off; run off again to remove it`) and `off` still exits 0 with routing off; `status` shows what is left, and a second `off` removes it. If another process holds the lock, `off` stops a set-up step under way: it sends SIGTERM to the lock owner, but only when that process's command line names `test-container.js`. An owner that is not a test-container process is never signalled: `off` prints `test-container.js: the set-up lock names process {pid}, which is not a test-container process — remove {path to setup.lock} and run off again` and exits 1. An owner whose command cannot be read is not signalled either (`... whose command could not be read — nothing changed; run off again`), and an owner that stays after the wait gets `the set-up step (process {pid}) did not stop — nothing changed`.
+
+### `setup`
+
+The set-up step on its own, run by hand today; it does its work only while routing is on. It prints a line only for a failed build (`test-container.js: main's test image did not build — see {path to setup.log}`) or a container that did not start (`test-container.js: the test container did not start ({reason})`), both to standard error and both exit 0, since the step ran and recorded what happened.
+
+### `status`
+
+Reads `state.json`, the set-up lock and Docker, and prints up to four lines, each label padded to 11 columns. It takes no lock, writes nothing (not even the state folder), needs no terminal, runs on any platform, and exits 0 whatever it finds.
+
+| Line | Says |
+|---|---|
+| `routing    on since {date}` or `routing    off` | The state; a missing file reads as off. |
+| `routing    unknown: state.json has a format this checkout does not know — update this checkout` | The file is not valid JSON, is not an object, or has another `v`. Only this line and the `docker` line are printed. |
+| `image      none` | No image recorded. |
+| `image      {hash7}, tools/test-container/ as on origin/main — {container}` | The image is the one `origin/main` (as last fetched) holds. |
+| `image      {hash7}, older than origin/main's tools/test-container/ ({hash7 of origin}) — {container}` | `origin/main` has moved on. |
+| `image      {hash7} — {container}` | No `origin/main` ref, or the checkout cannot be resolved, so nothing to compare with. |
+| `docker     {n} CPUs and {m} GB for the VM, as when routing was switched on` | The VM matches what `on` recorded. |
+| `docker     {live} for the VM now; {recorded} when routing was switched on` | The VM was resized. |
+| `docker     {live} for the VM` | Nothing recorded. |
+| `docker     Docker is not running — start Docker Desktop` | Docker does not answer. |
+| `set-up     never run` | No result recorded and no step running. |
+| `set-up     last run {YYYY-MM-DD HH:MM}, built and started` or `, nothing to do` | The last written result, in local time. |
+| `set-up     last run {…}, main's test image did not build — fix tools/test-container/ on main, or run on again` | The last result was a failed build. It is followed by at most the last 10 lines of `setup.log`, each indented 11 spaces, then `           full output: {path to setup.log}`. |
+| `set-up     running now, waiting for {n} run{s} inside the container ({worktrees})` | A step holds the lock while the running container still serves an older image, main's new image exists, and runs are inside the old container. |
+| `set-up     running now (process {pid})` | A step holds the lock otherwise. This replaces the `last run` line. |
+
+`{container}` is `container running`, `container not running` (it exists, stopped), `no container`, or `container state unknown` (Docker does not answer).
+
+### The state folder
+
+`~/.claude-tweaks/test-container/`, or the folder named by `CT_TEST_CONTAINER_STATE_DIR` (every test sets it to a scratch directory; none touches the real one).
+
+| File | Holds | Written by |
+|---|---|---|
+| `state.json` | `v` (1), `routing` (`on`, `since`), `mount` (the main checkout bound into the container), `image` (`hash`, `builtAt`), `docker` (`cpus`, `memBytes`, as when routing was switched on), `setup` (`at`, `result`, `error`, `hash`) | `on`, `off` and `setup`, only while they hold `setup.lock`, as a temporary file in the folder followed by a rename. `status` and every other reader take no lock and see the old file or the new one. |
+| `setup.lock` | `{ "pid", "at" }` of the process that holds the set-up lock | Whoever takes the lock; removed when it is released. |
+| `setup.log` | The last image build's output, both streams | The set-up step, truncated at each build. |
+
+`setup.hash` is the content hash the last recorded result was about; it is what the 24-hour retry rule compares. A `state.json` that cannot be read is never overwritten: `on` and `off` refuse, `setup` does nothing and exits 0, `status` says so.
+
+### The set-up step
+
+`tools/test-container/setup.js` decides whether main's test image and the `ct-tests` container need building or starting, does it, and records the result. Rules:
+
+- **One lock.** Everything from reading `state.json` on happens under `setup.lock`. A second step finds the lock held and ends without doing anything (`setup`: exit 0; `on`: refusal, exit 1). A lock whose owner is dead is taken over.
+- **Main's content only.** It builds from `origin/main` as last fetched (nothing fetches), and only when the calling checkout's `tools/test-container/` is identical to it. From a checkout that differs, `setup` does nothing and exits 0. With no `origin/main` ref it writes nothing and exits 1, whatever routing says.
+- **Routing must be on**, except for `on`, which forces the step.
+- **The old container serves while the image builds.** The image is built first, with the old container untouched. Only then does it wait for the runs inside the old container to end, for at most 10 minutes (it polls every 5 seconds), remove it and start `ct-tests` from the new image (`docker run -d --name ct-tests --init --restart unless-stopped`, the main checkout mounted read-only at its own path). Other `ct-tests:` images are removed afterwards; a removal that fails is left for the next step.
+- **Three written results.** `built-and-started`, `build-failed` and `nothing-to-do` are the only results it records. Any other end (killed, a signal, an aborted wait, a lost lock, a container that did not start) writes nothing, and the next step reads the world again instead of trusting a last result. A Docker that is not answering, before the step or after a failed build, records nothing, so a Docker crash is never remembered as a failed build.
+- **24-hour retry.** After a recorded `build-failed` for the same content hash, `setup` does not try again for 24 hours; `on` always tries.
+- **How `off` stops it.** `off` sends SIGTERM to a lock owner that is a test-container process. The build client is killed, nothing is written, and the lock is released, so `off` can take it.
+
+### Exit codes
+
+`0`: done, or nothing for the step to do (routing off, the 24-hour rule, the lock held, a checkout that is not main's, an unknown `state.json` format); also a failed build or a container that did not start, which `setup` records and reports. `1`: `on` or `off` refused (not a terminal, not macOS, Docker down, a held lock, a failed proof, a changed container, no `origin/main`), or `setup` found no `origin/main`. `2`: a usage error, or `setup` in a directory that is not a checkout or is outside the main checkout. 130 and 143: a SIGINT or SIGTERM ended `setup`, `on` or `off`.
+
+### Two contracts for an editor of `tools/test-container/`
+
+1. **Everything in the directory is hashed into the image's identity.** That includes `setup.js`, so an edit to it, a comment included, is a new image, and only a checkout whose `tools/test-container/` matches `origin/main` runs the set-up step. After such a change merges, no Mac routes until a worktree that matches the new `origin/main` has run the step.
+2. **A run inside the container is recognised by `ENTRY_MARKER`.** `entry.js` exports `ENTRY_MARKER` (`tools/test-container/entry.js`), and `setup.js` finds runs by looking for it in the command line of each process `docker top` lists. A change to the entry process's path or command line breaks that. It is pinned by the test "a process started through the entry process is found by the marker" in `tests/test-container-setup.test.js`.
+
 ## Limits and accepted risks
 
+- **A run can end without a verdict at the swap.** A run that enters the old container after the set-up step's last look at it, and before the step removes it, is ended by the removal and reports no verdict.
+- **A reused pid in `setup.lock` needs the file removed by hand.** If the process that held the lock died and its pid now belongs to an unrelated process, the lock looks live. `off` never signals a process that is not a test-container process; it prints the path of `setup.lock` and exits 1, and the file has to be removed by hand before `off` can run.
 - **Process groups.** The entry's stop kills the runner's process group. A process a test starts in its own process group survives that kill, and in a long-lived container it would outlive the run. In `run`'s throwaway container this does not matter: the container ends with its init process. Such processes are also not counted in `cpu_s`.
 - **No x86 Linux run before a merge.** Once the shards are on ARM, Linux on x86 has no run before a merge; `test-impact-map.yml` still runs the suite there on every push to main, so a difference shows after the merge, not before.
 - **The amd64 `gh` and `jq` paths are unrun.** The Dockerfile pins `gh`'s amd64 archive and `jq`'s amd64 binary by checksum (the values in `gh-sha256-amd64` and `jq-sha256-amd64`), but no build here took that path: every image build so far ran on arm64 (the Mac and the ARM runner). The arm64 path ran, and its checksum matched.

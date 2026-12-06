@@ -14,7 +14,8 @@
 //                                                       prints a line only for a failed build or a container that did not start
 //   node tools/test-container.js on                     prove the whole suite in the container, then route runs there (#6646)
 //   node tools/test-container.js off                    stop a build under way, remove the container and image, route runs to macOS (#6646)
-// `status` parses but is not implemented yet. A SIGINT or SIGTERM during `setup`, `on` or `off` aborts it (exit 130/143).
+//   node tools/test-container.js status                 what routing, the image, Docker and the set-up step are doing now (#6646); changes nothing
+// A SIGINT or SIGTERM during `setup`, `on` or `off` aborts it (exit 130/143).
 // Maintainer tooling: nothing under tools/ ships.
 
 const fs = require('fs');
@@ -27,7 +28,7 @@ const suiteSlot = require('../plugin/bin/lib/suite-slot.js');
 const { runLane } = require('./run-tests.js');
 const { stateDir, paths } = require('./test-container-state.js');
 const { runSetup, defaultGitBytes, buildImage, CONTAINER } = require('./test-container/setup.js');
-const { on, off } = require('./test-container-lifecycle.js');
+const { on, off, status } = require('./test-container-lifecycle.js');
 
 const LABEL = 'test-container.js';
 const RUN_REPO = 'ct-tests-run';
@@ -264,18 +265,15 @@ async function proofRun({ root, env, d, signal, stops }) {
   }
 }
 
-// `setup`, `on` and `off` are implemented here; the others answer "not implemented yet".
+// `setup`, `on`, `off` and `status` are implemented here. `status` takes no stop signals: it reads and returns.
 async function runCommand(command, d) {
   const say = (line) => d.stderr.write(`${line}\n`);
+  if (command === 'status') return status({ ...d, resolveCheckout });
   if (command === 'on') {
     return withStopSignals(d, (signal, stops) => on({ ...d, resolveCheckout, proof: d.proof || proofRun }, signal, stops));
   }
   if (command === 'off') {
     return withStopSignals(d, (signal) => off(d, signal));
-  }
-  if (command !== 'setup') {
-    say(`${LABEL}: ${command} is not implemented yet`);
-    return 2;
   }
   const co = resolveCheckout(d);
   if (co.error) {

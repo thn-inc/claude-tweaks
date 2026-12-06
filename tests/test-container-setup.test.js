@@ -953,13 +953,6 @@ test('setup where the checkout cannot be resolved exits 2 with the line run prin
   assert.deepStrictEqual(c.world.calls, []);
 });
 
-test('status is not implemented yet: one line on standard error and exit 2', async () => {
-  const stderr = collector();
-  const code = await run(['status'], { stderr, stdout: collector(), proc: new EventEmitter(), env: {} });
-  assert.strictEqual(code, 2);
-  assert.strictEqual(stderr.text(), 'test-container.js: status is not implemented yet\n');
-});
-
 test('withStopSignals returns the body\'s code, hands it an abort signal, and removes its handlers on every path', async () => {
   const proc = new EventEmitter();
   assert.strictEqual(await withStopSignals({ proc }, async (signal) => { assert.strictEqual(signal.aborted, false); return 7; }), 7);

@@ -8,8 +8,8 @@
 const fs = require('fs');
 const path = require('path');
 const { contentHash } = require('./test-container/image.js');
-const { runSetup, readWorld, routedTag, originContentHash, dockerAnswers, waitForRunsToEnd, CONTAINER } = require('./test-container/setup.js');
-const { paths, readState, emptyState, withSetupLock } = require('./test-container-state.js');
+const { runSetup, readWorld, routedTag, originContentHash, dockerAnswers, waitForRunsToEnd, runsInside, CONTAINER } = require('./test-container/setup.js');
+const { paths, readState, emptyState, withSetupLock, readLockOwner } = require('./test-container-state.js');
 const { isPidAlive } = require('../plugin/bin/lib/suite-slot.js');
 
 const LABEL = 'test-container.js';
@@ -338,4 +338,115 @@ async function off(d, signal) {
   return 1;
 }
 
-module.exports = { on, off, formatDuration, formatVm, tailLines, localDate };
+// `YYYY-MM-DD HH:MM` in the machine's local time zone.
+function localDateTime(ms) {
+  const t = new Date(ms);
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${localDate(ms)} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
+}
+
+// The hash of tools/test-container/ as origin/main last fetched holds it, or null when the checkout cannot be
+// resolved, has no such ref, or git is missing: `status` still answers without it.
+function readOriginHash(d) {
+  try {
+    const co = d.resolveCheckout(d);
+    if (co.error) return null;
+    return originContentHash(d.gitBytes, co.root);
+  } catch (_) {
+    return null;
+  }
+}
+
+const PAD = (label) => label.padEnd(11);
+
+// The test container's `status` command: four lines on standard output (routing, image, docker, set-up) from the
+// state file and Docker as they are now. It takes no lock, writes nothing, needs no terminal, and always
+// returns 0 — a state that needs someone is said, not failed.
+async function status(d) {
+  const out = (label, text) => d.stdout.write(`${PAD(label)}${text}\n`);
+  const state = readState(d.dir);
+  const unknown = !!(state && state.unknownVersion);
+  const vm = readVm(d.docker);
+  const dockerUp = vm !== null || dockerAnswers(d.docker);
+
+  if (unknown) {
+    out('routing', 'unknown: state.json has a format this checkout does not know — update this checkout');
+  } else if (state && state.routing && state.routing.on === true) {
+    out('routing', `on since ${state.routing.since}`);
+  } else {
+    out('routing', 'off');
+  }
+
+  const originHash = readOriginHash(d);
+
+  if (!unknown) {
+    if (!state || !state.image) {
+      out('image', 'none');
+    } else {
+      const hash = state.image.hash;
+      const c = dockerUp ? readWorld(d.docker, routedTag(hash)).container : undefined;
+      let part = 'container state unknown';
+      if (c !== undefined) part = c === null ? 'no container' : (c.running ? 'container running' : 'container not running');
+      const short = String(hash).slice(0, 7);
+      if (originHash === null) out('image', `${short} — ${part}`);
+      else if (originHash === hash) out('image', `${short}, tools/test-container/ as on origin/main — ${part}`);
+      else out('image', `${short}, older than origin/main's tools/test-container/ (${originHash.slice(0, 7)}) — ${part}`);
+    }
+  }
+
+  if (!vm) {
+    out('docker', 'Docker is not running — start Docker Desktop');
+  } else {
+    const live = formatVm(vm);
+    const recorded = !unknown && state && state.docker ? state.docker : null;
+    if (!recorded) out('docker', `${live} for the VM`);
+    else if (recorded.cpus === vm.cpus && recorded.memBytes === vm.memBytes) out('docker', `${live} for the VM, as when routing was switched on`);
+    else out('docker', `${live} for the VM now; ${formatVm(recorded)} when routing was switched on`);
+  }
+
+  if (unknown) return 0;
+
+  const owner = readLockOwner(d.dir, { isAlive: d.isAlive || isPidAlive });
+  if (owner && owner.alive === true) {
+    // Waiting: the running container still serves an older image while main's new one is ready and runs are inside it.
+    let waiting = null;
+    if (dockerUp && originHash !== null) {
+      const w = readWorld(d.docker, routedTag(originHash));
+      const c = w.container;
+      if (c && c.running && c.image !== routedTag(originHash) && w.imageExists) {
+        const runs = runsInside(d.docker);
+        if (runs && runs.length > 0) waiting = runs;
+      }
+    }
+    if (waiting) {
+      const trees = [...new Set(waiting.map((r) => r.worktree))].join(', ');
+      out('set-up', `running now, waiting for ${waiting.length} run${waiting.length === 1 ? '' : 's'} inside the container (${trees})`);
+    } else {
+      out('set-up', `running now (process ${owner.pid})`);
+    }
+    return 0;
+  }
+  const setup = state && state.setup;
+  if (!setup) {
+    out('set-up', 'never run');
+    return 0;
+  }
+  const at = localDateTime(new Date(setup.at).getTime());
+  if (setup.result === 'built-and-started') {
+    out('set-up', `last run ${at}, built and started`);
+  } else if (setup.result === 'nothing-to-do') {
+    out('set-up', `last run ${at}, nothing to do`);
+  } else if (setup.result === 'build-failed') {
+    out('set-up', `last run ${at}, main's test image did not build — fix tools/test-container/ on main, or run on again`);
+    const logPath = paths(d.dir).log;
+    let log = '';
+    try { log = fs.readFileSync(logPath, 'utf8'); } catch (_) { log = ''; }
+    for (const line of tailLines(log, 10)) d.stdout.write(`${PAD('')}${line}\n`);
+    d.stdout.write(`${PAD('')}full output: ${logPath}\n`);
+  } else {
+    out('set-up', `last run ${at}, ${setup.result}`);
+  }
+  return 0;
+}
+
+module.exports = { on, off, status, formatDuration, formatVm, tailLines, localDate, localDateTime };
