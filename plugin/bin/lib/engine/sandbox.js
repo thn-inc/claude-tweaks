@@ -108,6 +108,8 @@
 //   removing, renaming or creating the store, the home and the folders above them (`fixedPaths`), and the test command
 //   takes the home by the real path openPackages resolved before the install and refuses one that is no longer that
 //   folder (worker.js's `fixedPackagePath`).
+//   The Build worker (#6705) reads the same kind of per-step home, from Build's own install, through its `allowRead`
+//   and `PNPM_HOME`, with its allow list unchanged.
 //   Residuals. The three /tmp lock folders are fixed whatever TMPDIR is set to, which is why they are opened rather
 //   than moved under the temporary directory. The install sandbox may create, remove and replace entries in them, links
 //   included, and every pnpm the user runs, unsandboxed, uses those same folders. What that does to the user's own pnpm
