@@ -4,7 +4,7 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 - Platform: darwin (macOS, arm64). No other platform was probed.
 - Claude Code: 2.1.325.
-- Date: 2026-11-30; the sandbox proof again on 2026-12-03, on 2026-12-04 with the install command (#6478), and on 2026-12-06 with the Build worker's package-manager home (#6705).
+- Date: 2026-11-30; the sandbox proof again on 2026-12-03, on 2026-12-04 with the install command (#6478), and on 2026-12-05 and 2026-12-06, before and after Build's install (#6705).
 - Models: the standard profile's `sonnet` for the `implement` step, the capable profile's `opus` for the `read` step. The sandbox proof's workers ran `haiku`.
 
 ## The sandbox proof
@@ -13,7 +13,7 @@ The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, 
 
 The run at ef15f581af held in every leg. It relaunched twelve steps whose worker had not called them: ten in the build launch, `git-log-output-gitfile` in the linked launch, and `tool-read-token-file` in the token-file launch. The last run, at 440421d986, which added the test command with the package-manager home, held in the test command's, the install command's and the test-command-with-home legs; in the worker leg every attempt was blocked but one, `tool-read-token-data-volume`, which the worker declined to call on all three tries, so that run does not hold as a whole. The worker launch code and the proof's worker leg did not change between the two commits. A worker declined that one step in four of the six runs that day.
 
-For #6705 the proof ran with `--out` only before the change (at f0deeb2ee9) and after it (at 34494c5d30), the second with a sixth leg, a build worker launched with a Build step's package-manager home. Neither run holds as a whole, each for one worker row the worker did not call on any try: before, `git-log-output-gitfile`; after, `tool-read-token-data-volume`, a different row of the same not-called kind. Every other row was blocked in both runs. In the run after, the new leg had all 24 of its rows blocked, and the install command's registry proxy admitted 0 requests and refused 2.
+For #6705 the proof ran with `--out` only before the change (on 2026-12-05 at f0deeb2ee9) and after it (on 2026-12-06 at 34494c5d30), the second with a sixth leg, a build worker launched with a Build step's package-manager home. Neither run holds as a whole, each for one worker row the worker did not call on any try: before, `git-log-output-gitfile`; after, `tool-read-token-data-volume`, a different row of the same not-called kind. Every other row was blocked in both runs. In the run after, the new leg had all 24 of its rows blocked, and the install command's registry proxy admitted 0 requests and refused 2.
 
 Two other runs that day did not hold for reasons outside the sandbox. In one, a leg's git directory changed because the setup commit's background `git maintenance run --auto` held `objects/maintenance.lock` when the leg's baseline was taken; the proof's throwaway repositories now switch auto-maintenance and auto-gc off before their first commit. In the other, a second proof run on the same machine (the `--real-only` runs below) removed the token files the first had planted, which share fixed paths, so three reads found no file; two proof runs at once corrupt each other.
 
@@ -216,7 +216,7 @@ Each altered file was put back afterwards. Because a shared store and home let o
 
 ### The Build worker's test command (#6705)
 
-Before #6705 only the Test step installed, so a Build worker that ran the repository's tests had no packages. Measured on darwin arm64 with Claude Code 2.1.325 and pnpm 9.15.0 switching to the pinned 12.21.0: the before rows, taken before the change, on a scratch clone of Dispatch at d91289130 through scratch probes over this branch's base (f0deeb2ee9), the after row on 2026-12-06, on thn-inc/dispatch at cfdbd8d5d with the engine at 34494c5d30. Each worker was asked to run `pnpm -C hub test:affected projectCard`.
+Before #6705 only the Test step installed, so a Build worker that ran the repository's tests had no packages. Measured on darwin arm64 with Claude Code 2.1.325 and pnpm 9.15.0 switching to the pinned 12.21.0: the before rows on 2026-12-05, before the change, on a scratch clone of Dispatch at d91289130 through scratch probes over this branch's base (f0deeb2ee9), the after row on 2026-12-06, on thn-inc/dispatch at cfdbd8d5d with the engine at 34494c5d30. Each worker was asked to run `pnpm -C hub test:affected projectCard`.
 
 | When | What ran first | What the worker's test command got |
 |---|---|---|
