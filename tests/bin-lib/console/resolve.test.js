@@ -2444,11 +2444,12 @@ test('#6749: the appendix states the new remedy, the dismissal command, and drop
   assert.ok(text.includes('pending — design-decision-human-remedy'));
   assert.ok(text.includes("--set-item '{name}' --resolution dismissed --reason no-record-needed"));
   assert.ok(text.includes('record it in'));
-  assert.ok(!text.includes('never editing `DESIGN.md` by hand'));
-  assert.ok(/a `design-decision-\*` item a human settled `no-record-needed`/.test(text), 'the dismissed bullet names it');
-  // go-red control: the frozen pre-change bullet carries the ban
-  const frozen = 'Approving it means running that command, never editing `DESIGN.md` by hand — `DESIGN.md` stays upstream-owned.';
-  assert.ok(frozen.includes('never editing `DESIGN.md` by hand'));
+  const carriesBan = (s) => /never editing `DESIGN\.md` by hand/.test(s.replace(/\s+/g, ' '));
+  assert.ok(!carriesBan(APPENDIX), 'the live appendix drops the hand-edit ban');
+  assert.ok(/A `design-decision-\*` item a human settled `no-record-needed` resolves `dismissed` too/.test(text), 'the dismissed bullet names it');
+  // go-red control: the same matcher flags the frozen pre-change bullet
+  const frozen = 'Approving it means running that command,\n  never editing `DESIGN.md` by hand — `DESIGN.md` stays upstream-owned.';
+  assert.ok(carriesBan(frozen), 'the matcher catches the old wording');
 });
 
 test('#6749: the interactive console offers no-record for a design-decision row and records dismissed, not only a deletion', () => {
