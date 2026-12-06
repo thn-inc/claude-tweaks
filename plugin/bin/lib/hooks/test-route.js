@@ -33,8 +33,9 @@
 //
 // Where a segment runs (Planning Decision 4): the walk's cwd for it, moved by each literal `cd`. Its
 // checkout is unknown, and a declared or runner command there is left with `checkout-unknown`, when
-// the walk hands it no cwd (a `cd "$VAR"`, `cd $(…)`, `cd -`, a bare `cd`, `cd ~…`), the cwd holds a
-// glob character, it does not resolve to an existing directory, a `pushd` or `popd` came before it,
+// the walk hands it no cwd (a `cd "$VAR"`, `cd $(…)`, `cd -`, a bare `cd`, `cd ~…`), its cwd does not
+// resolve to an existing directory, a `pushd` or `popd`, or a `cd` whose typed words hold an unquoted
+// glob character (cdGlobs), came before it,
 // its visits sit in two different checkouts (`&&`/`||` branches, a `case`, a brace group), or the
 // walk passed its cwd cap (git-command.js's CWD_SET_CAP). Past that cap the walk has lost the cwd;
 // this module never reads a `lost` stand-in path: it asks for no `keepLost`, notes the collapse
@@ -245,29 +246,24 @@ function checkoutOf(root, s) {
   return s.checkouts.get(root);
 }
 
-// The part of `cwd` a `cd` spelled: the path below the nearest ancestor-or-self of the payload cwd
-// that holds it (a `cd ..` spells nothing new; an absolute `cd` elsewhere spells its whole path). A
-// glob character there is one bash may expand; one in the payload cwd's own path is a folder name.
-function cdSpelled(cwd, s) {
-  const { isPathContained } = require('../shared-primitives');
-  const p = s.pathImpl;
-  let base = s.cwd;
-  while (!isPathContained(cwd, base, { orEqual: true, pathImpl: p })) {
-    const up = p.dirname(base);
-    if (up === base) return cwd;
-    base = up;
+// Whether a `cd` segment's words, as typed, hold a glob character bash expands: an unquoted,
+// unescaped `*`, `?` or `[` (span kind `b`) in any word after the `cd`. Read from the typed words, never
+// from the resolved cwd, so a glob character in the payload cwd's own path (a folder name) is not
+// one, and a `cd` that spells that path out again is.
+function cdGlobs(seg) {
+  const { quoting } = seg.visits[0];
+  for (let i = seg.read.index + 1; i < quoting.raw.length; i += 1) {
+    const word = quoting.raw[i];
+    const kinds = quoting.spanKinds[i] || '';
+    for (let k = 0; k < word.length; k += 1) if (kinds[k] === 'b' && GLOB_CHAR_RE.test(word[k])) return true;
   }
-  return p.relative(base, cwd);
+  return false;
 }
 
 // The checkout a cwd the walk handed over sits in, or null when it is unknown (Planning Decision 4).
 function cwdCheckout(cwd, s) {
   if (typeof cwd !== 'string' || !s.pathImpl.isAbsolute(cwd)) return null;
   if (s.cwds.has(cwd)) return s.cwds.get(cwd);
-  if (GLOB_CHAR_RE.test(cdSpelled(cwd, s))) {
-    s.cwds.set(cwd, null);
-    return null;
-  }
   const { lstatType, canonicalRealpath } = require('../path-guard');
   const real = canonicalRealpath(cwd, s.realpath ? { realpath: s.realpath } : {});
   const root = real && lstatType(real).type === 'directory' ? s.checkoutRoot(real) : null;
@@ -660,11 +656,13 @@ const STEPS = Object.freeze([
       s.lex = lexCommandWords(s.command);
       if (s.lex && s.lex.unterminated) return unread();
       s.segments = groupSegments(s.walk.visits);
-      let dirStack = false;
+      // After a pushd or popd, or a cd whose typed words hold a glob, the walk's cwd is a guess.
+      let cwdGuessed = false;
       for (const seg of s.segments) {
         seg.read = readProgram(seg.visits[0]);
-        seg.afterDirStack = dirStack;
-        if (seg.read && (seg.read.program === 'pushd' || seg.read.program === 'popd')) dirStack = true;
+        seg.cwdGuessed = cwdGuessed;
+        const program = seg.read && seg.read.program;
+        if (program === 'pushd' || program === 'popd' || (program === 'cd' && cdGlobs(seg))) cwdGuessed = true;
       }
       return undefined;
     },
@@ -731,7 +729,7 @@ const STEPS = Object.freeze([
 
 // The checkout a segment runs in: the one every visit's cwd sits in, or null when it is unknown.
 function segmentCheckout(seg, s) {
-  if (s.walk.lost || seg.afterDirStack) return null;
+  if (s.walk.lost || seg.cwdGuessed) return null;
   let root;
   for (const visit of seg.visits) {
     const r = cwdCheckout(visit.effCwd, s);

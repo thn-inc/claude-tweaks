@@ -368,6 +368,21 @@ test('a glob character in the checkout\'s own path is a folder name, not a glob'
   fs.mkdirSync(path.join(fx.root, '[w]'));
   fs.mkdirSync(path.join(fx.root, 'w', '.git'), { recursive: true });
   assert.equal(run(fx, 'cd [w] && npm test').reason, 'checkout-unknown');
+  // A quoted glob character is literal text in bash: the cd is read as written.
+  assert.equal(run(fx, 'cd "[w]" && npm test').action, 'route');
+});
+
+test('a cd that spells the checkout\'s own glob-bearing path again is read as a glob', () => {
+  const fx = fixture(DECL, 'repo[x]');
+  // A sibling checkout `repox` is what bash's glob `repo[x]` matches: bash 3.2 and bash 5 each enter
+  // <base>/repox/sub for `cd <base>/repo[x]/sub` and `cd ../repo[x]/sub` (checked in a scratch script).
+  fs.mkdirSync(path.join(fx.base, 'repox', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(fx.base, 'repox', 'sub'));
+  for (const typed of [`cd ${path.join(fx.root, 'sub')} && npm test`, 'cd ../repo[x]/sub && npm test']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'checkout-unknown', typed);
+  }
 });
 
 test('a cd target that is a file, not a folder, leaves the call with checkout-unknown', () => {
