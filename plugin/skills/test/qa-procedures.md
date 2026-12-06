@@ -76,6 +76,7 @@ Parse from `$ARGUMENTS` after the `qa` keyword (keyword detection, case-insensit
 11. For each story, build its `SCREENSHOT_PATH` by literal substitution of the printed `RUN_DIR` (absolute, as `qa-prompts.md` requires):
     - `{RUN_DIR}/{file-stem}/{story-id-or-slug}/`
     - Example: `/repo/.claude-tweaks/artifacts/screenshots/qa/20260210_143022_a1b2c3/myapp-customer/checkout-flow-completes/`
+    - This path sits under the main checkout, not `{ABSOLUTE_WORKTREE_PATH}`: substitute it verbatim and tell the agent to write there as given, since `report.json` and `report.md` under `RUN_DIR` point at it. It is the one file argument exempt from the template's worktree-scope wording (reconciling that wording is #4931's).
 
 **Orchestrator shell rule (#4990):** in a worktree-isolated session, the orchestrating session runs one plain command per Bash call with literal absolute paths: no `&&`/`;` chain, no `cd … &&`, no shell function, no heredoc. Use `Edit`/`Write` for file content, or `Write` a script file and run it as one plain command. The refused shapes are listed in `_shared/scratch-worktree.md` §7.
 
