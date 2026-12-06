@@ -106,7 +106,10 @@ function sumTokens(...blocks) {
 }
 
 // The Build step as the engine runs it (run-item's implementPhase, each try judged by judge-try.js as run-item's judge
-// judges it, step-start's establish and takeStart): up
+// judges it, step-start's establish and takeStart, and buildInstall: the card's install runs once per visit, on the
+// recorded start, before the first worker, and its package home goes to every try; the folders close when the visit ends).
+// A stopped install (a failed or silent one, a moved tree, folders that could not be made) is not run here: a replay has
+// no setup wait or retry. Up
 // to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
 // uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued); a ceiling or a partial card hands the next try
 // that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
@@ -118,7 +121,7 @@ function sumTokens(...blocks) {
 // `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
 // oldest first, to which each try's is added.
 // -> { built, tree, blocks, held?, empty? }: the passing or held try, the tree it left, and every try's worker block.
-async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams }) {
+async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {} }) {
   const ends = [];
   const blocks = [];
   let start = from || { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start, until a try is continued
@@ -137,6 +140,14 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     if (tree.noChange) return { built: last, tree, blocks, held: empty, empty: true };
     return { built: last, tree, blocks, held };
   };
+  await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
+  const installed = await step('Build', () => testStep.installStep({
+    ctx, tree: start.tree, signal, runInstallCommand: deps.runInstallCommand || worker.runInstallCommand, openPackages: deps.openPackages || worker.openPackages,
+  }));
+  if (installed.stopped) stop(`the dependencies could not be installed: ${installed.stopped.detail || installed.stopped.reason || installed.stopped.outcome}`);
+  const packages = installed.packages;
+  const buildCtx = packages ? { ...ctx, packages } : ctx;
+  try {
   for (;;) {
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
     if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
@@ -150,7 +161,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     const earlier = ends[ends.length - 1];
     await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
     const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
-    const built = await step('Build', () => build.runBuild({ ctx, try: ends.length + 1, material: handed, signal }));
+    const built = await step('Build', () => build.runBuild({ ctx: buildCtx, try: ends.length + 1, material: handed, signal }));
     const early = judgeTry.launchEnd(built);
     if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
     if (early) stop(`the Build worker was stopped (${early.interrupted})`);
@@ -175,6 +186,9 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       });
     }
   }
+  } finally {
+    if (packages) packages.close();
+  }
 }
 
 // Puts the working copy at `start.tree` and the checkpoint's start card at `start.card`, as step-start's establish does:
@@ -194,7 +208,7 @@ function startFrom({ itemDir, workDir, github, start, now }) {
 // last worker's card, and has its tries afresh. A trip past the process's `roundTrips` is where the engine would hold the
 // item: the judged tree is scored, with `held` naming why. The harness takes no other trip back, so only these count.
 // -> buildTries' result over every visit: the last visit's pass or hold, and every try's worker block.
-async function buildVisits({ ctx, itemDir, workDir, github, base, material: first, signal, proc, projectCard, root }) {
+async function buildVisits({ ctx, itemDir, workDir, github, base, material: first, signal, proc, projectCard, root, deps }) {
   const implement = workerSteps(proc).get('build.implement');
   const read = (rel) => {
     try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
@@ -204,7 +218,7 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
   let material = first;
   let start = null;
   for (let trips = 0; ; trips += 1) {
-    const visit = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: implement.tries, start, streams });
+    const visit = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: implement.tries, start, streams, deps });
     blocks.push(...visit.blocks);
     if (visit.held) return { ...visit, blocks };
     const chk = await step('stage', () => build.afterBuild({ ctx: { github, workDir, base, projectCard, material }, workerStreams: streams }),
@@ -316,7 +330,7 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     launchWorker: deps.launchWorker, now: deps.now,
   };
   // 4-5. Build, its checks (a convention-not-read trip back), and the tree it left
-  const { built, tree, blocks: buildBlocks, held, empty } = await buildVisits({ ctx, itemDir, workDir, github, base, material, signal, proc, projectCard, root });
+  const { built, tree, blocks: buildBlocks, held, empty } = await buildVisits({ ctx, itemDir, workDir, github, base, material, signal, proc, projectCard, root, deps });
   // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff
   if (empty) {
     return { item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: sumTokens(...buildBlocks), findings: null, held };
