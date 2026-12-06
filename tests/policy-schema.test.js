@@ -87,6 +87,9 @@ test('#6749: Code-health focus verticals rows live in their sibling; policy-sche
   for (const [heading, sibling, keys] of cases) {
     const stub = sectionOf(index, heading);
     assert.ok(!stub.includes('| Canonical home |'), `${heading} stub holds no full table`);
+    for (const key of keys) {
+      assert.ok(!stub.split('\n').some((l) => l.startsWith(`| \`${key}\` | `)), `${heading} stub holds no full row for ${key}`);
+    }
     assert.ok(stub.includes(sibling), `${heading} stub names ${sibling}`);
     const full = readText(path.join(SHARED_DIR, sibling));
     for (const key of keys) assert.ok(full.includes(`| \`${key}\` | \`policy.yml\` |`), `${sibling} holds the ${key} row`);
