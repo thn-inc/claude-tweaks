@@ -52,6 +52,7 @@ function assertShellLine(text) {
   assert.match(line, /never cd … &&/);
   assert.match(line, /never a heredoc inside a compound command/);
   assert.match(line, /Read and Grep tools/);
+  assert.match(line, /never put a backtick inside a double-quoted shell argument, because the shell runs it as a command; pass a search pattern containing a backtick in single quotes, or search with the Grep tool/);
 }
 
 test('AC1.1: the composed review-dispatch bundle carries the verbatim SHELL DISCIPLINE prompt line', () => {
