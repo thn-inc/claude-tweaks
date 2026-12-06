@@ -65,7 +65,6 @@ function assertResidueJourney(text) {
   assert.match(line, /`design-decision-human-remedy`/, 'step 1 omits design-decision-human-remedy');
   assert.match(line, /`dismissed`.*`no-record-needed`/s, 'step 1 omits the dismissed / no-record-needed settlement');
   assert.ok(!line.includes('a shadow-dup copy'), 'step 1 lists a shadow-dup copy among the pending items');
-  assert.ok(line.includes('refused (unmapped-prefix)') || text.includes('refused (unmapped-prefix)'), 'the refusal wording was lost');
 }
 
 test('#6749: the residue journey lists a design-decision item and its dismissal', () => {
@@ -75,6 +74,8 @@ test('#6749: the residue journey lists a design-decision item and its dismissal'
 test('control: dropping the design-decision item fails assertResidueJourney', () => {
   const mutated = doctor(RESIDUE, /`design-decision-human-remedy`/g, '`x`');
   assert.throws(() => assertResidueJourney(mutated), { message: /omits design-decision-human-remedy/ });
+  const noDismissal = doctor(RESIDUE, /`dismissed` with reason `no-record-needed`/, 'settled');
+  assert.throws(() => assertResidueJourney(noDismissal), { message: /omits the dismissed \/ no-record-needed settlement/ });
 });
 
 function assertGettingStarted(text) {

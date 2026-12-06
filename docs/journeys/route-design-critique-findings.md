@@ -41,4 +41,4 @@ files:
 
 ## Origin
 
-Updated during build of #6749: scoped decision files, the silence rule, the routed remedy and "no record needed".
+- Updated during build of #6749: scoped decision files, the silence rule, the routed remedy and "no record needed".
