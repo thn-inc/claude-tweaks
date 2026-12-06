@@ -120,8 +120,9 @@ test('AC6.2 (child parse): askSync reads empty, non-JSON, killed and errored chi
     [{ stdout: '' }, A.NO_ANSWER],
     [{ stdout: 'garbage\n' }, A.NO_ANSWER],
     [{ stdout: '{"answer":"maybe"}\n' }, A.NO_ANSWER],
-    [{ signal: 'SIGKILL', stdout: '' }, A.NO_ANSWER],
-    [{ error: new Error('ETIMEDOUT'), stdout: '' }, A.NO_ANSWER],
+    // A killed or errored child reads as NO_ANSWER even with a valid answer line in its stdout.
+    [{ signal: 'SIGKILL', stdout: JSON.stringify(wire.readAnswerGoAhead) + '\n' }, A.NO_ANSWER],
+    [{ error: Object.assign(new Error('ENOBUFS'), { code: 'ENOBUFS' }), stdout: JSON.stringify(wire.readAnswerGoAhead) + '\n' }, A.NO_ANSWER],
     [{ stdout: '"NO_GATE"\n' }, A.NO_GATE],
     [{ stdout: '"NO_ANSWER"\n' }, A.NO_ANSWER],
     [{ stdout: JSON.stringify(wire.readAnswerGoAhead) + '\n' }, wire.readAnswerGoAhead],
@@ -133,11 +134,22 @@ test('AC6.2 (child parse): askSync reads empty, non-JSON, killed and errored chi
 test('askSync spawns the child with the pinned options', () => {
   let seen;
   stubClient((cmd, args, opts) => { seen = { cmd, args, opts }; return { stdout: '"NO_GATE"\n' }; }).askSync(wire.readAsk);
-  assert.equal(seen.args[0], CHILD);
+  assert.equal(seen.cmd, process.execPath);
+  assert.deepEqual(seen.args, [CHILD, '--ack-ms', '200', '--answer-ms', '5000']);
+  assert.equal(seen.opts.env, ENV);
   assert.equal(seen.opts.timeout, 2000 + 200 + 5000);
   assert.equal(seen.opts.maxBuffer, 8 * 1024 * 1024);
   assert.equal(seen.opts.windowsHide, true);
   assert.equal(seen.opts.input, JSON.stringify(wire.readAsk));
+});
+
+test('askSync forwards its ackMs/answerMs to the child, and derives the kill bound from them', () => {
+  let seen;
+  A.agentClient({ env: ENV, platform: 'linux', lstatType: () => 'socket', ackMs: 50, answerMs: 700, execPath: '/x/node',
+    spawnSync: (cmd, args, opts) => { seen = { cmd, args, opts }; return { stdout: '"NO_GATE"\n' }; } }).askSync(wire.readAsk);
+  assert.equal(seen.cmd, '/x/node');
+  assert.deepEqual(seen.args, [CHILD, '--ack-ms', '50', '--answer-ms', '700']);
+  assert.equal(seen.opts.timeout, 2000 + 50 + 700);
 });
 
 test('askSync returns NO_GATE without spawning when the socket file is missing or the gate is off', () => {
@@ -155,7 +167,7 @@ test('reportDetached spawns a detached --report child, writes the report, and sw
   const child = { on(n, f) { events[n] = f; }, unref() { unref += 1; }, stdin: { on() {}, end(s) { written.push(s); } } };
   const client = stubClient(null, { spawn: (cmd, a, o) => { args = a; opts = o; return child; } });
   client.reportDetached(wire.directReadReport);
-  assert.deepEqual(args, [CHILD, '--report']);
+  assert.deepEqual(args, [CHILD, '--report', '--ack-ms', '200', '--answer-ms', '5000']);
   assert.equal(opts.detached, true);
   assert.deepEqual(opts.stdio, ['pipe', 'ignore', 'ignore']);
   assert.equal(opts.windowsHide, true);
@@ -163,8 +175,14 @@ test('reportDetached spawns a detached --report child, writes the report, and sw
   assert.equal(unref, 1);
   assert.doesNotThrow(() => events.error(new Error('late')));
   assert.doesNotThrow(() => stubClient(null, { spawn: () => { throw new Error('nope'); } }).reportDetached(wire.directReadReport));
-  const gone = A.agentClient({ env: ENV, platform: 'linux', lstatType: () => ({ type: 'missing' }), spawn: () => { throw new Error('must not spawn'); } });
-  assert.doesNotThrow(() => gone.reportDetached(wire.directReadReport));
+});
+
+test('reportDetached does not spawn when the socket file is missing or the gate is off', () => {
+  for (const [env, lstatType] of [[ENV, () => ({ type: 'missing' })], [{ ...ENV, CT_GITHUB_GATE: 'off' }, present]]) {
+    let spawned = 0;
+    A.agentClient({ env, platform: 'linux', lstatType, spawn: () => { spawned += 1; throw new Error('must not spawn'); } }).reportDetached(wire.directReadReport);
+    assert.equal(spawned, 0, JSON.stringify(env));
+  }
 });
 
 const rt = { skip: SKIP_ROUND_TRIP, timeout: 15000 };
@@ -224,6 +242,25 @@ test('Ruling 9: a report to a never-closing agent resolves within the bound', rt
   assert.equal(await A.reportDirectRead(wire.directReadReport, { transport, answerMs: 300 }), undefined);
   assert.ok(Date.now() - t0 < 3000, 'bounded');
   assert.equal(agent.received.join('').trim(), JSON.stringify(wire.directReadReport));
+});
+
+test('the child honours --answer-ms (and falls back to the default on a non-numeric value)', rt, async (t) => {
+  const agent = await startAgent({ dir: tempDir(), onAsk: () => 'ack-only' });
+  t.after(() => agent.close());
+  const run = (argv) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [CHILD, ...argv], { env: { ...process.env, ...agent.env, CT_GITHUB_GATE: '' }, windowsHide: true });
+    let out = '';
+    const t0 = Date.now();
+    const killer = setTimeout(() => c.kill('SIGKILL'), 2500);
+    c.stdout.on('data', (d) => { out += d; });
+    c.on('close', (status, signal) => { clearTimeout(killer); resolve({ status, signal, out: out.trim(), ms: Date.now() - t0 }); });
+    c.stdin.end(JSON.stringify(wire.readAsk));
+  });
+  const small = await run(['--ack-ms', '200', '--answer-ms', '300']);
+  assert.deepEqual([small.status, small.out], [0, '"NO_ANSWER"']);
+  // A garbage value falls back to the 5 s default, so the 2.5 s killer ends this child first.
+  const garbage = await run(['--answer-ms', 'abc']);
+  assert.equal(garbage.signal, 'SIGKILL');
 });
 
 test('Ruling 9: the --report child exits 0 within the bound although the agent never closes', rt, async (t) => {

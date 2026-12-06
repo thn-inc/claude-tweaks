@@ -102,7 +102,9 @@ function agentClient({
   answerMs = ANSWER_MS,
   lstatType = realLstatType,
 } = {}) {
-  const resolveTransport = () => (transport !== undefined ? transport : defaultTransport({ env, platform }));
+  // The child's own bounds match the parent's kill bound (timeout above is derived from the same values).
+  const boundsArgv = ['--ack-ms', String(ackMs), '--answer-ms', String(answerMs)];
+  const resolveTransport =() => (transport !== undefined ? transport : defaultTransport({ env, platform }));
   // No agent to ask: the gate is off or the socket file is absent.
   const noGate = () => {
     if (env.CT_GITHUB_GATE === 'off') return true;
@@ -117,7 +119,7 @@ function agentClient({
       if (noGate()) return NO_GATE;
       let res;
       try {
-        res = spawnSync(execPath, [CHILD], {
+        res = spawnSync(execPath, [CHILD, ...boundsArgv], {
           input: JSON.stringify(ask),
           encoding: 'utf8',
           timeout: 2000 + ackMs + answerMs,
@@ -134,7 +136,7 @@ function agentClient({
     reportDetached(report) {
       try {
         if (noGate()) return;
-        const child = spawn(execPath, [CHILD, '--report'], {
+        const child = spawn(execPath, [CHILD, '--report', ...boundsArgv], {
           detached: true,
           stdio: ['pipe', 'ignore', 'ignore'],
           windowsHide: true,
