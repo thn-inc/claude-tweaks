@@ -29,6 +29,10 @@
 // Known limit: a program name produced by command substitution (`$(echo git)
 // push`) is not reached, and the handler cannot resolve it either.
 //
+// A pre-tool-use call that may start a test (#6630) also runs the full handler: test-route.js's
+// mayStartTest tests the words against its trigger words and the session's declared-words cache, and
+// any cache miss runs it. `deps.env` (default process.env) only locates that session file.
+//
 // Dependency-light by contract: fs, git-command.js (which requires only path)
 // and harness-refusal.js (which requires nothing), plus guard-rewrite.js (path,
 // ../path-guard and ../shared-primitives, whose top level requires only path and
@@ -131,7 +135,7 @@ function caseInsensitiveWordsFor(event) {
   return Object.prototype.hasOwnProperty.call(CASE_INSENSITIVE_WORDS_BY_EVENT, event) ? CASE_INSENSITIVE_WORDS_BY_EVENT[event] : null;
 }
 
-function shouldRunFull(event, input) {
+function shouldRunFull(event, input, deps = {}) {
   const covered = wordsFor(event);
   if (!covered) return true;
   const folded = caseInsensitiveWordsFor(event);
@@ -155,6 +159,9 @@ function shouldRunFull(event, input) {
   // targets, never runs in post-tool-use's handler, so checking there would be
   // pure cost.
   if (event === 'pre-tool-use' && hasFileRedirection(command)) return true;
+  // #6630: a call that may start a test (a trigger word, a script path, a cd, a declared word, or a
+  // declared-words cache miss) reaches the test-route handler; test-route.js's mayStartTest decides.
+  if (event === 'pre-tool-use' && require('./test-route').mayStartTest(input, { env: deps.env || process.env, lstat: deps.lstat })) return true;
   return readings.some((c) => {
     const present = commandWords(c);
     // #6143: pre-tool-use only, `gh pr ready|merge` (the in-flight-run merge gate). All three words must
@@ -204,7 +211,7 @@ function earlyGate(event, readRaw = () => fs.readFileSync(0, 'utf8'), deps = {})
   }
   // stdin is already drained, so `raw` must survive even if the decision throws.
   let skip = false;
-  try { skip = !shouldRunFull(event, input); } catch { skip = false; }
+  try { skip = !shouldRunFull(event, input, { env: deps.env }); } catch { skip = false; }
   if (!skip || event !== 'pre-tool-use') return { raw, skip };
   // #4028: a skipped Bash call still gets the guard normalizer — its shapes
   // (`node -e '…' "$A"`, `ls /a\ b`, `cd <cwd> && …`) rarely carry a covered word.

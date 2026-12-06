@@ -30,7 +30,17 @@ after(() => {
   fs.rmSync(REPO, { recursive: true, force: true });
 });
 
-const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: REPO });
+// #6630: a call that starts no test skips only on a declared-words cache hit, so the session's file holds
+// an entry for REPO's checkout (no declaration there, cached as absent).
+const SESSION_ENV = { TMPDIR: SANDBOX, TEMP: SANDBOX };
+{
+  const { sessionFilePath, checkoutRoot } = require('../plugin/bin/lib/hooks/test-route');
+  const root = checkoutRoot(REPO);
+  const decl = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.writeFileSync(sessionFilePath('perf', SESSION_ENV), JSON.stringify({ declaredWords: { [root]: { root, decl, mtimeMs: null, size: null, words: [] } } }));
+}
+
+const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: REPO, session_id: 'perf' });
 const SKIP_PAYLOAD = payload('echo hi');
 const FULL_PAYLOAD = payload('git commit -m x');
 
@@ -40,7 +50,7 @@ const SH = findOnPath('sh');
 // The spelling every registration uses: the launcher path always ends in /bin/hooks.sh.
 const LAUNCHER = path.join(__dirname, '..', 'plugin') + '/bin/hooks.sh';
 const hookOpts = (input) => ({
-  input, cwd: REPO, env: { ...process.env, PIPELINE_RUN_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'],
+  input, cwd: REPO, env: { ...process.env, ...SESSION_ENV, PIPELINE_RUN_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'],
 });
 
 // The control stays bare node, so both assertions below include the launcher's cost.

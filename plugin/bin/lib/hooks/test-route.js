@@ -1285,6 +1285,77 @@ function decide(payload, deps) {
   return result(s, { action: 'leave' });
 }
 
+// --- the prefilter's test-call reading (Planning Decision 1) ---
+
+const SEGMENT_SPLIT_RE = /[;&|()\n`]/;
+const PREFILTER_SKIP_WORDS = new Set(['!', 'if', 'then', 'else', 'elif', 'while', 'until', 'do', 'time', '{']);
+const POSITION_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+const DIRECTORY_WORDS = Object.freeze(['cd', 'pushd', 'popd']);
+const TRIGGER_SET = new Set([...TRIGGER_WORDS, ...DIRECTORY_WORDS]);
+
+// Whether some segment's program word holds a `/` (a script path: decide's script step reads it).
+function programHoldsSlash(text) {
+  for (const seg of text.split(SEGMENT_SPLIT_RE)) {
+    for (const word of seg.split(/[ \t\r\f\v]+/)) {
+      if (!word || POSITION_ASSIGNMENT_RE.test(word) || PREFILTER_SKIP_WORDS.has(word)) continue;
+      if (word.includes('/')) return true;
+      break;
+    }
+  }
+  return false;
+}
+
+// The declared words of every cache entry when the payload's checkout has a current entry, else
+// null (a miss: no session id, no readable session file, no entry keyed by exactly the cwd's
+// canonical checkout root, or a declaration whose mtime or size differs from the entry's).
+function cachedDeclaredWords(input, env, lstat) {
+  const session = readSession(input.session_id, env);
+  const map = session && isPlainObject(session.declaredWords) ? session.declaredWords : null;
+  if (!map) return null;
+  const root = checkoutRoot(input.cwd);
+  if (root === null || !Object.prototype.hasOwnProperty.call(map, root)) return null;
+  const entry = map[root];
+  if (!isPlainObject(entry) || typeof entry.decl !== 'string') return null;
+  let mtimeMs = null;
+  let size = null;
+  try {
+    const st = lstat(entry.decl);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
+  } catch {
+    // missing: the entry must record no file either
+  }
+  if (entry.mtimeMs !== mtimeMs || entry.size !== size) return null;
+  const words = [];
+  for (const e of Object.values(map)) if (isPlainObject(e) && Array.isArray(e.words)) words.push(...e.words);
+  return words;
+}
+
+// Whether a Bash call may start a test, so the prefilter sends it to the full handler: any trigger
+// word, a `cd`/`pushd`/`popd` word, a segment program word holding `/`, a cached declared word, or
+// any cache miss. A superset by design; a throw reads as true.
+function mayStartTest(input, { env, lstat = fs.lstatSync } = {}) {
+  try {
+    const typed = input && input.tool_input && input.tool_input.command;
+    if (typeof typed !== 'string') return true;
+    const command = typed.replace(/\0/g, '');
+    const readings = command.includes('\\\n')
+      ? [command, command.replace(/(\\+)\n/g, (run, slashes) => (slashes.length % 2 ? slashes.slice(0, -1) : run))]
+      : [command];
+    const { commandWords } = require('./bash-prefilter');
+    const present = readings.map((c) => commandWords(c));
+    if (present.some((set) => [...set].some((w) => TRIGGER_SET.has(w)))) return true;
+    if (readings.some(programHoldsSlash)) return true;
+    const declared = cachedDeclaredWords(input, requireEnv(env, 'test-route mayStartTest'), lstat);
+    if (declared === null) return true;
+    const known = new Set();
+    for (const word of declared) for (const w of commandWords(word)) known.add(w);
+    return present.some((set) => [...set].some((w) => known.has(w)));
+  } catch {
+    return true;
+  }
+}
+
 // The Bash handler's one call (#6630): reads the session, starts one when there is none, decides,
 // keeps the declared-words cache current (written only when it differs) and logs the cost line for
 // a bypass, a refusal and a left call that carries a reason. `ctx` is the hook context (`env`,
@@ -1328,6 +1399,7 @@ function routeBash(ctx, deps = {}) {
 module.exports = {
   decide,
   routeBash,
+  mayStartTest,
   STEPS,
   WRAPPER_TEXT,
   SCRIPT_TEXT,

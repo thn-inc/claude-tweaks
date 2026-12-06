@@ -147,12 +147,17 @@ for (const command of [
   });
 }
 
-for (const command of ['echo hi', 'ls -la', 'node script.js', 'for i in 1; do echo probe-loop-$i; done',
+for (const command of ['echo hi', 'ls -la', 'for i in 1; do echo probe-loop-$i; done',
   'echo digit gitk sedate envoy', 'gh issue view 3074', 'gh pr view 5', 'gh pr list --state open', '']) {
   test(`pre-tool-use skips: ${JSON.stringify(command)}`, () => {
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), false);
+    assert.strictEqual(gate(command), false);
   });
 }
+
+// #6630: `node` is a test-route trigger word, so a script run is no longer a skip.
+test('pre-tool-use runs the full handler for: node script.js', () => {
+  assert.strictEqual(gate('node script.js'), true);
+});
 
 test('post-tool-use skips write shapes it never handled (cp/mkdir/sed)', () => {
   for (const command of ['cp a b', 'mkdir -p d', 'sed -i s/a/b/ f']) {
@@ -164,8 +169,8 @@ test('post-tool-use skips write shapes it never handled (cp/mkdir/sed)', () => {
 // process-kill family matches case-insensitively; the other families keep their exact spelling.
 test('#4548: the processKill family is all lowercase, and only it matches case-insensitively', () => {
   for (const word of GUARDED_PROGRAM_WORDS.processKill) assert.strictEqual(word, word.toLowerCase(), word);
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('GIT commit -m x')), false);
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('MKDIR d')), false);
+  assert.strictEqual(gate('GIT commit -m x'), false);
+  assert.strictEqual(gate('MKDIR d'), false);
 });
 
 test('#4548: post-tool-use stays git-scoped for kill words', () => {
@@ -299,8 +304,8 @@ test('earlyGate reads stdin only for the governed tool-use events', () => {
   assert.strictEqual(earlyGate('session-start', reader('{}')), null);
   assert.strictEqual(earlyGate('record-worktree', reader('{}')), null);
   assert.strictEqual(reads, 0);
-  const raw = JSON.stringify(bash('echo hi'));
-  assert.deepStrictEqual(earlyGate('pre-tool-use', reader(raw)), { raw, skip: true });
+  const raw = JSON.stringify(cached('echo hi'));
+  assert.deepStrictEqual(earlyGate('pre-tool-use', reader(raw), { env: CACHE_ENV }), { raw, skip: true });
   assert.deepStrictEqual(earlyGate('pre-tool-use', reader('not json')), { raw: 'not json', skip: false });
   assert.deepStrictEqual(earlyGate('post-tool-use', () => { throw new Error('EAGAIN'); }), { raw: '', skip: false });
 });
@@ -362,12 +367,48 @@ after(() => { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
 const PROBE = path.join(SANDBOX, 'probe.js');
 fs.writeFileSync(PROBE, "process.on('exit', () => { require('fs').writeFileSync(process.env.CT_PROBE_OUT, JSON.stringify(Object.keys(require.cache))); });\n");
 
+// #6630: a call that starts no test skips only on a declared-words cache hit, so the skip-path cases run
+// under a session whose cache holds the checkout they run in (SANDBOX, or a fixture primed below).
+const CACHE_TMP = path.join(SANDBOX, 'tmp');
+fs.mkdirSync(path.join(SANDBOX, '.git'), { recursive: true });
+fs.mkdirSync(CACHE_TMP, { recursive: true });
+const CACHE_ENV = { TMPDIR: CACHE_TMP, TEMP: CACHE_TMP };
+const CACHE_SID = 'prefilter-cache';
+
+// Writes (or extends) the session file with a cache entry for `dir`'s checkout: its declaration's own
+// mtime and size, and `words` as the declared first words. `declare` writes a declaration first.
+function primeCache(dir, { words = [], declare = null, sid = CACHE_SID, env = CACHE_ENV } = {}) {
+  const { sessionFilePath, readSession, checkoutRoot } = require('../plugin/bin/lib/hooks/test-route');
+  const root = checkoutRoot(dir);
+  const decl = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  if (declare !== null) {
+    fs.mkdirSync(path.dirname(decl), { recursive: true });
+    fs.writeFileSync(decl, JSON.stringify(declare));
+  }
+  let mtimeMs = null;
+  let size = null;
+  try {
+    const st = fs.lstatSync(decl);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
+  } catch { /* an absent declaration is cached as no file */ }
+  const session = readSession(sid, env) || { v: 1, routing: 'on', declaredWords: {} };
+  session.declaredWords = { ...session.declaredWords, [root]: { root, decl, mtimeMs, size, words } };
+  fs.writeFileSync(sessionFilePath(sid, env), JSON.stringify(session));
+  return root;
+}
+primeCache(SANDBOX);
+
+// The pre-tool-use payload of a call run in `cwd` under the cache session.
+const cached = (command, cwd = SANDBOX) => ({ ...bash(command), cwd, session_id: CACHE_SID });
+const gate = (command, cwd, env = CACHE_ENV) => shouldRunFull('pre-tool-use', cached(command, cwd), { env });
+
 function spawnHook(event, payload, { cwd = SANDBOX } = {}) {
   const out = path.join(SANDBOX, `loaded-${process.hrtime.bigint()}.json`);
   const stdout = execFileSync('node', ['--require', PROBE, HOOKS, event], {
-    input: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    input: typeof payload === 'string' ? payload : JSON.stringify(payload && typeof payload === 'object' ? { session_id: CACHE_SID, ...payload } : payload),
     cwd, encoding: 'utf8',
-    env: { ...process.env, PIPELINE_RUN_DIR: '', CT_HOOKS_TEST_MODE: '1', CT_PROBE_OUT: out },
+    env: { ...process.env, ...CACHE_ENV, PIPELINE_RUN_DIR: '', CT_HOOKS_TEST_MODE: '1', CT_PROBE_OUT: out },
   });
   return { stdout, loaded: JSON.parse(fs.readFileSync(out, 'utf8')) };
 }
@@ -471,36 +512,39 @@ test('e2e: a plain `git stash` from a linked worktree now reaches checkGitStashW
 // permissionDecision, since the guard must re-check the rewritten command.
 test('earlyGate returns json with updatedInput for a rewritable skip-path Bash call and no json otherwise', () => {
   const wt = linkedWorktreeOf(gitRepo());
-  const tool_input = { command: `node -e '1' "$HOME"`, description: 'probe' };
-  const raw = JSON.stringify({ tool_name: 'Bash', tool_input, cwd: wt });
-  assert.deepStrictEqual(earlyGate('pre-tool-use', () => raw), {
+  primeCache(wt);
+  const gated = (text) => earlyGate('pre-tool-use', () => text, { env: CACHE_ENV });
+  const tool_input = { command: 'ls /a/Code\\ Workspaces/b', description: 'probe' };
+  const raw = JSON.stringify({ tool_name: 'Bash', tool_input, cwd: wt, session_id: CACHE_SID });
+  assert.deepStrictEqual(gated(raw), {
     raw, skip: true,
-    json: { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: `node -e '1' -- "$HOME"`, description: 'probe' } } },
+    json: { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: 'ls "/a/Code Workspaces/b"', description: 'probe' } } },
   });
-  const plain = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: wt });
-  assert.deepStrictEqual(earlyGate('pre-tool-use', () => plain), { raw: plain, skip: true }, 'nothing to rewrite');
-  const outside = JSON.stringify({ tool_name: 'Bash', tool_input, cwd: SANDBOX });
-  assert.deepStrictEqual(earlyGate('pre-tool-use', () => outside), { raw: outside, skip: true }, 'not a linked worktree');
-  const noCwd = JSON.stringify({ tool_name: 'Bash', tool_input });
-  assert.deepStrictEqual(earlyGate('pre-tool-use', () => noCwd), { raw: noCwd, skip: true }, 'no cwd in the payload');
+  const plain = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo hi' }, cwd: wt, session_id: CACHE_SID });
+  assert.deepStrictEqual(gated(plain), { raw: plain, skip: true }, 'nothing to rewrite');
+  const outside = JSON.stringify({ tool_name: 'Bash', tool_input, cwd: SANDBOX, session_id: CACHE_SID });
+  assert.deepStrictEqual(gated(outside), { raw: outside, skip: true }, 'not a linked worktree');
+  const noCwd = JSON.stringify({ tool_name: 'Bash', tool_input, session_id: CACHE_SID });
+  assert.deepStrictEqual(gated(noCwd), { raw: noCwd, skip: false }, 'no cwd in the payload is a cache miss');
   assert.deepStrictEqual(earlyGate('post-tool-use', () => raw), { raw, skip: true }, 'post-tool-use never rewrites');
-  const full = JSON.stringify({ tool_name: 'Bash', tool_input: { command: `git status; node -e '1' "$HOME"` }, cwd: wt });
-  assert.deepStrictEqual(earlyGate('pre-tool-use', () => full), { raw: full, skip: false }, 'the full handler owns a non-skip call');
+  const full = JSON.stringify({ tool_name: 'Bash', tool_input: { command: `git status; node -e '1' "$HOME"` }, cwd: wt, session_id: CACHE_SID });
+  assert.deepStrictEqual(gated(full), { raw: full, skip: false }, 'the full handler owns a non-skip call');
 });
 
 test('earlyGate keeps skip true and returns no json when rewriteForGuard throws', () => {
-  const raw = JSON.stringify({ tool_name: 'Bash', tool_input: { command: `node -e '1' "$HOME"` }, cwd: SANDBOX });
+  const raw = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls /a/Code\\ Workspaces/b' }, cwd: SANDBOX, session_id: CACHE_SID });
   const boom = () => { throw new Error('boom'); };
-  assert.deepStrictEqual(earlyGate('pre-tool-use', () => raw, { rewriteForGuard: boom }), { raw, skip: true });
+  assert.deepStrictEqual(earlyGate('pre-tool-use', () => raw, { env: CACHE_ENV, rewriteForGuard: boom }), { raw, skip: true });
   // The seam is the one earlyGate really calls.
-  const stub = earlyGate('pre-tool-use', () => raw, { rewriteForGuard: () => ({ command: 'X', applied: ['t'] }) });
+  const stub = earlyGate('pre-tool-use', () => raw, { env: CACHE_ENV, rewriteForGuard: () => ({ command: 'X', applied: ['t'] }) });
   assert.strictEqual(stub.json.hookSpecificOutput.updatedInput.command, 'X');
 });
 
 test('e2e #4028: a rewritable skip-path call prints updatedInput and still never loads the heavy modules', () => {
   const wt = linkedWorktreeOf(gitRepo());
-  const { stdout, loaded } = spawnHook('pre-tool-use', { ...bash(`node -e '1' "$HOME"`), cwd: wt }, { cwd: wt });
-  assert.deepStrictEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: `node -e '1' -- "$HOME"` } } });
+  primeCache(wt);
+  const { stdout, loaded } = spawnHook('pre-tool-use', { ...bash('ls /a/Code\\ Workspaces/b'), cwd: wt }, { cwd: wt });
+  assert.deepStrictEqual(JSON.parse(stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: 'ls "/a/Code Workspaces/b"' } } });
   assert.ok(!loadedModule(loaded, 'lib/hooks/context.js'), 'context.js loaded on the skip path');
   assert.ok(!loadedModule(loaded, 'lib/hooks/pre-tool-use.js'), 'pre-tool-use.js loaded on the skip path');
 });
@@ -567,4 +611,348 @@ test('#4281: a redirect on a cd line takes the full-handler path', () => {
   for (const command of ['\\cd sub > f1', 'cd sub > f1']) {
     assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, command);
   }
+});
+
+// ── #6630: the prefilter's test-call reading ─────────────────────────────────
+// Every command the decide tests (tests/bin-lib/hooks/test-route*.test.js) run that holds no fixture path,
+// captured from those suites; `decide` is run over each below, and every one it acts on or logs must
+// take the full path.
+const TEST_ROUTE_CORPUS = [
+  'npm test tests/a.test.js',
+  'cd sub && npm test x; echo done',
+  'for f in a b; do npm test $f; done',
+  '(npm test a)',
+  'CI=1 npm test -- a',
+  'if npm test; then echo ok; fi',
+  'git commit -qm "a b" <<EOF\nnpm test\nEOF\nnpm test b',
+  'npm test $(ls tests); echo $(npm --version)',
+  'X=npm; $X test',
+  '"npm" test',
+  'bash <<EOF\nnpm test\nEOF',
+  'echo `date`; npm test',
+  'X=npm; $X test a; (( 1 | npm ))',
+  'CT_TEST_RUN_DIRECT=1 npm test',
+  'cd sub && CT_TEST_RUN_DIRECT=1 npm test a',
+  'npm test a; CT_TEST_RUN_DIRECT=1 npm test b',
+  'npm test',
+  'npx vitest run',
+  'vitest run a.test.js',
+  'jest',
+  'pytest -q',
+  'node --test a.test.js',
+  'cargo test',
+  'go test ./...',
+  'npm exec vitest',
+  'npm run test:unit',
+  'pnpm --filter web exec vitest run',
+  'pnpm test',
+  'yarn test:e2e',
+  'bunx jest --watch',
+  'npm run build',
+  'node a.js',
+  'go build',
+  'yarn install',
+  'npm install vitest',
+  'npx vitest --version',
+  'npm test "unterminated',
+  'npm test \\',
+  'cat <<EOF\nnpm test',
+  'git commit -m "unterminated',
+  'ls -la',
+  'cd "$D" && npm test',
+  'cd $(pwd) && npm test',
+  'cd - && npm test',
+  'cd && npm test',
+  'cd ~/x && npm test',
+  'cd su* && npm test',
+  'pushd sub && npm test',
+  'cd nope && npm test',
+  'cd [w] && npm test',
+  'cd sub && npm test',
+  'cd .. && npm test',
+  'cd "[w]" && npm test',
+  'cd ../repo[x]/sub && npm test',
+  'cd w/f; npm test',
+  '{ cd a1; }; { cd a2; }; { cd a3; }; { cd a4; }; { cd a5; }; npm test',
+  'time npm test',
+  'env CI=1 npm test',
+  'nice npm test',
+  '! npm test',
+  '/usr/bin/env npm test',
+  'timeout 60 npm test',
+  'bash -c "npm test"',
+  'xargs npm test',
+  'sh -c "npm test"',
+  'nice -n 5 npm test',
+  'env FOO=1 npm test',
+  "timeout -k 5 600 npm test 'tests/a b.test.js' x",
+  'timeout 600 env FOO=1 nice npm test',
+  'timeout 600 bash -c "npm test"',
+  "ls | xargs -n1 sh -c 'npm test'",
+  'bash -o pipefail -c "cd sub && npm test x"',
+  'env FOO=1 timeout 60 npm test',
+  "bash -c 'npm test'",
+  "bash -c 'bash -c '\\''npm test'\\'''",
+  "bash -c 'bash -c '\\''bash -c '\\''\\'\\'''\\''npm test'\\''\\'\\'''\\'''\\'''",
+  "bash -c 'bash -c '\\''bash -c '\\''\\'\\'''\\''bash -c '\\''\\'\\'''\\''\\'\\''\\'\\'''\\'''\\''\\'\\'''\\''npm test'\\''\\'\\'''\\''\\'\\''\\'\\'''\\'''\\''\\'\\'''\\'''\\''\\'\\'''\\'''\\'''",
+  'sudo npm test',
+  'nohup npm test',
+  'exec npm test',
+  'command npm test',
+  'sudo timeout 60 npm test',
+  'ls | parallel npm test',
+  'find . -exec npm test {} \\;',
+  'eval "npm test"',
+  'timeout --bogus 60 npm test',
+  'bash script.sh -c "npm test"',
+  'cd "$D" && timeout 60 npm test',
+  'pushd sub && bash -c "npm test"',
+  `bash -c 'cd "$D" && npm test'`,
+  "timeout 60 sh -c 'pushd x; npm test'",
+  "bash -c 'cd [s]ub && npm test'",
+  "bash -c 'cd sub && npm test'",
+  'bash scripts/s.sh',
+  './scripts/s.sh',
+  'cd scripts && bash s.sh',
+  'bash out.sh',
+  'git commit -m "fix npm test"',
+  'grep -rn "npm test" docs/',
+  'echo npm test',
+  'ct-test-run -- npm test tests/a.test.js',
+  'cd sub && ct-test-run -- npm test x; echo done',
+  'for f in a b; do ct-test-run -- npm test $f; done',
+  '(ct-test-run -- npm test a)',
+  'CI=1 ct-test-run -- npm test -- a',
+  'if ct-test-run -- npm test; then echo ok; fi',
+  'git commit -qm "a b" <<EOF\nnpm test\nEOF\nct-test-run -- npm test b',
+  'ct-test-run -- npm test $(ls tests); echo $(npm --version)',
+  'ct-whole-suite -- npm test',
+  'ls',
+  'node --test "$TEST_FILE"',
+  'for i in 1 2 3; do node --test tests/a.test.js; done',
+  'for i in 1 2 3; do sh -c "node --test tests/a.test.js"; done',
+  "seq 3 | xargs -n1 sh -c 'node --test tests/a.test.js'",
+  'node --test tests/a.test.js tests/b.test.js',
+  'node --test --test-reporter=tap tests/bin-lib/verify/*.test.js',
+  'node --test',
+  'node --test tests/',
+  'node --test tests',
+  'node --test $(git diff --name-only main)',
+  'FOO=1 /opt/homebrew/bin/node --test tests/a.test.js tests/b.test.js | tail -5',
+  'npx -y node@20 --test tests/a.test.js tests/b.test.js',
+  'for f in tests/a.test.js tests/b.test.js; do node --test "$f"; done',
+  'for f in tests/*.test.js; do node "$f"; done',
+  'while read f; do node --test "$f"; done < list.txt',
+  'ls tests/*.test.js | xargs -n1 node --test',
+  'find tests -name "*.test.js" -exec node --test {} \\;',
+  'sh -c "node --test tests/a.test.js tests/b.test.js"',
+  'timeout 600 node --test tests/a.test.js tests/b.test.js',
+  'time node --test tests/a.test.js tests/b.test.js',
+  'env FOO=1 node --test tests/a.test.js tests/b.test.js',
+  'nice -n 10 node --test tests/a.test.js tests/b.test.js',
+  'command node --test tests/a.test.js tests/b.test.js',
+  'exec node --test tests/a.test.js tests/b.test.js',
+  '! node --test tests/a.test.js tests/b.test.js',
+  'while node --test tests/a.test.js; do sleep 1; done',
+  'until node --test tests/a.test.js; do sleep 1; done',
+  'if node --test tests/a.test.js tests/b.test.js; then echo ok; fi',
+  'if false; then :; elif node --test tests/a.test.js tests/b.test.js; then :; fi',
+  'bash -o pipefail -c "node --test tests/a.test.js tests/b.test.js"',
+  '(node --test tests/a.test.js tests/b.test.js)',
+  '{ node --test tests/a.test.js tests/b.test.js; }',
+  'bash -euo pipefail -c "node --test tests/a.test.js tests/b.test.js"',
+  'for f in tests/a.test.js tests/b.test.js; do sh -c "node --test $f"; done',
+  'for f in $(ls tests); do sh -c "node --test $f"; done',
+  'while read f; do sh -c "node --test $f"; done < list.txt',
+  'for f in a b; do node --test tests/a.test.js --test-name-pattern "$f"; done',
+  'while read f; do node --test tests/a.test.js --test-name-pattern "$f"; done < list.txt',
+  'node --env-file .env --test tests/a.test.js tests/b.test.js',
+  'node --test --trace-warnings tests/a.test.js tests/b.test.js',
+  'for i in 1 2; do node --test -e "x" tests/a.test.js; done',
+  'node --test -- tests/a.test.js tests/b.test.js',
+  'npx -p node@20 node --test tests/a.test.js tests/b.test.js',
+  'npx --package node@20 node --test tests/a.test.js tests/b.test.js',
+  'sudo node --test tests/a.test.js tests/b.test.js',
+  'eval "node --test tests/a.test.js tests/b.test.js"',
+  'eval node --test tests/a.test.js tests/b.test.js',
+  'F="tests/a.test.js tests/b.test.js"; node --test $F',
+  'ls tests | xargs -n 1 node --test',
+  'ls tests | parallel -j 2 node --test {}',
+  'cd scripts && node --test',
+  'bash -lc "node --test tests/a.test.js tests/b.test.js"',
+  'node --test tests/a.test.js > out.txt 2>&1',
+  'node --test tests/a.test.js >out.txt',
+  'node --test tests/a.test.js',
+  'node tests/a.test.js',
+  'node --test --test-name-pattern foo tests/a.test.js',
+  'node --test --test-reporter tap tests/a.test.js',
+  'F=tests/a.test.js; node --test "$F"',
+  'node tools/run-tests.js tests/a.test.js tests/b.test.js',
+  'node scripts/x.js --test',
+  'cd evals && node --test tests/',
+  'node --test evals/tests/a.test.js evals/tests/b.test.js',
+  'git commit -m "run node --test a.test.js b.test.js"',
+  'echo "node --test a.test.js b.test.js"',
+  'git grep -n "node --test" -- docs',
+  'for f in a b; do :; done && node --test tests/a.test.js',
+  'for f in scripts/a.js scripts/b.js; do node "$f"; done',
+  'while read f; do node "$f"; done < list.txt',
+  'timeout 600 node --test tests/a.test.js',
+  'time node tools/run-tests.js tests/a.test.js tests/b.test.js',
+  'env NODE_OPTIONS=--trace-warnings node scripts/x.js --test',
+  'if node --test tests/a.test.js; then echo ok; fi',
+  'timeout 600 git log --grep "node --test a b"',
+  'git ls-files tests | xargs grep -n node tests/a.test.js',
+  'find tests -exec grep -n node tests/a.test.js tests/b.test.js \\;',
+  'node --test --env-file .env tests/a.test.js',
+  'node --test --conditions dev tests/a.test.js',
+  'for i in 1 2; do node -e "x" tests/a.test.js; done',
+  'for i in 1 2; do node -p "x" tests/a.test.js; done',
+  'F="tests/a.test.js tests/b.test.js"; node --test "$F"',
+  'pushd evals && node --test tests/',
+  'pushd tests && node --test a.test.js b.test.js',
+  'popd; node --test tests/a.test.js tests/b.test.js',
+  'env -i -u HOME --unset=PATH FOO=1 -- node --test tests/a.test.js tests/b.test.js',
+  '/usr/bin/env node --test tests/a.test.js tests/b.test.js',
+  'time -p node --test tests/a.test.js tests/b.test.js',
+  'nice -5 node --test tests/a.test.js tests/b.test.js',
+  'nice --adjustment=3 node --test tests/a.test.js tests/b.test.js',
+  'nohup node --test tests/a.test.js tests/b.test.js',
+  'command -p node --test tests/a.test.js tests/b.test.js',
+  'exec -a name -c -l node --test tests/a.test.js tests/b.test.js',
+  'timeout -k 5 -s KILL --preserve-status 600 node --test tests/a.test.js tests/b.test.js',
+  'gtimeout --signal=TERM 10m node --test tests/a.test.js tests/b.test.js',
+  'timeout 600 env FOO=1 nice node --test tests/a.test.js tests/b.test.js',
+  'sudo -u root -E -n -H node --test tests/a.test.js tests/b.test.js',
+  'sudo -- node --test tests/a.test.js tests/b.test.js',
+  'timeout 600 bash -c "node --test tests/a.test.js tests/b.test.js"',
+  'bash +o posix -e -c "node --test tests/a.test.js tests/b.test.js"',
+  'cd evals && node --test',
+  'node --test evals/x.test.js tests/a.test.js tests/b.test.js',
+  'node --test evals/x.test.js evals/y.test.js',
+  '"C:/nodejs/node.exe" --test tests/a.test.js',
+  'cd tests && node --test a.test.js b.test.js',
+  'cd C:/repo/tests && node --test a.test.js b.test.js',
+  'node --test D:/other/tests/a.test.js D:/other/tests/b.test.js',
+  'cd D:/other/tests && cd .. && node --test tests/a.test.js tests/b.test.js',
+  'node --test evals/a.test.js evals/b.test.js',
+];
+
+// Commands the decide tests run against fixture paths, in their path-free spelling, plus the declared
+// `make test` front and the script shapes.
+const TEST_ROUTE_EXTRA = [
+  'make test', 'make test -j4', 'timeout 60 make test', 'env FOO=1 make test', 'nice make test', 'time make test', 'xargs make test',
+  "bash -c 'make test'", 'sh -c "cd sub && make test"', './scratch.sh', '/tmp/x.sh', 'source /tmp/x.sh', '. /tmp/x.sh', 'bash /tmp/x.sh',
+  'node /tmp/x.js', 'python3 /tmp/x.py', 'cd sub && bash ../x.sh', 'FOO=1 ./scratch.sh', 'ls | /tmp/x.sh', '! /tmp/x.sh', 'time /tmp/x.sh',
+  'timeout 5 npm test', 'env CI=1 npm test', 'nice npm test', 'xargs npm test', "sh -c 'npm test'", 'bash -c "npm test"',
+];
+
+// A checkout declaring `npm test` and `make test`, and its cache entry as routeBash would store it.
+function corpusFixture() {
+  const root = fs.mkdtempSync(path.join(SANDBOX, 'corpus-'));
+  fs.mkdirSync(path.join(root, '.git'));
+  const declare = {
+    checks: { tests: { unit: 'npm test' } },
+    rules: [{ match: '**', suites: ['unit'], static: true }],
+    testRuns: { commands: [{ run: 'npm test' }, { run: 'make test' }], files: ['tests/**/*.test.js'], ignore: [] },
+  };
+  const sid = `corpus-${path.basename(root)}`;
+  primeCache(root, { words: ['npm', 'make'], declare, sid });
+  return { root: fs.realpathSync.native(root), sid };
+}
+
+test('AC11.1: every command decide acts on or logs takes the full path', () => {
+  const { decide } = require('../plugin/bin/lib/hooks/test-route');
+  const fx = corpusFixture();
+  let acted = 0;
+  for (const command of [...TEST_ROUTE_CORPUS, ...TEST_ROUTE_EXTRA]) {
+    const payload = { ...bash(command), cwd: fx.root, session_id: fx.sid, permission_mode: 'default' };
+    const out = decide(payload, { env: CACHE_ENV, homeDir: () => SANDBOX, session: null });
+    if (out.action === 'leave' && !out.reason) continue;
+    acted += 1;
+    assert.strictEqual(shouldRunFull('pre-tool-use', payload, { env: CACHE_ENV }), true, `${command} (${out.action} ${out.reason || ''})`);
+  }
+  assert.ok(acted > 40, `the corpus exercised ${acted} acted-on commands`);
+});
+
+test('AC11.1: a call that starts no test takes the skip path', () => {
+  const fx = corpusFixture();
+  for (const command of ['ls -la', 'echo hi', 'cat README.md | head -3', 'grep -rn foo src']) {
+    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: fx.root, session_id: fx.sid }, { env: CACHE_ENV }), false, command);
+  }
+});
+
+test('the cache is read and each miss sends the call full', () => {
+  const { sessionFilePath } = require('../plugin/bin/lib/hooks/test-route');
+  const run = (command, fx, extra = {}) => shouldRunFull('pre-tool-use', { ...bash(command), cwd: fx.root, session_id: fx.sid, ...extra }, { env: CACHE_ENV });
+  const fx = corpusFixture();
+  // A hit: the declared word sends the call full, another word does not.
+  assert.strictEqual(run('make test', fx), true);
+  assert.strictEqual(run('make build', corpusFixtureWithWords([])), false);
+  // A miss on each reading: no session id, no file, bad JSON, no declaredWords, a cwd outside every key.
+  assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash('make build'), cwd: fx.root }, { env: CACHE_ENV }), true, 'no session_id');
+  assert.strictEqual(run('make build', { root: fx.root, sid: 'no-such-session' }), true, 'no file');
+  const noWords = corpusFixtureWithWords([]);
+  assert.strictEqual(run('make build', noWords), false, 'control: a hit with no declared words skips');
+  const file = sessionFilePath(noWords.sid, CACHE_ENV);
+  fs.writeFileSync(file, 'not json');
+  assert.strictEqual(run('make build', noWords), true, 'bad JSON');
+  fs.writeFileSync(file, JSON.stringify({ routing: 'on' }));
+  assert.strictEqual(run('make build', noWords), true, 'no declaredWords');
+  const elsewhere = fs.mkdtempSync(path.join(SANDBOX, 'elsewhere-'));
+  fs.mkdirSync(path.join(elsewhere, '.git'));
+  const hit = corpusFixtureWithWords([]);
+  assert.strictEqual(run('make build', { root: elsewhere, sid: hit.sid }), true, 'cwd outside every key');
+  // A linked worktree nested under a cached main checkout: only the main root is a key, so it misses.
+  const nested = path.join(hit.root, '.claude', 'worktrees', 'w');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, '.git'), 'gitdir: /nowhere\n');
+  assert.strictEqual(run('make build', { root: nested, sid: hit.sid }), true, 'nested linked worktree');
+  assert.strictEqual(run('make build', hit), false, 'control: the main checkout itself hits');
+  // The declaration changed or appeared after the entry was written.
+  const changed = corpusFixtureWithWords([]);
+  const decl = path.join(changed.root, '.claude-tweaks', 'verify-scope.json');
+  fs.writeFileSync(decl, `${JSON.stringify({ changed: true })}\n`);
+  fs.utimesSync(decl, new Date(1e12), new Date(1e12));
+  assert.strictEqual(run('make build', changed), true, 'declaration mtime or size changed');
+  const absent = corpusFixtureWithWords([], { declare: false });
+  assert.strictEqual(run('make build', absent), false, 'control: an absent declaration cached as absent hits');
+  fs.mkdirSync(path.join(absent.root, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(absent.root, '.claude-tweaks', 'verify-scope.json'), '{}');
+  assert.strictEqual(run('make build', absent), true, 'declaration created after an absent entry');
+  // A cd may reach an uncached checkout.
+  assert.strictEqual(run('cd sub && make build', hit), true, 'cd');
+  assert.strictEqual(run('pushd sub', hit), true, 'pushd');
+  assert.strictEqual(run('cd sub && make test', fx), true, 'cd and a declared word');
+});
+
+// A fresh checkout whose cache entry holds `words`; `declare: false` leaves it with no declaration file.
+function corpusFixtureWithWords(words, { declare = true } = {}) {
+  const root = fs.mkdtempSync(path.join(SANDBOX, 'words-'));
+  fs.mkdirSync(path.join(root, '.git'));
+  const sid = `words-${path.basename(root)}`;
+  primeCache(root, { words, declare: declare ? { checks: {}, rules: [] } : null, sid });
+  return { root: fs.realpathSync.native(root), sid };
+}
+
+test('a program word holding a slash, and the wrapper programs, reach the handler on a hit', () => {
+  const fx = corpusFixtureWithWords([]);
+  const run = (command) => shouldRunFull('pre-tool-use', { ...bash(command), cwd: fx.root, session_id: fx.sid }, { env: CACHE_ENV });
+  for (const command of ['./scratch.sh', '/tmp/x.sh', 'FOO=1 ./x', 'a | ./x', 'if true; then ./x; fi', '! ./x', 'time ./x', '{ ./x; }', 'a; ./x', 'a\n./x', 'a `./x`']) {
+    assert.strictEqual(run(command), true, command);
+  }
+  // A path as an argument is no program word.
+  for (const command of ['ls /tmp', 'cat ./x', 'echo a/b']) assert.strictEqual(run(command), false, command);
+});
+
+test('every trigger word is the sole trigger of some corpus command', () => {
+  const { TRIGGER_WORDS } = require('../plugin/bin/lib/hooks/test-route');
+  const fx = corpusFixtureWithWords([]);
+  for (const word of TRIGGER_WORDS) {
+    const command = `echo ${word}`;
+    const present = commandWords(command);
+    assert.deepStrictEqual(TRIGGER_WORDS.filter((w) => present.has(w)), [word], `${command} holds no other trigger word`);
+    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: fx.root, session_id: fx.sid }, { env: CACHE_ENV }), true, word);
+  }
+  assert.strictEqual(gate('echo hi'), false);
 });
