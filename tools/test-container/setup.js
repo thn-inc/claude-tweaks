@@ -161,7 +161,12 @@ function buildImage({ dir, tag, logPath, signal, spawn = childSpawn, env = proce
   });
 }
 
-const ABORTED = { result: 'aborted', exit: 1, written: false };
+// True when the Docker daemon answers.
+const dockerAnswers = (docker) => docker(['info', '--format', '{{.ServerVersion}}']).status === 0;
+
+const DOCKER_DOWN = { result: 'docker-down', exit: 0, written: false };
+
+const ABORTED ={ result: 'aborted', exit: 1, written: false };
 
 const lastLine = (file) => {
   let text = '';
@@ -201,6 +206,8 @@ async function runSetup({ root, main, force = false }, deps = {}) {
       return { result: 'retry-later', exit: 0, written: false };
     }
 
+    if (!dockerAnswers(docker)) return DOCKER_DOWN;
+
     const tag = routedTag(hash);
     const world = readWorld(docker, tag);
     const c = world.container;
@@ -224,6 +231,8 @@ async function runSetup({ root, main, force = false }, deps = {}) {
       const b = await build({ dir: path.join(root, IMAGE_DIR), tag, logPath: paths(dir).log, signal });
       if (aborted() || b.aborted) return ABORTED;
       if (b.status !== 0) {
+        // A build that failed because Docker went away is not a failed build: nothing is recorded.
+        if (!dockerAnswers(docker)) return DOCKER_DOWN;
         const error = lastLine(paths(dir).log) || `docker build failed (status ${b.status})`;
         lock.write({ ...state, setup: { at: new Date(now()).toISOString(), result: 'build-failed', error, hash } });
         return { result: 'build-failed', exit: 0, written: true, hash, error };
@@ -249,5 +258,5 @@ async function runSetup({ root, main, force = false }, deps = {}) {
 
 module.exports = {
   WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS, CONTAINER, routedTag, defaultGitBytes, originContentHash, parseRuns, runsInside,
-  readWorld, buildImage, runSetup,
+  readWorld, buildImage, runSetup, dockerAnswers,
 };

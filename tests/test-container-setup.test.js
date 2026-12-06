@@ -330,6 +330,35 @@ test('AC8.1: a failed build records its last line and time in state.json and the
   assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`]);
 });
 
+test('with Docker not answering, set-up builds nothing, starts nothing and writes nothing', async () => {
+  const c = makeCase();
+  c.world.dockerUp = false;
+  const bytes = c.stateBytes();
+  const r = await c.go();
+  assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'docker-down', exit: 0, written: false });
+  assert.deepStrictEqual(c.verbs(), []);
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('a build that fails because Docker went away is not recorded as build-failed', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  c.world.build = { status: 1, output: 'Cannot connect to the Docker daemon\n' };
+  c.world.before('build', () => { c.world.dockerUp = false; });
+  const r = await c.go();
+  assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'docker-down', exit: 0, written: false });
+  assert.strictEqual(c.stateBytes(), bytes, 'no setup entry written');
+  assert.strictEqual(c.state().setup, null);
+
+  c.world.dockerUp = true;
+  c.world.hooks = {};
+  c.world.calls.length = 0;
+  c.clock.advance(60 * 1000);
+  await c.go();
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`], 'a set-up a minute later builds again');
+});
+
 test('AC8.2: a set-up started 23 hours after a failed build does nothing', async () => {
   const c = makeCase();
   c.world.build = { status: 1, output: 'boom\n' };

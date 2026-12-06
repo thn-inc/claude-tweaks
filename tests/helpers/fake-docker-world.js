@@ -72,6 +72,7 @@ function makeWorld({
       case 'info':
         world.calls.push('info');
         hook('info', args);
+        if (args.some((a) => a.includes('.ServerVersion'))) return ok('27.3.1\n');
         return ok(`NCPU=${world.cpus} Mem=${world.memBytes}\n`);
       case 'image inspect': {
         const tag = args[2];
