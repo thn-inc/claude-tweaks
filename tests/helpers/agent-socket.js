@@ -10,7 +10,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 
-// Whether the round-trip tests run on win32. Defined once here; Task 9 flips it after measuring.
+// Whether the round-trip tests run on win32. False because the windows-latest runner's listen on the socket path was
+// refused (EACCES), so reach is unmeasured; see docs/hooks.md, "Measured: hook holds and socket reach".
 const WIN32_SOCKET_REACH = false;
 
 const MAX_SOCKET_PATH_BYTES = 103;

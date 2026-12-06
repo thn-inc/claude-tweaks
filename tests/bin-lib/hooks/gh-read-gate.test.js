@@ -39,6 +39,8 @@ function repoWithOrigin(prefix, origin) {
 const WIDGETS = repoWithOrigin('ct-ghread-widgets-', 'https://github.com/acme/widgets.git');
 const GADGETS = repoWithOrigin('ct-ghread-gadgets-', 'https://github.com/acme/gadgets.git');
 const BARE = repoWithOrigin('ct-ghread-bare-', null);
+// Single-quote a native path in shell text: a win32 path's backslashes would otherwise be eaten by the shell tokenizer.
+const cdTo = (p) => `cd '${p}'`;
 
 const B = 'https://api.github.com/repos/acme/widgets';
 const reads = (command, opts = {}) => typedReads(command, { cwd: WIDGETS, env: ENV, ...opts });
@@ -103,23 +105,23 @@ for (const [command, url, api, detail] of AC13_ROWS) {
 
 test('AC13.1: after `cd {other-repo} &&` the read is keyed on that repository, not the start cwd', () => {
   // bash 3.2 and 5 run the gh after a successful cd in the cd's directory, so gh reads its origin.
-  assert.deepEqual(reads(`cd ${GADGETS} && gh pr view 5`), [{ url: 'https://api.github.com/repos/acme/gadgets/pulls/5', api: 'graphql', detail: 'pr view' }]);
-  assert.deepEqual(reads(`cd ${GADGETS}; gh pr view 5`, { cwd: BARE }), [{ url: 'https://api.github.com/repos/acme/gadgets/pulls/5', api: 'graphql', detail: 'pr view' }]);
+  assert.deepEqual(reads(`${cdTo(GADGETS)} && gh pr view 5`), [{ url: 'https://api.github.com/repos/acme/gadgets/pulls/5', api: 'graphql', detail: 'pr view' }]);
+  assert.deepEqual(reads(`${cdTo(GADGETS)}; gh pr view 5`, { cwd: BARE }), [{ url: 'https://api.github.com/repos/acme/gadgets/pulls/5', api: 'graphql', detail: 'pr view' }]);
 });
 
 test('AC13.1: a segment the walk visits under two cwds is read in the later one, past the cd', () => {
   // bash 3.2 and 5 (a logging gh stub, stub-only PATH) run each of these gh in gadgets: a brace group's
   // cd persists, and `cd x || true` runs gh where the cd succeeded.
   const gadgets5 = [{ url: 'https://api.github.com/repos/acme/gadgets/pulls/5', api: 'graphql', detail: 'pr view' }];
-  assert.deepEqual(reads(`{ cd ${GADGETS}; }; gh pr view 5`), gadgets5);
-  assert.deepEqual(reads(`cd ${GADGETS} || true; gh pr view 5`), gadgets5);
+  assert.deepEqual(reads(`{ ${cdTo(GADGETS)}; }; gh pr view 5`), gadgets5);
+  assert.deepEqual(reads(`${cdTo(GADGETS)} || true; gh pr view 5`), gadgets5);
   // A later visit with no read keeps the earlier one: bash 3.2 and 5 run this gh in widgets.
-  assert.deepEqual(reads(`cd ${path.join(BARE, 'missing')} || true; gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
+  assert.deepEqual(reads(`${cdTo(path.join(BARE, 'missing'))} || true; gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
   // A later visit with no read in a directory that exists drops the earlier read: bash 3.2 and 5 run this gh
   // in bare, which has no origin, so gh reads no repository and nothing is counted.
-  assert.deepEqual(reads(`{ cd ${GADGETS}; }; { cd ${BARE}; }; gh pr view 5`), []);
+  assert.deepEqual(reads(`{ ${cdTo(GADGETS)}; }; { ${cdTo(BARE)}; }; gh pr view 5`), []);
   // A subshell's cd is undone: bash 3.2 and 5 run this gh in widgets.
-  assert.deepEqual(reads(`(cd ${GADGETS}); gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
+  assert.deepEqual(reads(`(${cdTo(GADGETS)}); gh pr view 5`), [{ url: `${B}/pulls/5`, api: 'graphql', detail: 'pr view' }]);
 });
 
 test('AC13.1: --hostname wins over GH_HOST, and GH_HOST over the repository key\'s host', () => {
@@ -412,7 +414,7 @@ test('Ruling 20: with the gate off or no socket file, typedReads is not called a
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 
 test('AC14.1: every command AC13.1 returns a read for is reported run by shouldRunFull(\'pre-tool-use\', …)', () => {
-  const read = [...AC13_ROWS.map(([c]) => c), `cd ${GADGETS} && gh pr view 5`, 'GH_REPO=other/thing gh issue list', 'gh pr view 5 && gh pr checks 5'];
+  const read = [...AC13_ROWS.map(([c]) => c), `${cdTo(GADGETS)} && gh pr view 5`, 'GH_REPO=other/thing gh issue list', 'gh pr view 5 && gh pr checks 5'];
   for (const command of read) {
     assert.ok(reads(command, { cwd: command.startsWith('GH_REPO=') ? BARE : WIDGETS }).length > 0, `no read for ${command}: fix the list`);
     assert.equal(shouldRunFull('pre-tool-use', bash(command)), true, `prefilter skips ${JSON.stringify(command)} although typedReads reads it`);
