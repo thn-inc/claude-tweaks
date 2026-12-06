@@ -1099,6 +1099,16 @@ test('A1: a proof that exits 0 with no summary is a failed proof: routing stays 
   assert.ok(!c.out().includes('this Mac now runs'));
 });
 
+test('A7: a proof that exits non-zero with a summary of no failed test says so, and changes nothing', async () => {
+  const c = makeCase();
+  c.proofResult = { code: 137, failed: 0 };
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), 'test-container.js: the proof run ended with exit 137 although its summary shows no failed test — nothing changed\n');
+  assert.strictEqual(c.state().routing.on, false);
+  assert.strictEqual(c.world.container, null);
+  assert.strictEqual(c.world.images.size, 0);
+});
+
 test('A2: an abort during the lock wait after the proof returns 1, prints nothing, writes nothing and leaves the container', async () => {
   const c = makeCase();
   const ctl = new AbortController();

@@ -233,9 +233,9 @@ async function on(d, signal, stops) {
     const state = current;
     // The Docker client exits 0 when a signal stops it, so a pass needs the suite's own `# fail 0` summary too.
     if (proof.code !== 0 || proof.failed !== 0) {
-      say(typeof proof.failed === 'number'
-        ? `${proof.failed} tests failed in the container on this Mac — nothing changed`
-        : `the proof run ended without a summary (exit ${proof.code}) — nothing changed`);
+      if (typeof proof.failed !== 'number') say(`the proof run ended without a summary (exit ${proof.code}) — nothing changed`);
+      else if (proof.failed === 0) say(`the proof run ended with exit ${proof.code} although its summary shows no failed test — nothing changed`);
+      else say(`${proof.failed} tests failed in the container on this Mac — nothing changed`);
       // What the state says is gone is written only for a removal that succeeded.
       const removedContainer = made.container && d.docker(['rm', '-f', CONTAINER]).status === 0;
       const removedImage = made.image && d.docker(['rmi', tag]).status === 0;
