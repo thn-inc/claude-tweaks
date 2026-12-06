@@ -49,7 +49,7 @@ files:
 - **Red flags:** A container still listed by `docker ps` ten seconds after the kill; a `could not be removed: … No such image` line after Ctrl-C during a build.
 
 ### 6. Change the image — editor, then terminal
-- **Action:** Edit `tools/test-container/Dockerfile` (a package, a pinned version and its checksum), update the matching fixed-format line in `docs/test-container.md`, then run `node tools/run-tests.js tests/test-container-image.test.js` and step 2's whole-suite run.
+- **Action:** Edit `tools/test-container/Dockerfile` (a package, a pinned version and its checksum), update the matching fixed-format line in `docs/test-container.md`, then run `node tools/run-tests.js tests/test-container-image.test.js` and step 2's whole-suite run. A change to `tools/test-container.js` or `entry.js` runs `tests/test-container-run.test.js` instead, which pins `run`'s and the entry's behavior (steps 1, 4 and 5) against a fake `docker`.
 - **Expect:** The pinning test fails until the Dockerfile and the doc agree (digest on `FROM`, every apt install from the dated snapshot, each download tied to its checksum, the last `USER` not root). The next `run` prints a new hash and rebuilds. After a push, the pull request's `build-image` job misses the cache once, builds and saves the new image, and the shards print `loaded, not built` (`ci-test-gate.md`).
 - **Should feel:** Guarded: an unpinned change is caught by a test before it reaches CI.
 - **Red flags:** A green pinning test after a checksum line was removed; a shard log that shows a build although `build-image` saved the image.
