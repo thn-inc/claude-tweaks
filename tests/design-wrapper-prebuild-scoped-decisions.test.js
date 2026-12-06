@@ -30,6 +30,13 @@ function designWrapperGraphOf(md) {
   return md.slice(start, end);
 }
 
+// The live text carries every fact, and each fact's pattern is proven able to go red.
+function assertFactsHold(text, facts) {
+  const missing = missingFactsOf(facts);
+  assert.deepEqual(missing(text), []);
+  assertEachPatternGoesRed(text, facts, missing);
+}
+
 const STEP4_FACTS = [
   [/`### Key Files`/, 'Step 4 reads the spec Key Files'],
   [/session-tmp-resolve\.js" KEY_FILES_LIST=design-decisions-key-files\.txt/, 'Step 4 resolves the Key Files list path'],
@@ -42,10 +49,7 @@ const STEP4_FACTS = [
 ];
 
 test('AC11.1: pre-build runs the resolver on Key Files and loads each matched scoped part', () => {
-  const step4 = step4Of(PREBUILD);
-  const missing = missingFactsOf(STEP4_FACTS);
-  assert.deepEqual(missing(step4), []);
-  assertEachPatternGoesRed(step4, STEP4_FACTS, missing);
+  assertFactsHold(step4Of(PREBUILD), STEP4_FACTS);
 });
 
 const NO_KEY_FILES_FACTS = [
@@ -54,10 +58,7 @@ const NO_KEY_FILES_FACTS = [
 ];
 
 test('AC11.1: no Key Files loads no scoped file and writes one missed note', () => {
-  const step4 = step4Of(PREBUILD);
-  const missing = missingFactsOf(NO_KEY_FILES_FACTS);
-  assert.deepEqual(missing(step4), []);
-  assertEachPatternGoesRed(step4, NO_KEY_FILES_FACTS, missing);
+  assertFactsHold(step4Of(PREBUILD), NO_KEY_FILES_FACTS);
 });
 
 const MISSED_FACTS = [
@@ -67,10 +68,7 @@ const MISSED_FACTS = [
 ];
 
 test('#6749: uncovered, unreadable, a bad decisionsDir status and a resolver failure each become a missed note', () => {
-  const step4 = step4Of(PREBUILD);
-  const missing = missingFactsOf(MISSED_FACTS);
-  assert.deepEqual(missing(step4), []);
-  assertEachPatternGoesRed(step4, MISSED_FACTS, missing);
+  assertFactsHold(step4Of(PREBUILD), MISSED_FACTS);
 });
 
 const WHEN_FACTS = [
@@ -78,10 +76,7 @@ const WHEN_FACTS = [
 ];
 
 test('#6749: When this runs names the matched scoped decision files', () => {
-  const when = sectionOf(PREBUILD, '## When this runs');
-  const missing = missingFactsOf(WHEN_FACTS);
-  assert.deepEqual(missing(when), []);
-  assertEachPatternGoesRed(when, WHEN_FACTS, missing);
+  assertFactsHold(sectionOf(PREBUILD, '## When this runs'), WHEN_FACTS);
 });
 
 const TERMINAL_FACTS = [
@@ -90,9 +85,7 @@ const TERMINAL_FACTS = [
 
 test('#6749: the terminal track reads no scoped file', () => {
   const step3 = PREBUILD.slice(PREBUILD.indexOf('### Step 3:'), PREBUILD.indexOf('### Step 4:'));
-  const missing = missingFactsOf(TERMINAL_FACTS);
-  assert.deepEqual(missing(step3), []);
-  assertEachPatternGoesRed(step3, TERMINAL_FACTS, missing);
+  assertFactsHold(step3, TERMINAL_FACTS);
 });
 
 const BUILD_FACTS = [
@@ -100,9 +93,7 @@ const BUILD_FACTS = [
 ];
 
 test('#6749: build/design-prebuild.md says loaded carries matched scoped decision files', () => {
-  const missing = missingFactsOf(BUILD_FACTS);
-  assert.deepEqual(missing(DESIGN_PREBUILD), []);
-  assertEachPatternGoesRed(DESIGN_PREBUILD, BUILD_FACTS, missing);
+  assertFactsHold(DESIGN_PREBUILD, BUILD_FACTS);
 });
 
 test('#6749: skill-graph names the resolver edges from review and pre-build', () => {

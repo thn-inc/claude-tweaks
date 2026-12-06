@@ -62,7 +62,9 @@ function rewriteItemResolution({ consolePath, id, resolution, reason, at }) {
       if (reason !== DISMISS_REASON) return { status: 'refused', why: `a dismissed rewrite takes only reason ${DISMISS_REASON}` };
     }
     if (item.resolution === resolution) return { status: 'unchanged', item };
-    const allowed = resolution === CARRIED_RESOLUTION ? CARRY_REWRITE_FROM : resolution === DISMISSED_RESOLUTION ? DISMISS_REWRITE_FROM : REWRITE_FROM[resolution] || [];
+    let allowed = REWRITE_FROM[resolution] || [];
+    if (resolution === CARRIED_RESOLUTION) allowed = CARRY_REWRITE_FROM;
+    else if (resolution === DISMISSED_RESOLUTION) allowed = DISMISS_REWRITE_FROM;
     if (!allowed.includes(item.resolution)) return { status: 'refused', why: `item ${id} is ${item.resolution}, not rewritable to ${resolution} (only ${allowed.join('/') || 'nothing'} → ${resolution})` };
     const onlyIn = REWRITE_ONLY_IN[resolution];
     if (onlyIn && item.section !== onlyIn) return { status: 'refused', why: `item ${id} is in section ${item.section}, not rewritable to ${resolution} (only a ${onlyIn} item)` };
