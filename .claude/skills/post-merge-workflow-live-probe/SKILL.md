@@ -49,6 +49,10 @@ A probe round that needs new commits deletes the old refs (`git push origin --de
 
 Delete both `ci-probe/` refs once the evidence is recorded. Quote both run URLs, their durations and the attribution result in the PR body and the run's ledger, since the runs themselves age out.
 
+### A workflow whose only effect is a cache entry needs no planted tip
+
+When a workflow's whole effect is saving an Actions cache entry (`test-image.yml`, #6645), success is a miss, a build and a save on the first push and a hit with no build on the next, so there is nothing to attribute and no planted-failure tip. Push the clean tip, then push a second empty commit to the same `ci-probe/` branch and read its log for the hit (runs 47587129738 and 47587373194). The probe branch's cache entry is deleted with the branch. A probe branch cannot show a pull request reading an entry saved on `main`, because Actions caches are scoped by ref: write that down as the check after the merge, in the plan and in the workflow's docs (`docs/test-container.md`'s "Where the cache entry comes from"). When a probe edit is a whole new file content, `git hash-object -w` plus `git update-index --cacheinfo` on the temporary index works in place of `git apply --cached`.
+
 ### After the merge: dispatch directly, but read the sha's state first
 
 Once the workflow is on the default branch and declares `workflow_dispatch`, no probe refs are needed: `gh workflow run <file> -f <input>=<value>` runs it. Before dispatching, read what the sha already has. `macos-release-check.yml`, `windows-regression.yml` and `test-impact-map.yml` key their dispatch concurrency group on the sha with `cancel-in-progress: false`, so a second dispatch on a sha that is already running waits behind the first, and a newer waiting run replaces an older waiting one. #5918 read the `macos-release-check` status's `state` and `target_url` on the main tip, found run 44467813539 already in flight (dispatched outside the pipeline), and adopted it instead of dispatching a duplicate.
