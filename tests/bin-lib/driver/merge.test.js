@@ -28,7 +28,8 @@ const { MODEL_POLICY_KEYS, roleModel } = require(path.join(LIB, 'driver', 'launc
 const { DRIVER_ROLE_PROFILES } = require(path.join(LIB, 'driver', 'roles.js'));
 const { PROFILES } = require(path.join(LIB, 'model-profiles', 'profiles.js'));
 const { conditionalGetter } = require(path.join(LIB, 'gh-cache', 'conditional-get'));
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
+const { startAgent, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { resolvePolicyKeys } = require(path.join(LIB, 'policy-schema.js'));
 
 const MAIN_NOW = new Date(2026, 10, 13, 9, 0, 0);
@@ -3855,7 +3856,7 @@ test('#6658: a watch whose PR and checks do not change sends If-None-Match on ev
   const h = watchHarness({
     verification: WAIT,
     prState: seq(PENDING, PENDING, PENDING, { statusCheckRollup: [FAILING_CHECK] }),
-    deps: { ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir }) },
+    deps: { ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir, agent: false }) },
   });
   const reads = conditionalServer(h);
   const r = await merge(CTX, h.deps);
@@ -3912,6 +3913,33 @@ test('M2: a bare ctx.repo keys the cache on github.com under a GHE cwd origin, a
   assert.ok(named('github.com') && !named('acme.ghe.com'), 'the --hostname github.com reads are keyed on github.com');
   const exported = await keyed({ GH_HOST: 'acme.ghe.com' });
   assert.ok(exported('acme.ghe.com') && !exported('github.com'), 'the GH_HOST reads are keyed on GH_HOST');
+});
+
+// #6727: the merge step's own reads go direct (agent false): a gate that would hold a poll must not hold
+// the step that decides a merge. Run in a real cache dir with the machine's agent socket in env (a run
+// under tools/run-tests.js switches both off, which would make "no asks" vacuous); the control is the
+// default getter, which does ask that socket.
+test('AC8.1 (merge half): the merge step\'s getter is built with agent false', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
+  const agent = await startAgent({ dir: agentTempDir(), onAsk: () => ({ ack: true, answer: wireFixture().readAnswerHub }) });
+  t.after(() => agent.close());
+  const dir = cacheTmp();
+  const env = { HARNESS: '1', CT_GH_CACHE_DIR: dir, ...agent.env };
+  const control = conditionalGetter({ repo: 'o/r', env, dir });
+  // The control read's own outcome is irrelevant (the fake run is not a `gh api -i` reply); the ask is the point.
+  // The default client's 200 ms ack bound can pass on a loaded machine and the ask is then never delivered,
+  // so the control reads again until the server has recorded one.
+  for (let i = 0; i < 10 && agent.asks.length < 1; i += 1) {
+    await control.getAsync('repos/o/r/issues/1', () => '{"n":1}').catch(() => {});
+    for (let j = 0; j < 10 && agent.asks.length < 1; j += 1) await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(agent.asks.length >= 1, 'control: the default getter in this env asks the agent');
+  const before = agent.asks.length;
+  const h = watchHarness({ verification: WAIT, prState: seq(PENDING, { statusCheckRollup: [FAILING_CHECK] }), deps: { ghCache: undefined, env } });
+  const reads = conditionalServer(h);
+  await merge(CTX, h.deps);
+  assert.ok(reads.length >= 4, 'the step read through the cache path');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(agent.asks.length, before, 'the merge step asked the agent nothing');
 });
 
 test('#6658: a repo string the readers refuse is a state-read stop, not a call', async () => {

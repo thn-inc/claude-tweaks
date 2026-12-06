@@ -655,7 +655,7 @@ function pollRun(getter, answers, seen) {
 }
 
 test('#6658: a --run poll sends If-None-Match, a 304 keeps the earlier status, a later 200 ends the wait', () => {
-  const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-ghc-') });
+  const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-ghc-'), agent: false });
   const ok = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\n\r\n${JSON.stringify(body)}`;
   const seen = [];
   const answers = [
@@ -799,4 +799,31 @@ test('fractional monotonic time through the real runner: execFileSync only ever 
   assert.equal(r.code, 3, r.stderr);
   assert.ok(timeouts.length > 1);
   assert.ok(timeouts.every(Number.isInteger), timeouts.join(','));
+});
+
+// #6727: a refused read (the machine's read gate said no) throws out of the real --run reader like any
+// other failed read: the first one ends the call (exit 2), a later one is counted and polling continues.
+test('AC9.2 (AC9.4, wait-for): ci --run 7 counts a refused read in readFailures', async (t) => {
+  const { wireFixture } = require('../../helpers/gh-cache');
+  const { REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+  const refused = wireFixture().readAnswerRefused;
+  const refusal = () => Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+  const reads = [
+    () => JSON.stringify({ status: 'in_progress', conclusion: null }),
+    () => { throw refusal(); },
+    () => JSON.stringify({ status: 'completed', conclusion: 'success' }),
+  ];
+  const ghCache = { get: () => reads.shift()() };
+  const { realDeps } = require('../../../plugin/bin/wait-for.js');
+  const runner = (query, o) => realDeps.runner(query, { ...o, ghCache });
+  const dir = tmp(t);
+  const r = await callWith(['ci', '--run', '7'], { c: clock(T), dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.out.state, 'completed');
+  assert.equal(r.out.readFailures, 1);
+  // A refusal on the very first read ends the call like any first-read failure.
+  const refuseFirst = (query, o) => realDeps.runner(query, { ...o, ghCache: { get: () => { throw refusal(); } } });
+  const first = await callWith(['ci', '--run', '7'], { c: clock(T), dir: tmp(t), deps: { runner: refuseFirst, cwd: () => dir } });
+  assert.equal(first.code, 2);
+  assert.ok(first.stderr.includes(refused.text), first.stderr);
 });

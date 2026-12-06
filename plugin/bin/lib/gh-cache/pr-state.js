@@ -55,8 +55,8 @@ function requireSha(sha) {
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`not a 40-hex commit sha: ${String(sha).slice(0, 80)}`);
 }
 
-function readObject(getter, run, apiPath) {
-  const body = JSON.parse(String(getter.get(apiPath, run)));
+function readObject(getter, run, apiPath, opts) {
+  const body = JSON.parse(String(opts ? getter.get(apiPath, run, opts) : getter.get(apiPath, run)));
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(`gh api ${apiPath}: not a JSON object`);
   return body;
 }
@@ -69,9 +69,9 @@ function mergeableStatus(mergeable) {
   return 'UNKNOWN';
 }
 
-function readPullRest({ getter, run, pr, repo }) {
+function readPullRest({ getter, run, pr, repo, fresh = false }) {
   if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
-  const p = readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`);
+  const p = readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`, { fresh });
   if (typeof p.state !== 'string') throw new Error(`pulls/${pr}: no state`);
   return {
     state: p.merged === true ? 'MERGED' : upper(p.state),

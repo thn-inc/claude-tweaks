@@ -617,7 +617,7 @@ function ghRest(s) {
   const run = host ? (args) => deps.gh([args[0], '--hostname', host, ...args.slice(1)]) : (args) => deps.gh(args);
   // The cache keys on the host the reads reach: a bare repo the runner sends to a named host is keyed there.
   const repo = !named && host ? `${host}/${ctx.repo}` : ctx.repo;
-  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo });
+  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo, agent: false });
   s.ghRest = { getter, run, repo: ctx.repo };
   return s.ghRest;
 }

@@ -7,9 +7,9 @@ const os = require('os');
 const path = require('path');
 const { run, parseArgs } = require('../../../plugin/bin/pr-checks');
 const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 
 // The default getter must never read the machine cache, whoever launches the file.
 let restoreGhCache = null;
@@ -563,7 +563,7 @@ test('#6658: the base tip read is a plain git/ref/heads/{ref} GET (no --jq) whos
 });
 
 test('#6658: with the cache on, the PR, rollup, head-run and base reads share one getter and the second run sends If-None-Match on each', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-'), agent: false });
   const seen = [];
   for (const pass of [1, 2]) {
     const { main, runDir } = fixture({ pr: { number: 7 } });
@@ -1326,4 +1326,46 @@ test('USAGE names prEventSettle? among the envelope keys', () => {
   const h = makeDeps(main);
   assert.equal(run(['--help'], h.deps), 0);
   assert.match(h.out.join(''), /prints \{[^}]*prEventSettle\?[^}]*\}/);
+});
+
+// #6727: a run's own PR read asks for a fresh answer (the agent's cached copy may lag the run's own push);
+// a --pr read is a poll of someone else's PR and takes the cache.
+function recordingGhCache(h, reads) {
+  h.deps.ghCache = {
+    get: (apiPath, runCall, opts) => { reads.push({ apiPath, opts }); return runCall(['api', apiPath]); },
+  };
+}
+
+test('AC7.3: pr-checks --run reads the pull with fresh true and --pr with false', () => {
+  const PULL = 'repos/{owner}/{repo}/pulls/7';
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  const viaRun = makeDeps(main); const runReads = [];
+  recordingGhCache(viaRun, runReads);
+  assert.equal(run(['--run', runDir], viaRun.deps), 0);
+  assert.deepEqual(runReads.find((r) => r.apiPath === PULL).opts, { fresh: true });
+  for (const r of runReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+
+  const viaPr = prDeps(main); const prReads = [];
+  recordingGhCache(viaPr, prReads);
+  assert.equal(run(['--pr', '7'], viaPr.deps), 0);
+  assert.deepEqual(prReads.find((r) => r.apiPath === PULL).opts, { fresh: false });
+  for (const r of prReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+});
+
+test('AC9.1 (AC9.4, pr-checks): --pr 5 with a refusing read prints read-failed, reason = the refusal text, exit 0', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const h = prDeps(main);
+  h.deps.ghCache = {
+    get: () => { throw Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt }); },
+  };
+  assert.equal(run(['--pr', '5'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'read-failed');
+  assert.equal(j.pr, 5);
+  assert.equal(j.reason, refused.text);
+  // Any other failure keeps its prefix.
+  const other = prDeps(main, { gh: () => { throw new Error('HTTP 502'); } });
+  assert.equal(run(['--pr', '5'], other.deps), 0);
+  assert.match(other.json().reason, /^PR read failed: .*HTTP 502/);
 });

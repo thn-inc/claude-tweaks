@@ -186,7 +186,7 @@ test('readReadyRun: the last ready event wins, and a body on a failed exit is st
 });
 
 test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 304 serves the cached rows', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-'), agent: false });
   const seen = [];
   const body = JSON.stringify({ total_count: 0, workflow_runs: [] });
   const gh = (args) => {
@@ -207,10 +207,13 @@ test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 3
 
 test('M2: the default getter keys on the target\'s host, so a GitHub Enterprise target never shares a github.com entry', (t) => {
   const dir = scratchDir('ct-readyrun-ghc-');
-  const prior = { dir: process.env.CT_GH_CACHE_DIR, host: process.env.GH_HOST };
+  const prior = { dir: process.env.CT_GH_CACHE_DIR, host: process.env.GH_HOST, gate: process.env.CT_GITHUB_GATE };
   process.env.CT_GH_CACHE_DIR = dir;
+  // The default getter reads process.env: with the cache on it would ask the machine's agent unless the gate is off.
+  process.env.CT_GITHUB_GATE = 'off';
   delete process.env.GH_HOST;
   t.after(() => {
+    if (prior.gate === undefined) delete process.env.CT_GITHUB_GATE; else process.env.CT_GITHUB_GATE = prior.gate;
     process.env.CT_GH_CACHE_DIR = prior.dir;
     if (prior.host === undefined) delete process.env.GH_HOST; else process.env.GH_HOST = prior.host;
   });
@@ -224,7 +227,7 @@ test('M2: the default getter keys on the target\'s host, so a GitHub Enterprise 
 });
 
 test('#6658: a 404 on the workflows listing through an enabled getter still reads as no workflows after the commit read', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-'), agent: false });
   const seen = [];
   const gh = (args) => {
     if (args[1] === 'graphql') return timelineBody([{ createdAt: READY }]);
@@ -241,6 +244,20 @@ test('#6658: a 404 on the workflows listing through an enabled getter still read
   assert.deepEqual(read, { readySince: READY, workflows: [], headRuns: [] });
   assert.equal(seen.length, 2);
   assert.match(seen[1][seen[1].length - 1], new RegExp(`/git/commits/${SHA}$`));
+});
+
+// #6727: a refused read (the machine's read gate said no) is a failed runs read: read-failed, with the
+// gate's text in the reason, never a green or a "no runs" verdict.
+test('AC9.3 (AC9.4, ready-run): a refused runs read is read-failed carrying the refusal text', () => {
+  const { wireFixture } = require('../../helpers/gh-cache');
+  const refused = wireFixture().readAnswerRefused;
+  const refusal = Object.assign(new Error(refused.text), { code: 'GITHUB_READ_REFUSED', api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+  const h = harness({ files: { [CI]: DRAFT_SKIP_READY } });
+  const ghCache = { get: () => { throw refusal; } };
+  const env = resolveReadyRun({ ...h.deps, ghCache }, ARGS);
+  assert.equal(env.state, 'read-failed');
+  assert.ok(env.reason.includes(refused.text), env.reason);
+  assert.equal(h.ghCalls.filter(isRunsCall).length, 0, 'no runs read reached gh');
 });
 
 test('readReadyRun: the runs read is a GET path with head_sha and per_page=100 and no -f/-F', () => {
