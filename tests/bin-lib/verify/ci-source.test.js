@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-const { fetchCiVerdict, reuseCiVerdict, describeFallback, createCiOnce, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
+const { fetchCiVerdict, reuseCiVerdict, describeFallback, createCiOnce, READY_EVENT_SKEW_MS, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
   RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 } = require('../../../plugin/bin/lib/verify/ci-source');
 
@@ -1049,6 +1049,21 @@ test('a mark whose ready event cannot be read back is ci-mark-ready-failed, neve
   }
 });
 
+test('a read-back holding only an earlier ready event is ci-mark-ready-failed, never a draft-time verdict', async () => {
+  const markAt = Date.parse('2026-12-06T22:00:00Z');
+  let t = markAt;
+  const clk = { now: () => t, sleep: async (ms) => { t += ms; } };
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(51, { created_at: '2026-12-06T21:30:00Z' })), runJobs(51, 'skipped'), TIMELINE(READY_AT)], [PR_READY]);
+  const { v } = await call({ ...MARK, ...KEY }, { runner, clk });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event at or after the mark');
+  assert.strictEqual(count(calls, /actions\//), 0);
+  // An event within the skew allowance before the mark's start is the new one.
+  t = markAt + READY_EVENT_SKEW_MS;
+  const ok = await call({ ...MARK, ...KEY }, { runner: fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK)), runJobs(52, 'success'), jobLog(52), TIMELINE(MARKED_AT)], [PR_READY]).runner, clk });
+  assert.strictEqual(ok.v.used, true, JSON.stringify(ok.v.ci));
+});
+
 test('AC5.4: two suites sharing one guard make one gh pr ready call', async () => {
   const notices = [];
   const once = createCiOnce();
@@ -1107,7 +1122,8 @@ test('AC6.1, AC6.2: a cancelled ready run is re-run once and its new attempt dec
   assert.strictEqual(v.used, true, JSON.stringify(v.ci));
   assert.strictEqual(v.ci.runId, 51);
   assert.strictEqual(v.ci.rerunOf, 51);
-  assert.strictEqual(count(calls, /\/actions\/runs\/51\/jobs/) >= 2, true);
+  const jobReads = count(calls, /\/actions\/runs\/51\/jobs/);
+  assert.ok(jobReads >= 2, String(jobReads));
   assert.strictEqual(count(calls, /^pr ready/), 0);
 });
 

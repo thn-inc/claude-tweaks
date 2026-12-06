@@ -111,6 +111,9 @@ const RATE_LIMIT_MAX_RETRIES = 3;
 // A run that has not appeared by `waitSeconds` gets one more window (#6656).
 const NO_RUN_GRACE_MAX_SECONDS = 300;
 const NO_RUN_GRACE_MIN_POLL_SECONDS = 30;
+// A mark's read-back must hold a ready event at or after the mark's start,
+// less this allowance for clock skew between this machine and GitHub (#5173).
+const READY_EVENT_SKEW_MS = 60000;
 
 function isTimeout(err) {
   return !!err && (err.code === 'ETIMEDOUT' || err.signal != null);
@@ -204,6 +207,8 @@ function createdAfterLastReady(timeline, runCreatedAt) {
 // The once-per-invocation guard for the two state-changing calls (#5173):
 // `markReady` keyed by PR number, `rerun` by run id. Each entry is the first
 // call's outcome, which every later suite reads instead of calling again.
+// Suites are assumed sequential (verify.js awaits each); a concurrent caller
+// between a mark and its read-back sees no timeline and fails closed.
 function createCiOnce() {
   return { markReady: new Map(), rerun: new Map() };
 }
@@ -329,6 +334,7 @@ async function fetchCiVerdict({
     if (pr.draft === true && draftPr === 'mark-ready') {
       let marked = once.markReady.get(pr.number);
       if (!marked) {
+        const markStartedMs = now();
         try {
           runner(['pr', 'ready', String(pr.number)], { cwd, timeout: GH_TIMEOUT_MS });
           marked = { ok: true };
@@ -340,8 +346,14 @@ async function fetchCiVerdict({
           onNotice(`CI: PR #${pr.number} was a draft — marked it ready for a CI verdict (undo: gh pr ready ${pr.number} --undo)`);
           try {
             const timeline = String(await gh(timelineArgs, GH_BATCH_TIMEOUT_MS));
-            // No ready event after a successful mark would let every run decide.
-            if (timeline.trim() === '') throw new Error('no ready_for_review event');
+            // No ready event after a successful mark would let every run decide,
+            // and a lagging read holding only an earlier event would let a
+            // draft-time run created after that event decide.
+            const stamps = timeline.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+            if (stamps.length === 0) throw new Error('no ready_for_review event');
+            if (stamps.some(Number.isNaN) || Math.max(...stamps) < markStartedMs - READY_EVENT_SKEW_MS) {
+              throw new Error('no ready_for_review event at or after the mark');
+            }
             marked.timeline = timeline;
           } catch (err) {
             Object.assign(marked, { ok: false, marked: true, error: `ci-mark-ready-failed: ready event unreadable: ${errText(err)}` });
@@ -397,8 +409,8 @@ async function fetchCiVerdict({
     // cancellation says nothing about the PR; a failed ready-event read
     // skips this rule.
     const cancelledReadyRun = async () => {
-      const cancelled = list.filter((r) => r !== run && isPrRun(r)
-        && (r === cancelledNewest || (r.status === 'completed' && r.conclusion === 'cancelled')));
+      const cancelled = list.filter((r) => r.id !== run.id && isPrRun(r)
+        && ((cancelledNewest && r.id === cancelledNewest.id) || (r.status === 'completed' && r.conclusion === 'cancelled')));
       if (cancelled.length === 0) return null;
       const timeline = await readTimeline();
       return timeline === null ? null : cancelled.find((r) => createdAfterLastReady(timeline, r.created_at)) || null;
@@ -645,5 +657,5 @@ function reuseCiVerdict(verdict, suite, logDir) {
 
 module.exports = {
   fetchCiVerdict, createCiOnce, reuseCiVerdict, describeFallback, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
-  GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
+  READY_EVENT_SKEW_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 };
