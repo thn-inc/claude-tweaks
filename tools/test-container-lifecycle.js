@@ -1,8 +1,8 @@
 'use strict';
 
-// The test container's `on` command (#6646): prove the whole suite inside main's test container, then
-// switch routing on. It never requires tools/test-container.js (a require cycle): `resolveCheckout` and
-// `proof` come in through `d`. Scene lines go to `d.stdout`, refusals (`test-container.js: …`) to `d.stderr`.
+// The test container's `on`, `off` and `status` commands (#6646). `on` proves the whole suite inside main's test
+// container, then switches routing on; `off` switches it off and removes the container; `status` reads.
+// It never requires tools/test-container.js (a require cycle): `resolveCheckout` and `proof` come in through `d`. Scene lines go to `d.stdout`, refusals (`test-container.js: …`) to `d.stderr`.
 // Maintainer tooling: nothing under tools/ ships.
 
 const fs = require('fs');
@@ -364,12 +364,20 @@ const PAD = (label) => label.padEnd(11);
 // returns 0 — a state that needs someone is said, not failed.
 async function status(d) {
   const out = (label, text) => d.stdout.write(`${PAD(label)}${text}\n`);
-  const state = readState(d.dir);
-  const unknown = !!(state && state.unknownVersion);
+  let state = null;
+  let unreadable = null;
+  try {
+    state = readState(d.dir);
+  } catch (err) {
+    unreadable = err && err.code ? err.code : 'error';
+  }
+  const unknown = unreadable !== null || !!(state && state.unknownVersion);
   const vm = readVm(d.docker);
   const dockerUp = vm !== null || dockerAnswers(d.docker);
 
-  if (unknown) {
+  if (unreadable !== null) {
+    out('routing', `unknown: state.json could not be read (${unreadable})`);
+  } else if (unknown) {
     out('routing', 'unknown: state.json has a format this checkout does not know — update this checkout');
   } else if (state && state.routing && state.routing.on === true) {
     out('routing', `on since ${state.routing.since}`);
@@ -395,7 +403,7 @@ async function status(d) {
   }
 
   if (!vm) {
-    out('docker', 'Docker is not running — start Docker Desktop');
+    out('docker', dockerUp ? 'running; its CPUs and memory could not be read' : 'Docker is not running — start Docker Desktop');
   } else {
     const live = formatVm(vm);
     const recorded = !unknown && state && state.docker ? state.docker : null;
@@ -406,7 +414,12 @@ async function status(d) {
 
   if (unknown) return 0;
 
-  const owner = readLockOwner(d.dir, { isAlive: d.isAlive || isPidAlive });
+  let owner = null;
+  try {
+    owner = readLockOwner(d.dir, { isAlive: d.isAlive || isPidAlive });
+  } catch (_) {
+    owner = null; // a lock that cannot be read counts as no live owner
+  }
   if (owner && owner.alive === true) {
     // Waiting: the running container still serves an older image while main's new one is ready and runs are inside it.
     let waiting = null;

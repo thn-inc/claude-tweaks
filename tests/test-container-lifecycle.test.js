@@ -1032,6 +1032,40 @@ test('status reads an older image, a changed VM and an unreadable state', async 
   assert.ok(lines(gone)[1].endsWith(' — no container'));
 });
 
+test('status with a docker that answers but whose CPU and memory cannot be read says so', async () => {
+  const c = makeRoutedCase();
+  const docker = (args) => (args[0] === 'info' && args.some((a) => a.includes('NCPU')) ? { status: 0, stdout: 'garbage\n', stderr: '' } : c.world.docker(args));
+  assert.strictEqual(await status(c.d({ docker })), 0);
+  const got = lines(c);
+  assert.strictEqual(got[2], 'docker     running; its CPUs and memory could not be read');
+  assert.ok(got[1].endsWith(' — container running'), 'Docker answers, so the container is read');
+});
+
+test('status with a state.json that cannot be read prints the error code, the docker line and exits 0', async () => {
+  const c = makeRoutedCase();
+  fs.unlinkSync(paths(c.sd).state);
+  fs.mkdirSync(paths(c.sd).state);
+  assert.strictEqual(await status(c.d()), 0);
+  assert.deepStrictEqual(lines(c), [
+    'routing    unknown: state.json could not be read (EISDIR)',
+    'docker     8 CPUs and 25 GB for the VM',
+  ]);
+});
+
+test('status with a setup.lock that cannot be read counts it as no live owner', async () => {
+  const c = makeRoutedCase();
+  fs.mkdirSync(paths(c.sd).lock);
+  assert.strictEqual(await status(c.d()), 0);
+  assert.strictEqual(lines(c)[3], 'set-up     never run');
+});
+
+test('status prints a result it does not know as the last run with that result', async () => {
+  const c = makeRoutedCase();
+  writeState({ ...c.state(), setup: { at: new Date(START).toISOString(), result: 'something-new', error: null, hash: 'x' } }, c.sd);
+  assert.strictEqual(await status(c.d()), 0);
+  assert.match(lines(c)[3], new RegExp(`^set-up     last run ${SETUP_TIME}, something-new$`));
+});
+
 test('status runs without a terminal and writes nothing', async () => {
   const c = makeRoutedCase();
   const before = snapshotDir(c.sd);
