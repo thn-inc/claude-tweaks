@@ -10,6 +10,9 @@
 // through, and removes the image it built. Exit code: the run's; 2 for a usage error or a checkout outside
 // the main checkout. Standard output carries the container's output and nothing of this tool's own: every
 // message here goes to standard error, so a shard log that tees standard output ends in the runner's summary.
+//   node tools/test-container.js setup                  the set-up step (#6646): build and start main's test container;
+//                                                       prints a line only for a failed build or a container that did not start
+// `on`, `off` and `status` parse but are not implemented yet. A SIGINT or SIGTERM during `setup` aborts it (exit 130/143).
 // Maintainer tooling: nothing under tools/ ships.
 
 const fs = require('fs');
@@ -20,17 +23,31 @@ const { StringDecoder } = require('string_decoder');
 const { contentHash, build, defaultDocker, ciTag, mountSpec } = require('./test-container/image.js');
 const suiteSlot = require('../plugin/bin/lib/suite-slot.js');
 const { runLane } = require('./run-tests.js');
+const { stateDir, paths } = require('./test-container-state.js');
+const { runSetup, defaultGitBytes, buildImage } = require('./test-container/setup.js');
 
 const LABEL = 'test-container.js';
 const RUN_REPO = 'ct-tests-run';
 const STALE_TAG = /^ct-tests-run:[0-9a-f]+-(\d+)$/;
 const ENTRY_LINE = /^ct-test-entry: \{.*\}$/;
 const PASS_ENV = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GH_TOKEN', 'CI'];
-const USAGE = `usage: node tools/test-container.js run <test file>…\n       node tools/test-container.js run -- <runner flags>`;
+const USAGE = [
+  'usage: node tools/test-container.js run <test file>…',
+  '       node tools/test-container.js run -- <runner flags>',
+  '       node tools/test-container.js on',
+  '       node tools/test-container.js off',
+  '       node tools/test-container.js setup',
+  '       node tools/test-container.js status',
+].join('\n');
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 };
+const COMMANDS = ['on', 'off', 'setup', 'status'];
 
-// { kind: 'files' | 'flags', operands } or { error }. `run files…` and `run -- flags…` are the only forms.
+// { kind: 'files' | 'flags', operands } or { kind: 'command', command } or { error }. `run files…`, `run -- flags…`
+// and the four operand-less commands are the only forms.
 function parseArgs(argv) {
+  if (COMMANDS.includes(argv[0])) {
+    return argv.length > 1 ? { error: `${argv[0]} takes no arguments` } : { kind: 'command', command: argv[0] };
+  }
   if (argv[0] !== 'run') return { error: argv.length ? `unknown command ${JSON.stringify(argv[0])}` : 'no command' };
   const rest = argv.slice(1);
   if (rest[0] === '--') {
@@ -115,12 +132,74 @@ function runClient(d, args, stop) {
   });
 }
 
+// { main, root } for the calling checkout, or { error } holding the line to print (the caller exits 2).
+function resolveCheckout(d) {
+  let main;
+  let root;
+  try {
+    const commonDir = d.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], d.cwd);
+    const top = d.git(['rev-parse', '--show-toplevel'], d.cwd);
+    main = fs.realpathSync(path.dirname(commonDir));
+    root = fs.realpathSync(top);
+  } catch (err) {
+    return { error: `${LABEL}: cannot resolve this git checkout (${oneLine(err.message)}) — nothing run` };
+  }
+  const rel = path.relative(main, root);
+  if (rel !== '' && (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))) {
+    return { error: `${LABEL}: this checkout is outside the repository's main checkout — nothing run` };
+  }
+  return { main, root };
+}
+
+// Runs `fn(signal)` with SIGINT and SIGTERM handlers on `d.proc` that record the signal and abort `signal`.
+// Resolves the signal's exit code (130/143) when one arrived, else `fn`'s code. The handlers come off on every path.
+async function withStopSignals(d, fn) {
+  const controller = new AbortController();
+  let received = null;
+  const handlers = Object.keys(SIGNAL_EXIT).map((sig) => [sig, () => {
+    if (!received) received = sig;
+    controller.abort();
+  }]);
+  for (const [sig, handler] of handlers) d.proc.on(sig, handler);
+  try {
+    const code = await fn(controller.signal);
+    return received ? SIGNAL_EXIT[received] : code;
+  } finally {
+    for (const [sig, handler] of handlers) d.proc.off(sig, handler);
+  }
+}
+
+// `setup` is the one command implemented here so far; the others answer "not implemented yet".
+async function runCommand(command, d) {
+  const say = (line) => d.stderr.write(`${line}\n`);
+  if (command !== 'setup') {
+    say(`${LABEL}: ${command} is not implemented yet`);
+    return 2;
+  }
+  const co = resolveCheckout(d);
+  if (co.error) {
+    say(co.error);
+    return 2;
+  }
+  return withStopSignals(d, async (signal) => {
+    const r = await runSetup({ root: co.root, main: co.main }, {
+      docker: d.docker, gitBytes: d.gitBytes, buildImage: d.buildImage, dir: d.dir, pid: d.pid, now: d.now,
+      sleep: d.sleep, isAlive: d.isAlive, signal,
+    });
+    if (r.result === 'build-failed') say(`${LABEL}: main's test image did not build — see ${paths(d.dir).log}`);
+    if (r.result === 'start-failed') say(`${LABEL}: the test container did not start (${oneLine(r.error)})`);
+    return r.exit;
+  });
+}
+
 async function run(argv, deps = {}) {
   const d = {
     docker: defaultDocker, git: defaultGit, cwd: process.cwd(), env: process.env, platform: process.platform,
     pid: process.pid, now: Date.now, isAlive: suiteSlot.isPidAlive, stderr: process.stderr, spawnRun: spawn,
-    slot: suiteSlot, proc: process, ...deps,
+    slot: suiteSlot, proc: process, gitBytes: defaultGitBytes, buildImage, stdout: process.stdout, stdin: process.stdin,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)), ...deps,
   };
+  if (!d.dir) d.dir = stateDir(d.env);
   const say = (line) => d.stderr.write(`${line}\n`);
 
   const parsed = parseArgs(argv);
@@ -130,22 +209,14 @@ async function run(argv, deps = {}) {
     return 2;
   }
 
-  let main;
-  let root;
-  try {
-    const commonDir = d.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], d.cwd);
-    const top = d.git(['rev-parse', '--show-toplevel'], d.cwd);
-    main = fs.realpathSync(path.dirname(commonDir));
-    root = fs.realpathSync(top);
-  } catch (err) {
-    say(`${LABEL}: cannot resolve this git checkout (${oneLine(err.message)}) — nothing run`);
+  if (parsed.kind === 'command') return runCommand(parsed.command, d);
+
+  const checkout = resolveCheckout(d);
+  if (checkout.error) {
+    say(checkout.error);
     return 2;
   }
-  const rel = path.relative(main, root);
-  if (rel !== '' && (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))) {
-    say(`${LABEL}: this checkout is outside the repository's main checkout — nothing run`);
-    return 2;
-  }
+  const { main, root } = checkout;
 
   // Images an earlier run left (it was killed before its own cleanup): tagged with a pid no longer alive.
   // This is the first Docker call, so it is also where a missing Docker (ENOENT) or an unreachable daemon
@@ -255,7 +326,7 @@ async function run(argv, deps = {}) {
   }
 }
 
-module.exports = { run, parseArgs, dockerRunArgs };
+module.exports = { run, parseArgs, dockerRunArgs, resolveCheckout, withStopSignals };
 
 if (require.main === module) {
   run(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {

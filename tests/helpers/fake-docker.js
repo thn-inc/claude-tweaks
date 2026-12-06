@@ -13,7 +13,10 @@
 //                       two-byte characters ("é") and a newline, to test a byte-bounded stderr tail;
 //                       with FAKE_BUILD_PID it first writes its pid there, and with FAKE_BUILD_HANG_MS=N
 //                       it stays alive N ms before producing its output and exiting
-//   run                 writes its pid to FAKE_DOCKER_PID, then waits: when its standard input reaches
+//   info                prints "NCPU=8 Mem=25159757824", exit 0
+//   inspect, top        exit 1 (no such container; inspect also prints "Error response from daemon: No such container")
+//   run -d              prints a 64-hex container id and exits 0 at once (the set-up step's detached start)
+//   run                 (without -d) writes its pid to FAKE_DOCKER_PID, then waits: when its standard input reaches
 //                       end-of-input it writes "eof" to FAKE_DOCKER_RESULT and exits 0; after
 //                       FAKE_DOCKER_RUN_MS (default 15000) it writes "timeout" and exits 0
 //   every call          appends its argv as one JSON line to FAKE_DOCKER_LOG when that is set
@@ -40,6 +43,15 @@ if (cmd === 'image') {
   };
   if (process.env.FAKE_BUILD_HANG_MS) setTimeout(finish, Number(process.env.FAKE_BUILD_HANG_MS));
   else finish();
+} else if (cmd === 'info') {
+  process.stdout.write('NCPU=8 Mem=25159757824\\n');
+} else if (cmd === 'inspect') {
+  process.stderr.write('Error response from daemon: No such container\\n');
+  process.exit(1);
+} else if (cmd === 'top') {
+  process.exit(1);
+} else if (cmd === 'run' && argv.includes('-d')) {
+  process.stdout.write('0123456789abcdef'.repeat(4) + '\\n');
 } else if (cmd === 'run') {
   fs.writeFileSync(process.env.FAKE_DOCKER_PID, String(process.pid));
   let settled = false;

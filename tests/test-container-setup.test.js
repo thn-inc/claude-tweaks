@@ -20,7 +20,11 @@ const {
   runSetup, buildImage, waitForRunsToEnd, removeOtherImages,
 } = require('../tools/test-container/setup.js');
 
+const { EventEmitter } = require('events');
+const { run, parseArgs, withStopSignals } = require('../tools/test-container.js');
+
 const ENTRY = path.join(__dirname, '..', 'tools', 'test-container', 'entry.js');
+const TOOL = path.join(__dirname, '..', 'tools', 'test-container.js');
 const WIN32 = process.platform === 'win32';
 const NO_SYMLINKS = WIN32 && 'symlinks and POSIX ps are not available on Windows';
 
@@ -623,8 +627,19 @@ test('AC7.2: with a run that never ends, the container is replaced once 10 minut
 
 test('a first set-up, with no old container, does not wait', async () => {
   const c = makeCase();
-  await c.go();
+  const r = await c.go();
+  assert.strictEqual(r.result, 'built-and-started');
   assert.ok(!c.world.calls.includes('top'));
+});
+
+test('a container that vanishes during the wait for runs is not an error: the new container starts and built-and-started is recorded', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  c.world.before('top', () => { c.world.container = null; });
+  const r = await c.go();
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.ok(c.world.container && c.world.container.running && c.world.container.image === c.tag());
+  assert.strictEqual(c.state().setup.result, 'built-and-started');
 });
 
 test('a container that exists but is not running is replaced without waiting', async () => {
@@ -730,6 +745,14 @@ test('when the old container cannot be removed, set-up is start-failed, starts n
   assert.ok(!c.world.calls.some((x) => x.startsWith('run ')), 'no run was attempted');
   assert.strictEqual(c.stateBytes(), bytes);
   assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('when the old container cannot be removed and docker says nothing, the error names the status', async () => {
+  const c = makeReplacingCase();
+  const docker = (args) => (args[0] === 'rm' ? { status: 1, stdout: '', stderr: '' } : c.world.docker(args));
+  const r = await c.go({}, { docker });
+  assert.strictEqual(r.result, 'start-failed');
+  assert.strictEqual(r.error, 'could not remove the old container: status 1');
 });
 
 // The kill harness (engine-crash-and-signal-tests): a seam throws a sentinel once; the test copies state.json
@@ -838,5 +861,306 @@ test('killed at every docker call, build and state write of a replacing set-up, 
   for (let i = 0; i < events.length; i += 1) {
     const { c, second } = await killAt(i);
     assertConverged(c, second, `point ${i} (${events[i]})`);
+  }
+});
+
+// ---- the setup command: parsing, the in-process command, the stop signals, and real processes ----
+
+test('parseArgs reads on, off, setup and status, and refuses operands', () => {
+  for (const command of ['on', 'off', 'setup', 'status']) {
+    assert.deepStrictEqual(parseArgs([command]), { kind: 'command', command });
+    assert.deepStrictEqual(parseArgs([command, 'x']), { error: `${command} takes no arguments` });
+    assert.deepStrictEqual(parseArgs([command, '--full']), { error: `${command} takes no arguments` });
+  }
+  assert.deepStrictEqual(parseArgs(['run', 'a.js']), { kind: 'files', operands: ['a.js'] });
+});
+
+function collector() {
+  const chunks = [];
+  return { write(s) { chunks.push(String(s)); return true; }, text: () => chunks.join('') };
+}
+
+// `run(['setup'])` in-process over the case's world: real git on the scratch repository, the fake docker.
+async function runSetupCommand(c, over = {}) {
+  const stderr = collector();
+  const stdout = collector();
+  const proc = new EventEmitter();
+  const deps = {
+    docker: c.world.docker, git: (args, cwd) => git(cwd, args), cwd: c.repo, env: {}, platform: 'linux', pid: SELF,
+    now: c.clock.now, isAlive: (p) => p === OTHER, stderr, stdout, proc, gitBytes: defaultGitBytes,
+    buildImage: c.world.buildImage, sleep: c.clock.sleep, dir: c.sd, ...over,
+  };
+  const code = await run(['setup'], deps);
+  return { code, stderr: stderr.text(), stdout: stdout.text(), proc };
+}
+
+test('setup in-process: a built-and-started set-up prints nothing, exits 0 and leaves no stop handlers', async () => {
+  const c = makeCase();
+  const r = await runSetupCommand(c);
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.stderr, '');
+  assert.strictEqual(r.stdout, '');
+  assert.strictEqual(c.state().setup.result, 'built-and-started');
+  assert.strictEqual(r.proc.listenerCount('SIGINT'), 0);
+  assert.strictEqual(r.proc.listenerCount('SIGTERM'), 0);
+});
+
+test('setup in-process: every skip prints nothing and exits 0; no origin/main exits 1 and prints nothing', async () => {
+  const off = makeCase({ routing: false });
+  const a = await runSetupCommand(off);
+  assert.deepStrictEqual({ code: a.code, stderr: a.stderr, stdout: a.stdout }, { code: 0, stderr: '', stdout: '' });
+  const held = makeCase();
+  fs.writeFileSync(paths(held.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const b = await runSetupCommand(held);
+  assert.deepStrictEqual({ code: b.code, stderr: b.stderr, stdout: b.stdout }, { code: 0, stderr: '', stdout: '' });
+  const none = makeCase();
+  git(none.repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  const d = await runSetupCommand(none);
+  assert.deepStrictEqual({ code: d.code, stderr: d.stderr, stdout: d.stdout }, { code: 1, stderr: '', stdout: '' });
+});
+
+test('setup in-process: Docker not answering prints nothing, exits 0 and writes nothing', async () => {
+  const c = makeCase();
+  c.world.dockerUp = false;
+  const bytes = c.stateBytes();
+  const r = await runSetupCommand(c);
+  assert.deepStrictEqual({ code: r.code, stderr: r.stderr, stdout: r.stdout }, { code: 0, stderr: '', stdout: '' });
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('setup in-process: a failed build prints one line naming setup.log and exits 0', async () => {
+  const c = makeCase();
+  c.world.build = { status: 1, output: 'boom\n' };
+  const r = await runSetupCommand(c);
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.stderr, `test-container.js: main's test image did not build — see ${paths(c.sd).log}\n`);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('setup in-process: a container that does not start prints one line with the error and exits 0', async () => {
+  const c = makeCase();
+  c.world.images.add(c.tag());
+  c.world.before('run', () => { c.world.container = { id: 'squatter', image: 'x', running: true, mount: null }; });
+  const r = await runSetupCommand(c);
+  assert.strictEqual(r.code, 0);
+  const lines = r.stderr.split('\n').filter(Boolean);
+  assert.strictEqual(lines.length, 1);
+  assert.match(lines[0], /^test-container\.js: the test container did not start \(.+\)$/);
+  assert.strictEqual(r.stdout, '');
+});
+
+test('setup in-process: a stop signal during the build aborts it, writes nothing more and exits 143', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  c.world.build = { status: 0, output: '', hold: true };
+  const proc = new EventEmitter();
+  c.world.before('build', () => setImmediate(() => proc.emit('SIGTERM')));
+  const r = await runSetupCommand(c, { proc });
+  assert.strictEqual(r.code, 143);
+  assert.strictEqual(r.stderr, '');
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+  assert.strictEqual(proc.listenerCount('SIGTERM'), 0);
+});
+
+test('setup in a checkout outside the main checkout exits 2 with the line run prints', async () => {
+  const c = makeCase();
+  const outside = scratchDir('ct-setup-outside-', { realpath: true });
+  const fakeGit = (args) => (args.includes('--git-common-dir') ? path.join(c.repo, '.git') : outside);
+  const r = await runSetupCommand(c, { git: fakeGit, cwd: outside });
+  assert.strictEqual(r.code, 2);
+  assert.strictEqual(r.stderr, "test-container.js: this checkout is outside the repository's main checkout — nothing run\n");
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.strictEqual(readState(c.sd).setup, null, 'state.json untouched');
+});
+
+test('setup where the checkout cannot be resolved exits 2 with the line run prints', async () => {
+  const c = makeCase();
+  const broken = () => { throw new Error('not a git repository'); };
+  const r = await runSetupCommand(c, { git: broken });
+  assert.strictEqual(r.code, 2);
+  assert.strictEqual(r.stderr, 'test-container.js: cannot resolve this git checkout (not a git repository) — nothing run\n');
+  assert.deepStrictEqual(c.world.calls, []);
+});
+
+test('on, off and status are not implemented yet: one line on standard error and exit 2', async () => {
+  for (const command of ['on', 'off', 'status']) {
+    const stderr = collector();
+    const code = await run([command], { stderr, stdout: collector(), proc: new EventEmitter(), env: {} });
+    assert.strictEqual(code, 2);
+    assert.strictEqual(stderr.text(), `test-container.js: ${command} is not implemented yet\n`);
+  }
+});
+
+test('withStopSignals returns the body\'s code, hands it an abort signal, and removes its handlers on every path', async () => {
+  const proc = new EventEmitter();
+  assert.strictEqual(await withStopSignals({ proc }, async (signal) => { assert.strictEqual(signal.aborted, false); return 7; }), 7);
+  assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
+  let seen = null;
+  const code = await withStopSignals({ proc }, async (signal) => {
+    assert.strictEqual(proc.listenerCount('SIGINT'), 1);
+    proc.emit('SIGINT');
+    await new Promise((resolve) => setImmediate(resolve));
+    seen = signal.aborted;
+    return 0;
+  });
+  assert.strictEqual(code, 130);
+  assert.strictEqual(seen, true);
+  assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
+  await assert.rejects(withStopSignals({ proc }, async () => { throw new Error('body failed'); }), /body failed/);
+  assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
+});
+
+// Real processes: the real tools/test-container.js over the PATH stub docker, in a scratch repository.
+
+function setupFixture() {
+  const { repo } = makeRepo({ symlink: false });
+  const sd = scratchDir('ct-setup-proc-state-', { realpath: true });
+  writeState({ ...emptyState(), routing: { on: true, since: '2026-12-01T00:00:00.000Z' } }, sd);
+  const out = scratchDir('ct-setup-proc-out-', { realpath: true });
+  return { repo, sd, out, log: path.join(out, 'docker.log'), buildPid: path.join(out, 'build.pid') };
+}
+
+function startSetup(fake, fx, extraEnv = {}) {
+  const child = spawn(process.execPath, [TOOL, 'setup'], {
+    cwd: fx.repo, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...GIT_ENV, CT_TEST_SUITE_SLOT_HELD: '1', CT_TEST_CONTAINER_STATE_DIR: fx.sd, PATH: fake.envPath, FAKE_DOCKER_LOG: fx.log,
+      ...extraEnv,
+    },
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  const done = new Promise((resolve) => {
+    child.on('close', (code, signal) => resolve({ code, signal, stdout, stderr }));
+  });
+  return { child, done };
+}
+
+const dockerArgvs = (fx) => {
+  let text = '';
+  try { text = fs.readFileSync(fx.log, 'utf8'); } catch (_) { return []; }
+  return text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+};
+const readPidFile = (file) => { try { const t = fs.readFileSync(file, 'utf8'); return /^\d+$/.test(t) ? Number(t) : null; } catch (_) { return null; } };
+const killQuietly = (pid) => { try { process.kill(pid, 'SIGKILL'); } catch (_) { /* gone */ } };
+
+test('setup over the stub builds, starts and records built-and-started, and prints nothing', { skip: STUB_SKIP }, async () => {
+  const fake = writeFakeDockerDir();
+  try {
+    const fx = setupFixture();
+    const r = await startSetup(fake, fx).done;
+    assert.deepStrictEqual({ code: r.code, signal: r.signal, stdout: r.stdout, stderr: r.stderr }, { code: 0, signal: null, stdout: '', stderr: '' });
+    const argvs = dockerArgvs(fx);
+    assert.strictEqual(argvs.filter((a) => a[0] === 'build').length, 1);
+    assert.strictEqual(argvs.filter((a) => a[0] === 'run' && a.includes('-d')).length, 1);
+    assert.strictEqual(readState(fx.sd).setup.result, 'built-and-started');
+    assert.strictEqual(readLockOwner(fx.sd), null);
+  } finally {
+    fake.remove();
+  }
+});
+
+let twoSetups = null;
+// Both children start in the same tick over one docker log; the one that takes the lock hangs 1500 ms in its build.
+function twoSetupRun() {
+  if (twoSetups) return twoSetups;
+  twoSetups = (async () => {
+    const fake = writeFakeDockerDir();
+    try {
+      const fx = setupFixture();
+      const env = { FAKE_BUILD_HANG_MS: '1500' };
+      const a = startSetup(fake, fx, env);
+      const b = startSetup(fake, fx, env);
+      const results = await Promise.all([a.done, b.done]);
+      return { results, builds: dockerArgvs(fx).filter((x) => x[0] === 'build').length, fx };
+    } finally {
+      fake.remove();
+    }
+  })();
+  return twoSetups;
+}
+
+test('AC4.1: two setup processes started together: exactly one builds', { skip: STUB_SKIP }, async () => {
+  const { builds } = await twoSetupRun();
+  assert.strictEqual(builds, 1);
+});
+
+test('AC4.2: two setup processes started together: the other exits 0 without building', { skip: STUB_SKIP }, async () => {
+  const { results } = await twoSetupRun();
+  assert.deepStrictEqual(results.map((r) => r.code), [0, 0]);
+  assert.deepStrictEqual(results.map((r) => r.stdout + r.stderr), ['', '']);
+});
+
+test('a real SIGTERM during the build ends the build, writes nothing more, removes the lock and exits 143', { skip: STUB_SKIP }, async () => {
+  const fake = writeFakeDockerDir();
+  let child = null;
+  let buildPid = null;
+  try {
+    const fx = setupFixture();
+    const before = fs.readFileSync(paths(fx.sd).state);
+    const started = startSetup(fake, fx, { FAKE_BUILD_HANG_MS: '20000', FAKE_BUILD_PID: fx.buildPid });
+    child = started.child;
+    buildPid = await waitFor(() => readPidFile(fx.buildPid), 20000);
+    assert.ok(buildPid, 'the stub build never started');
+    child.kill('SIGTERM');
+    const r = await started.done;
+    assert.strictEqual(r.code, 143, r.stderr);
+    assert.ok(await waitFor(() => !pidAlive(buildPid), 5000), 'the build process is gone within 5 seconds');
+    assert.ok(Buffer.compare(fs.readFileSync(paths(fx.sd).state), before) === 0, 'state.json byte-identical');
+    assert.ok(!fs.existsSync(paths(fx.sd).lock), 'no setup.lock left');
+  } finally {
+    if (child) killQuietly(child.pid);
+    if (buildPid) killQuietly(buildPid);
+    fake.remove();
+  }
+});
+
+test('a real SIGKILL during the build leaves a lock the next setup takes over', { skip: STUB_SKIP }, async () => {
+  const fake = writeFakeDockerDir();
+  let child = null;
+  let buildPid = null;
+  try {
+    const fx = setupFixture();
+    const started = startSetup(fake, fx, { FAKE_BUILD_HANG_MS: '20000', FAKE_BUILD_PID: fx.buildPid });
+    child = started.child;
+    buildPid = await waitFor(() => readPidFile(fx.buildPid), 20000);
+    assert.ok(buildPid, 'the stub build never started');
+    child.kill('SIGKILL');
+    const killed = await started.done;
+    assert.strictEqual(killed.signal, 'SIGKILL');
+    assert.strictEqual(JSON.parse(fs.readFileSync(paths(fx.sd).lock, 'utf8')).pid, child.pid, 'the lock still names the dead tool');
+    killQuietly(buildPid);
+    assert.ok(await waitFor(() => !pidAlive(buildPid), 5000), 'the stray fake build is gone');
+
+    const second = await startSetup(fake, fx).done;
+    assert.deepStrictEqual({ code: second.code, stdout: second.stdout, stderr: second.stderr }, { code: 0, stdout: '', stderr: '' });
+    assert.strictEqual(dockerArgvs(fx).filter((a) => a[0] === 'build').length, 2);
+    assert.strictEqual(readState(fx.sd).setup.result, 'built-and-started');
+    assert.ok(!fs.existsSync(paths(fx.sd).lock), 'no setup.lock left');
+  } finally {
+    if (child) killQuietly(child.pid);
+    if (buildPid) killQuietly(buildPid);
+    fake.remove();
+  }
+});
+
+test('a failed build is recorded, names setup.log on standard error and exits 0', { skip: STUB_SKIP }, async () => {
+  const fake = writeFakeDockerDir();
+  try {
+    const fx = setupFixture();
+    const r = await startSetup(fake, fx, { FAKE_BUILD_EXIT: '1' }).done;
+    assert.strictEqual(r.code, 0);
+    assert.strictEqual(r.stdout, '');
+    assert.strictEqual(r.stderr, `test-container.js: main's test image did not build — see ${paths(fx.sd).log}\n`);
+    assert.strictEqual(readState(fx.sd).setup.result, 'build-failed');
+    const log = fs.readFileSync(paths(fx.sd).log, 'utf8');
+    assert.match(log, /step 1/);
+    assert.match(log, /last-line-marker/);
+  } finally {
+    fake.remove();
   }
 });

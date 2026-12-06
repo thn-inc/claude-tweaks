@@ -128,7 +128,8 @@ function makeWorld({
       }
       case 'rm':
         hook('rm', args);
-        if (!world.container) return fail(`Error response from daemon: No such container: ${CONTAINER}`);
+        // Real Docker (29.9.3, probed 2026-12-06): a forced removal of a missing container prints nothing, exit 0.
+        if (!world.container) return ok();
         world.container = null;
         return ok(`${CONTAINER}\n`);
       case 'rmi': {

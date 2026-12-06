@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync, spawn: childSpawn } = require('child_process');
-const { hashEntries, contentHash, mountSpec, defaultDocker } =require('./image.js');
+const { hashEntries, contentHash, mountSpec, defaultDocker } = require('./image.js');
 const { ENTRY_MARKER } = require('./entry.js');
 const { stateDir, paths, emptyState, readState, withSetupLock } = require('../test-container-state.js');
 const { isPidAlive } = require('../../plugin/bin/lib/suite-slot.js');
@@ -281,7 +281,7 @@ async function runSetup({ root, main, force = false }, deps = {}) {
       }
       const removed = docker(['rm', '-f', CONTAINER]);
       if (removed.status !== 0) {
-        const why = String(removed.stderr || removed.stdout).split('\n').map((l) => l.trim()).filter(Boolean).join(' ');
+        const why = String(removed.stderr || removed.stdout).split('\n').map((l) => l.trim()).filter(Boolean).join(' ') || `status ${removed.status}`;
         return { result: 'start-failed', exit: 0, written: false, error: `could not remove the old container: ${why}` };
       }
     }
