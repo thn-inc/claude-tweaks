@@ -14,19 +14,21 @@ const NOW = Date.parse('2026-12-06T14:00:30Z');
 
 // A getter whose getDetailed answers by path from `answers` ({ body, from, checkedAt }); never reaches an agent or the network.
 function harness({ answers = {}, error = null, ghAvailable = true } = {}) {
-  const out = { stdout: '', stderr: '', paths: [], calls: [] };
+  const out = { stdout: '', stderr: '', paths: [], calls: [], pins: [], ghArgs: [] };
   const deps = {
     stdout: (s) => { out.stdout += s; },
     stderr: (s) => { out.stderr += s; },
     env: {},
     cwd: () => process.cwd(),
     ghAvailable: () => ghAvailable,
-    gh: () => { throw new Error('gh must not be spawned'); },
+    gh: (args) => { out.ghArgs.push(args); return '{}'; },
+    pinGhHost: (spec, io) => { out.pins.push({ spec, io }); },
     now: () => NOW,
     getter: {
       getDetailed: async (apiPath, runCall, opts) => {
         out.paths.push(apiPath);
         out.calls.push(opts);
+        if (error === null && runCall) runCall(['api', apiPath]);
         if (error) throw error;
         const a = answers[apiPath];
         if (!a) throw new Error(`no answer for ${apiPath}`);
@@ -205,4 +207,36 @@ test('AC12.2: over a GitHub answer no such line', async () => {
   const { deps, out } = harness({ answers: pullAnswers(12, FINISHED.rest.pull) });
   assert.equal(await run(['pr', '12', '--json', 'state'], deps), 0);
   assert.equal(out.stderr, '');
+});
+
+test('--repo pins the explicit repo host through pinGhHost with the parsed spec, and no --hostname is added to gh argv', async () => {
+  for (const [repo, spec, base] of [
+    ['github.com/thn-inc/claude-tweaks', { host: 'github.com', owner: 'thn-inc', name: 'claude-tweaks' }, 'repos/thn-inc/claude-tweaks'],
+    ['ghe.example.com/acme/widgets', { host: 'ghe.example.com', owner: 'acme', name: 'widgets' }, 'repos/acme/widgets'],
+    ['thn-inc/claude-tweaks', { host: null, owner: 'thn-inc', name: 'claude-tweaks' }, 'repos/thn-inc/claude-tweaks'],
+  ]) {
+    const { deps, out } = harness({ answers: { [`${base}/issues/6658`]: { body: REST_6658 } } });
+    assert.equal(await run(['issue', '6658', '--json', 'title', '--repo', repo], deps), 0, repo);
+    assert.equal(out.pins.length, 1, repo);
+    assert.deepEqual(out.pins[0].spec, spec, repo);
+    assert.equal(out.pins[0].io.cwd, process.cwd(), repo);
+    assert.deepEqual(out.ghArgs, [['api', `${base}/issues/6658`]], repo);
+  }
+});
+
+test('without --repo nothing is pinned', async () => {
+  const { deps, out } = harness({ answers: issueAnswers(6658, REST_6658) });
+  assert.equal(await run(['issue', '6658', '--json', 'title'], deps), 0);
+  assert.deepEqual(out.pins, []);
+});
+
+test('a hub answer with a missing or unparseable checkedAt prints the line without an age', async () => {
+  for (const checkedAt of [undefined, 'not a time']) {
+    const issue = harness({ answers: issueAnswers(6658, REST_6658, { from: 'hub', checkedAt }) });
+    assert.equal(await run(['issue', '6658', '--json', 'title'], issue.deps), 0);
+    assert.equal(issue.out.stderr, 'from the hub\n');
+    const pr = harness({ answers: pullAnswers(12, FINISHED.rest.pull, { from: 'hub', checkedAt }) });
+    assert.equal(await run(['pr', '12', '--json', 'state'], pr.deps), 0);
+    assert.equal(pr.out.stderr, `for ${FINISHED.head.slice(0, 7)}, from the hub\n`);
+  }
 });

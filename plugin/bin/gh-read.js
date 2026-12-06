@@ -14,7 +14,7 @@
 'use strict';
 
 const { execFileSync } = require('child_process');
-const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
+const { ghAvailable, ghOptions, pinExplicitRepoHost } = require('./lib/repo-resolve');
 const { GH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
 const { conditionalGetter, REFUSED_CODE } = require('./lib/gh-cache/conditional-get');
 const { splitRepo, repoBase, readPullRest } = require('./lib/gh-cache/pr-state');
@@ -40,6 +40,7 @@ const realDeps = {
   env: process.env,
   cwd: () => process.cwd(),
   ghAvailable: () => ghAvailable(),
+  pinGhHost: (repoSpec, { env, cwd } = {}) => pinExplicitRepoHost(repoSpec, { env, cwd }),
   gh: (args) => execFileSync('gh', args, ghOptions(args, { ...QUIET, timeout: GH_TIMEOUT_MS, maxBuffer: LARGE_MAX_BUFFER_BYTES, windowsHide: true })),
   getter: null,
   now: () => Date.now(),
@@ -89,10 +90,11 @@ function rawText(field, value) {
 }
 
 function hubLine(kind, detailed, pull, now) {
+  // No evidence of when the hub checked (a missing or unparseable time): say so without an age rather than claim a fresh check.
   const at = Date.parse(detailed.checkedAt);
-  const secs = Number.isFinite(at) ? Math.max(0, Math.round((now() - at) / 1000)) : 0;
+  const age = Number.isFinite(at) ? `, checked ${Math.max(0, Math.round((now() - at) / 1000))} s ago` : '';
   const head = kind === 'pr' && pull && pull.head && typeof pull.head.sha === 'string' ? `for ${pull.head.sha.slice(0, 7)}, ` : '';
-  return `${head}from the hub, checked ${secs} s ago\n`;
+  return `${head}from the hub${age}\n`;
 }
 
 async function run(argv, overrides = {}) {
@@ -105,8 +107,9 @@ async function run(argv, overrides = {}) {
   }
   try {
     if (!deps.ghAvailable()) { deps.stderr('gh-read.js: gh is not available\n'); return 1; }
-    const host = o.repoParts && o.repoParts.host && o.repoParts.host !== 'github.com' ? o.repoParts.host : null;
-    const runGh = (args) => deps.gh(host ? [args[0], '--hostname', host, ...args.slice(1)] : args);
+    // An explicit --repo names its own host (a bare owner/name means github.com): pin it for every gh call, as the house seam does.
+    if (o.repoParts) deps.pinGhHost(o.repoParts, { env: deps.env, cwd: deps.cwd() });
+    const runGh = (args) => deps.gh(args);
     const getter = deps.getter || conditionalGetter({ cwd: deps.cwd(), env: deps.env, ...(o.repo ? { repo: o.repo } : {}) });
     const apiPath = `${repoBase(o.repo)}/${o.kind === 'pr' ? 'pulls' : 'issues'}/${o.number}`;
     const detailed = await getter.getDetailed(apiPath, runGh, { fresh: o.fresh });
