@@ -26,7 +26,7 @@
   - otherwise swap → `swapped`, or `swapped, fresh` when inside the same numbered step or fenced block the text first writes to that same issue/PR (edit, label change, comment, push) and then reads it.
 - **Swap rules:** `gh issue view {n} --json {fields}` → `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json {fields}`; `gh pr view {n} --json {fields}` → `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" pr {n} --json {fields}`; a `--repo`/`-R` value is carried over as `--repo`; a one-field filter becomes `--raw` (`--json body -q .body` → `--raw body`, `--json headRefOid -q .headRefOid` → `--raw headRefOid`, `--json labels -q '.labels[].name'` → `--raw labels`); no swapped line gains a `jq` or `node -e` step and no `gh-read.js` line carries `-q`/`--jq`; `swapped, fresh` appends `--fresh`. `gh pr checks {n}` → `node "${CLAUDE_PLUGIN_ROOT}/bin/pr-checks.js" --pr {n}`, and the step's text is rewritten by the spec's table: it names `green`, `red` (failing checks in `failing`), `inherited-red` where it read base failures, `pending`, `no-ci`, and `read-failed`/`gh-absent` for a failed read — each mapped to what the step already did for that outcome. A subagent prompt that tells the agent to run one of the commands is swapped the same way, with the plugin root written out as the dispatching skill already writes it for its other commands.
 - Edit in place: change only the command text on a swapped line (and, for `pr checks`, that step's outcome wording). Don't reformat adjacent prose.
-- Rail: `RAIL_BYTES` = 52,500 B (`plugin/bin/lib/skill-audit/budgets.js`), checked by `tests/bin-lib/skill-audit/context-cost.test.js` per file and per composed bundle. Plan-time sizes within 10% of the rail: `_shared/github-pr-scan.md` 52,426 (pr-scan bundle), `dispatch/queue-pull-script.md` 52,483, `test/verification.md` 52,500, `tidy/step-6-auto.md` 52,476, `tidy/scan-procedures.md` 51,615, `_shared/issue-claims.md` 50,974 (claims bundle), `wrap-up/cleanup-procedures-execution.md` 49,253, `release/execute.md` 48,155, `wrap-up/verification-brief-parent-gate.md` 47,580; `_shared/pr-checklist-refresh.md` composes into the merge bundle. A swap adds ~35 B per line. Remedy, named up front: cut provenance narrative from the same file (`docs/skill-authoring.md` "Instruction-prose diet") to fit; never move a section into a "read X now" split, never fence a raw file.
+- Rail: `RAIL_BYTES` = 52,500 B (`plugin/bin/lib/skill-audit/budgets.js`), checked by `tests/bin-lib/skill-audit/context-cost.test.js` per file and per composed bundle. Plan-time sizes within 10% of the rail: `_shared/github-pr-scan.md` 52,426 (pr-scan bundle), `dispatch/queue-pull-script.md` 52,483, `test/verification.md` 52,500, `tidy/step-6-auto.md` 52,476, `tidy/scan-procedures.md` 51,615, `_shared/issue-claims.md` 50,974 (claims bundle), `wrap-up/cleanup-procedures-execution.md` 49,253, `release/execute.md` 48,155, `wrap-up/verification-brief-parent-gate.md` 47,580; Composed bundles (plan-audit headroom): `pr-scan` 52,487 B (13 B headroom — `_shared/github-pr-scan.md` swaps must be offset by cuts in that file), `merge` 52,456 B (44 B — `_shared/pr-checklist-refresh.md` composes into it), `claims` 50,512 B. A swap adds ~35 B per line. Remedy, named up front: cut provenance narrative from the same file (`docs/skill-authoring.md` "Instruction-prose diet") to fit; never move a section into a "read X now" split, never fence a raw file.
 - Commit tests only where the task asks for them or the repo already keeps tests for this kind of change, sized like the neighboring test files; scratch checks stay scratch. Touch only what the task requires — a pre-existing bug you notice is a follow-up to report, not a fix to fold in, unless the task cannot work without it. Don't reformat or "improve" adjacent code; edit in place rather than rewrite when the result is the same.
 - Governing skill `skill-prose-conformance-tests` (applies to the test file), quoted verbatim:
   - "When the corpus sweep needs the same recognizer a shipped module already owns — a marker regex, a vocabulary, a grammar — export it and cite it."
@@ -43,6 +43,11 @@
 3. The same trimmed text twice in one file — occurrence numbers 1 and 2 resolve to different lines; a row with occurrence 3 is stale. Test: Task 1 `duplicate text`.
 4. A line whose text contains `|` (a table row) — written `\|` in the cell and unescaped by the parser. Test: Task 1 `escaped pipe`.
 5. `gh -R {owner}/{repo} issue view` / `--repo {host}/{owner}/{repo}` forms — matched by the pattern; `--repo` carried to `gh-read.js`. Test: Task 1 `repo flag`.
+
+Waived plugin/bin/gh-read.js: read, not changed — verified at build (decisions.md Spec Step 3 assumption check) and required by Task 1's helper for SERVED_FIELDS.
+Waived bin/gh-read.js: the spec's short form of plugin/bin/gh-read.js (same waiver).
+Waived plugin/bin/lib/skill-audit/budgets.js: read, not changed — its RAIL_BYTES is checked by each group task's Step 5 (context-cost.test.js).
+Waived plugin/skills/dispatch/close-out-update.md: a merge-path file this part never modifies (Task 4 gives its lines `kept: merge step`); the sibling part "Wait for CI without polling" owns its change.
 
 Waived AC11.1: the whole suite on the pull request's CI is read by the pipeline's test/review steps after the phase-exit push, not by a plan task.
 
@@ -135,8 +140,7 @@ git commit -m "Add the GitHub-read inventory checker and its conformance test (#
 - Read (merge-path, never modified): `plugin/skills/_shared/pr-first-merge.md`
 - Modify: `plugin/skills/_shared/pr-run-comments.md` (4 occurrence lines)
 - Modify: `plugin/skills/_shared/scratch-worktree.md` (3 occurrence lines)
-- Modify: `docs/reference/github-read-text-inventory.md` (append this group's rows)
-- Modify: each `tests/**/*.test.js` that pins a line this task changes (found in Step 4)
+- Create: `docs/reference/github-read-text-inventory.md`
 
 **Interfaces:**
 - Consumes: `tests/helpers/github-read-inventory.js` (Task 1) — `violations`, `loadCorpus`, `findOccurrences`.
@@ -145,7 +149,7 @@ git commit -m "Add the GitHub-read inventory checker and its conformance test (#
 **Also in this task:**
 - Create `docs/reference/github-read-text-inventory.md` first: an `# GitHub read text inventory` heading; one paragraph saying what it lists (every `gh issue view` / `gh pr view` / `gh pr checks` occurrence under the three roots, keyed by file, trimmed line text and occurrence number; a `\`-continued command keyed by its first line), that `tests/skill-text-github-reads.test.js` enforces it, and that editing a kept line means updating its row; the closed list of five reasons, one bullet each, with the five merge-path file names under `merge step` and the two MCP files under `no gh`; then the table header `| File | Line | Occurrence | Outcome |`.
 - `plugin/skills/_shared/github-write-transport.md`: the "Get a single issue by number" row names `gh-read.js issue {n}` beside `gh issue view {n}` (AC10.1). Pull requests stay outside the mapping. The file's own occurrences are `kept: no gh`.
-- Add to the test file `AC10.1: the MCP single-issue row names gh-read.js issue`: the line of `github-write-transport.md` starting `| Get a single issue by number` contains `gh-read.js issue` and `gh issue view`; control: strip `gh-read.js issue` from that line only → fails with its own message.
+- [ ] **Step 0: Write the failing test** `AC10.1: the MCP single-issue row names gh-read.js issue`: the line of `github-write-transport.md` starting `| Get a single issue by number` contains `gh-read.js issue` and `gh issue view`; control: strip `gh-read.js issue` from that line only → fails with its own message.
 
 - [ ] **Step 1: List this group's occurrences**
 
@@ -206,8 +210,6 @@ git commit -m "Swap `_shared` GitHub reads to the read path — inventory rows f
 - Modify: `plugin/skills/challenge/SKILL.md` (1 occurrence line)
 - Modify: `plugin/skills/design/SKILL.md` (1 occurrence line)
 - Modify: `plugin/skills/design/step-1-evidence.md` (2 occurrence lines)
-- Modify: `docs/reference/github-read-text-inventory.md` (append this group's rows)
-- Modify: each `tests/**/*.test.js` that pins a line this task changes (found in Step 4)
 
 **Interfaces:**
 - Consumes: `tests/helpers/github-read-inventory.js` (Task 1) — `violations`, `loadCorpus`, `findOccurrences`.
@@ -270,8 +272,6 @@ git commit -m "Swap accept, assess-agent-autonomy, backlog, build, capture, chal
 - Modify: `plugin/skills/flow/materialize.md` (5 occurrence lines)
 - Modify: `plugin/skills/flow/multispec-dependency-ordering.md` (2 occurrence lines)
 - Modify: `plugin/skills/flow/multispec-preflight-failure.md` (1 occurrence line)
-- Modify: `docs/reference/github-read-text-inventory.md` (append this group's rows)
-- Modify: each `tests/**/*.test.js` that pins a line this task changes (found in Step 4)
 
 **Interfaces:**
 - Consumes: `tests/helpers/github-read-inventory.js` (Task 1) — `violations`, `loadCorpus`, `findOccurrences`.
@@ -280,7 +280,7 @@ git commit -m "Swap accept, assess-agent-autonomy, backlog, build, capture, chal
 **Also in this task:**
 - `plugin/skills/flow/materialize.md` line 36's record fetch becomes `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json number,title,body,labels,url`.
 - `plugin/skills/dispatch/resume-confirmation.md:44`'s CI-status read (`gh pr checks {number}`) is a runnable read: swap it to `pr-checks.js --pr {number}` and rewrite the clause by the table — `green` → passing, `red`/`inherited-red` → failing (inherited said so), `pending` → pending, `no-ci` → no checks, `read-failed`/`gh-absent` → unavailable — keeping its existing `gh`-absent and Step 2.5 wording; its `gh pr view {number} --json statusCheckRollup` alternative is unserved: drop it from the swapped clause only if the rewritten clause no longer needs it, else the line stays `kept: unserved` (Review Focus item 1).
-- Add to the test file `AC3.1: materialize reads the record through gh-read.js`: `plugin/skills/flow/materialize.md` contains `gh-read.js" issue {n} --json number,title,body,labels,url` and no `gh issue view {n} --json number,title,body,labels,url`; control: revert the swapped text in memory → fails with its own message.
+- [ ] **Step 0: Write the failing test** `AC3.1: materialize reads the record through gh-read.js`: `plugin/skills/flow/materialize.md` contains `gh-read.js" issue {n} --json number,title,body,labels,url` and no `gh issue view {n} --json number,title,body,labels,url`; control: revert the swapped text in memory → fails with its own message.
 - The three merge-path files here (`close-out.md`, `close-out-update.md`, `settle-and-merge.md`) get `kept: merge step` rows only.
 
 - [ ] **Step 1: List this group's occurrences**
@@ -341,8 +341,6 @@ git commit -m "Swap dispatch, feedback and flow GitHub reads to the read path �
 - Modify: `plugin/skills/specify/shaping-mode-readback.md` (1 occurrence line)
 - Modify: `plugin/skills/specify/shaping-mode-stamping.md` (2 occurrence lines)
 - Modify: `plugin/skills/specify/shaping-mode.md` (1 occurrence line)
-- Modify: `docs/reference/github-read-text-inventory.md` (append this group's rows)
-- Modify: each `tests/**/*.test.js` that pins a line this task changes (found in Step 4)
 
 **Interfaces:**
 - Consumes: `tests/helpers/github-read-inventory.js` (Task 1) — `violations`, `loadCorpus`, `findOccurrences`.
@@ -408,8 +406,6 @@ git commit -m "Swap pipeline-smoke-test, release, review and specify GitHub read
 - Modify: `plugin/skills/wrap-up/review-console.md` (2 occurrence lines)
 - Modify: `plugin/skills/wrap-up/verification-brief-parent-gate.md` (2 occurrence lines)
 - Modify: `plugin/skills/wrap-up/verification-brief.md` (2 occurrence lines)
-- Modify: `docs/reference/github-read-text-inventory.md` (append this group's rows)
-- Modify: each `tests/**/*.test.js` that pins a line this task changes (found in Step 4)
 
 **Interfaces:**
 - Consumes: `tests/helpers/github-read-inventory.js` (Task 1) — `violations`, `loadCorpus`, `findOccurrences`.
