@@ -618,3 +618,95 @@ test('without tests.install no install runs and the test command gets no package
   assert.strictEqual(installer.calls.length, 0);
   assert.strictEqual('packages' in runner.calls[0], false);
 });
+
+// ---- installStep (#6705): the card install as a step Build runs before its worker ----
+
+const { installStep } = require(path.join(ENGINE_DIR, 'test-step'));
+const stepWith = (w, installer, open, extra = {}) => installStep({
+  ctx: w.ctx({ projectCard: CARD, dir: path.join(w.root, 'engine'), ...extra.ctx }), tree: w.tree, signal: extra.signal,
+  runInstallCommand: installer, openPackages: open,
+});
+
+test('installStep without tests.install opens nothing and runs nothing', async () => {
+  const w = world();
+  const installer = fakeRunner(w);
+  const open = countingPackages(w);
+  const r = await installStep({ ctx: w.ctx(), tree: w.tree, runInstallCommand: installer, openPackages: open });
+  assert.deepStrictEqual(r, { packages: null });
+  assert.strictEqual(open.seen.opens + installer.calls.length, 0);
+});
+
+test('installStep runs the card install once on the given tree and leaves the folders open', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { act: (x, o) => fs.writeFileSync(path.join(o.workingCopy, 'a.txt'), 'edited\n') });
+  const open = countingPackages(w);
+  const r = await stepWith(w, installer, open);
+  assert.strictEqual(installer.calls.length, 1);
+  assert.strictEqual(installer.calls[0].command, INSTALL);
+  assert.strictEqual(installer.calls[0].packages.home, r.packages.home);
+  assert.strictEqual(installer.calls[0].packages.store, r.packages.store);
+  assert.strictEqual(r.stopped, undefined);
+  assert.strictEqual(open.seen.closes, 0);
+  assert.strictEqual(status(w), '', 'the working copy is back at the tree');
+});
+
+test('AC3.1: a failed install is a stopped setup fault with the install\'s line and the folders closed', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'progress\nERR_PNPM_NO_LOCKFILE no lockfile\n' } });
+  const open = countingPackages(w);
+  const r = await stepWith(w, installer, open);
+  assert.strictEqual(r.packages, undefined);
+  assert.strictEqual(r.stopped.setupFault, true);
+  assert.match(r.stopped.detail, /the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE no lockfile/);
+  assert.strictEqual(open.seen.closes, 1);
+});
+
+test('installStep: an interrupted install is stopped as an interruption, a moved tree as treeMoved, a throw as a setup fault, a close note joins the detail — each with the folders closed once', async () => {
+  const w = world();
+  const open = countingPackages(w);
+  const a = await stepWith(w, fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' } }), open);
+  assert.strictEqual(a.stopped.outcome, 'interrupted');
+  assert.strictEqual(a.stopped.reason, 'pause');
+  assert.strictEqual(a.stopped.setupFault, false);
+  assert.strictEqual(open.seen.closes, 1);
+  const b = await stepWith(w, fakeRunner(w, { act: (x) => x.sh('commit', '--allow-empty', '-m', 'sneaked') }), open);
+  assert.strictEqual(b.stopped.treeMoved, true);
+  assert.strictEqual(open.seen.closes, 2);
+  const w3 = world();
+  const open3 = countingPackages(w3);
+  const throwing = async () => { throw new Error('boom'); };
+  const c = await stepWith(w3, throwing, open3);
+  assert.strictEqual(c.stopped.setupFault, true);
+  assert.match(c.stopped.detail, /the install command failed \(boom\)/);
+  assert.strictEqual(open3.seen.closes, 1);
+  const w4 = world();
+  const open4 = countingPackages(w4, { note: 'a folder was left' });
+  const d = await stepWith(w4, fakeRunner(w4, { result: { outcome: 'failed', code: 2, output: 'x\n' } }), open4);
+  assert.match(d.stopped.detail, /the install command failed \(exit 2\): x; a folder was left$/);
+  assert.strictEqual(open4.seen.closes, 1);
+});
+
+test('a package folder that cannot be made is a stopped setup fault from installStep', async () => {
+  const w = world();
+  const installer = fakeRunner(w);
+  const r = await stepWith(w, installer, () => { throw new Error('no space'); });
+  assert.strictEqual(r.stopped.setupFault, true);
+  assert.match(r.stopped.detail, /the package folders for the install could not be made: no space/);
+  assert.strictEqual(installer.calls.length, 0);
+});
+
+test('installStep called with runInstallCommand and openPackages undefined uses the worker module\'s', async () => {
+  const w = world();
+  assert.deepStrictEqual(await installStep({ ctx: w.ctx(), tree: w.tree, runInstallCommand: undefined, openPackages: undefined }), { packages: null });
+  const worker = require(path.join(ENGINE_DIR, 'worker'));
+  const real = worker.openPackages;
+  let reached = null;
+  worker.openPackages = (outDir) => { reached = outDir; throw new Error('stub reached'); };
+  try {
+    const r = await installStep({ ctx: w.ctx({ projectCard: CARD }), tree: w.tree, runInstallCommand: undefined, openPackages: undefined });
+    assert.match(r.stopped.detail, /could not be made: stub reached/);
+    assert.strictEqual(reached, w.itemDir);
+  } finally {
+    worker.openPackages = real;
+  }
+});

@@ -847,3 +847,11 @@ test('builtTree: the tree, its changes and whether the last stream is whole, wit
   assert.strictEqual(built.tree, after(w, whole).tree);
   assert.deepStrictEqual(build.builtTree({ ctx, workerStreams: [whole, path.join(workDir, 'no-such-stream')] }), { incompleteStream: true });
 });
+
+test('runBuild hands ctx.packages.home to the launch, and no packages without it', async () => {
+  const w = world();
+  await runWith(w, fakeLauncher(w, { card: cardText() }));
+  await runWith(w, fakeLauncher(w, { card: cardText() }), { packages: { store: '/s', home: '/h', close() {} } });
+  assert.ok(!('packages' in w.launches[0]));
+  assert.deepStrictEqual(w.launches[1].packages, { home: '/h' });
+});
