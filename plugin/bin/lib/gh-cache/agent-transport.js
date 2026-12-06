@@ -115,13 +115,17 @@ function defaultTransport({ env = process.env, platform = process.platform, net:
       return { acknowledged, answer, close() { sock.destroy(); } };
     },
     report(message) {
-      return new Promise((resolve, reject) => {
-        connect(netMod, file, message, {
+      let sock;
+      const sent = new Promise((resolve, reject) => {
+        sock = connect(netMod, file, message, {
           onLine() { return true; },
           onFail: reject,
           onEnd() { resolve(); },
         });
       });
+      // close() lets a caller that bounds its wait drop an agent that never closes (agent-ask.js).
+      sent.close = () => sock.destroy();
+      return sent;
     },
   };
 }

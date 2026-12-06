@@ -62,7 +62,7 @@ async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) 
       if (verdict === 'close') { sock.destroy(); return; }
       if (verdict === 'garbage') { sock.write('not json\n'); return; }
       if (verdict.firstLine) { sock.write(JSON.stringify(verdict.firstLine) + '\n'); return; }
-      const ackLine =JSON.stringify({ acknowledged: true }) + '\n';
+      const ackLine = JSON.stringify({ acknowledged: true }) + '\n';
       if (verdict.oneWrite) { sock.write(ackLine + JSON.stringify(verdict.oneWrite) + '\n'); return; }
       sock.write(ackLine);
       if (verdict === 'ack-only') return;
