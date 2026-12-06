@@ -11,12 +11,17 @@
 // processes started outside a test file's own process tree are counted at run level only. A
 // user-set GIT_TRACE2_EVENT is never overridden: git starts and every figure derived from them are null.
 //
+// Interrupting verify.js itself (SIGINT/SIGTERM): the signal teardown calls removeActiveRuns, which removes
+// every run folder this process started and has not finished, so none waits for the 24 h sweep (a SIGKILL
+// still does). A late descendant cannot recreate a removed folder: the preload makes folders non-recursively.
+//
 // POSIX-only in practice: measure.prepare reports unavailable on win32, so this is never started there.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
+const { lstatType } = require('../path-guard');
 
 // The one on/off switch. Every entry point takes `enabled` (default this) so tests force either way.
 const COUNTER_ENABLED = false;
@@ -63,14 +68,19 @@ function sweepStale(tmpdir, nowMs) {
   }
 }
 
-// The probe verdict per git command, for the life of this process: the probe is a synchronous spawn, and a
+// The probe verdict per git command and PATH, for the life of this process: the probe is a synchronous spawn, and a
 // gate measures several checks one after another. `freshProbe` bypasses and replaces the stored verdict.
 const probeVerdicts = new Map();
+// Run folders started and not yet finished, so a signal teardown can remove them.
+const activeRuns = new Set();
 
 function probeGitOnce(git, runDir, env, timeout, fresh) {
-  if (!fresh && probeVerdicts.has(git)) return probeVerdicts.get(git);
+  // keyed by command and PATH: a later check with another PATH may resolve another git, and a transient
+  // failure must not stick for the process
+  const key = `${git}\0${(env && env.PATH) || ''}`;
+  if (!fresh && probeVerdicts.has(key)) return probeVerdicts.get(key);
   const verdict = probeGit(git, runDir, env, timeout);
-  probeVerdicts.set(git, verdict);
+  probeVerdicts.set(key, verdict);
   return verdict;
 }
 
@@ -94,11 +104,13 @@ function startRun({
   env, files, root, enabled = COUNTER_ENABLED, tmpdir = os.tmpdir(), git = 'git', nowMs = Date.now(),
   preloadPath = PRELOAD_PATH, probeTimeoutMs = PROBE_TIMEOUT_MS, freshProbe = false,
 } = {}) {
-  if (!enabled || (env && env.CT_COST_DIR)) return { active: false, env };
+  // an inherited CT_COST_DIR is nesting only while that folder still exists (a stale one from a dead run is not)
+  if (!enabled || (env && env.CT_COST_DIR && lstatType(env.CT_COST_DIR).type === 'directory')) return { active: false, env };
   let runDir = null;
   try {
     sweepStale(tmpdir, nowMs);
     runDir = fs.mkdtempSync(path.join(tmpdir, RUN_PREFIX));
+    activeRuns.add(runDir);
     for (const d of ['git-run', 'git-files', 'git-probe']) fs.mkdirSync(path.join(runDir, d));
     const filesJson = path.join(runDir, 'files.json');
     fs.writeFileSync(filesJson, JSON.stringify(files || []));
@@ -118,6 +130,7 @@ function startRun({
     return { active: true, env: next, runDir, root, gitCounted };
   } catch (_) {
     if (runDir) {
+      activeRuns.delete(runDir);
       try {
         fs.rmSync(runDir, { recursive: true, force: true });
       } catch (__) {
@@ -148,8 +161,11 @@ function readLines(runDir) {
   return out;
 }
 
-function gitFilesOf(runDir, pid) {
-  return countEntries(path.join(runDir, 'git-files', String(pid)));
+// The line's own git folder name (written by the preload: pid plus a random suffix, since pids wrap).
+function gitFilesOf(runDir, line) {
+  const name = line.gitDir;
+  if (typeof name !== 'string' || !name || name !== path.basename(name)) return 0;
+  return countEntries(path.join(runDir, 'git-files', name));
 }
 
 function buildPerFile(lines, runDir, root, gitCounted) {
@@ -161,7 +177,7 @@ function buildPerFile(lines, runDir, root, gitCounted) {
     const e = byFile.get(l.file) || { cpuMs: 0, nodes: 0, git: 0 };
     e.cpuMs += Number(l.cpuMs) || 0;
     e.nodes += 1;
-    if (l.own === true) e.git += gitFilesOf(runDir, l.pid);
+    if (l.own === true) e.git += gitFilesOf(runDir, l);
     byFile.set(l.file, e);
   }
   return [...byFile.entries()]
@@ -199,6 +215,7 @@ function finishRun(run) {
       perFile: buildPerFile(lines, runDir, root, Boolean(gitCounted)),
     };
   } finally {
+    activeRuns.delete(runDir);
     try {
       fs.rmSync(runDir, { recursive: true, force: true });
     } catch (_) {
@@ -207,4 +224,16 @@ function finishRun(run) {
   }
 }
 
-module.exports = { COUNTER_ENABLED, PRELOAD_PATH, OFF_RESULT, startRun, finishRun };
+// The signal teardown's hook: remove every unfinished run folder of this process.
+function removeActiveRuns() {
+  for (const runDir of activeRuns) {
+    try {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    } catch (_) {
+      // best effort
+    }
+  }
+  activeRuns.clear();
+}
+
+module.exports = { COUNTER_ENABLED, PRELOAD_PATH, OFF_RESULT, startRun, finishRun, removeActiveRuns };

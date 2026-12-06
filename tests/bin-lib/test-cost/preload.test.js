@@ -94,6 +94,8 @@ function fixtureRun(t, script, envExtra) {
   fs.writeFileSync(filesJson, JSON.stringify([scriptPath]));
   const runDir = path.join(d, 'run');
   fs.mkdirSync(runDir);
+  // startRun makes git-files; the preload only makes a folder inside it
+  if (envExtra && envExtra.CT_COST_GIT === '1') fs.mkdirSync(path.join(runDir, 'git-files'));
   const env = baseEnv({ CT_COST_DIR: runDir, CT_COST_FILES: filesJson, ...envExtra });
   return { d, scriptPath, runDir, env, r: run([scriptPath], env) };
 }
@@ -121,8 +123,9 @@ process.stdout.write(c.stdout);`;
   assert.deepEqual(fs.readdirSync(gitDir).length, 1);
   const own = lines(on.runDir).find((l) => l.own);
   assert.ok(own);
-  assert.equal(on.r.stdout, `${on.scriptPath}|${path.join(gitDir, String(own.pid))}\n`);
-  assert.ok(fs.statSync(path.join(gitDir, String(own.pid))).isDirectory());
+  assert.match(own.gitDir, new RegExp(`^${own.pid}-[a-z0-9]+$`), 'pid plus a random suffix, so a wrapped pid gets its own folder');
+  assert.equal(on.r.stdout, `${on.scriptPath}|${path.join(gitDir, own.gitDir)}\n`);
+  assert.ok(fs.statSync(path.join(gitDir, own.gitDir)).isDirectory());
 
   const off = fixtureRun(t, script, { CT_COST_SEEN: '1', GIT_TRACE2_EVENT: '/untouched' });
   assert.equal(off.r.stdout, `${off.scriptPath}|/untouched\n`);
@@ -137,7 +140,20 @@ new Worker('process.exit(0)', { eval: true });`;
   assert.equal(lines(runDir).length, 1);
 });
 
-test('a test file reached through a symlinked directory is still its file process', { skip: SKIP }, (t) => {
+test('a file process whose run folder is gone creates nothing', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const scriptPath = path.join(d, 'a.test.js');
+  fs.writeFileSync(scriptPath, 'process.exitCode = 0;');
+  const filesJson = path.join(d, 'files.json');
+  fs.writeFileSync(filesJson, JSON.stringify([scriptPath]));
+  const runDir = path.join(d, 'run-already-removed');
+  const r = run([scriptPath], baseEnv({ CT_COST_DIR: runDir, CT_COST_FILES: filesJson, CT_COST_SEEN: '1', CT_COST_GIT: '1' }));
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+  assert.equal(fs.existsSync(runDir), false, 'the removed run folder is not recreated');
+});
+
+test('a test file reached through a symlinked directory is still its file process',{ skip: SKIP }, (t) => {
   const d = tmp(t);
   const realDir = path.join(d, 'real');
   fs.mkdirSync(realDir);

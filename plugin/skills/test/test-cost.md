@@ -8,7 +8,7 @@ What `verify.js` records about a check's CPU cost (#6627) — the report fields,
 
 | `cost` value | Meaning |
 |--------------|---------|
-| `{ "cpuUserMs": n, "cpuSystemMs": n }` | User and system CPU the check's command and its waited-for descendants spent |
+| `{ "cpuUserMs": n, "cpuSystemMs": n, "processStarts": n \| null, "perFile": [...] }` | User and system CPU the check's command and its waited-for descendants spent. `processStarts` is the count of node and git processes the run started (a floor; `null` when the process-start counter is off or git starts could not be counted). `perFile` is present only when the counter found at least two test files with a process of their own: up to 10 `{ file, cpuMs, processStarts }` entries, highest `cpuMs` first |
 | `{ "unavailable": "no POSIX shell" }` | Windows: the check is never rewrapped, even with Git Bash present, because `shell: true` there is `cmd.exe` and a POSIX wrapper would change the dialect |
 | `{ "unavailable": "killed" }` | The check ended by its timeout, or its shell was killed before it wrote the times file. No partial figure |
 | `{ "unavailable": "unreadable" }` | A numeric exit with an empty or unreadable times file |

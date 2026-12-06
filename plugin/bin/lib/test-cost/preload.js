@@ -3,14 +3,16 @@
 //
 // A `--require` preload carried by NODE_OPTIONS into every node process of a counted run. Inert unless
 // CT_COST_DIR is set. On exit each process appends one line to {CT_COST_DIR}/nodes.jsonl:
-//   {"pid":int,"ppid":int,"cpuMs":int,"file":string|null,"own":bool}
+//   {"pid":int,"ppid":int,"cpuMs":int,"file":string|null,"own":bool,"gitDir":string|null}
 // `file` is the declared test file the process belongs to (its own script, or the inherited
-// CT_COST_FILE marker), else null; `own` is true only when `file` came from the process's own script.
+// CT_COST_FILE marker), else null; `own` is true only when `file` came from the process's own script;
+// `gitDir` is the name of its git-files folder (pid plus a random suffix: pids wrap), else null.
 //
 // Loads no module beyond fs and path, plus node:worker_threads for its `isMainThread` flag only — the
 // one exception (a core module with no I/O): without it a worker thread's exit would write a second
 // line for the same pid. It does no work before exit except one decision per process and, for a file
-// process only, one fs.mkdirSync of its own git folder. Never throws into the host: the whole body is
+// process only, one non-recursive fs.mkdirSync of its own git folder (a late
+// descendant of a finished run finds the run folder gone and creates nothing). Never throws into the host: the whole body is
 // inside try/catch, and the exit handler has its own. Counts are a floor — a child started with a
 // replaced env drops the preload.
 //
@@ -55,13 +57,16 @@ try {
     }
     const verdict = decide({ argv1, execArgv: process.execArgv, env, files });
 
+    let gitName = null;
     if (verdict.isRoot) env.CT_COST_SEEN = '1';
     if (verdict.own) {
       env.CT_COST_FILE = verdict.file;
       if (env.CT_COST_GIT === '1') {
-        const gitDir = path.join(dir, 'git-files', String(process.pid));
+        const name = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+        const gitDir = path.join(dir, 'git-files', name);
         try {
-          fs.mkdirSync(gitDir, { recursive: true });
+          fs.mkdirSync(gitDir);
+          gitName = name;
           env.GIT_TRACE2_EVENT = gitDir;
         } catch (_) {
           // no git folder: git starts of this file go uncounted
@@ -78,6 +83,7 @@ try {
           cpuMs: Math.round((u.user + u.system) / 1000),
           file: verdict.file,
           own: verdict.own,
+          gitDir: gitName,
         }) + '\n');
       } catch (_) {
         // never break the counted process

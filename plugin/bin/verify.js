@@ -59,6 +59,7 @@ const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
 const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guard');
 const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/test-cost/log');
+const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
 const { splitWords } = require('./lib/test-runs/declared');
 const { resolvePluginVersion } = require('./lib/plugin-version');
@@ -1025,6 +1026,14 @@ async function main() {
   });
   const track = new Set();
   const killTracked = (signal) => stopTrees(track, signal);
+  // the checks' counter run folders go with them: collect never runs once the signal handler exits
+  const killAndClean = (signal) => {
+    try {
+      killTracked(signal);
+    } finally {
+      removeActiveRuns();
+    }
+  };
   // Every hold's queue wait, summed: the verify event carries it, so the
   // timing derivation counts this run's work, not its wait (report.durationMs
   // stays wall-clock).
@@ -1032,7 +1041,7 @@ async function main() {
   // `files` is the hold's test-file count for the wait log, null when unknown (#5761).
   const holdFor = (lane, files = null) => {
     const hold = holdSlot({
-      lane, slots, source: slotSource, files, beforeRelease: killTracked,
+      lane, slots, source: slotSource, files, beforeRelease: killAndClean,
     });
     if (hold) slotWaitedMs += hold.waitedMs;
     return hold;

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const MOD = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'test-cost', 'process-starts.js');
-const { COUNTER_ENABLED, PRELOAD_PATH, OFF_RESULT, startRun, finishRun } = require(MOD);
+const { COUNTER_ENABLED, PRELOAD_PATH, OFF_RESULT, startRun, finishRun, removeActiveRuns } = require(MOD);
 const SKIP = process.platform === 'win32' ? 'POSIX-only counter' : false;
 
 const SCRUB = ['CT_COST_DIR', 'CT_COST_FILES', 'CT_COST_FILE', 'CT_COST_SEEN', 'CT_COST_GIT', 'GIT_TRACE2_EVENT'];
@@ -244,13 +244,50 @@ test('the git probe runs once per git command and process; freshProbe forces ano
 test('a git probe that outlives its timeout counts as failed: git counting off', { skip: SKIP }, (t) => {
   const d = tmp(t);
   const slow = path.join(d, 'slow-git');
-  fs.writeFileSync(slow, '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 });
-  const t0 = Date.now();
+  // writes its trace file once it wakes: only the timeout (which kills the shell first) keeps the verdict false
+  fs.writeFileSync(slow, '#!/bin/sh\nsleep 2\n: > "$GIT_TRACE2_EVENT/t"\n', { mode: 0o755 });
   const run = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir: tmp(t), git: slow, probeTimeoutMs: 200 });
-  assert.ok(Date.now() - t0 < 4000);
   assert.equal(run.active, true);
   assert.equal(run.env.CT_COST_GIT, undefined);
   assert.equal(finishRun(run).gitStarts, null);
+});
+
+test('the git probe verdict is keyed by PATH too: another PATH probes again', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const fake = path.join(d, 'fake-git-path');
+  fs.writeFileSync(fake, '#!/bin/sh\ncase "$PATH" in *good-path*) : > "$GIT_TRACE2_EVENT/t";; esac\n', { mode: 0o755 });
+  const go = (PATH) => {
+    const run = startRun({ env: cleanEnv({ PATH }), files: [], root: '/r', enabled: true, tmpdir: tmp(t), git: fake });
+    const counted = run.env.CT_COST_GIT === '1';
+    finishRun(run);
+    return counted;
+  };
+  assert.equal(go('/usr/bin:/bin'), false);
+  assert.equal(go('/usr/bin:/bin:/good-path'), true, 'a later PATH is not served the first verdict');
+  assert.equal(go('/usr/bin:/bin'), false);
+});
+
+test('an inherited CT_COST_DIR that no longer exists is not nesting', { skip: SKIP }, (t) => {
+  const tmpdir = tmp(t);
+  const stale = startRun({ env: cleanEnv({ CT_COST_DIR: path.join(tmpdir, 'gone') }), files: [], root: '/r', enabled: true, tmpdir });
+  assert.equal(stale.active, true);
+  assert.equal(stale.env.CT_COST_DIR, stale.runDir);
+  finishRun(stale);
+  const live = startRun({ env: cleanEnv({ CT_COST_DIR: tmpdir }), files: [], root: '/r', enabled: true, tmpdir });
+  assert.equal(live.active, false, 'an existing folder is an outer run');
+});
+
+test('removeActiveRuns removes every unfinished run folder, and finishRun after it still works', { skip: SKIP }, (t) => {
+  const tmpdir = tmp(t);
+  const a = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir });
+  const b = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir });
+  const done = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir });
+  finishRun(done);
+  assert.equal(costFolders(tmpdir).length, 2);
+  removeActiveRuns();
+  assert.deepEqual(costFolders(tmpdir), []);
+  assert.doesNotThrow(() => finishRun(a));
+  assert.doesNotThrow(() => finishRun(b));
 });
 
 test('AC5.1: enabled false adds no --require and makes no folder', () => {
@@ -307,7 +344,31 @@ test('perFile is null when only one file had a process of its own', { skip: SKIP
   assert.equal(res.perFile, null);
 });
 
-test('perFile keeps the 10 highest cpuMs', { skip: SKIP }, (t) => {
+test('perFile is null when the second own file is a non-string', { skip: SKIP }, (t) => {
+  const res = finishRun(synthetic(t, [
+    { pid: 2, ppid: 1, cpuMs: 5, file: '/repo/a.js', own: true },
+    { pid: 3, ppid: 1, cpuMs: 5, file: 5, own: true },
+  ]));
+  assert.equal(res.nodeStarts, 2);
+  assert.equal(res.perFile, null);
+});
+
+test('git starts are read from the folder each line names, so a reused pid does not double-count', { skip: SKIP }, (t) => {
+  const run = synthetic(t, [
+    { pid: 100, ppid: 1, cpuMs: 9, file: '/repo/a.js', own: true, gitDir: '100-aaaa' },
+    { pid: 100, ppid: 1, cpuMs: 8, file: '/repo/b.js', own: true, gitDir: '100-bbbb' },
+  ], { gitCounted: true });
+  for (const [name, n] of [['100-aaaa', 2], ['100-bbbb', 1], ['100', 4]]) {
+    const dir = path.join(run.runDir, 'git-files', name);
+    fs.mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < n; i++) fs.writeFileSync(path.join(dir, `t${i}`), '');
+  }
+  const res = finishRun(run);
+  const pf = Object.fromEntries(res.perFile.map((e) => [e.file, e.processStarts]));
+  assert.deepEqual(pf, { 'a.js': 3, 'b.js': 2 });
+});
+
+test('perFile keeps the 10 highest cpuMs',{ skip: SKIP }, (t) => {
   const lines = [];
   for (let i = 0; i < 12; i++) lines.push({ pid: 100 + i, ppid: 1, cpuMs: i * 10, file: `/repo/t${i}.test.js`, own: true });
   const res = finishRun(synthetic(t, lines));

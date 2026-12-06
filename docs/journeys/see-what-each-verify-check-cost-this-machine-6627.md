@@ -36,7 +36,7 @@ files:
 - **Action:** Open the report a later tool or a reviewer reads.
 - **Should feel:** Additive. Every key that was there before is unchanged.
 - **Should understand:**
-  - Each non-skipped check has `cost`: `{ "cpuUserMs", "cpuSystemMs" }`, or `{ "unavailable": "no POSIX shell" | "killed" | "unreadable" | "spawn failed" }`, or `null` for a check whose verdict came from CI. A skipped check's entry has no `cost` key.
+  - Each non-skipped check has `cost`: `{ "cpuUserMs", "cpuSystemMs", "processStarts" }` (`processStarts` is `null` when the process-start counter is off, and a `perFile` list of the costliest test files is added when the counter found them), or `{ "unavailable": "no POSIX shell" | "killed" | "unreadable" | "spawn failed" }`, or `null` for a check whose verdict came from CI. A skipped check's entry has no `cost` key.
   - A flaky-retried check's cost is the sum of its first run and every local retry.
   - The top-level `testRuns: { declared, uncoveredChecks }` says whether `.claude-tweaks/verify-scope.json` declares `testRuns` (`true`, `false` for declined, `null` for absent) and which `checks.tests` checks start with no declared `run`. Since #6626 it reads the validated declaration and judges coverage with the test-runs matcher; a malformed `testRuns` stops a `--scope` run with exit 2 before any report is written (`declare-a-repositorys-test-runs-6626.md`).
   - On Windows every check is `{ "unavailable": "no POSIX shell" }`: the check's command is never rewrapped there, because the measurement must not change which shell reads it.

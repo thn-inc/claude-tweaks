@@ -39,7 +39,7 @@ const { classify, laneOf, demoteSlow } = require('./classify');
 const { globToRegExp } = require('../issues/blast-radius');
 const { lstatType, canonicalRealpath } = require('../path-guard');
 const { prepare, collect } = require('../test-cost/measure');
-const { finishRun } = require('../test-cost/process-starts');
+const { finishRun, removeActiveRuns } = require('../test-cost/process-starts');
 const { workerCap } = require('../verify/slot');
 
 const DAY_MS = 86400000;
@@ -288,7 +288,7 @@ async function runTestPath({ words, deps }) {
       tool: 'test-run',
       maxWaitMs: plan.lane === 'quick' ? limit : null,
       env: privateEnv,
-      beforeRelease: () => {},
+      beforeRelease: () => removeActiveRuns(),
       cores: deps.cores,
       proc,
       cwd,
