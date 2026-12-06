@@ -16,6 +16,7 @@ const { pathWithOnly, findOnPath } = require('./helpers/path-stub');
 const { readText } = require('./helpers/read-skill');
 const { chmodDenialSkip } = require('./helpers/root');
 const { INTERACTION_STYLE_DIRECTIVE } = require('../plugin/bin/lib/hooks/interaction-style');
+const { NODE_OFF_PATH_WARNING } = require('../plugin/bin/lib/hooks/session-start');
 
 const ROOT = path.resolve(__dirname, '..');
 const LAUNCHER_ARG = path.join(ROOT, 'plugin') + '/bin/hooks.sh';
@@ -147,7 +148,8 @@ perShell('hooks.sh AC3.1: a saved node-path is used when PATH has no node', (sh)
   assert.equal(r.status, 0, r.stderr);
   const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   assert.ok(ctx.includes(INTERACTION_STYLE_DIRECTIVE));
-  assert.ok(!ctx.includes('restart Claude Code'));
+  assert.ok(!ctx.includes('hooks cannot run in this session'));
+  assert.ok(ctx.includes(NODE_OFF_PATH_WARNING));
 });
 
 // The well-known-list rung (hooks.sh's candidate loop) must exec the node it
@@ -565,7 +567,8 @@ perShell('hooks.sh AC3.1 round trip: the path session-start saves is the one the
   assert.equal(r.status, 0, r.stderr);
   const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   assert.ok(ctx.includes(INTERACTION_STYLE_DIRECTIVE));
-  assert.ok(!ctx.includes('restart Claude Code'));
+  assert.ok(!ctx.includes('hooks cannot run in this session'));
+  assert.ok(ctx.includes(NODE_OFF_PATH_WARNING));
 });
 
 // #5392 Task 5: docs/hooks.md's Node launcher bullet and its sub-bullets.
