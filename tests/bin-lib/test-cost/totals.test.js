@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const lib = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { LOG_DIR, appendRunLine } = require(path.join(lib, 'test-cost', 'log.js'));
+const { LOG_DIR, appendRunLine, readLines } = require(path.join(lib, 'test-cost', 'log.js'));
 const { TOTAL_KEYS, zeroTotals, commonDirFor, testSuitesFor, deriveTestTotals, addTestTotals } = require(path.join(lib, 'test-cost', 'totals.js'));
 
 const made = [];
@@ -40,7 +40,7 @@ const cost = (over) => ({ tool: 'test-run', event: 'run', check: null, command: 
 const WINDOW = { start: iso(T0), end: iso(T1) };
 
 function derive(f, over) {
-  const lines = require(path.join(lib, 'test-cost', 'log.js')).readLines(f.commonDir, { from: '2026-12-04', to: '2026-12-06' });
+  const lines = readLines(f.commonDir, { from: '2026-12-04', to: '2026-12-06' });
   return deriveTestTotals({ lines, worktree: f.wt, window: WINDOW, suites: ['tests'], ...over });
 }
 
@@ -221,7 +221,7 @@ test('a removed worktree whose recorded path goes through a symlink still counts
   put(f.commonDir, '2026-12-05T10:10:00.000Z', wt, cost());
   fs.rmSync(wt, { recursive: true });
   const t = deriveTestTotals({
-    lines: require(path.join(lib, 'test-cost', 'log.js')).readLines(f.commonDir, { from: '2026-12-04', to: '2026-12-06' }),
+    lines: readLines(f.commonDir, { from: '2026-12-04', to: '2026-12-06' }),
     worktree: path.join(alias, 'wt'),
     window: WINDOW,
     suites: ['tests'],
