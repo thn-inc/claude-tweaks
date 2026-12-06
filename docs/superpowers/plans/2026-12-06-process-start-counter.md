@@ -10,7 +10,7 @@
 
 **Spec:** record #6628, materialized at `.claude-tweaks/pipelines/2026-12-06T004652-record-6628/work/6628-spec.md`; design: `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/design.md`, "What is measured". Adapted from the plan reviewed at specify (`refs/claude-tweaks/plans/6628`, written before #6627 merged); Task 3 is rewritten for the shipped `prepare`/`collect` shape.
 
-Scope keywords: processStarts, perFile, GIT_TRACE2_EVENT, test-cost
+Scope keywords: processStarts, perFile
 
 ## Global Constraints
 
@@ -77,6 +77,7 @@ Scope keywords: processStarts, perFile, GIT_TRACE2_EVENT, test-cost
 **Files:**
 - Create: `plugin/bin/lib/test-cost/process-starts.js`
 - Test: `tests/bin-lib/test-cost/process-starts.test.js`
+- Waived `tools/count-node-procs.js`: read only, for the floor-note header wording and the `NODE_OPTIONS` append pattern.
 
 **Interfaces:**
 - Consumes: Task 1's line schema and env variables.
@@ -111,6 +112,14 @@ Scope keywords: processStarts, perFile, GIT_TRACE2_EVENT, test-cost
 - Modify: `plugin/bin/verify.js` (`routeGateChecks` also returns the absolute declared test files; both `measure: {}` sites pass `{ files }`)
 - Modify: `plugin/skills/test/test-cost.md`, `plugin/skills/test/test-runs.md`, `docs/plugin-structure.md` (the `processStarts: null` wording becomes the counted value / null rule)
 - Test: `tests/bin-lib/test-cost/measure.test.js`, `tests/bin-lib/test-cost/log.test.js` (extend)
+- Test (run; update only where a pinned shape or prose phrase this task changes is asserted): `tests/bin-lib/verify/run.test.js`
+- Test: `tests/bin-lib/verify/cost-cli.test.js`
+- Test: `tests/bin-lib/verify/cli-test-path.test.js`
+- Test: `tests/bin-lib/test-runs/path.test.js`
+- Test: `tests/test-cost-docs-conformance.test.js`
+- Test: `tests/test-runs-docs-conformance.test.js`
+- Waived `plugin/bin/lib/verify/flaky.js`: consumes `sumCosts`, whose widening is in `measure.js`; no edit expected.
+- Waived `plugin/bin/lib/test-cost/totals.js`, `plugin/bin/lib/timing/at-close.js`, `plugin/bin/lib/timing/run-timing.js`: readers that already sum numeric `processStarts` and treat null as not counted (#6631); no edit.
 
 **Interfaces:**
 - Consumes: `startRun`, `finishRun`, `OFF_RESULT` (Task 2).
@@ -138,7 +147,7 @@ Scope keywords: processStarts, perFile, GIT_TRACE2_EVENT, test-cost
 
 - [ ] **Step 1: Measure** (no committed code; scratch script in the session scratchpad): claude-tweaks' whole suite (`node tools/run-tests.js` full) and dispatch's `core` suite (`/Users/thomasholknielsen/Code Workspaces/dispatch/hub/packages/core`, its `test:unit` script), three runs each with and without the counter, arms interleaved, each through `measure.prepare`/`collect` with `enabled` true/false, CPU = `cpuUserMs + cpuSystemMs`. Compute both medians and the ratio per repository.
 - [ ] **Step 2: Set** `COUNTER_ENABLED = true` only when both ratios are under 2%; otherwise `false`.
-- [ ] **Step 3: Record (AC7.1)** the six timings per repository, the two medians, the ratios and the constant's value in a file under the run's pipeline folder for the PR body, and log one `decisions.md` line naming it.
+- [ ] **Step 3: Record and verify `AC7.1: the PR records six timings per repository, two medians, and a constant matching the under-2% rule`** — the six timings per repository, the two medians, the ratios and the constant's value in a file under the run's pipeline folder for the PR body, and log one `decisions.md` line naming it.
 - [ ] **Step 4: Run** `node --test tests/bin-lib/test-cost` with the shipped value — Expected: PASS (tests force `enabled`).
 - [ ] **Step 5: Commit** `Set the process-start counter's shipped state from the overhead measurement (refs #6628)`.
 
