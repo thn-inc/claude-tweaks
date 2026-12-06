@@ -2247,6 +2247,60 @@ test('runTestCommand with packages false spawns the profile and environment of a
   await r.done;
 });
 
+test('launchWorker with packages {home} reads that home and sets PNPM_HOME', POSIX, async () => {
+  const plain = await launched();
+  const plainAllow = JSON.parse(plain.spawns[0].settings).permissions.allow;
+  plain.exit(0);
+  await plain.done;
+  const r = rig();
+  const home = path.join(r.dir, 'per-run', 'home');
+  fs.mkdirSync(home, { recursive: true });
+  r.opts.packages = { home };
+  r.launch();
+  await settleIo();
+  const settings = JSON.parse(r.spawns[0].settings);
+  assert.equal(r.spawns[0].opts.env.PNPM_HOME, home);
+  assert.ok(settings.sandbox.filesystem.allowRead.includes(home));
+  assert.deepStrictEqual(settings.permissions.allow, plainAllow);
+  r.exit(0);
+  await r.done;
+});
+
+test('launchWorker without packages sets no PNPM_HOME even when the parent has one', POSIX, async () => {
+  const r = rig();
+  r.opts.env = { ...r.opts.env, PNPM_HOME: '/elsewhere' };
+  r.launch();
+  await settleIo();
+  assert.ok(!('PNPM_HOME' in r.spawns[0].opts.env));
+  assert.ok(!JSON.parse(r.spawns[0].settings).sandbox.filesystem.allowRead.some((p) => p.includes('test-packages')));
+  r.exit(0);
+  await r.done;
+});
+
+test('launchWorker refuses packages: true and any packages that is not an object with an absolute home', POSIX, async () => {
+  for (const [label, packages] of [['true', true], ['a string', 'home'], ['an array', []], ['no home', {}], ['a relative home', { home: 'home' }], ['a number', 1]]) {
+    const r = rig();
+    r.opts.packages = packages;
+    r.launch();
+    const answer = await Promise.race([r.done.then(() => 'resolved', (err) => err), settleIo().then(() => 'still running')]);
+    if (!(answer instanceof TypeError)) r.abort('pause');
+    assert.ok(answer instanceof TypeError, `${label}: refused with a TypeError, got ${answer}`);
+    assert.equal(r.spawns.length, 0, `${label}: nothing spawned`);
+    assert.equal(fs.existsSync(r.outDir) || fs.existsSync(r.settingsDir), false, `${label}: nothing written`);
+  }
+});
+
+test('launchWorker refuses a package home given through a link or swapped for one', POSIX, async () => {
+  const r = rig();
+  const { alias } = aliasedFolder(r.dir);
+  r.opts.packages = { home: path.join(alias, 'home') };
+  r.launch();
+  const answer = await Promise.race([r.done.then(() => 'resolved', (err) => err), settleIo().then(() => 'still running')]);
+  if (!(answer instanceof TypeError)) r.abort('pause');
+  assert.ok(answer instanceof TypeError && /not the folder it was before the install/.test(answer.message), String(answer));
+  assert.equal(r.spawns.length, 0);
+});
+
 // The skip condition of the live sandbox tests in worker.macos.test.js (#6643).
 test('the skip condition is exactly a sandbox-exec run refused for being inside a sandbox', () => {
   assert.equal(classifyProbe({ status: 0 }), 'works');

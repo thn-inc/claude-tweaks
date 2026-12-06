@@ -331,6 +331,10 @@ function assertBriefMatchesAllow(brief, allow, testCommand) {
 function engineAllow(testCommand) {
   return workerSettings({ tools: STEP.tools, testCommand, readPaths: [], denyWrite: ['/w/.git'], denyRead: ['/t'] }).permissions.allow;
 }
+test('Deliverable 3: the brief\'s Bash line still matches the allow list when the worker reads a package home', () => {
+  const allow = workerSettings({ tools: STEP.tools, testCommand: REPO_CARD.tests.affected, readPaths: ['/w/workers/test-packages-0123456789abcdef/home'], denyWrite: ['/w/.git'], denyRead: ['/t'] }).permissions.allow;
+  assertBriefMatchesAllow(BRIEF, allow, REPO_CARD.tests.affected);
+});
 test('AC2.1: the brief\'s Bash line matches the Build worker\'s allow list for this repository\'s card, both ways', () => {
   assertBriefMatchesAllow(BRIEF, engineAllow(REPO_CARD.tests.affected), REPO_CARD.tests.affected);
 });

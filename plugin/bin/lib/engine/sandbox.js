@@ -289,8 +289,9 @@ function pick(source, names) {
   return Object.fromEntries(names.filter((n) => Object.hasOwn(source, n) && source[n] !== undefined).map((n) => [n, source[n]]));
 }
 
-function workerEnv(parentEnv, { commandOutput }) {
-  return { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
+function workerEnv(parentEnv, { commandOutput, packageHome }) {
+  const env = { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
+  return packageHome === undefined ? env : { ...env, PNPM_HOME: packageHome };
 }
 
 function testEnv(parentEnv, { tmpDir, packageHome }) {
