@@ -273,3 +273,31 @@ test('end to end: a real verify-scope.json with testRuns false (no stub) gives c
   assert.equal(r.created, true);
   assert.deepEqual(r.answer.notRouted, { count: 0, spellings: [] });
 });
+
+test('a spelling with a newline and tab collapses to single spaces before the tally', () => {
+  const fx = repoFixture();
+  unrouted(fx, 'npx  vitest\n\trun', '2026-12-05T09:00:00.000Z');
+  unrouted(fx, 'npx vitest run', '2026-12-05T09:01:00.000Z');
+  const r = ensureDayNotice({ from: fx.repo, now: NOW, readTestRuns: NO_DECL });
+  assert.deepEqual(r.answer.notRouted.spellings, ['npx vitest run']);
+  assert.equal(r.answer.notRouted.count, 2);
+});
+
+test('the 80-character cut never splits a surrogate pair', () => {
+  const fx = repoFixture();
+  unrouted(fx, 'x'.repeat(79) + '\u{1F600}' + 'tail', '2026-12-05T09:00:00.000Z');
+  const r = ensureDayNotice({ from: fx.repo, now: NOW, readTestRuns: NO_DECL });
+  const s = r.answer.notRouted.spellings[0];
+  assert.equal(s, 'x'.repeat(79) + '\u{1F600}');
+  assert.doesNotMatch(s, /[\ud800-\udbff](?![\udc00-\udfff])/);
+});
+
+test('creating the day notice prunes an old notice file in a repository with no cost-log lines', () => {
+  const fx = repoFixture();
+  fs.mkdirSync(fx.logDir, { recursive: true });
+  const old = path.join(fx.logDir, 'notice-2026-10-01.json');
+  fs.writeFileSync(old, '{}');
+  const r = ensureDayNotice({ from: fx.repo, now: NOW, readTestRuns: NO_DECL });
+  assert.equal(r.created, true);
+  assert.equal(fs.existsSync(old), false);
+});

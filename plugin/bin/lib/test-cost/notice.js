@@ -18,7 +18,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { readLines: defaultReadLines, dayOf, LOG_DIR } = require('./log');
+const { readLines: defaultReadLines, dayOf, pruneOld, LOG_DIR } = require('./log');
 const { commonDirFor } = require('./totals');
 const { readTestRuns: defaultReadTestRuns, splitWords } = require('../test-runs/declared');
 const { mainCheckoutRoot } = require('../hooks/worktree-detect');
@@ -30,6 +30,14 @@ const DAY_MS = 86400000;
 
 function startsWithWords(words, prefix) {
   return prefix.length > 0 && prefix.length <= words.length && prefix.every((w, i) => w === words[i]);
+}
+
+// Whitespace and control characters collapse to single spaces (a newline would break the printed line),
+// then the cut never splits a surrogate pair.
+function cutSpelling(s) {
+  const flat = s.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  const chars = Array.from(flat);
+  return chars.length <= SPELLING_CUT ? flat : chars.slice(0, SPELLING_CUT).join('').trimEnd();
 }
 
 function computeNotRouted(lines, nowMs, testRuns) {
@@ -47,7 +55,7 @@ function computeNotRouted(lines, nowMs, testRuns) {
     const words = splitWords(l.spelling);
     if (ignored.some((prefix) => startsWithWords(words, prefix))) continue;
     count += 1;
-    const cut = l.spelling.slice(0, SPELLING_CUT);
+    const cut = cutSpelling(l.spelling);
     tally.set(cut, (tally.get(cut) || 0) + 1);
   }
   // Map iteration order is first-seen order and sort is stable, so ties keep first seen.
@@ -113,7 +121,11 @@ function ensureDayNotice(opts) {
         // best effort: a leftover temp is pruned by retention
       }
     }
-    if (linked) return { created: true, answer };
+    if (linked) {
+      // A repository with no cost-log lines never reaches appendRunLine's prune, so the notice files age out here.
+      try { pruneOld(dir, day, impl); } catch (_) { /* best effort */ }
+      return { created: true, answer };
+    }
     // Lost the race: the winner's file is complete (linked whole), read it back.
     return { created: false, answer: parseAnswer(impl.readFileSync(file, 'utf8')) };
   } catch (_) {

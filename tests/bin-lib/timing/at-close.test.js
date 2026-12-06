@@ -246,20 +246,60 @@ function keptFillFixture(root) {
   return { runDir, file, before, fresh: derivePhaseTiming(runDir) };
 }
 
-test('kept fill: run-state.json moved to the archive twin while the totals are computed → nothing written, the SKIP names the archive', () => {
+test('kept fill: run-state.json moved to the archive twin while the totals are computed, timing.json left behind → nothing written in either, no SKIP (the twin has nothing to fill)', () => {
   const root = tmpRoot();
   try {
     const { runDir, file, before, fresh } = keptFillFixture(root);
-    const twin = path.join(root, 'archive', 'run');
+    const twin = path.join(path.dirname(runDir), 'archive', path.basename(runDir));
     fs.mkdirSync(twin, { recursive: true });
     const realEvents = fresh.events;
     // The spread of { ...fresh, runDir } reads this getter: an archive's per-entry move lands mid-compute.
     const base = { ...fresh };
     Object.defineProperty(base, 'events', { enumerable: true, get() { fs.renameSync(path.join(runDir, 'run-state.json'), path.join(twin, 'run-state.json')); return realEvents; } });
-    const skip = atClose.fillKeptTestTotals(runDir, { fresh: base });
-    assert.match(skip, /condition: kept test-cost totals not written \(run dir was archived during the close\) → fallback: timing\.json kept without the five keys/);
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: base }), null);
     assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.equal(fs.existsSync(path.join(twin, 'timing.json')), false);
     assert.equal(fs.existsSync(path.join(runDir, '.timing.lock')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: the archive moves run-state.json and timing.json to the twin mid-fill → the fill is retried once at the twin', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, before, fresh } = keptFillFixture(root);
+    const twin = path.join(path.dirname(runDir), 'archive', path.basename(runDir));
+    fs.mkdirSync(twin, { recursive: true });
+    const realEvents = fresh.events;
+    const base = { ...fresh };
+    let moved = false;
+    Object.defineProperty(base, 'events', { enumerable: true, get() {
+      if (!moved) {
+        moved = true;
+        fs.renameSync(path.join(runDir, 'run-state.json'), path.join(twin, 'run-state.json'));
+        fs.renameSync(file, path.join(twin, 'timing.json'));
+      }
+      return realEvents;
+    } });
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: base }), null);
+    const filled = JSON.parse(fs.readFileSync(path.join(twin, 'timing.json'), 'utf8'));
+    assert.ok(Object.hasOwn(filled.totals, 'testRuns'));
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: a timing.json that already holds testRuns returns null even when the close\'s derive failed', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file } = keptFillFixture(root);
+    const filled = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0},"testRuns":2}}\n';
+    fs.writeFileSync(file, filled);
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: null }), null);
+    assert.equal(atClose.fillKeptTestTotals(runDir, { fresh: { ok: false, error: 'bad' } }), null);
+    assert.equal(fs.readFileSync(file, 'utf8'), filled);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

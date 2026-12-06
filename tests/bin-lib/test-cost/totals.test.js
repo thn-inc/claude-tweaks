@@ -210,3 +210,21 @@ test('addTestTotals resolves the window from runDir: events bounding a window th
   addTestTotals(timing, { runDir: f.runDir, runState: { worktree: f.wt }, events });
   assert.equal(timing.totals.testRuns, 2);
 });
+
+test('a removed worktree whose recorded path goes through a symlink still counts its lines', () => {
+  const f = fixture();
+  const parent = path.join(f.base, 'real-parent');
+  const wt = path.join(parent, 'wt');
+  fs.mkdirSync(wt, { recursive: true });
+  const alias = path.join(f.base, 'alias-parent');
+  fs.symlinkSync(parent, alias);
+  put(f.commonDir, '2026-12-05T10:10:00.000Z', wt, cost());
+  fs.rmSync(wt, { recursive: true });
+  const t = deriveTestTotals({
+    lines: require(path.join(lib, 'test-cost', 'log.js')).readLines(f.commonDir, { from: '2026-12-04', to: '2026-12-06' }),
+    worktree: path.join(alias, 'wt'),
+    window: WINDOW,
+    suites: ['tests'],
+  });
+  assert.equal(t.testRuns, 1);
+});

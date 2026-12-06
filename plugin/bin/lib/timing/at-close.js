@@ -164,18 +164,24 @@ function fillKeptTestTotals(dir, { deadlineAt = Date.now() + module.exports.PHAS
   const skipFor = (why) => `condition: kept test-cost totals not written (${why}) → fallback: timing.json kept without the five keys`;
   try {
     if (isSpecChildDir(dir)) return null;
+    // Already filled: nothing to derive, whatever the close's derive did.
+    const had = readExisting(dir);
+    if (isObj(had) && isObj(had.totals) && Object.hasOwn(had.totals, 'testRuns')) return null;
     // fresh is the close's derive: null when it threw, not ok when the run could not be read. Either way
     // nothing is derived again under the lock.
     if (!fresh) return skipFor('timing could not be derived');
     if (!fresh.ok) return skipFor(`timing could not be derived: ${fresh.error}`);
     const needRunState = fresh.runState !== null;
-    const r = underTimingLock(dir, { deadlineAt, capMs: module.exports.PHASE_LOCK_WAIT_MS, needRunState, onMiss: (waitMs) => ({ skip: skipFor(`timing.json lock not acquired within ${waitMs} ms`) }) }, (vacated) => {
-      const existing = readExisting(dir);
+    const fillIn = (d) => underTimingLock(d, { deadlineAt, capMs: module.exports.PHASE_LOCK_WAIT_MS, needRunState, onMiss: (waitMs) => ({ skip: skipFor(`timing.json lock not acquired within ${waitMs} ms`) }) }, (vacated) => {
+      const existing = readExisting(d);
       if (!isObj(existing) || !isObj(existing.totals) || Object.hasOwn(existing.totals, 'testRuns')) return { skip: null };
-      addTestTotals(existing, { ...fresh, runDir: dir });
+      addTestTotals(existing, { ...fresh, runDir: d });
       if (vacated()) return vanished();
-      return writeUnlessGone(dir, () => writeTimingFile(dir, existing), (err) => ({ skip: skipFor(`timing.json write failed: ${errText(err)}`) })) || { skip: null };
+      return writeUnlessGone(d, () => writeTimingFile(d, existing), (err) => ({ skip: skipFor(`timing.json write failed: ${errText(err)}`) })) || { skip: null };
     });
+    // A run dir an archive moved away is retried once at its twin, as write() does.
+    let r = fillIn(dir);
+    if (r.vanished) r = fillIn(archiveTwin(dir));
     return r.vanished ? skipFor('run dir was archived during the close') : r.skip;
   } catch (err) {
     return skipFor(errText(err));

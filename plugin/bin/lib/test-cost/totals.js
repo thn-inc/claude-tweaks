@@ -19,7 +19,7 @@
 
 const path = require('node:path');
 const { readLines: defaultReadLines, dayOf } = require('./log');
-const { lstatType, canonicalRealpath } = require('../path-guard');
+const { lstatType, canonicalRealpath, resolveTarget } = require('../path-guard');
 const { mainCheckoutRoot } = require('../hooks/worktree-detect');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('../verify/declaration');
 const { priorWorktree } = require('../run-state-worktree');
@@ -55,7 +55,13 @@ function testSuitesFor(roots) {
 }
 
 function canon(p) {
-  return canonicalRealpath(p) || path.resolve(p);
+  const real = canonicalRealpath(p);
+  if (real) return real;
+  // A worktree already removed (teardown precedes the close's totals): resolve its deepest existing
+  // ancestor and re-append the rest, so a symlinked or differently cased recorded path still matches.
+  const abs = path.resolve(p);
+  const target = resolveTarget(abs);
+  return target.state === 'resolved' ? target.path : abs;
 }
 
 function isNum(v) {
