@@ -42,6 +42,7 @@
 
 const READ_TOKEN_CAP = 25000; // Read tool default cap (Claude Code 2.1.302)
 const READ_LINE_CAP = 2000; // Read returns up to 2,000 lines without offset/limit
+const READ_LINE_CHAR_CAP = 2000; // Read truncates any line longer than 2,000 characters
 // Bash inline output cap — informational, NOT a rail. Skill prose instructs
 // the Read tool, never `cat`; #611's 34.3 KB "truncation" was this cap, not a
 // single-read ceiling, and a 30,000-char rail would sit below files shipping today.
@@ -77,6 +78,7 @@ function overRail(entries) {
 module.exports = {
   READ_TOKEN_CAP,
   READ_LINE_CAP,
+  READ_LINE_CHAR_CAP,
   BASH_OUTPUT_CAP_CHARS,
   RAIL_RATIO,
   RAIL_TOKENS,

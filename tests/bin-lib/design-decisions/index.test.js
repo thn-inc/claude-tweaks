@@ -1,0 +1,384 @@
+// tests/bin-lib/design-decisions/index.test.js — the decisions-layer resolver (#6749): which files
+// design-wrapper review's decisions layer reads (DESIGN.md, the sidecar, the scoped files whose covers:
+// match the diff), and whether each is read whole or as excerpts under the Read tool's three limits.
+// Fixture-only: every root is a scratchDir, never this repo's live files (IL-80).
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scratchDir } = require('../../helpers/tmp-dir');
+
+const dd = require('../../../plugin/bin/lib/design-decisions');
+const { RAIL_BYTES, READ_LINE_CAP, READ_LINE_CHAR_CAP } = require('../../../plugin/bin/lib/skill-audit/budgets');
+
+const DECISIONS = 'docs/design/decisions';
+
+// files: { rel: content | null } — null makes a directory.
+function makeRoot(files, root = scratchDir('design-decisions-')) {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(root, rel);
+    if (content === null) {
+      fs.mkdirSync(abs, { recursive: true });
+    } else {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content);
+    }
+  }
+  return root;
+}
+
+function scoped(covers, body = 'Body.\n') {
+  return `---\ncovers: ${covers}\n---\n# Decision\n\n${body}`;
+}
+
+// One line per entry of `lens`, each 'a' × length, every line ending in '\n'.
+function linesOf(lens) {
+  return lens.map((n) => 'a'.repeat(n)).join('\n') + '\n';
+}
+
+// The AC3.4 fixture: 2,000 lines, the first 2,000 characters long, padded so the
+// file is exactly FULL_READ_MAX_BYTES.
+function atBudgetLens() {
+  const shortTotal = dd.FULL_READ_MAX_BYTES - READ_LINE_CAP - READ_LINE_CHAR_CAP; // minus the newlines and the long line
+  const count = READ_LINE_CAP - 1;
+  const base = Math.floor(shortTotal / count);
+  const extra = shortTotal - base * count;
+  return [READ_LINE_CHAR_CAP, ...Array.from({ length: count }, (_, i) => base + (i < extra ? 1 : 0))];
+}
+
+function measured(text) {
+  return dd.measure(text, Buffer.byteLength(text));
+}
+
+// ── Constants
+
+test('constants: the full-read byte budget is the rail, and the candidate paths are exact', () => {
+  assert.strictEqual(dd.FULL_READ_MAX_BYTES, RAIL_BYTES);
+  assert.deepStrictEqual(dd.DESIGN_MD_CANDIDATES, ['DESIGN.md', 'docs/design/DESIGN.md', 'docs/DESIGN.md']);
+  assert.strictEqual(dd.SIDECAR_REL, '.impeccable/design.json');
+});
+
+// ── resolveDecisionsLayer: which files
+
+test('AC1.1: decisionsDir unset → exactly DESIGN.md and the sidecar, both full', () => {
+  const design = '# Design\n\nSmall.\n';
+  const sidecar = '{"colors":{}}\n';
+  const root = makeRoot({ 'DESIGN.md': design, '.impeccable/design.json': sidecar });
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['src/a.svelte'], decisionsDir: null });
+  assert.deepStrictEqual(layer.parts.map((p) => [p.role, p.rel, p.delivery]), [
+    ['design', 'DESIGN.md', 'full'],
+    ['sidecar', '.impeccable/design.json', 'full'],
+  ]);
+  assert.deepStrictEqual(layer.parts.map((p) => p.path), [path.join(root, 'DESIGN.md'), path.join(root, '.impeccable/design.json')]);
+  assert.deepStrictEqual(layer.decisionsDir, { value: null, status: 'unset', scanned: 0 });
+  assert.deepStrictEqual(layer.uncovered, []);
+  assert.deepStrictEqual(layer.unreadable, []);
+  assert.deepStrictEqual(layer.changedOutsideRoot, []);
+  assert.deepStrictEqual(layer.totals, { files: 2, bytes: Buffer.byteLength(design) + Buffer.byteLength(sidecar) });
+  assert.strictEqual('excerpt' in layer.parts[0], false);
+});
+
+test('DESIGN.md: the first candidate that exists wins; the next is never read', () => {
+  const root = makeRoot({ 'docs/design/DESIGN.md': '# A\n', 'docs/DESIGN.md': '# B\n' });
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null });
+  assert.deepStrictEqual(layer.parts.map((p) => p.rel), ['docs/design/DESIGN.md']);
+});
+
+test('AC2.1/AC2.2/AC2.3: one matched scoped file, one uncovered, nothing else', () => {
+  const root = makeRoot({
+    'DESIGN.md': '# Design\n',
+    [`${DECISIONS}/checkout.md`]: scoped('["src/routes/checkout/**"]'),
+    [`${DECISIONS}/loose.md`]: '---\ntitle: loose\n---\n# Loose\n\nNo covers.\n',
+    [`${DECISIONS}/account.md`]: scoped('["src/routes/account/**"]'),
+    [`${DECISIONS}/notes.txt`]: 'not markdown\n',
+  });
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['src/routes/checkout/+page.svelte'], decisionsDir: DECISIONS });
+  const scopedParts = layer.parts.filter((p) => p.role === 'scoped');
+  assert.deepStrictEqual(scopedParts.map((p) => [p.rel, p.covers, p.matched]), [
+    [`${DECISIONS}/checkout.md`, ['src/routes/checkout/**'], ['src/routes/checkout/+page.svelte']],
+  ]);
+  assert.deepStrictEqual(layer.uncovered, [{ rel: `${DECISIONS}/loose.md`, reason: 'no covers: key' }]);
+  assert.deepStrictEqual(layer.decisionsDir, { value: DECISIONS, status: 'ok', scanned: 3 });
+  assert.deepStrictEqual(layer.unreadable, []);
+  assert.deepStrictEqual(layer.totals.files, 2);
+});
+
+// ── Delivery: full vs excerpts
+
+test('AC3.1: a 300 KB DESIGN.md is excerpts with frontmatter, every matching section and the full outline', () => {
+  const lines = ['---', 'name: shop', 'description: the shop design', '---'];
+  const outline = [];
+  const pad = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore';
+  for (let s = 1; s <= 60; s += 1) {
+    const start = lines.length + 1;
+    lines.push(`## Pad ${s}`);
+    for (let k = 0; k < 55; k += 1) lines.push(pad);
+    outline.push({ level: 2, heading: `Pad ${s}`, start, end: lines.length });
+  }
+  const checkoutStart = lines.length + 1;
+  lines.push('## Checkout', 'Applies to src/routes/checkout/+page.svelte only.', '');
+  outline.push({ level: 2, heading: 'Checkout', start: checkoutStart, end: lines.length });
+  const buttonsStart = lines.length + 1;
+  lines.push('### Buttons', 'The checkout buttons are blue.');
+  outline.push({ level: 3, heading: 'Buttons', start: buttonsStart, end: lines.length });
+  const design = lines.join('\n') + '\n';
+  assert.ok(Buffer.byteLength(design) > 300 * 1000, 'fixture is over 300 KB');
+
+  const changed = ['src/routes/checkout/+page.svelte', 'src/lib/checkout.svelte'];
+  const root = makeRoot({ 'DESIGN.md': design });
+  const [part] = dd.resolveDecisionsLayer({ root, changedFiles: changed, decisionsDir: null }).parts;
+  assert.strictEqual(part.delivery, 'excerpts');
+  assert.deepStrictEqual(part.excerpt, {
+    frontmatter: [1, 4],
+    sections: [
+      { heading: 'Checkout', start: checkoutStart, end: checkoutStart + 2, matchedBy: changed },
+      { heading: 'Buttons', start: buttonsStart, end: buttonsStart + 1, matchedBy: ['src/lib/checkout.svelte'] },
+    ],
+    outline,
+    longLines: [],
+  });
+});
+
+test('AC3.2: one 30 000-character line in a small file is excerpts and lists that line', () => {
+  const text = [
+    '# Design', '', '## Checkout', 'For src/checkout.svelte.', '', 'Long:', 'x'.repeat(30000), '',
+    '## Other', 'nothing', 'y'.repeat(30000),
+  ].join('\n') + '\n';
+  const root = makeRoot({ 'DESIGN.md': text });
+  const [part] = dd.resolveDecisionsLayer({ root, changedFiles: ['src/checkout.svelte'], decisionsDir: null }).parts;
+  assert.strictEqual(part.delivery, 'excerpts');
+  assert.strictEqual(part.longestLine, 30000);
+  assert.deepStrictEqual(part.excerpt.sections, [{ heading: 'Checkout', start: 3, end: 8, matchedBy: ['src/checkout.svelte'] }]);
+  assert.deepStrictEqual(part.excerpt.longLines, [7]);
+});
+
+test('AC3.3: 2001 short lines under the byte budget are excerpts', () => {
+  const text = linesOf(Array(READ_LINE_CAP + 1).fill(1));
+  const root = makeRoot({ 'DESIGN.md': text });
+  const [part] = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null }).parts;
+  assert.deepStrictEqual([part.bytes, part.lines, part.longestLine, part.delivery], [4002, 2001, 1, 'excerpts']);
+});
+
+test('AC3.4/AC3.5: exactly the budget, 2000 lines and a 2000-character longest line is full', () => {
+  const text = linesOf(atBudgetLens());
+  assert.deepStrictEqual(measured(text), { bytes: dd.FULL_READ_MAX_BYTES, lines: 2000, longestLine: 2000, delivery: 'full' });
+  const root = makeRoot({ 'DESIGN.md': text });
+  const [part] = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null }).parts;
+  assert.strictEqual(part.delivery, 'full');
+  assert.strictEqual('excerpt' in part, false);
+});
+
+test('#6749: each budget condition alone flips full to excerpts', () => {
+  const base = atBudgetLens();
+  const oneByteOver = base.slice(); oneByteOver[1] += 1;
+  const oneLineOver = base.slice(); oneLineOver[1] -= 2; oneLineOver.push(1);
+  const oneCharOver = base.slice(); oneCharOver[0] += 1; oneCharOver[1] -= 1;
+  assert.deepStrictEqual(measured(linesOf(oneByteOver)),
+    { bytes: dd.FULL_READ_MAX_BYTES + 1, lines: 2000, longestLine: 2000, delivery: 'excerpts' });
+  assert.deepStrictEqual(measured(linesOf(oneLineOver)),
+    { bytes: dd.FULL_READ_MAX_BYTES, lines: 2001, longestLine: 2000, delivery: 'excerpts' });
+  assert.deepStrictEqual(measured(linesOf(oneCharOver)),
+    { bytes: dd.FULL_READ_MAX_BYTES, lines: 2000, longestLine: 2001, delivery: 'excerpts' });
+});
+
+test('measure: the empty text is 0 lines, a missing final newline still ends a line', () => {
+  assert.deepStrictEqual(dd.measure('', 0), { bytes: 0, lines: 0, longestLine: 0, delivery: 'full' });
+  assert.deepStrictEqual(dd.measure('ab\nc', 4), { bytes: 4, lines: 2, longestLine: 2, delivery: 'full' });
+});
+
+// ── Unreadable is never absent
+
+test('AC4.1: an unreadable scoped file is reported apart from a file that matched nothing', () => {
+  const a = dd.resolveDecisionsLayer({
+    root: makeRoot({ 'DESIGN.md': '# D\n', [`${DECISIONS}/broken.md`]: null }),
+    changedFiles: ['src/x.svelte'],
+    decisionsDir: DECISIONS,
+  });
+  const b = dd.resolveDecisionsLayer({
+    root: makeRoot({ 'DESIGN.md': '# D\n', [`${DECISIONS}/broken.md`]: scoped('["nowhere/**"]') }),
+    changedFiles: ['src/x.svelte'],
+    decisionsDir: DECISIONS,
+  });
+  assert.strictEqual(a.unreadable.length, 1);
+  assert.deepStrictEqual([a.unreadable[0].role, a.unreadable[0].rel], ['scoped', `${DECISIONS}/broken.md`]);
+  assert.match(a.unreadable[0].reason, /EISDIR/);
+  assert.deepStrictEqual(b.unreadable, []);
+  assert.deepStrictEqual(b.uncovered, []);
+  assert.notDeepStrictEqual(a.unreadable, b.unreadable);
+  assert.deepStrictEqual(a.parts.map((p) => ({ ...p, path: null })), b.parts.map((p) => ({ ...p, path: null })));
+  assert.deepStrictEqual([a.decisionsDir.scanned, b.decisionsDir.scanned], [1, 1]);
+});
+
+test('#6749: an unreadable DESIGN.md is unreadable, never absent', () => {
+  const root = makeRoot({ 'DESIGN.md': '# D\n' });
+  const fsImpl = {
+    ...fs,
+    readFileSync(p, ...rest) {
+      if (path.basename(String(p)) === 'DESIGN.md') {
+        throw Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES' });
+      }
+      return fs.readFileSync(p, ...rest);
+    },
+  };
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null }, { fsImpl });
+  assert.deepStrictEqual(layer.parts, []);
+  assert.strictEqual(layer.unreadable.length, 1);
+  assert.deepStrictEqual([layer.unreadable[0].role, layer.unreadable[0].rel, layer.unreadable[0].path],
+    ['design', 'DESIGN.md', path.join(root, 'DESIGN.md')]);
+  assert.match(layer.unreadable[0].reason, /EACCES/);
+});
+
+test('a scoped entry that is not a regular file (a FIFO) is unreadable, and is never opened', () => {
+  const root = makeRoot({ [`${DECISIONS}/pipe.md`]: scoped('["**"]') });
+  const isPipe = (p) => path.basename(String(p)) === 'pipe.md';
+  const fsImpl = {
+    ...fs,
+    lstatSync(p, ...rest) {
+      const st = fs.lstatSync(p, ...rest);
+      if (!isPipe(p)) return st;
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { isFile: () => false, isFIFO: () => true });
+    },
+    readFileSync(p, ...rest) {
+      if (isPipe(p)) throw new Error('opened a FIFO: this read would block');
+      return fs.readFileSync(p, ...rest);
+    },
+  };
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['x'], decisionsDir: DECISIONS }, { fsImpl });
+  assert.deepStrictEqual(layer.unreadable.map((u) => [u.role, u.rel, u.reason]),
+    [['scoped', `${DECISIONS}/pipe.md`, 'not a regular file (other)']]);
+  assert.deepStrictEqual(layer.parts, []);
+});
+
+test('decisions dir: an unreadable directory listing is unreadable with its code', () => {
+  const root = makeRoot({ [`${DECISIONS}/a.md`]: scoped('["**"]') });
+  const fsImpl = {
+    ...fs,
+    readdirSync() { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); },
+  };
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: ['x'], decisionsDir: DECISIONS }, { fsImpl });
+  assert.strictEqual(layer.decisionsDir.status, 'unreadable');
+  assert.match(layer.decisionsDir.reason, /EACCES/);
+  assert.strictEqual(layer.decisionsDir.scanned, 0);
+});
+
+// ── Excerpt rules
+
+test('frontmatter comment is not a heading', () => {
+  const text = '---\n# a comment in the frontmatter\nname: x\n---\n# Real\nbody\n';
+  const ex = dd.excerptOf(text, []);
+  assert.deepStrictEqual(ex.frontmatter, [1, 4]);
+  assert.deepStrictEqual(ex.outline, [{ level: 1, heading: 'Real', start: 5, end: 6 }]);
+});
+
+test('fenced heading is not a section', () => {
+  const text = '# A\n```\n# not a heading\n```\ntext\n';
+  const ex = dd.excerptOf(text, []);
+  assert.strictEqual(ex.frontmatter, null);
+  assert.deepStrictEqual(ex.outline, [{ level: 1, heading: 'A', start: 1, end: 5 }]);
+});
+
+test('heading: ATX only, up to three leading spaces, text trimmed', () => {
+  const text = '   ## Spaced   \n    # four spaces is code\n#nospace\n####### seven\nSetext\n======\n';
+  assert.deepStrictEqual(dd.excerptOf(text, []).outline, [{ level: 2, heading: 'Spaced', start: 1, end: 6 }]);
+});
+
+test('CRLF file measures as its LF text', () => {
+  const lf = '---\ncovers: ["a/**"]\n---\n# Checkout\nsrc/checkout.svelte here\n## Other\nnothing\n';
+  const crlf = lf.replace(/\n/g, '\r\n');
+  const mLf = measured(lf);
+  const mCrlf = measured(crlf);
+  assert.deepStrictEqual([mCrlf.lines, mCrlf.longestLine], [mLf.lines, mLf.longestLine]);
+  assert.strictEqual(mCrlf.bytes, Buffer.byteLength(crlf));
+  assert.strictEqual(mCrlf.bytes, mLf.bytes + 7);
+  assert.deepStrictEqual(dd.excerptOf(crlf, ['src/checkout.svelte']), dd.excerptOf(lf, ['src/checkout.svelte']));
+  assert.deepStrictEqual(dd.excerptOf(lf, ['src/checkout.svelte']).sections,
+    [{ heading: 'Checkout', start: 4, end: 5, matchedBy: ['src/checkout.svelte'] }]);
+  assert.deepStrictEqual(dd.parseCovers(crlf), { status: 'ok', globs: ['a/**'] });
+});
+
+test('section matching: path substring is case-sensitive; the stem is lowercased and word-bounded', () => {
+  const text = [
+    '# Path exact', 'see src/Checkout.svelte',
+    '# Path wrong case', 'see SRC/CHECKOUT.SVELTE/',
+    '# Stem upper', 'The CHECKOUT flow.',
+    '# Stem prefixed', 'precheckout flow',
+    '# Stem suffixed', 'checkout_x flow',
+    '# Stem dotted', 'the checkout.',
+  ].join('\n') + '\n';
+  const ex = dd.excerptOf(text, ['src/Checkout.svelte']);
+  assert.deepStrictEqual(ex.sections.map((s) => s.heading), ['Path exact', 'Path wrong case', 'Stem upper', 'Stem dotted']);
+  // 'Path wrong case' matches by its stem ("CHECKOUT" lowercased, bounded by '/' and '.'), never by its path.
+  // A changed file with no extension: its path ends in its stem, so text running on after the path ('z')
+  // fails the stem's boundary and only the case-sensitive path substring can match.
+  const pathOnly = dd.excerptOf('# Only path\nsrc/Checkoutz\n# Upper path\nSRC/CHECKOUTZ\n', ['src/Checkout']);
+  assert.deepStrictEqual(pathOnly.sections.map((s) => s.heading), ['Only path']);
+});
+
+test('longLines: only lines in the frontmatter or a matched section, ascending', () => {
+  const long = 'z'.repeat(READ_LINE_CHAR_CAP + 1);
+  const atCap = 'z'.repeat(READ_LINE_CHAR_CAP);
+  const text = ['---', long, '---', '# Matched', 'a.svelte', atCap, long, '# Unmatched', long].join('\n') + '\n';
+  assert.deepStrictEqual(dd.excerptOf(text, ['src/a.svelte']).longLines, [2, 7]);
+});
+
+// ── Changed files
+
+test('changed files: a blank or whitespace-only entry is dropped before any other step', () => {
+  const big = ['# Unrelated', ...Array(READ_LINE_CAP).fill('filler')].join('\n') + '\n';
+  const root = makeRoot({ 'DESIGN.md': big, [`${DECISIONS}/all.md`]: scoped('["**"]') });
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: 'a.svelte\n\n  \n'.split('\n'), decisionsDir: DECISIONS });
+  const [design, all] = layer.parts;
+  assert.strictEqual(design.delivery, 'excerpts');
+  assert.deepStrictEqual(design.excerpt.sections, []);
+  assert.deepStrictEqual(all.matched, ['a.svelte']);
+  assert.deepStrictEqual(layer.changedOutsideRoot, []);
+});
+
+test('changed files: trailing CR trimmed, absolute made root-relative, outside the root listed apart and never matched', () => {
+  const parent = scratchDir('design-decisions-parent-');
+  const root = makeRoot({ [`${DECISIONS}/all.md`]: scoped('["**"]') }, path.join(parent, 'root'));
+  const outside = path.join(parent, 'elsewhere', 'b.svelte');
+  const layer = dd.resolveDecisionsLayer({
+    root,
+    changedFiles: ['src/a.svelte\r', path.join(root, 'src', 'c.svelte'), outside, '../d.svelte'],
+    decisionsDir: DECISIONS,
+  });
+  assert.deepStrictEqual(layer.parts[0].matched, ['src/a.svelte', 'src/c.svelte']);
+  assert.deepStrictEqual(layer.changedOutsideRoot, [outside, '../d.svelte']);
+});
+
+// ── Decisions dir statuses
+
+test('decisions dir statuses are distinct', () => {
+  const parent = scratchDir('design-decisions-dirs-');
+  const root = makeRoot({ afile: 'x\n', [`${DECISIONS}/a.md`]: scoped('["src/**"]') }, path.join(parent, 'root'));
+  fs.mkdirSync(path.join(parent, 'x'));
+  const status = (decisionsDir) => dd.resolveDecisionsLayer({ root, changedFiles: ['src/a'], decisionsDir }).decisionsDir;
+  assert.deepStrictEqual(status(null), { value: null, status: 'unset', scanned: 0 });
+  assert.deepStrictEqual(status(''), { value: '', status: 'unset', scanned: 0 });
+  assert.deepStrictEqual([status('nope').status, status('nope').scanned], ['missing', 0]);
+  assert.deepStrictEqual([status('afile').status, status('afile').scanned], ['not-a-directory', 0]);
+  assert.deepStrictEqual([status('../x').status, status('../x').scanned], ['outside-root', 0]);
+  assert.deepStrictEqual(status(DECISIONS), { value: DECISIONS, status: 'ok', scanned: 1 });
+});
+
+// ── parseCovers
+
+test('parseCovers: inline, block, scalar, empty, duplicate key, no frontmatter', () => {
+  const fm = (body) => `---\n${body}\n---\n# X\n`;
+  const ok = { status: 'ok', globs: ['a/**', 'b/*.svelte'] };
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: [a/**, "b/*.svelte"]')), ok);
+  assert.deepStrictEqual(dd.parseCovers(fm("covers: ['a/**', b/*.svelte]")), ok);
+  assert.deepStrictEqual(dd.parseCovers(fm('covers:\n  - a/**\n  - "b/*.svelte"\ntitle: x')), ok);
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: src/**')), { status: 'unparseable', reason: 'covers: is not a list' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: [a/**')), { status: 'unparseable', reason: 'covers: inline list is not closed' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: []')), { status: 'unparseable', reason: 'covers: is an empty list' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers:\ntitle: x')), { status: 'unparseable', reason: 'covers: is an empty list' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: [a, ]')), { status: 'unparseable', reason: 'covers: has an empty entry' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: [a, ""]')), { status: 'unparseable', reason: 'covers: has an empty entry' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers:\n  -\n  - a')), { status: 'unparseable', reason: 'covers: has an empty entry' });
+  assert.deepStrictEqual(dd.parseCovers(fm('covers: [a]\ncovers: [b]')), { status: 'unparseable', reason: 'covers: appears more than once' });
+  assert.deepStrictEqual(dd.parseCovers('# No frontmatter\ncovers: [a]\n'), { status: 'missing', reason: 'no frontmatter' });
+  assert.deepStrictEqual(dd.parseCovers(fm('title: x')), { status: 'missing', reason: 'no covers: key' });
+});
