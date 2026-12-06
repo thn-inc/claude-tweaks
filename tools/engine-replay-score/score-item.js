@@ -148,7 +148,8 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
   const packages = installed.packages;
   // buildInstall's order: a stop of the harness first (a signal aborted during or after the install, or the install ended by
   // a stop and not by its own silence), then a failure of the install
-  const aborted = signal && signal.aborted;
+  // no install on the card is no install step: a stop then is the first worker's (launchEnd), as before
+  const aborted = signal && signal.aborted && (packages || installed.stopped);
   const st = installed.stopped;
   if (aborted || (st && st.outcome === 'interrupted' && st.reason !== 'silence')) {
     if (packages) packages.close();

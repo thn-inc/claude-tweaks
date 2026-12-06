@@ -259,6 +259,16 @@ test('buildTries: a stop of the harness during or after the install is its stop,
   [a, b, c, d].forEach((x) => notInstalled(x.r));
 });
 
+test('buildTries: a card without tests.install and a stopped harness ends as it did before the install step: the worker was stopped', async () => {
+  const ac = new AbortController();
+  ac.abort('pause');
+  const installer = fakeRunner();
+  const { r, launcher } = await score({ signal: ac.signal, deps: { runInstallCommand: installer, openPackages: fakePackages().openPackages } });
+  assert.strictEqual(r.notRun, 'the Build worker was stopped (pause)');
+  assert.strictEqual(installer.calls.length, 0);
+  assert.strictEqual(launcher.calls.length, 0);
+});
+
 test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit", async () => {
   const fx = fixture({ later: true });
   let seen = null;

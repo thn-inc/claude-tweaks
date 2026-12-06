@@ -321,7 +321,7 @@ async function buildInstall(s, pick, tryNo) {
   const r = await installStep({ ctx, tree: cp.startTree, signal: s.signal, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages });
   if (!r.stopped) {
     s.buildPackages = r.packages;
-    // installStep looks at no signal of its own: a stop during the install is seen here, before anything starts
+    // installStep returns early only on a signal already aborted; a stop during or after the install is seen here, before anything starts
     return r.packages && await stopped(s.signal) ? interruptedEnd(s) : undefined;
   }
   const st = r.stopped;
