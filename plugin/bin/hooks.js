@@ -2375,7 +2375,7 @@ async function run(argv, deps) {
   if (cmd !== 'session-start') {
     try { ctxLib.refreshOwnerBlock({ input, ownedRun }, { env: deps.env }); } catch { /* never breaks a session */ }
   }
-  const out = (await mod.run({ input, runDir, runState, ownedRun, cwd, env: deps.env, homeDir: deps.homeDir, spawn: deps.spawn })) || {};
+  const out = (await mod.run({ input, runDir, runState, ownedRun, cwd, env: deps.env, homeDir: deps.homeDir, spawn: deps.spawn, now: deps.now })) || {};
   if (out.json) deps.stdoutSync(JSON.stringify(out.json));
   return typeof out.exit === 'number' ? out.exit : 0;
 }
@@ -2421,6 +2421,7 @@ const realDeps = {
   env: process.env,
   stdin: () => (EARLY ? EARLY.raw : ctxLib.readStdin()),
   homeDir: () => require('os').homedir(),
+  now: () => new Date(),
   // Looked up at call time so a test that patches child_process.spawn sees the call.
   spawn: (file, args, options) => require('child_process').spawn(file, args, { windowsHide: true, ...options }),
 };

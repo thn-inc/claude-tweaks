@@ -95,6 +95,32 @@ test('writeTimingFile carries budget forward and leaves no temp file', () => {
   }
 });
 
+test('a rewrite after the close keeps the five keys', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-run-timing-'));
+  try {
+    const five = { testRuns: 2, testCoreSeconds: 1.5, testProcessStarts: null, unroutedTestCalls: 1, testBuilds: ['b'] };
+    fs.writeFileSync(path.join(dir, 'timing.json'), JSON.stringify({ phases: [], totals: { minutes: 1, ...five } }));
+    writeTimingFile(dir, { phases: [], totals: { minutes: 2 } });
+    const out = JSON.parse(fs.readFileSync(path.join(dir, 'timing.json'), 'utf8'));
+    assert.deepStrictEqual(out.totals, { minutes: 2, ...five });
+    writeTimingFile(dir, { phases: [], totals: { minutes: 3, testRuns: 9 } });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'timing.json'), 'utf8')).totals.testRuns, 9);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a timing.json that never held the five keys is rewritten without them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-run-timing-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'timing.json'), JSON.stringify({ phases: [], totals: { minutes: 1 } }));
+    writeTimingFile(dir, { phases: [], totals: { minutes: 2 } });
+    assert.equal(fs.readFileSync(path.join(dir, 'timing.json'), 'utf8'), JSON.stringify({ phases: [], totals: { minutes: 2 } }, null, 2) + '\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('writeTimingFile treats an unparseable existing timing.json as absent', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-run-timing-'));
   try {
