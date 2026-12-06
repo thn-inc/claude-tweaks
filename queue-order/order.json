@@ -1,16 +1,16 @@
 {
-  "computedAt": "2026-12-06T22:16:53.740Z",
+  "computedAt": "2026-12-06T23:46:28.961Z",
   "runId": null,
   "freshnessSignal": {
     "issues": [
       {
         "number": 6729,
-        "updatedAt": "2026-12-06T12:39:56Z",
+        "updatedAt": "2026-12-06T23:39:31Z",
         "state": "OPEN"
       },
       {
         "number": 6728,
-        "updatedAt": "2026-12-06T12:39:54Z",
+        "updatedAt": "2026-12-06T23:02:35Z",
         "state": "OPEN"
       },
       {
@@ -80,17 +80,12 @@
       },
       {
         "number": 5173,
-        "updatedAt": "2026-12-06T22:15:04Z",
+        "updatedAt": "2026-12-06T22:45:15Z",
         "state": "OPEN"
       },
       {
         "number": 5070,
         "updatedAt": "2026-11-15T15:09:46Z",
-        "state": "OPEN"
-      },
-      {
-        "number": 4990,
-        "updatedAt": "2026-12-06T22:15:32Z",
         "state": "OPEN"
       },
       {
@@ -129,13 +124,8 @@
         "state": "OPEN"
       },
       {
-        "number": 4741,
-        "updatedAt": "2026-12-06T22:11:43Z",
-        "state": "OPEN"
-      },
-      {
         "number": 4735,
-        "updatedAt": "2026-12-06T11:08:02Z",
+        "updatedAt": "2026-12-06T22:33:42Z",
         "state": "OPEN"
       },
       {
@@ -856,90 +846,6 @@
     ],
     [
       {
-        "body": "Surface: backend\nRisk-flags: public-contract\nRisk-flags-unconfirmed: true\n\n## Current State\n\n`plugin/bin/lib/verify/ci-source.js`'s `fetchCiVerdict` takes a CI-declared suite's verdict from the PR's CI job on HEAD. Under `pr-first` (`_shared/integration-model.md`) a run's PR is a draft until merge, and a project whose CI skips draft PRs never gets a CI verdict during the pipeline:\n\n- **The PR is a draft.** The declared job is skipped, `ci-source.js` returns `ci-job-skipped-on-draft` (#6607), and `verify.js` runs the suite on this machine. The stderr line (`verify.js:1204`, `CI could not answer check \"{check}\" (ci-job-skipped-on-draft) — running it on this machine`) names neither the PR nor what would produce the verdict. In thn-inc/dispatch, 10 of 11 `ci-job-not-found` CI runs between 2026-11-27 and 2026-12-04 were draft skips, each followed by a 6–10 minute local run of every suite, repeated in CI once the PR was marked ready (comment of 2026-12-04).\n- **The PR is ready, but the newest run at HEAD carries a draft payload.** Measured on thn-inc/dispatch#3414 (2026-12-06): commit `dc93f2f` pushed, `ready_for_review` at 21:00:25, then two `CI` `pull_request` runs created at 21:00:27. Run 47701125528 (the higher id, created from the push's draft-time payload) skipped every job and concluded `success`. Run 47701125113 (the ready run) was cancelled by the workflow's concurrency group. `verify.js` started at about 21:00:45 on the now-ready PR, read only the newest run by id (`ci-source.js`'s `list.sort((a, b) => Number(b.id) - Number(a.id))[0]`), and fell back on `ci-job-skipped` for `core`, `web` and `worker`. The suites then ran locally for 1,241 s on a Mac already at load ~100. A human re-ran 113, and every job passed in 3–7 minutes per shard.\n\n`_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source and `skills/test/ci-source.md` § CI that skips draft PRs call \"CI skips drafts\" plus a `ci` declaration a misconfiguration, and init's CI-workflow review reports it as `draft-skip-with-ci-source`. Projects run that shape anyway, because skipping drafts saves Actions minutes and the local suite is the expensive part.\n\nDecision (taken 2026-12-06 under delegated autonomy, following this record's own recommendation): marking a PR ready changes PR state, and in some projects that triggers merge automation, so it stays an opt-in. The parts that change no PR state become default behavior.\n\n## Deliverables\n\n1. **A skipped job never hides a real result at the same head (default).** `fetchCiVerdict` stops deciding on the newest run by id alone. While the newest pull-request run at HEAD has the declared job still queued or in progress, it keeps waiting as today. When that run's declared job was skipped (by name or through `matchesJobTemplate`), it takes the verdict from the newest other run of the same workflow at HEAD whose declared job concluded `success` or `failure`. Only when no run at HEAD ran the job does the skip decide the fallback, under the existing rules (`ci-job-skipped-on-draft`, `ciSkipped`'s not-needed verdict, `ci-job-skipped`).\n2. **A cancelled ready run gets its own reason (default).** The PR is not a draft. The run that skipped the job was created from a draft-time payload, and a pull-request run at HEAD created at or after the PR's last `ready_for_review` event concluded `cancelled`. In that case the fallback reason is `ci-ready-run-cancelled`, not `ci-job-skipped`. The report and the stderr line name the cancelled run's id and the command that re-runs it (`gh run rerun {id}`).\n3. **The draft is named (default).** For `ci-job-skipped-on-draft` and `ci-ready-run-cancelled`, the stderr fallback line and the `CI: {suite} — ran locally (…)` stdout line both name the PR and the remedy. Draft case: `PR #{n} is a draft and CI skips drafts — mark it ready (gh pr ready {n}) for a CI verdict, or declare \"draftPr\": \"mark-ready\"`. Cancelled-ready-run case: the run id and `gh run rerun {id}`. Under `localRuns: \"on-request\"`, `verify.js:330`'s no-verdict line carries the same text. `report.json`'s `ci` entry gains `prNumber` and `draft` (boolean, or `null` when unread) for the draft cases.\n4. **Opt-in `\"draftPr\": \"mark-ready\"`.** A new top-level key in `.claude-tweaks/verify-scope.json`, beside `localRuns` and `ciSkipped`. `declaration.js` validates it the same way as `ciSkipped`: the only value is `\"mark-ready\"`, the key is an error without a `ci` block, and the error text starts with `draftPr:`. The parsed declaration always carries `draftPr` (`null` when absent). Under the key:\n   - On a draft PR, `fetchCiVerdict` marks the PR ready (`gh pr ready {n}`) once per `verify.js` invocation, before waiting. It prints `CI: PR #{n} was a draft — marked it ready for a CI verdict (undo: gh pr ready {n} --undo)` on stdout and records `markedReady: true` on that suite's `ci` entry. It then waits only on pull-request runs created at or after the new ready event. A failed `gh pr ready` falls back on `ci-mark-ready-failed: …`, never on a skip reason.\n   - When the reason would be `ci-ready-run-cancelled`, it re-runs that run once per invocation (`gh run rerun {id}`) and waits for its new attempt within the remaining wait budget. The `ci` entry records `rerunOf: {id}`. A failed rerun falls back on `ci-rerun-failed: …`.\n   - Every other path is unchanged. Several suites declaring the same workflow share one mark-ready and one rerun (the `reuseCiVerdict` path, #6656).\n5. **Docs and init.** `skills/test/ci-source.md` gains rows for `ci-ready-run-cancelled`, `ci-mark-ready-failed` and `ci-rerun-failed`, a `draftPr` section, and a third shape in § CI that skips draft PRs: CI skips drafts, a `ci` declaration, and `\"draftPr\": \"mark-ready\"`. `_shared/ci-skips-drafts.md` § Coexistence lists the same third shape and states that the combination is a misconfiguration only without the key. `lib/init/ci-workflow-review.js` stops reporting `draft-skip-with-ci-source` when the declaration carries `draftPr`, and the finding's text names the key as a remedy. `init-verify-scope.js --apply` accepts `draftPr` (`APPLY_KEYS`, `declaration-apply.js`'s `CI_DEPENDENT_KEYS`/`KEY_VALUES`). The CLI offers it only when the review found `draft-skip-with-ci-source`, and never applies it without a yes.\n\n## Acceptance Criteria\n\n1. Fake runner, PR not a draft, two runs at HEAD: the higher-id run's declared job `skipped`, the lower-id run's job `success`. `fetchCiVerdict` returns `used: true`, exit 0, with `ci.runId` set to the lower id.\n2. As AC1, but the lower-id run's job is `failure`: `used: true`, exit 1, from the lower-id run.\n3. As AC1, but the lower-id run (created after the last ready event) concluded `cancelled`, and no `draftPr` is declared. `used: false`, fallback `ci-ready-run-cancelled`, and the fallback text carries the lower run's id. No `gh pr ready` or `gh run rerun` call is made (assert the runner's argv log).\n4. Draft PR, declared job skipped, no `draftPr`: fallback `ci-job-skipped-on-draft`, and the stderr line contains `PR #{n} is a draft` and `gh pr ready {n}`. The `ci` entry carries `prNumber` and `draft: true`.\n5. Draft PR with `draftPr: \"mark-ready\"`: the runner sees exactly one `gh pr ready {n}` call before the first runs read that can decide. A run created before the ready event never decides. A post-ready run whose job succeeds yields `used: true` with `markedReady: true`. Two suites on the same workflow produce one `gh pr ready` call between them.\n6. `draftPr: \"mark-ready\"` with AC3's runs: one `gh run rerun {id}` call, then the new attempt's `success` yields `used: true` with `rerunOf` set. A rerun call that throws yields `ci-rerun-failed: …`, and a `gh pr ready` that throws yields `ci-mark-ready-failed: …`.\n7. `declaration.js`: `\"draftPr\": \"mark-ready\"` with a `ci` block parses. Any other value, or the key without `ci`, is an error starting `draftPr:`. The parsed-key-set pin (#6626) includes `draftPr`.\n8. `ci-workflow-review.js`: a draft-skipping workflow plus a `ci` declaration reports `draft-skip-with-ci-source` without `draftPr`, and does not report it with `draftPr`. `init-verify-scope.js --apply draftPr` writes the key only next to a `ci` block (exit 1 and no write otherwise, like `ciSkipped`).\n9. Existing `tests/bin-lib/verify/ci-source.test.js` cases keep passing unchanged, apart from cases whose expected fallback text gains the new PR wording.\n10. Each new test fails when its production change is reverted (checked by reverting each change once).\n\n## Release Note\n\nTake a CI verdict for a pull request that sat in draft: a skipped job no longer hides a finished run at the same commit, the reason names the draft or the cancelled run, and the opt-in `\"draftPr\": \"mark-ready\"` marks the pull request ready, or re-runs its cancelled ready run, to get that verdict.\n\n## Technical Approach\n\nThe run choice in `fetchCiVerdict`'s polling loop changes from \"newest run by id\" to an ordered read of every `head_sha` run (already listed, `per_page=20`): the newest run decides while its job is pending. Once it concludes with the job skipped, the loop scans older runs for the newest completed non-skipped job, and only then classifies the skip. The `ready_for_review` timeline read already exists (`createdAfterLastReady`, the `issues/{n}/timeline` call). Reuse it for the cancelled-ready-run test and for the post-mark-ready run filter, rather than adding a second read.\n\n`gh pr ready` and `gh run rerun` go through the same injectable `runner` seam (gh-api-module-pattern skill), so the tests stay on the fake runner. The once-per-invocation guard for both side effects lives in `verify.js`, keyed by PR number and run id, and is passed into `fetchCiVerdict` the same way `ciSkipped` is. After a mark-ready, the remaining `waitSeconds` budget covers the new run's creation and completion. No extra grace window is added beyond the existing no-run grace.\n\n### Key Files\n\n- `plugin/bin/lib/verify/ci-source.js` — run choice across runs at HEAD, `ci-ready-run-cancelled`, draft wording, `draftPr` mark-ready and rerun\n- `plugin/bin/verify.js` — passes `draftPr` and the once-per-invocation guard; stderr, stdout and `localRuns` lines name the PR and remedy; `ci` entry fields `prNumber`, `draft`, `markedReady`, `rerunOf`\n- `plugin/bin/lib/verify/declaration.js` — `draftPr` validation and parsed key\n- `plugin/bin/lib/init/ci-workflow-review.js` — `draft-skip-with-ci-source` suppressed under `draftPr`, remedy text\n- `plugin/bin/init-verify-scope.js` — `--apply draftPr`, offer line\n- `plugin/bin/lib/init/declaration-apply.js` — `draftPr` in `CI_DEPENDENT_KEYS` and `KEY_VALUES`\n- `plugin/bin/lib/init/ci-source-proposal.js` — carries the declared `draftPr` value next to `localRuns`/`ciSkipped`\n- `plugin/skills/test/ci-source.md` — fallback rows, `draftPr` section, third shape\n- `plugin/skills/_shared/ci-skips-drafts.md` — Coexistence section's third shape\n- `plugin/skills/init/bootstrap/step-22-ci-workflow-review.md` — finding row notes the key\n- `plugin/skills/init/bootstrap/step-06-6-verify-scope.md` — the `draftPr` question after `ciSkipped`\n- `tests/bin-lib/verify/ci-source.test.js` — AC1–AC6\n- `tests/bin-lib/verify/declaration.test.js` — AC7\n- `tests/bin-lib/init/ci-workflow-review.test.js` — AC8\n- `docs/journeys/skip-ci-on-draft-prs-5153.md` — step 2's misconfiguration statement gains the opt-in shape\n\n## Gotchas\n\n- Marking ready is outward-facing: other tooling reads a draft as an in-flight run (dispatch's open-PR reads, `_shared/github-pr-scan.md`), and a repository can have auto-merge or review-request automation on `ready_for_review`. That is why it is opt-in, and why the stdout line prints the undo command. `_shared/pr-first-merge.md` Step 2 already reads `isDraft` before undrafting, so a PR verify marked ready earlier needs no change there.\n- The draft-payload run in the dispatch case had a *higher* id than the ready run, created in the same second. Never infer \"draft-time run\" from id or creation order alone. A run counts as the ready run only when it was created at or after the last `ready_for_review` event, and the draft-payload run in that case met that test too. So the cancelled-ready-run reason keys on \"a post-ready run was cancelled and another post-ready run skipped the job\", not on which run came first.\n- `runs/{id}/jobs` returns the latest attempt's jobs by default, so after a rerun the new attempt's jobs replace the cancelled ones under the same run id. Poll the same run id, and do not expect a new id.\n- `ci-job-skipped-on-draft` must stay a fallback even under `ciSkipped`: a draft-time skip is never a verdict (#6607).\n- `matchesJobTemplate` moves to a shared module in #6659. Whichever record builds second rebases its import.\n\n- `draftPr` is a top-level key on purpose: `declaration.js` rejects unknown keys inside a `ci` source but has no unknown-top-level-key check (its notes at lines 180 and 229), so an installed build older than this change ignores the key and keeps today's fallback. A key nested in the `ci` block would fail validation on those builds.\n- #6695 changes the same init files (`ci-source-proposal.js`, `declaration-apply.js`, `init-verify-scope.js`) for `ciSkipped`. Whichever record builds second rebases onto the other's `--apply` handling.\n\n**Related:** #6659 (shares the unexpanded matrix-name root and `ci-source.js`), #5153 (merge gate reads a draft-skipped CI), #5162 (init's CI workflow review), #6607 (merged: template match and `ci-job-skipped-on-draft`), #6695, #5135, #5466, #5511, #5888, #4601, #5133\n- Risk proof required: this record carries kept risk flags, so one plan step must contain, per slug, a line `Proof(<slug>): <text>` with a specific proof of at least 20 characters. Lines: `Proof(public-contract): …`.\n\n## Original request\n\nverify.js CI source: a draft PR reads as a missing or skipped CI job, so CI-sourced verification silently falls back to a local run under pr-first\n\n**Summary:** `bin/lib/verify/ci-source.js` has no draft-PR case. Under the `pr-first` integration model a run's PR stays a draft until merge time, and in a project whose CI deliberately skips its test jobs on draft PRs, every CI-sourced `verify.js --scope` run falls back to the local suite with a reason that never names the draft.\n\n**Kind:** Gap\n\n**Affected component:** `bin/lib/verify/ci-source.js` (`verify.js --scope` with a `ci` block, `skills/test/ci-source.md`), interacting with `_shared/integration-model.md`'s `pr-first` draft PR and `/claude-tweaks:review` Step 1.5's test gate.\n\n**Use case:**\nA private project runs claude-tweaks under `pr-first`, so `/claude-tweaks:flow` opens a draft PR at run start and pushes every phase to it. To save runner minutes, the project's CI workflow skips its lint, typecheck and test jobs while the PR is a draft. A first job decides `suite=false` on `pull_request.draft == true` and sets a pending commit status, and the workflow re-runs on `ready_for_review`. The project's local full suite takes hours under shared-database contention (one run took 3.8 h and ended on an environmental timeout), so a CI-sourced verdict is the only practical way to stamp HEAD.\n\nWhat happens today:\n1. While the PR is a draft, the declared job never runs. GitHub reports a matrix job that a job-level `if:` skips under its unexpanded name, so `ci-source.js` finds no job named as declared. It returns `ci-job-not-found` for a matrix job, or `ci-job-skipped` for a plain one, and `verify.js` runs the whole suite locally. Neither reason says the PR is a draft, or that marking it ready would produce the verdict.\n2. In the observed run, the test step ran only targeted files with `--no-stamp`. `/claude-tweaks:review` Step 1.5 then had to mark the PR ready by hand (`gh pr ready`) so CI would run the suites, and took the CI run as its verification source \"by knowingly deviating from the gate table\", because no runner stamp verified HEAD.\n\nWhat would help (any one of these):\n- A `pr-draft` fallback reason. `ci-source.js` already reads the PR (`repos/{owner}/{repo}/commits/{sha}/pulls`), and that object carries `draft`. Check it before waiting on the workflow, so the report says \"PR #N is a draft; CI skips drafts — mark it ready for a CI verdict\" instead of a misleading missing-job reason or a wait of up to `waitSeconds`.\n- An opt-in key on the `ci` block (for example `\"readyOnVerify\": true`) that lets `verify.js` mark the PR ready (`gh pr ready`) before waiting, for projects whose CI is draft-gated. Or document in `skills/test/ci-source.md` and `_shared/integration-model.md` that a draft-gated CI needs the PR marked ready before the test step's full-suite run, and have the pipeline do it.\n- Optionally, a declarable \"skipped means draft\" mapping, so a `skipped` or unexpanded matrix job on a draft is not read as a misconfigured `job` name.\n\n**Definition:** Needed — choose between a diagnostic-only fallback reason and an opt-in that changes PR state (marking ready can trigger merge automation in some projects, so it should not be the default).\n\n**Plugin version:** 6.164.0\n\n---\nFiled via /claude-tweaks:feedback.\n\n**Related:** #5153 (the merge gate reads a draft-skipped CI as green), #5162 (review an existing CI workflow at init: draft skips). This report is the verify-side gap: `ci-source.js` itself.\n\n",
-        "createdAt": "2026-11-11T05:38:16Z",
-        "labels": [
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyqXw",
-            "name": "ready",
-            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
-            "color": "2EA44F"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACry2oaA",
-            "name": "type:feature",
-            "description": "Type: new capability or enhancement",
-            "color": "FEF2C0"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
-            "name": "auto:build",
-            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
-            "color": "F9D0C4"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEquA",
-            "name": "auto:merge",
-            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
-            "color": "BFDADC"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsDgIWw",
-            "name": "size:high",
-            "description": "Scoring: large change — consider decomposition before building",
-            "color": "5319E7"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsXHcMQ",
-            "name": "priority:medium",
-            "description": "Priority: dispatch picks after priority:high",
-            "color": "0052CC"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsXMS4Q",
-            "name": "risk:medium",
-            "description": "Scoring: moderate blast radius — review before merge recommended",
-            "color": "FBCA04"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACszEEfQ",
-            "name": "ceremony:standard",
-            "description": "Ceremony: default depth — full review & wrap-up ceremony applies",
-            "color": "FEF2C0"
-          }
-        ],
-        "number": 5173,
-        "state": "OPEN",
-        "title": "verify.js CI source: a draft PR reads as a missing or skipped CI job, so CI-sourced verification silently falls back to a local run under pr-first",
-        "updatedAt": "2026-12-06T22:15:04Z",
-        "facets": {
-          "origin": null,
-          "risk": "medium",
-          "size": "high",
-          "ceremony": "standard",
-          "solutionUnjustified": false,
-          "breaking": false,
-          "needsDefinition": false,
-          "priority": "medium",
-          "stage": "ready",
-          "grants": {
-            "build": true,
-            "merge": true
-          },
-          "bot": {
-            "inProgress": false,
-            "blocked": false,
-            "parked": false
-          },
-          "acceptance": null,
-          "isParentIssue": false,
-          "notPlanned": false,
-          "shapedHeadless": false
-        }
-      }
-    ],
-    [
-      {
         "body": "Surface: infra\n\n**Related:** #4990, #4243, #4898\n\n## Current State\n\nClaude Code's worktree-isolation guard refuses Bash calls it cannot verify stay inside the worktree. That guard belongs to the harness, not a plugin hook. In a worktree-isolated `/claude-tweaks:test` QA run on plugin 6.160.0, it refused 13 story-step calls, and each one had to be retried in a plainer form. The refused shapes were:\n\n- a shell variable holding the screenshot directory, used as `playwright-cli … screenshot --filename=\"$SD/…\"`\n- `$PWD` inside `--filename`\n- a `for n in …; do playwright-cli … screenshot …; done` loop over step names\n- a `playwright-cli … | head -5` pipeline\n\n#4990 reports the same failure class from another worktree-isolated run (6.158.1, Windows Git Bash): 29 refusals, about 14 of them `mkdir -p <screenshot dir> && playwright-cli …`, plus `cd \"<worktree>\" && …` prefixes and a `PW() { … }` shell-function wrapper around the playwright-cli entry point. Each refusal is logged as a `wd-guard-refusal` event (`plugin/bin/lib/hooks/post-tool-use-failure.js:27`, reason `harness-worktree-isolation`), so a clean QA run reads as a noisy one in `friction-events.js`.\n\nThe QA prose steers agents toward these shapes:\n\n- Both dispatch templates in `plugin/skills/test/qa-prompts.md` (the structured prompt at line 98 and the legacy prompt at line 162) tell the agent to start every shell command with `cd \"{ABSOLUTE_WORKTREE_PATH}\" && ...`. That turns every step into a compound call.\n- `plugin/agents/qa-agent.md` gives the screenshot and trace directories as placeholders (`{SCREENSHOT_PATH}`, `{TRACES_BASE}`, lines 22-23 and 55-61). The `mkdir -p` calls and the per-step `screenshot --filename={SCREENSHOT_PATH}/<NN>_<step-name>.png` (line 140) say nothing about passing the substituted literal path rather than building it in a shell variable.\n- The failure-path trace relocation (\"move the freshly-written trace file (the most recently modified one there…)\", `qa-prompts.md:132`, `qa-agent.md` Section 6 Step 1) invites a `ls -t … | head -1` plus `mv` chain.\n- Neither file mentions the worktree shell constraint. `qa-prompts.md:9` already resolves `{SCREENSHOT_PATH}` and `{TRACES_BASE}` to absolute paths before substitution, so the literal paths are available. Nothing tells the agent to use them verbatim.\n\n`plugin/skills/_shared/scratch-worktree.md` §7 (\"Shell constraint\", line 235) is the plugin's canonical table of guard-refused shapes. Some of its rows contradict these observations. Its `for` / `while` loop row and its `|` pipeline row both read `passes`, last verified 2026-10-20 (#3340), and it has no row for a `playwright-cli` command carrying a runtime variable, `$PWD`, a loop, a pipe, or a shell-function wrapper. The §7 table itself notes that the guard's boundary moves between builds.\n\n## Deliverables\n\n1. In both dispatch templates in `plugin/skills/test/qa-prompts.md`, replace the `cd \"{ABSOLUTE_WORKTREE_PATH}\" && ...` instruction with a worktree shell rule. Each Bash call is one plain `playwright-cli` (or `mkdir`/`mv`) command. Use the literal absolute paths the prompt already substitutes for `{SCREENSHOT_PATH}` and `{TRACES_BASE}`. No shell variables, `$PWD`, loops, pipes, `&&`/`;` chains, or shell functions. The working-directory anchor stays as information (the absolute path), not as a `cd` prefix.\n2. Add the same rule to `plugin/agents/qa-agent.md` as one short section the Setup, step, and Failure Handling procedures cite. State explicitly that the screenshot `--filename` is the substituted literal `{SCREENSHOT_PATH}/<NN>_<step-name>.png`, written out in full per call, and that each `mkdir -p` is its own call.\n3. Rewrite the trace-relocation instruction (`qa-prompts.md:132` and the matching `qa-agent.md` Section 6 Step 1, plus the legacy template's line 180) as two plain calls: list the `.playwright-cli/traces/` directory in one call, then `mv` the chosen file to the literal `{TRACES_BASE}/{story.id}/…` path in a second call.\n4. Live-verify the shapes in a worktree-isolated session and record them in `plugin/skills/_shared/scratch-worktree.md` §7. Cover `playwright-cli` with a runtime-variable `--filename`, with `$PWD`, inside a `for` loop, piped into `head`, wrapped in a shell function, and chained after `mkdir -p`. Update the existing `for`-loop and pipeline rows if they no longer pass, with the verified date and this record's number.\n\n## Acceptance Criteria\n\n- `grep -n 'cd \"{ABSOLUTE_WORKTREE_PATH}\" &&' plugin/skills/test/qa-prompts.md` returns nothing.\n- Both QA dispatch templates and `plugin/agents/qa-agent.md` state the one-plain-command-per-call rule, naming variables, `$PWD`, loops, pipes, chains, and shell functions as excluded, and instructing literal absolute paths for screenshots and traces.\n- The trace-relocation instruction in both templates and the agent definition is two separate plain calls, with no pipe and no chain.\n- `scratch-worktree.md` §7 carries a row for each shape in Deliverable 4. Each row has a live-verified verdict, its refusal wording when refused, and a dated record reference. The existing `for`-loop and pipeline rows match what this build observed.\n- A worktree-isolated `/claude-tweaks:test qa` run against at least one story records zero `wd-guard-refusal` events with `actor` naming the QA agent. If no story suite is available, the build reports that this AC could not be exercised rather than marking it met.\n- `npm test` passes, including `tests/qa-prompts-step-origin.test.js`, `tests/subagent-contract-clauses.test.js`, and `tests/qa-report-writer-conformance.test.js`, which read these files.\n\n## Release Note\n\nQA story agents now run one plain command per shell call in a worktree session, so their screenshot and trace steps stop getting refused and retried.\n\n## Technical Approach\n\nThis is a prose change in two places, plus a measurement. The guard is part of Claude Code, so no plugin code can change what it accepts. The plugin's PreToolUse normalizer (`plugin/bin/lib/hooks/guard-rewrite.js`, described in `scratch-worktree.md` §7's closing paragraph) already rewrites five shapes, but a loop, a pipe, or a shell function is not one of them. So guidance in the prompt the agent actually reads is the fix.\n\nKeep the rule in the dispatch template itself. `qa-prompts.md`'s own contract (line 7) says each template is copied wholesale into the agent's prompt and the agent never sees sibling files, so a pointer to `scratch-worktree.md` would not reach it. State the rule once in each template and once in `qa-agent.md`, and do not restate the §7 table there.\n\nDo the §7 measurement from a worktree-isolated session, one shape per call, recording the guard's exact refusal wording.\n\n### Key Files\n\n- `plugin/skills/test/qa-prompts.md` — replace the `cd … &&` working-directory instruction in both templates with the one-plain-command rule; split the trace relocation into two calls\n- `plugin/agents/qa-agent.md` — add the worktree shell rule; literal-path screenshot and `mkdir` instructions; two-call trace relocation\n- `plugin/skills/_shared/scratch-worktree.md` — §7 rows for the `playwright-cli` shapes; re-verify the `for`-loop and pipeline rows\n\n## Gotchas\n\n- #4990 overlaps heavily. It reports the `mkdir -p … &&`, `cd … &&`, and shell-function shapes from the same QA layer, against the same two files. This record covers those QA-layer shapes so the two never edit `qa-prompts.md`/`qa-agent.md` in parallel. #4990's remaining scope (any non-QA `/test` procedure text, such as heredoc-driven file edits) should be narrowed to exclude what lands here.\n- #4243 carries the same constraint into `/build`'s SDD dispatch prompts. That is a different file set, and this record does not touch it.\n- Do not drop the working-directory anchor. The `cd` prefix existed so screenshots, traces, and git operations land in the right checkout (`qa-prompts.md:98`). Literal absolute paths keep that guarantee without the chain, but any relative path left in the templates (the `.claude-tweaks/auth-state/<vault-name>.json` `state-load` argument, `.playwright-cli/traces/`) then resolves against the agent's actual cwd. Make each one absolute, or confirm the agent's cwd is the worktree.\n- The §7 rows are \"last observed, not a guarantee\". The 2026-10-20 `passes` rows and this record's refusals may both be right for their builds. Record what this build observes, with a date. Never delete a row to make the table agree.\n- `qa-prompts.md:92` requires the two templates and `qa-agent.md` to stay in sync for the `REPORT_JSON` schema. This change does not touch that schema, but edit both templates the same way so they stay parallel.\n- Windows Git Bash (#4990's environment) may refuse a different set of shapes. Note the platform on each §7 row.\n\n## Original request\n\nqa-agent: story steps get refused in a worktree-isolated session when they use shell variables, loops or pipes\n\n**Related:** #4898\n\n**Summary:** QA story steps get refused in a worktree-isolated session when they use shell variables, loops or pipes.\n\n**Kind:** Gap\n\n**Affected component:** qa-agent\n\n**Use case:**\nDuring a `/claude-tweaks:test` QA run in a session isolated in a git worktree, 13 Bash calls for story steps were refused by Claude Code's worktree-isolation guard (\"Refusing to run it\"), and each step had to be retried in a plainer form. The refused calls had these shapes:\n\n- a shell variable holding the screenshot directory, then `playwright-cli ... screenshot --filename=\"$SD/...\"`\n- `$PWD` inside `--filename`\n- a `for n in ...; do playwright-cli ... screenshot ...; done` loop over step names\n- a `playwright-cli ... | head -5` pipeline\n\n`friction-events.js` logs each one as `wd-guard-refusal`, so a clean QA run reads as a noisy one, and every refusal costs a retry. The refusal comes from the harness guard, not a plugin hook, so the fix is guidance: say in the QA dispatch prompt and the qa-agent definition that a worktree-isolated session takes one plain `playwright-cli` command per Bash call, with literal absolute paths and no variables, loops or pipes, and spell out the screenshot path in the prompt so the agent has no reason to build it in the shell. `_shared/scratch-worktree.md` §7 is the natural home for the table row.\n\n**Definition:** Clear\n\n**Plugin version:** 6.160.0\n\n---\nFiled via /claude-tweaks:feedback.\n<!-- fingerprint: feedback-fd95b380 -->\n\n",
         "createdAt": "2026-11-02T05:57:28Z",
         "labels": [
@@ -1507,90 +1413,6 @@
           "grants": {
             "build": true,
             "merge": false
-          },
-          "bot": {
-            "inProgress": false,
-            "blocked": false,
-            "parked": false
-          },
-          "acceptance": null,
-          "isParentIssue": false,
-          "notPlanned": false,
-          "shapedHeadless": false
-        }
-      }
-    ],
-    [
-      {
-        "body": "**Related:** #4589\n\nOrigin: dispatch session 2026-10-31, #4589 plan review question 2 (reading B)\n\nDefer-reason: tangential\n\n## Current State\n\n`plugin/skills/dispatch/express-prompt.md` tells the dispatching session to \"Substitute `{issue}`, `{minted-run-dir}`, `{plugin-root}` and `{context-pack}`\" by hand. #4589 adds a `dispatch-prompt.js` CLI that renders `task-prompt.md`'s first, second and continuation prompts, but its Acceptance Criterion 1 was narrowed on 2026-10-31 (issuecomment-6521814313, question 2) to exclude the express-lane call, because `express-lane` resolves `false` in this repo.\n\n## Deliverables\n\n`dispatch-prompt.js` renders `express-prompt.md`'s express call (for example `--call express`) with the same placeholder resolution and failure behaviour #4589 gives `task-prompt.md`'s calls.\n\n`dispatch/SKILL.md`'s Express lane paragraph and `express-prompt.md` call the CLI instead of describing hand substitution.\n\n## Acceptance Criteria\n\nAn express-lane firing builds its Task prompt with one CLI call and no manual placeholder substitution.\n\nA non-zero CLI exit on the express call takes the same blocking path #4589 defines for the other calls.\n\nA test fails when an express-prompt placeholder is left unsubstituted.\n\n## Release Note\n\nNo user-visible change.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/bin/dispatch-prompt.js` — modify (express call)\n- `plugin/skills/dispatch/express-prompt.md` — modify\n- `plugin/skills/dispatch/SKILL.md` — modify (Express lane paragraph)\n\n_Filed by `capture` via specShapedBody._",
-        "createdAt": "2026-10-31T14:24:22Z",
-        "labels": [
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyqXw",
-            "name": "ready",
-            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
-            "color": "2EA44F"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyq1w",
-            "name": "risk:low",
-            "description": "Scoring: low blast radius — safe for autonomous build",
-            "color": "0E8A16"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyrJA",
-            "name": "size:low",
-            "description": "Scoring: small, agent-sized change",
-            "color": "D4C5F9"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACry2myw",
-            "name": "by:capture",
-            "description": "Origin: filed via /capture",
-            "color": "ededed"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACry2pJg",
-            "name": "type:task",
-            "description": "Type: maintenance, refactor, docs, or chore work",
-            "color": "ededed"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
-            "name": "auto:build",
-            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
-            "color": "F9D0C4"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEquA",
-            "name": "auto:merge",
-            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
-            "color": "BFDADC"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
-            "name": "priority:low",
-            "description": "Priority: dispatch picks last among prioritized records",
-            "color": "5319E7"
-          }
-        ],
-        "number": 4735,
-        "state": "OPEN",
-        "title": "Render the express-lane dispatch prompt from the dispatch-prompt CLI",
-        "updatedAt": "2026-12-06T11:08:02Z",
-        "facets": {
-          "origin": "capture",
-          "risk": "low",
-          "size": "low",
-          "ceremony": null,
-          "solutionUnjustified": false,
-          "breaking": false,
-          "needsDefinition": false,
-          "priority": "low",
-          "stage": "ready",
-          "grants": {
-            "build": true,
-            "merge": true
           },
           "bot": {
             "inProgress": false,
@@ -6274,96 +6096,6 @@
     ],
     [
       {
-        "body": "Surface: infra\n\n**Related:** #1426, #3900, #3902, #3903, #3904\n\n## Current State\n\nThe materiality-floor digest (#1426) promoted three below-floor findings in the `dispatch` area into this record. Checked against `origin/main` at shaping time (2026-10-24), all three appear already resolved by later work:\n\n1. **Open-PR exclusion report template not inlined** (`plugin/skills/dispatch/SKILL.md`, digest provenance `2026-08-27T180803-record-1224`). The asymmetry it described is gone. `SKILL.md` now delegates both the Blocked-exclusion report and the Open-PR exclusion report to sibling files (`blocked-exclusion-report.md`, `open-pr-exclusion-report.md`), each referenced the same way.\n2. **Undefined `$DISPATCH_OPEN_PR_EXCLUDED` in `queue-pull-script.md`** (digest provenance `2026-09-29T105522-dispatch-standalone`). The variable no longer appears in the file. The redirect to an undeclared path was fixed by #3024 (`b67d789af`).\n3. **`merge-verdict.js` `PASS_ACTION_RE` rejects a qualified reversibility tier** (digest provenance `2026-10-19T061314-record-2869`). `PASS_ACTION_RE` now accepts an optional parenthetical after the tier (`Reversibility: [a-z/]+(?: \\(…\\))?`), landed with #3870 (`c5f3a4a67`).\n\nWhat remains is closing the loop: confirm each resolution, record it, and mark the digest entries.\n\n## Deliverables\n\n1. Confirm each of the three items is resolved on the integration branch, citing the resolving commit or the current file state per item. Any item found still live is fixed in this record instead.\n2. Mark each of the three promoted digest entry lines in #1426 with `→ #3901`.\n3. Close this record with a comment listing each item's disposition (resolved by `{sha}`/`#{pr}`, or fixed here).\n\n## Acceptance Criteria\n\n- The closing comment names a disposition for all three items, each with a commit SHA, PR number, or `file:line` citation.\n- `grep -n DISPATCH_OPEN_PR_EXCLUDED plugin/skills/dispatch/queue-pull-script.md` returns nothing.\n- `PASS_ACTION_RE` in `plugin/bin/lib/dispatch/merge-verdict.js` matches an action line carrying `Reversibility: high (git revert).`, demonstrated by an existing test or a one-off `node -e` check quoted in the closing comment.\n- Each of the three digest entry lines in #1426 carries `→ #3901`.\n\n## Release Note\n\nCloses out three small dispatch findings that later fixes had already resolved.\n\n## Technical Approach\n\nThis is verification, not new code, unless the check in Deliverable 1 finds an item still live. Read the three cited locations on the integration branch, run the two mechanical checks above, then edit the #1426 digest entry lines and close this record. If an item turns out to still be live, fix it in the cited file with a regression test and note that in the closing comment.\n\n### Key Files\n\n- `plugin/skills/dispatch/SKILL.md` — item 1 (exclusion-report references)\n- `plugin/skills/dispatch/queue-pull-script.md` — item 2\n- `plugin/bin/lib/dispatch/merge-verdict.js` — item 3 (`PASS_ACTION_RE`)\n\n## Gotchas\n\n- Digest entry lines in #1426 are comments on the digest container. Edit the comment that holds each entry rather than posting new ones, matching how earlier promotions were marked.\n\n## Original request\n\ndispatch: resolve 3 accumulated below-floor digest findings\n\n## Current State\nThe materiality-floor digest (#1426) has accumulated 3 below-floor findings in the `dispatch` area. Each was too small to file on its own, but together they make a coherent unit of work.\n\n## Deliverables\n- SKILL.md's Open-PR-exclusion coverage relies on \"same convention... see queue-pull-notes.md\" rather than inlining the literal report template, unlike the sibling Blocked-exclusion report two sentences earlier which embeds its template directly in SKILL.md — `plugin/skills/dispatch/SKILL.md:104` — Defer-reason: genuinely-larger — 2026-08-27T180803-record-1224\n- queue-pull-script.md writes echo '[]' > \"$DISPATCH_OPEN_PR_EXCLUDED\" but that variable is never defined in the eval block (its per-reason file was consolidated into dispatch-exclusions.json in #1752), so every firing prints a spurious \"line 276: : No such file or directory\" to stderr — dead assignment to delete — plugin/skills/dispatch/queue-pull-script.md — Defer-reason: pre-existing-outside-diff — 2026-09-29T105522-dispatch-standalone\n- merge-verdict.js PASS_ACTION_RE expects a bare [a-z/]+ Reversibility tier; widen it when a merge-verdict writer starts passing a qualified one (auto-merge-short-circuit.md and settle-and-merge.md pass bare n/a today) — plugin/bin/lib/dispatch/merge-verdict.js — Defer-reason: blocked-dependency — 2026-10-19T061314-record-2869\n\n## Acceptance Criteria\n- Each Deliverable above is fixed, or explicitly ruled won't-fix with a one-line reason in the closing PR.\n- Each promoted digest entry line in #1426 carries `→ #{this record}`.\n",
-        "createdAt": "2026-10-21T20:50:26Z",
-        "labels": [
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyqXw",
-            "name": "ready",
-            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
-            "color": "2EA44F"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyq1w",
-            "name": "risk:low",
-            "description": "Scoring: low blast radius — safe for autonomous build",
-            "color": "0E8A16"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyrJA",
-            "name": "size:low",
-            "description": "Scoring: small, agent-sized change",
-            "color": "D4C5F9"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACry2pJg",
-            "name": "type:task",
-            "description": "Type: maintenance, refactor, docs, or chore work",
-            "color": "ededed"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
-            "name": "auto:build",
-            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
-            "color": "F9D0C4"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEquA",
-            "name": "auto:merge",
-            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
-            "color": "BFDADC"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
-            "name": "priority:low",
-            "description": "Priority: dispatch picks last among prioritized records",
-            "color": "5319E7"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACszED4w",
-            "name": "ceremony:fast-lane",
-            "description": "Ceremony: small/clean record — proportionately fewer review & wrap-up steps",
-            "color": "FEF2C0"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACxyFo1g",
-            "name": "shaped:headless",
-            "description": "Provenance: shaped by /specify's headless next unit — no human reviewed the spec body",
-            "color": "ededed"
-          }
-        ],
-        "number": 3901,
-        "state": "OPEN",
-        "title": "dispatch: resolve 3 accumulated below-floor digest findings",
-        "updatedAt": "2026-12-06T11:11:26Z",
-        "facets": {
-          "origin": null,
-          "risk": "low",
-          "size": "low",
-          "ceremony": "fast-lane",
-          "solutionUnjustified": false,
-          "breaking": false,
-          "needsDefinition": false,
-          "priority": "low",
-          "stage": "ready",
-          "grants": {
-            "build": true,
-            "merge": true
-          },
-          "bot": {
-            "inProgress": false,
-            "blocked": false,
-            "parked": false
-          },
-          "acceptance": null,
-          "isParentIssue": false,
-          "notPlanned": false,
-          "shapedHeadless": true
-        }
-      }
-    ],
-    [
-      {
         "body": "Surface: infra\n\nOrigin: reflect full from #3783\n**Related:** #205, #3783, #3740, #3508, #3706, #3721, #3905, #3936, #3946, #3963, #3973, #3974, #3975, #3976, #3977, #3979, #3982\n\n## Current State\n\n`plugin/skills/wrap-up/verification-brief-parent-gate.md` treats `$CLOSING_SUB_ISSUES` (the sub-issues a run is closing, which the parent gate counts as `CLOSED` while they are still open) as a prose contract. A table (around line 195) tells each sub-issue-side caller what to pass:\n\n| Caller | Set it passes |\n|---|---|\n| wrap-up Phase 4 execution | the one sub-issue this run is closing |\n| wrap-up auto-merge short-circuit | the one sub-issue this run is closing |\n| dispatch group auto-merge gate (`settle-and-merge.md`) | every member of the group (the merge carries one `Fixes #{issue}` per record) |\n| dispatch close-out step 3 (`close-out.md:77`) | the PR's `Fixes` record numbers |\n\nRuling #205 kept this as prose while three callers existed and set \"a fourth sub-issue-side caller\" as the revisit condition. #3783 (PR #3869) added the fourth (close-out step 3), and the file now defers the decision to this record. An omitted set defaults to `{the sub-issue in hand}`, so the silent-no-op mode is closed, but nothing checks a wrong non-empty set: a caller that passes the wrong records labels the wrong parent's gate.\n\nEvery row is a different description of one fact: the records the merge closes. Under `pr-first` that is the PR's `Fixes` lines, which GitHub reports as the PR's `closingIssuesReferences`. `plugin/bin/lib/reconcile/archive-merged.js` already reads that field (around line 320). Under `local-merge`/`current-branch` it is the wrap-up pack's `inputs.closingRecords` (`plugin/bin/lib/wrap-up/pack.js`'s `closingRecords`), the same set the carrier commit's `Fixes` lines are composed from.\n\n## Deliverables\n\n- [ ] Ruling recorded in `verification-brief-parent-gate.md`: `$CLOSING_SUB_ISSUES` is **derived, not passed**. A shared helper computes it from the merge's own closing references, and the per-caller table becomes a description of that derivation.\n- [ ] A `plugin/bin/` CLI (e.g. `closing-set.js`) returns the set as JSON: `--pr {n}` reads the PR's `closingIssuesReferences` (reusing `archive-merged.js`'s fetch shape); `--run {dir}` reads `wrap-up-pack.json`'s `inputs.closingRecords` for a run with no PR. An unreadable source exits non-zero with a reason and never prints `[]` as if nothing closes.\n- [ ] All four callers call it instead of composing the set by hand: wrap-up Phase 4 execution (`execution-and-verification.md`), the auto-merge short-circuit (`auto-merge-short-circuit.md`), dispatch's group gate (`settle-and-merge.md`), and dispatch close-out step 3 (`close-out.md`)\n- [ ] On a helper failure, keep today's default of `{the sub-issue in hand}`, and log the failure so the degraded set is visible\n- [ ] A gh-absent (MCP transport) path, per `.claude/skills/mcp-agent-fetch-node-compute`: the agent fetches the PR's closing references through MCP and the helper reads them from a JSON file\n\n## Acceptance Criteria\n\n- Unit tests: a PR whose body closes `#1` and `#2` yields `[1, 2]`; a `--run` dir whose pack lists `[7]` yields `[7]`; a failed PR read and a missing pack each exit non-zero with a reason and print no set\n- A conformance test asserts each of the four caller files invokes the helper and none composes `$CLOSING_SUB_ISSUES` by hand\n- `verification-brief-parent-gate.md` carries the new ruling, keeps the `{the sub-issue in hand}` default as the failure fallback, and no longer defers to this record\n- `npm test` passes\n\n## Release Note\n\nParent acceptance gates compute which sub-issues a merge closes the same way at every merge site.\n\n## Technical Approach\n\nThe original question was a helper versus prose with a new revisit condition. The trade-off it named, a helper \"adds a code path every caller threads through\" while \"prose leaves a wrong non-empty set uncaught\", only favors prose if the helper merely takes what the caller hands it. A helper that **derives** the set from the merge's own closing references removes the wrong-value risk entirely: the set equals what GitHub (or the carrier commit) will close, which is the definition the table was approximating. That is what makes the threading cost worth paying, and it also covers a fifth caller by construction instead of by a table row it might misread.\n\n### Key Files\n\n- `plugin/bin/closing-set.js` — new CLI\n- `plugin/bin/lib/wrap-up/closing-set.js` (or a sibling module) — derivation with an injectable runner\n- `plugin/bin/lib/reconcile/archive-merged.js` — existing `closingIssuesReferences` read to reuse or extract\n- `plugin/bin/lib/wrap-up/pack.js` — `closingRecords` (local-merge source)\n- `plugin/skills/wrap-up/verification-brief-parent-gate.md` — ruling and table\n- `plugin/skills/wrap-up/execution-and-verification.md` — Acceptance labeling bullet\n- `plugin/skills/wrap-up/auto-merge-short-circuit.md` — its `$CLOSING_SUB_ISSUES` line (around line 110)\n- `plugin/skills/dispatch/settle-and-merge.md` — group gate\n- `plugin/skills/dispatch/close-out.md` — step 3\n- `docs/plugin-structure.md` — list the new CLI\n\n## Gotchas\n\n- The group gate labels **before** the merge lands, so `closingIssuesReferences` must be read from the open PR's body, not from a merged-PR event; confirm it is populated on an open draft PR whose body carries `Fixes #N` lines.\n- `closingIssuesReferences` only lists same-repo issues linked by a closing keyword. A record the PR fixes without the keyword is not in the set, so that case keeps today's behavior: the gate sees it as still open.\n- If extracting the shared read from `archive-merged.js`, follow `.claude/skills/shared-contract-extraction`'s migration discipline so reconcile's behavior is unchanged.\n\n## Original request\n\nDecide #205 revisit — shared helper for CLOSING_SUB_ISSUES now that four callers pass it\n\nOrigin: reflect full from #3783\n\nDefer-reason: tangential\n\n## Current State\n\n`plugin/skills/wrap-up/verification-brief-parent-gate.md` keeps `$CLOSING_SUB_ISSUES` (the sub-issues a run is closing, read by the Self-inclusion rule) as a prose contract: each sub-issue-side caller reads the table there and passes its own set. Ruling #205 kept it prose while three callers existed and said to revisit it as a real code change once a fourth caller was added.\n\n#3783 (PR #3869) added that fourth caller: `dispatch/close-out.md` step 3 now runs `_shared/pr-first-merge.md` Step 1 with `CLOSING_SUB_ISSUES` = the PR's `Fixes` records when a parked PR's labeling never landed. The parent-gate file now records that the condition is met and defers the decision to this record.\n\nNothing checks the value a caller passes: a wrong non-empty set labels the wrong records, which the default-to-the-sub-issue-in-hand rule does not catch.\n\n## Deliverables\n\n- A decision, recorded in `verification-brief-parent-gate.md`, on whether the closing set moves into a shared helper (for example a function that derives it from a PR's `Fixes` lines or a dispatch group) or stays a prose table.\n- If a helper: every sub-issue-side caller (wrap-up Phase 4 execution, the auto-merge short-circuit, dispatch's group gate, dispatch close-out step 3) calls it, and a test pins each caller's use.\n- If prose: the ruling states the new revisit condition.\n\n## Open Question\n\nShould `$CLOSING_SUB_ISSUES` become a shared helper now that four callers pass it, or stay a prose table with a new revisit condition? A helper adds a code path every caller threads through; prose leaves a wrong non-empty set uncaught.\n\n## Release Note\n\nParent acceptance gates compute which sub-issues a merge closes the same way at every merge site.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/skills/wrap-up/verification-brief-parent-gate.md` — record the #205 revisit decision\n- `plugin/skills/dispatch/close-out.md` — fourth caller passing CLOSING_SUB_ISSUES\n\n_Filed by `reflect` via specShapedBody._\n",
         "createdAt": "2026-10-21T08:00:25Z",
         "labels": [
@@ -6688,102 +6420,6 @@
     ],
     [
       {
-        "body": "Surface: backend\n\n## Current State\n\n`plugin/bin/write-run-artifact.js` accepts only `sdd-dispatch-sample.txt`, `sdd-final-review.md` and `review-findings.json`. In a worktree-isolated `/flow` run, direct writes into the shared run dir are refused, so run files have to go through the plugin's writers.\n\nIn the reported run, two artifacts had nowhere to go: the captured output of an env-guarded integration test, which an acceptance criterion required pasting into the PR description, and a revised PR spec summary. Both went to the session temp dir, and their paths were threaded by hand through a context-cap handoff and into wrap-up. A resumed session without those paths would not find them.\n\n## Deliverables\n\n1. A run can store other named evidence inside its run dir through a sanctioned writer, so it survives a handoff and travels with the run at archival.\n2. Tests cover an accepted name and each rejected name shape.\n\n## Acceptance Criteria\n\n1. An artifact outside the three existing names can be written through the CLI and read back from inside the run dir.\n2. A name containing a path separator or `..` is refused, and nothing is written.\n3. The three existing names keep their current locations.\n4. Archiving a run keeps the new artifacts.\n5. `npm test` passes.\n\n## Release Note\n\nLet a pipeline run keep extra evidence files in its run directory so they survive a context handoff.\n\n## Technical Approach\n\nThe report proposes a fixed `artifacts/` subdirectory with the existing name validation, since archival already moves the whole run dir.\n\n### Key Files\n\n- `plugin/bin/write-run-artifact.js` — the CLI and its documented names\n- `plugin/bin/lib/run-artifact/write.js` — `ARTIFACT_NAMES`, the allowlist\n- `plugin/skills/_shared/pipeline-run-dir.md` — documents the run-dir layout\n\n## Gotchas\n\n- The allowlist may exist on purpose, so consumers that read these three names by path must not start treating any file under the run dir as trusted. Read the file's header before loosening it.\n\n## Original request\n\nwrite-run-artifact.js: only three artifact names allowed, so other run evidence ends up outside the run dir\n\n**Summary:** `write-run-artifact.js` accepts only three artifact names, so other run evidence a later step needs ends up outside the run dir.\n\n**Kind:** Gap\n\n**Affected component:** `bin/write-run-artifact.js`\n\n**Use case:**\n\nIn a worktree-isolated `/flow` run, direct writes into the shared run dir are refused, so run files have to go through the plugin's writers. `write-run-artifact.js` accepts only `sdd-dispatch-sample.txt`, `sdd-final-review.md` and `review-findings.json`. Two other artifacts that later steps needed had nowhere to go:\n\n- the captured output of an env-guarded integration test, which a spec acceptance criterion requires pasting into the PR description;\n- a revised PR spec summary.\n\nBoth went to the session temp dir, and their paths had to be threaded by hand through a context-cap handoff to a fresh agent and then into wrap-up. A resumed session, or the handoff agent without those hand-threaded paths, would not find them.\n\n**Proposed change:** Let `write-run-artifact.js` write any file under a fixed `artifacts/` subdirectory of the run dir. Keep the name validation (no path separators or `..`), and keep the three named artifacts where they are. Wrap-up's archival already moves the whole run dir, so the evidence would travel with the run.\n\n**Cost observed:** A few extra tool calls and hand-threaded paths across one handoff. The risk is a lost acceptance-criterion artifact after a session ends.\n\n**Definition:** Clear\n\n**Plugin version:** 6.156.3\n\n---\nFiled via /claude-tweaks:feedback.\n<!-- fingerprint: feedback-e04e11d3 -->\n",
-        "createdAt": "2026-10-31T08:46:25Z",
-        "labels": [
-          {
-            "id": "LA_kwDORUwzVM8AAAACYw9-KA",
-            "name": "enhancement",
-            "description": "New feature or request",
-            "color": "a2eeef"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyqXw",
-            "name": "ready",
-            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
-            "color": "2EA44F"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyq1w",
-            "name": "risk:low",
-            "description": "Scoring: low blast radius — safe for autonomous build",
-            "color": "0E8A16"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyrJA",
-            "name": "size:low",
-            "description": "Scoring: small, agent-sized change",
-            "color": "D4C5F9"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACry2oaA",
-            "name": "type:feature",
-            "description": "Type: new capability or enhancement",
-            "color": "FEF2C0"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
-            "name": "auto:build",
-            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
-            "color": "F9D0C4"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEquA",
-            "name": "auto:merge",
-            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
-            "color": "BFDADC"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
-            "name": "priority:low",
-            "description": "Priority: dispatch picks last among prioritized records",
-            "color": "5319E7"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACszED4w",
-            "name": "ceremony:fast-lane",
-            "description": "Ceremony: small/clean record — proportionately fewer review & wrap-up steps",
-            "color": "FEF2C0"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACxyFo1g",
-            "name": "shaped:headless",
-            "description": "Provenance: shaped by /specify's headless next unit — no human reviewed the spec body",
-            "color": "ededed"
-          }
-        ],
-        "number": 4671,
-        "state": "OPEN",
-        "title": "write-run-artifact.js: only three artifact names allowed, so other run evidence ends up outside the run dir",
-        "updatedAt": "2026-12-06T11:08:24Z",
-        "facets": {
-          "origin": null,
-          "risk": "low",
-          "size": "low",
-          "ceremony": "fast-lane",
-          "solutionUnjustified": false,
-          "breaking": false,
-          "needsDefinition": false,
-          "priority": "low",
-          "stage": "ready",
-          "grants": {
-            "build": true,
-            "merge": true
-          },
-          "bot": {
-            "inProgress": false,
-            "blocked": false,
-            "parked": false
-          },
-          "acceptance": null,
-          "isParentIssue": false,
-          "notPlanned": false,
-          "shapedHeadless": true
-        }
-      }
-    ],
-    [
-      {
         "body": "Surface: infra\n\n**Related:** #4271, #2724, #2767, #3977, #4102, #4355\n\n## Current State\n\n`plugin/bin/check-staged-stack.js` is the stacked staging-time gate in `_shared/staged-patch.md`. It checks each `staged/` patch in a throwaway scratch repo through `plugin/bin/lib/staged-patch/stack-check.js`. `withScratch` runs `git init` (`stack-check.js:109`) and copies the worktree's files into it byte-for-byte (`:112`). The three-way path does the same at `:262-274`. Every scratch git call runs under `gitEnv()` (`:27-28`), which sets `GIT_CONFIG_NOSYSTEM=1` and points `GIT_CONFIG_GLOBAL` at the null device. #3997 tightened that isolation against environment-carried config.\n\nOn Git for Windows, the default system config (`<Git install>/etc/gitconfig`) sets `core.autocrlf=true`, so tracked files are checked out with CRLF. A review patch made by `git diff` has LF context. In the worktree, `git apply --check` succeeds because git normalizes the CRLF working copy on read. In the scratch repo there is no `core.autocrlf`, so `git apply` compares LF context against raw CRLF bytes and fails.\n\nObserved on 6.156.1 (Windows): `/claude-tweaks:review`'s medium Test Quality fix failed the stacked gate with exit 2 (\"patch failed … CRLF working copy vs LF patch\"), while a solo `git apply --check` in the worktree passed. The patch stayed unstacked and unapplied until the Review Console. Diagnosing it by hand cost a review step. Every LF patch on such a checkout is affected.\n\n## Deliverables\n\n1. Make the scratch repo see the same line-ending semantics as the worktree. Resolve the worktree's effective `core.autocrlf` and `core.eol` (`git -C <worktree> config --get …`, which reads system/global/local), then pass them to the scratch's git calls as `-c` overrides. Copy every `.gitattributes` file in the patch's path set (root and each touched directory) into the scratch along with the files. `gitEnv()` keeps disabling system/global config wholesale, so #3997's isolation still holds and only these named line-ending settings cross over, explicitly.\n2. Apply the same settings to the three-way merge path (`:262-274`) so it does not reintroduce a CRLF/LF mismatch there.\n\n## Acceptance Criteria\n\n- With `core.autocrlf=true` set for the worktree and a CRLF working copy, an LF `git diff` patch that `git apply --check` accepts in the worktree also passes `check-staged-stack.js`.\n- A patch that genuinely conflicts still fails with the same message as today.\n- With `core.autocrlf` unset (macOS/Linux default), scratch behavior is unchanged.\n- An environment-injected config (the #3997 case, e.g. `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0` carrying an unrelated setting) still does not reach the scratch repo.\n- Tests in `tests/bin-lib/staged-patch/stack-check.test.js` cover the CRLF case by setting `core.autocrlf=true` in a fixture repo's local config and writing CRLF files, so they run on every platform.\n\n## Release Note\n\nThe staged-fix check no longer reports false conflicts on Windows checkouts that use CRLF line endings.\n\n## Technical Approach\n\nThe reporter suggested two fixes: honour the worktree's line-ending config in the scratch, or seed the scratch from index blobs (`git show :path`). Index blobs are rejected because the stacked check has to see the worktree's actual state, including edits the run has not committed. A blob seed would test patches against the wrong base. Forwarding the resolved values with `-c` keeps the scratch hermetic for everything else.\n\n### Key Files\n\n- `plugin/bin/lib/staged-patch/stack-check.js` — resolve and forward line-ending config; copy `.gitattributes`\n- `plugin/bin/check-staged-stack.js` — CLI wrapper; no contract change expected\n- `tests/bin-lib/staged-patch/stack-check.test.js` — CRLF fixture case and the #3997 isolation case\n- `plugin/skills/_shared/staged-patch.md` — reference: the stacked gate's contract\n\n## Gotchas\n\n- A `git config --get` miss exits 1. Treat it as \"unset\", not as an error.\n- `core.safecrlf` can turn the conversion into a hard failure. Do not forward it; the gate checks applicability, not line-ending policy.\n- Validate on Windows CI as well as locally: `-c core.autocrlf=true` on macOS behaves the same for `git apply`, but the system-config source exists only on Git for Windows.\n\n## Original request\n\ncheck-staged-stack: false conflict for every LF patch on a Git for Windows checkout with core.autocrlf=true\n\n**Summary:** The stacked staged-patch check copies CRLF working-tree files into a scratch repo with system git config disabled, so a correct LF patch reports a conflict on Windows.\n\n**Kind:** Defect\n\n**Affected component:** `bin/check-staged-stack.js` / `bin/lib/staged-patch/stack-check.js` (the review routing's stacked staging-time gate, `_shared/staged-patch.md`)\n\n**Cost this session:** /review's medium Test Quality fix could not pass its staging gate. The check exited 2 with \"patch failed … CRLF working copy vs LF patch\", although a solo `git apply --check` in the worktree passed. The controller kept the patch unstacked, so it remains unapplied on the branch until the Review Console runs. Diagnosing it by hand cost one extra review step.\n\n**Repro steps:**\n1. On Windows, use Git for Windows with its default system config (`core.autocrlf=true` in `<Git install>/etc/gitconfig`), so tracked files are checked out with CRLF line endings.\n2. In a /flow run, stage a review patch produced by `git diff` (LF line endings in the patch body) against one of those files.\n3. Run the stacked staging-time check (`check-staged-stack.js`) over the run's `staged/` dir.\n\n**Expected vs. actual:**\nExpected: the stacked check agrees with `git apply --check` run in the worktree itself, which applies cleanly because git converts the CRLF working copy on read.\nActual: the check reports the patch as failing to apply. `withScratch` copies the worktree files byte-for-byte into a fresh `git init` scratch repo. `gitEnv()` sets `GIT_CONFIG_NOSYSTEM=1` and points `GIT_CONFIG_GLOBAL` at the null device, so the scratch repo has no `core.autocrlf`. `git apply` then compares LF patch context against CRLF bytes and fails.\n\n**Suggested direction:** Normalize line endings when seeding the scratch repo, for example by running `git -c core.autocrlf=true` (or the worktree's own resolved `core.autocrlf`/`core.eol` and `.gitattributes`) inside the scratch. Alternatively, write the scratch copies from `git show :path` (index blobs) instead of raw working-tree bytes. #3997 tightened the same `gitEnv()` isolation against environment-carried config. This is the opposite side of that change: the isolation also drops the one system setting that changes what the working tree contains.\n\n**Definition:** Clear\n\n**Plugin version:** 6.156.1\n\n---\nFiled via /claude-tweaks:feedback.\n<!-- fingerprint: feedback-c691611c -->\n\n",
         "createdAt": "2026-10-28T06:56:57Z",
         "labels": [
@@ -6879,6 +6515,94 @@
       }
     ],
     [
+      {
+        "body": "Surface: infra\n\n**Related:** #1426, #3900, #3902, #3903, #3904\n\n## Current State\n\nThe materiality-floor digest (#1426) promoted three below-floor findings in the `dispatch` area into this record. Checked against `origin/main` at shaping time (2026-10-24), all three appear already resolved by later work:\n\n1. **Open-PR exclusion report template not inlined** (`plugin/skills/dispatch/SKILL.md`, digest provenance `2026-08-27T180803-record-1224`). The asymmetry it described is gone. `SKILL.md` now delegates both the Blocked-exclusion report and the Open-PR exclusion report to sibling files (`blocked-exclusion-report.md`, `open-pr-exclusion-report.md`), each referenced the same way.\n2. **Undefined `$DISPATCH_OPEN_PR_EXCLUDED` in `queue-pull-script.md`** (digest provenance `2026-09-29T105522-dispatch-standalone`). The variable no longer appears in the file. The redirect to an undeclared path was fixed by #3024 (`b67d789af`).\n3. **`merge-verdict.js` `PASS_ACTION_RE` rejects a qualified reversibility tier** (digest provenance `2026-10-19T061314-record-2869`). `PASS_ACTION_RE` now accepts an optional parenthetical after the tier (`Reversibility: [a-z/]+(?: \\(…\\))?`), landed with #3870 (`c5f3a4a67`).\n\nWhat remains is closing the loop: confirm each resolution, record it, and mark the digest entries.\n\n## Deliverables\n\n1. Confirm each of the three items is resolved on the integration branch, citing the resolving commit or the current file state per item. Any item found still live is fixed in this record instead.\n2. Mark each of the three promoted digest entry lines in #1426 with `→ #3901`.\n3. Close this record with a comment listing each item's disposition (resolved by `{sha}`/`#{pr}`, or fixed here).\n\n## Acceptance Criteria\n\n- The closing comment names a disposition for all three items, each with a commit SHA, PR number, or `file:line` citation.\n- `grep -n DISPATCH_OPEN_PR_EXCLUDED plugin/skills/dispatch/queue-pull-script.md` returns nothing.\n- `PASS_ACTION_RE` in `plugin/bin/lib/dispatch/merge-verdict.js` matches an action line carrying `Reversibility: high (git revert).`, demonstrated by an existing test or a one-off `node -e` check quoted in the closing comment.\n- Each of the three digest entry lines in #1426 carries `→ #3901`.\n\n## Release Note\n\nCloses out three small dispatch findings that later fixes had already resolved.\n\n## Technical Approach\n\nThis is verification, not new code, unless the check in Deliverable 1 finds an item still live. Read the three cited locations on the integration branch, run the two mechanical checks above, then edit the #1426 digest entry lines and close this record. If an item turns out to still be live, fix it in the cited file with a regression test and note that in the closing comment.\n\n### Key Files\n\n- `plugin/skills/dispatch/SKILL.md` — item 1 (exclusion-report references)\n- `plugin/skills/dispatch/queue-pull-script.md` — item 2\n- `plugin/bin/lib/dispatch/merge-verdict.js` — item 3 (`PASS_ACTION_RE`)\n\n## Gotchas\n\n- Digest entry lines in #1426 are comments on the digest container. Edit the comment that holds each entry rather than posting new ones, matching how earlier promotions were marked.\n\n## Original request\n\ndispatch: resolve 3 accumulated below-floor digest findings\n\n## Current State\nThe materiality-floor digest (#1426) has accumulated 3 below-floor findings in the `dispatch` area. Each was too small to file on its own, but together they make a coherent unit of work.\n\n## Deliverables\n- SKILL.md's Open-PR-exclusion coverage relies on \"same convention... see queue-pull-notes.md\" rather than inlining the literal report template, unlike the sibling Blocked-exclusion report two sentences earlier which embeds its template directly in SKILL.md — `plugin/skills/dispatch/SKILL.md:104` — Defer-reason: genuinely-larger — 2026-08-27T180803-record-1224\n- queue-pull-script.md writes echo '[]' > \"$DISPATCH_OPEN_PR_EXCLUDED\" but that variable is never defined in the eval block (its per-reason file was consolidated into dispatch-exclusions.json in #1752), so every firing prints a spurious \"line 276: : No such file or directory\" to stderr — dead assignment to delete — plugin/skills/dispatch/queue-pull-script.md — Defer-reason: pre-existing-outside-diff — 2026-09-29T105522-dispatch-standalone\n- merge-verdict.js PASS_ACTION_RE expects a bare [a-z/]+ Reversibility tier; widen it when a merge-verdict writer starts passing a qualified one (auto-merge-short-circuit.md and settle-and-merge.md pass bare n/a today) — plugin/bin/lib/dispatch/merge-verdict.js — Defer-reason: blocked-dependency — 2026-10-19T061314-record-2869\n\n## Acceptance Criteria\n- Each Deliverable above is fixed, or explicitly ruled won't-fix with a one-line reason in the closing PR.\n- Each promoted digest entry line in #1426 carries `→ #{this record}`.\n",
+        "createdAt": "2026-10-21T20:50:26Z",
+        "labels": [
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyqXw",
+            "name": "ready",
+            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
+            "color": "2EA44F"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyq1w",
+            "name": "risk:low",
+            "description": "Scoring: low blast radius — safe for autonomous build",
+            "color": "0E8A16"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyrJA",
+            "name": "size:low",
+            "description": "Scoring: small, agent-sized change",
+            "color": "D4C5F9"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2pJg",
+            "name": "type:task",
+            "description": "Type: maintenance, refactor, docs, or chore work",
+            "color": "ededed"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
+            "name": "auto:build",
+            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
+            "color": "F9D0C4"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEquA",
+            "name": "auto:merge",
+            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
+            "color": "BFDADC"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
+            "name": "priority:low",
+            "description": "Priority: dispatch picks last among prioritized records",
+            "color": "5319E7"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACszED4w",
+            "name": "ceremony:fast-lane",
+            "description": "Ceremony: small/clean record — proportionately fewer review & wrap-up steps",
+            "color": "FEF2C0"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACxyFo1g",
+            "name": "shaped:headless",
+            "description": "Provenance: shaped by /specify's headless next unit — no human reviewed the spec body",
+            "color": "ededed"
+          }
+        ],
+        "number": 3901,
+        "state": "OPEN",
+        "title": "dispatch: resolve 3 accumulated below-floor digest findings",
+        "updatedAt": "2026-12-06T11:11:26Z",
+        "facets": {
+          "origin": null,
+          "risk": "low",
+          "size": "low",
+          "ceremony": "fast-lane",
+          "solutionUnjustified": false,
+          "breaking": false,
+          "needsDefinition": false,
+          "priority": "low",
+          "stage": "ready",
+          "grants": {
+            "build": true,
+            "merge": true
+          },
+          "bot": {
+            "inProgress": false,
+            "blocked": false,
+            "parked": false
+          },
+          "acceptance": null,
+          "isParentIssue": false,
+          "notPlanned": false,
+          "shapedHeadless": true
+        }
+      },
       {
         "body": "Surface: terminal\n\nOrigin: ledger resolve gate from #4184\n\nDefer-reason: needs-human-decision\n\n**Related:** #4184, #3082\n\n## Current State\n\n`plugin/skills/stories/refine.md` step 5a opens and re-navigates each sampled story at its `resolved_url` (#4184), so a stale `story.url` origin no longer fails validation. Steps inside the story are a different matter.\n\nStep 5a.d runs a locator check on every step, then acts with `click`, `fill`, `check` or `hover`. It lists no `navigate` action, and `plugin/skills/stories/SKILL.md:60` says a `navigate` step takes no locator. Read as written, a valid story with a `navigate` step records `locator_unresolved` and goes into FAILURES. It then either gets \"corrected\" in step 5b or is tagged `needs-review`. This comes from reading the prose; no refine run has been observed doing it.\n\n`plugin/skills/test/qa-prompts.md` already defines how `/test qa` resolves `navigate` URLs, under **Resolve every `navigate` step's URL the same way**. Its rules include skipping a story as `unresolved-secondary-origin` when a worktree run meets another loopback origin. Refine has no equivalent, so the same story can be skipped by `/test qa` and fail in refine.\n\n**Decision (human-approved 2026-10-30):**\n\n- Refine executes `navigate` steps, using `qa-prompts.md`'s URL rules. Skipping them would leave later steps on the wrong page, where they fail anyway.\n- A story `qa-prompts.md` would skip as `unresolved-secondary-origin` counts as **not validated**, neither a pass nor a fail. The skip says the worktree cannot reach that server; it says nothing about the story. The accepted cost is that such a story can keep a stale `needs-review` tag until it is validated from the primary checkout, or until #3082 ships secondary-server resolution.\n\n## Deliverables\n\n1. `refine.md` step 2 applies `qa-prompts.md`'s **Resolve every `navigate` step's URL the same way** rules to each selected story, citing that section by name and not restating its rules. `APP_URL` is the run's value that step 2 already defines.\n2. `refine.md` step 5a.d gives `navigate` its own branch: no locator check, `playwright-cli -s=<story-id> goto <resolved target>`, then a fresh snapshot. A failed `goto` records `{ storyId, stepIndex, issue: \"action_failed\", action, error }`. A `verify` on the step is evaluated as for other steps.\n3. A story `qa-prompts.md` classifies as `unresolved-secondary-origin` is not validated. Refine opens no session for it, and it adds nothing to FAILURES. It gets no step 5b correction and no `needs-review` tag, and step 7a does not clear a tag it already carries.\n4. Refine logs one line naming the count and story ids of skipped stories, e.g. `Refinement: {N} stories not validated (unresolved-secondary-origin): {ids}`. The \"All {N} sampled stories validated\" line counts only stories actually validated.\n5. Extend `tests/stories-refine-resolved-url.test.js` to pin this wording, adding each new assertion to its revert-to-red table.\n\n## Acceptance Criteria\n\n1. Refine's 5a section cites `qa-prompts.md`'s `navigate` rules by the section's name and does not restate its classification.\n2. 5a.d states that a `navigate` step takes no locator check and runs `goto` at the resolved target.\n3. The section states that an `unresolved-secondary-origin` story is not validated, stays out of FAILURES and gets no `needs-review` tag.\n4. Step 7a states that a story not validated keeps its existing `needs-review` tag.\n5. The refinement log wording names the skip count and reason.\n6. Each new assertion goes red when its prose is removed, matched by its own message, in the existing table. The table's coverage check still passes.\n7. `npm test` passes.\n\n## Release Note\n\n`/claude-tweaks:stories` refine now follows navigation steps in multi-page stories, and stops marking a story as failed when a worktree can't reach its secondary server.\n\n## Technical Approach\n\nThis is a prose change in one skill sub-file plus its pin test. `refine.md` cites `qa-prompts.md` rather than copying it, the same way step 2 already handles `story.url`, so the two cannot drift.\n\n### Key Files\n\n- `plugin/skills/stories/refine.md` — steps 2, 5a.d, 5b's log line and 7a\n- `tests/stories-refine-resolved-url.test.js` — new assertions and table rows\n- `plugin/skills/test/qa-prompts.md` — read only: the rules cited\n- `plugin/skills/stories/SKILL.md` — read only: line 60's `navigate` shape\n\n## Gotchas\n\n- `qa-prompts.md` covers `navigate` steps in `setup.steps`, `story.steps` and `teardown.steps`. The skip classification follows that scope, even though refine's 5a.d does not currently run setup or teardown. A story can be skipped because of a setup step.\n- Dependents: `qa-prompts.md` cascades a skip to dependent stories. `refine.md` has no dependency handling, so do not add any here. A sampled dependent is validated on its own terms.\n- Run `docs/skill-authoring.md`'s checks: this edits `plugin/skills/**`.\n\n## Original request\n\nOrigin: ledger resolve gate from #4184\n\nDefer-reason: needs-human-decision\n\n## Current State\n\n`plugin/skills/stories/refine.md` step 5a now opens and re-navigates each sampled story at its `resolved_url` (#4184), so a stale `story.url` origin no longer fails validation.\n\nStep 5a.d runs each story step by its action (`click`, `fill`, `check`, `hover`) and lists no `navigate` action. `plugin/skills/test/qa-prompts.md` rewrites `navigate` step URLs to the run origin and flags or skips a story whose secondary origin it cannot resolve, so a carried-over story whose `navigate` step pins an old origin has no defined handling in refine.\n\nOrigin: SDD task review of 09c4fd186 on #4184, ruled out of scope by that record's Deliverable 1, which covers `story.url` only.\n\n## Deliverables\n\nDecide how refine 5a.d handles a story step with `action: navigate`: execute it with the origin rewrite `qa-prompts.md` defines, or leave it unexecuted and say so.\nDecide what refine records for a story `qa-prompts.md` would skip as `unresolved-secondary-origin`, then state the chosen behavior in `refine.md`, citing `qa-prompts.md` rather than restating its rules.\nExtend `tests/stories-refine-resolved-url.test.js` to pin the chosen wording.\n\n## Open Question\n\nOpen choice: should refine rewrite and execute `navigate` steps, or skip them? The answer decides what a skipped secondary-origin story means for the tag self-heal check, which only a human can set.\n\n## Release Note\n\n`/claude-tweaks:stories` refine handles multi-page stories whose navigation steps still point at an earlier run's app URL.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/skills/stories/refine.md` — modify\n\n_Filed by `wrap-up ledger resolve` via specShapedBody._\n",
         "createdAt": "2026-10-25T08:33:33Z",
@@ -7042,7 +6766,9 @@
           "notPlanned": false,
           "shapedHeadless": false
         }
-      },
+      }
+    ],
+    [
       {
         "body": "## Current State\n\nDigest #1426 holds 3 below-materiality-floor findings in `tidy`, accumulated by review/reflect/wrap-up runs and never promoted.\n\n## Deliverables\n\n- [tidy] `_shared/github-pr-scan.md` classifies a PR as housekeeping when its body carries `<! -- tidy-housekeeping-pr -->` / `<! -- wrap-up-residue-pr -->` before it looks at the `claude-tweaks-run:` marker,  — plugin/skills/tidy/actions-github-issues.md — Defer-reason: tiebreak-cant-tell — 2026-10-22T135715-record-3877\n- [tidy] the suite pins the vocabulary \"is held, not armed\" and never \"staged\", so the prose uses two words for one outcome. Behavior is the same (reported, logged, not armed). — plugin/skills/tidy/actions-github-issues.md — Defer-reason: tiebreak-cant-tell — 2026-10-22T135715-record-3877\n- [tidy] No claim recoverable (claim-empty): lens \"3f\" finding plugin/skills/tidy/actions-github-issues.md:97 not reproduced. — plugin/skills/tidy/actions-github-issues.md:97 — Defer-reason: console-backfill-no-claim — 2026-10-24T105021-spec-4045\n\n## Acceptance Criteria\n\n- Each Deliverables entry is fixed, or explicitly dropped with a one-line reason in this record.\n- Each promoted entry line in #1426 carries `→ #{this record}`.\n\n## Release Note\n\nInternal maintenance — settles below-floor digest findings in `tidy`; no user-facing change.\n",
         "createdAt": "2026-10-26T11:41:36Z",
@@ -7136,6 +6862,100 @@
           "notPlanned": false,
           "shapedHeadless": true
         }
+      },
+      {
+        "body": "Surface: backend\n\n## Current State\n\n`plugin/bin/write-run-artifact.js` accepts only `sdd-dispatch-sample.txt`, `sdd-final-review.md` and `review-findings.json`. In a worktree-isolated `/flow` run, direct writes into the shared run dir are refused, so run files have to go through the plugin's writers.\n\nIn the reported run, two artifacts had nowhere to go: the captured output of an env-guarded integration test, which an acceptance criterion required pasting into the PR description, and a revised PR spec summary. Both went to the session temp dir, and their paths were threaded by hand through a context-cap handoff and into wrap-up. A resumed session without those paths would not find them.\n\n## Deliverables\n\n1. A run can store other named evidence inside its run dir through a sanctioned writer, so it survives a handoff and travels with the run at archival.\n2. Tests cover an accepted name and each rejected name shape.\n\n## Acceptance Criteria\n\n1. An artifact outside the three existing names can be written through the CLI and read back from inside the run dir.\n2. A name containing a path separator or `..` is refused, and nothing is written.\n3. The three existing names keep their current locations.\n4. Archiving a run keeps the new artifacts.\n5. `npm test` passes.\n\n## Release Note\n\nLet a pipeline run keep extra evidence files in its run directory so they survive a context handoff.\n\n## Technical Approach\n\nThe report proposes a fixed `artifacts/` subdirectory with the existing name validation, since archival already moves the whole run dir.\n\n### Key Files\n\n- `plugin/bin/write-run-artifact.js` — the CLI and its documented names\n- `plugin/bin/lib/run-artifact/write.js` — `ARTIFACT_NAMES`, the allowlist\n- `plugin/skills/_shared/pipeline-run-dir.md` — documents the run-dir layout\n\n## Gotchas\n\n- The allowlist may exist on purpose, so consumers that read these three names by path must not start treating any file under the run dir as trusted. Read the file's header before loosening it.\n\n## Original request\n\nwrite-run-artifact.js: only three artifact names allowed, so other run evidence ends up outside the run dir\n\n**Summary:** `write-run-artifact.js` accepts only three artifact names, so other run evidence a later step needs ends up outside the run dir.\n\n**Kind:** Gap\n\n**Affected component:** `bin/write-run-artifact.js`\n\n**Use case:**\n\nIn a worktree-isolated `/flow` run, direct writes into the shared run dir are refused, so run files have to go through the plugin's writers. `write-run-artifact.js` accepts only `sdd-dispatch-sample.txt`, `sdd-final-review.md` and `review-findings.json`. Two other artifacts that later steps needed had nowhere to go:\n\n- the captured output of an env-guarded integration test, which a spec acceptance criterion requires pasting into the PR description;\n- a revised PR spec summary.\n\nBoth went to the session temp dir, and their paths had to be threaded by hand through a context-cap handoff to a fresh agent and then into wrap-up. A resumed session, or the handoff agent without those hand-threaded paths, would not find them.\n\n**Proposed change:** Let `write-run-artifact.js` write any file under a fixed `artifacts/` subdirectory of the run dir. Keep the name validation (no path separators or `..`), and keep the three named artifacts where they are. Wrap-up's archival already moves the whole run dir, so the evidence would travel with the run.\n\n**Cost observed:** A few extra tool calls and hand-threaded paths across one handoff. The risk is a lost acceptance-criterion artifact after a session ends.\n\n**Definition:** Clear\n\n**Plugin version:** 6.156.3\n\n---\nFiled via /claude-tweaks:feedback.\n<!-- fingerprint: feedback-e04e11d3 -->\n",
+        "createdAt": "2026-10-31T08:46:25Z",
+        "labels": [
+          {
+            "id": "LA_kwDORUwzVM8AAAACYw9-KA",
+            "name": "enhancement",
+            "description": "New feature or request",
+            "color": "a2eeef"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyqXw",
+            "name": "ready",
+            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
+            "color": "2EA44F"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyq1w",
+            "name": "risk:low",
+            "description": "Scoring: low blast radius — safe for autonomous build",
+            "color": "0E8A16"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyrJA",
+            "name": "size:low",
+            "description": "Scoring: small, agent-sized change",
+            "color": "D4C5F9"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2oaA",
+            "name": "type:feature",
+            "description": "Type: new capability or enhancement",
+            "color": "FEF2C0"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
+            "name": "auto:build",
+            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
+            "color": "F9D0C4"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEquA",
+            "name": "auto:merge",
+            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
+            "color": "BFDADC"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
+            "name": "priority:low",
+            "description": "Priority: dispatch picks last among prioritized records",
+            "color": "5319E7"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACszED4w",
+            "name": "ceremony:fast-lane",
+            "description": "Ceremony: small/clean record — proportionately fewer review & wrap-up steps",
+            "color": "FEF2C0"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACxyFo1g",
+            "name": "shaped:headless",
+            "description": "Provenance: shaped by /specify's headless next unit — no human reviewed the spec body",
+            "color": "ededed"
+          }
+        ],
+        "number": 4671,
+        "state": "OPEN",
+        "title": "write-run-artifact.js: only three artifact names allowed, so other run evidence ends up outside the run dir",
+        "updatedAt": "2026-12-06T11:08:24Z",
+        "facets": {
+          "origin": null,
+          "risk": "low",
+          "size": "low",
+          "ceremony": "fast-lane",
+          "solutionUnjustified": false,
+          "breaking": false,
+          "needsDefinition": false,
+          "priority": "low",
+          "stage": "ready",
+          "grants": {
+            "build": true,
+            "merge": true
+          },
+          "bot": {
+            "inProgress": false,
+            "blocked": false,
+            "parked": false
+          },
+          "acceptance": null,
+          "isParentIssue": false,
+          "notPlanned": false,
+          "shapedHeadless": true
+        }
       }
     ]
   ],
@@ -7150,18 +6970,6 @@
       "number": 6635,
       "blockedBy": [
         "dispatch declares its test runs (left for thn-inc/dispatch)"
-      ]
-    },
-    {
-      "number": 6729,
-      "blockedBy": [
-        6727
-      ]
-    },
-    {
-      "number": 6728,
-      "blockedBy": [
-        6727
       ]
     },
     {
@@ -7283,16 +7091,22 @@
       ]
     }
   ],
-  "grouping": "per-record+express+driver",
+  "grouping": "per-record+express",
   "blockerRules": 1,
   "bundles": [
     {
       "records": [
+        3901,
         4229,
-        4300,
-        4414
+        4300
+      ]
+    },
+    {
+      "records": [
+        4414,
+        4671
       ]
     }
   ],
-  "fingerprint": "aac9fc9a563f8635"
+  "fingerprint": "7c97fa9c3e76eaff"
 }
