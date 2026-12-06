@@ -30,6 +30,16 @@ The guard can be git's own compare-and-swap rather than `withLock`: `git update-
 
 `withShortLockWait` shortens the wait through the `CLAUDE_TWEAKS_LOCK_WAIT_MS` env knob, and `acquireLock` reads that knob only when no `waitMs` is passed. A locked function that passes an explicit `waitMs` to `withLock` ignores it: `resolveUnderTally` in `plugin/bin/lib/model-profiles/exception-tally.js` passes `TALLY_LOCK_WAIT_MS` (5 s), so a seam's second writer under `withShortLockWait` blocks the full 5 s before it is refused. Expose `waitMs` as an option on the locked function and give the second writer `waitMs: 0`: it takes the lock only if it is already free, with no wall-clock budget. When the function turns the timeout into its own refusal (`resolveUnderTally` returns `{ ok: false, reason: 'tally' }` for `LOCK_TIMEOUT`), assert that value and name it in the test title, not `LOCK_TIMEOUT`. `tests/bin-lib/model-profiles/exception-tally.test.js` ("a second resolution attempted between the first call's read and its append is refused as reason tally ...") is the worked example.
 
+## A check before the lock and the same check under it
+
+When one condition is checked at two points (a read before the lock and the same read under it, or a refusal on the first read ahead of a later case that handles the same state), the earlier check answers every test that leaves the state alone between them, so the later check can be deleted with the suite still green. #6646's re-reviews found this three times, each time behind a guard the build had just added. Give each point its own test that reaches it past the other: change the state from an injected hook that runs between the two points, and assert the later check's own outcome.
+
+- `tests/test-container-setup.test.js`, AC5.1 (b): routing goes off while another set-up holds the lock; the set-up then takes the lock and must read the new state, and a `readState` spy asserts its one read happened while the lock named this process.
+- `tests/test-container-lifecycle.test.js`, R2: the injected `resolveCheckout`, which runs after `on`'s first read, turns `state.json` into a directory, so the refusal at the set-up step is the one that answers. R3b rewrites `state.json` from the lock wait's injected `sleep`, so `off`'s check under the lock is the one that answers.
+- `tests/test-container-state.test.js` ("two takers of one stale lock ..."): `withSetupLock`'s `hooks.afterRead` (`tools/test-container-state.js`) lets a second taker win between the first one's stale read and its rename.
+
+Prove each red by deleting the later check alone: its test must fail while the earlier check's test stays green.
+
 ## Anti-patterns
 
 | Pattern | Why it fails |
@@ -37,3 +47,4 @@ The guard can be git's own compare-and-swap rather than `withLock`: `git update-
 | Asserting two spawned children get distinct numbers and calling that the lock test | Serial execution also yields distinct numbers; the test passes without the lock |
 | Hand-writing a held lock directory to test the refusal only | Proves the refusal path, not that the read-modify-write sits inside the lock (pair it with the seam test) |
 | A seam that calls the second writer outside try/catch | The refusal throws out of the first call and the test never reaches its assertions |
+| Testing a condition checked both before the lock and under it only with the state held still | The earlier check answers every such test; deleting the check under the lock leaves the suite green |
