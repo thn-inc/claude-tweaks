@@ -10,12 +10,12 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { scratchDir } = require('./helpers/tmp-dir.js');
-const { waitFor } = require('./helpers/fake-docker.js');
+const { waitFor, pidAlive } = require('./helpers/fake-docker.js');
 const { contentHash } = require('../tools/test-container/image.js');
 const { ENTRY_MARKER } = require('../tools/test-container/entry.js');
 const {
-  originContentHash, defaultGitBytes, parseRuns, runsInside, routedTag, CONTAINER,
-} = require('../tools/test-container/setup.js');
+  originContentHash, defaultGitBytes, parseRuns, runsInside, routedTag, CONTAINER, WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS,
+} =require('../tools/test-container/setup.js');
 
 const ENTRY = path.join(__dirname, '..', 'tools', 'test-container', 'entry.js');
 const WIN32 = process.platform === 'win32';
@@ -80,9 +80,30 @@ test('originContentHash is null with no origin/main ref', () => {
   assert.strictEqual(originContentHash(defaultGitBytes, repo), null);
 });
 
-test('routedTag and CONTAINER spell the names the lifecycle uses', () => {
+test('originContentHash is null when git exits non-zero and throws when git cannot be started', () => {
+  const exited = () => { throw Object.assign(new Error('git rev-parse failed'), { status: 1 }); };
+  assert.strictEqual(originContentHash(exited, '/x'), null);
+  const missing = () => { throw Object.assign(new Error('spawnSync git ENOENT'), { code: 'ENOENT' }); };
+  assert.throws(() => originContentHash(missing, '/x'), { code: 'ENOENT' });
+});
+
+test('originContentHash reads the repository of cwd even with GIT_DIR set in the environment', () => {
+  const { repo, dir } = makeRepo({ symlink: !NO_SYMLINKS });
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = path.join(repo, 'no-such-git-dir');
+  try {
+    assert.strictEqual(originContentHash(defaultGitBytes, repo), contentHash(dir));
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+});
+
+test('routedTag, CONTAINER and the time constants hold their recorded values', () => {
   assert.strictEqual(routedTag('abc'), 'ct-tests:abc');
   assert.strictEqual(CONTAINER, 'ct-tests');
+  assert.strictEqual(WAIT_LIMIT_MS, 10 * 60 * 1000);
+  assert.strictEqual(RETRY_AFTER_MS, 24 * 60 * 60 * 1000);
+  assert.strictEqual(POLL_MS, 5000);
 });
 
 const TOP = [
@@ -116,10 +137,15 @@ test('a process started through the entry process is found by the marker', { ski
   const cwd = scratchDir('ct-setup-fx-', { realpath: true });
   const tmp = scratchDir('ct-setup-tmp-', { realpath: true });
   fs.mkdirSync(path.join(cwd, 'tools'));
-  fs.writeFileSync(path.join(cwd, 'tools', 'run-tests.js'), 'setInterval(() => {}, 1000);\n');
+  fs.writeFileSync(path.join(cwd, 'tools', 'run-tests.js'), "require('fs').writeFileSync(process.env.FX_RUNNER_PID, String(process.pid)); setInterval(() => {}, 1000);\n");
+  const pidFile = path.join(cwd, 'runner.pid');
   const child = spawn(process.execPath, [ENTRY], {
-    cwd, env: { ...process.env, CT_TEST_ENTRY_TMP_ROOT: tmp }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    cwd, env: { ...process.env, CT_TEST_ENTRY_TMP_ROOT: tmp, FX_RUNNER_PID: pidFile }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
+  const exited = new Promise((resolve) => child.on('close', resolve));
+  child.stdout.resume();
+  child.stderr.resume();
+  const readRunnerPid = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')) || null; } catch (_) { return null; } };
   try {
     const args = await waitFor(() => {
       const r = spawnSync('ps', ['-o', 'args=', '-p', String(child.pid)], { encoding: 'utf8', windowsHide: true });
@@ -130,7 +156,16 @@ test('a process started through the entry process is found by the marker', { ski
     const runs = parseRuns(`PID COMMAND\n${ps.stdout.trim()}`, null);
     assert.deepStrictEqual(runs.map((r) => r.pid), [child.pid]);
   } finally {
-    try { child.kill('SIGKILL'); } catch (_) { /* gone */ }
+    // Ending stdin makes entry kill its whole process group; SIGKILL of entry alone would orphan the runner.
+    child.stdin.end();
+    const closed = await Promise.race([exited, new Promise((r) => setTimeout(() => r(null), 10000))]);
+    if (closed === null) try { child.kill('SIGKILL'); } catch (_) { /* gone */ }
+    const runnerPid = await waitFor(readRunnerPid, 1000);
+    if (runnerPid) {
+      const gone = await waitFor(() => !pidAlive(runnerPid), 10000);
+      if (!gone) try { process.kill(runnerPid, 'SIGKILL'); } catch (_) { /* gone */ }
+      assert.ok(gone, 'the fixture runner outlived the entry process');
+    }
   }
 });
 

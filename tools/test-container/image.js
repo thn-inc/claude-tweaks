@@ -21,7 +21,11 @@ function listEntries(dir, prefix = '') {
     else if (entry.isDirectory()) out.push(...listEntries(dir, rel));
     else if (entry.isFile()) out.push({ rel, symlink: false });
   }
-  return out.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return out.sort(byRel);
+}
+
+function byRel(a, b) {
+  return a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0;
 }
 
 // sha256 over each entry's relative path and what git tracks of it: a symlink's target string, or a
@@ -40,7 +44,7 @@ function contentHash(dir) {
 // `originContentHash`). entries: [{ rel, symlink: true, target } | { rel, symlink: false, exec, bytes }].
 function hashEntries(entries) {
   const hash = crypto.createHash('sha256');
-  const sorted = [...entries].sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const sorted = [...entries].sort(byRel);
   for (const e of sorted) {
     if (e.symlink) {
       hash.update(`${e.rel}\0link\0${e.target}\0`);

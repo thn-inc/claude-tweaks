@@ -22,9 +22,15 @@ const IMAGE_DIR = 'tools/test-container';
 const ORIGIN_MAIN = 'refs/remotes/origin/main';
 
 function defaultGitBytes(args, cwd) {
-  const r = spawnSync('git', args, { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  // A GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR in the environment would redirect the read away from `cwd`.
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
+  const r = spawnSync('git', args, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  // A spawn error (git not installed) propagates as is; a non-zero exit carries `status`.
   if (r.error) throw r.error;
-  if (r.status !== 0) throw new Error(`git ${args[0]} failed (status ${r.status}): ${String(r.stderr || '')}`);
+  if (r.status !== 0) {
+    throw Object.assign(new Error(`git ${args[0]} failed (status ${r.status}): ${String(r.stderr || '')}`), { status: r.status });
+  }
   return r.stdout;
 }
 
@@ -33,8 +39,10 @@ function defaultGitBytes(args, cwd) {
 function originContentHash(gitBytes, cwd) {
   try {
     gitBytes(['rev-parse', '--verify', '--quiet', `${ORIGIN_MAIN}^{commit}`], cwd);
-  } catch (_) {
-    return null;
+  } catch (e) {
+    // null only when git ran and exited non-zero; a spawn error (no git) propagates.
+    if (typeof e.status === 'number') return null;
+    throw e;
   }
   const tree = gitBytes(['ls-tree', '-r', '-z', '--full-tree', ORIGIN_MAIN, '--', IMAGE_DIR], cwd).toString('utf8');
   const entries = [];
