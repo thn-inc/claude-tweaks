@@ -429,12 +429,13 @@ test('AC5.1: CLAUDE_TWEAKS_NODE_OFF_PATH=1 adds the off-PATH warning', async () 
   const out = await offPathRun(tmpProject(), '1');
   const ctx = out.json.hookSpecificOutput.additionalContext;
   assert.ok(ctx.includes(sessionStart.NODE_OFF_PATH_WARNING));
-  assert.match(sessionStart.NODE_OFF_PATH_WARNING, /not on the PATH this session started with/);
-  assert.match(sessionStart.NODE_OFF_PATH_WARNING, /per-tool-call/);
-  assert.match(sessionStart.NODE_OFF_PATH_WARNING, /command -v node/);
+  assert.match(ctx, /not on the PATH this session started with/);
+  assert.match(ctx, /per-tool-call/);
+  assert.match(ctx, /command -v node/);
 });
 
 test('AC5.2 AC5.3: no off-PATH warning without the variable, or with 0 or empty', async () => {
+  assert.ok(typeof sessionStart.NODE_OFF_PATH_WARNING === 'string' && sessionStart.NODE_OFF_PATH_WARNING.length > 0);
   const unset = { ...process.env };
   delete unset.CLAUDE_TWEAKS_NODE_OFF_PATH;
   const outs = [
@@ -448,6 +449,7 @@ test('AC5.2 AC5.3: no off-PATH warning without the variable, or with 0 or empty'
 });
 
 test('AC5.1: a worktree-always project adds the stop-editing sentence', async () => {
+  assert.ok(typeof sessionStart.NODE_OFF_PATH_STOP_EDITS === 'string' && sessionStart.NODE_OFF_PATH_STOP_EDITS.length > 0);
   const on = gitProject();
   withPolicy(on, 'worktree-always: true\n');
   const outOn = await offPathRun(on, '1');
