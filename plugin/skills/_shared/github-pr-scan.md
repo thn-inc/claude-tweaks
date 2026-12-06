@@ -1,21 +1,21 @@
 # GitHub PR Scan — Shared Procedure
 
-Single source of truth for scanning GitHub pull-request and issue state. Consumed by `/claude-tweaks:help` (Stage 4.5, **`current-pr`** scope; Stage 4.6, **`triage-queue`** scope, held in `_shared/github-pr-scan-triage.md`; Stage 4.7, **`acceptance-queue`** scope; Stage 4.8, which inlines `_shared/forge-detection.md`'s Detection Ladder alone — its fetch and render come from `_shared/trust-table.md`, so it consumes no scope section below) and `/claude-tweaks:tidy` (Step 4.8, **`repo-wide`** scope; Step 4.8, **`acceptance-gap`** scope; Step 4.8, **`parent-gate`** scope). Subagents cannot read this file — the dispatcher inlines the relevant scope section and this file's Output Contract, plus `_shared/forge-detection.md`'s Detection Ladder, into the scan agent's prompt (the same pattern as `tidy/scan-procedures.md`). A scope section is inlined **whole**, its `work-links` resolution and fetch-limit sub-sections included: the `acceptance-gap` and `parent-gate` scopes each carry a `work-links: body-text` / `work-links: native` branch pair, and an agent that cannot resolve `work-links` cannot choose between them — taking the first-listed `body-text` branch on a `native` repo returns zero sub-issues from every parent and makes both scopes silently wrong (see each scope's own resolution sub-section for the failure it produces).
+Single source of truth for scanning GitHub pull-request and issue state. Consumed by `/claude-tweaks:help` (Stage 4.5, **`current-pr`** scope; Stage 4.6, **`triage-queue`** scope, held in `_shared/github-pr-scan-triage.md`; Stage 4.7, **`acceptance-queue`** scope; Stage 4.8, which inlines `_shared/forge-detection.md`'s Detection Ladder alone — its fetch and render come from `_shared/trust-table.md`, so it consumes no scope section below) and `/claude-tweaks:tidy` (Step 4.8, **`repo-wide`** scope; Step 4.8, **`acceptance-gap`** scope; Step 4.8, **`parent-gate`** scope). Subagents cannot read this file — the dispatcher inlines the relevant scope section and this file's Output Contract, plus `_shared/forge-detection.md`'s Detection Ladder, into the scan agent's prompt (the same pattern as `tidy/scan-procedures.md`). A scope section is inlined **whole**, its `work-links` resolution and fetch-limit sub-sections included: the `acceptance-gap` and `parent-gate` scopes each carry a `work-links: body-text` / `work-links: native` branch pair, and an agent that cannot resolve `work-links` cannot choose between them — taking the first-listed `body-text` branch on a `native` repo makes both scopes silently wrong (why: `github-pr-scan-rationale.md`).
 
 Every `gh issue list`/`gh pr list` call below takes `--limit {resolved-limit}` (`backlog-fetch-limit`), never a fixed number: `gh`'s implicit 30, or any fixed cap, truncates silently once the repo outgrows it (#4820). Each scope states its own Fetch limit rule, since a scope is inlined without this preamble.
 
 ## Detection Ladder (fail-open)
 
-Extracted to `_shared/forge-detection.md` (the re-read cut: a consumer needing only the three-check gate no longer has to load this file's full 39 KB to get it). This heading stays as a stub so existing section references still resolve in one hop. Every scope section below still runs behind this ladder exactly as before — read `forge-detection.md` for the checks, the skip-row format, the fail-open posture, and the transport-aware check-2 note.
+Extracted to `_shared/forge-detection.md`. This heading stays as a stub so existing section references still resolve in one hop. Every scope section below still runs behind this ladder exactly as before — read `forge-detection.md` for the checks, the skip-row format, the fail-open posture, and the transport-aware check-2 note.
 
 ## Transport (gh-absent fallback)
 
 `forge-detection.md`'s check 2 ("`gh` present → proceed via the `gh` CLI. `gh` absent → a consumer with a documented MCP fallback proceeds via that path instead of stopping") applies to every scope section below, at **item granularity**, not scope granularity — every scope here mixes issue-backed and PR-backed calls, so a scope-wide skip would still throw away the half that has a real fallback:
 
 - **Issue-backed items** (`gh issue list`, `gh issue view`, `gh api .../contents/...` reads of committed blobs) — route through `_shared/github-write-transport.md`'s CRUD mapping (`list_issues` / `issue_read`) when `gh` is absent. These items run exactly as documented, on either transport.
-- **PR-backed items** (`gh pr list`, `gh pr view`, `pr-checks.js --pr`, the review-thread `gh api graphql` query, `gh api repos/.../commits`) — `_shared/github-write-transport.md`'s CRUD mapping covers issues, not pull requests, so there is no MCP fallback for these. When `gh` is absent, that item degrades **individually**: emit its own finding row noting the skip (`{prefix} PR scan skipped (item) / no MCP fallback for PR reads`, using the scope's own Output Contract prefix) and continue with the rest of the scope's items rather than skipping the whole scope. A scope whose items are entirely PR-backed (`current-pr`) therefore still degrades per-item with an explicit, documented message instead of a blanket skip at check 2 — the outcome for that scope's data is the same, but the routing decision is explicit and item-scoped rather than an implicit whole-scope short-circuit.
+- **PR-backed items** (`gh pr list`, `gh pr view`, `pr-checks.js --pr`, the review-thread `gh api graphql` query, `gh api repos/.../commits`) — `_shared/github-write-transport.md`'s CRUD mapping covers issues, not pull requests, so there is no MCP fallback for these. When `gh` is absent, that item degrades **individually**: emit its own finding row noting the skip (`{prefix} PR scan skipped (item) / no MCP fallback for PR reads`, using the scope's own Output Contract prefix) and continue with the rest of the scope's items rather than skipping the whole scope. A scope whose items are entirely PR-backed (`current-pr`) therefore still degrades per-item, never by a blanket skip at check 2 (why: `github-pr-scan-rationale.md`).
 
-This is the same posture `/tidy` Step 4.7 already applies to its own `gh`-absent case (`tidy/scan-procedures.md`) — one shared rule stated once here, not restated per scope below.
+This is the posture `/tidy` Step 4.7 applies to its own `gh`-absent case (`tidy/scan-procedures.md`), stated once here.
 
 ## Staleness Thresholds
 
@@ -49,7 +49,7 @@ Emit `[pr]` rows per the Output Contract.
 
 Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-labelled issues, `by:journey-health`-labelled issues, `by:docs-health`-labelled issues, and `by:ci-health`-labelled issues. Backlog-record findings (stale, parked-trigger, unsynced, needs-scoring, `bot:blocked`, legacy-taxonomy, `bot:parked`) are `/tidy` Step 1's job now, not this scope's — `repo-wide` no longer queries the retired `backlog` label (see `tidy/step-1-records.md`).
 
-**Transport split (see Transport above):** items 3, 5, 6, 7, and 8 are issue-backed (`gh issue list`) and run unchanged on either transport. Items 1, 2, 4, 9, 10, and 11 are PR-backed (`gh pr list`/`pr-checks.js --pr`/`gh api graphql`/`gh api repos/.../commits`) — on `gh`-absent, each degrades individually per the rule above rather than the whole scope skipping; item 10's claims-registry read (its first fetch) runs over git (`bin/read-claims.js`), not `gh`, and without git access to `claims-registry` it prints a registry `could-not-read` row and item 10 reports the registry unreadable, never empty, so only item 10's second (`bot:in-progress` list — issue-backed, routes via MCP too) and third (`gh pr list --state all`, PR-backed — degrades) fetches split the same way. Item 11 reuses item 9's already-fetched PR list for its own filter but its mergeability re-check (`resolvePrStateByNumber`, gh-CLI-only by design — see that function's own header comment) has no MCP fallback of its own, so it degrades the same way as every other PR-backed item here.
+**Transport split (see Transport above):** items 3, 5, 6, 7, and 8 are issue-backed (`gh issue list`) and run unchanged on either transport. Items 1, 2, 4, 9, 10, and 11 are PR-backed (see Transport) — on `gh`-absent, each degrades individually per the rule above rather than the whole scope skipping; item 10's claims-registry read (its first fetch) runs over git (`bin/read-claims.js`), not `gh`, and without git access to `claims-registry` it prints a registry `could-not-read` row and item 10 reports the registry unreadable, never empty, so only item 10's second (`bot:in-progress` list — issue-backed, routes via MCP too) and third (`gh pr list --state all`, PR-backed — degrades) fetches split the same way. Item 11 reuses item 9's PR list; its mergeability re-check (`resolvePrStateByNumber`, gh-CLI-only by design) has no MCP fallback, so it degrades like every other PR-backed item (why: `github-pr-scan-rationale.md`).
 
 > **Parallel execution:** Use parallel tool calls aggressively — items 1, 3, 4, 5, 6, 7, 8, and the initial fetches of items 9 and 10 below, plus each open PR's own review-thread query in item 2, are independent gh/bash calls with no dependency on one another and should run concurrently. Item 9's per-candidate thread/link fetches and item 10's per-candidate PR-progress reads depend on their own item's earlier filter step, so only those later sub-steps are sequential. Item 11 depends on item 9's initial PR-list fetch (reused, not re-fetched) and runs after it.
 
@@ -89,7 +89,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    Then classify each per the Staleness Thresholds. A PR that is simultaneously not draft, not yet `Stale` (< 4 weeks since `updatedAt` — the `Fresh` and `Review` bands), has zero unresolved review threads (item 2 below), and has CI `passing` gets its own finding, carrying a per-PR command rather than landing as summary-only: `[pr] PR #{n}: {title} — awaiting review — last updated {age} ago, CI {status}, 0 unresolved threads — gh pr view {n} --web`. This is informational only — see the Severity mapping and `tidy/SKILL.md`'s Step 6 routing below — but the row still carries its trailing `gh pr view {n} --web` command (why: `github-pr-scan-rationale.md`). A PR with CI `failing` or `pending`, or `reviewDecision: CHANGES_REQUESTED`, instead gets its own finding, regardless of staleness (a PR with CI `unavailable` gets neither, since CI is never called passing or failing): `[pr] PR #{n}: {title} — CI failing/pending or changes requested — CI {status}, review {reviewDecision}`. This is `high` severity per the Severity mapping below, not informational.
 2. **Unresolved threads per open PR** — the same GraphQL query as `current-pr` item 2, once per open PR.
 3. **Code-health issues** — `gh issue list --label by:code-health --state open --json number,title,labels,updatedAt,url --limit {resolved-limit}`.
-4. **Merged/closed PRs with local remnants** — de-duplicate the union of the merged and closed results by `number`, so a PR present in both is one candidate and yields at most one finding; then cross-check each `headRefName` against the local branches. `--state closed` also returns merged PRs (47 of its 50 rows in one sweep), so the closed query adds `--search is:unmerged` to spend its `{resolved-limit}`-row window on PRs closed without merging; the merged query covers merged PRs, and the de-duplication stays as a guard. `{resolved-limit}` rows per state overrun one Bash result, so each list goes to a session-scoped file (`_shared/session-tmp-root.md`). Resolve the three paths once, substituting the printed literals for `{merged-path}`, `{closed-path}` and `{branches-path}` below:
+4. **Merged/closed PRs with local remnants** — de-duplicate the union of the merged and closed results by `number`, so a PR present in both is one candidate and yields at most one finding; then cross-check each `headRefName` against the local branches. `--state closed` also returns merged PRs, so the closed query adds `--search is:unmerged` (why: `github-pr-scan-rationale.md`); the merged query covers merged PRs, and the de-duplication stays as a guard. Each list goes to a session-scoped file (`_shared/session-tmp-root.md`). Resolve the three paths once, substituting the printed literals for `{merged-path}`, `{closed-path}` and `{branches-path}` below:
 
    `node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" MERGED=pr-scan-merged.json CLOSED=pr-scan-closed.json BRANCHES=pr-scan-branches.txt`
 
@@ -144,13 +144,13 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
-   - **Pending authorization** — `ready` ∧ no `auto:*` ∧ no `bot:*` (`bot:in-progress`, `bot:blocked`, or `bot:parked`). Origin-agnostic: any record any health skill, `/claude-tweaks:capture`, or a human filed counts, with or without a `by:*` label — matching `/claude-tweaks:backlog refine`'s own origin-agnostic `ready`-queue pull (`skills/backlog/refine-mode.md`), which no longer tiers any health-skill origin specially. This is a maintenance signal only — `/tidy` never grants authorization itself (`/claude-tweaks:backlog refine` owns that).
+   - **Pending authorization** — `ready` ∧ no `auto:*` ∧ no `bot:*` (`bot:in-progress`, `bot:blocked`, or `bot:parked`). Origin-agnostic: any record any health skill, `/claude-tweaks:capture`, or a human filed counts, with or without a `by:*` label (why: `github-pr-scan-rationale.md`). This is a maintenance signal only — `/tidy` never grants authorization itself (`/claude-tweaks:backlog refine` owns that).
    - **`bot:blocked`** — records that hit their retry ceiling (a plan-review question is `needs:answer`, not counted); needs a human's renewed judgment at `/claude-tweaks:backlog refine` before re-entering the autonomous queue (same definition as `tidy/step-1-records.md`'s Shape 5). A record `_shared/pr-first-merge.md`'s Step 2.5 (Merge-verification gate) parked on a red or timed-out PR check carries `bot:parked` instead — a distinct label, since that path leaves `auto:*` grants intact (`tidy/step-1-records.md`'s Shape 5-parked) — and is not counted here.
    - **Backlog-state** — open records carrying neither `ready` nor `parked` — the default, unasserted state per `_shared/work-record.md`'s lifecycle spine.
 
    Surface all three as the `[queue]` Output Contract row below — bare counts only, per the Output Contract's own documented shape. No per-record enumeration is produced or needed here.
 
-9. **Unarmed ready PR** — a green, gate-passed, granted or grantable, plugin-created PR whose `--auto` was never armed. "Plugin-created" is detected purely GitHub-side, from the PR body's `<!-- claude-tweaks-run: {run-id} -->` marker (stamped by `_shared/pr-early-run-lifecycle.md`'s PR-open template) or one of the two mechanical-housekeeping markers — `<!-- tidy-housekeeping-pr -->` (stamped by `/claude-tweaks:tidy` Step 7 at creation) or `<!-- wrap-up-residue-pr -->` (stamped by `wrap-up/residue-sweep.md`'s pr-first landing path — the same low-judgment, purely-mechanical shape as a tidy Step-7 commit, gated by the identical `housekeeping-auto-merge` lever) — no local run-dir join, so this check works from a fresh sandbox exactly like every other item here.
+9. **Unarmed ready PR** — a green, gate-passed, granted or grantable, plugin-created PR whose `--auto` was never armed. "Plugin-created" is detected purely GitHub-side, from the PR body's `<!-- claude-tweaks-run: {run-id} -->` marker (stamped by `_shared/pr-early-run-lifecycle.md`'s PR-open template) or one of the two mechanical-housekeeping markers — `<!-- tidy-housekeeping-pr -->` (stamped by `/claude-tweaks:tidy` Step 7 at creation) or `<!-- wrap-up-residue-pr -->` (stamped by `wrap-up/residue-sweep.md`'s pr-first landing path, gated by the same `housekeeping-auto-merge` lever) — no local run-dir join, so this check works from a fresh sandbox exactly like every other item here.
 
    A `<!-- wrap-up-skills-pr -->` PR (`wrap-up/learned-skills-pr.md`) is a candidate only when `learned-skills-auto-merge` resolves `true` — never under `housekeeping-auto-merge` or a linked record's `auto:merge` grant; an unset or unreadable key is not `true`, so the PR is not a candidate (fail closed). `/claude-tweaks:tidy` drains it (`tidy/actions-github-issues.md`'s `## Drain learned-skills PRs`); it is never armed by **Arm ready PR**; the drain decides.
 
@@ -180,10 +180,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
        const ageHours = (now - Date.parse(pr.updatedAt)) / 3600000;
        if (ageHours < AGE_HOURS) return false;
        const checks = pr.statusCheckRollup || [];
-       // A job whose own if: condition is false (e.g. a default-branch-only
-       // cleanup job) reports SKIPPED on every feature-branch PR, permanently --
-       // treating that as non-green made this filter unsatisfiable for any PR
-       // carrying such a job. NEUTRAL is the same shape from another CI provider.
+       // SKIPPED/NEUTRAL never block (why: rationale file).
        const NON_BLOCKING = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL']);
        const green = checks.every((c) => NON_BLOCKING.has(c.conclusion || c.state));
        if (checks.length && !green) return false;
@@ -208,7 +205,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
-   Candidates also need a `green` or `no-ci` `pr-checks.js --pr` verdict; a partial run reads green in the rollup alone. The age/gate/marker filter above narrows to a small set before any further per-PR calls — unresolved threads (the same GraphQL query as `current-pr` item 2, run once per **candidate**, never against the full open-PR list) gate out any candidate that still has one, since a PR with an open thread is not ready regardless of CI or age. For each surviving candidate carrying the `claude-tweaks-run` marker (not the housekeeping one), fetch every linked record's labels — `closingIssuesReferences` names the numbers, not their labels. Re-resolve this fence's session-scoped paths (`_shared/session-tmp-root.md`; a fresh bash invocation does not inherit the prior fence's shell variable):
+   Candidates also need a `green` or `no-ci` `pr-checks.js --pr` verdict. The age/gate/marker filter above narrows to a small set before any further per-PR calls — unresolved threads (the same GraphQL query as `current-pr` item 2, run once per **candidate**, never against the full open-PR list) gate out any candidate that still has one. For each surviving candidate carrying the `claude-tweaks-run` marker (not the housekeeping one), fetch every linked record's labels — `closingIssuesReferences` names the numbers, not their labels. Re-resolve this fence's session-scoped paths (`_shared/session-tmp-root.md`; a fresh bash invocation does not inherit the prior fence's shell variable):
 
    ```bash
    PR_SCAN_UNARMED_CANDIDATES="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-candidates.json)"
@@ -223,11 +220,14 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    done
    ```
 
-   Classify each surviving candidate — granted when every linked record carries `auto:build` and `auto:merge` **and none carries `bot:blocked` or `bot:parked`** (a housekeeping-marker PR is granted instead by `housekeeping-auto-merge` alone, no record grant needed). The `bot:blocked`/`bot:parked` exclusion keeps this sweep from un-parking a parked run (why: `github-pr-scan-rationale.md`). Re-resolve this fence's session-scoped paths:
+   Classify each surviving candidate — granted when every linked record carries `auto:build` and `auto:merge` **and none carries `bot:blocked` or `bot:parked`** (a housekeeping-marker PR is granted instead by `housekeeping-auto-merge` alone, no record grant needed). The `bot:blocked`/`bot:parked` exclusion keeps this sweep from un-parking a parked run (why: `github-pr-scan-rationale.md`).
+
+   First, for each granted record-linked `claude-tweaks-run` candidate, apply `_shared/acceptance-labeling-landed.md` (live-state tier even on `no run dir`) and append `{"number":N,"landed":true}` or `{"number":N,"landed":false,"reason":"{outcome}"}` to `$PR_SCAN_UNARMED_LANDED` below; `{outcome}` is that file's outcome name, never a marker value. Re-resolve this fence's session-scoped paths:
 
    ```bash
    PR_SCAN_UNARMED_CANDIDATES="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-candidates.json)"
    PR_SCAN_UNARMED_LINKS="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-links.jsonl)"
+   PR_SCAN_UNARMED_LANDED="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-landed.jsonl)"
    HOUSEKEEPING_GRANT=$(node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --values housekeeping-auto-merge)
    LEARNED_SKILLS_GRANT=$(node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --values learned-skills-auto-merge)
    ALLOW_AUTO_MERGE=$(gh api repos/{owner}/{repo} -q .allow_auto_merge 2>/dev/null)
@@ -244,6 +244,8 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
        ? fs.readFileSync('$PR_SCAN_UNARMED_LINKS', 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
        : [];
      const labelsByIssue = new Map(links.map((l) => [l.number, l.labels]));
+     const landedByPr = new Map();
+     if (fs.existsSync('$PR_SCAN_UNARMED_LANDED')) fs.readFileSync('$PR_SCAN_UNARMED_LANDED', 'utf8').split('\n').filter(Boolean).forEach((s) => { const l = JSON.parse(s); landedByPr.set(l.number, l); });
      candidates.forEach((pr) => {
        const isHousekeeping = /<!-- (?:tidy-housekeeping-pr|wrap-up-residue-pr) -->/.test(pr.body || '');
        let granted;
@@ -258,6 +260,14 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
            && linked.every((n) => ['auto:build', 'auto:merge'].every((l) => (labelsByIssue.get(n) || []).includes(l)))
            && !linked.some((n) => (labelsByIssue.get(n) || []).includes('bot:blocked') || (labelsByIssue.get(n) || []).includes('bot:parked'));
        }
+       if (granted && !isHousekeeping) {
+         const l = landedByPr.get(pr.number) || {}; // no entry fails closed
+         if (l.landed !== true) {
+           const reason = /^[a-z .:-]{1,40}$/.test(l.reason || '') ? l.reason : 'unreadable: labels';
+           console.log('[pr-unarmed] PR #' + pr.number + ': ' + pr.title + ' — acceptance labeling not landed (' + reason + ') — recommend /claude-tweaks:dispatch close-out #' + pr.closingIssuesReferences[0].number);
+           return;
+         }
+       }
        if (granted) {
          console.log('[pr-unarmed] PR #' + pr.number + ': ' + pr.title + ' — green and granted, --auto never armed — arm per _shared/pr-first-merge.md' + armNote);
        } else {
@@ -267,7 +277,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
-   Both outcomes share the `[pr-unarmed]` prefix — the row content distinguishes granted (recommends arming now) from ungranted (recommends granting first). Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false` (why: `github-pr-scan-rationale.md`). **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs, whether armed interactively or via `/claude-tweaks:tidy`'s Step 6/7 batch approval.
+   A granted record-linked PR whose labeling has not landed prints the held `acceptance labeling not landed` row instead of the arm row (one row per PR), recommending `/claude-tweaks:dispatch close-out #{record}` (no run dir: the arm action's alternative); `tidy/step-6-auto.md` routes it to Yours, not Arm ready PR. Both outcomes share the `[pr-unarmed]` prefix — the row content distinguishes granted (recommends arming now) from ungranted (recommends granting first). Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false` (why: `github-pr-scan-rationale.md`). **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs.
 <!-- /when -->
 
 10. **Unsettled run** — a claimed or `bot:in-progress`-labeled issue whose pipeline shows no evidence of progress since it was claimed, past a threshold. Detected purely GitHub-side, in three fetches:
