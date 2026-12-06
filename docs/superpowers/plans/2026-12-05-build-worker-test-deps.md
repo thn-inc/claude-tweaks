@@ -53,6 +53,7 @@ Scratch probes over a Dispatch clone at `d91289130`, run through the engine's ow
 ### Task 1: The worker launch takes the per-step package home
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/sandbox.js` (`workerEnv`)
@@ -118,7 +119,7 @@ git commit -m "Hand the Build worker a package home — allowRead and PNPM_HOME 
 - Test: `tests/bin-lib/engine/test-step.test.js`, `tests/bin-lib/engine/build.test.js`
 
 **Interfaces:**
-- Produces: `installStep({ ctx, tree, signal, runInstallCommand, openPackages }) -> Promise<{ packages: null } | { packages } | { stopped }>` exported from `test-step.js`. `ctx` is the Test step's ctx shape (`exec, github, workDir, dir, itemDir, outDir, proc, projectCard`). The caller has already put the working copy at `tree`. No `tests.install` on the card → `{ packages: null }` and `openPackages` is never called. Otherwise it opens the folders (a throw → `{ stopped }` setup fault `the package folders for the install could not be made: …`), runs the existing `installFirst` with `before = workspace.headAt(at)`, and returns `{ packages }` (folders open, the copy back at `tree`) or `{ stopped }` (folders already closed; `stopped` is `installFirst`'s result shape: `{ outcome, reason, setupFault, treeMoved, detail, … }`, a close note joined to `detail` as `runTest` joins it).
+- Produces: `installStep({ ctx, tree, signal, runInstallCommand, openPackages }) -> Promise<{ packages: null } | { packages } | { stopped }>` exported from `test-step.js`. `ctx` is the Test step's ctx shape (`exec, github, workDir, dir, itemDir, outDir, proc, projectCard`). `runInstallCommand` and `openPackages` default to `require('./worker')`'s when `undefined`, as `runTest`'s do (`engine.js` passes both as `undefined`). The caller has already put the working copy at `tree`. No `tests.install` on the card → `{ packages: null }` and `openPackages` is never called. Otherwise it opens the folders (a throw → `{ stopped }` setup fault `the package folders for the install could not be made: …`), runs the existing `installFirst` with `before = workspace.headAt(at)`, and returns `{ packages }` (folders open, the copy back at `tree`) or `{ stopped }` (folders already closed; `stopped` is `installFirst`'s result shape: `{ outcome, reason, setupFault, treeMoved, detail, … }`, a close note joined to `detail` as `runTest` joins it).
 - Produces: `build.runBuild` passes `packages: { home: ctx.packages.home }` to the launch when `ctx.packages` is set, nothing otherwise.
 
 - [ ] **Step 1: Write the failing tests** (`test-step.test.js`, reusing the file's fakes for `runInstallCommand`/`openPackages`)
@@ -126,6 +127,7 @@ git commit -m "Hand the Build worker a package home — allowRead and PNPM_HOME 
 - `test('installStep runs the card install once on the given tree and leaves the folders open', …)`: one install with `command === card.tests.install`, `packages.store`/`home` the opened ones; result `{ packages }` with `close` not yet called; working copy restored to `tree`.
 - `test('AC3.1: a failed install is a stopped setup fault with the install\'s line and the folders closed', …)`: output `'progress\nERR_PNPM_NO_LOCKFILE no lockfile\n'`, code 1 → `stopped.setupFault === true`, `stopped.detail` matches `/the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE no lockfile/`, `close` called once.
 - `test('installStep: an interrupted install is stopped as an interruption, a moved tree as treeMoved, a throw as a setup fault — each with the folders closed once', …)`.
+- `test('installStep called with runInstallCommand and openPackages undefined uses the worker module\'s', …)`: a card without `tests.install` and both deps passed as `undefined` → `{ packages: null }`, no throw; with `tests.install`, the call reaches `worker.openPackages` (stubbed on the module object for the test) rather than throwing `openPackages is not a function`.
 
 In `build.test.js`: `test('runBuild hands ctx.packages.home to the launch, and no packages without it', …)` — the captured launch opts carry `packages: { home }` exactly when `ctx.packages` is given.
 
@@ -160,19 +162,22 @@ git commit -m "Share the card install as installStep — Build can run it before
 - Produces: `sweepLeftovers({ …, keep = [] })` — names directly under `workers/` that it neither renames nor removes (it still kills what pid files record). `s.buildPackages`: the open folders of the current Build visit in this engine run, or null.
 
 Behavior (the decisions the tests pin):
-- In `implementPhase`, after `establish(s, cp)` and the `stopped` check and before `startWorker`: when `s.buildPackages` is null and the admitted card names `tests.install`, run `installStep` with `tree = cp.startTree` and the test-step ctx shape (`{ ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard }`, `projectCard` from `checkpoint.readAdmit`), `runInstallCommand`/`openPackages` from `s.deps` as `testPhase` passes them. `{ packages }` → store on `s.buildPackages`. `{ stopped }`: a stop seen by `await stopped(s.signal)` or `outcome === 'interrupted'` → `interruptedEnd(s)`; `treeMoved` → `faulted(s, 'tree-moved', …)` worded as `testPhase`'s; any other → `waitSetup(s, stopped.detail, IMPLEMENT)` with the unscrubbed detail and no `replace`. No event and no checkpoint write for the install itself; no try, no `ends` entry.
+- In `implementPhase`, after `establish(s, cp)` and the `stopped` check and before `startWorker`: when `s.buildPackages` is null and the admitted card names `tests.install`, run `installStep` with `tree = cp.startTree` and the test-step ctx shape (`{ ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard }`, `projectCard` from `checkpoint.readAdmit`), `runInstallCommand`/`openPackages` from `s.deps` as `testPhase` passes them. `{ packages }` → store on `s.buildPackages`. `{ stopped }`: a stop seen by `await stopped(s.signal)` or `outcome === 'interrupted'` → `interruptedEnd(s)`; `treeMoved` → `faulted(s, 'tree-moved', …)` worded as `testPhase`'s; any other → `waitSetup(s, stopped.detail, IMPLEMENT, pick ? { account: pick.account } : {})` with the unscrubbed detail and no `replace` (the install runs after `pickGate`, as the brief-limits wait does). No event and no checkpoint write for the install itself; no try, no `ends` entry.
 - Pass `packages: s.buildPackages` in the ctx handed to `build.runBuild` (null when none).
 - `accountFor` passes `keep: s.buildPackages ? [path.basename(s.buildPackages.dir)] : []`.
 - Close: in `drive`, before running any phase other than `implement`, and in `runItem` when it returns or throws, call `s.buildPackages.close()` when set, set it null, and print a non-null note once through `s.say` (sayScrub). A convention trip back or Review's trip back starts a new visit, which installs again.
+- A new visit also closes and clears it: whenever `buildAgain`, `newStart` or `processChanged` begins a new Build visit, and whenever `ensureCopy` reports the working copy `cloned` again (its `node_modules` is gone), `s.buildPackages` is closed and set null so the next `implementPhase` installs afresh. One local helper (`closeBuildPackages(s)`) does the close-clear-note at every site.
+- Per engine run (spec clarification): `s.buildPackages` lives only in this engine run's memory; a later engine run resuming the same Build visit installs again, and the earlier folder is a leftover its first sweep removes.
 
 - [ ] **Step 1: Write the failing tests** (`run-item.test.js`, using `world(t)`, `go`, the card-with-install fixture of the existing "a failed install is a setup wait naming the install" test, and a counting `openPackages` wrapper around the real one)
 - `test('AC1.1: with tests.install, Build installs before its worker and the worker gets the install\'s home', …)`: exactly one Build-time install before the first `w.launches` entry; that launch's `opts.packages.home` equals the opened `home`; the Test step's own install still runs once after (two `openPackages` calls in the run, each closed once).
 - `test('Deliverable 2: two tries in one visit share one install, and the sweep before try 2 keeps the open folder', …)`: first try ends partial, second passes → one Build install, both launches carry the same `home`, and that folder still exists when the second launch starts.
-- `test('AC3.1: a failed Build install is a setup wait with the install\'s line, and the try count is unchanged', …)`: no launch, `w.cp().ends` length 0 and `w.cp().starts` unchanged, waiting event text matches `/the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE/`, reason `setup`, step `build · implement`; the folder closed.
+- `test('AC3.1: a failed Build install is a setup wait with the install\'s line, and the try count is unchanged', …)`: no launch, `w.cp().ends` length 0 and `w.cp().starts` unchanged, waiting event text matches `/the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE/`, reason `setup`, step `build · implement`, and the event carries the picked account (as the brief-limits wait passes it); the folder closed.
 - `test('AC4.1: without tests.install Build launches as today', …)`: `openPackages` never called before Test, launch opts have no `packages`.
 - `test('the Build folders are closed when the item leaves Build, and a stale one a kill left is swept', …)`: after a Build that passes, no `test-packages-*` from Build is left in `workers/` when Test starts; a hand-planted `workers/test-packages-deadbeefdeadbeef/` from a dead engine is removed by the first sweep.
 - `test('a kill during the Build install costs the install only', …)` (engine-crash-and-signal-tests): a `runInstallCommand` with `hang: true` (or one that never settles) → second engine over the same folder (`secondEngine`) installs again, launches one worker, `ends` empty, `starts` 1, no event for the install, one `started:build.implement#1`.
 - `test('an interrupted Build install is an interruption, not a wait and not a try', …)`.
+- `test('a new Build visit or a re-cloned copy installs again into a new folder, and the old folder is closed', …)`: a first visit installs (folder A); a process change (`processChanged` → `buildAgain`) before the next try → folder A closed once, a second install into folder B, the next launch carries home B. A copy lost between tries (`ensureCopy` → `cloned`) does the same.
 - Guard discrimination: deleting the `keep` argument turns the two-tries test red (the folder is gone at try 2); deleting the close in `drive` turns the close test red.
 
 - [ ] **Step 2: Run to see them fail**
@@ -210,13 +215,14 @@ git commit -m "Install the card's dependencies before the Build worker — once 
 
 Run: `node --test tests/engine-replay-score/score-item.test.js`
 Expected: FAIL after Step 1 — one `runBuild` launch carries no `packages`.
-- [ ] **Step 3: Implement**: in `buildTries`, before the loop, `installStep` once on the start tree with `deps.runInstallCommand`/`deps.openPackages` as the Test call uses them; `{ stopped }` → `stop(\`the dependencies could not be installed: ${…detail}\`)`; set `ctx.packages`; close in a `finally` around the loop. Update the mirror's comment naming `implementPhase`'s install.
+- [ ] **Step 3: Implement**: in `buildTries`, before the loop, `installStep` once on the start tree with `deps.runInstallCommand || worker.runInstallCommand` and `deps.openPackages || worker.openPackages` (the defaulting form `score-item.js` already uses for its Test call); `{ stopped }` → `stop(\`the dependencies could not be installed: ${…detail}\`)`; set `ctx.packages`; close in a `finally` around the loop. Update the mirror's comment naming `implementPhase`'s install.
 - [ ] **Step 4: Run to see it pass** — `node --test tests/engine-replay-score/score-item.test.js tests/bin-lib/engine/scored-stamp.test.js` → PASS (the stamp is untouched: no file under `plugin/engine/process.json`, `plugin/engine/briefs/` or `docs/workers/` changes).
 - [ ] **Step 5: Commit** — `git add tools/engine-replay-score/score-item.js tests/engine-replay-score/score-item.test.js` and commit `Mirror the Build install in the replay harness — one install per Build, its home on every try`.
 
 ### Task 5: The sandbox proof covers the Build worker's test command with the package home
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-sandbox-proof.js` (header, a new leg, `judge`)
