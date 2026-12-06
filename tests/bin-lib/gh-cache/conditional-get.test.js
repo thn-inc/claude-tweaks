@@ -383,10 +383,15 @@ function recordingSpawn({ throws = false } = {}) {
   return { spawn, reports };
 }
 
+// The client's default timer is unref'd: a real ask's socket keeps the process alive while it waits. The
+// fake transport holds no handle, so a never-settling ack or answer would leave Node 20's event loop empty
+// and the test cancelled; this ref'd timer stands in for the socket's handle.
+const refTimer = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
 function asyncAgent(mode, { spawnThrows = false, ...client } = {}) {
   const t = fakeTransport(mode);
   const r = recordingSpawn({ throws: spawnThrows });
-  const agent = agentClient({ transport: t.transport, env: {}, spawn: r.spawn, lstatType: () => 'socket', ...client });
+  const agent = agentClient({ transport: t.transport, env: {}, spawn: r.spawn, lstatType: () => 'socket', timer: refTimer, ...client });
   return { agent, asks: t.asks, reports: r.reports };
 }
 
