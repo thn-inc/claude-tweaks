@@ -83,7 +83,8 @@ function makeEnv(over = {}) {
     dirs: {},
     status: CLEAN_STATUS,
     statusThrows: false,
-    revParse: () => { throw gitExit1(); },
+    // The main checkout's local-branch read finds no branch; a worktree's own HEAD read (#4755) is the PR head.
+    revParse: (args) => { if (args[1] !== MAIN) return `${OID}\n`; throw gitExit1(); },
     porcelain: `worktree ${MAIN}\nHEAD ${OID}\nbranch refs/heads/main\n\n`,
     sibling: null,
     runDirs: [],
@@ -1386,7 +1387,8 @@ test('dirty worktree: the status argv is pinned, both dirty paths are listed, an
   const statusCalls = env.calls.git.filter((a) => a.includes('status'));
   assert.deepStrictEqual(statusCalls, [['-C', WT, '--no-optional-locks', 'status', '--porcelain', '-b', '-z']]);
   const naming = env.calls.git.filter((a) => a.includes(WT));
-  assert.deepStrictEqual(naming, statusCalls);
+  assert.deepStrictEqual(naming, [...statusCalls, ['-C', WT, '--no-optional-locks', 'rev-parse', '--verify', '--end-of-options', 'HEAD']].slice(0, naming.length));
+  assert.ok(naming.every((a) => a.includes('status') || a.includes('rev-parse')));
 });
 
 test('a rename record lists the new path only, skipping the original-path record', () => {
@@ -1518,10 +1520,22 @@ test('missing worktree: a failing worktree list -> exit 4', () => {
   assert.equal(exec(env).code, 4);
 });
 
-test('worktree present: neither rev-parse nor worktree list is called', () => {
+test('#4755: worktree present at a different sha than the PR head -> exit 3 worktree-diverged naming both shas', () => {
+  const env = makeEnv();
+  env.cfg.revParse = () => `${'c'.repeat(40)}\n`;
+  const r = exec(env);
+  assert.equal(r.code, 3);
+  assert.equal(r.json.reason, 'worktree-diverged');
+  assert.match(r.json.line, /ccccccc/);
+  assert.match(r.json.line, /aaaaaaa/);
+  const rp = env.calls.git.find((a) => a.includes('rev-parse'));
+  assert.deepStrictEqual(rp, ['-C', WT, '--no-optional-locks', 'rev-parse', '--verify', '--end-of-options', 'HEAD']);
+});
+
+test('worktree present: no main-checkout rev-parse and no worktree list is called', () => {
   const env = makeEnv();
   exec(env);
-  assert.ok(!env.calls.git.some((a) => a.includes('rev-parse')));
+  assert.ok(!env.calls.git.some((a) => a.includes('rev-parse') && a[1] === MAIN));
   assert.ok(!env.calls.git.some((a) => a.includes('worktree')));
 });
 
