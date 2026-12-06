@@ -122,9 +122,7 @@ test('AC3.1: on runs build, start container, read the VM, proof, write routing o
   assert.strictEqual(c.err(), '');
 });
 
-test('on with the image and container already there says so and still proves', async () => {
-  const c = makeCase();
-  await c.go();
+test('on with the image already built says so and still proves', async () => {
   const again = makeCase();
   again.world.images.add(again.tag());
   await again.go();
@@ -333,9 +331,14 @@ test('run(["on"]) dispatches through the stop signals and leaves no listener', a
   const c = makeCase();
   const proc = new EventEmitter();
   const stderr = collector();
+  // `on` writes its refusal while it runs inside the stop wiring: the handlers are on at that moment.
+  const during = [];
+  const write = stderr.write.bind(stderr);
+  stderr.write = (chunk) => { during.push([proc.listenerCount('SIGINT'), proc.listenerCount('SIGTERM')]); return write(chunk); };
   const code = await run(['on'], { ...c.d({ stderr, stdin: { isTTY: false } }), proc });
   assert.strictEqual(code, 1);
   assert.strictEqual(stderr.text(), `${TERMINAL}\n`);
+  assert.deepStrictEqual(during, [[1, 1]]);
   assert.strictEqual(proc.listenerCount('SIGINT'), 0);
   assert.strictEqual(proc.listenerCount('SIGTERM'), 0);
 });

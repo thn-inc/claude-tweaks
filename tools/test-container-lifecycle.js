@@ -8,7 +8,9 @@
 const fs = require('fs');
 const path = require('path');
 const { contentHash } = require('./test-container/image.js');
-const { runSetup, readWorld, routedTag, originContentHash, dockerAnswers, waitForRunsToEnd, runsInside, CONTAINER } = require('./test-container/setup.js');
+const {
+  runSetup, readWorld, routedTag, originContentHash, dockerAnswers, waitForRunsToEnd, runsInside, CONTAINER, IMAGE_DIR, WAIT_LIMIT_MS,
+} = require('./test-container/setup.js');
 const { paths, readState, emptyState, withSetupLock, readLockOwner } = require('./test-container-state.js');
 const { isPidAlive } = require('../plugin/bin/lib/suite-slot.js');
 
@@ -108,7 +110,7 @@ async function on(d, signal, stops) {
   }
   const co = d.resolveCheckout(d);
   if (co.error) {
-    say(co.error.replace(new RegExp(`^${LABEL}: `), '').replace(/ — nothing run$/, ' — nothing changed'));
+    say(`${co.reason} — nothing changed`);
     return 1;
   }
   const { root, main } = co;
@@ -119,7 +121,7 @@ async function on(d, signal, stops) {
     noOrigin();
     return 1;
   }
-  if (contentHash(path.join(root, 'tools', 'test-container')) !== originHash) {
+  if (contentHash(path.join(root, IMAGE_DIR)) !== originHash) {
     notMain();
     return 1;
   }
@@ -291,7 +293,7 @@ async function off(d, signal) {
     return 1;
   }
 
-  // `waitSignal` ends the lock wait on the person's abort and on a signal that failed.
+  // `waitCtl` ends the lock wait on the person's abort and on a signal that failed.
   const waitCtl = new AbortController();
   const onAbort = () => waitCtl.abort();
   if (aborted()) waitCtl.abort();
@@ -349,7 +351,7 @@ async function off(d, signal) {
       },
     });
     if (aborted()) return 1;
-    if (announced) d.stdout.write(waited.left.length === 0 ? ' done\n' : ' still inside after 10 minutes\n');
+    if (announced) d.stdout.write(waited.left.length === 0 ? ' done\n' : ` still inside after ${WAIT_LIMIT_MS / 60000} minutes\n`);
 
     // Not removed is reported, not fatal: routing is already off, and a second `off` finishes the removal.
     const notRemoved = (what, r) => say(`could not remove ${what} (${String(r.stderr || r.stdout).replace(/\s+/g, ' ').trim() || `status ${r.status}`}) — routing is off; run off again to remove it`);

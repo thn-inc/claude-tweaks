@@ -79,7 +79,11 @@ function dockerRunArgs({ main, root, tag, env, operands }) {
 }
 
 function defaultGit(args, cwd) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  // A GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR in the environment would redirect the read away from `cwd`,
+  // as tools/test-container/setup.js's defaultGitBytes also guards.
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(String(r.stderr || `git exited ${r.status}`).trim());
   return r.stdout.replace(/\r?\n$/, '');
@@ -147,21 +151,23 @@ function runClient(d, args, stop, onStdout) {
   });
 }
 
-// { main, root } for the calling checkout, or { error } holding the line to print (the caller exits 2).
+// { main, root } for the calling checkout, or { error, reason }: `error` is the line `run` and `setup` print
+// (the caller exits 2), `reason` the bare cause, which `on` words its own way.
 function resolveCheckout(d) {
   let main;
   let root;
+  const refuse = (reason) => ({ error: `${LABEL}: ${reason} — nothing run`, reason });
   try {
     const commonDir = d.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], d.cwd);
     const top = d.git(['rev-parse', '--show-toplevel'], d.cwd);
     main = fs.realpathSync(path.dirname(commonDir));
     root = fs.realpathSync(top);
   } catch (err) {
-    return { error: `${LABEL}: cannot resolve this git checkout (${oneLine(err.message)}) — nothing run` };
+    return refuse(`cannot resolve this git checkout (${oneLine(err.message)})`);
   }
   const rel = path.relative(main, root);
   if (rel !== '' && (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))) {
-    return { error: `${LABEL}: this checkout is outside the repository's main checkout — nothing run` };
+    return refuse('this checkout is outside the repository\'s main checkout');
   }
   return { main, root };
 }

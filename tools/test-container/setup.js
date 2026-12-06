@@ -186,22 +186,45 @@ function abortableSleep(ms, signal) {
   });
 }
 
+// True when the container exists and is running. A call that fails, or output that does not parse, reads as
+// "not running".
+function containerRunning(docker) {
+  const r = docker(['inspect', '--type', 'container', CONTAINER, '--format', '{{json .}}']);
+  if (r.status !== 0) return false;
+  try {
+    const info = JSON.parse(r.stdout);
+    return !!(info && info.State && info.State.Running);
+  } catch (_) {
+    return false;
+  }
+}
+
 // Waits while the container holds runs: reads `docker top` every POLL_MS until no run is inside or `limitMs`
 // has passed. `onWait(runs)` is called once, with the first non-empty list. Resolves { waitedMs, left } where
-// `left` is what was still inside at the limit. A set abort flag returns at once, and so does a container
-// that cannot be read. Every wait is a real macrotask wait, so the abort flag is read after each one.
+// `left` is what the last successful read found still inside at the limit. A set abort flag returns at once,
+// and so does a container that is gone or stopped (nothing can be inside it). A `docker top` that fails on a
+// container still running is not read as "no run inside": the wait goes on, so a passing daemon error never
+// lets the caller remove a container with runs in it before the limit. Every wait is a real macrotask wait,
+// so the abort flag is read after each one.
 async function waitForRunsToEnd({ docker, now, sleep = abortableSleep, signal, onWait, limitMs = WAIT_LIMIT_MS }) {
   const start = now();
   let announced = false;
+  let lastRuns = [];
   for (;;) {
     if (signal && signal.aborted) return { waitedMs: now() - start, left: [] };
     const runs = runsInside(docker);
-    if (!runs || runs.length === 0) return { waitedMs: now() - start, left: [] };
-    if (!announced) {
-      announced = true;
-      if (typeof onWait === 'function') onWait(runs);
+    if (runs === null) {
+      if (!containerRunning(docker)) return { waitedMs: now() - start, left: [] };
+    } else if (runs.length === 0) {
+      return { waitedMs: now() - start, left: [] };
+    } else {
+      lastRuns = runs;
+      if (!announced) {
+        announced = true;
+        if (typeof onWait === 'function') onWait(runs);
+      }
     }
-    if (now() - start >= limitMs) return { waitedMs: now() - start, left: runs };
+    if (now() - start >= limitMs) return { waitedMs: now() - start, left: lastRuns };
     await sleep(POLL_MS, signal);
   }
 }
@@ -224,8 +247,8 @@ const lastLine = (file) => {
 };
 
 // The set-up step: decide whether main's test image and container need building or starting, do it, and
-// record the result. See the plan's Task 3 for the numbered order; everything from the state read on runs
-// under setup.lock, and the abort flag is read after every await.
+// record the result. The order of the checks is docs/test-container.md's "The set-up step"; everything from
+// the state read on runs under setup.lock, and the abort flag is read after every await.
 async function runSetup({ root, main, force = false }, deps = {}) {
   const dir = deps.dir || stateDir();
   const docker = deps.docker || defaultDocker;
@@ -329,6 +352,6 @@ async function runSetup({ root, main, force = false }, deps = {}) {
 }
 
 module.exports = {
-  WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS, CONTAINER, routedTag, defaultGitBytes, originContentHash, parseRuns, runsInside,
+  WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS, CONTAINER, IMAGE_DIR, routedTag, defaultGitBytes, originContentHash, parseRuns, runsInside,
   readWorld, buildImage, runSetup, dockerAnswers, waitForRunsToEnd, removeOtherImages, abortableSleep,
 };

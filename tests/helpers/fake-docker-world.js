@@ -2,7 +2,7 @@
 // A stateful in-process fake of Docker and a fake clock, for the test container's set-up step (#6646).
 //
 // makeWorld(...) answers the verbs the set-up step uses in the shapes recorded from real Docker Desktop
-// (the plan's Global Constraints, "Recorded probes"): `info`, `image inspect`, `images`, `inspect`, `top`,
+// (docs/test-container.md, "Live checks"): `info`, `image inspect`, `images`, `inspect`, `top`,
 // `run -d`, `rm -f`, `rmi`. It keeps what those verbs change: `world.images` (a Set of tags),
 // `world.container` ({ id, image, running, mount: { src, dst, rw } } or null) and `world.runs` (the `top`
 // lines after the header). `world.calls` lists every verb in call order: `info`, `image inspect {tag}`,
@@ -27,6 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { scratchDir } = require('./tmp-dir.js');
+const { cleanGitEnv } = require('./git-fixtures.js');
 
 const CONTAINER = 'ct-tests';
 const NO_DAEMON = 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?';
@@ -184,11 +185,7 @@ function fakeClock(startMs) {
   };
 }
 
-const GIT_ENV = (() => {
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
-  return env;
-})();
+const GIT_ENV = { ...cleanGitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
 
 function git(repo, args) {
   const r = spawnSync('git', [

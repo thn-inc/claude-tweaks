@@ -610,6 +610,32 @@ test('AC7.1: while a run is inside the old container, set-up does not replace it
   assert.strictEqual(c.clock.now() - START, 2 * POLL_MS);
 });
 
+test('a docker top that fails on a running container is not read as no run inside: the wait goes on until the run ends', async () => {
+  const clock = fakeClock(0);
+  const world = makeWorld({ container: { id: 'c1', image: 'ct-tests:old', running: true, mount: null }, runs: ['12 node /r/tools/test-container/entry.js'] });
+  let tops = 0;
+  const docker = (args) => {
+    if (args[0] === 'top') {
+      tops += 1;
+      if (tops === 1) return { status: 1, stdout: '', stderr: 'Error response from daemon: a passing error' };
+      if (tops === 3) world.runs.length = 0;
+    }
+    return world.docker(args);
+  };
+  const waited = await waitForRunsToEnd({ docker, now: clock.now, sleep: clock.sleep });
+  assert.strictEqual(tops, 3);
+  assert.strictEqual(waited.waitedMs, 2 * POLL_MS);
+  assert.deepStrictEqual(waited.left, []);
+});
+
+test('a container that is gone ends the wait for runs at once', async () => {
+  const clock = fakeClock(0);
+  const world = makeWorld({ container: null });
+  const waited = await waitForRunsToEnd({ docker: world.docker, now: clock.now, sleep: clock.sleep });
+  assert.deepStrictEqual(waited, { waitedMs: 0, left: [] });
+  assert.deepStrictEqual(world.calls, ['top', 'inspect']);
+});
+
 test('AC7.2: with a run that never ends, the container is replaced once 10 minutes have passed, and not before', async () => {
   const c = makeReplacingCase();
   c.world.runs = [runLine(c)];
