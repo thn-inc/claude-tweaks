@@ -23,10 +23,23 @@ const checkpoint = require('./checkpoint');
 const { removeCardFile } = require('./build');
 const { STEPS } = require('./shapes');
 const pulls = require('./pulls');
-const { SetupFault, at, put } = require('./item-state');
+const { SetupFault, at, put, messageOf } = require('./item-state');
+
+// The Build visit's package folders (`s.buildPackages`, run-item.js's install before the first worker, #6705): closed and
+// forgotten, so the next Build launch installs again; a note from the close is said once. Every new visit and every copy
+// cloned again (its node_modules is gone) comes here, as does every end of Build in run-item.js.
+function closeBuildPackages(s) {
+  const packages = s.buildPackages;
+  if (!packages) return;
+  s.buildPackages = null;
+  let note;
+  try { note = packages.close(); } catch (err) { note = `the package folders could not be removed: ${messageOf(err)}`; }
+  if (note) s.say(s.sayScrub(note));
+}
 
 // A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another.
 function buildAgain(s, extra = {}) {
+  closeBuildPackages(s);
   const cp = checkpoint.readCheckpoint(s.itemDir);
   put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...STEPS.IMPLEMENT, try: 0 }, committing: null, worker: null, engine: null, ...extra });
 }
@@ -57,6 +70,7 @@ function ensureCopy(s, cp, { routine = false } = {}) {
   if (head === cp.commit || (cp.committing && head !== null)) return;
   const baseRef = s.github.defaultBranch(s.slug);
   const r = workspace.restoreTo({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, branch: cp.branch, commit: cp.commit, pushed: cp.pushed, base: cp.base, baseRef });
+  if (r.cloned) closeBuildPackages(s);
   if (r.cloned || !routine) s.say(`the working copy was ${r.cloned ? 'cloned again' : 'put back'} at ${r.commit.slice(0, 7)}`);
   if (r.leftover) s.say(`${r.leftover.length} earlier working copy folder(s) could not be deleted; the next start tries again`);
   if (r.commit !== cp.commit) throw new SetupFault(`the checkpoint's commit ${cp.commit.slice(0, 7)} was never pushed and is gone with the working copy`);
@@ -111,4 +125,4 @@ function bringUpToDate(s, cp, { beforeMerge } = {}) {
   return merged(r.commit);
 }
 
-module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate };
+module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages };

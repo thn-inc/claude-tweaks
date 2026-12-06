@@ -38,6 +38,14 @@
 //
 // What a step starts from: step-start.js. What a stop of the engine (Ctrl-C) means to a phase: item-state.js.
 //
+// The Build install (#6705). When the card names `tests.install`, Build runs it (test-step.js installStep) once per visit in this
+// engine run, after the try's start is established and before its first worker, into package folders under `workers/` that
+// both tries share: `s.buildPackages` holds them, the worker is handed their home, and the sweep before each launch keeps them.
+// They live only in this engine run's memory: they are closed when the item leaves Build (any other phase), when the run ends
+// or throws, and when a new visit begins or the copy is cloned again (step-start.js closeBuildPackages), so the next launch
+// installs afresh; a later engine run resuming the visit installs again, and a folder a dead engine left is swept. The install
+// writes no event and no checkpoint, and uses no try: a failure is a setup wait at build · implement, a stop is the stop.
+//
 // Prints. Text from issues, cards, git and tools goes through `collapse` before it is printed or written to an event.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -52,7 +60,7 @@ const endMod = require('./end');
 const issuesMod = require('./issues');
 const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
-const { runTest } = require('./test-step');
+const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
 const shapes = require('./shapes');
 const tries = require('./tries');
@@ -64,7 +72,7 @@ const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
 const pulls = require('./pulls');
 const { launchEnvFor } = require('./account-pick');
@@ -248,9 +256,11 @@ async function processChanged(s, cp, where) {
 
 // Before any launch, and before Test: no process an earlier one started may still write. The last worker's tally and every
 // pid file are accounted for (a worker the launcher could not see exit leaves its record there); else the step is held.
+// The Build visit's open package folders are kept: the next try uses them.
 // -> null to go on, else a result
 async function accountFor(s, cp, where, { all = false } = {}) {
-  const swept = await sweepLeftovers({ itemDir: s.itemDir, settingsDir: s.settingsDir, cp, number: s.number, deps: { workerDeps: s.deps.workerDeps, pid: s.pid }, bootId: s.bootId });
+  const keep = s.buildPackages ? [path.basename(s.buildPackages.dir)] : [];
+  const swept = await sweepLeftovers({ itemDir: s.itemDir, settingsDir: s.settingsDir, cp, number: s.number, deps: { workerDeps: s.deps.workerDeps, pid: s.pid }, bootId: s.bootId, keep });
   (all ? swept.lines : swept.notable).forEach((l) => s.say(l));
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
@@ -295,6 +305,26 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
 }
 
 
+// The card's install for this Build visit (header, "The Build install"), on the working copy establish put at the try's start.
+// -> null to go on to the launch (the folders on `s.buildPackages`, or none without `tests.install`), else a result. It runs
+// after the pick, so a failure's wait names the picked account as the brief-limits wait does; its text goes unscrubbed to
+// waitSetup, which scrubs the event and keeps the real path for the terminal line.
+async function buildInstall(s, cp, pick) {
+  if (s.buildPackages) return null;
+  const { projectCard } = checkpoint.readAdmit(s.itemDir);
+  const ctx = { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard };
+  const r = await installStep({ ctx, tree: cp.startTree, signal: s.signal, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages });
+  if (!r.stopped) {
+    s.buildPackages = r.packages;
+    // installStep looks at no signal of its own: a stop during the install is seen here, before anything starts
+    return r.packages && await stopped(s.signal) ? interruptedEnd(s) : null;
+  }
+  const st = r.stopped;
+  if (await stopped(s.signal) || st.outcome === 'interrupted') return interruptedEnd(s);
+  if (st.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${st.detail || 'HEAD or the index moved while the install command ran'}, and the item stays at its checkpoint`);
+  return waitSetup(s, st.detail || 'the install command could not be run', IMPLEMENT, pick ? { account: pick.account } : {});
+}
+
 async function implementPhase(s, cp) {
   const { step } = s;
   const again = await processChanged(s, cp, IMPLEMENT);
@@ -323,11 +353,13 @@ async function implementPhase(s, cp) {
   if (held) return held;
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
+  const installed = await buildInstall(s, cp, pick);
+  if (installed) return installed;
 
   const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick });
   let r;
   try {
-    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard }, try: tryNo, material, signal: s.signal });
+    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, cp, r, { tryNo, startedAt, name, account: pick && pick.account });
 }
@@ -836,6 +868,8 @@ async function drive(s) {
       if (hand.taken) { endWaits(s, 'setup'); return { ...hand.out, taken: true }; }
     }
     const phase = phaseOf(cp);
+    // the item leaves Build: its visit's package folders are closed (a trip back starts a new visit, which installs again)
+    if (mergePhase || phase !== 'implement') closeBuildPackages(s);
     let out = null;
     if (mergePhase) out = await merge.runMerge(s, cp, { phase: mergePhase, tripBack, materialOf });
     else if (phase === 'workspace') out = await workspacePhase(s, cp);
@@ -908,7 +942,7 @@ function credentialHold(s) {
 //    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;
-  try { s = makeState({ ctx, deps, signal }); } catch (err) {
+  try { s = makeState({ ctx, deps, signal }); s.buildPackages = null; } catch (err) {
     // a saved name no item folder can have (a hand-over request's, say): said once, and taken, so it stops nothing else
     const text = `${collapse(`${ctx.slug}#${ctx.number}`, 100)}: ${collapse(messageOf(err), 160)}; it cannot be worked`;
     if (deps.print) deps.print(text);
@@ -926,6 +960,8 @@ async function runItem({ ctx, deps, signal }) {
     return await drive(s);
   } catch (err) {
     return failure(s, err);
+  } finally {
+    closeBuildPackages(s); // the Build visit's package folders live only in this run's memory
   }
 }
 

@@ -26,6 +26,8 @@
 // is not killed stays with the directory it may still write to. A directory is renamed to a fresh `gone-{hex}` first and
 // deleted by that name: a survivor may write under the name it knows, and could swap a part for a link while a delete
 // walks it (worker.js's takeAway, workspace.js); a rename that fails deletes nothing and holds.
+// `keep`: names directly under `workers/` this engine still holds open (the Build visit's package folders, run-item.js), neither
+// renamed nor removed; the processes the pid files record are still killed.
 // -> { hold, text, lines, notable }
 const fs = require('node:fs');
 const path = require('node:path');
@@ -81,7 +83,7 @@ function lastWorker(cp, number) {
   return { name, tally: `workers/${name}.tally.jsonl` };
 }
 
-async function sweepLeftovers({ itemDir, settingsDir, cp, number, deps, bootId }) {
+async function sweepLeftovers({ itemDir, settingsDir, cp, number, deps, bootId, keep = [] }) {
   const workers = path.join(itemDir, 'workers');
   const lines = [];
   const notable = [];
@@ -123,6 +125,7 @@ async function sweepLeftovers({ itemDir, settingsDir, cp, number, deps, bootId }
   if (holds.length) return { hold: true, text: `a process that may still write is not accounted for: ${holds.join('; ')}`, lines, notable };
   const failed = [];
   for (const name of names(workers)) {
+    if (keep.includes(name)) continue;
     const target = path.join(workers, name);
     if (PID_FILE.test(name)) { try { fs.rmSync(target, { force: true }); } catch { failed.push(name); } continue; }
     if (!/^(?:test|gone)-/.test(name)) continue;
