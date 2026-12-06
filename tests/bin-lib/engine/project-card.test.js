@@ -29,6 +29,8 @@ const GUARDED = [
   'tests/sandbox-refused-suites.txt',
   'tests/bin-lib/engine/scored-stamp.test.js',
   'tools/engine-replay-score/stamp.js',
+  'plugin/skills/**',
+  'plugin/agents/**',
 ];
 
 let card;
@@ -85,7 +87,7 @@ test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.screens, []);
 });
 
-test('the guarded list is the nine engine globs, the two lists the Test step leaves suites out by, the stamp test and the stamp module', () => {
+test('the guarded list is the nine engine globs, the two lists the Test step leaves suites out by, the stamp test, the stamp module and the shipped agent instructions', () => {
   assert.deepEqual(card.guarded, GUARDED);
 });
 
@@ -110,9 +112,10 @@ test("v6's matcher reads the card's globs", () => {
   const yes = [
     '.github/workflows/test.yml', '.claude-tweaks/policy.yml', '.claude-tweaks/project-card.yml', 'CLAUDE.md',
     '.claude/settings.json', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/shapes.js', 'plugin/engine/process.json',
-    'plugin/engine/examples/weights.json', 'docs/workers/hooks.md',
+    'plugin/engine/examples/weights.json', 'docs/workers/hooks.md', 'plugin/skills/flow/SKILL.md',
+    'plugin/skills/_shared/github-pr-scan.md', 'plugin/agents/qa-agent.md',
   ];
-  const no = ['plugin/skills/flow/SKILL.md', 'docs/hooks.md', 'plugin/bin/lib/engine.js', 'plugin/bin/engine.json', 'docs/CLAUDE.md', '.claude-tweaks/verify-scope.json'];
+  const no = ['plugin/bin/lib/flow/pr-body.js', 'docs/hooks.md', 'plugin/bin/lib/engine.js', 'plugin/bin/engine.json', 'docs/CLAUDE.md', '.claude-tweaks/verify-scope.json'];
   for (const p of yes) assert.equal(isSensitivePath(p, out.mergeSensitivePaths), true, p);
   for (const p of no) assert.equal(isSensitivePath(p, out.mergeSensitivePaths), false, p);
 });
