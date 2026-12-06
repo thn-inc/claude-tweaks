@@ -180,7 +180,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
        const ageHours = (now - Date.parse(pr.updatedAt)) / 3600000;
        if (ageHours < AGE_HOURS) return false;
        const checks = pr.statusCheckRollup || [];
-       // SKIPPED/NEUTRAL never block (why: github-pr-scan-rationale.md).
+       // SKIPPED/NEUTRAL never block (why: rationale file).
        const NON_BLOCKING = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL']);
        const green = checks.every((c) => NON_BLOCKING.has(c.conclusion || c.state));
        if (checks.length && !green) return false;
@@ -222,7 +222,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
 
    Classify each surviving candidate — granted when every linked record carries `auto:build` and `auto:merge` **and none carries `bot:blocked` or `bot:parked`** (a housekeeping-marker PR is granted instead by `housekeeping-auto-merge` alone, no record grant needed). The `bot:blocked`/`bot:parked` exclusion keeps this sweep from un-parking a parked run (why: `github-pr-scan-rationale.md`).
 
-   First, for each granted record-linked `claude-tweaks-run` candidate, apply `_shared/acceptance-labeling-landed.md` (live-state tier even on `no run dir`) and append `{"number":N,"landed":true}` or `{"number":N,"landed":false,"reason":"{outcome}"}` to the truncated `$PR_SCAN_UNARMED_LANDED` below; `{outcome}` is that file's outcome name, never a marker value. Re-resolve this fence's session-scoped paths:
+   First, for each granted record-linked `claude-tweaks-run` candidate, apply `_shared/acceptance-labeling-landed.md` (live-state tier even on `no run dir`) and append `{"number":N,"landed":true}` or `{"number":N,"landed":false,"reason":"{outcome}"}` to `$PR_SCAN_UNARMED_LANDED` below; `{outcome}` is that file's outcome name, never a marker value. Re-resolve this fence's session-scoped paths:
 
    ```bash
    PR_SCAN_UNARMED_CANDIDATES="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-candidates.json)"
@@ -277,7 +277,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
-   A granted record-linked PR whose labeling has not landed prints the held `acceptance labeling not landed` row instead of the arm row — one row per PR, never both — recommending `/claude-tweaks:dispatch close-out #{record}` (no run dir: the arm action's alternative); `tidy/step-6-auto.md` routes it to Yours, not Arm ready PR. Both outcomes share the `[pr-unarmed]` prefix — the row content distinguishes granted (recommends arming now) from ungranted (recommends granting first). Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false` (why: `github-pr-scan-rationale.md`). **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs.
+   A granted record-linked PR whose labeling has not landed prints the held `acceptance labeling not landed` row instead of the arm row (one row per PR), recommending `/claude-tweaks:dispatch close-out #{record}` (no run dir: the arm action's alternative); `tidy/step-6-auto.md` routes it to Yours, not Arm ready PR. Both outcomes share the `[pr-unarmed]` prefix — the row content distinguishes granted (recommends arming now) from ungranted (recommends granting first). Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false` (why: `github-pr-scan-rationale.md`). **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs.
 <!-- /when -->
 
 10. **Unsettled run** — a claimed or `bot:in-progress`-labeled issue whose pipeline shows no evidence of progress since it was claimed, past a threshold. Detected purely GitHub-side, in three fetches:
