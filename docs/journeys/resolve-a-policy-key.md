@@ -96,6 +96,7 @@ files:
   - A test run that changes when `~/.claude-tweaks/factory-policy.yml` exists.
 
 ## Origin
+- Step 3 updated during build of #6749 (`design-decisions-dir`, `design-decision-remedy`) — both keys are `policyOnly`, so step 3's red flag lists them
 - Steps 3 and 4 updated during build of #6109 (`learned-skills-auto-merge`) — the key is `policyOnly`, so step 3's red flag lists it, and step 4 lists it among the levers that open "Not yet used"
 - Step 1 updated at the wrap-up of #6056 — the `plan-at-specify` conflict entry joins `degraded` as an additive envelope field, with its stderr warning
 - Step 3 updated during build of #6056 (`plan-at-specify`) — the key is `policyOnly`, so step 3's red flag lists it; set `on` beside a `planning-decisions` that resolves `ask-all`, and it resolves `off` with an additive `conflict` field and one stderr warning

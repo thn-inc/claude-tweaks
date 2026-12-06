@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+// bin/design-decisions.js
+//
+// CLI wrapper around bin/lib/design-decisions (#6749): which design-decision
+// files a /design-wrapper review reads for a changed-file list, and whether
+// each is read whole or as excerpts. A thin shell — the decision lives in the
+// library; this file owns the argv, the two file reads (the changed-files list,
+// policy.yml) and the two policy keys. Zero runtime npm deps.
+//
+// Usage: design-decisions.js --changed-files <path> [--root <dir>]
+// Output: one stdout line, JSON.stringify({ root, decisionsDir, remedyRoute, parts,
+//   uncovered, unreadable, changedOutsideRoot, totals }) — the resolver's Layer plus
+//   `root`, `decisionsDir.invalid` and `remedyRoute` ({ value, invalid }, the
+//   design-decision-remedy policy key). An invalid design-decisions-dir reports
+//   decisionsDir.status "invalid" (value null) and scans nothing; it is never read
+//   as unset.
+//
+// --changed-files is a newline-separated file (a path with a space is one
+// entry). --root defaults to the working directory and is the policy root:
+// locatePolicyFile still falls back to the main checkout from a linked worktree.
+// Both path flags resolve against deps.cwd().
+//
+// Exit codes (the Payload-1/Invocation-2 family, per
+// .claude/skills/gh-api-module-pattern/cli-wrapper-contract.md, as wrap-up-engine.js):
+//   0  the line was printed
+//   1  the invocation was well-formed but its payload was not: --root is not a
+//      directory, the --changed-files file cannot be read, or policy.yml exists
+//      but cannot be read
+//   2  malformed invocation: an unknown flag, a value flag with no value or given
+//      twice, a missing --changed-files
+// Nothing is written to disk.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { resolveDecisionsLayer } = require('./lib/design-decisions');
+const { resolvePolicyConfig } = require('./lib/policy-schema');
+const { resolveAgainst } = require('./lib/health-core/io');
+
+const EXIT_OK = 0;
+const EXIT_PAYLOAD = 1;
+const EXIT_INVOCATION = 2;
+
+const USAGE = 'usage: design-decisions.js --changed-files <path> [--root <dir>]';
+const FLAGS = ['--changed-files', '--root'];
+const DIR_KEY = 'design-decisions-dir';
+const REMEDY_KEY = 'design-decision-remedy';
+
+// { opts } | { help: true } | { error }. A value flag needs a value: a missing or
+// `--`-led one is refused.
+function parseArgs(argv) {
+  const args = [...argv];
+  const opts = {};
+  while (args.length) {
+    const flag = args.shift();
+    if (flag === '--help' || flag === '-h') return { help: true };
+    if (!FLAGS.includes(flag)) return { error: `unknown argument ${JSON.stringify(flag)}` };
+    if (Object.hasOwn(opts, flag)) return { error: `${flag} given more than once` };
+    const value = args.shift();
+    if (value === undefined || value.startsWith('--') || value.trim() === '') return { error: `${flag} requires a value` };
+    opts[flag] = value;
+  }
+  return { opts };
+}
+
+// null on ENOENT, the text otherwise; any other failure throws (→ exit 1).
+function readFileOrNull(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function run(argv, deps = realDeps) {
+  const fail = (code, msg) => {
+    deps.stderr(`design-decisions: ${msg}\n`);
+    return code;
+  };
+
+  const parsed = parseArgs(argv);
+  if (parsed.help) {
+    deps.stdout(`${USAGE}\n`);
+    return EXIT_OK;
+  }
+  if (parsed.error) return fail(EXIT_INVOCATION, `${parsed.error}\n${USAGE}`);
+  const { '--changed-files': listFlag, '--root': rootFlag } = parsed.opts;
+  if (listFlag === undefined) return fail(EXIT_INVOCATION, `--changed-files is required\n${USAGE}`);
+
+  const cwd = deps.cwd();
+  const root = path.resolve(resolveAgainst(cwd, rootFlag === undefined ? '.' : rootFlag));
+  try {
+    if (!fs.statSync(root).isDirectory()) return fail(EXIT_PAYLOAD, `--root is not a directory: ${root}`);
+  } catch (err) {
+    return fail(EXIT_PAYLOAD, `--root is not a directory: ${root} (${err.code || err.message})`);
+  }
+
+  let changedFiles;
+  try {
+    changedFiles = fs.readFileSync(resolveAgainst(cwd, listFlag), 'utf8').split('\n');
+  } catch (err) {
+    return fail(EXIT_PAYLOAD, `cannot read changed-files list ${listFlag}: ${err.code || err.message}`);
+  }
+
+  let policy;
+  try {
+    policy = resolvePolicyConfig({
+      git: () => root,
+      readFile: readFileOrNull,
+      keys: [DIR_KEY, REMEDY_KEY],
+      cwd: root,
+      env: deps.env,
+      homeDir: deps.homeDir(),
+    }).result;
+  } catch (err) {
+    return fail(EXIT_PAYLOAD, `cannot read policy.yml: ${err.code || err.message}`);
+  }
+  const dirEntry = policy[DIR_KEY];
+  const remedyEntry = policy[REMEDY_KEY];
+  const dirInvalid = dirEntry.invalid === true;
+
+  let layer;
+  try {
+    layer = resolveDecisionsLayer({ root, changedFiles, decisionsDir: dirInvalid ? null : dirEntry.value });
+  } catch (err) {
+    return fail(EXIT_PAYLOAD, err.message);
+  }
+
+  const decisionsDir = dirInvalid
+    ? { ...layer.decisionsDir, status: 'invalid', invalid: true }
+    : { ...layer.decisionsDir, invalid: false };
+  deps.stdout(`${JSON.stringify({
+    root,
+    decisionsDir,
+    remedyRoute: { value: remedyEntry.value, invalid: remedyEntry.invalid === true },
+    parts: layer.parts,
+    uncovered: layer.uncovered,
+    unreadable: layer.unreadable,
+    changedOutsideRoot: layer.changedOutsideRoot,
+    totals: layer.totals,
+  })}\n`);
+  return EXIT_OK;
+}
+
+const realDeps = {
+  stdout: (s) => process.stdout.write(s),
+  stderr: (s) => process.stderr.write(s),
+  cwd: () => process.cwd(),
+  env: process.env,
+  homeDir: () => os.homedir(),
+};
+
+module.exports = { run, realDeps, USAGE, EXIT_OK, EXIT_PAYLOAD, EXIT_INVOCATION };
+
+if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);
