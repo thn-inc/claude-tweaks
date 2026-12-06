@@ -560,6 +560,17 @@ test('I2: an entry holding an unquoted # comment is uncovered; a # inside quotes
   assert.deepStrictEqual(dd.parseCovers('---\ncovers: ["src/a #b/**"]\n---\n'), { status: 'ok', globs: ['src/a #b/**'] });
 });
 
+test('I2: a # comment on the covers: key line is uncovered with its own reason, not as an unclosed list', () => {
+  const reason = 'covers: the key line holds a # comment, which covers: does not read';
+  const layer = coversLayer({
+    'a.md': 'covers: ["src/routes/checkout/**"] # checkout',
+    'b.md': 'covers: # checkout\n  - src/routes/checkout/**',
+  });
+  assert.deepStrictEqual(layer.uncovered, ['a.md', 'b.md'].map((n) => ({ rel: `${DECISIONS}/${n}`, reason })));
+  assert.deepStrictEqual(layer.parts, []);
+  assert.deepStrictEqual(dd.parseCovers('---\ncovers: ["src/a/**"\n---\n'), { status: 'unparseable', reason: 'covers: inline list is not closed' });
+});
+
 test('I2: an entry using a brace or a comma is uncovered, and the inline split never hides one', () => {
   const reason = 'covers: an entry uses {, } or a comma, which covers: globs do not support';
   const layer = coversLayer({

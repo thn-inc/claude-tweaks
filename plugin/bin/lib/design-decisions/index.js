@@ -52,6 +52,8 @@ function parseCovers(content) {
   if (keyIdx.length > 1) return { status: 'unparseable', reason: 'covers: appears more than once' };
 
   const rest = fm[keyIdx[0]].slice('covers:'.length).trim();
+  const keyComment = { status: 'unparseable', reason: 'covers: the key line holds a # comment, which covers: does not read' };
+  if (rest.startsWith('#')) return keyComment;
   let entries;
   if (rest === '') {
     entries = [];
@@ -61,7 +63,12 @@ function parseCovers(content) {
       entries.push(item.slice(1).trim());
     }
   } else if (rest.startsWith('[')) {
-    if (!rest.endsWith(']')) return { status: 'unparseable', reason: 'covers: inline list is not closed' };
+    if (!rest.endsWith(']')) {
+      // A list closed before a trailing comment is a comment, not an unclosed list.
+      const close = rest.lastIndexOf(']');
+      if (close > 0 && rest.slice(close + 1).trimStart().startsWith('#')) return keyComment;
+      return { status: 'unparseable', reason: 'covers: inline list is not closed' };
+    }
     const inner = rest.slice(1, -1);
     entries = inner.trim() === '' ? [] : splitInline(inner);
   } else {
