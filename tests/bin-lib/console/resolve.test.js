@@ -2463,7 +2463,7 @@ test('#6749: the interactive console offers no-record for a design-decision row 
   // Final review M3: one entry per decision — the CLI's when console.json exists, a hand-logged one only without it.
   assert.ok(text.includes('That call also logs the human\'s decision, once, as `KEPT-PROMPT`'), 'the --set-item call logs the decision');
   assert.ok(text.includes('so its entry is the record and nothing more is logged'), 'no second entry beside the CLI\'s');
-  assert.ok(text.includes('With no `console.json` (a plain interactive run), log it yourself as the record: `log-decision.js'), 'the hand log is the no-console.json case only');
+  assert.ok(text.includes('With no `console.json` (a plain interactive run), or a `console.json` that is not auto-resolved (the PR-rendered console, which `--set-item` always refuses), skip `--set-item` and log it yourself as the record: `log-decision.js'), 'the hand log is the case --set-item cannot write');
   assert.ok(!text.includes('the logged decision below is the record'), 'the pre-fix double-log wording is gone');
   // Re-review N2: exit 3 has two causes; stderr decides whether a re-run is right.
   assert.ok(text.includes('On `--set-item` exit 3 (a failed write), stderr says whether the rewrite landed: after `could not write {console.json}` nothing landed, so re-run it once'), 'a console.json write failure is re-run');
