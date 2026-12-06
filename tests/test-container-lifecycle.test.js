@@ -1227,6 +1227,67 @@ test('A5: status names a lock owner that is not a test-container process, and ke
   }
 });
 
+test('R1: an abort during the retake wait ends on after that sleep while the owner still holds the lock', async () => {
+  const c = makeCase();
+  const ctl = new AbortController();
+  c.onProof = () => fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  let sleeps = 0;
+  let atAbort = null;
+  const sleep = async (ms) => {
+    sleeps += 1;
+    if (sleeps === 1) {
+      atAbort = { out: c.out(), bytes: c.bytes() };
+      ctl.abort();
+    }
+    return c.clock.sleep(ms);
+  };
+  assert.strictEqual(await c.go({ sleep }, ctl.signal), 1);
+  assert.strictEqual(sleeps, 1);
+  assert.strictEqual(c.err(), '');
+  assert.strictEqual(c.out(), atAbort.out);
+  assert.strictEqual(c.bytes(), atAbort.bytes);
+  assert.strictEqual(JSON.parse(fs.readFileSync(paths(c.sd).lock, 'utf8')).pid, OTHER);
+  assert.ok(c.world.container && c.world.images.has(c.tag()));
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+});
+
+test('R2: a state.json that turns unreadable between on\'s first read and the set-up step prints the line, builds nothing and exits 1', async () => {
+  const c = makeCase();
+  const swap = (d) => { asDirectory(c); return resolveCheckout(d); };
+  assert.strictEqual(await c.go({ resolveCheckout: swap }), 1);
+  assert.strictEqual(c.err(), UNREADABLE('EISDIR'));
+  assert.ok(!c.world.calls.some((x) => /^(build|run) /.test(x)));
+  assert.ok(!c.world.calls.includes('proof'));
+  assert.ok(fs.statSync(paths(c.sd).state).isDirectory());
+});
+
+test('R3a: off with an unknown-format state.json and a live test-container lock owner prints the format line and signals nobody', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).state, 'not json');
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const kills = [];
+  assert.strictEqual(await c.goOff({ commandOf: () => 'node /x/tools/test-container.js setup', kill: (...a) => kills.push(a) }), 1);
+  assert.strictEqual(c.err(), 'test-container.js: state.json has a format this checkout does not know — nothing changed\n');
+  assert.deepStrictEqual(kills, []);
+  assert.strictEqual(c.bytes(), 'not json');
+});
+
+test('R3b: off with a state.json rewritten in an unknown format while it waits for the lock prints the format line and removes nothing', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  const rewritten = '{"v":2}\n';
+  const sleep = async (ms) => {
+    fs.writeFileSync(paths(c.sd).state, rewritten);
+    fs.unlinkSync(paths(c.sd).lock);
+    return c.clock.sleep(ms);
+  };
+  assert.strictEqual(await c.goOff({ sleep, commandOf: () => 'node /x/tools/test-container.js setup', kill: () => {} }), 1);
+  assert.strictEqual(c.err(), 'test-container.js: state.json has a format this checkout does not know — nothing changed\n');
+  assert.strictEqual(c.bytes(), rewritten);
+  assert.ok(c.world.container);
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+});
+
 test('B1: off adds its abort listener once and removes it when it returns', async () => {
   const c = makeRoutedCase();
   const added = [];
