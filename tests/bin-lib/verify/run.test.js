@@ -729,7 +729,7 @@ test('a measured run spawns the wrapped command, logs the original, reads the si
   assert.ok(spawned[0].startsWith('( npm test\n)'));
   assert.deepStrictEqual(reads, [timesFile]);
   assert.strictEqual(result.command, 'npm test');
-  assert.deepStrictEqual(result.cost, { cpuUserMs: 1500, cpuSystemMs: 250 });
+  assert.deepStrictEqual(result.cost, { cpuUserMs: 1500, cpuSystemMs: 250, processStarts: null });
   assert.ok(!fs.existsSync(timesFile));
 });
 

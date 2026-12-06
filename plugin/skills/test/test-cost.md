@@ -35,8 +35,9 @@ Known divergence, fail closed: wherever the unmeasured shell would have ended wi
 
 Each locally run check appends one JSON line to `<git-common-dir>/claude-tweaks-test-costs/<UTC day>.jsonl`:
 
-`{ v: 1, at, tool: "verify", event: "run", worktree, check, command, wallMs, cpuUserMs, cpuSystemMs, processStarts: null, exitCode }`
+`{ v: 1, at, tool: "verify", event: "run", worktree, check, command, wallMs, cpuUserMs, cpuSystemMs, processStarts, exitCode, perFile? }`
 
+- `processStarts` is the count of node and git processes the check started, a floor (`lib/test-cost/process-starts.js` and its `preload.js`), and `null` whenever the counter did not run (switched off, no POSIX shell, a user `GIT_TRACE2_EVENT`, a failed git probe). `perFile` (the 10 costliest test files, each `{ file, cpuMs, processStarts }`) is present only for a runner that starts one node process per test file.
 - One line per locally run check, never per attempt: `wallMs` is the check's `durationMs` plus its retry attempts', and the cpu fields are the summed cost. A timed-out check logs `exitCode: null`.
 - A CI-answered check writes no line unless local retries ran for it; then one line carries the attempts' summed cost and the last attempt's exit code.
 - An unavailable or absent cost, such as a check with no times file, logs null cpu fields.

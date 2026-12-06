@@ -325,12 +325,21 @@ async function runTestPath({ words, deps }) {
     // A private directory: a predictable name directly in a shared tmpdir could be a planted symlink the
     // wrapper's `>` redirect would write through. Without one, the run starts unmeasured.
     try { timesDir = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'ct-test-run-')); } catch (_err) { timesDir = null; }
-    const prepared = timesDir ? prepare(line, { timesFile: path.join(timesDir, 'times') }) : { unavailable: 'no temp dir' };
+    const baseEnv = childEnv(privateEnv, { entryName: 'test-run', bound, workerEnv: inputs.testRuns.workerEnv });
+    const prepared = timesDir
+      ? prepare(line, {
+        timesFile: path.join(timesDir, 'times'),
+        env: baseEnv,
+        files: (inputs.testFiles || []).map((f) => path.join(root, f)),
+        root,
+        enabled: deps.counterEnabled,
+      })
+      : { unavailable: 'no temp dir' };
     const startMs = deps.now();
     const result = await runChild({
       command: prepared.command || line,
       cwd,
-      env: childEnv(privateEnv, { entryName: 'test-run', bound, workerEnv: inputs.testRuns.workerEnv }),
+      env: prepared.env || baseEnv,
       spawn: deps.spawn,
       proc,
       onSpawnError: (err) => deps.stderr(`test-run: could not start the command — ${err.message}\n`),
@@ -353,9 +362,9 @@ async function runTestPath({ words, deps }) {
         wallMs,
         cpuUserMs: usable ? usable.cpuUserMs : null,
         cpuSystemMs: usable ? usable.cpuSystemMs : null,
-        processStarts: null,
+        processStarts: usable && usable.processStarts !== undefined ? usable.processStarts : null,
         exitCode: code,
-        perFile: null,
+        ...(usable && usable.perFile ? { perFile: usable.perFile } : {}),
       }, { worktree: root, now: deps.now });
     }
   } finally {

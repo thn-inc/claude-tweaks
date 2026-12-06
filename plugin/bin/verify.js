@@ -161,14 +161,14 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
   const envs = new Map();
   try {
     const loc = reads.locations(cwd);
-    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields, envs };
+    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields, envs, files: [], root: null };
     const root = canonicalRealpath(loc.toplevel);
     const nowMs = Date.now();
     const git = (args) => execFileSync('git', args, {
       cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024,
     });
     const inputs = gatherInputs({ root, git, commonDir: loc.commonDir, nowMs, readLines: readCostLines });
-    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields, envs };
+    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields, envs, files: [], root };
     const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
     const bound = workerCap(cores, slots);
     const build = resolvePluginVersion(process.env) ?? null;
@@ -194,9 +194,10 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
       envs.set(c.name, env);
       return { ...c, command: viaLine ? commandLine(plan.entry, plan.rest, bound) : c.command, env };
     });
-    return { cmds, fields, envs };
+    // The counter's declared test files, absolute on the canonical root (testFiles is null when git failed).
+    return { cmds, fields, envs, files: (inputs.testFiles || []).map((f) => path.join(root, f)), root };
   } catch {
-    return { cmds: localCmds, fields: new Map(), envs: new Map() };
+    return { cmds: localCmds, fields: new Map(), envs: new Map(), files: [], root: null };
   }
 }
 
@@ -662,6 +663,10 @@ async function main() {
   // rebuilds with declared-only suites carrying their --cmd-env), falling
   // back to the parsed --cmd entries.
   const routedEnvs = new Map();
+  // The process-start counter's inputs (#6628): the declared test files and the root, set where the
+  // gate's checks are routed; the retry runs before that point, and a nested gate leaves them empty.
+  let countedFiles = [];
+  let countedRoot = null;
   const envOf = (name) => {
     if (routedEnvs.has(name)) return routedEnvs.get(name);
     const declared = cmds.find((c) => c.name === name) || parsed.cmds.find((c) => c.name === name);
@@ -1076,7 +1081,7 @@ async function main() {
     try {
       const retried = await runRetries({
         check: result, plan, maxRetries: decl.flaky.maxRetries,
-        logDir: ctx.logDir, runOne: (ctx.track || retryHold) ? trackedRunOne : runOne, spawnImpl: ctx.spawnImpl, now: ctx.now, cwd: ctx.cwd, env: envOf(result.name), measure: {},
+        logDir: ctx.logDir, runOne: (ctx.track || retryHold) ? trackedRunOne : runOne, spawnImpl: ctx.spawnImpl, now: ctx.now, cwd: ctx.cwd, env: envOf(result.name), measure: { files: countedFiles, root: countedRoot },
       });
       // The retry's own hold is recorded on the retried check, as `retrySlot` —
       // report.slot stays the checks' hold alone.
@@ -1230,15 +1235,17 @@ async function main() {
     checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
     // #6629: a nested gate (HELD=1 inherited) leaves its checks untouched.
     const routed = nestedRun || !localCmds.length
-      ? { cmds: localCmds, fields: null }
+      ? { cmds: localCmds, fields: null, files: [], root: null }
       : routeGateChecks(localCmds, { cwd: parsed.cwd || process.cwd(), slots, lane: checksHold ? checksHold.lane : null });
+    countedFiles = routed.files;
+    countedRoot = routed.root;
     gateFields = routed.fields && routed.fields.size ? routed.fields : null;
     if (routed.envs) for (const [name, env] of routed.envs) routedEnvs.set(name, env);
     try {
       ranChecks = await runChecks({
         // #3511: any --baseline run needs every suite's evidence — a fail-fast
         // skip makes the adjudicator refuse (baseline.js), so suites keep running.
-        cmds: routed.cmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: {},
+        cmds: routed.cmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: { files: countedFiles, root: countedRoot },
         track: checksHold ? track : null,
       });
     } finally {

@@ -81,6 +81,7 @@ test('collect: null exit with good times text -> the numbers', () => {
   assert.deepEqual(collect({ timesFile: '/t' }, { exitCode: null, readFile: () => GOOD }), {
     cpuUserMs: 62345,
     cpuSystemMs: 12,
+    processStarts: null,
   });
 });
 
@@ -96,6 +97,7 @@ test('collect: numeric exit with empty file -> unreadable; good text -> numbers'
   assert.deepEqual(collect({ timesFile: '/t' }, { exitCode: 1, readFile: () => GOOD }), {
     cpuUserMs: 62345,
     cpuSystemMs: 12,
+    processStarts: null,
   });
 });
 
@@ -108,9 +110,9 @@ test('collect reads the path from prepared.timesFile', () => {
 test('sumCosts: sums, first unavailable wins, empty and null -> null', () => {
   const a = { cpuUserMs: 10, cpuSystemMs: 1 };
   const b = { cpuUserMs: 5, cpuSystemMs: 2 };
-  assert.deepEqual(sumCosts([a, b]), { cpuUserMs: 15, cpuSystemMs: 3 });
+  assert.deepEqual(sumCosts([a, b]), { cpuUserMs: 15, cpuSystemMs: 3, processStarts: null });
   assert.deepEqual(sumCosts([a, { unavailable: 'killed' }, { unavailable: 'unreadable' }]), { unavailable: 'killed' });
-  assert.deepEqual(sumCosts([null, a, undefined]), a);
+  assert.deepEqual(sumCosts([null, a, undefined]), { ...a, processStarts: null });
   assert.equal(sumCosts([]), null);
   assert.equal(sumCosts([null]), null);
 });
@@ -118,4 +120,122 @@ test('sumCosts: sums, first unavailable wins, empty and null -> null', () => {
 test('collect: a prepared object that is unavailable is returned unchanged (#6627)', () => {
   const p = { unavailable: 'no POSIX shell' };
   assert.strictEqual(collect(p, { exitCode: 0, readFile: () => GOOD }), p);
+});
+
+// --- process-start counter (#6628) ---
+
+const fs = require('node:fs');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+
+const SKIP = process.platform === 'win32' ? 'POSIX-only counter' : false;
+const SCRUB = ['CT_COST_DIR', 'CT_COST_FILES', 'CT_COST_FILE', 'CT_COST_SEEN', 'CT_COST_GIT', 'GIT_TRACE2_EVENT'];
+function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const k of SCRUB) delete env[k];
+  delete env.NODE_OPTIONS;
+  return { ...env, ...extra };
+}
+function tmp(t) {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-measure-')));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+}
+const readText = (p) => fs.readFileSync(p, 'utf8');
+
+// One node runner starting one `node <file>` per fixture file; file a starts three git and two node children.
+function fixtureCommand(d) {
+  const a = path.join(d, 'a.test.js');
+  const b = path.join(d, 'b.test.js');
+  fs.writeFileSync(a, `const cp = require('node:child_process'); const o = { windowsHide: true, stdio: 'ignore' };
+for (let i = 0; i < 3; i++) cp.spawnSync('git', ['version'], o);
+for (let i = 0; i < 2; i++) cp.spawnSync(process.execPath, ['-e', ''], o);
+`);
+  fs.writeFileSync(b, '');
+  const runner = path.join(d, 'runner.js');
+  fs.writeFileSync(runner, `const cp = require('node:child_process');
+for (const f of [${JSON.stringify(a)}, ${JSON.stringify(b)}]) cp.spawnSync(process.execPath, [f], { windowsHide: true });
+`);
+  return { a, b, command: `"${process.execPath}" "${runner}"` };
+}
+
+test('AC1.1 (end to end): prepare/collect returns processStarts and perFile for the fixture runner', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const f = fixtureCommand(d);
+  const prepared = prepare(f.command, {
+    timesFile: path.join(d, 'times'), env: cleanEnv(), files: [f.a, f.b], root: d, enabled: true,
+  });
+  assert.ok(prepared.run && prepared.run.active);
+  assert.ok(fs.existsSync(prepared.run.runDir));
+  const r = spawnSync('/bin/sh', ['-c', prepared.command], { env: prepared.env, windowsHide: true });
+  assert.equal(r.status, 0, String(r.stderr));
+  const cost = collect(prepared, { exitCode: r.status, readFile: readText });
+  assert.equal(typeof cost.cpuUserMs, 'number');
+  // runner + a + b + a's two node children + a's three git
+  assert.equal(cost.processStarts, 8);
+  const pf = Object.fromEntries(cost.perFile.map((e) => [e.file, e]));
+  assert.equal(pf['a.test.js'].processStarts, 6);
+  assert.equal(pf['b.test.js'].processStarts, 1);
+  assert.equal(fs.existsSync(prepared.run.runDir), false);
+});
+
+test('AC5.1: enabled false — collect returns processStarts null and no perFile key, and the prepared env equals the input', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const env = cleanEnv({ NODE_OPTIONS: '--max-old-space-size=100' });
+  const prepared = prepare('true', { timesFile: path.join(d, 'times'), env, files: [], root: d, enabled: false });
+  assert.deepEqual(prepared.env, env);
+  const r = spawnSync('/bin/sh', ['-c', prepared.command], { env: prepared.env, windowsHide: true });
+  const cost = collect(prepared, { exitCode: r.status, readFile: readText });
+  assert.equal(cost.processStarts, null);
+  assert.equal('perFile' in cost, false);
+  assert.equal(typeof cost.cpuUserMs, 'number');
+});
+
+for (const sig of ['TERM', 'INT']) {
+  test(`AC4.1 (signal path): a command killed by SIG${sig} leaves no ct-cost-* run folder`, { skip: SKIP }, (t) => {
+    const d = tmp(t);
+    const prepared = prepare(`/bin/sh -c 'kill -${sig} $$'`, {
+      timesFile: path.join(d, 'times'), env: cleanEnv(), files: [], root: d, enabled: true,
+    });
+    const { runDir } = prepared.run;
+    assert.ok(fs.existsSync(runDir));
+    const r = spawnSync('/bin/sh', ['-c', prepared.command], { env: prepared.env, windowsHide: true });
+    assert.equal(r.status, null);
+    assert.equal(r.signal, `SIG${sig}`);
+    const cost = collect(prepared, { exitCode: r.status, readFile: readText });
+    assert.equal(typeof cost.cpuUserMs, 'number');
+    assert.equal(fs.existsSync(runDir), false);
+  });
+}
+
+test('collect removes the run folder when the check was killed too (unavailable result, no counts)', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const prepared = prepare('true', { timesFile: path.join(d, 'times'), env: cleanEnv(), files: [], root: d, enabled: true });
+  const { runDir } = prepared.run;
+  for (const opts of [{ timedOut: true }, { spawnError: new Error('x') }, { exitCode: null, readFile: () => '' }]) {
+    const res = collect(prepared, { readFile: readText, ...opts });
+    assert.equal(typeof res.unavailable, 'string');
+    assert.equal('processStarts' in res, false);
+  }
+  assert.equal(fs.existsSync(runDir), false);
+});
+
+test('prepare without env starts no counter', { skip: SKIP }, () => {
+  const prepared = prepare('true', { timesFile: '/t', platform: 'linux', findShell: SHELL, enabled: true });
+  assert.equal('env' in prepared, false);
+  assert.equal('run' in prepared, false);
+  assert.equal(collect(prepared, { exitCode: 0, readFile: () => GOOD }).processStarts, null);
+});
+
+test('prepare on win32 starts no counter even with an env', () => {
+  const p = prepare('true', { timesFile: '/t', platform: 'win32', findShell: SHELL, env: {}, enabled: true });
+  assert.deepEqual(p, { unavailable: 'no POSIX shell' });
+});
+
+test('sumCosts sums processStarts only when every cost has one', () => {
+  const a = { cpuUserMs: 10, cpuSystemMs: 1, processStarts: 4 };
+  const b = { cpuUserMs: 5, cpuSystemMs: 2, processStarts: 6, perFile: [{ file: 'x', cpuMs: 1, processStarts: 1 }] };
+  assert.deepEqual(sumCosts([a, b]), { cpuUserMs: 15, cpuSystemMs: 3, processStarts: 10 });
+  assert.equal(sumCosts([a, { ...b, processStarts: null }]).processStarts, null);
+  assert.equal(sumCosts([a, { cpuUserMs: 1, cpuSystemMs: 1 }]).processStarts, null);
 });

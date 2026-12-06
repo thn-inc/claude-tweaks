@@ -49,7 +49,7 @@ files:
 - **Action:** Look at today's file after a run.
 - **Should feel:** Quiet bookkeeping. One JSON line per locally run check, shared by every worktree of the repository.
 - **Should understand:**
-  - Each line carries `v: 1`, `at`, `tool: "verify"`, `event: "run"`, `worktree`, `check`, `command` (cut at 300 characters), `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts: null` and `exitCode`. Lines stay under 4 KB.
+  - Each line carries `v: 1`, `at`, `tool: "verify"`, `event: "run"`, `worktree`, `check`, `command` (cut at 300 characters), `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts` (null when the process-start counter did not run) and `exitCode`. Lines stay under 4 KB.
   - A CI-answered check writes a line only when a local retry ran for it, carrying that retry's cost; its report entry stays `cost: null`.
   - Day files and notice files older than 30 days (by the date in the file name) are deleted when a new day's file starts.
   - Outside a git repository nothing is logged and nothing fails.

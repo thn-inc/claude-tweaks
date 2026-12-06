@@ -131,8 +131,9 @@ test('AC1.1: runs the command, passes exit code and output, appends one run line
     assert.deepEqual(lines[0].files, ['tests/a.test.js']);
     assert.equal(lines[0].lane, 'quick');
     assert.equal(lines[0].exitCode, 3);
+    // AC5.1 (test-run line): the counter ships off, so the line carries processStarts null and no perFile key
     assert.equal(lines[0].processStarts, null);
-    assert.equal(lines[0].perFile, null);
+    assert.equal('perFile' in lines[0], false);
   } finally { cleanup(fx); }
 });
 
