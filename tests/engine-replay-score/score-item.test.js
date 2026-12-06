@@ -101,12 +101,12 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {} } = {}) {
+async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc, card, models: MODELS,
-    scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
+    scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }), signal,
     deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps },
   });
   return { r, launcher, runner, scratch: dir, fx };
@@ -217,6 +217,46 @@ test('buildTries: folders that cannot be made are not run, and a silent install 
   assert.ok(a.r.notRun.includes('disk full'), a.r.notRun);
   const b = await score({ card: INSTALL_CARD, deps: { runInstallCommand: fakeRunner({ outcome: 'interrupted', reason: 'silence' }) } });
   assert.ok(b.r.notRun.startsWith('the dependencies could not be installed:'), b.r.notRun);
+});
+
+test('buildTries: a stop of the harness during or after the install is its stop, not a failed install', async () => {
+  const notInstalled = (r) => assert.ok(!/dependencies could not be installed/.test(r.notRun), r.notRun);
+  // already stopped: nothing is opened or run
+  const before = new AbortController();
+  before.abort('pause');
+  const pk0 = fakePackages();
+  const installer0 = fakeRunner();
+  const a = await score({ card: INSTALL_CARD, signal: before.signal, launcher: fakeLauncher(), deps: { runInstallCommand: installer0, openPackages: pk0.openPackages } });
+  assert.strictEqual(a.r.notRun, 'the Build install was stopped (pause)');
+  assert.strictEqual(installer0.calls.length + pk0.opened.length + a.launcher.calls.length, 0);
+  const none = new AbortController();
+  none.abort();
+  const b = await score({ card: INSTALL_CARD, signal: none.signal, deps: { runInstallCommand: fakeRunner(), openPackages: fakePackages().openPackages } });
+  assert.strictEqual(b.r.notRun, 'the Build install was stopped (engine-restart)');
+  // stopped while the install ran, which ended by that stop
+  const during = new AbortController();
+  const pk1 = fakePackages();
+  const c = await score({
+    card: INSTALL_CARD, signal: during.signal,
+    deps: { runInstallCommand: async () => { during.abort('pause'); return { outcome: 'interrupted', reason: 'pause' }; }, openPackages: pk1.openPackages },
+  });
+  assert.strictEqual(c.r.notRun, 'the Build install was stopped (pause)');
+  assert.deepStrictEqual(pk1.opened.map((o) => o.closes), [1]);
+  assert.strictEqual(c.launcher.calls.length, 0);
+  // stopped after the install passed: its folders are closed and no worker starts
+  const after = new AbortController();
+  const pk2 = fakePackages();
+  const d = await score({
+    card: INSTALL_CARD, signal: after.signal,
+    deps: { runInstallCommand: async () => { after.abort('pause'); return { outcome: 'passed', output: '' }; }, openPackages: pk2.openPackages },
+  });
+  assert.strictEqual(d.r.notRun, 'the Build install was stopped (pause)');
+  assert.deepStrictEqual(pk2.opened.map((o) => o.closes), [1]);
+  assert.strictEqual(d.launcher.calls.length, 0);
+  // the runner's own silence is still a failed install
+  const e = await score({ card: INSTALL_CARD, deps: { runInstallCommand: fakeRunner({ outcome: 'interrupted', reason: 'silence' }), openPackages: fakePackages().openPackages } });
+  assert.ok(e.r.notRun.startsWith('the dependencies could not be installed:'), e.r.notRun);
+  [a, b, c, d].forEach((x) => notInstalled(x.r));
 });
 
 test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit", async () => {

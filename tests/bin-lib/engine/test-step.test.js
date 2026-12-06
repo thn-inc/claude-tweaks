@@ -661,7 +661,7 @@ test('AC3.1: a failed install is a stopped setup fault with the install\'s line 
   assert.strictEqual(open.seen.closes, 1);
 });
 
-test('installStep: an interrupted install is stopped as an interruption, a moved tree as treeMoved, a throw as a setup fault, a close note joins the detail — each with the folders closed once', async () => {
+test('installStep: an interrupted install is stopped as an interruption, with the folders closed once', async () => {
   const w = world();
   const open = countingPackages(w);
   const a = await stepWith(w, fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' } }), open);
@@ -669,21 +669,56 @@ test('installStep: an interrupted install is stopped as an interruption, a moved
   assert.strictEqual(a.stopped.reason, 'pause');
   assert.strictEqual(a.stopped.setupFault, false);
   assert.strictEqual(open.seen.closes, 1);
+});
+
+test('installStep: an install that moves HEAD is stopped as treeMoved, in Build\'s words, with the folders closed once', async () => {
+  const w = world();
+  const open = countingPackages(w);
   const b = await stepWith(w, fakeRunner(w, { act: (x) => x.sh('commit', '--allow-empty', '-m', 'sneaked') }), open);
   assert.strictEqual(b.stopped.treeMoved, true);
-  assert.strictEqual(open.seen.closes, 2);
-  const w3 = world();
-  const open3 = countingPackages(w3);
+  assert.strictEqual(b.stopped.detail, 'HEAD or the index moved while the install command ran; the committed tree is not what the Build worker would start from');
+  assert.strictEqual(open.seen.closes, 1);
+});
+
+test('installStep: an install that throws is stopped as a setup fault, with the folders closed once', async () => {
+  const w = world();
+  const open = countingPackages(w);
   const throwing = async () => { throw new Error('boom'); };
-  const c = await stepWith(w3, throwing, open3);
+  const c = await stepWith(w, throwing, open);
   assert.strictEqual(c.stopped.setupFault, true);
   assert.match(c.stopped.detail, /the install command failed \(boom\)/);
-  assert.strictEqual(open3.seen.closes, 1);
-  const w4 = world();
-  const open4 = countingPackages(w4, { note: 'a folder was left' });
-  const d = await stepWith(w4, fakeRunner(w4, { result: { outcome: 'failed', code: 2, output: 'x\n' } }), open4);
+  assert.strictEqual(open.seen.closes, 1);
+});
+
+test('installStep: a note from closing the folders joins the detail', async () => {
+  const w = world();
+  const open = countingPackages(w, { note: 'a folder was left' });
+  const d = await stepWith(w, fakeRunner(w, { result: { outcome: 'failed', code: 2, output: 'x\n' } }), open);
   assert.match(d.stopped.detail, /the install command failed \(exit 2\): x; a folder was left$/);
-  assert.strictEqual(open4.seen.closes, 1);
+  assert.strictEqual(open.seen.closes, 1);
+});
+
+test('installStep: a throw out of the install step closes the folders once and propagates', async () => {
+  const w = world();
+  const open = countingPackages(w);
+  // an answer whose outcome cannot be read throws outside installFirst's own try
+  const hostile = async () => ({ get outcome() { throw new Error('unreadable answer'); } });
+  await assert.rejects(() => stepWith(w, hostile, open), /unreadable answer/);
+  assert.strictEqual(open.seen.opens, 1);
+  assert.strictEqual(open.seen.closes, 1);
+});
+
+test('installStep: a signal already aborted is interrupted before anything is opened or run (reason pause, else engine-restart)', async () => {
+  for (const [abortWith, reason] of [['pause', 'pause'], [undefined, 'engine-restart'], ['other', 'engine-restart']]) {
+    const w = world();
+    const installer = fakeRunner(w);
+    const open = countingPackages(w);
+    const ac = new AbortController();
+    ac.abort(abortWith);
+    const r = await stepWith(w, installer, open, { signal: ac.signal });
+    assert.deepStrictEqual(r, { stopped: { outcome: 'interrupted', reason, output: '', cut: false, treeMoved: false, setupFault: false, detail: null } }, String(abortWith));
+    assert.strictEqual(open.seen.opens + open.seen.closes + installer.calls.length, 0, String(abortWith));
+  }
 });
 
 test('a package folder that cannot be made is a stopped setup fault from installStep', async () => {

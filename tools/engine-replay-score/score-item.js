@@ -109,10 +109,11 @@ function sumTokens(...blocks) {
 // judges it, step-start's establish and takeStart, and buildInstall: the card's install runs once per visit, on the
 // recorded start, before the first worker, and its package home goes to every try; the folders close when the visit ends).
 // A stopped install (a failed or silent one, a moved tree, folders that could not be made) is not run here: a replay has
-// no setup wait or retry. Up
-// to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
-// uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued); a ceiling or a partial card hands the next try
-// that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
+// no setup wait or retry. A stop of the harness during or after the install is the harness's stop, as implementPhase's is.
+// Up to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
+// uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued);
+// a ceiling or a partial card hands the next try that worker's edits and card, and the earlier try's account; a gap card,
+// a fault or a stop is never tried again.
 // Where the engine would hold the item after a worker that finished its turn (a gap card, or on the last try a ceiling,
 // a partial card or no valid card), the tree that worker left is still scored (storyboard 1: Review reads the worker's
 // diff), with `held` naming why. Such an end that left no change is a measurement too: `empty` is set and `held` says
@@ -144,48 +145,57 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
   const installed = await step('Build', () => testStep.installStep({
     ctx, tree: start.tree, signal, runInstallCommand: deps.runInstallCommand || worker.runInstallCommand, openPackages: deps.openPackages || worker.openPackages,
   }));
-  if (installed.stopped) stop(`the dependencies could not be installed: ${installed.stopped.detail || installed.stopped.reason || installed.stopped.outcome}`);
   const packages = installed.packages;
+  // buildInstall's order: a stop of the harness first (a signal aborted during or after the install, or the install ended by
+  // a stop and not by its own silence), then a failure of the install
+  const aborted = signal && signal.aborted;
+  const st = installed.stopped;
+  if (aborted || (st && st.outcome === 'interrupted' && st.reason !== 'silence')) {
+    if (packages) packages.close();
+    const why = aborted ? (signal.reason === 'pause' ? 'pause' : 'engine-restart') : st.reason;
+    stop(`the Build install was stopped (${why})`);
+  }
+  if (st) stop(`the dependencies could not be installed: ${st.detail || st.reason || st.outcome}`);
   const buildCtx = packages ? { ...ctx, packages } : ctx;
   try {
-  for (;;) {
-    const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
-    if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
-    if (verdict.kind !== 'next') {
-      const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
-      const said = `no usable end in ${ends.length} tries`;
-      const empty = `${said} (${why.endsWith('no change') ? why : `${why} with no change`})`;
-      if (['ended', 'ceiling'].includes(ends[ends.length - 1].outcome)) return heldOr({ held: `${said} (${why})`, empty, notRun });
-      stop(notRun);
+    for (;;) {
+      const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
+      if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
+      if (verdict.kind !== 'next') {
+        const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
+        const said = `no usable end in ${ends.length} tries`;
+        const empty = `${said} (${why.endsWith('no change') ? why : `${why} with no change`})`;
+        if (['ended', 'ceiling'].includes(ends[ends.length - 1].outcome)) return heldOr({ held: `${said} (${why})`, empty, notRun });
+        stop(notRun);
+      }
+      const earlier = ends[ends.length - 1];
+      await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
+      const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
+      const built = await step('Build', () => build.runBuild({ ctx: buildCtx, try: ends.length + 1, material: handed, signal }));
+      const early = judgeTry.launchEnd(built);
+      if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
+      if (early) stop(`the Build worker was stopped (${early.interrupted})`);
+      blocks.push(built.block);
+      if (built.outputFile) streams.push(built.outputFile);
+      last = built;
+      const end = judgeTry.buildEnd(built, stage);
+      if (end.passed) return { built, tree: end.built, blocks };
+      const { entry } = end;
+      if (entry.card === 'gap') {
+        const question = entry.question || 'see its card';
+        return heldOr({ held: `a gap card: ${question}`, empty: `a gap card: ${question} (no change)`, notRun: `the Build worker met a gap it cannot settle: ${question}` });
+      }
+      if (end.built) why = end.built.incompleteStream ? 'a done card and an incomplete stream' : 'a done card and no change';
+      else why = entry.card && entry.card !== 'none' ? `a ${entry.card} card` : `${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}`;
+      ends.push(entry);
+      if (judgeTry.continueEnd(entry, built, { workDir, ends: ends.length, tries: stepTries })) {
+        start = await step('Build', () => {
+          const stuck = build.removeCardFile(workDir);
+          if (stuck) throw new Error(stuck);
+          return { tree: workspace.stageTree({ github, workDir }), card: checkpoint.readCard(itemDir) };
+        });
+      }
     }
-    const earlier = ends[ends.length - 1];
-    await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
-    const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
-    const built = await step('Build', () => build.runBuild({ ctx: buildCtx, try: ends.length + 1, material: handed, signal }));
-    const early = judgeTry.launchEnd(built);
-    if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
-    if (early) stop(`the Build worker was stopped (${early.interrupted})`);
-    blocks.push(built.block);
-    if (built.outputFile) streams.push(built.outputFile);
-    last = built;
-    const end = judgeTry.buildEnd(built, stage);
-    if (end.passed) return { built, tree: end.built, blocks };
-    const { entry } = end;
-    if (entry.card === 'gap') {
-      const question = entry.question || 'see its card';
-      return heldOr({ held: `a gap card: ${question}`, empty: `a gap card: ${question} (no change)`, notRun: `the Build worker met a gap it cannot settle: ${question}` });
-    }
-    if (end.built) why = end.built.incompleteStream ? 'a done card and an incomplete stream' : 'a done card and no change';
-    else why = entry.card && entry.card !== 'none' ? `a ${entry.card} card` : `${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}`;
-    ends.push(entry);
-    if (judgeTry.continueEnd(entry, built, { workDir, ends: ends.length, tries: stepTries })) {
-      start = await step('Build', () => {
-        const stuck = build.removeCardFile(workDir);
-        if (stuck) throw new Error(stuck);
-        return { tree: workspace.stageTree({ github, workDir }), card: checkpoint.readCard(itemDir) };
-      });
-    }
-  }
   } finally {
     if (packages) packages.close();
   }

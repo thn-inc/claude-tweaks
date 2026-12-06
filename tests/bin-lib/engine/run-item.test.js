@@ -1230,11 +1230,16 @@ test('a silent Build install is counted as a silence: one interrupted event, the
   const w2 = world(t);
   withInstall(w2);
   w2.queue.push(edit());
-  const r2 = await go(w2, { deps: { runInstallCommand: async () => SILENT } });
+  const silentLines = () => w2.lines.filter((l) => /the install was silent; the next pass installs again/.test(l)).length;
+  const linesAtInstall = [];
+  const r2 = await go(w2, { deps: { runInstallCommand: async () => { linesAtInstall.push(silentLines()); return SILENT; } } });
   assert.deepStrictEqual([r2.end, r2.reason, r2.stop], ['faulted', 'silences', true]);
   assert.strictEqual(w2.launches.length, 0);
   assert.deepStrictEqual(seq(w2).filter((e) => e.startsWith('interrupted')), ['interrupted:build.implement#1:silence', 'interrupted:build.implement#1:silence']);
   assert.ok(w2.lines.some((l) => /two silences in a row in build · implement/.test(l)), w2.lines.join(' | '));
+  // the first silence says it will install again; the second is the fault, and says nothing of the kind
+  assert.deepStrictEqual(linesAtInstall, [0, 1]);
+  assert.strictEqual(silentLines(), 1, 'the second silence adds no "the install was silent" line');
   assert.strictEqual(w2.cp().restarts.silences, undefined, 'the count is reset so the step is tried again after resume');
 });
 
@@ -1250,7 +1255,8 @@ test('a Build install that moves HEAD is the tree-moved fault: no worker starts,
   assert.ok(!kinds(w).includes('started') && !kinds(w).includes('waiting'), seq(w).join(' '));
   const line = w.lines.filter((l) => /moved/.test(l));
   assert.strictEqual(line.length, 1, w.lines.join(' | '));
-  assert.match(line[0], /widgets#7: HEAD or the index moved while the install command ran; the committed tree is not what would be tested, and the item stays at its checkpoint/);
+  assert.match(line[0], /widgets#7: HEAD or the index moved while the install command ran; the committed tree is not what the Build worker would start from, and the item stays at its checkpoint/);
+  assert.doesNotMatch(line[0], /would be tested/);
   assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
 });
 
