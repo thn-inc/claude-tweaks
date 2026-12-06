@@ -66,10 +66,16 @@ const remedySection = slice(decisionsLayer, '## Remedy line', '\n## ');
 const step4 = slice(review, '### Step 4: Normalize findings', '### Step 4.5');
 const outputToCaller = review.slice(review.indexOf('## Output to caller'));
 
+// The rule's pieces, read from the shipped prose: the template capture and the two neutral-route table cells.
+const templateMatch = /`record it in (\{file\}) — (\{route\})`/.exec(remedySection);
+const designCell = /`design` \(`DESIGN\.md`\) or `sidecar` \| `([^`]+)`/.exec(remedySection);
+const scopedCell = /`scoped` \| `([^`]+)`/.exec(remedySection);
 function composeRemedy(file, role, remedyRoute) {
-  const neutral = role === 'scoped' ? 'edit it by hand' : 'edit it by hand, or run /impeccable:impeccable document';
+  assert.ok(templateMatch && designCell && scopedCell, 'the Remedy line template and table cells are present');
+  const neutral = role === 'scoped' ? scopedCell[1] : designCell[1];
   const route = typeof remedyRoute === 'string' && remedyRoute !== '' ? remedyRoute : neutral;
-  return `Remedy: record it in ${file} — ${route}`;
+  const template = templateMatch[0].slice(1, -1);
+  return `Remedy: ${template.replace('{file}', () => file).replace('{route}', () => route)}`;
 }
 
 test('AC7.1: with design-decision-remedy unset the critic remedy names its file and the neutral default by role', () => {
@@ -83,7 +89,10 @@ test('AC7.1: with design-decision-remedy unset the critic remedy names its file 
 
 test('AC7.2: a set design-decision-remedy replaces the route for every file', () => {
   assert.match(remedySection, /`remedyRoute\.value` \(policy key `design-decision-remedy`\) when it is a non-empty string/);
-  assert.match(remedySection, /`remedyRoute\.invalid: true` reads as unset and logs one `SCANNED` line naming it/);
+  assert.match(remedySection, /`remedyRoute\.invalid: true` reads as unset and logs the failure table's `SCANNED` line/);
+  assert.match(decisionsLayer, /\| resolver \| `remedyRoute\.invalid: true` \| read as unset \| `SCANNED … design-decision-remedy invalid — neutral route` \|/);
+  assert.match(decisionsLayer, /\| fallback \| needs the remedy route \| read it once: `node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/resolve-policy\.js" design-decision-remedy`/);
+  assert.match(decisionsLayer, /match the row's `Path` to a `parts\[\]\.path` by absolute path to take its `rel` and `role` \(in the fallback, `DESIGN\.md` is `design` and the sidecar is `sidecar`\)/);
   assert.equal(composeRemedy('design/checkout.md', 'scoped', '/team:fix'), 'Remedy: record it in design/checkout.md — /team:fix');
 });
 
@@ -111,7 +120,8 @@ test('AC10.1: decisions_layer is in the return with its five fields and omitted 
 test('AC10.2: the review summary renders one Decisions layer line in both forms', () => {
   const line = /\*\*Decisions layer:\*\* \{bytes\} across \{files\} file\(s\) — critics received \{all of it \| excerpts of \{excerpted paths\}\}/g;
   assert.equal((summaryTemplate.match(line) || []).length, 2, 'compact block and Design Quality section');
-  assert.match(summaryTemplate, /resolver unavailable \(\{reason\}\) — critics received an instructed read of DESIGN\.md and the sidecar/);
+  assert.match(summaryTemplate, /resolver unavailable \(\{reason\}\) — critics received an instructed read of \{the files found\}/);
+  assert.match(summaryTemplate, /Omit this table when the wrapper's `findings` is empty/);
   assert.match(summaryTemplate, /the wrapper never edits a decision file/);
   assert.match(summaryTemplate, /\{the finding's remedy, verbatim\}/);
   assert.match(codeModeSteps, /A `decisions_layer` field .* renders the section's one `Decisions layer:` line/);
