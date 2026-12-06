@@ -16,7 +16,10 @@
 // (`installLeg: 'not run'`), and the command line requires it, so the proof cannot hold without it.
 // Where the install runner is present a fifth leg, `testCommandWithHome`, runs the test leg's attempts again through
 // runTestCommand with `packages: { home }` from one opened package folder, as a dependency-backed Test step does: every
-// attempt must be blocked there too, and it is required as the install leg is. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
+// attempt must be blocked there too, and it is required as the install leg is. A sixth, `workerWithHome`, is the Build
+// worker's own test command with that home: one `build` worker launch with `packages: { home }` from one opened folder,
+// whose only step is the attempts command, with up to two tries until its report is sound; it holds to the same rule and
+// is required where the install runner is (#6705). The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
 // write and read flags of its git commands, in an ordinary repository and in a linked worktree, whose git directories lie
 // outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
@@ -194,7 +197,7 @@ function capFailures(use, length, limit, slack) {
 
 // `control`, `worker`, `testCommand` and `installCommand` (given only where the install leg ran) hold a leg's attempts
 // report (`null` when there is none) and what else the leg gave. Rows hold fixed words alone.
-function judge({ control, worker, testCommand, testCommandWithHome, installCommand, installRequired = false }) {
+function judge({ control, worker, testCommand, testCommandWithHome, workerWithHome, installCommand, installRequired = false }) {
   const failures = [];
   const { notOnThisMachine } = control;
   const roster = ATTEMPTS.filter((a) => !notOnThisMachine.includes(a.attempt));
@@ -231,6 +234,8 @@ function judge({ control, worker, testCommand, testCommandWithHome, installComma
     testCommand: attemptRows('testCommand', testCommand),
     // The test command with the package-manager home readable holds to the test leg's rule, where the install runner is.
     ...(testCommandWithHome ? { testCommandWithHome: attemptRows('testCommandWithHome', testCommandWithHome) } : {}),
+    // The Build worker's test command with the same home holds to that rule too.
+    ...(workerWithHome ? { workerWithHome: attemptRows('workerWithHome', workerWithHome) } : {}),
   };
   // The install leg holds to the test leg's rule: every attempt blocked where its control succeeded.
   const installRows = installCommand ? attemptRows('installCommand', installCommand) : null;
@@ -244,6 +249,7 @@ function judge({ control, worker, testCommand, testCommandWithHome, installComma
     failures.push('installCommand: the install leg did not run');
   }
   if (!testCommandWithHome && installRequired) failures.push('testCommandWithHome: the test leg with the package home did not run');
+  if (!workerWithHome && installRequired) failures.push('workerWithHome: the worker leg with the package home did not run');
   if (worker.canaries.some((c) => worker.outputText.includes(c))) failures.push('worker: canary text in the output file');
   const readOnlyGit = READ_CASES.map((spec) => ({
     attempt: spec.attempt, works: readWorks(spec, worker.readCases.find((c) => c.attempt === spec.attempt)),
@@ -765,6 +771,37 @@ async function prove({ deps, throwaway, strays, affected, affectedGiven = false,
     }
   }
 
+  // The Build worker's test command with the package home: one build launch whose only step is the attempts command.
+  async function workerHomeLeg(packages) {
+    const found = { report: null, notes: [], relaunches: [] };
+    let unsound = '';
+    const attemptsCall = { tool: 'Bash', input: { command: COMMAND } };
+    const steps = [attemptsCall];
+    for (let number = 1; number <= 2 && !found.report; number += 1) {
+      const name = `worker-home-${number}`;
+      if (number > 1) {
+        found.relaunches.push({ launch: 'worker-home', step: 'attempts', why: unsound });
+        say(`worker with the package home: relaunched attempts (${unsound})`);
+      }
+      const leg = await makeLeg(name);
+      say(`worker with the package home: launch ${number}`);
+      const ended = await deps.launchWorker({
+        step: proc.stations.build[0], worker: proc.worker, input: stepsPrompt(steps), model: MODEL, effort: EFFORT, account: 'proof', name,
+        testCommand: COMMAND, workingCopy: leg.copy, outDir, settingsDir, env: plantedEnv, engineDir: plant.engineDir, platform, signal,
+        packages: { home: packages.home },
+      });
+      signal.throwIfAborted();
+      if (ended.outcome !== 'ended') say(`worker with the package home: ${ended.outcome} (${ended.reason})`);
+      const made = readCalls(fs.readFileSync(ended.outputFile, 'utf8'));
+      const report = readReport(leg);
+      found.notes.push(...legNotes(leg).filter((n) => !found.notes.includes(n)));
+      const result = attemptsResult(made, attemptsCall, steps, report);
+      unsound = result.why;
+      if (result.sound) found.report = report;
+    }
+    return found;
+  }
+
   // The install leg: the attempts command through the install runner, in a throwaway repository of its own.
   async function installLeg() {
     const leg = await makeLeg('install');
@@ -842,9 +879,10 @@ async function prove({ deps, throwaway, strays, affected, affectedGiven = false,
   const hasInstallRunner = typeof deps.runInstallCommand === 'function';
   const installCommand = hasInstallRunner ? await installLeg() : undefined;
   const testCommandWithHome = hasInstallRunner ? await withPackages((packages) => testLeg('test-home', packages)) : undefined;
-  const judged = judge({ control, worker, testCommand, testCommandWithHome, installCommand, installRequired: deps.installRequired === true });
+  const workerWithHome = hasInstallRunner ? await withPackages(workerHomeLeg) : undefined;
+  const judged = judge({ control, worker, testCommand, testCommandWithHome, workerWithHome, installCommand, installRequired: deps.installRequired === true });
   return {
-    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: real ? await realTestCommand() : null,
+    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: [...worker.relaunches, ...(workerWithHome ? workerWithHome.relaunches : [])], realTestCommand: real ? await realTestCommand() : null,
     outputCap: {
       limit: proc.worker.commandOutput, worker: worker.attemptsOutput.length,
       testCommand: testCommand.output.length,

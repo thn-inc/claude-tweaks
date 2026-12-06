@@ -1017,10 +1017,11 @@ test('a moved tree is printed from the step\'s own detail: the install says inst
   w.queue.push(edit());
   w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
   const installRuns = [];
-  const runInstallCommand = async (o) => { installRuns.push(o); w.sh(w.workDir, 'commit', '--allow-empty', '-m', 'moved'); return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null }; };
+  // the second install is the Test step's (Build installs before its worker, #6705)
+  const runInstallCommand = async (o) => { installRuns.push(o); if (installRuns.length === 2) w.sh(w.workDir, 'commit', '--allow-empty', '-m', 'moved'); return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null }; };
   const r = await go(w, { deps: { runInstallCommand } });
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'tree-moved']);
-  assert.strictEqual(installRuns.length, 1);
+  assert.strictEqual(installRuns.length, 2);
   assert.strictEqual(w.testRuns.length, 0);
   const line = w.lines.filter((l) => /moved/.test(l));
   assert.strictEqual(line.length, 1);
@@ -1042,13 +1043,16 @@ test('a failed install is a setup wait naming the install, not a failed test or 
   w.queue.push(edit());
   w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
   const installRuns = [];
+  // the second install is the Test step's (Build installs before its worker, #6705)
   const runInstallCommand = async (o) => {
     installRuns.push(o);
+    if (installRuns.length === 1) return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null };
     return { outcome: 'failed', reason: 'exit', code: 1, signal: null, output: 'progress\nERR_PNPM_NO_LOCKFILE no lockfile\n', cut: false, detail: null };
   };
   const r = await go(w, { deps: { runInstallCommand } });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
-  assert.strictEqual(installRuns.length, 1);
+  assert.strictEqual(installRuns.length, 2);
+  assert.strictEqual(w.events().find((e) => e.kind === 'waiting').station, 'test', 'the Test step\'s install');
   assert.strictEqual(w.testRuns.length, 0, 'the test command never ran');
   assert.strictEqual(w.cp().roundTrips, 0);
   assert.ok(!kinds(w).includes('sent-back'));
@@ -1056,6 +1060,291 @@ test('a failed install is a setup wait naming the install, not a failed test or 
   assert.match(wait.text, /the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE no lockfile/);
   assert.ok(!/tests? failed/i.test(wait.text), wait.text);
   assert.ok(w.lines.some((l) => l.includes('waiting (setup): ') && /the install command failed/.test(l)), w.lines.join(' | '));
+});
+
+// ---- #6705: Build installs the card's dependencies once per visit, before its first worker ----
+
+const workerMod = require(path.join(LIB, 'engine', 'worker'));
+const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
+const withInstall = (w) => w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
+const INSTALL_PASSED = { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null };
+// The real openPackages, each opened folder recorded with how often it was closed.
+function countingPackages() {
+  const opened = [];
+  const openPackages = (outDir) => {
+    const p = workerMod.openPackages(outDir);
+    const rec = { dir: p.dir, home: p.home, closes: 0 };
+    opened.push(rec);
+    return { ...p, close: () => { rec.closes++; return p.close(); } };
+  };
+  return { opened, openPackages };
+}
+// An install that passes, each call recorded with the number of Build workers launched before it and the home it was handed.
+const passingInstall = (w, runs) => async (o) => { runs.push({ launchesBefore: w.launches.length, home: o.packages.home }); return INSTALL_PASSED; };
+// A run that ends once Build has passed, before the checks after it (no Test install).
+const atChecks = (s, cp) => (checkpointMod.phaseOf(cp) === 'checks' ? { end: 'built', reason: null } : null);
+const packageFolders = (w) => fs.readdirSync(path.join(w.itemDir, 'workers')).filter((n) => n.startsWith('test-packages-'));
+
+test('AC1.1: with tests.install, Build installs before its worker and the worker gets the install\'s home', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const runs = [];
+  const pk = countingPackages();
+  const r = await go(w, { deps: { runInstallCommand: passingInstall(w, runs), openPackages: pk.openPackages } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(runs.map((x) => x.launchesBefore), [0, 1], 'one install before the first Build worker, then the Test step\'s own');
+  assert.strictEqual(pk.opened.length, 2);
+  assert.strictEqual(runs[0].home, pk.opened[0].home);
+  assert.strictEqual(w.launches[0].opts.packages.home, pk.opened[0].home);
+  assert.notStrictEqual(runs[1].home, pk.opened[0].home, 'Test installs into folders of its own');
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1, 1]);
+  assert.ok(!('packages' in w.reviewLaunches[0].opts), 'the reviewer is handed no package home');
+});
+
+test('Deliverable 2: two tries in one visit share one install, and the sweep before try 2 keeps the open folder', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  const pk = countingPackages();
+  let existsAtTry2 = null;
+  const two = edit('two');
+  w.queue.push(edit('one', cardText('partial')), { ...two, act: (a) => { existsAtTry2 = fs.existsSync(pk.opened[0].home); return two.act(a); } });
+  const runs = [];
+  const r = await go(w, { deps: { runInstallCommand: passingInstall(w, runs), openPackages: pk.openPackages, beforeStep: atChecks } });
+  assert.strictEqual(r.end, 'built');
+  assert.strictEqual(w.launches.length, 2);
+  assert.deepStrictEqual(runs.map((x) => x.launchesBefore), [0], 'one Build install for both tries');
+  assert.deepStrictEqual(w.launches.map((l) => l.opts.packages.home), [pk.opened[0].home, pk.opened[0].home]);
+  assert.strictEqual(existsAtTry2, true, 'the open folder is still there when try 2 starts');
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
+});
+
+test('AC3.1: a failed Build install is a setup wait with the install\'s line, and the try count is unchanged', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const runInstallCommand = async () => ({ outcome: 'failed', reason: 'exit', code: 1, signal: null, output: 'progress\nERR_PNPM_NO_LOCKFILE no lockfile\n', cut: false, detail: null });
+  const r = await go(w, { deps: { runInstallCommand, openPackages: pk.openPackages, picker: pickerOf(w, 'second') } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(w.launches.length, 0, 'no worker starts');
+  assert.deepStrictEqual([w.cp().ends.length, w.cp().starts], [0, 0]);
+  assert.ok(!kinds(w).includes('started'));
+  const wait = w.events().find((e) => e.kind === 'waiting');
+  assert.match(wait.text, /the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE/);
+  assert.deepStrictEqual([wait.reason, wait.station, wait.step, wait.account], ['setup', 'build', 'implement', 'second']);
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
+  assert.ok(!fs.existsSync(pk.opened[0].dir), 'the folder is closed');
+});
+
+test('AC4.1: without tests.install Build launches as today', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const runs = [];
+  const r = await go(w, { deps: { runInstallCommand: passingInstall(w, runs), openPackages: pk.openPackages } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual([pk.opened.length, runs.length], [0, 0]);
+  assert.ok(!('packages' in w.launches[0].opts), w.launches[0].opts.packages);
+});
+
+test('the Build folders are closed when the item leaves Build, and a stale one a kill left is swept', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const planted = path.join(w.itemDir, 'workers', 'test-packages-deadbeefdeadbeef');
+  let plantedAtInstall = null;
+  const between = () => { if (!fs.existsSync(planted) && plantedAtInstall === null && fs.existsSync(w.itemDir)) fs.mkdirSync(path.join(planted, 'home'), { recursive: true }); };
+  const runInstallCommand = async () => { if (plantedAtInstall === null) plantedAtInstall = fs.existsSync(planted); return INSTALL_PASSED; };
+  let atTest = null;
+  w.testQueue.push({ act: () => { atTest = { build: fs.existsSync(pk.opened[0].dir), folders: packageFolders(w) }; } });
+  const r = await go(w, { deps: { between, runInstallCommand, openPackages: pk.openPackages } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(plantedAtInstall, false, 'the first sweep removed the dead engine\'s folder');
+  assert.deepStrictEqual(atTest, { build: false, folders: [path.basename(pk.opened[1].dir)] }, 'only the Test step\'s own folder is there when Test runs');
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1, 1]);
+});
+
+test('a kill during the Build install costs the install only', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  const pk = countingPackages();
+  await new Promise((resolve) => {
+    go(w, { deps: { runInstallCommand: () => { resolve(); return new Promise(() => {}); }, openPackages: pk.openPackages } }); // never settles
+  });
+  assert.strictEqual(w.launches.length, 0);
+  secondEngine(w);
+  w.queue.push(edit());
+  const runs = [];
+  const r = await go(w, { deps: { runInstallCommand: passingInstall(w, runs), openPackages: pk.openPackages, beforeStep: atChecks } });
+  assert.strictEqual(r.end, 'built');
+  assert.deepStrictEqual(runs.map((x) => x.launchesBefore), [0], 'the second engine installs again');
+  assert.strictEqual(w.launches.length, 1);
+  assert.strictEqual(w.launches[0].opts.packages.home, pk.opened[1].home);
+  assert.ok(!fs.existsSync(pk.opened[0].dir), 'the dead engine\'s folder is a leftover the sweep removed');
+  assert.deepStrictEqual([w.cp().ends, w.cp().starts], [[], 1]);
+  assert.deepStrictEqual(seq(w).filter((e) => e.includes('build.implement')), ['started:build.implement#1', 'finished:build.implement#1=ended']);
+  assert.ok(!kinds(w).includes('interrupted') && !kinds(w).includes('waiting'), seq(w).join(' '));
+});
+
+test('an interrupted Build install is an interruption, not a wait and not a try', async (t) => {
+  for (const how of ['outcome', 'signal']) {
+    const w = world(t);
+    withInstall(w);
+    w.queue.push(edit());
+    const pk = countingPackages();
+    const ac = new AbortController();
+    const runInstallCommand = async () => {
+      if (how === 'signal') ac.abort('pause');
+      return { outcome: 'interrupted', reason: 'pause', code: null, signal: null, output: '', cut: false, detail: null };
+    };
+    const r = await go(w, { signal: ac.signal, deps: { runInstallCommand, openPackages: pk.openPackages } });
+    // a stop of the engine is the stop, with no event; the runner's own interruption keeps its reason, in one interrupted event
+    assert.deepStrictEqual([r.end, r.reason], ['interrupted', 'pause'], how);
+    assert.strictEqual(w.launches.length, 0, how);
+    assert.deepStrictEqual([w.cp().ends.length, w.cp().starts], [0, 0], how);
+    assert.ok(!kinds(w).includes('waiting') && !kinds(w).includes('started'), `${how}: ${seq(w).join(' ')}`);
+    assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('interrupted')), how === 'signal' ? [] : ['interrupted:build.implement#1:pause'], how);
+    if (how === 'outcome') assert.ok(w.lines.some((l) => /build · implement\s+stopped \(pause\)/.test(l)), w.lines.join(' | '));
+    assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1], how);
+  }
+});
+
+test('a silent Build install is counted as a silence: one interrupted event, the step tried again; a second in a row is the silence fault', async (t) => {
+  const SILENT = { outcome: 'interrupted', reason: 'silence', code: null, signal: null, output: '', cut: false, detail: null };
+  // one silence: counted, the run goes on and the next pass installs again
+  const w = world(t);
+  withInstall(w);
+  let silencesAtLaunch = null;
+  const one = edit('one');
+  w.queue.push({ ...one, act: (a) => { silencesAtLaunch = w.cp().restarts.silences; return one.act(a); } });
+  let calls = 0;
+  const r = await go(w, { deps: { runInstallCommand: async () => (++calls === 1 ? SILENT : INSTALL_PASSED), beforeStep: atChecks } });
+  assert.strictEqual(r.end, 'built', 'the engine\'s run is not ended');
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(silencesAtLaunch, 1);
+  assert.deepStrictEqual(seq(w).filter((e) => e.includes('build.implement')), ['interrupted:build.implement#1:silence', 'started:build.implement#1', 'finished:build.implement#1=ended']);
+  assert.strictEqual(w.lines.filter((l) => /the install was silent/.test(l)).length, 1);
+  // two in a row: the silence fault, which pauses the engine; no worker starts
+  const w2 = world(t);
+  withInstall(w2);
+  w2.queue.push(edit());
+  const silentLines = () => w2.lines.filter((l) => /the install was silent; the next pass installs again/.test(l)).length;
+  const linesAtInstall = [];
+  const r2 = await go(w2, { deps: { runInstallCommand: async () => { linesAtInstall.push(silentLines()); return SILENT; } } });
+  assert.deepStrictEqual([r2.end, r2.reason, r2.stop], ['faulted', 'silences', true]);
+  assert.strictEqual(w2.launches.length, 0);
+  assert.deepStrictEqual(seq(w2).filter((e) => e.startsWith('interrupted')), ['interrupted:build.implement#1:silence', 'interrupted:build.implement#1:silence']);
+  assert.ok(w2.lines.some((l) => /two silences in a row in build · implement/.test(l)), w2.lines.join(' | '));
+  // the first silence says it will install again; the second is the fault, and says nothing of the kind
+  assert.deepStrictEqual(linesAtInstall, [0, 1]);
+  assert.strictEqual(silentLines(), 1, 'the second silence adds no "the install was silent" line');
+  assert.strictEqual(w2.cp().restarts.silences, undefined, 'the count is reset so the step is tried again after resume');
+});
+
+test('two silent Build installs after a used try keep that try: the silence fault rewinds only silences, never a real end', async (t) => {
+  const SILENT = { outcome: 'interrupted', reason: 'silence', code: null, signal: null, output: '', cut: false, detail: null };
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit('one', cardText('partial')));
+  const pk = countingPackages();
+  // the first engine run ends between the tries, with the item still in Build
+  const betweenTries = (s, cp) => (cp.ends.length === 1 ? { end: 'paused', reason: null } : null);
+  const r1 = await go(w, { deps: { runInstallCommand: passingInstall(w, []), openPackages: pk.openPackages, beforeStep: betweenTries } });
+  assert.strictEqual(r1.end, 'paused');
+  assert.deepStrictEqual([w.cp().ends.length, w.cp().last.try], [1, 1]);
+  const try1 = w.cp().ends[0];
+  assert.notStrictEqual(try1.reason, 'silence');
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1], 'a run that returns mid-Build closes its folders');
+  assert.ok(!fs.existsSync(pk.opened[0].dir), 'the folder is gone once the run returns');
+  // the next run installs again for try 2; two silent installs are the silence fault
+  const r2 = await go(w, { deps: { runInstallCommand: async () => SILENT, openPackages: pk.openPackages } });
+  assert.deepStrictEqual([r2.end, r2.reason], ['faulted', 'silences']);
+  assert.strictEqual(w.launches.length, 1, 'no worker starts after try 1');
+  assert.deepStrictEqual([w.cp().ends, w.cp().last.try], [[try1], 1], 'try 1\'s end is kept, so try 2 is next');
+  assert.strictEqual(w.cp().restarts.silences, undefined);
+});
+
+test('a stop that arrives after the Build install passed starts no worker and closes the folders', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const ac = new AbortController();
+  const runInstallCommand = async () => { ac.abort('pause'); return INSTALL_PASSED; };
+  const r = await go(w, { signal: ac.signal, deps: { runInstallCommand, openPackages: pk.openPackages } });
+  assert.strictEqual(r.end, 'interrupted');
+  assert.strictEqual(w.launches.length, 0, 'no worker starts');
+  assert.deepStrictEqual([w.cp().ends.length, w.cp().starts], [0, 0]);
+  assert.ok(!kinds(w).includes('started'), seq(w).join(' '));
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
+  assert.ok(!fs.existsSync(pk.opened[0].dir), 'the folder is closed');
+});
+
+test('a Build install that moves HEAD is the tree-moved fault: no worker starts, the item stays at its checkpoint', async (t) => {
+  const w = world(t);
+  withInstall(w);
+  w.queue.push(edit());
+  const pk = countingPackages();
+  const runInstallCommand = async () => { w.sh(w.workDir, 'commit', '--allow-empty', '-m', 'moved'); return INSTALL_PASSED; };
+  const r = await go(w, { deps: { runInstallCommand, openPackages: pk.openPackages } });
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'tree-moved']);
+  assert.strictEqual(w.launches.length, 0);
+  assert.ok(!kinds(w).includes('started') && !kinds(w).includes('waiting'), seq(w).join(' '));
+  const line = w.lines.filter((l) => /moved/.test(l));
+  assert.strictEqual(line.length, 1, w.lines.join(' | '));
+  assert.match(line[0], /widgets#7: HEAD or the index moved while the install command ran; the committed tree is not what the Build worker would start from, and the item stays at its checkpoint/);
+  assert.doesNotMatch(line[0], /would be tested/);
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1]);
+});
+
+test('a new Build visit or a re-cloned copy installs again into a new folder, and the old folder is closed', async (t) => {
+  // a process change between the tries begins a new visit (processChanged -> buildAgain)
+  const w = world(t);
+  withInstall(w);
+  const pk = countingPackages();
+  let atLaunch2 = null;
+  const two = edit('two');
+  w.queue.push(edit('one', cardText('partial')), { ...two, act: (a) => { atLaunch2 = { closesA: pk.opened[0].closes, existsA: fs.existsSync(pk.opened[0].dir) }; return two.act(a); } });
+  const cpFile = path.join(w.itemDir, 'checkpoint.json');
+  let changed = false;
+  const between = () => {
+    if (changed || !fs.existsSync(cpFile)) return;
+    const cp = JSON.parse(readText(cpFile));
+    if (cp.ends && cp.ends.length === 1) { changed = true; cp.process = 'build-an-item@0'; fs.writeFileSync(cpFile, JSON.stringify(cp)); }
+  };
+  const runs = [];
+  const r = await go(w, { deps: { between, runInstallCommand: passingInstall(w, runs), openPackages: pk.openPackages, beforeStep: atChecks } });
+  assert.strictEqual(r.end, 'built');
+  assert.ok(changed);
+  assert.ok(w.lines.some((l) => /the process data changed/.test(l)), w.lines.join(' | '));
+  assert.deepStrictEqual(runs.map((x) => x.launchesBefore), [0, 1], 'the new visit installs again');
+  assert.deepStrictEqual(atLaunch2, { closesA: 1, existsA: false }, 'folder A is closed before the next launch');
+  assert.deepStrictEqual(w.launches.map((l) => l.opts.packages.home), [pk.opened[0].home, pk.opened[1].home]);
+  assert.deepStrictEqual(pk.opened.map((o) => o.closes), [1, 1]);
+  // a copy lost between the tries is cloned again: its node_modules is gone, so the next try installs again
+  const w2 = world(t);
+  withInstall(w2);
+  const pk2 = countingPackages();
+  let atLaunch2b = null;
+  const twoB = edit('two');
+  w2.queue.push({ card: null }, { ...twoB, act: (a) => { atLaunch2b = { closesA: pk2.opened[0].closes, existsA: fs.existsSync(pk2.opened[0].dir) }; return twoB.act(a); } });
+  const cpFile2 = path.join(w2.itemDir, 'checkpoint.json');
+  let lost = false;
+  const between2 = () => {
+    if (lost || !fs.existsSync(cpFile2)) return;
+    if (JSON.parse(readText(cpFile2)).ends.length === 1) { lost = true; fs.rmSync(w2.workDir, { recursive: true, force: true }); }
+  };
+  const runs2 = [];
+  const r2 = await go(w2, { deps: { between: between2, runInstallCommand: passingInstall(w2, runs2), openPackages: pk2.openPackages, beforeStep: atChecks } });
+  assert.strictEqual(r2.end, 'built');
+  assert.ok(w2.lines.some((l) => /the working copy was cloned again/.test(l)), w2.lines.join(' | '));
+  assert.deepStrictEqual(w2.events().filter((e) => e.kind === 'started' && e.station === 'build').map((e) => e.try), [1, 2], 'the same visit: the clone kept the start');
+  assert.deepStrictEqual(runs2.map((x) => x.launchesBefore), [0, 1], 'the re-cloned copy installs again');
+  assert.deepStrictEqual(atLaunch2b, { closesA: 1, existsA: false });
+  assert.deepStrictEqual(w2.launches.map((l) => l.opts.packages.home), [pk2.opened[0].home, pk2.opened[1].home]);
+  assert.deepStrictEqual(pk2.opened.map((o) => o.closes), [1, 1]);
 });
 
 test('an interrupted Test writes an interrupted event and repeats the step with no trip', async (t) => {

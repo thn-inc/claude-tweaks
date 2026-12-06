@@ -331,6 +331,10 @@ function assertBriefMatchesAllow(brief, allow, testCommand) {
 function engineAllow(testCommand) {
   return workerSettings({ tools: STEP.tools, testCommand, readPaths: [], denyWrite: ['/w/.git'], denyRead: ['/t'] }).permissions.allow;
 }
+test('Deliverable 3: the brief\'s Bash line still matches the allow list when the worker reads a package home', () => {
+  const allow = workerSettings({ tools: STEP.tools, testCommand: REPO_CARD.tests.affected, readPaths: ['/w/workers/test-packages-0123456789abcdef/home'], denyWrite: ['/w/.git'], denyRead: ['/t'] }).permissions.allow;
+  assertBriefMatchesAllow(BRIEF, allow, REPO_CARD.tests.affected);
+});
 test('AC2.1: the brief\'s Bash line matches the Build worker\'s allow list for this repository\'s card, both ways', () => {
   assertBriefMatchesAllow(BRIEF, engineAllow(REPO_CARD.tests.affected), REPO_CARD.tests.affected);
 });
@@ -842,4 +846,12 @@ test('builtTree: the tree, its changes and whether the last stream is whole, wit
   assert.deepStrictEqual([built.changed, built.noChange], [['a.txt'], false]);
   assert.strictEqual(built.tree, after(w, whole).tree);
   assert.deepStrictEqual(build.builtTree({ ctx, workerStreams: [whole, path.join(workDir, 'no-such-stream')] }), { incompleteStream: true });
+});
+
+test('runBuild hands ctx.packages.home to the launch, and no packages without it', async () => {
+  const w = world();
+  await runWith(w, fakeLauncher(w, { card: cardText() }));
+  await runWith(w, fakeLauncher(w, { card: cardText() }), { packages: { store: '/s', home: '/h', close() {} } });
+  assert.ok(!('packages' in w.launches[0]));
+  assert.deepStrictEqual(w.launches[1].packages, { home: '/h' });
 });

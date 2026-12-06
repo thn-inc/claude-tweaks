@@ -58,6 +58,12 @@ Add one kill test per step that asserts each effect happened exactly once. Pins:
 
 A phase that acts on a passed worker after its closing move (Review's `route`) rebuilds its inputs from disk rather than carrying them. `lastReview` finds the passed reviewer's stream by `cp.starts`, which nothing bumps between the pass and the route. `findings.json` records the reviewer it merged (`pass.worker`), so a kill between the pass and the route, or partway through it, routes again with no new worker and no second merge. Each outside defect's state is written as soon as it is filed, and `fileFinding` looks for its marker before it creates an issue, so a stop between filings files none twice. Pins: `tests/bin-lib/engine/review.test.js` ("a kill after the pass was merged and before the route ended does not merge it twice", "an engine restart in the middle of Review uses no try", and the restart-between-create-and-write filing cases).
 
+### A second caller of a step runner maps every outcome the first one does
+
+#6705 gave Build a second caller of the Test step's install runner. The plan sent an `interrupted` install straight to `interruptedEnd`, but the runner's `interrupted` also carries `reason: 'silence'`, which the Test step's caller counts (`restarts.silences`, then `silenceFault` at 2). Copied without that, a hanging install would have ended the engine's run with no line and been retried forever (`fbb8006b1f`). A new caller maps every outcome and reason the runner can return as the existing caller does, through a helper both share (`runnerInterrupted`): a stop seen on the signal is the only `interruptedEnd`, and a runner-reported silence is counted. Pin it with a runner that answers `{ outcome: 'interrupted', reason: 'silence' }` while no signal fired.
+
+A counter that both a try-ending source and a no-try source add to cannot drive a reset keyed to only one of them. Build's install silence adds to `restarts.silences` but writes no try end, while `silenceFault`'s Build rewind reset `ends` to `[]` as if every counted silence were an end, which wiped a used try; only the review's gap sweep found it (`2fb242ba6`). When a new move counts toward a shared restart counter, check every reset that counter triggers against what the move wrote, and pin it with a test that has a real end before the silences.
+
 ### Two in-process kills, and what each hides
 
 | Fake | How | What it hides |

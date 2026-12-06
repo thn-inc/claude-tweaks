@@ -277,6 +277,7 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
       step, worker: ctx.proc.worker, input: text, model: ctx.model, account: ctx.account, name,
       workingCopy: workDir, outDir: ctx.outDir || itemDir, settingsDir: ctx.settingsDir, readPaths: ctx.readPaths || [],
       testCommand: projectCard.tests.affected, signal,
+      ...(ctx.packages ? { packages: { home: ctx.packages.home } } : {}),
       ...(ctx.effort !== undefined ? { effort: ctx.effort } : {}),
       ...(ctx.platform !== undefined ? { platform: ctx.platform } : {}),
       ...(ctx.env !== undefined ? { env: ctx.env } : {}),

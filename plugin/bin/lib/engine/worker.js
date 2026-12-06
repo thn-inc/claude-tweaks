@@ -60,7 +60,9 @@
 // module starts before the run and closes after it on every path; its environment names those folders and the proxy; and
 // its result also holds `hosts`, what the proxy was asked for. Everything else is shared: the refusals (the proxy is
 // started only after all of them), the supervision, the process record and the take-away. Its temporary directory and
-// process record keep the `test-` names, so one sweep finds both kinds; so does `openPackages`' folder.
+// process record keep the `test-` names, so one sweep finds both kinds; so does `openPackages`' folder. The home of that pair is
+// also handed to the Build worker of the same step (`launchWorker`'s `packages: { home }`, the same checks): readable, and
+// named in its PNPM_HOME; the worker's allow list does not change, and without `packages` it has no PNPM_HOME at all.
 //
 // The temporary directory is taken away before it is removed. A command that exits by itself can leave a descendant
 // that still writes there, and removing by path while it swaps a subdirectory for a link would delete what the link
@@ -709,6 +711,7 @@ async function launchWorker(opts, deps) {
     step, worker, input, model, effort = null, account, name, testCommand = null, signal,
     env = process.env, bin = 'claude',
   } = opts;
+  const packageDir = packageHomeOf(opts.packages);
   const own = withDefaults(deps);
   // The key is always there for a worker, so a missing settingsDir is refused.
   const checked = checkLaunch({ ...opts, settingsDir: opts.settingsDir }, own);
@@ -720,11 +723,11 @@ async function launchWorker(opts, deps) {
   const roots = testCommand !== null && step.tools.includes('Bash')
     ? toolchainReads(testCommand, { checked, programs, toolchain: own.toolchain })
     : [];
-  const readPaths = [...new Set([...checked.readPaths, ...roots])];
+  const readPaths = [...new Set([...checked.readPaths, ...roots, ...(packageDir === undefined ? [] : [packageDir])])];
   const settings = workerSettings({ tools: step.tools, testCommand, readPaths, denyWrite: checked.gitPaths, denyRead: checked.tokensDirs });
   const settingsFile = path.join(settingsDir, `worker-${process.pid}-${crypto.randomBytes(8).toString('hex')}.settings.json`);
   const args = workerArgs({ tools: step.tools, settingsFile, model, effort });
-  const childEnv = workerEnv({ ...env, PATH: programs.dirs.join(':') }, { commandOutput: worker.commandOutput });
+  const childEnv = workerEnv({ ...env, PATH: programs.dirs.join(':') }, { commandOutput: worker.commandOutput, packageHome: packageDir });
   const tallyFile = path.join(outDir, `${name}.tally.jsonl`);
   const outputFile = path.join(outDir, `${name}.out.jsonl`);
 
@@ -1031,16 +1034,20 @@ function fixedPackagePath(value, what) {
   return given;
 }
 
+// The package home of an optional `packages: { home }`, checked by fixedPackagePath, or undefined for none (`undefined`, `null`,
+// `false`). Any other non-object, an array and `true` included, is refused. Shared by the test command and the Build worker.
+function packageHomeOf(packages) {
+  if (packages === undefined || packages === null || packages === false) return undefined;
+  if (typeof packages !== 'object' || Array.isArray(packages)) throw new TypeError('packages must be an object with a home, got ' + JSON.stringify(packages));
+  return fixedPackagePath(packages.home, 'packages.home');
+}
+
 // A test command; `packages: { home }` makes the Test step's package manager home readable and names it in PNPM_HOME.
 // Any other non-object value, `true` included, is refused rather than read as "use some default folder": the test command
 // reads only the home it is handed. `false` and `undefined` mean none.
 async function runTestCommand(opts, deps) {
   const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env, packages } = opts;
-  let packageDir;
-  if (packages !== undefined && packages !== null && packages !== false) {
-    if (typeof packages !== 'object' || Array.isArray(packages)) throw new TypeError('packages must be an object with a home, got ' + JSON.stringify(packages));
-    packageDir = fixedPackagePath(packages.home, 'packages.home');
-  }
+  const packageDir = packageHomeOf(packages);
   const own = withDefaults(deps);
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
   return runSandboxed({

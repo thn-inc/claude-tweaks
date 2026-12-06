@@ -496,6 +496,12 @@ test('testEnv without packageHome is unchanged, and with it adds PNPM_HOME alone
   assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp', packageHome: PKG_HOME }), { ...today, PNPM_HOME: PKG_HOME });
 });
 
+test('workerEnv sets PNPM_HOME only from packageHome, never from the parent', () => {
+  const parent = { PATH: '/bin', HOME, PNPM_HOME: '/home/ann/Library/pnpm' };
+  assert.deepStrictEqual(workerEnv(parent, { commandOutput: 5 }), { PATH: '/bin', HOME, BASH_MAX_OUTPUT_LENGTH: '5' });
+  assert.deepStrictEqual(workerEnv(parent, { commandOutput: 5, packageHome: PKG_HOME }), { PATH: '/bin', HOME, BASH_MAX_OUTPUT_LENGTH: '5', PNPM_HOME: PKG_HOME });
+});
+
 test('paths no longer exports packageStore or packageHome: the package folders are per Test step', () => {
   assert.equal('packageStore' in paths, false);
   assert.equal('packageHome' in paths, false);
