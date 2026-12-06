@@ -153,7 +153,7 @@ test('AC6.1: no arguments on a real process exits 2 with the --root usage on std
   const res = spawnCli(CLI, []);
   assert.strictEqual(res.code, 2);
   assert.strictEqual(res.stdout, '');
-  assert.strictEqual(res.stderr, 'init-verify-scope.js: --root <dir> is required\nusage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]\n');
+  assert.strictEqual(res.stderr, 'init-verify-scope.js: --root <dir> is required\nusage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped,draftPr>] [--json]\n');
 });
 
 test('AC9.1: a relative --root resolves against the injected cwd', () => {
@@ -276,6 +276,39 @@ test('AC15.4: --apply ciSkipped on a file with no ci block exits 1 naming ciSkip
   assert.ok(before.equals(fs.readFileSync(file)));
 });
 
+const DRAFT_WF = 'on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  verify:\n    if: github.event.pull_request.draft == false\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n';
+
+test('AC8.3: --apply draftPr on a file with a ci block adds the key and exits 0', () => {
+  const decl = { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } };
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': DRAFT_WF }, decl });
+  const r = run(['--root', root, '--apply', 'draftPr']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, 'added draftPr: "mark-ready"\n');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), 'utf8')), { ...decl, draftPr: 'mark-ready' });
+});
+
+test('AC8.4: --apply draftPr on a file with no ci block exits 1 and leaves the file byte-identical', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: {}, decl: DECL });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  const before = fs.readFileSync(file);
+  const r = run(['--root', root, '--apply', 'draftPr']);
+  assert.equal(r.code, 1);
+  assert.equal(r.stderr, 'init-verify-scope.js: --apply draftPr: needs a ci block — nothing written\n');
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('the CI sources block offers draftPr only when the review finds draft-skip-with-ci-source', () => {
+  const ci = { tests: { workflow: 'ci.yml', job: 'verify' } };
+  const LINE = '  draftPr: CI skips draft PRs in a workflow a ci source names — apply with --apply draftPr';
+  const draft = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': DRAFT_WF }, decl: { ...DECL, ci } });
+  assert.ok(run(['--root', draft]).stdout.includes(LINE));
+  assert.equal(JSON.parse(run(['--root', draft, '--json']).stdout).ci.draftPr, true);
+  const plain = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: { ...DECL, ci } });
+  assert.ok(!run(['--root', plain]).stdout.includes('draftPr:'));
+  const declared = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': DRAFT_WF }, decl: { ...DECL, ci, draftPr: 'mark-ready' } });
+  assert.ok(!run(['--root', declared]).stdout.includes('draftPr:'));
+});
+
 test('AC15.5: --apply with --drift exits 2', () => {
   const root = project({ scripts: {}, workflows: {} });
   for (const args of [['--drift', '--apply', 'ci'], ['--apply'], ['--apply', 'ci,,localRuns'], ['--apply', 'everything']]) {
@@ -339,7 +372,7 @@ test('proposal mode prints the CI sources block, and nothing extra when there is
   assert.match(r.stdout, /\nCI sources:\n  tests: ci\.yml \/ t\n  localRuns: "on-request" is not declared — apply with --apply localRuns\n  ciSkipped: CI can skip the job behind tests — apply with --apply ciSkipped\n$/);
   const bare = project({ scripts: {}, workflows: {} });
   assert.doesNotMatch(run(['--root', bare]).stdout, /CI sources/);
-  assert.deepEqual(JSON.parse(run(['--root', bare, '--json']).stdout).ci, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [], prWorkflows: 0 });
+  assert.deepEqual(JSON.parse(run(['--root', bare, '--json']).stdout).ci, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], draftPr: false, unreadable: [], prWorkflows: 0 });
 });
 
 test('an unparsed workflow is warned about on stderr and never reads as no job', () => {

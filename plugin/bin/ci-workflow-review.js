@@ -134,7 +134,7 @@ function run(argv, deps = realDeps) {
       return 1;
     }
 
-    const result = reviewWorkflows({ workflows: set.workflows, ciSources: decl.ciSources, ciSkipped: decl.ciSkipped });
+    const result = reviewWorkflows({ workflows: set.workflows, ciSources: decl.ciSources, ciSkipped: decl.ciSkipped, draftPr: decl.draftPr });
     if (parsed.json) {
       const { reviewed, findings, unparsed } = result;
       stdout(`${JSON.stringify({ reviewed, findings, unparsed })}\n`);
