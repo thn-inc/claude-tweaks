@@ -1,0 +1,95 @@
+'use strict';
+
+// The test image's source directory, hashed and built (#6645). `contentHash` names an image by what is in
+// its directory, so an unchanged directory reuses the image it built before; `build` shells to
+// `docker build`; `ciTag` is the one spelling of the tag CI's build job saves and `run` looks for.
+// Every file in the directory is content, an editor's or Finder's stray file included.
+// Maintainer tooling: nothing under tools/ ships.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+// Every file and symlink under `dir`, as { rel, symlink } with posix-relative paths in sorted order.
+// A symlink is listed, never followed.
+function listEntries(dir, prefix = '') {
+  const out = [];
+  for (const entry of fs.readdirSync(path.join(dir, prefix), { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink()) out.push({ rel, symlink: true });
+    else if (entry.isDirectory()) out.push(...listEntries(dir, rel));
+    else if (entry.isFile()) out.push({ rel, symlink: false });
+  }
+  return out.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+}
+
+// sha256 over each entry's relative path and what git tracks of it: a symlink's target string, or a
+// file's owner-executable bit (one bit, never the full mode, which differs by umask between machines),
+// byte length and bytes. A rename, an added or removed file, a retargeted symlink, a chmod +x or one
+// changed byte changes the result.
+function contentHash(dir) {
+  const hash = crypto.createHash('sha256');
+  for (const { rel, symlink } of listEntries(dir)) {
+    const abs = path.join(dir, ...rel.split('/'));
+    if (symlink) {
+      hash.update(`${rel}\0link\0${fs.readlinkSync(abs)}\0`);
+      continue;
+    }
+    const bytes = fs.readFileSync(abs);
+    const exec = fs.statSync(abs).mode & 0o100 ? 'x' : '-';
+    hash.update(`${rel}\0${exec}\0${bytes.length}\0`);
+    hash.update(bytes);
+  }
+  return hash.digest('hex');
+}
+
+const CAPTURE_MAX_BUFFER = 256 * 1024 * 1024;
+const STDERR_TAIL_BYTES = 4096;
+
+// Runs docker with stderr streaming live and a bounded stderr tail kept, which spawnSync cannot do alone:
+// this child runs docker with its stdout sent to our stderr and its stderr teed to our stderr, then prints
+// the last STDERR_TAIL_BYTES of docker's stderr on its own stdout. argv: [node, 'docker', ...dockerArgs].
+const STREAM_WRAPPER = `
+const { spawn } = require('child_process');
+const c = spawn(process.argv[1], process.argv.slice(2), { stdio: ['ignore', 2, 'pipe'], windowsHide: true });
+let tail = Buffer.alloc(0);
+c.stderr.on('data', (d) => { process.stderr.write(d); tail = Buffer.concat([tail, d]).subarray(-${STDERR_TAIL_BYTES}); });
+c.on('error', (e) => { process.stdout.write(Buffer.concat([tail, Buffer.from(String(e.message))])); process.exit(1); });
+c.on('close', (s) => { process.stdout.write(tail); process.exit(s === null ? 1 : s); });
+`;
+
+// `makeDocker(spawn)` builds the runner `build` and later callers use: (args, { streamToStderr }) ->
+// { status, stdout, stderr }. With `streamToStderr: true` docker's output goes live to this process's
+// standard error (never standard output) and `stderr` holds only its tail; otherwise output is captured.
+function makeDocker(spawn = spawnSync) {
+  return function docker(args, opts = {}) {
+    const { streamToStderr = false, ...spawnOpts } = opts;
+    const r = streamToStderr
+      ? spawn(process.execPath, ['-e', STREAM_WRAPPER, 'docker', ...args], {
+          encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 2], ...spawnOpts,
+        })
+      : spawn('docker', args, { encoding: 'utf8', windowsHide: true, maxBuffer: CAPTURE_MAX_BUFFER, ...spawnOpts });
+    if (r.error) {
+      const failed = { status: 1, stdout: '', stderr: String(r.error.message) };
+      return r.error.code ? { ...failed, errorCode: r.error.code } : failed;
+    }
+    const status = r.status === null || r.status === undefined ? 1 : r.status;
+    if (streamToStderr) return { status, stdout: '', stderr: r.stdout || '' };
+    return { status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  };
+}
+
+const defaultDocker = makeDocker();
+
+function build(dir, tag, deps = {}) {
+  const docker = deps.docker || defaultDocker;
+  const r = docker(['build', '-t', tag, dir], { streamToStderr: true });
+  if (r.status !== 0) throw new Error(`docker build failed (status ${r.status}): ${r.stderr}`);
+}
+
+function ciTag(hash) {
+  return `ct-tests-ci:${hash}`;
+}
+
+module.exports = { contentHash, build, defaultDocker, makeDocker, ciTag };
