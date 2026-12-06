@@ -54,13 +54,11 @@ function bareEnv(home) {
   return env;
 }
 
-// `awkDir`, when given, goes first on PATH so its `awk` is the one the
-// launcher runs (the awk axis below).
-function noNodeEnv(home, extra = {}, { awkDir } = {}) {
-  const base = pathWithOnly(['sh', 'cat', 'awk'], { exclude: ['node'] });
+function noNodeEnv(home, extra = {}) {
+  const base = pathWithOnly(['sh', 'cat'], { exclude: ['node'] });
   const env = {
     ...bareEnv(home),
-    PATH: awkDir ? awkDir + path.delimiter + base : base,
+    PATH: base,
     CLAUDE_TWEAKS_NODE_CANDIDATES: '',
     ...extra,
   };
@@ -161,7 +159,7 @@ perShell('hooks.sh: a well-known-list hit runs hooks.js with the event and stdin
   const env = {
     ...noNodeEnv(tmp('hl-list-home-'), {
       CLAUDE_TWEAKS_NODE_CANDIDATES: process.execPath,
-      PATH: pathWithOnly(['sh', 'cat', 'awk', 'git'], { exclude: ['node'] }),
+      PATH: pathWithOnly(['sh', 'cat', 'git'], { exclude: ['node'] }),
     }),
     PIPELINE_RUN_DIR: '',
     CT_HOOKS_TEST_MODE: '1',
@@ -376,8 +374,9 @@ perShell('hooks.sh AC4.2 AC4.3: the PATH rung leaves CLAUDE_TWEAKS_NODE_OFF_PATH
 
 test('hooks.sh AC6.1: hooks.sh defines no policy_verdict, main_root or tool_class', () => {
   const text = readText(path.join(ROOT, 'plugin', 'bin', 'hooks.sh'));
-  for (const fn of ['policy_verdict()', 'main_root()', 'tool_class()']) {
-    assert.ok(!text.includes(fn), 'hooks.sh still defines ' + fn);
+  for (const fn of ['policy_verdict', 'main_root', 'tool_class']) {
+    assert.ok(!new RegExp('\\b' + fn + '\\s*\\(\\)').test(text), 'hooks.sh still defines ' + fn + '()');
+    assert.ok(!new RegExp('\\bfunction\\s+' + fn + '\\b').test(text), 'hooks.sh still defines function ' + fn);
   }
 });
 
