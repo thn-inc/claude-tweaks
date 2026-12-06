@@ -76,7 +76,7 @@ Defined in `tools/test-container/Dockerfile`; `tests/test-container-image.test.j
 
 Not in the image: an init process. `docker run --init` supplies one (an init process reaps killed grandchildren, another cause in #6606), and `run` always passes it.
 
-The image is about 555 MB (`docker image ls`, measured on arm64).
+The image is about 556 MB (555,882,020 bytes by `docker image inspect --format '{{.Size}}'`, measured on arm64 on the final image).
 
 ### The content hash
 
@@ -132,7 +132,7 @@ Unchanged by this work: `test-impact-map.yml` still runs the whole suite on x86 
 - **No x86 Linux run before a merge.** Once the shards are on ARM, Linux on x86 has no run before a merge; `test-impact-map.yml` still runs the suite there on every push to main, so a difference shows after the merge, not before.
 - **The amd64 `gh` and `jq` paths are unrun.** The Dockerfile pins `gh`'s amd64 archive and `jq`'s amd64 binary by checksum (the values in `gh-sha256-amd64` and `jq-sha256-amd64`), but no build here took that path: every image build so far ran on arm64 (the Mac and the ARM runner). The arm64 path ran, and its checksum matched.
 - **Stray files change the hash** (above), so a `.DS_Store` in `tools/test-container/` means an unneeded image build.
-- **Image size.** About 555 MB; it was not trimmed further.
+- **Image size.** About 556 MB; it was not trimmed further.
 - **The runner's Node differs from the image's.** The runner has Node 22 (`runner-node` below) and only runs `tools/test-container.js`; the tests run on the image's Node 20.
 - **GitHub login on a Mac.** The container cannot read the host's `gh` login; tests that reach GitHub need `GH_TOKEN` in the caller's environment (above).
 - **Shard time limit.** A shard that misses the cache builds git from source inside its 15-minute job limit.
@@ -334,9 +334,9 @@ stdin-eof: client-kill ok, parent-kill ok
 
 Date: 2026-12-05, Docker Desktop on the arm64 Mac. Pins looked up live: base index digest from `docker buildx imagetools inspect node:20-bookworm-slim` (top-level `Digest:` `sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0`); snapshot timestamp `20261201T000000Z`, checked with `curl -sIL https://snapshot.debian.org/archive/debian/20261201T000000Z/dists/bookworm/Release` (302, then 200).
 
-Build: `docker build -t ct-tests-probe tools/test-container`. Attempt 1 failed in the git build: git 2.56 compiles Rust by default (`cargo: not found`), so the build passes `NO_RUST=1` (also `NO_TCLTK=1 NO_EXPAT=1`). Attempt 2 passed; attempt 3 added `make strip` before `install` (the git layer fell from 150MB to 38MB) and passed, the git layer taking 106 s. Image size 555MB (`docker image ls ct-tests-probe`).
+Build: `docker build -t ct-tests-probe tools/test-container`. Attempt 1 failed in the git build: git 2.56 compiles Rust by default (`cargo: not found`), so the build passes `NO_RUST=1` (also `NO_TCLTK=1 NO_EXPAT=1`). Attempt 2 passed; attempt 3 added `make strip` before `install` (the git layer fell from 150MB to 38MB) and passed, the git layer taking 106 s. That build predates the final image (git and gh moved to `/usr/bin`, jq 1.7.1 added); the probe below was re-run on the final image, built at commit `1cb732abed` as `docker build -t ct-fixwave-probe:1 tools/test-container`. Its size is 555,882,020 bytes (`docker image inspect ct-fixwave-probe:1 --format '{{.Size}}'`; `docker image ls` showed 556MB).
 
-Inside the image, `docker run --rm ct-tests-probe sh -c 'ps >/dev/null && git --version && gh --version && locale -a | grep -i en_US.utf8 && id -u && command -v jq gawk zsh'` (the container shell's `command -v` answers only for its first name, so jq, gawk, zsh and ps were checked one at a time as well):
+Inside the final image, `docker run --rm ct-fixwave-probe:1 sh -c 'ps >/dev/null && git --version && gh --version && locale -a | grep -i en_US.utf8 && id -u && command -v jq gawk zsh'` (the container shell's `command -v` answers only for its first name, so git, gh, jq, gawk, zsh and ps were checked one at a time as well):
 
 ```
 git version 2.56.1
@@ -345,22 +345,38 @@ https://github.com/cli/cli/releases/tag/v2.106.0
 en_US.utf8
 1001
 /usr/bin/jq
-/usr/bin/gawk
-/usr/bin/zsh
-/usr/bin/ps
 ```
 
-`LANG=en_US.UTF-8`, `git config --system --get-all safe.directory` printed `*`, and node is `v20.20.2`.
+One at a time: `jq --version` printed `jq-1.7.1`; `command -v` printed `/usr/bin/git`, `/usr/bin/gh`, `/usr/bin/jq`, `/usr/bin/gawk`, `/usr/bin/zsh`, `/usr/bin/ps`; `id -u` printed `1001`. `LANG=en_US.UTF-8`, `git config --system --get-all safe.directory` printed `*`, and node is `v20.20.2`.
 
-Linked worktree as uid 12345, main checkout `<main checkout>` mounted read-only at its own path, working directory `<worktree>`: `docker run --rm --user 12345:12345 --mount type=bind,src=<main checkout>,dst=<main checkout>,readonly -w <worktree> ct-tests-probe git <args>`. All three exit 0:
+Linked worktree as uid 12345, main checkout `<main checkout>` mounted read-only at its own path, working directory `<worktree>`: `docker run --rm --user 12345:12345 --mount type=bind,src=<main checkout>,dst=<main checkout>,readonly -w <worktree> ct-fixwave-probe:1 git <args>`. All three exit 0:
 
 ```
-git status      -> On branch worktree-flow-record-6645 ... (working tree listing, no ownership refusal)
-git log -1      -> 92047ec5a1 Stream docker build output and hash symlinks and the executable bit — review fixes, refs #6645
+git status      -> On branch worktree-flow-record-6645 / nothing to commit, working tree clean (no ownership refusal)
+git log -1      -> 1cb732abed Say what CI does and does not prove about file ownership and correct four doc statements — final review fixes, refs #6645
 git rev-parse --show-toplevel -> <worktree>
 ```
 
 The dubious-ownership case is covered by check (b), not by CI: the image's `tester` user is uid 1001 and the runner's checkout is owned by `runner`, also uid 1001, so in CI the uids match and git never meets foreign ownership (the probe saw `dubious` only because it ran as uid 12345). Cleanup: `docker rmi ct-tests-probe` (untagged and deleted).
+
+Cleanup of the final-image probe: `docker rmi ct-fixwave-probe:1` (untagged and deleted).
+
+### Whole suite inside the container, on the Mac
+
+Made at commit `1cb732abed`, from a linked worktree on macOS with Docker Desktop (arm64), once: `GH_TOKEN="$(gh auth token)" node tools/test-container.js run -- --full` (the token was passed by name and never written down). It exited 0, and printed:
+
+```
+image      built from this worktree's tools/test-container/ (ac2698f4963664b2c792a2371fc2cb1eb73164cf89cf5220a98945cd623fb1d9), 4.8s
+# tests 41926
+# pass 41900
+# fail 0
+# cancelled 0
+# skipped 26
+# duration_ms 761032.359307
+image      ac2698f4963664b2c792a2371fc2cb1eb73164cf89cf5220a98945cd623fb1d9 removed
+```
+
+That is 41,926 tests, 41,900 passed, 0 failed, 26 skipped, in about 761 s. The image hash is the final image's (the content hash after the comment-only Dockerfile edits).
 
 ### `run` on the Mac
 
