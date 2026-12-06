@@ -8,9 +8,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { shellQuote } = require('../../helpers/shell-quote');
 const {
   decide, sessionFilePath, readSession, writeSession, holdsRule, checkoutRoot,
-  PERMISSION_MODES, RULE, REASONS, TRIGGER_WORDS, STEPS,
+  PERMISSION_MODES, RULE, REASONS, TRIGGER_WORDS, STEPS, WRAPPER_TEXT, SCRIPT_TEXT,
 } = require('../../../plugin/bin/lib/hooks/test-route');
 
 // The verify declaration every fixture starts from; each case adds or replaces `testRuns`.
@@ -422,6 +423,338 @@ test('a declared command behind a prefix word is never routed', () => {
   }
 });
 
+// --- refusals: wrappers and scripts ---
+
+const WRAPPED = [
+  ['timeout 60 npm test', 'timeout'],
+  ['bash -c "npm test"', 'bash -c'],
+  ['xargs npm test', 'xargs'],
+  ['sh -c "npm test"', 'sh -c'],
+  ['time npm test', 'time'],
+  ['nice -n 5 npm test', 'nice'],
+  ['env FOO=1 npm test', 'env'],
+];
+
+test('AC4.1: timeout, bash -c and xargs around a declared command are refused with the command to type', () => {
+  const fx = fixture();
+  for (const [typed, wrapper] of WRAPPED) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'refuse', typed);
+    assert.equal(r.reason, 'wrapper', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+    assert.ok(r.message.endsWith('\n\nnpm test'), typed);
+    assert.equal(r.message, WRAPPER_TEXT('npm test', wrapper, 'npm test'), typed);
+    assert.equal(r.worktree, fs.realpathSync.native(fx.root), typed);
+  }
+  // The storyboard's text (Scene 2), its display wraps joined with spaces.
+  assert.equal(
+    WRAPPER_TEXT('npx vitest run', 'timeout', 'npx vitest run src/cart/total.test.ts'),
+    'claude-tweaks: this call starts the declared test command `npx vitest run` from inside `timeout`, where it cannot be routed. '
+      + 'Type the test command on its own:\n\nnpx vitest run src/cart/total.test.ts',
+  );
+  // The wrapped command is reprinted as typed, its arguments and quotes kept, at most 200 characters.
+  assert.ok(run(fx, "timeout -k 5 600 npm test 'tests/a b.test.js' x").message.endsWith("\n\nnpm test 'tests/a b.test.js' x"));
+  const long = `npm test ${'a'.repeat(300)}`;
+  assert.ok(WRAPPER_TEXT('npm test', 'timeout', long).endsWith(`\n\n${long.slice(0, 200)}`));
+  assert.ok(run(fx, `timeout 60 ${long}`).message.endsWith(`\n\n${long.slice(0, 200)}`));
+});
+
+test('a wrapper is read through nested wrappers and -c texts, at most three -c texts deep', () => {
+  const fx = fixture();
+  for (const typed of ['timeout 600 env FOO=1 nice npm test', 'timeout 600 bash -c "npm test"', 'ls | xargs -n1 sh -c \'npm test\'', 'bash -o pipefail -c "cd sub && npm test x"', '/usr/bin/env npm test']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'refuse', typed);
+    assert.equal(r.reason, 'wrapper', typed);
+  }
+  // The outermost wrapper is the one named.
+  assert.match(run(fx, 'timeout 600 bash -c "npm test"').message, /from inside `timeout`/);
+  assert.match(run(fx, 'env FOO=1 timeout 60 npm test').message, /from inside `env`/);
+  let typed = 'npm test';
+  for (let depth = 1; depth <= 4; depth += 1) {
+    typed = `bash -c ${shellQuote(typed)}`;
+    assert.equal(run(fx, typed).action, depth <= 3 ? 'refuse' : 'leave', typed);
+  }
+});
+
+test('a declared command behind sudo, nohup, exec, command, !, parallel or find -exec is left with nothing logged', () => {
+  const fx = fixture();
+  for (const typed of ['sudo npm test', 'nohup npm test', 'exec npm test', 'command npm test', '! npm test', 'sudo timeout 60 npm test', 'ls | parallel npm test', 'find . -exec npm test {} \\;', 'eval "npm test"']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+  // A wrapper option the reading does not model ends it: the program is then that option word.
+  for (const typed of ['timeout --bogus 60 npm test', 'bash script.sh -c "npm test"']) assert.equal(run(fx, typed).action, 'leave', typed);
+});
+
+test('a wrapped declared command whose checkout is unknown is left with checkout-unknown, never refused', () => {
+  const fx = fixture();
+  for (const typed of ['cd "$D" && timeout 60 npm test', 'pushd sub && bash -c "npm test"']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'checkout-unknown', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
+});
+
+// A folder outside every checkout holding the named files, and the path of each.
+function scriptDir(files) {
+  const dir = scratchDir('ct-test-route-script-', { realpath: true });
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+  return dir;
+}
+
+const SCRIPT_CALLS = (dir) => [
+  [`bash ${shellQuote(path.join(dir, 's.sh'))}`, path.join(dir, 's.sh')],
+  [`node ${shellQuote(path.join(dir, 's.js'))}`, path.join(dir, 's.js')],
+  [shellQuote(path.join(dir, 's.sh')), path.join(dir, 's.sh')],
+  [`cd ${shellQuote(dir)} && bash ./s.sh`, path.join(dir, 's.sh')],
+];
+
+test('AC5.1: a script outside the checkout that starts npm test is refused with the line to use inside it', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'set -e\nfor f in tests/*.test.js; do npm test "$f"; done\n', 's.js': "require('child_process').execSync('npm test ' + f);\n" });
+  for (const [typed, file] of SCRIPT_CALLS(dir)) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'refuse', typed);
+    assert.equal(r.reason, 'script', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+    assert.ok(r.message.includes('ct-test-run -- npm test <file>'), typed);
+    assert.ok(r.message.includes('CT_TEST_RUN_DIRECT=1'), typed);
+    assert.equal(r.message, SCRIPT_TEXT(file, 'npm test'), typed);
+  }
+  assert.equal(
+    SCRIPT_TEXT('/tmp/scratch/mutants.js', 'npx vitest run'),
+    'claude-tweaks: /tmp/scratch/mutants.js starts the declared test command `npx vitest run` itself, where it takes no test slot and nothing records what it costs. '
+      + 'Start each run through the entry inside the script:\n\nct-test-run -- npx vitest run <file>\n\n'
+      + 'Not a test run? Start the call with CT_TEST_RUN_DIRECT=1. The call then runs as typed and is written to the cost log as a bypass.',
+  );
+  // Each interpreter reads its options before the script operand.
+  // A path-qualified interpreter is read by its name.
+  const sh = shellQuote(path.join(dir, 's.sh'));
+  for (const typed of [`bash -x -o pipefail ${sh}`, `node -r ./x.js ${shellQuote(path.join(dir, 's.js'))}`, `source > out ${sh}`, `/bin/bash ${sh}`]) {
+    assert.equal(run(fx, typed).reason, 'script', typed);
+  }
+});
+
+test('AC5.2: the same script holding ct-test-run -- npm test is allowed', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'for f in a b; do ct-test-run --  npm test "$f"; done\n', 's.js': "execSync('ct-test-run -- npm test ' + f);\n" });
+  for (const [typed] of SCRIPT_CALLS(dir)) {
+    const r = run(fx, typed);
+    assert.deepEqual(Object.keys(r).sort(), ['action', 'declared'], typed);
+    assert.equal(r.action, 'leave', typed);
+  }
+  // One run that does not follow the entry is enough to refuse.
+  const mixed = scriptDir({ 's.sh': 'ct-test-run -- npm test a\nnpm test b\n' });
+  assert.equal(run(fx, `bash ${shellQuote(path.join(mixed, 's.sh'))}`).reason, 'script');
+});
+
+test('AC5.3: a script over 256 KB or unreadable is allowed', () => {
+  const fx = fixture();
+  const at = 'npm test a\n';
+  const dir = scriptDir({
+    'big.sh': at + '#'.repeat(262145 - at.length),
+    'cap.sh': at + '#'.repeat(262144 - at.length),
+    runner: at,
+    shebang: `#!/bin/sh\n${at}`,
+  });
+  fs.mkdirSync(path.join(dir, 'd.sh'));
+  assert.equal(fs.statSync(path.join(dir, 'big.sh')).size, 262145);
+  const leave = [`bash ${shellQuote(path.join(dir, 'big.sh'))}`, `bash ${shellQuote(path.join(dir, 'missing.sh'))}`, `bash ${shellQuote(path.join(dir, 'd.sh'))}`, shellQuote(path.join(dir, 'runner'))];
+  for (const typed of leave) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+  // At the cap, and an extensionless script that starts `#!`, it is read.
+  assert.equal(run(fx, `bash ${shellQuote(path.join(dir, 'cap.sh'))}`).reason, 'script');
+  assert.equal(run(fx, shellQuote(path.join(dir, 'shebang'))).reason, 'script');
+  // Every read asks for at most 262144 bytes.
+  const asked = [];
+  const readFile = (abs, max) => { asked.push(max); return fs.readFileSync(abs, 'utf8'); };
+  run(fx, `bash ${shellQuote(path.join(dir, 'cap.sh'))}`, { deps: { readFile } });
+  assert.deepEqual(asked, [262144]);
+});
+
+test('a script inside the checkout is never read', () => {
+  const fx = fixture();
+  fs.mkdirSync(path.join(fx.root, 'scripts'));
+  fs.writeFileSync(path.join(fx.root, 'scripts', 's.sh'), 'npm test\n');
+  const read = [];
+  const readFile = (abs) => { read.push(abs); return 'npm test\n'; };
+  for (const typed of ['bash scripts/s.sh', './scripts/s.sh', `bash ${shellQuote(path.join(fx.root, 'scripts', 's.sh'))}`, 'cd scripts && bash s.sh']) {
+    const r = run(fx, typed, { deps: { readFile } });
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+  assert.deepEqual(read, []);
+});
+
+test('a script through a symlink is judged where it really lies', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'npm test\n' });
+  fs.mkdirSync(path.join(fx.root, 'scripts'));
+  fs.writeFileSync(path.join(fx.root, 'scripts', 'in.sh'), 'npm test\n');
+  try {
+    fs.symlinkSync(path.join(dir, 's.sh'), path.join(fx.root, 'out.sh'));
+    fs.symlinkSync(path.join(fx.root, 'scripts', 'in.sh'), path.join(dir, 'in.sh'));
+  } catch {
+    return; // no symlink privilege (Windows CI)
+  }
+  assert.equal(run(fx, 'bash out.sh').reason, 'script');
+  assert.equal(run(fx, `bash ${shellQuote(path.join(dir, 'in.sh'))}`).reason, undefined);
+});
+
+test('a script call whose cwd is not known for certain is allowed with nothing logged', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'npm test\n' });
+  const abs = shellQuote(path.join(dir, 's.sh'));
+  fs.writeFileSync(path.join(fx.root, 'f'), 'x');
+  // After a pushd, past the walk's cwd cap, after a cd into a file, and under two cwds.
+  for (const typed of [`pushd sub && bash ${abs}`, `{ cd a1; }; { cd a2; }; { cd a3; }; { cd a4; }; { cd a5; }; bash ${abs}`, `cd f; bash ${abs}`, `cd sub || true; bash ${abs}`]) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+  // The same call from a known cwd is refused.
+  assert.equal(run(fx, `cd sub && bash ${abs}`).reason, 'script');
+});
+
+test('a script operand that is a declared command\'s or a runner\'s argument is not a script', () => {
+  const fx = fixture({ ...BASE, testRuns: { commands: [{ run: 'node --test' }], files: ['tests/**/*.test.js'] } });
+  // Text that starts node --test when read as a shell script and as JavaScript, so any read refuses.
+  const dir = scriptDir({ 'a.test.js': "node --test x\nexecSync('node --test x');\n" });
+  assert.equal(run(fx, `bash ${shellQuote(path.join(dir, 'a.test.js'))}`).reason, 'script');
+  assert.equal(run(fx, `node ${shellQuote(path.join(dir, 'a.test.js'))}`).reason, 'script');
+  assert.equal(run(fx, `node --test ${shellQuote(path.join(dir, 'a.test.js'))}`).action, 'route');
+  // node -e, a shell's -c and a stdin script have no script operand.
+  const file = shellQuote(path.join(dir, 'a.test.js'));
+  for (const typed of [`node -e ${file}`, `node --eval=1 ${file}`, `bash -c ${file}`, `bash -ec ${file}`, `bash < ${file}`]) {
+    assert.equal(run(fx, typed).reason, undefined, typed);
+  }
+});
+
+test('printed commands pass', () => {
+  const fx = fixture();
+  for (const [typed] of WRAPPED) {
+    const printed = run(fx, typed).message.split('\n\n').pop();
+    const again = run(fx, printed);
+    assert.equal(again.action, 'route', printed);
+    assert.equal(again.command, `ct-test-run -- ${printed}`, printed);
+  }
+  const dir = scriptDir({ 's.sh': 'npm test a\n', 's.js': "execSync('npm test a');\n" });
+  for (const [typed] of SCRIPT_CALLS(dir)) {
+    assert.equal(run(fx, typed).action, 'refuse', typed);
+    assert.equal(run(fx, `CT_TEST_RUN_DIRECT=1 ${typed}`).action, 'bypass', typed);
+  }
+});
+
+test('a nested source in a script is not followed', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 'b.sh': 'npm test\n' });
+  fs.writeFileSync(path.join(dir, 'a.sh'), `source ${shellQuote(path.join(dir, 'b.sh'))}\n. ./b.sh\n`);
+  const r = run(fx, `bash ${shellQuote(path.join(dir, 'a.sh'))}`);
+  assert.equal(r.action, 'leave');
+  assert.equal(r.reason, undefined);
+});
+
+// Each row: the script text, and whether the script starts `npm test` itself.
+function scriptCases(fx, name, cases) {
+  for (const [text, refused] of cases) {
+    const dir = scriptDir({ [name]: `${text}\n` });
+    const r = run(fx, shellQuote(path.join(dir, name)));
+    assert.equal(r.reason, refused ? 'script' : undefined, `${name}: ${text}`);
+  }
+}
+
+test('a shell script starts a declared command only at a command position, outside a comment', () => {
+  scriptCases(fixture(), 's.sh', [
+    ['npm test', true], ['  npm test', true], ['x=$(npm test)', true], ['a && npm\ttest', true], ['(npm test)', true], ['a|npm test', true],
+    ['a; npm test', true], ['a || npm test', true], ['{ npm test; }', true], ['if true; then npm test; fi', true], ['for f in a; do npm test "$f"; done', true],
+    ['if false; then :; else npm test; fi', true], ['CI=1 A=2 npm test', true], ['echo `npm test`', true], ['npm test # run the suite', true],
+    ['"npm test"', false], ['echo npm test', false], ['echo "run npm test now"', false], ['npm test:unit', false], ['npm tests', false],
+    ['xnpm test', false], ['echo npm-test', false], ['ct-test-run -- npm test', false], ['ct-test-run --   npm test', false],
+    ['npm\ntest', false], ['npmtest', false], ['# run: npm test', false], ['  # npm test', false], ['echo hi # then npm test', false],
+    ['cat <<EOF\nnpm test\nEOF', false], ['X=1 echo npm test', false], ['donpm test', false],
+  ]);
+});
+
+test('a JavaScript script starts a declared command only in a process-start call\'s string argument', () => {
+  scriptCases(fixture(), 's.js', [
+    ["require('child_process').execSync('npm test ' + f);", true],
+    ["cp.spawnSync('bash', ['-c', 'npm test a']);", true],
+    ['exec(`npm test ${f}`, cb);', true],
+    ['execFileSync("sh", ["-c", "cd x && npm test"]);', true],
+    ["spawn ('npm test', { shell: true });", true],
+    ["console.log('npm test');", false],
+    ["const c = 'npm test'; run(c);", false],
+    ["// execSync('npm test')", false],
+    ["/* spawnSync('npm test') */ x();", false],
+    ["execSync('ct-test-run -- npm test ' + f);", false],
+    ["execSync('echo npm test');", false],
+    ["execSync(cmd); const note = 'npm test';", false],
+    ["spawnSync('npm', ['test']);", false],
+    ["execSync('npm test", false],
+  ]);
+});
+
+test('a Python script starts a declared command only in a subprocess or os.system string argument', () => {
+  scriptCases(fixture(), 's.py', [
+    ["subprocess.run('npm test a', shell=True)", true],
+    ['os.system("npm test")', true],
+    ["subprocess.check_output(['bash', '-c', 'npm test'])", true],
+    ['subprocess.Popen(f"npm test {x}", shell=True)', true],
+    ["print('npm test')", false],
+    ["# subprocess.run('npm test')", false],
+    ['"""Run npm test by hand."""', false],
+    ["subprocess.run(['npm', 'test'])", false],
+    ["run('npm test')", false],
+  ]);
+});
+
+test('a script\'s kind comes from its interpreter, its extension or its #! line; any other is allowed', () => {
+  const fx = fixture();
+  const dir = scriptDir({
+    'js.txt': "execSync('npm test');\n",
+    'sh.txt': 'npm test\n',
+    'node-env': "#!/usr/bin/env -S node --no-warnings\nexecSync('npm test');\n",
+    'py-bin': "#!/usr/bin/python3\nos.system('npm test')\n",
+    'rb': '#!/usr/bin/env ruby\nsystem("npm test")\nnpm test\n',
+    'sh-shebang-js-text': "#!/bin/bash\nexecSync('npm test');\n",
+  });
+  const q = (name) => shellQuote(path.join(dir, name));
+  assert.equal(run(fx, `node ${q('js.txt')}`).reason, 'script');
+  assert.equal(run(fx, `bash ${q('sh.txt')}`).reason, 'script');
+  assert.equal(run(fx, `bash ${q('js.txt')}`).reason, undefined);
+  assert.equal(run(fx, q('node-env')).reason, 'script');
+  assert.equal(run(fx, q('py-bin')).reason, 'script');
+  assert.equal(run(fx, q('rb')).reason, undefined);
+  assert.equal(run(fx, q('sh-shebang-js-text')).reason, undefined);
+});
+
+test('with routing off, a wrapped declared command is left with routing-off, never refused', () => {
+  const fx = fixture();
+  for (const [typed] of WRAPPED) {
+    const r = run(fx, typed, { session: { routing: 'off' } });
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'routing-off', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+    assert.equal(r.message, undefined, typed);
+  }
+});
+
+test('with routing off, a script that starts a declared command is left with routing-off, never refused', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'npm test a\n', 's.js': "execSync('npm test a');\n" });
+  for (const [typed] of SCRIPT_CALLS(dir)) {
+    const r = run(fx, typed, { session: { routing: 'off' } });
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'routing-off', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
+});
+
 test('argument words are untouched', () => {
   const fx = fixture();
   for (const typed of ['git commit -m "fix npm test"', 'grep -rn "npm test" docs/', 'echo npm test']) {
@@ -517,5 +850,5 @@ test('the exported vocabularies hold their planned values', () => {
   assert.deepEqual(REASONS.bypass, ['bypass']);
   assert.deepEqual(TRIGGER_WORDS, ['vitest', 'jest', 'mocha', 'pytest', 'node', 'cargo', 'go', 'npx', 'npm', 'pnpm', 'yarn', 'bunx', 'ct-test-run', 'CT_TEST_RUN_DIRECT', 'sh', 'bash', 'zsh', 'dash', 'python', 'python3', 'source', '.']);
   assert.ok(Object.isFrozen(TRIGGER_WORDS));
-  assert.deepEqual(STEPS.map((s) => s.name), ['bypass', 'checkout', 'scan', 'route', 'notice']);
+  assert.deepEqual(STEPS.map((s) => s.name), ['bypass', 'checkout', 'scan', 'wrapper', 'script', 'route', 'notice']);
 });

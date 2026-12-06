@@ -26,10 +26,27 @@
 // routed call in each mode and moves a mode it finds wrong. A payload with no `permission_mode`, or
 // one not listed, is left as typed with reason `unknown-mode`.
 //
-// The steps run in the order of STEPS: bypass, checkout, scan, route, notice. The wrapper and
-// script refusals go between scan and route, and release two's `ct-whole-suite` refusal between scan
-// and the wrapper refusal; that one acts only on a segment whose program is `ct-whole-suite`, which
-// no declared command is, so today such a line is left alone with nothing logged.
+// The steps run in the order of STEPS: bypass, checkout, scan, wrapper, script, route, notice.
+// Release two's `ct-whole-suite` refusal goes between scan and wrapper; that one acts only on a
+// segment whose program is `ct-whole-suite`, which no declared command is, so today such a line is
+// left alone with nothing logged.
+//
+// The two refusals are denies, so each fails open on every answer it cannot prove (a wrapped
+// declared command whose checkout is unknown is left with `checkout-unknown`; a script whose cwd,
+// path or text cannot be worked out is allowed with nothing logged):
+//   wrapper  a declared command started by `time`, `nice` or `env` (the prefix words commandWord
+//            reads past), `timeout`/`gtimeout`, `xargs`, or the `-c` text of `sh`, `bash`, `zsh` or
+//            `dash` (walked with the same walk, at most MAX_WRAPPER_DEPTH deep). Behind any other
+//            prefix word (`sudo`, `nohup`, `exec`, `command`, `!`, …), `parallel` or `find -exec`
+//            it is left with nothing logged, and never routed.
+//   script   a call whose program, or the first operand of an interpreter (SCRIPT_INTERPRETERS),
+//            is a script outside the checkout, at most SCRIPT_MAX_BYTES, that starts a declared
+//            command itself (Planning Decision 5 as the controller amended it): in a shell script
+//            at a command position outside a comment, in a JS or Python script inside a string
+//            argument of a process-start call; any other kind, or any doubt, is allowed. A nested
+//            `source`, `cd` or `exec` inside the script is not followed.
+// With routing off for the session, a shape either step would refuse is left as typed with
+// `routing-off` instead: the command or line a refusal prints would not be routed either.
 //
 // Where a segment runs (Planning Decision 4): the walk's cwd for it, moved by each literal `cd`. Its
 // checkout is unknown, and a declared or runner command there is left with `checkout-unknown`, when
@@ -264,9 +281,9 @@ function cdGlobs(seg) {
 function cwdCheckout(cwd, s) {
   if (typeof cwd !== 'string' || !s.pathImpl.isAbsolute(cwd)) return null;
   if (s.cwds.has(cwd)) return s.cwds.get(cwd);
-  const { lstatType, canonicalRealpath } = require('../path-guard');
+  const { canonicalRealpath } = require('../path-guard');
   const real = canonicalRealpath(cwd, s.realpath ? { realpath: s.realpath } : {});
-  const root = real && lstatType(real).type === 'directory' ? s.checkoutRoot(real) : null;
+  const root = real && s.isDirectory(real) ? s.checkoutRoot(real) : null;
   s.cwds.set(cwd, root || null);
   return root || null;
 }
@@ -605,6 +622,406 @@ function rewriteLine(command, s, routed) {
   return same ? line : null;
 }
 
+// --- refusals: wrappers and scripts ---
+
+const WRAPPER_PREFIX_WORDS = new Set(['time', 'nice', 'env']);
+const TIMEOUT_WORDS = new Set(['timeout', 'gtimeout']);
+const SHELL_WORDS = new Set(['sh', 'bash', 'zsh', 'dash']);
+const MAX_WRAPPER_DEPTH = 3;
+const REPRINT_MAX = 200;
+// timeout's options as tools/direct-test-run-guard.js reads them; any other option ends them.
+const TIMEOUT_FLAG_RE = /^(?:-[vfp]|--verbose|--foreground|--preserve-status|-[sk].+|--signal=.+|--kill-after=.+)$/;
+const TIMEOUT_VALUE_OPTIONS = new Set(['-s', '-k', '--signal', '--kill-after']);
+const XARGS_VALUE_OPTIONS = new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a', '-J', '-R', '-S', '--arg-file', '--delimiter',
+  '--max-args', '--max-lines', '--max-procs', '--max-chars', '--eof', '--process-slot-var']);
+// A shell's short-option cluster: one holding `c` after a `-` runs a `-c` text; each `o`/`O` takes a word.
+const SHELL_CLUSTER_RE = /^[-+][A-Za-z]+$/;
+const SCRIPT_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'node', 'python', 'python3', 'source', '.']);
+const SCRIPT_EXT_RE = /\.(sh|bash|zsh|js|mjs|cjs|py)$/;
+const SCRIPT_EXT_KIND = Object.freeze({ sh: 'shell', bash: 'shell', zsh: 'shell', js: 'js', mjs: 'js', cjs: 'js', py: 'py' });
+const SHELL_POSITION_CHARS = new Set([';', '&', '|', '(', '{', '`']);
+const SHELL_POSITION_WORDS = new Set(['then', 'do', 'else']);
+const JS_PROCESS_CALLS = new Set(['execSync', 'exec', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
+const PY_PROCESS_CALLS = new Set(['subprocess.run', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.Popen', 'os.system']);
+const SCRIPT_MAX_BYTES = 262144;
+const NODE_INLINE_OPTIONS = new Set(['-e', '--eval', '-p', '--print']);
+const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X']);
+const REDIRECT_RE = /^(?:[0-9]*|&)[<>]/;
+const REDIRECT_OP_RE = /^(?:[0-9]*|&)(?:>>?|>\||<<?<?|<>|>&|<&)$/;
+const RUN_START = new Set([' ', '\t', '\n', '\r', '\f', '\v', "'", '"', '`', '(', '{', ';', '&', '|']);
+const RUN_END = new Set([' ', '\t', '\n', '\r', '\f', '\v', "'", '"', '`', ')', ';', '&', '|', '<', '>']);
+
+// The deny text for a declared command `run` started from inside `wrapper` (storyboard Scene 2),
+// reprinting at most REPRINT_MAX characters of the wrapped command as typed.
+function WRAPPER_TEXT(run, wrapper, typed) {
+  return `claude-tweaks: this call starts the declared test command \`${run}\` from inside \`${wrapper}\`, where it cannot be routed. `
+    + `Type the test command on its own:\n\n${String(typed).slice(0, REPRINT_MAX)}`;
+}
+
+// The deny text for a script that starts the declared command `run` itself (storyboard Scene 2).
+function SCRIPT_TEXT(scriptPath, run) {
+  return `claude-tweaks: ${scriptPath} starts the declared test command \`${run}\` itself, where it takes no test slot and nothing records what it costs. `
+    + `Start each run through the entry inside the script:\n\nct-test-run -- ${run} <file>\n\n`
+    + 'Not a test run? Start the call with CT_TEST_RUN_DIRECT=1. The call then runs as typed and is written to the cost log as a bypass.';
+}
+
+const baseName = (word) => word.slice(word.lastIndexOf('/') + 1);
+
+// A word as the shell reads it back: each span re-quoted the way it was typed (span kinds `b` bare,
+// `e` escaped, `s` single-, `d` double-quoted), or the raw word when its kinds do not line up.
+function requote(word, kinds) {
+  if (typeof kinds !== 'string' || kinds.length !== word.length) return word;
+  if (word === '') return '""';
+  let out = '';
+  for (let i = 0; i < word.length;) {
+    let j = i;
+    while (j < word.length && kinds[j] === kinds[i]) j += 1;
+    const span = word.slice(i, j);
+    if (kinds[i] === 's') out += `'${span}'`;
+    else if (kinds[i] === 'd') out += `"${span}"`;
+    else if (kinds[i] === 'e') out += span.replace(/[\s\S]/g, '\\$&');
+    else out += span;
+    i = j;
+  }
+  return out;
+}
+
+// A segment's words from `k` on, with every per-word array of its quoting cut the same way.
+function sliceView(view, k) {
+  const n = view.t.length;
+  const quoting = {};
+  for (const [key, value] of Object.entries(view.quoting)) quoting[key] = Array.isArray(value) && value.length === n ? value.slice(k) : value;
+  return { t: view.t.slice(k), quoting };
+}
+
+// The words from `k` on as typed, joined by spaces.
+function typedFrom(view, k) {
+  const { raw, spanKinds } = view.quoting;
+  return view.t.slice(k).map((w, i) => (Array.isArray(raw) && typeof raw[k + i] === 'string' ? requote(raw[k + i], spanKinds[k + i]) : w)).join(' ');
+}
+
+// Past timeout's options and its duration; an option it does not model ends them (and is then read
+// as the program, which no declared command is).
+function skipTimeout(t, i) {
+  while (i < t.length && t[i].startsWith('-')) {
+    if (t[i] === '--') {
+      i += 1;
+      break;
+    }
+    if (TIMEOUT_FLAG_RE.test(t[i])) i += 1;
+    else if (TIMEOUT_VALUE_OPTIONS.has(t[i])) i += 2;
+    else return i;
+  }
+  return i < t.length && !t[i].startsWith('-') ? i + 1 : i;
+}
+
+function skipXargs(t, i) {
+  while (i < t.length && t[i].startsWith('-') && t[i] !== '--') i += XARGS_VALUE_OPTIONS.has(t[i]) ? 2 : 1;
+  return t[i] === '--' ? i + 1 : i;
+}
+
+// The `-c` text a `sh|bash|zsh|dash [options] -c <text>` word list (its program at `at`) runs, or null:
+// a `-` cluster holding `c` before the shell's first non-option word makes that word the text.
+function shellCText(t, at) {
+  let sawC = false;
+  for (let j = at + 1; j < t.length; j += 1) {
+    const w = t[j];
+    if (w === '--') return sawC && j + 1 < t.length ? t[j + 1] : null;
+    if (SHELL_CLUSTER_RE.test(w)) {
+      if (w[0] === '-' && w.includes('c')) sawC = true;
+      j += (w.match(/[oO]/g) || []).length;
+    } else if (!w.startsWith('--')) {
+      return sawC ? w : null;
+    }
+  }
+  return null;
+}
+
+// The declared command a segment view starts from inside a wrapper: `{ wrapper, match, typed }`, or
+// null. `outer` is the wrapper already entered (the outermost one is the one named); with none, a
+// declared command at the view's own command position is no wrapped one (the route step's).
+function findWrapped(view, dir, commands, depth, outer, pathImpl) {
+  const lead = commandWord(view.t, view.quoting, dir);
+  if (lead.index < 0 || lead.index >= view.t.length) return null;
+  const prefixes = view.t.slice(0, lead.index).filter(isPrefixWord).map(baseName);
+  if (prefixes.some((name) => !WRAPPER_PREFIX_WORDS.has(name))) return null;
+  const wrapper = outer || prefixes[0] || null;
+  const { matchCommand } = require('../test-runs/declared');
+  const match = matchCommand(commands, view.t.slice(lead.index));
+  if (match) return wrapper ? { wrapper, match, typed: typedFrom(view, lead.index) } : null;
+  const name = baseName(view.t[lead.index]);
+  const from = typeof lead.dir === 'string' ? lead.dir : dir;
+  let next = -1;
+  if (TIMEOUT_WORDS.has(name)) next = skipTimeout(view.t, lead.index + 1);
+  else if (name === 'xargs') next = skipXargs(view.t, lead.index + 1);
+  if (next >= 0) return next < view.t.length ? findWrapped(sliceView(view, next), from, commands, depth, wrapper || name, pathImpl) : null;
+  if (!SHELL_WORDS.has(name) || depth >= MAX_WRAPPER_DEPTH) return null;
+  const text = shellCText(view.t, lead.index);
+  if (text === null) return null;
+  let walk;
+  try {
+    walk = walkLine(text, from, pathImpl);
+  } catch {
+    return null;
+  }
+  for (const visit of walk.visits) {
+    if (visit.again) continue;
+    const hit = findWrapped(visit, visit.effCwd, commands, depth + 1, wrapper || `${name} -c`, pathImpl);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// Whether word `i` of a view is a redirection, and whether it is the operator alone (its target next).
+function redirectAt(view, i) {
+  const kinds = view.quoting.spanKinds[i];
+  if (typeof kinds !== 'string' || kinds[0] !== 'b' || !REDIRECT_RE.test(view.t[i])) return 0;
+  return REDIRECT_OP_RE.test(view.t[i]) ? 2 : 1;
+}
+
+// The index of an interpreter's script operand (its first non-option word, redirections skipped), or
+// -1 when it has none: `node -e/-p`, a shell's `-c`, `python -c/-m`, or a script read from stdin.
+function operandIndex(view, at, name) {
+  const { t } = view;
+  for (let i = at + 1; i < t.length; i += 1) {
+    const width = redirectAt(view, i);
+    if (width) {
+      i += width - 1;
+      continue;
+    }
+    const w = t[i];
+    if (name === 'source' || name === '.') return i;
+    if (w === '--') {
+      for (let j = i + 1; j < t.length; j += 1) {
+        const skip = redirectAt(view, j);
+        if (!skip) return j;
+        j += skip - 1;
+      }
+      return -1;
+    }
+    if (name === 'node') {
+      if (w.length < 2 || w[0] !== '-') return i;
+      if (NODE_INLINE_OPTIONS.has(w.split('=')[0])) return -1;
+      if (NODE_VALUE_OPTIONS.has(w)) i += 1;
+    } else if (name === 'python' || name === 'python3') {
+      if (w.length < 2 || w[0] !== '-') return i;
+      if (w === '-c' || w === '-m') return -1;
+      if (PYTHON_VALUE_OPTIONS.has(w)) i += 1;
+    } else if (SHELL_CLUSTER_RE.test(w)) {
+      if (w[0] === '-' && w.includes('c')) return -1;
+      i += (w.match(/[oO]/g) || []).length;
+    } else if (!w.startsWith('--')) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+// The kind of text an interpreter runs, by its name.
+function interpreterKind(name) {
+  if (name === 'node') return 'js';
+  if (name === 'python' || name === 'python3') return 'py';
+  return 'shell'; // sh, bash, zsh, dash, source, .
+}
+
+// The script a segment names: `{ word, kind }`, or null. An interpreter's first operand (its kind
+// the interpreter's), else the program word itself when it holds a `/` (its kind from its extension,
+// or null: then the script's `#!` line decides).
+function scriptOf(visit, read) {
+  const program = read.program;
+  const name = baseName(program);
+  if (SCRIPT_INTERPRETERS.has(name)) {
+    const at = operandIndex(visit, read.index, name);
+    return at < 0 ? null : { word: visit.t[at], kind: interpreterKind(name) };
+  }
+  if (!program.includes('/')) return null;
+  const ext = SCRIPT_EXT_RE.exec(program);
+  return { word: program, kind: ext ? SCRIPT_EXT_KIND[ext[1]] : null };
+}
+
+// 'shell', 'js' or 'py' for a script whose first line is a `#!` naming sh/bash/zsh/dash, node or
+// python (directly or through env, past env's options and assignments), else null.
+function shebangKind(text) {
+  if (!text.startsWith('#!')) return null;
+  const nl = text.indexOf('\n');
+  const words = text.slice(2, nl < 0 ? text.length : nl).trim().split(/[ \t]+/);
+  let program = baseName(words[0] || '');
+  if (program === 'env') {
+    let i = 1;
+    while (i < words.length && (words[i].startsWith('-') || ASSIGNMENT_RE.test(words[i]))) {
+      if (words[i].startsWith('-S') && words[i].length > 2) {
+        words[i] = words[i].slice(2);
+        break;
+      }
+      i += 1;
+    }
+    program = baseName(words[i] || '');
+  }
+  if (SHELL_WORDS.has(program)) return 'shell';
+  if (program === 'node') return 'js';
+  return /^python[0-9.]*$/.test(program) ? 'py' : null;
+}
+
+// Whether the declared run's `words` stand whole at `at`: separated by spaces or tabs, after a line
+// start, a blank or RUN_START, and followed by the text's end or RUN_END.
+function wholeRunAt(text, at, words) {
+  if (at > 0 && !RUN_START.has(text[at - 1])) return false;
+  let end = at + words[0].length;
+  for (let k = 1; k < words.length; k += 1) {
+    let j = end;
+    while (text[j] === ' ' || text[j] === '\t') j += 1;
+    if (j === end || !text.startsWith(words[k], j)) return false;
+    end = j + words[k].length;
+  }
+  return end >= text.length || RUN_END.has(text[end]);
+}
+
+// Whether `at` (on the line starting at `ls`) is a shell command position: the line start, or after
+// `;`, `&`, `|`, `(`, `{` or a backtick (so `&&`, `||` and `$(` too), or after `then`, `do` or `else`,
+// with leading assignment words skipped. A run after `ct-test-run --` is at none of these.
+function shellCommandPosition(text, ls, at) {
+  let j = at;
+  for (;;) {
+    while (j > ls && (text[j - 1] === ' ' || text[j - 1] === '\t')) j -= 1;
+    if (j === ls || SHELL_POSITION_CHARS.has(text[j - 1])) return true;
+    let k = j;
+    while (k > ls && text[k - 1] !== ' ' && text[k - 1] !== '\t') k -= 1;
+    const word = text.slice(k, j);
+    if (SHELL_POSITION_WORDS.has(word)) return true;
+    if (!ASSIGNMENT_RE.test(word)) return false;
+    j = k;
+  }
+}
+
+// The first declared `run` a shell script starts: at a command position, not inside a `#` comment
+// (a `#` at a line start or after a blank, quotes not read, so a quoted `#` errs toward allowing).
+// After a heredoc opener (`<<`) the rest of the text may be a body: nothing there counts. Linear:
+// line starts and comment starts are found once per line as the hits move forward.
+function shellRun(text, commands) {
+  const { splitWords } = require('../test-runs/declared');
+  const heredoc = text.indexOf('<<');
+  for (const command of commands) {
+    const words = splitWords(command && command.run);
+    if (!words.length) continue;
+    let ls = 0;
+    let nextNl = text.indexOf('\n');
+    let commentLine = -1;
+    let commentAt = -1;
+    for (let at = text.indexOf(words[0]); at >= 0; at = text.indexOf(words[0], at + 1)) {
+      if (heredoc >= 0 && at > heredoc) break;
+      while (nextNl >= 0 && nextNl < at) {
+        ls = nextNl + 1;
+        nextNl = text.indexOf('\n', ls);
+      }
+      if (!wholeRunAt(text, at, words)) continue;
+      if (commentLine !== ls) {
+        commentLine = ls;
+        commentAt = -1;
+        const le = nextNl < 0 ? text.length : nextNl;
+        for (let i = ls; i < le; i += 1) {
+          if (text[i] === '#' && (i === ls || text[i - 1] === ' ' || text[i - 1] === '\t')) {
+            commentAt = i;
+            break;
+          }
+        }
+      }
+      if (commentAt >= 0 && commentAt < at) continue;
+      if (shellCommandPosition(text, ls, at)) return command.run;
+    }
+  }
+  return null;
+}
+
+const isIdentChar = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_' || c === '$';
+
+// The first declared `run` a JavaScript or Python script starts: only inside a string literal within
+// the argument list of a process-start call (JS_PROCESS_CALLS, PY_PROCESS_CALLS), read there as a
+// shell line (shellRun). Comments are skipped. One pass over the text; null on any doubt (an
+// unterminated string or comment, a newline in a one-line string).
+function callStringRun(text, commands, kind) {
+  const py = kind === 'py';
+  const calls = []; // the paren depth each process-start call's argument list opened at
+  let depth = 0;
+  let pending = false; // the last token was a process-start call's name
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if ((py && c === '#') || (!py && c === '/' && text[i + 1] === '/')) {
+      const nl = text.indexOf('\n', i);
+      i = nl < 0 ? n : nl;
+    } else if (!py && c === '/' && text[i + 1] === '*') {
+      const e = text.indexOf('*/', i + 2);
+      if (e < 0) return null;
+      i = e + 2;
+    } else if (c === "'" || c === '"' || (!py && c === '`')) {
+      const triple = py && text.startsWith(c.repeat(3), i);
+      const open = triple ? 3 : 1;
+      let j = i + open;
+      for (;;) {
+        if (j >= n) return null;
+        if (text[j] === '\\') j += 2;
+        else if (triple ? text.startsWith(c.repeat(3), j) : text[j] === c) break;
+        else if (!triple && c !== '`' && text[j] === '\n') return null;
+        else j += 1;
+      }
+      if (calls.length) {
+        const run = shellRun(text.slice(i + open, j), commands);
+        if (run !== null) return run;
+      }
+      i = j + open;
+      pending = false;
+    } else if (isIdentChar(c) && !(c >= '0' && c <= '9')) {
+      let j = i;
+      while (j < n && (isIdentChar(text[j]) || (text[j] === '.' && isIdentChar(text[j + 1] || '')))) j += 1;
+      const parts = text.slice(i, j).split('.');
+      pending = py ? PY_PROCESS_CALLS.has(parts.slice(-2).join('.')) : JS_PROCESS_CALLS.has(parts[parts.length - 1]);
+      i = j;
+    } else if (c === '(') {
+      depth += 1;
+      if (pending) calls.push(depth);
+      pending = false;
+      i += 1;
+    } else if (c === ')') {
+      if (calls.length && calls[calls.length - 1] === depth) calls.pop();
+      depth -= 1;
+      pending = false;
+      i += 1;
+    } else {
+      if (c !== ' ' && c !== '\t' && c !== '\n' && c !== '\r') pending = false;
+      i += 1;
+    }
+  }
+  return null;
+}
+
+// The first declared `run` a script's text starts (controller ruling on Planning Decision 5): by
+// kind, a shell command position or a process-start call's string argument; null for an unknown kind.
+function scriptRun(text, commands, kind) {
+  if (kind === 'shell') return shellRun(text, commands);
+  if (kind === 'js' || kind === 'py') return callStringRun(text, commands, kind);
+  return null;
+}
+
+// The cwd a segment runs in when it is known for certain: one cwd over every visit, an existing
+// directory, the walk not lost and no guessed cwd before it; else null.
+function knownCwd(seg, s) {
+  if (s.walk.lost || seg.cwdGuessed) return null;
+  const cwd = seg.visits[0].effCwd;
+  if (typeof cwd !== 'string' || !s.pathImpl.isAbsolute(cwd) || seg.visits.some((v) => v.effCwd !== cwd)) return null;
+  const { canonicalRealpath } = require('../path-guard');
+  const real = canonicalRealpath(cwd, s.realpath ? { realpath: s.realpath } : {});
+  return real && s.isDirectory(real) ? cwd : null;
+}
+
+// The checkout a segment runs in and that checkout's declaration (the payload cwd's when the
+// segment's checkout is unknown or none), worked out once per segment.
+function prepareSegment(seg, s) {
+  if (seg.decl) return;
+  seg.checkout = segmentCheckout(seg, s);
+  seg.decl = checkoutOf(seg.checkout === null ? s.baseRoot : seg.checkout, s);
+}
+
 // --- the decision ---
 
 const LOGGED = new Set(['declared', 'absent', 'invalid']);
@@ -615,6 +1032,8 @@ function result(s, fields) {
   if (s.base && s.base.entry) out.declared = s.base.entry;
   return out;
 }
+
+const routingOff = (s) => Boolean(s.session && s.session.routing === 'off');
 
 function own(object, key) {
   return typeof key === 'string' && Object.prototype.hasOwnProperty.call(object, key);
@@ -668,13 +1087,65 @@ const STEPS = Object.freeze([
     },
   }),
   Object.freeze({
+    name: 'wrapper',
+    run(s) {
+      let found = null;
+      for (const seg of s.segments) {
+        if (!seg.read) continue;
+        prepareSegment(seg, s);
+        if (seg.decl.status !== 'declared') continue;
+        const visit = seg.visits[0];
+        const hit = findWrapped(visit, visit.effCwd, seg.decl.commands, 0, null, s.pathImpl);
+        if (!hit) continue;
+        // A deny fails open: a wrapped command whose checkout is unknown is left, and logged.
+        if (seg.checkout === null) return result(s, { action: 'leave', reason: 'checkout-unknown', spelling: cut(hit.match.run) });
+        if (!found) found = { seg, hit };
+      }
+      if (!found) return undefined;
+      const { seg, hit } = found;
+      const run = hit.match.run;
+      // With routing off the printed command would not be routed either: left as typed, and logged.
+      if (routingOff(s)) return result(s, { action: 'leave', reason: 'routing-off', spelling: cut(run), worktree: seg.checkout });
+      return result(s, { action: 'refuse', reason: 'wrapper', spelling: cut(run), message: WRAPPER_TEXT(run, hit.wrapper, hit.typed), worktree: seg.checkout });
+    },
+  }),
+  Object.freeze({
+    name: 'script',
+    run(s) {
+      const { matchCommand } = require('../test-runs/declared');
+      for (const seg of s.segments) {
+        if (!seg.read) continue;
+        prepareSegment(seg, s);
+        if (seg.decl.status !== 'declared') continue;
+        // A declared command's or a runner's operand is a test file, not a script.
+        if (matchCommand(seg.decl.commands, seg.read.words) || runnerIndex(seg.read.words) >= 0) continue;
+        const script = scriptOf(seg.visits[0], seg.read);
+        const cwd = script && knownCwd(seg, s);
+        if (!cwd) continue;
+        const { canonicalRealpath } = require('../path-guard');
+        const { isPathContained } = require('../shared-primitives');
+        const abs = s.pathImpl.resolve(cwd, script.word);
+        const real = canonicalRealpath(abs, s.realpath ? { realpath: s.realpath } : {});
+        const root = seg.checkout === null ? s.baseRoot : seg.checkout;
+        if (!real || isPathContained(real, root, { orEqual: true, pathImpl: s.pathImpl })) continue;
+        const text = s.readFile(real, SCRIPT_MAX_BYTES);
+        if (typeof text !== 'string') continue;
+        const run = scriptRun(text, seg.decl.commands, script.kind || shebangKind(text));
+        if (run === null) continue;
+        // With routing off the line the refusal prints (`ct-test-run -- …`) could not run.
+        if (routingOff(s)) return result(s, { action: 'leave', reason: 'routing-off', spelling: cut(run), worktree: root });
+        return result(s, { action: 'refuse', reason: 'script', spelling: cut(run), message: SCRIPT_TEXT(abs, run), worktree: root });
+      }
+      return undefined;
+    },
+  }),
+  Object.freeze({
     name: 'route',
     run(s) {
       const candidates = [];
       for (const seg of s.segments) {
         if (!seg.read) continue;
-        seg.checkout = segmentCheckout(seg, s);
-        seg.decl = checkoutOf(seg.checkout === null ? s.baseRoot : seg.checkout, s);
+        prepareSegment(seg, s);
         if (seg.decl.status !== 'declared') continue;
         const { matchCommand } = require('../test-runs/declared');
         seg.match = matchCommand(seg.decl.commands, seg.read.words);
@@ -685,7 +1156,7 @@ const STEPS = Object.freeze([
       const leave = (seg, reason) => result(s, { action: 'leave', reason, spelling: cut(seg.match.run), worktree: seg.checkout });
       const unknown = candidates.find((seg) => seg.checkout === null);
       if (unknown) return leave(unknown, 'checkout-unknown');
-      if (s.session && s.session.routing === 'off') return leave(candidates[0], 'routing-off');
+      if (routingOff(s)) return leave(candidates[0], 'routing-off');
       const mode = own(PERMISSION_MODES, s.payload.permission_mode) ? PERMISSION_MODES[s.payload.permission_mode] : null;
       if (!mode) return leave(candidates[0], 'unknown-mode');
       if (mode.routes === 'with-rule') {
@@ -741,8 +1212,9 @@ function segmentCheckout(seg, s) {
 
 // The decision for one PreToolUse payload (see the header). `deps.env` is required; `deps.homeDir`
 // returns the home folder the user's settings file sits under; `deps.session` is the session file's
-// object or null. `readTestRuns(root)`, `readFile(abs, maxBytes)`, `realpath(p)`, `checkoutRoot(dir)`
-// and `pathImpl` replace the file-system answers in tests.
+// object or null. `readTestRuns(root)`, `readFile(abs, maxBytes)` (the settings files and the
+// script step's reads), `realpath(p)`, `checkoutRoot(dir)`, `isDirectory(abs)` and `pathImpl` replace
+// the file-system answers in tests.
 function decide(payload, deps) {
   const env = requireEnv(deps && deps.env, 'test-route decide');
   const pathImpl = deps.pathImpl || path;
@@ -763,6 +1235,7 @@ function decide(payload, deps) {
     readFile: deps.readFile || readFileCapped,
     readTestRuns: deps.readTestRuns || ((root) => require('../test-runs/declared').readTestRuns(root)),
     checkoutRoot: deps.checkoutRoot || ((dir) => checkoutRoot(dir, { pathImpl, realpath })),
+    isDirectory: deps.isDirectory || ((abs) => require('../path-guard').lstatType(abs).type === 'directory'),
     checkouts: new Map(),
     cwds: new Map(),
     base: null,
@@ -777,6 +1250,8 @@ function decide(payload, deps) {
 module.exports = {
   decide,
   STEPS,
+  WRAPPER_TEXT,
+  SCRIPT_TEXT,
   REASONS,
   TRIGGER_WORDS,
   PERMISSION_MODES,
