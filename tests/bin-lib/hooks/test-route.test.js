@@ -330,6 +330,27 @@ test('non-literal cd leaves the call with checkout-unknown', () => {
   }
 });
 
+test('a glob cd target that also exists as a literal folder leaves the call with checkout-unknown', () => {
+  const fx = fixture();
+  // bash 3.2, bash 5 and zsh each enter `w` for `cd [w]` when both `w` and `[w]` exist, while the walk
+  // resolves the literal `[w]`; here `w` is another checkout, so only the glob check stops a wrong route.
+  fs.mkdirSync(path.join(fx.root, '[w]'));
+  fs.mkdirSync(path.join(fx.root, 'w', '.git'), { recursive: true });
+  const r = run(fx, 'cd [w] && npm test');
+  assert.equal(r.action, 'leave');
+  assert.equal(r.reason, 'checkout-unknown');
+});
+
+test('a cd target that is a file, not a folder, leaves the call with checkout-unknown', () => {
+  const fx = fixture();
+  // The cd fails and the next command runs where the shell was; the file sits in another checkout.
+  fs.mkdirSync(path.join(fx.root, 'w', '.git'), { recursive: true });
+  fs.writeFileSync(path.join(fx.root, 'w', 'f'), 'x');
+  const r = run(fx, 'cd w/f; npm test');
+  assert.equal(r.action, 'leave');
+  assert.equal(r.reason, 'checkout-unknown');
+});
+
 test('a line past the walk\'s cwd cap leaves the call with checkout-unknown', () => {
   const fx = fixture();
   // Five brace groups, each with its own relative cd, leave 2^5 cwds: past CWD_SET_CAP (16) the walk
@@ -348,6 +369,13 @@ test('a segment visited under cwds in two checkouts leaves the call with checkou
   const routed = run(fx, `cd ${JSON.stringify(path.join(other.root, 'sub'))} && npm test`);
   assert.equal(routed.action, 'route');
   assert.equal(routed.worktree, fs.realpathSync.native(other.root));
+});
+
+test('a declared command behind a prefix word is never routed', () => {
+  const fx = fixture();
+  for (const typed of ['time npm test', 'env CI=1 npm test', 'nice npm test', '! npm test', '/usr/bin/env npm test']) {
+    assert.notEqual(run(fx, typed).action, 'route', typed);
+  }
 });
 
 test('argument words are untouched', () => {
