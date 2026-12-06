@@ -70,6 +70,17 @@ Three conventions follow from how this repo works, and all are visible below:
 * init: step-09 publishes the local branch name without… ([#6697](https://github.com/thn-inc/claude-tweaks/issues/6697)) ([d8cd7b9](https://github.com/thn-inc/claude-tweaks/commit/d8cd7b9ca6de7e3edf8d18263f83f88b38aa6d8f))
 * The Build worker cannot run tests on a repository whose… ([#6705](https://github.com/thn-inc/claude-tweaks/issues/6705)) ([8a44e28](https://github.com/thn-inc/claude-tweaks/commit/8a44e285c76611e2ce5fcbb886df22e537481af3))
 
+### Highlights
+* Added internal tooling that sets up and maintains a shared Linux test container on a developer Mac; the installed plugin is unchanged.
+* On a repository whose tests need installed packages, the engine's Build worker can now run its tests too, not only the Test step.
+* Changed internal test infrastructure only: CI now runs the test suite inside a pinned Linux image; the installed plugin is unchanged.
+* Skill steps that dispatch agents or run tools now have to say up front what happens when each call fails, so those gaps are found while planning instead of in review.
+* Added a count of the processes each test run and test file starts to the local test-cost log.
+* Added test-run totals to each pipeline run's timing file, and a once-a-day notice when test commands are typed that the repository's declaration does not cover.
+* Offer to rename the local branch to the owner's default branch (for example `master` to `main`) before `/claude-tweaks:init` creates a GitHub repository.
+* Added `ct-test-run`, which runs a declared test command through the suite-slot queue with a bounded worker count and records what the run cost.
+* Each session spends far fewer GitHub API requests (unchanged answers are served from a cache and cost nothing), so more sessions can run before the shared GitHub rate limit runs out.
+
 ## [6.189.0](https://github.com/thn-inc/claude-tweaks/compare/v6.188.0...v6.189.0) (2026-12-05)
 
 
