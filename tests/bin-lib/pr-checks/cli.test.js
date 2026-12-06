@@ -9,6 +9,7 @@ const { run, parseArgs } = require('../../../plugin/bin/pr-checks');
 const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify');
 const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { startAgent, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 
 // The default getter must never read the machine cache, whoever launches the file.
@@ -1350,6 +1351,41 @@ test('AC7.3: pr-checks --run reads the pull with fresh true and --pr with false'
   assert.equal(run(['--pr', '7'], viaPr.deps), 0);
   assert.deepEqual(prReads.find((r) => r.apiPath === PULL).opts, { fresh: false });
   for (const r of prReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+});
+
+// The same claim through the real run() wrapper and the default getter: a recording ghCache override
+// would stay green if run() stopped forwarding opts. The pull's ask must carry the flag on the wire.
+test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false on --pr to the agent', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+  const agent = await startAgent({ dir: agentTempDir(), onAsk: () => 'close' });
+  t.after(() => agent.close());
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-gc-'));
+  created.push(cacheDir);
+  const saved = { CT_GH_CACHE_DIR: process.env.CT_GH_CACHE_DIR, CT_GITHUB_GATE: process.env.CT_GITHUB_GATE, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CT_GH_CACHE_DIR = cacheDir;
+  process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
+  delete process.env.CT_GITHUB_GATE;
+  const pullAsks = () => agent.asks.filter((a) => /\/pulls\/7$/.test(a.url));
+  // askSync blocks this process, so the in-process fake agent records the ask only once the event loop
+  // turns: poll for it (bounded) rather than sleeping a fixed time.
+  const settle = async (n) => { for (let i = 0; i < 100 && pullAsks().length < n; i += 1) await new Promise((r) => setTimeout(r, 20)); };
+
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  // The default getter keys the cache on the checkout's origin; the fake .git has none, so give it one.
+  const { execFileSync } = require('child_process');
+  fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
+  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore' });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore' });
+  assert.equal(run(['--run', runDir], makeDeps(main).deps), 0);
+  await settle(1);
+  assert.ok(pullAsks().length >= 1, 'the --run pull read asked the agent');
+  assert.equal(pullAsks()[0].fresh, true);
+
+  const before = pullAsks().length;
+  assert.equal(run(['--pr', '7'], prDeps(main).deps), 0);
+  await settle(before + 1);
+  assert.ok(pullAsks().length > before, 'the --pr pull read asked the agent');
+  assert.equal(pullAsks()[before].fresh, false);
 });
 
 test('AC9.1 (AC9.4, pr-checks): --pr 5 with a refusing read prints read-failed, reason = the refusal text, exit 0', () => {

@@ -3927,10 +3927,10 @@ test('AC8.1 (merge half): the merge step\'s getter is built with agent false', {
   const control = conditionalGetter({ repo: 'o/r', env, dir });
   // The control read's own outcome is irrelevant (the fake run is not a `gh api -i` reply); the ask is the point.
   // The default client's 200 ms ack bound can pass on a loaded machine and the ask is then never delivered,
-  // so the control reads again until the server has recorded one.
+  // so the control reads again until the server has recorded one. An acknowledged ask is recorded before
+  // getAsync resolves, so no settle wait follows a read.
   for (let i = 0; i < 10 && agent.asks.length < 1; i += 1) {
     await control.getAsync('repos/o/r/issues/1', () => '{"n":1}').catch(() => {});
-    for (let j = 0; j < 10 && agent.asks.length < 1; j += 1) await new Promise((r) => setTimeout(r, 20));
   }
   assert.ok(agent.asks.length >= 1, 'control: the default getter in this env asks the agent');
   const before = agent.asks.length;
@@ -3938,6 +3938,8 @@ test('AC8.1 (merge half): the merge step\'s getter is built with agent false', {
   const reads = conditionalServer(h);
   await merge(CTX, h.deps);
   assert.ok(reads.length >= 4, 'the step read through the cache path');
+  // The merge reads ask through askSync, which blocks this process while the in-process fake agent cannot
+  // answer, so a wrongly delivered ask is recorded only once the loop turns: a negative assertion needs this settle.
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(agent.asks.length, before, 'the merge step asked the agent nothing');
 });
