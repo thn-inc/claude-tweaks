@@ -170,8 +170,8 @@ routes them.
 
 **(a) Lever.** Resolve the `design-critique` policy value —
 `node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --run "$PIPELINE_RUN_DIR" design-critique` — the JSON envelope (`{"design-critique":{"value":…,"source":…}}`), not `--values`, because the log line below needs `source`
-(omit `--run "$PIPELINE_RUN_DIR"` when it is unset). Log one line per `../../_shared/auto-decision-log.md`:
-`AUTO {time} — review Step 3.8: design-critique resolved to {value} (source: {source}). Reversibility: n/a (a policy read).`
+(omit `--run "$PIPELINE_RUN_DIR"` when it is unset). Log one line through `bin/log-decision.js` (never a direct append), per `../../_shared/auto-decision-log.md`:
+`node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status AUTO --section "/review" --step "review Step 3.8" --text "design-critique resolved to {value} (source: {source}). Reversibility: n/a (a policy read)."`
 `off` → skip the whole step: no roster read, no dispatch, no nudge, and `craft_critics` is **omitted**
 from the return. `auto` and `full` continue.
 
@@ -462,7 +462,7 @@ nothing — the `decisions` findings render in the review summary's **Decisions*
 auto-filed — the human acts on the `Remedy:` line or not. Never invent a mid-flow prompt for it.
 
 For each `target: "decisions"` finding from Step 4 (never a `code` finding, never a critique/audit
-finding), write one file to `{run-dir}/staged/` carrying: `Provider:`, `File:`, `Severity:`,
+finding), stage one file through `bin/stage-item.js` (never a direct write under `{run-dir}/` — from a worktree session the guard refuses it; the CLI anchors the run dir itself). Compose the body in a scratch file ending in `.md`, then run `node "${CLAUDE_PLUGIN_ROOT}/bin/stage-item.js" --run "$PIPELINE_RUN_DIR" --id "{id}" --file "{scratch}.md"` (flags per the filename rules below). The body carries: `Provider:`, `File:`, `Severity:`,
 `Message:`, `Evidence:`, and a `Remedy:` line. Step 4 folds the Evidence cell into
 `message` as `<Finding> — <Evidence>`: split on that ` — ` separator (`Message:` before it,
 `Evidence:` after); omit `Evidence:` for `provider: wrapper` — the nudge has no table row, and its
@@ -470,14 +470,18 @@ message's em dash is not a separator.
 
 **Filename and idempotency.**
 
-- The wrapper's absence-nudge (`provider: wrapper`, Step 4) always writes
-  `design-decision-nudge.md` — a fixed name, overwritten on every write. That is the nudge's whole
+- The wrapper's absence-nudge (`provider: wrapper`, Step 4) always stages with `--id design-decision-nudge`
+  and **never** `--allocate` (`stage-item.js` refuses `--allocate` on a non-`{kind}-{n}` id) — a fixed
+  name, overwritten on every write. That is the nudge's whole
   de-duplication mechanism (per Step 4 — once per invocation; opt out with `design-critique: off`).
-- Every other `decisions` finding writes `design-decision-{n}.md`, `n` 1-based per Step 5.5
-  invocation. Before allocating a number, look for an existing `design-decision-*.md` in this run
-  dir with identical `Provider:` + `File:` + `Message:` — if one exists, overwrite it in place rather
-  than allocating a new number (dedupe by content, so a re-review after polish's re-verify cycle never
-  duplicates a finding).
+- Every other `decisions` finding stages as `design-decision-{n}.md`. First run the content-dedupe
+  lookup, a read of `{run-dir}/staged/design-decision-*.md` for identical `Provider:` + `File:` +
+  `Message:`. On a match, stage with that file's id and **no** `--allocate` (a plain overwrite in
+  place, so a re-review after polish's re-verify cycle never duplicates a finding). With no match,
+  stage with `--id design-decision-1 --allocate` — `--allocate` only moves a colliding id to the next
+  free `{kind}-{n}`; it never dedupes, which is why the lookup comes first and `--allocate` is
+  used on the no-match branch only. The STAGED line names the path the CLI reports written (the
+  reallocated id when it renamed).
 - The `design-decision-` prefix is distinct from `polish-suggestion-{n}.md` by design; the Review
   Console reads every file under `staged/` generically.
 
@@ -493,11 +497,12 @@ command for a **human** to run; this mode never invokes either — the wrapper w
 — no `DESIGN.md`, no sidecar, nothing under `.impeccable/`; `DESIGN.md` stays upstream-owned under
 every condition.
 
-Log one line per file written to `decisions.md`, per `../../_shared/auto-decision-log.md`:
-`STAGED {time} — review Step 5.5: decisions finding from {provider} on {file} staged at staged/{filename}. Remedy: {remedy}. Reversibility: high (staged only). Surface at Review Console.`
+Log one line per file written through `bin/log-decision.js`, never a direct append to `decisions.md`, per `../../_shared/auto-decision-log.md`:
+`node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status STAGED --section "/review" --step "review Step 5.5" --text "{text}"`
+with `{text}`: `decisions finding from {provider} on {file} staged at staged/{filename}. Remedy: {remedy}. Reversibility: high (staged only). Surface at Review Console.`
 
-If a stage write fails, surface a one-time skip and continue (Step 5's cache-write recovery rule);
-the finding still renders in the summary, and `decisions_staged` counts only files actually written.
+If either CLI exits non-zero, surface a one-time skip and continue (Step 5's cache-write recovery rule);
+the finding still renders in the summary, and `decisions_staged` counts only files `stage-item.js` reported written.
 
 The return gains `decisions_staged: <int>` — the number of files written this invocation — omitted
 entirely when zero (see Output to caller).
