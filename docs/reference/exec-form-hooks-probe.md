@@ -1,18 +1,16 @@
 # Exec-form command hooks: premise probes
 
+Local paths are replaced with placeholders; nothing else in the quoted output is edited.
+
 Record #6700 moves the per-tool-call hook registrations in `plugin/hooks/hooks.json` from shell form (`sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>`) to exec form (`"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "<event>"]`). This file holds the measured premises that change rests on: (a) `${CLAUDE_PLUGIN_ROOT}` is expanded inside `args`, (b) the first Claude Code version that honours `args` and what an older one does with it, (c) the Windows evidence.
 
 - **Date measured:** 2026-12-06
-- **Host:** macOS (Darwin 27.2.0), `node` v26.13.1 from `/Users/thomasholknielsen/.nvm/versions/node/v26.13.1/bin/node`
+- **Host:** macOS (Darwin 27.2.0), `node` v26.13.1 from `~/.nvm/versions/node/v26.13.1/bin/node`
 - **Surface:** headless `claude -p` with a scratch plugin loaded via `--plugin-dir`. The probes were spawned from inside a Claude Code session and ran as fresh top-level sessions. The user-level plugins installed on the machine loaded as usual, so the stream carries their hooks too; the scratch plugin's hook is identified below by its outcome and by the files it writes.
 
 ## Setup
 
-The scratch plugin lives at a path containing a space:
-
-```
-/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin
-```
+The scratch plugin lives under the session scratchpad at a path containing a space, `<scratchpad>/scratch plugin`. Below, `<scratch plugin>` stands for that absolute path, space included. `<scratchpad>` stands for the session scratchpad and Claude Code account project-directory prefixes, `~` for the home directory, and `<session>` for a session id.
 
 `.claude-plugin/plugin.json`:
 
@@ -74,7 +72,7 @@ $ claude --version
 Command:
 
 ```
-claude -p "run the shell command: echo hi" --plugin-dir "/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin" --output-format stream-json --verbose --include-hook-events --allowedTools Bash
+claude -p "run the shell command: echo hi" --plugin-dir "<scratch plugin>" --output-format stream-json --verbose --include-hook-events --allowedTools Bash
 ```
 
 Exit code `0`. The stream's `init` line reported `"claude_code_version":"2.1.325"`.
@@ -82,15 +80,15 @@ Exit code `0`. The stream's `init` line reported `"claude_code_version":"2.1.325
 `argv.log`, verbatim:
 
 ```
-["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
-["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
+["<scratch plugin>/argv.js","exec-form"]
+["<scratch plugin>/argv.js","exec-form"]
 ```
 
 `events.log`, verbatim:
 
 ```
-SessionStart ["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
-PreToolUse ["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
+SessionStart ["<scratch plugin>/argv.js","exec-form"]
+PreToolUse ["<scratch plugin>/argv.js","exec-form"]
 ```
 
 Every `hook_response` in the stream (event name, exit code, outcome), printed by a scratch script reading the stream-json file:
@@ -158,15 +156,15 @@ Each version probe ran through a scratch script, `probe-version.js <version> [mo
 $ npx -y @anthropic-ai/claude-code@2.1.139 --version
 2.1.139 (Claude Code)
 
-$ npx -y @anthropic-ai/claude-code@2.1.139 -p "run the shell command: echo hi" --plugin-dir "/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin" --output-format stream-json --verbose --include-hook-events --allowedTools Bash --model sonnet
-exit=0 signal=null stream=/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/probe-2.1.139-stream.jsonl
+$ npx -y @anthropic-ai/claude-code@2.1.139 -p "run the shell command: echo hi" --plugin-dir "<scratch plugin>" --output-format stream-json --verbose --include-hook-events --allowedTools Bash --model sonnet
+exit=0 signal=null stream=<scratchpad>/probe-2.1.139-stream.jsonl
 --- argv.log ---
-["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
-["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
+["<scratch plugin>/argv.js","exec-form"]
+["<scratch plugin>/argv.js","exec-form"]
 
 --- events.log ---
-SessionStart ["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
-PreToolUse ["/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin/argv.js","exec-form"]
+SessionStart ["<scratch plugin>/argv.js","exec-form"]
+PreToolUse ["<scratch plugin>/argv.js","exec-form"]
 ```
 
 The stream's `init` line reported `"claude_code_version":"2.1.139"`. Hook responses:
@@ -191,8 +189,8 @@ Stop exit_code=0 outcome=success
 $ npx -y @anthropic-ai/claude-code@2.1.138 --version
 2.1.138 (Claude Code)
 
-$ npx -y @anthropic-ai/claude-code@2.1.138 -p "run the shell command: echo hi" --plugin-dir "/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/scratch plugin" --output-format stream-json --verbose --include-hook-events --allowedTools Bash --model sonnet
-exit=0 signal=null stream=/private/tmp/claude-501/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks/4658f2d5-06af-4c19-9d18-a734f1c9830d/scratchpad/probe-2.1.138-stream.jsonl
+$ npx -y @anthropic-ai/claude-code@2.1.138 -p "run the shell command: echo hi" --plugin-dir "<scratch plugin>" --output-format stream-json --verbose --include-hook-events --allowedTools Bash --model sonnet
+exit=0 signal=null stream=<scratchpad>/probe-2.1.138-stream.jsonl
 --- argv.log ---
 (file absent)
 --- events.log ---
@@ -206,13 +204,13 @@ SessionStart:startup exit_code=0 outcome=success
 SessionStart:startup exit_code=0 outcome=success
 SessionStart:startup exit_code=0 outcome=success
 SessionStart:startup exit_code=1 outcome=error
-{"type":"system","subtype":"hook_response","hook_id":"f2d8139d-2de4-424d-b839-cad20b1940d7","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"[stdin]:1\n{\"session_id\":\"3798c1fc-667a-4282-b904-4d91948d5d96\",\"transcript_path\":\"/Users/thomasholknielsen/.claude-accounts/lipht-thn/projects/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks--claude-worktrees-flow-record-6700/3798c1fc-667a-4282-b904-4d91948d5d96.jsonl\",\"cwd\":\"/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","stdout":"","stderr":"[stdin]:1\n{\"session_id\":\"3798c1fc-667a-4282-b904-4d91948d5d96\",\"transcript_path\":\"/Users/thomasholknielsen/.claude-accounts/lipht-thn/projects/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks--claude-worktrees-flow-record-6700/3798c1fc-667a-4282-b904-4d91948d5d96.jsonl\",\"cwd\":\"/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","exit_code":1,"outcome":"error","uuid":"219d66f8-2c19-4bed-b687-6d5436f46488","session_id":"3798c1fc-667a-4282-b904-4d91948d5d96"}
+{"type":"system","subtype":"hook_response","hook_id":"f2d8139d-2de4-424d-b839-cad20b1940d7","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"[stdin]:1\n{\"session_id\":\"<session>\",\"transcript_path\":\"<scratchpad>/<session>.jsonl\",\"cwd\":\"~/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","stdout":"","stderr":"[stdin]:1\n{\"session_id\":\"<session>\",\"transcript_path\":\"<scratchpad>/<session>.jsonl\",\"cwd\":\"~/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","exit_code":1,"outcome":"error","uuid":"219d66f8-2c19-4bed-b687-6d5436f46488","session_id":"<session>"}
 SessionStart:startup exit_code=0 outcome=success
 UserPromptSubmit exit_code=0 outcome=success
 PreToolUse:Bash exit_code=0 outcome=success
 PreToolUse:Bash exit_code=0 outcome=success
 PreToolUse:Bash exit_code=1 outcome=error
-{"type":"system","subtype":"hook_response","hook_id":"6c19a36b-bc1e-4c24-890d-9a100960ca34","hook_name":"PreToolUse:Bash","hook_event":"PreToolUse","output":"[stdin]:1\n{\"session_id\":\"3798c1fc-667a-4282-b904-4d91948d5d96\",\"transcript_path\":\"/Users/thomasholknielsen/.claude-accounts/lipht-thn/projects/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks--claude-worktrees-flow-record-6700/3798c1fc-667a-4282-b904-4d91948d5d96.jsonl\",\"cwd\":\"/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"permission_mode\":\"dontAsk\",\"effort\":{\"level\":\"high\"},\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo hi\",\"description\":\"Echo hi\"},\"tool_use_id\":\"toolu_013CBZAjCqg46gG6GWAsoma5\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","stdout":"","stderr":"[stdin]:1\n{\"session_id\":\"3798c1fc-667a-4282-b904-4d91948d5d96\",\"transcript_path\":\"/Users/thomasholknielsen/.claude-accounts/lipht-thn/projects/-Users-thomasholknielsen-Code-Workspaces-claude-tweaks--claude-worktrees-flow-record-6700/3798c1fc-667a-4282-b904-4d91948d5d96.jsonl\",\"cwd\":\"/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"permission_mode\":\"dontAsk\",\"effort\":{\"level\":\"high\"},\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo hi\",\"description\":\"Echo hi\"},\"tool_use_id\":\"toolu_013CBZAjCqg46gG6GWAsoma5\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","exit_code":1,"outcome":"error","uuid":"52392a6a-5354-4de1-8177-6f11644fe6b7","session_id":"3798c1fc-667a-4282-b904-4d91948d5d96"}
+{"type":"system","subtype":"hook_response","hook_id":"6c19a36b-bc1e-4c24-890d-9a100960ca34","hook_name":"PreToolUse:Bash","hook_event":"PreToolUse","output":"[stdin]:1\n{\"session_id\":\"<session>\",\"transcript_path\":\"<scratchpad>/<session>.jsonl\",\"cwd\":\"~/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"permission_mode\":\"dontAsk\",\"effort\":{\"level\":\"high\"},\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo hi\",\"description\":\"Echo hi\"},\"tool_use_id\":\"toolu_013CBZAjCqg46gG6GWAsoma5\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","stdout":"","stderr":"[stdin]:1\n{\"session_id\":\"<session>\",\"transcript_path\":\"<scratchpad>/<session>.jsonl\",\"cwd\":\"~/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-6700\",\"permission_mode\":\"dontAsk\",\"effort\":{\"level\":\"high\"},\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo hi\",\"description\":\"Echo hi\"},\"tool_use_id\":\"toolu_013CBZAjCqg46gG6GWAsoma5\"}\n             ^\nExpected ';', '}' or <eof>\n\nSyntaxError: Unexpected token ':'\n    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n    at evalTypeScript (node:internal/process/execution:294:22)\n    at node:internal/main/eval_stdin:51:5\n    at Socket.<anonymous> (node:internal/process/execution:239:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v26.13.1\n","exit_code":1,"outcome":"error","uuid":"52392a6a-5354-4de1-8177-6f11644fe6b7","session_id":"<session>"}
 PostToolUse:Bash exit_code=0 outcome=success
 Stop exit_code=0 outcome=success
 ```
