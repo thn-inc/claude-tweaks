@@ -301,6 +301,33 @@ test('Review Focus 5 — repo flag: -R and --repo forms are occurrences; --repo 
   assert.deepEqual(checkRowed({ 'a.md': bad }), ['a.md:3: gh-read.js issue asks for unserved field comments']);
 });
 
+test('a wrapped command — a line ending mid-command with no \\ — is one occurrence keyed by its first line', () => {
+  const first = 'members from the PR body (`gh pr';
+  const text = 'x\n' + first + '\nview {n} --json body`) and fetch\n';
+  assert.deepEqual(findOccurrences(text), [{ line: 2, text: first }]);
+  const original = inv(row('a.md', first, 1, 'kept: unserved'));
+  assert.deepEqual(check({ 'a.md': text }, original), []);
+  const mutated = inv();
+  assert.notEqual(mutated, original);
+  assert.deepEqual(check({ 'a.md': text }, mutated), ['a.md:2: types `gh pr view` with no inventory row']);
+  // Every mid-command ending joins: gh, gh issue, gh pr, gh with -R/--repo and its value, a trailing backtick or space.
+  for (const [a, b] of [['run `gh', 'issue view {n} --json state`'], ['run `gh issue', 'view {n} --json state`'],
+    ['run `gh -R {o}/{r}', 'pr checks {n}`'], ['run gh --repo o/r issue ` ', 'view {n}']]) {
+    assert.deepEqual(findOccurrences('x\n' + a + '\n' + b + '\n').map((o) => o.line), [2], a);
+  }
+  // A line ending in a whole word that only looks like the command's start is not joined into one.
+  assert.deepEqual(findOccurrences('x\nrun `gh pr\nlist --json number`\n'), []);
+  assert.deepEqual(findOccurrences('x\nthe sigh\nissue view of it\n'), []);
+});
+
+test('a relative root resolves the corpus, the inventory and gh-read.js from that root', () => {
+  const rel = path.relative(process.cwd(), REPO_ROOT) || '.';
+  assert.ok(!path.isAbsolute(rel));
+  let v;
+  assert.doesNotThrow(() => { v = violations({ root: rel }); });
+  assert.deepEqual(v, violations({ root: REPO_ROOT }));
+});
+
 test('a missing inventory is reported as missing', () => {
   const root = scratchDir('gh-read-inv-');
   try {
@@ -328,6 +355,9 @@ test('AC10.1: the MCP single-issue row names gh-read.js issue', () => {
   const mutated = original.replace(line, line.split('gh-read.js issue').join(''));
   assert.notEqual(mutated, original);
   assert.throws(() => assertSingleIssueRow(mutated), { message: 'the single-issue row does not name gh-read.js issue' });
+  const noGh = original.replace(line, line.split('gh issue view').join(''));
+  assert.notEqual(noGh, original);
+  assert.throws(() => assertSingleIssueRow(noGh), { message: 'the single-issue row does not name gh issue view' });
 });
 
 test('live corpus: every occurrence decided, every row resolves', () => {

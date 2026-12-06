@@ -13,7 +13,8 @@ The closed list of kept reasons:
 | File | Line | Occurrence | Outcome |
 |---|---|---|---|
 | plugin/skills/_shared/console-execution.md | the primary comment (`gh pr view --json comments,body`, gh-CLI-only — same constraint every other | 1 | kept: unserved |
-| plugin/skills/_shared/console-execution.md | labels (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels`) and apply the exception if any lacks the grant. This closes | 1 | swapped |
+| plugin/skills/_shared/console-execution.md | once that session ends) — instead, parse every `Fixes #{n}` line from the PR's own body (`gh pr | 1 | kept: unserved |
+| plugin/skills/_shared/console-execution.md | labels (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh`) and apply the exception if any lacks the grant. This closes | 1 | swapped, fresh |
 | plugin/skills/_shared/console-execution.md | `gh issue view --json labels,comments`, and evaluates maturity with the same `evaluateMaturation` | 1 | kept: unserved |
 | plugin/skills/_shared/console-on-pr.md | (`gh pr view {pr-number} --json comments`, matched by the recorded comment id — never | 1 | kept: unserved |
 | plugin/skills/_shared/dependency-narration-check.md | On a hit, verify `#N` is real and still open: `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json state,number` (or the | 1 | swapped |

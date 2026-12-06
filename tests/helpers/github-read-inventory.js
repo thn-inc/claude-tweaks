@@ -24,6 +24,9 @@ const READ_STATES = ['green', 'red', 'pending', 'read-failed'];
 
 // The one occurrence pattern: gh, an optional -R/--repo and its value, then one of the three commands.
 const OCCURRENCE_RE = /\bgh(?:\s+(?:-R|--repo)\s+\S+)?\s+(issue view|pr view|pr checks)\b/;
+// A line wrapped mid-command with no \: it ends in gh, gh issue, gh pr, or gh with -R/--repo and its value,
+// ignoring a trailing backtick or space.
+const WRAPPED_RE = /\bgh(?:\s+(?:-R|--repo)\s+[^\s`]+)?(?:\s+(?:issue|pr))?[\s`]*$/;
 const GH_READ_CALL_RE = /gh-read\.js"?\s+(issue|pr)\b/g;
 const PR_CHECKS_CALL_RE = /pr-checks\.js/g;
 // Where one gh-read.js call's flags end: a code span's close, a shell separator, or the next command.
@@ -32,15 +35,18 @@ const JQ_FLAG_RE = /(?:^|\s)(?:-q|--jq)(?=\s|=|$)/;
 
 const splitLines = (text) => text.split(/\r?\n/);
 
-// Logical lines: a line ending in "\" is joined with the lines it continues onto, keyed by its first line.
+// Logical lines: a line ending in "\", or wrapped mid-command (WRAPPED_RE), is joined with the lines it
+// continues onto, keyed by its first line.
 function logicalLines(text) {
   const lines = splitLines(text);
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     const first = i;
     let joined = lines[i];
-    while (/\\\s*$/.test(lines[i]) && i + 1 < lines.length) {
-      joined = joined.replace(/\\\s*$/, ' ') + lines[++i];
+    while (i + 1 < lines.length) {
+      if (/\\\s*$/.test(lines[i])) joined = joined.replace(/\\\s*$/, ' ') + lines[++i];
+      else if (WRAPPED_RE.test(lines[i])) joined = joined.replace(/[\s`]*$/, ' ') + lines[++i];
+      else break;
     }
     out.push({ line: first + 1, first: lines[first], joined });
   }
@@ -94,12 +100,12 @@ function parseInventory(md) {
 function loadCorpus(root) {
   const corpus = new Map();
   const walk = (rel) => {
-    const abs = path.join(root, rel);
+    const abs = path.resolve(root, rel);
     if (!fs.existsSync(abs)) return;
     for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
       const child = rel + '/' + entry.name;
       if (entry.isDirectory()) walk(child);
-      else if (entry.isFile()) corpus.set(child, readText(path.join(root, child)));
+      else if (entry.isFile()) corpus.set(child, readText(path.resolve(root, child)));
     }
   };
   for (const r of ROOTS) walk(r);
@@ -157,11 +163,11 @@ function violations(opts = {}) {
   const files = opts.files || loadCorpus(root);
   let inventory = opts.inventory;
   if (inventory === undefined) {
-    const invPath = path.join(root, INVENTORY_PATH);
+    const invPath = path.resolve(root, INVENTORY_PATH);
     if (!fs.existsSync(invPath)) return [INVENTORY_PATH + ': inventory is missing'];
     inventory = readText(invPath);
   }
-  const served = opts.served || require(path.join(root, 'plugin/bin/gh-read.js')).SERVED_FIELDS;
+  const served = opts.served || require(path.resolve(root, 'plugin/bin/gh-read.js')).SERVED_FIELDS;
   const out = [];
 
   // Rows: resolve each to its line, then check its outcome against that line.
