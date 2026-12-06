@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-const { fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
+const { fetchCiVerdict, reuseCiVerdict, describeFallback, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
   RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 } = require('../../../plugin/bin/lib/verify/ci-source');
 
@@ -831,4 +831,147 @@ test('AC1.2: with the cache enabled a missing-commit 422 on the pulls read is he
   assert.strictEqual(v.ci.fallback, 'head-not-pushed');
   assert.strictEqual(calls.length, 1);
   assert.strictEqual(fs.readdirSync(dir).length, 0, 'a failure is never stored');
+});
+
+// #5173: the verdict comes from any run at HEAD that ran the declared job, and a
+// cancelled post-ready run is named instead of read as a plain skip.
+const READY_AT = '2026-12-06T21:00:25Z\n';
+function headRun(id, over = {}) {
+  return { id, head_sha: SHA, status: 'completed', conclusion: 'success', event: 'pull_request', created_at: '2026-12-06T21:00:27Z', html_url: `https://example.test/runs/${id}`, ...over };
+}
+function runsAt(...runs) { return [/\/actions\/workflows\/test\.yml\/runs\?head_sha=a{40}/, { workflow_runs: runs }]; }
+function jobOf(runId, conclusion, status = 'completed') {
+  return { id: runId * 10, name: 'test', status, conclusion, started_at: '2026-12-06T21:01:00Z', completed_at: '2026-12-06T21:02:00Z', html_url: `https://example.test/job/${runId * 10}` };
+}
+function runJobs(runId, conclusion, status = 'completed') {
+  return [new RegExp(`/actions/runs/${runId}/jobs\\?`), typeof conclusion === 'function' ? () => ({ jobs: [conclusion()] }) : { jobs: [jobOf(runId, conclusion, status)] }];
+}
+function jobLog(runId) { return [new RegExp(`/actions/jobs/${runId * 10}/logs$`), 'ok\n']; }
+const noStateChange = (calls) => assert.ok(!calls.some((c) => c.startsWith('pr ready') || c.startsWith('run rerun')), 'no state-changing gh call');
+
+test('AC1.1, AC1.2: a skipped job in the newest run does not hide a success in an older run at HEAD', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51)), runJobs(52, 'skipped'), runJobs(51, 'success'), jobLog(51)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.result.exitCode, 0);
+  assert.strictEqual(v.ci.runId, 51);
+  assert.strictEqual(v.ci.jobId, 510);
+  assert.strictEqual(Object.hasOwn(v.ci, 'draft'), false);
+});
+
+test('AC2.1: an older run\'s failure is the verdict', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51)), runJobs(52, 'skipped'), runJobs(51, 'failure'), jobLog(51)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.result.exitCode, 1);
+  assert.strictEqual(v.ci.runId, 51);
+});
+
+test('AC3.1, AC3.2, AC3.3: a cancelled post-ready run is ci-ready-run-cancelled, with no state-changing call', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { conclusion: 'cancelled' })),
+    runJobs(52, 'skipped'), runJobs(51, 'cancelled'), TIMELINE(READY_AT)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-ready-run-cancelled');
+  assert.strictEqual(v.ci.cancelledRunId, 51);
+  assert.strictEqual(v.ci.draft, false);
+  assert.strictEqual(describeFallback(v.ci), 'ci-ready-run-cancelled — run 51 was cancelled after PR #7 became ready; re-run it: gh run rerun 51');
+  assert.strictEqual(calls.filter((c) => /timeline/.test(c)).length, 1);
+  noStateChange(calls);
+});
+
+test('AC4.1, AC4.2: a draft skip names the PR and the remedy', async () => {
+  const { runner } = fakeGh([PULLS_DRAFT, PR, RUNS, jobs('skipped')]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-on-draft');
+  assert.strictEqual(v.ci.prNumber, 7);
+  assert.strictEqual(v.ci.draft, true);
+  assert.strictEqual(describeFallback(v.ci),
+    'ci-job-skipped-on-draft — PR #7 is a draft and CI skips drafts — mark it ready (gh pr ready 7) for a CI verdict, or declare "draftPr": "mark-ready"');
+});
+
+test('describeFallback: a draft skip with no PR number is the reason alone; every other reason is unchanged', () => {
+  assert.strictEqual(describeFallback({ fallback: 'ci-job-skipped-on-draft', prNumber: null }), 'ci-job-skipped-on-draft');
+  for (const reason of ['ci-job-skipped', 'ci-job-skipped-before-ready', 'ci-run-cancelled', 'ci-job-not-found', 'gh-error: x']) {
+    assert.strictEqual(describeFallback({ fallback: reason, prNumber: 7 }), reason);
+  }
+});
+
+test('a push run that ran the job answers for a newer PR run that skipped it', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { event: 'push' })), runJobs(52, 'skipped'), runJobs(51, 'success'), jobLog(51)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.ci.runId, 51);
+});
+
+test('a cancelled push run is not a cancelled ready run', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { event: 'push', conclusion: 'cancelled' })),
+    runJobs(52, 'skipped'), runJobs(51, 'cancelled'), TIMELINE(READY_AT)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  noTimeline(calls);
+});
+
+test('a cancelled run created before the ready event, or an unreadable ready-event read, is not a cancelled ready run', async () => {
+  for (const [timeline, created_at] of [[TIMELINE(READY_AT), '2026-12-06T21:00:20Z'], [TIMELINE(new Error('HTTP 502')), undefined]]) {
+    const over = { conclusion: 'cancelled', ...(created_at ? { created_at } : {}) };
+    const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, over)), runJobs(52, 'skipped'), runJobs(51, 'cancelled'), timeline]);
+    const { v } = await call({}, { runner });
+    assert.strictEqual(v.used, false);
+    assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+    assert.strictEqual(Object.hasOwn(v.ci, 'cancelledRunId'), false);
+  }
+});
+
+test('a cancelled post-ready run comes before the ciSkipped not-needed verdict', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { conclusion: 'cancelled' })),
+    runJobs(52, 'skipped'), runJobs(51, 'cancelled'), TIMELINE(READY_AT)]);
+  const { v } = await call(KEY, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-ready-run-cancelled');
+});
+
+test('a pending declared job in the newest run is still waited on', async () => {
+  let runsReads = 0;
+  const runs = [runsAt()[0], () => { runsReads++; return runsAt(headRun(52, { status: 'in_progress', conclusion: null }), headRun(51))[1]; }];
+  const { runner } = fakeGh([PULLS_READY, PR, runs, runJobs(52, null, 'in_progress'), runJobs(51, 'success'), jobLog(51)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-run-incomplete-within-wait');
+  assert.strictEqual(v.ci.runId, 52);
+  assert.ok(runsReads > 1, 'the first poll did not decide');
+});
+
+test('a pending declared job in an older run keeps the wait going', async () => {
+  let hits = 0;
+  const older = runJobs(51, () => { hits++; return hits < 2 ? jobOf(51, null, 'in_progress') : jobOf(51, 'success'); });
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { status: 'in_progress', conclusion: null })), runJobs(52, 'skipped'), older, jobLog(51)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.ci.runId, 51);
+  assert.strictEqual(hits, 2);
+});
+
+test('a cancelled post-ready run with the higher id is ci-ready-run-cancelled', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsAt(headRun(52, { conclusion: 'cancelled' }), headRun(51)),
+    runJobs(52, 'cancelled'), runJobs(51, 'skipped'), TIMELINE(READY_AT)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.ci.fallback, 'ci-ready-run-cancelled');
+  assert.strictEqual(v.ci.cancelledRunId, 52);
+  noStateChange(calls);
+});
+
+test('a cancelled newest run with no other run that skipped the job stays ci-run-cancelled', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsAt(headRun(52, { conclusion: 'cancelled' }), headRun(51, { conclusion: 'cancelled' })),
+    runJobs(52, 'cancelled'), runJobs(51, 'cancelled'), TIMELINE(READY_AT)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.ci.fallback, 'ci-run-cancelled');
+  noTimeline(calls);
+});
+
+test('without any cancelled run no ready-event request is made', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51)), runJobs(52, 'skipped'), runJobs(51, 'skipped'), TIMELINE('')]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  noTimeline(calls);
 });
