@@ -1362,11 +1362,15 @@ test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false o
   t.after(() => agent.close());
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-gc-'));
   created.push(cacheDir);
-  const saved = { CT_GH_CACHE_DIR: process.env.CT_GH_CACHE_DIR, CT_GITHUB_GATE: process.env.CT_GITHUB_GATE, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  // The four git-location variables too: run()'s default getter reads origin through process.env, so an
+  // inherited GIT_DIR (a git hook, an exporting shell) would key the read on another repository.
+  const GIT_LOCATION = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+  const saved = Object.fromEntries(['CT_GH_CACHE_DIR', 'CT_GITHUB_GATE', 'XDG_CONFIG_HOME', ...GIT_LOCATION].map((k) => [k, process.env[k]]));
   t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   process.env.CT_GH_CACHE_DIR = cacheDir;
   process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
   delete process.env.CT_GITHUB_GATE;
+  for (const k of GIT_LOCATION) delete process.env[k];
   const pullAsks = () => agent.asks.filter((a) => /\/pulls\/7$/.test(a.url));
   // askSync blocks this process, so the in-process fake agent records the ask only once the event loop
   // turns: poll for it (bounded) rather than sleeping a fixed time.
