@@ -1,0 +1,240 @@
+// bin/lib/hooks/gh-read-gate.js — the PreToolUse hook's list of typed `gh` reads (#6727).
+//
+// typedReads(command, { cwd, env, platform, homeDir }) returns one { url, api, detail } per typed gh
+// read in a Bash command, in command order. The list is closed: TYPED_READS below, plus `gh api <path>`
+// with no write method and no body field, and `gh api graphql` whose `query=` value is readable from
+// the text and holds no `mutation`. Any other gh command, a `gh api` call with a write method or a body
+// field, and a graphql call whose query is unreadable or holds `mutation` return nothing and run
+// untouched. `gh search …` stays off the list: it spends GitHub's separate search budget, which the
+// wire's `api` cannot name (docs/hooks.md lists it as knowingly uncounted).
+//
+// Each segment is read with git-command.js's own walk (forEachCommandSegment, commandWord,
+// dropRedirections), as ghPrLifecycleCalls reads it: the command word past assignments, prefix words
+// and redirections, its basename case-folded with `.exe` stripped. `{o}/{r}` come from -R/--repo (the
+// positional of `gh repo view`), else GH_REPO (the call's own literal prefix over `env`), else the
+// origin of the cwd the walk holds for that segment (`cd other && gh pr view 5` reads `other`'s), through
+// gh-cache/store.js's repoKey, which reads `git remote get-url origin` and never calls gh. `{base}` is
+// restUrl's base for the host from --hostname, else GH_HOST, else the repository key's. When no
+// repository resolves (no origin and no -R or GH_REPO, a cwd the walk lost, a GH_REPO/GH_HOST prefix whose
+// value the text cannot show), the command is left alone. The URL is for counting only: a typed read is
+// never answered from the hub. The `api` column is the budget gh itself spends (measured with
+// GH_DEBUG=api, the user's planning decision), not the URL's kind.
+//
+// Pure apart from repoKey's origin read: it never spawns gh and never touches the agent socket. The
+// repository modules load only once a segment is a gh read on the list. `env` is the hook context's
+// and is required (a hook-only helper; ctxLib.assertEnvObject).
+'use strict';
+const path = require('path');
+const ctxLib = require('./context');
+const { GH_READ_GROUPS, forEachCommandSegment, commandWord, dropRedirections, keepLost } = require('./git-command');
+
+// The longest hold the hook may impose on a slowed typed read: docs/hooks.md's `## GitHub read gate`
+// → `### Measured: hook holds and socket reach` records `MAX_HOOK_HOLD_MS = 60000`, the longest hold
+// that was safe for a top-level session, a Task-dispatched subagent and a headless `claude -p`.
+const MAX_HOOK_HOLD_MS = 60000;
+
+const REPO_FLAGS = ['-R', '--repo'];
+const OUTPUT_FLAGS = ['-q', '--jq', '--json', '-t', '--template'];
+const LIST_FLAGS = ['-L', '--limit', '-S', '--search', '-s', '--state', '-l', '--label', '-a', '--assignee', '-A', '--author'];
+
+// The typed reads other than `gh api`. `path` follows `repos/{o}/{r}`; `arg` is what the first positional
+// is: a `number` (appended when it reads as one, `#5` included; any other selector asks the URL without
+// it), a release `tag`, or the `repo` itself. `flags` are the value flags gh takes for that command, so
+// a flag's value is never read as the positional.
+const TYPED_READS = Object.freeze([
+  { group: 'issue', verb: 'view', api: 'graphql', path: 'issues', arg: 'number', flags: [...REPO_FLAGS, ...OUTPUT_FLAGS] },
+  { group: 'issue', verb: 'list', api: 'graphql', path: 'issues', arg: null, flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, ...LIST_FLAGS, '--app', '--mention', '-m', '--milestone', '--type'] },
+  { group: 'pr', verb: 'view', api: 'graphql', path: 'pulls', arg: 'number', flags: [...REPO_FLAGS, ...OUTPUT_FLAGS] },
+  { group: 'pr', verb: 'checks', api: 'graphql', path: 'pulls', arg: 'number', flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, '-i', '--interval'] },
+  { group: 'pr', verb: 'diff', api: 'graphql', path: 'pulls', arg: 'number', flags: [...REPO_FLAGS, '--color', '-e', '--exclude'] },
+  { group: 'pr', verb: 'list', api: 'graphql', path: 'pulls', arg: null, flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, ...LIST_FLAGS, '--app', '-B', '--base', '-H', '--head'] },
+  { group: 'run', verb: 'list', api: 'rest', path: 'actions/runs', arg: null, flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, '-L', '--limit', '-b', '--branch', '-c', '--commit', '--created', '-e', '--event', '-s', '--status', '-u', '--user', '-w', '--workflow'] },
+  { group: 'run', verb: 'view', api: 'rest', path: 'actions/runs', arg: 'number', flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, '-a', '--attempt', '-j', '--job'] },
+  { group: 'run', verb: 'watch', api: 'rest', path: 'actions/runs', arg: 'number', flags: [...REPO_FLAGS, '-i', '--interval'] },
+  { group: 'repo', verb: 'view', api: 'graphql', path: '', arg: 'repo', flags: [...OUTPUT_FLAGS, '-b', '--branch'] },
+  { group: 'label', verb: 'list', api: 'graphql', path: 'labels', arg: null, flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, '-L', '--limit', '-S', '--search', '--order', '--sort'] },
+  { group: 'release', verb: 'view', api: 'rest', path: 'releases', arg: 'tag', flags: [...REPO_FLAGS, ...OUTPUT_FLAGS] },
+  { group: 'release', verb: 'list', api: 'rest', path: 'releases', arg: null, flags: [...REPO_FLAGS, ...OUTPUT_FLAGS, '-L', '--limit', '-O', '--order'] },
+].map((row) => Object.freeze({ ...row, detail: `${row.group} ${row.verb}`, flags: Object.freeze(row.flags) })));
+
+// `gh api`'s value flags, skipped when finding the path; the body flags among them also make a REST
+// call a write (gh then defaults to POST), and are where a graphql query is read from.
+const API_FLAGS = Object.freeze(['-H', '--header', '-X', '--method', '-q', '--jq', '-t', '--template', '--cache', '--hostname', '-p', '--preview', '-f', '-F', '--field', '--raw-field', '--input']);
+const API_BODY_FLAGS = Object.freeze(['-f', '-F', '--field', '--raw-field', '--input']);
+const API_QUERY_FLAGS = Object.freeze(['-f', '-F', '--field', '--raw-field']);
+const MUTATION_RE = /\bmutation\b/i;
+
+// pflag's reading of the words after the subcommand: each value flag in `valueFlags` as { name, value,
+// at } (`at` the index of the word that holds the value), and the positionals in order. A long flag
+// takes `--name=value` or the next word; a short cluster's first value letter takes the rest of the
+// cluster (one leading `=` dropped) or, when nothing is left, the next word. `--` ends the flags.
+function readArgs(words, valueFlags) {
+  const flags = [];
+  const positionals = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const a = words[i];
+    if (a === '--') { positionals.push(...words.slice(i + 1)); break; }
+    if (a === '-' || !a.startsWith('-')) { positionals.push(a); continue; }
+    let name;
+    let glued = '';
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      name = eq === -1 ? a : a.slice(0, eq);
+      if (eq !== -1) glued = `=${a.slice(eq + 1)}`;
+    } else {
+      const k = [...a.slice(1)].findIndex((c) => valueFlags.includes(`-${c}`));
+      if (k === -1) continue;
+      name = `-${a[1 + k]}`;
+      glued = a.slice(2 + k);
+    }
+    if (!valueFlags.includes(name)) continue;
+    if (glued !== '') flags.push({ name, value: glued.replace(/^=/, ''), at: i });
+    else { flags.push({ name, value: i + 1 < words.length ? words[i + 1] : '', at: i + 1 }); i += 1; }
+  }
+  return { flags, positionals };
+}
+
+const lastValue = (flags, names) => {
+  const hit = flags.filter((f) => names.includes(f.name)).pop();
+  return hit ? hit.value : null;
+};
+
+// A word whose value is exactly what was typed: no expansion (`$`, a backtick) outside single quotes or
+// an escape, no unquoted glob character, no stray quote (tokenize's span kinds: b bare, e escaped,
+// s single-quoted, d double-quoted, x stray).
+function literalWord(raw, kinds) {
+  if (typeof raw !== 'string' || typeof kinds !== 'string' || kinds.length !== raw.length) return false;
+  for (let j = 0; j < raw.length; j += 1) {
+    const k = kinds[j];
+    if (k === 'x') return false;
+    const c = raw[j];
+    if ((c === '$' || c === '`') && k !== 's' && k !== 'e') return false;
+    if ((c === '*' || c === '?' || c === '[') && k === 'b') return false;
+  }
+  return true;
+}
+
+// restUrl's base rule (gh-cache/conditional-get.js): api.github.com for github.com, else the GHES API root.
+const restBase = (host) => (host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`);
+
+// `gh api …`: { url, api, detail } or null. `words` follow `api`; `literal(i)` says whether word i is a
+// single literal token; `key` is the resolved repository ({ host, owner, name }), `hostFor()` the base's host.
+function apiRead(words, literal, hostFor, key) {
+  const { flags, positionals } = readArgs(words, API_FLAGS);
+  const endpoint = positionals[0];
+  if (endpoint === undefined) return null;
+  if (endpoint === 'graphql') {
+    // Readable only through a single literal `query=` token after a field flag; `--input` and `-F query=@file`
+    // read the query from a file the text does not show.
+    if (flags.some((f) => f.name === '--input')) return null;
+    const queries = flags.filter((f) => API_QUERY_FLAGS.includes(f.name) && f.value.startsWith('query='));
+    if (!queries.length) return null;
+    for (const q of queries) {
+      if (!literal(q.at)) return null;
+      if ((q.name === '-F' || q.name === '--field') && q.value.startsWith('query=@')) return null;
+      if (MUTATION_RE.test(q.value)) return null;
+    }
+    return { url: `${restBase(hostFor())}/graphql`, api: 'graphql', detail: 'api graphql' };
+  }
+  if (flags.some((f) => API_BODY_FLAGS.includes(f.name))) return null;
+  const method = lastValue(flags, ['-X', '--method']);
+  if (method !== null && method.toUpperCase() !== 'GET') return null;
+  const expanded = endpoint.replace(/\{owner\}/g, key.owner).replace(/\{repo\}/g, key.name).replace(/^\//, '');
+  return { url: `${restBase(hostFor())}/${expanded}`, api: 'rest', detail: 'api' };
+}
+
+// A listed group read: { url, api, detail } or null.
+function groupRead(row, words, hostFor, keyOf, ownRepo) {
+  const { flags, positionals } = readArgs(words, row.flags);
+  const first = positionals[0];
+  const explicit = row.arg === 'repo' ? (first !== undefined ? first : null) : lastValue(flags, REPO_FLAGS);
+  const key = keyOf(explicit !== null && explicit.trim() ? explicit : ownRepo);
+  if (!key) return null;
+  let tail = row.path ? `/${row.path}` : '';
+  if (row.arg === 'number') {
+    const n = first === undefined ? null : /^#?(\d+)$/.exec(first);
+    if (n) tail += `/${n[1]}`;
+  } else if (row.arg === 'tag') {
+    tail += first === undefined ? '/latest' : `/tags/${encodeURIComponent(first)}`;
+  }
+  return { url: `${restBase(hostFor(key))}/repos/${key.owner}/${key.name}${tail}`, api: row.api, detail: row.detail };
+}
+
+function typedReads(command, { cwd, env, platform = process.platform, homeDir } = {}) {
+  ctxLib.assertEnvObject(env, 'typedReads');
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix;
+  const reads = [];
+  let repoLib = null;
+  const cwdKeys = new Map(); // one origin read per cwd per command
+  let segStart = 0; // where the current segment's first visit pushes its read
+  forEachCommandSegment(String(command || ''), cwd, (tokens, effCwd, quoting, again) => {
+    // The walk visits a segment once per cwd it may run in (after `{ cd x; }` or `cd x || …`), each repeat
+    // right after the first, and the later visit is the cwd past the cd. Bash runs the command once, there
+    // when the cd succeeded (bash 3.2 and 5 run `{ cd x; }; gh pr view 5` and `cd x || true; gh pr view 5`
+    // in x), so a repeat visit's read replaces the first visit's, and one with no read keeps it.
+    if (!again) segStart = reads.length;
+    const push = (read) => {
+      if (!read) return;
+      if (again && reads.length > segStart) reads[segStart] = read;
+      else reads.push(read);
+    };
+    const lead = commandWord(tokens, quoting, effCwd);
+    if (lead.index === -1) return;
+    const from = lead.index;
+    // dropRedirections run over the token indices, so each kept word keeps its raw spelling and span kinds.
+    const kept = dropRedirections(tokens.slice(from).map((_, i) => from + i), {
+      raw: quoting.raw.slice(from), leadQuoted: quoting.leadQuoted.slice(from), spanKinds: quoting.spanKinds.slice(from),
+    });
+    const words = kept.map((i) => tokens[i]);
+    if (words.length < 2 || pathImpl.basename(words[0]).toLowerCase().replace(/\.exe$/, '') !== GH_READ_GROUPS.program) return;
+    const group = words[1];
+    if (!GH_READ_GROUPS.groups.includes(group)) return;
+    const row = group === 'api' ? null : TYPED_READS.find((r) => r.group === group && r.verb === words[2]);
+    if (group !== 'api' && !row) return;
+    const literal = (i) => i < kept.length && literalWord(quoting.raw[kept[i]], quoting.spanKinds[kept[i]]);
+    // The call's own literal GH_REPO=/GH_HOST= prefix lies over the hook env; one the text cannot show
+    // leaves the repository unknown.
+    const segEnv = { ...env };
+    for (let i = 0; i < from; i += 1) {
+      const m = /^(GH_REPO|GH_HOST)=/.exec(quoting.raw[i] || '');
+      if (!m) continue;
+      if (!literalWord(quoting.raw[i], quoting.spanKinds[i])) return;
+      segEnv[m[1]] = tokens[i].slice(m[1].length + 1);
+    }
+    if (!repoLib) {
+      const store = require('../gh-cache/store');
+      const repoResolve = require('../repo-resolve');
+      repoLib = { repoKey: store.repoKey, ghHostIn: repoResolve.ghHostIn, normalizeHost: repoResolve.normalizeHost };
+    }
+    const dir = !lead.unprovable && typeof lead.dir === 'string' && pathImpl.isAbsolute(lead.dir) ? lead.dir : null;
+    const keyOf = (spec) => {
+      let key;
+      if (spec) key = repoLib.repoKey({ repo: spec, env: segEnv });
+      else if (dir === null) key = null;
+      else if (!segEnv.GH_REPO && cwdKeys.has(dir)) key = cwdKeys.get(dir);
+      else {
+        key = repoLib.repoKey({ cwd: dir, env: segEnv, homeDir });
+        if (!segEnv.GH_REPO) cwdKeys.set(dir, key);
+      }
+      if (!key) return null;
+      const [host, owner, name] = key.split('/');
+      return { host, owner, name };
+    };
+    const ownRepo = String(segEnv.GH_REPO || '').trim() || null;
+    let read;
+    if (row) {
+      read = groupRead(row, words.slice(3), (key) => repoLib.ghHostIn(segEnv) || key.host, keyOf, ownRepo);
+    } else {
+      const key = keyOf(ownRepo);
+      if (!key) return;
+      const apiWords = words.slice(2);
+      const hostname = lastValue(readArgs(apiWords, API_FLAGS).flags, ['--hostname']);
+      const hostFor = () => (hostname ? repoLib.normalizeHost(hostname) : null) || repoLib.ghHostIn(segEnv) || key.host;
+      read = apiRead(apiWords, (i) => literal(i + 2), hostFor, key);
+    }
+    push(read);
+  }, keepLost({ pathImpl }));
+  return reads;
+}
+
+module.exports = { typedReads, MAX_HOOK_HOLD_MS, TYPED_READS };
