@@ -267,7 +267,8 @@ test('an unreadable DESIGN.md is recorded and the lookup moves on to the next ca
   const fsImpl = {
     ...fs,
     readFileSync(p, ...rest) {
-      if (String(p) === path.join(root, 'DESIGN.md')) {
+      // The read gets the resolved path (/private/var… on macOS), so match on its last two segments.
+      if (path.basename(String(p)) === 'DESIGN.md' && path.basename(path.dirname(String(p))) !== 'docs') {
         throw Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES' });
       }
       return fs.readFileSync(p, ...rest);
@@ -301,6 +302,17 @@ test('a scoped file symlinked outside the root is unreadable and never read', { 
   assert.strictEqual(layer.unreadable.length, 1);
   assert.deepStrictEqual([layer.unreadable[0].role, layer.unreadable[0].rel], ['scoped', `${DECISIONS}/secret.md`]);
   assert.match(layer.unreadable[0].reason, /^OUTSIDE_ROOT: resolves to /);
+});
+
+test('a symlinked DESIGN.md is read through the resolved path that was type-checked, never the link', { skip: NO_SYMLINKS }, () => {
+  const root = makeRoot({ 'real.md': '# Real\n' });
+  const link = path.join(root, 'DESIGN.md');
+  fs.symlinkSync(path.join(root, 'real.md'), link);
+  const opened = [];
+  const fsImpl = { ...fs, readFileSync(p, ...rest) { opened.push(path.basename(String(p))); return fs.readFileSync(p, ...rest); } };
+  const layer = dd.resolveDecisionsLayer({ root, changedFiles: [], decisionsDir: null }, { fsImpl });
+  assert.deepStrictEqual(opened, ['real.md']);
+  assert.deepStrictEqual(layer.parts.map((p) => [p.rel, p.path, p.bytes]), [['DESIGN.md', link, 7]]);
 });
 
 test('a decisions dir that is a dangling symlink is unreadable, not missing', { skip: NO_SYMLINKS }, () => {
@@ -418,7 +430,10 @@ test('decisions dir statuses are distinct', () => {
   assert.deepStrictEqual(status(null), { value: null, status: 'unset', scanned: 0 });
   assert.deepStrictEqual(status(''), { value: '', status: 'unset', scanned: 0 });
   assert.deepStrictEqual([status('nope').status, status('nope').scanned], ['missing', 0]);
-  assert.deepStrictEqual([status('afile').status, status('afile').scanned], ['not-a-directory', 0]);
+  assert.deepStrictEqual(status('afile'),
+    { value: 'afile', status: 'not-a-directory', scanned: 0, reason: 'NOT_A_DIRECTORY: entry type is file' });
+  assert.deepStrictEqual(status('nope'),
+    { value: 'nope', status: 'missing', scanned: 0, reason: 'ENOENT: no such directory' });
   assert.deepStrictEqual([status('../x').status, status('../x').scanned], ['outside-root', 0]);
   assert.deepStrictEqual(status(DECISIONS), { value: DECISIONS, status: 'ok', scanned: 1 });
 });
