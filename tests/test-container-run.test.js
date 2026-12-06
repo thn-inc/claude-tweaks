@@ -319,6 +319,48 @@ test("entry sweeps a dead run's temp directory and keeps a live one's", async ()
   assert.strictEqual(fs.existsSync(oddDir), true);
 });
 
+// A stdin stand-in that never ends; the stderr that records what entry writes is `collector()` (below).
+function inertStdin() {
+  const stdin = new EventEmitter();
+  stdin.resume = () => {};
+  return stdin;
+}
+
+test('a runner that cannot start prints one line, resolves 127, removes the temp directory and prints no trailing line', async () => {
+  const fx = makeFixture('process.exit(0);');
+  const missingCwd = path.join(fx.cwd, 'no-such-directory');
+  const stderr = collector();
+  const code = await main([], { cwd: missingCwd, env: process.env, stdin: inertStdin(), stderr, tmpRoot: fx.tmp });
+  assert.strictEqual(code, 127);
+  const lines = stderr.text().split('\n').filter(Boolean);
+  assert.strictEqual(lines.length, 1, stderr.text());
+  assert.ok(lines[0].startsWith('ct-test-entry: cannot start the runner: '), stderr.text());
+  assert.doesNotMatch(stderr.text(), /ct-test-entry: \{/);
+  assert.deepStrictEqual(ctRunDirs(fx.tmp), []);
+});
+
+test('a temp root that does not exist prints one line, resolves 1 and starts no runner', async () => {
+  const fx = makeFixture("require('fs').writeFileSync(require('path').join(__dirname, 'ran'), 'x');");
+  const absent = path.join(fx.tmp, 'absent-temp-root');
+  const stderr = collector();
+  const code = await main([], { cwd: fx.cwd, env: process.env, stdin: inertStdin(), stderr, tmpRoot: absent });
+  assert.strictEqual(code, 1);
+  const lines = stderr.text().split('\n').filter(Boolean);
+  assert.strictEqual(lines.length, 1, stderr.text());
+  assert.ok(lines[0].startsWith(`ct-test-entry: cannot create a temp directory under ${absent}: `), stderr.text());
+  assert.doesNotMatch(stderr.text(), /ct-test-entry: \{/);
+  assert.strictEqual(fs.existsSync(path.join(fx.cwd, 'tools', 'ran')), false, 'a runner was started');
+});
+
+test('an unreadable cpu counter prints cpu_s null with the runner\'s exit code, on every platform', async () => {
+  const fx = makeFixture('process.exit(Number(process.env.FX_EXIT));');
+  const stderr = collector();
+  const code = await main([], { cwd: fx.cwd, env: { ...process.env, FX_EXIT: '6' }, stdin: inertStdin(), stderr, tmpRoot: fx.tmp, childTicks: () => null });
+  assert.strictEqual(code, 6);
+  const lines = stderr.text().split('\n').filter(Boolean);
+  assert.strictEqual(lines[lines.length - 1], 'ct-test-entry: {"cpu_s":null,"exit":6}');
+});
+
 test('two entries running at once each report only their own cpu_s', { skip: !PROC_STAT_READABLE && '/proc/self/stat is unreadable here (macOS, Windows); runs on the Linux runner and inside the image' }, async () => {
   const fx = makeFixture(CPU_RUNNER);
   const a = startEntry(fx, [], { FX_MODE: 'busy' });
@@ -384,7 +426,7 @@ function fakeDocker(events, { inspectOk = false, images = '', buildStatus = 0, o
 
 // A fake `docker run` client: records command, args, options and its stdin pipe; after the optional `before`
 // hook it emits the stderr chunks and closes with `code` (or the `signal`).
-function fakeSpawnRun(events, { code = 0, chunks = [], before = null, hold = false } = {}) {
+function fakeSpawnRun(events, { code = 0, chunks = [], before = null, hold = false, error = null } = {}) {
   const spawns = [];
   const spawnRun = (cmd, args, opts) => {
     events.push('run');
@@ -399,7 +441,10 @@ function fakeSpawnRun(events, { code = 0, chunks = [], before = null, hold = fal
     child.kill = (sig) => { child.kills.push(sig); setImmediate(() => child.emit('close', null, sig)); return true; };
     spawns.push({ cmd, args, opts, child });
     if (before) before(child);
-    if (!hold) {
+    if (error) {
+      // The client could not start: `error` is emitted and the process never closes.
+      setImmediate(() => child.emit('error', error));
+    } else if (!hold) {
       setImmediate(() => {
         for (const c of chunks) child.stderr.emit('data', Buffer.from(c));
         child.emit('close', code, null);
@@ -501,10 +546,13 @@ test('a sibling directory whose name starts with the main checkout\'s name is ou
   const main = makeCheckout();
   const sibling = `${main.main}-other`;
   fs.mkdirSync(sibling);
-  const r = await runWith(['run', 'tests/a.test.js'], { co: main, over: { git: (args) => (args.includes('--git-common-dir') ? path.join(main.main, '.git') : sibling) } });
-  assert.strictEqual(r.code, 2);
-  assert.deepStrictEqual(r.lines, [OUTSIDE_LINE]);
-  fs.rmSync(sibling, { recursive: true, force: true });
+  try {
+    const r = await runWith(['run', 'tests/a.test.js'], { co: main, over: { git: (args) => (args.includes('--git-common-dir') ? path.join(main.main, '.git') : sibling) } });
+    assert.strictEqual(r.code, 2);
+    assert.deepStrictEqual(r.lines, [OUTSIDE_LINE]);
+  } finally {
+    fs.rmSync(sibling, { recursive: true, force: true });
+  }
 });
 
 test('usage errors exit 2 and build nothing', async () => {
@@ -795,25 +843,62 @@ test('with Docker not installed run says so once, builds nothing and exits 1', a
   assert.deepStrictEqual(r.slot.acquired, []);
 });
 
-test('a failing image listing (no spawn error) says so, still builds, starts the container and exits with its code', async () => {
-  const r = await runWith(['run', 'tests/a.test.js'], { spawn: { code: 3 }, docker: { imagesResult: { status: 1, stdout: '', stderr: 'boom' } } });
-  assert.strictEqual(r.code, 3);
-  assert.ok(r.lines.includes('test-container.js: could not list earlier images (boom) — stale ones stay'), r.lines.join('\n'));
-  assert.ok(!r.lines.some((l) => /not installed/.test(l)), r.lines.join('\n'));
-  assert.strictEqual(dockerCalls(r, 'build').length, 1);
-  assert.strictEqual(r.spawnRun.spawns.length, 1);
+test('a failing image listing (no spawn error: the daemon cannot be reached) says so once, takes no slot, builds nothing, starts no container and exits 1', async () => {
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { platform: 'darwin' }, spawn: { code: 3 }, docker: { imagesResult: { status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon\nIs it running?' } } });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(r.lines, ['test-container.js: docker cannot list images (Cannot connect to the Docker daemon Is it running?) — nothing run']);
+  assert.deepStrictEqual(dockerCalls(r, 'build'), []);
+  assert.deepStrictEqual(dockerCalls(r, 'rmi'), []);
+  assert.deepStrictEqual(r.spawnRun.spawns, []);
+  // Found before the slot is taken: a machine whose daemon is down never waits in the slot queue.
+  assert.ok(!r.events.includes('acquire') && !r.events.includes('release'), r.events.join(' | '));
+  assert.deepStrictEqual(r.slot.acquired, []);
+});
+
+test('a docker client that cannot start prints one line, exits 1 and still removes the built image', async () => {
+  const r = await runWith(['run', 'tests/a.test.js'], { spawn: { error: new Error('spawn docker EACCES\nblocked') } });
+  assert.strictEqual(r.code, 1);
+  assert.ok(r.lines.includes('test-container.js: could not start docker: spawn docker EACCES blocked'), r.lines.join('\n'));
   assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
+  assert.strictEqual(r.lines[r.lines.length - 1], `image      ${r.co.hash} removed`);
+});
+
+test('a stale image that cannot be removed is reported with the reason and the run goes on', async () => {
+  const co = makeCheckout();
+  const dead = `ct-tests-run:${co.hash}-${DEAD_PID}`;
+  const events = [];
+  const inner = fakeDocker(events, { images: `${dead}\n` });
+  const docker = (args, opts) => (args[0] === 'rmi' && args[1] === dead ? { status: 1, stdout: '', stderr: 'Error: conflict:\nimage is being used' } : inner(args, opts));
+  const r = await runWith(['run', 'tests/a.test.js'], { co, over: { docker } });
+  assert.strictEqual(r.code, 0);
+  assert.ok(r.lines.includes(`test-container.js: could not remove stale image ${dead} (Error: conflict: image is being used)`), r.lines.join('\n'));
+  assert.strictEqual(r.spawnRun.spawns.length, 1);
 });
 
 // The real-process pair: the real CLI over a fake `docker` executable.
 
 const FAKE_DOCKER_SKIP = STUB_SKIP && `${STUB_SKIP_REASON} (and stdin pipes and SIGKILL are POSIX behavior)`;
 
+// A fixture checkout of its own: a scratch git repository (no commit) holding a copy of the image's Dockerfile,
+// so the real CLI resolves main == root == the fixture wherever this checkout sits (a linked worktree outside
+// the main checkout would otherwise be refused before the CLI calls docker).
+function makeFixtureCheckout() {
+  const dir = scratchDir('ct run fixture ', { realpath: true });
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
+  const init = spawnSync('git', ['init', '-q'], { cwd: dir, env, encoding: 'utf8', windowsHide: true });
+  assert.strictEqual(init.status, 0, init.stderr);
+  const imageDir = path.join(dir, 'tools', 'test-container');
+  fs.mkdirSync(imageDir, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, '..', 'tools', 'test-container', 'Dockerfile'), path.join(imageDir, 'Dockerfile'));
+  return dir;
+}
+
 function startRun(fake, extraEnv, stdio) {
   const out = scratchDir('ct run proc ', { realpath: true });
   const files = { pid: path.join(out, 'pid'), result: path.join(out, 'result'), log: path.join(out, 'log') };
   const child = spawn(process.execPath, [TOOL, 'run', 'tests/a.test.js'], {
-    cwd: path.join(__dirname, '..'), windowsHide: true, stdio,
+    cwd: makeFixtureCheckout(), windowsHide: true, stdio,
     env: {
       ...process.env, CT_TEST_SUITE_SLOT_HELD: '1', PATH: fake.dir + path.delimiter + process.env.PATH,
       FAKE_DOCKER_PID: files.pid, FAKE_DOCKER_RESULT: files.result, FAKE_DOCKER_LOG: files.log, ...extraEnv,
@@ -827,33 +912,64 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { 
 
 test('a run started with standard input from /dev/null completes with exit 0 and the fake client saw no end-of-input', { skip: FAKE_DOCKER_SKIP }, async () => {
   const fake = writeFakeDockerDir();
-  const { child, files } = startRun(fake, { FAKE_DOCKER_RUN_MS: '1500' }, ['ignore', 'pipe', 'pipe']);
-  let stderr = '';
-  child.stderr.on('data', (d) => { stderr += d; });
-  let stdout = '';
-  child.stdout.on('data', (d) => { stdout += d; });
-  const code = await new Promise((resolve) => child.on('close', resolve));
-  fake.remove();
-  assert.strictEqual(code, 0, stderr);
-  assert.strictEqual(fs.readFileSync(files.result, 'utf8'), 'timeout');
-  // The fake build writes `fake-build-stdout` to its stdout and the fake container writes nothing, so a run that
-  // printed anything itself, or captured the build instead of streaming it to stderr, shows here.
-  assert.strictEqual(stdout, '');
-  assert.match(stderr, /fake-build-stdout/);
-  assert.match(stderr, /image {6}built from this worktree's tools\/test-container\//);
-  assert.match(stderr, /image {6}[0-9a-f]{64} removed/);
+  let child = null;
+  try {
+    const started = startRun(fake, { FAKE_DOCKER_RUN_MS: '1500' }, ['ignore', 'pipe', 'pipe']);
+    child = started.child;
+    const { files } = started;
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    assert.strictEqual(code, 0, stderr);
+    assert.strictEqual(fs.readFileSync(files.result, 'utf8'), 'timeout');
+    // The fake build writes `fake-build-stdout` to its stdout and the fake container writes nothing, so a run that
+    // printed anything itself, or captured the build instead of streaming it to stderr, shows here.
+    assert.strictEqual(stdout, '');
+    assert.match(stderr, /fake-build-stdout/);
+    assert.match(stderr, /image {6}built from this worktree's tools\/test-container\//);
+    assert.match(stderr, /image {6}[0-9a-f]{64} removed/);
+  } finally {
+    if (child) killQuietly(child.pid);
+    fake.remove();
+  }
 });
 
 test("AC6.3: a SIGKILL of run ends the fake client's standard input within 5 seconds (it exits by end-of-input, not by its timeout) and no stale process of it stays", { skip: FAKE_DOCKER_SKIP }, async () => {
   const fake = writeFakeDockerDir();
-  const { child, files } = startRun(fake, { FAKE_DOCKER_RUN_MS: '15000' }, ['ignore', 'ignore', 'ignore']);
-  const clientPid = await waitFor(() => readPid(files.pid), 20000);
-  assert.ok(clientPid, 'the fake docker client never started');
-  const killedAt = Date.now();
-  process.kill(child.pid, 'SIGKILL');
-  const verdict = await waitFor(() => { try { return fs.readFileSync(files.result, 'utf8'); } catch (_) { return null; } }, 5000);
-  const gone = await waitFor(() => !alive(clientPid), 5000);
-  fake.remove();
-  assert.strictEqual(verdict, 'eof', `the client ended by ${verdict} after ${Date.now() - killedAt} ms`);
-  assert.ok(gone, 'the fake client process is still alive');
+  let child = null;
+  let clientPid = null;
+  try {
+    const started = startRun(fake, { FAKE_DOCKER_RUN_MS: '15000' }, ['ignore', 'ignore', 'ignore']);
+    child = started.child;
+    const { files } = started;
+    clientPid = await waitFor(() => readPid(files.pid), 20000);
+    assert.ok(clientPid, 'the fake docker client never started');
+    // No verdict yet: an end-of-input read after the kill was caused by the kill, not already there.
+    assert.strictEqual(fs.existsSync(files.result), false, 'the fake client had already reached a verdict before the kill');
+    const killedAt = Date.now();
+    process.kill(child.pid, 'SIGKILL');
+    const verdict = await waitFor(() => { try { return fs.readFileSync(files.result, 'utf8'); } catch (_) { return null; } }, 5000);
+    const gone = await waitFor(() => !alive(clientPid), 5000);
+    assert.strictEqual(verdict, 'eof', `the client ended by ${verdict} after ${Date.now() - killedAt} ms`);
+    assert.ok(gone, 'the fake client process is still alive');
+  } finally {
+    if (child) killQuietly(child.pid);
+    if (clientPid) killQuietly(clientPid);
+    fake.remove();
+  }
+});
+
+// Acceptance criterion 5. Runs only inside the test container, where the checkout is mounted read-only.
+test('AC5: a test that writes beside itself fails with a read-only file system error', { skip: process.env.CT_TEST_IN_CONTAINER !== '1' && 'runs only inside the test container (CT_TEST_IN_CONTAINER=1), where the checkout is mounted read-only' }, () => {
+  const probe = path.join(__dirname, `ct-readonly-probe-${process.pid}-${Date.now()}.tmp`);
+  let code = null;
+  try {
+    fs.writeFileSync(probe, 'x');
+  } catch (err) {
+    code = err.code;
+  }
+  if (code === null) fs.rmSync(probe, { force: true });
+  assert.strictEqual(code, 'EROFS', `writing beside the test file ${code === null ? 'succeeded' : `failed with ${code}`}`);
 });

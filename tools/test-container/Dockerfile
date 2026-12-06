@@ -5,6 +5,8 @@
 FROM node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
 
 # Every apt call below reads a dated snapshot of the Debian archives, so a rebuild resolves the same packages.
+# A snapshot's Release file passes its Valid-Until date soon after the snapshot is taken, and apt then refuses it,
+# so each call turns that check off (Acquire::Check-Valid-Until=false). Without the option the build breaks later, not at once.
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources \
  && printf '%s\n' \
     'deb http://snapshot.debian.org/archive/debian/20261201T000000Z/ bookworm main' \

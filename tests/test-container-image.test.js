@@ -373,7 +373,8 @@ test('a safe.directory line fails when the doc records no dubious ownership resu
 
 // --- the real stream wrapper, against a fake docker executable on PATH ---
 
-const { installFakeDocker, STUB_SKIP } = require('./helpers/fake-docker');
+const { spawn } = require('child_process');
+const { installFakeDocker, writeFakeDockerDir, STUB_SKIP } = require('./helpers/fake-docker');
 
 function streamBuild(env) {
   const restore = installFakeDocker();
@@ -399,4 +400,41 @@ test('the real stream wrapper keeps its stderr tail by bytes, not by characters'
   // character where the cut falls inside a character), never the last 4096 characters.
   assert.ok(Buffer.byteLength(r.stderr) <= 4096 + 3, `tail is ${Buffer.byteLength(r.stderr)} bytes`);
   assert.ok(r.stderr.endsWith('é\n'));
+});
+
+async function waitUntil(fn, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) return null;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (_) { return false; } };
+
+test('a SIGKILL of the process running a build leaves no docker build process alive within 5 seconds', { skip: STUB_SKIP || (process.platform === 'win32' && 'SIGKILL and re-parenting are POSIX behavior') }, async () => {
+  const fake = writeFakeDockerDir();
+  const work = scratchDir('ct-image-kill-', { realpath: true });
+  const pidFile = path.join(work, 'build-pid');
+  const driver = path.join(work, 'driver.js');
+  fs.writeFileSync(driver, `const { build } = require(${JSON.stringify(path.join(REPO_ROOT, 'tools', 'test-container', 'image.js'))});\ntry { build(${JSON.stringify(work)}, 'ct-tests-run:kill-probe'); } catch (_) { process.exit(1); }\n`);
+  const driverChild = spawn(process.execPath, [driver], {
+    stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, PATH: fake.envPath, FAKE_BUILD_PID: pidFile, FAKE_BUILD_HANG_MS: '60000' },
+  });
+  let buildPid = null;
+  try {
+    buildPid = await waitUntil(() => { try { const t = fs.readFileSync(pidFile, 'utf8'); return /^\d+$/.test(t) ? Number(t) : null; } catch (_) { return null; } }, 20000);
+    assert.ok(buildPid, 'the fake docker build never started');
+    assert.strictEqual(pidAlive(buildPid), true);
+    driverChild.kill('SIGKILL');
+    const gone = await waitUntil(() => !pidAlive(buildPid), 5000);
+    assert.ok(gone, 'the fake docker build is still alive 5 seconds after its parent was killed');
+  } finally {
+    try { driverChild.kill('SIGKILL'); } catch (_) { /* already gone */ }
+    if (buildPid && pidAlive(buildPid)) { try { process.kill(buildPid, 'SIGKILL'); } catch (_) { /* gone */ } }
+    fake.remove();
+  }
 });

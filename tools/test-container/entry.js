@@ -69,7 +69,13 @@ function main(argv, deps = {}) {
   const tmpRoot = deps.tmpRoot || env.CT_TEST_ENTRY_TMP_ROOT || '/tmp';
 
   sweep(tmpRoot, stderr);
-  const tmpDir = fs.mkdtempSync(path.join(tmpRoot, `ct-run-${process.pid}-`));
+  let tmpDir;
+  try {
+    tmpDir = fs.mkdtempSync(path.join(tmpRoot, `ct-run-${process.pid}-`));
+  } catch (err) {
+    stderr.write(`ct-test-entry: cannot create a temp directory under ${tmpRoot}: ${err.message}\n`);
+    return Promise.resolve(1);
+  }
   const cleanup = () => removeDir(tmpDir, stderr);
 
   return new Promise((resolve) => {

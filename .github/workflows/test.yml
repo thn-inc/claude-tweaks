@@ -24,6 +24,11 @@ concurrency:
   group: test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The shards hand `github.token` to the pull request's own test code (GH_TOKEN below), so it is
+# read-only. The cache and artifact steps use the runner's own credentials, not this token.
+permissions:
+  contents: read
+
 jobs:
   # Builds the test image once for all shards; a cache hit builds nothing. The steps live in
   # .github/actions/test-image, shared with test-image.yml (which saves main's entry). The build

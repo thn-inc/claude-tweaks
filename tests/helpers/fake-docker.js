@@ -10,7 +10,9 @@
 //   image inspect       exit 1 ("No such image"), so a caller takes its build path
 //   build               stdout "fake-build-stdout", stderr "step 1" then "last-line-marker", exit
 //                       FAKE_BUILD_EXIT (default 0); with FAKE_BUILD_STDERR_E=N, stderr is instead N
-//                       two-byte characters ("é") and a newline, to test a byte-bounded stderr tail
+//                       two-byte characters ("é") and a newline, to test a byte-bounded stderr tail;
+//                       with FAKE_BUILD_PID it first writes its pid there, and with FAKE_BUILD_HANG_MS=N
+//                       it stays alive N ms before producing its output and exiting
 //   run                 writes its pid to FAKE_DOCKER_PID, then waits: when its standard input reaches
 //                       end-of-input it writes "eof" to FAKE_DOCKER_RESULT and exits 0; after
 //                       FAKE_DOCKER_RUN_MS (default 15000) it writes "timeout" and exits 0
@@ -29,10 +31,15 @@ if (cmd === 'image') {
   process.stderr.write('Error: No such image\\n');
   process.exit(1);
 } else if (cmd === 'build') {
-  process.stdout.write('fake-build-stdout\\n');
-  if (process.env.FAKE_BUILD_STDERR_E) process.stderr.write('\\u00e9'.repeat(Number(process.env.FAKE_BUILD_STDERR_E)) + '\\n');
-  else process.stderr.write('step 1\\nlast-line-marker\\n');
-  process.exit(Number(process.env.FAKE_BUILD_EXIT || 0));
+  if (process.env.FAKE_BUILD_PID) fs.writeFileSync(process.env.FAKE_BUILD_PID, String(process.pid));
+  const finish = () => {
+    process.stdout.write('fake-build-stdout\\n');
+    if (process.env.FAKE_BUILD_STDERR_E) process.stderr.write('\\u00e9'.repeat(Number(process.env.FAKE_BUILD_STDERR_E)) + '\\n');
+    else process.stderr.write('step 1\\nlast-line-marker\\n');
+    process.exit(Number(process.env.FAKE_BUILD_EXIT || 0));
+  };
+  if (process.env.FAKE_BUILD_HANG_MS) setTimeout(finish, Number(process.env.FAKE_BUILD_HANG_MS));
+  else finish();
 } else if (cmd === 'run') {
   fs.writeFileSync(process.env.FAKE_DOCKER_PID, String(process.pid));
   let settled = false;

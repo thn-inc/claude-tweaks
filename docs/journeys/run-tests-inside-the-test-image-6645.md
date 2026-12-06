@@ -28,7 +28,7 @@ files:
 - **Action:** Run `GH_TOKEN="$(gh auth token)" node tools/test-container.js run -- --full`. Runner flags follow a leading `--` and go to `tools/run-tests.js` unchanged (`--shard 2/4` works the same way).
 - **Expect:** On a Mac the run takes a suite slot like any local test run and may print a wait line first; then the image line, the suite's output, a summary with `# fail 0`, and the removal line. `GH_TOKEN` is passed into the container by name because the container cannot read the host's `gh` login, so tests that call the real `gh` have no other way to authenticate.
 - **Should feel:** One command that gives CI's verdict on this machine, in minutes.
-- **Red flags:** A token value visible in the command's output or in `docker inspect`; the suite passing here while the same commit's shards fail in CI, or the reverse.
+- **Red flags:** A token value visible in the command's output or in a process listing (`ps`): the variable is passed by name, so its value exists only inside the running container, where `docker inspect` shows it while the run lasts; the suite passing here while the same commit's shards fail in CI, or the reverse.
 
 ### 3. Hit the read-only checkout — terminal
 - **Action:** Run a test that writes a file beside itself or elsewhere in the checkout.
@@ -37,14 +37,14 @@ files:
 - **Red flags:** A file created in the checkout by a container run.
 
 ### 4. Mix the forms or run from the wrong place — terminal
-- **Action:** Run `node tools/test-container.js run tests/a.test.js --full`, or `run` with nothing after it, or `run` from a clone outside the repository's main checkout, or with Docker not installed.
-- **Expect:** A usage error prints `test-container.js: {reason}` and the two usage lines, exit 2. Outside the main checkout: `test-container.js: this checkout is outside the repository's main checkout — nothing run`, exit 2. Without Docker: `test-container.js: docker is not installed or not on PATH — nothing run`, exit 1, before any suite slot is taken.
+- **Action:** Run `node tools/test-container.js run tests/a.test.js --full`, or `run` with nothing after it, or `run` from a clone outside the repository's main checkout, or with Docker not installed or not running.
+- **Expect:** A usage error prints `test-container.js: {reason}` and the two usage lines, exit 2. Outside the main checkout: `test-container.js: this checkout is outside the repository's main checkout — nothing run`, exit 2. Without Docker: `test-container.js: docker is not installed or not on PATH — nothing run`, exit 1, before any suite slot is taken. With Docker installed but not running: `test-container.js: docker cannot list images ({reason}) — nothing run`, exit 1, also before any slot.
 - **Should feel:** Told what is wrong in one line, with nothing started.
-- **Red flags:** A slot wait before the Docker-missing line; a container started for a mixed form.
+- **Red flags:** A slot wait before either Docker line; a container started for a mixed form.
 
 ### 5. Stop a run — terminal
 - **Action:** Press Ctrl-C during the build or while the tests run, or kill the `run` process.
-- **Expect:** Ctrl-C exits 130 (SIGTERM 143), removes the image and releases the slot; a build cut off before its image existed prints no removal line. Killing `run` with `SIGKILL` closes the container's standard input, the entry process stops its whole process group, and the container is gone within seconds; the image that run left is removed by the next `run`, which sweeps images whose process is no longer alive.
+- **Expect:** Ctrl-C exits 130 (SIGTERM 143), removes the image and releases the slot; a build cut off before its image existed prints no removal line. Killing `run` with `SIGKILL` during the build ends `docker build` within a second or two; while the tests run it closes the container's standard input, the entry process stops its whole process group, and the container is gone within seconds; the image that run left is removed by the next `run`, which sweeps images whose process is no longer alive.
 - **Should feel:** Safe to interrupt at any moment.
 - **Red flags:** A container still listed by `docker ps` ten seconds after the kill; a `could not be removed: … No such image` line after Ctrl-C during a build.
 

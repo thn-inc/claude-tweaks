@@ -50,6 +50,8 @@ const STDERR_TAIL_BYTES = 4096;
 // Runs docker with stderr streaming live and a bounded stderr tail kept, which spawnSync cannot do alone:
 // this child runs docker with its stdout sent to our stderr and its stderr teed to our stderr, then prints
 // the last STDERR_TAIL_BYTES of docker's stderr on its own stdout. argv: [node, 'docker', ...dockerArgs].
+// When the parent dies (a SIGKILL of `run` gives it no chance to clean up) this process is re-parented, which
+// its once-a-second check sees: it kills docker with SIGKILL and exits 1, so nothing outlives the run.
 const STREAM_WRAPPER = `
 const { spawn } = require('child_process');
 const c = spawn(process.argv[1], process.argv.slice(2), { stdio: ['ignore', 2, 'pipe'], windowsHide: true });
@@ -57,6 +59,12 @@ let tail = Buffer.alloc(0);
 c.stderr.on('data', (d) => { process.stderr.write(d); tail = Buffer.concat([tail, d]).subarray(-${STDERR_TAIL_BYTES}); });
 c.on('error', (e) => { process.stdout.write(Buffer.concat([tail, Buffer.from(String(e.message))])); process.exit(1); });
 c.on('close', (s) => { process.stdout.write(tail); process.exit(s === null ? 1 : s); });
+const parent = process.ppid;
+setInterval(() => {
+  if (process.ppid === parent) return;
+  try { c.kill('SIGKILL'); } catch (_) { /* already gone */ }
+  process.exit(1);
+}, 1000).unref();
 `;
 
 // `makeDocker(spawn)` builds the runner `build` and later callers use: (args, { streamToStderr }) ->

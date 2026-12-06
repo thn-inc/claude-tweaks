@@ -26,7 +26,7 @@ GH_TOKEN="$(gh auth token)" node tools/test-container.js run -- --full
 ### What `run` does
 
 1. Parses the arguments, then resolves the calling checkout and the repository's main checkout (the parent of the common git directory, links resolved). A checkout it cannot resolve, or one outside the main checkout, ends the run before Docker is used: `test-container.js: cannot resolve this git checkout ({reason}) — nothing run`, or `test-container.js: this checkout is outside the repository's main checkout — nothing run`; both exit 2.
-2. Lists images tagged `ct-tests-run` (the first Docker call). Without Docker it prints `test-container.js: docker is not installed or not on PATH — nothing run` and exits 1. This comes before the suite slot below, so a machine without Docker does not wait in the slot queue to learn that. If the listing fails for another reason it prints `test-container.js: could not list earlier images ({reason}) — stale ones stay` and goes on. Otherwise it removes each `ct-tests-run:{hash}-{pid}` image whose pid is no longer alive (an image a killed `run` left behind); a removal that fails prints `test-container.js: could not remove stale image {tag} ({reason})`.
+2. Lists images tagged `ct-tests-run` (the first Docker call). Without Docker it prints `test-container.js: docker is not installed or not on PATH — nothing run` and exits 1. This comes before the suite slot below, so a machine without Docker does not wait in the slot queue to learn that. If the listing fails for another reason (usually Docker is installed but its daemon is not running) it prints `test-container.js: docker cannot list images ({reason}) — nothing run` and exits 1, also before the slot. Otherwise it removes each `ct-tests-run:{hash}-{pid}` image whose pid is no longer alive (an image a killed `run` left behind); a removal that fails prints `test-container.js: could not remove stale image {tag} ({reason})`.
 3. On macOS only, and unless `CT_TEST_SUITE_SLOT_HELD=1` is already set, takes a suite slot like any local test run (`plugin/bin/lib/suite-slot.js`): the lane a host run of the same operands would take (a few files, or a full run). It releases the slot when it ends. Linux runs take no slot.
 4. Computes the content hash of `tools/test-container/` in the calling checkout (below). If an image tagged `ct-tests-ci:{hash}` is already loaded, it uses that image, builds nothing, prints `image      {hash} loaded, not built` and does not remove the image afterwards (CI's shards load this image from the cache, see below). Otherwise it builds `ct-tests-run:{hash}-{pid}` from this worktree's `tools/test-container/` and prints `image      built from this worktree's tools/test-container/ ({hash}), {seconds}s`. The `{hash}` is the full 64-character hash. A build that fails prints `test-container.js: docker build failed (status {n}): {last 4 KB of Docker's stderr}` and exits 1; Docker's build output streams to standard error as it happens.
 5. Starts one throwaway container: `docker run --rm -i --init`, the main checkout mounted read-only at its own path, the calling checkout's root as the working directory, `CT_TEST_IN_CONTAINER=1` set, running `node {root}/tools/test-container/entry.js {operands}`. Arguments go to Docker as separate elements, never through a shell string, so a space in the checkout's path is safe; a comma or double quote in the path is CSV-quoted for `--mount`.
@@ -35,7 +35,7 @@ GH_TOKEN="$(gh auth token)" node tools/test-container.js run -- --full
 
 The two `image` lines go to standard error, never standard output. CI tees `run`'s standard output into each shard's log and `tools/merge-shard-logs.js` needs that log to end in the runner's TAP summary; a line printed after the summary would make it refuse the log. Standard output therefore carries the container's output and nothing else.
 
-Exit codes: the run's own (the runner's code, passed through the entry process) in the normal case; 2 for a usage error, an unresolvable checkout, or a checkout outside the main checkout; 1 for a missing Docker, a failed build, or a Docker client that could not start (`test-container.js: could not start docker: {reason}`); 130 or 143 when a stop signal ended it (next section); 1 also for an error `run` did not expect, which prints `test-container.js: {message}`.
+Exit codes: the run's own (the runner's code, passed through the entry process) in the normal case; 2 for a usage error, an unresolvable checkout, or a checkout outside the main checkout; 1 for a missing Docker, a Docker that cannot list images, a failed build, or a Docker client that could not start (`test-container.js: could not start docker: {reason}`); 130 or 143 when a stop signal ended it (next section); 1 also for an error `run` did not expect, which prints `test-container.js: {message}`.
 
 ### Standard input
 
@@ -47,7 +47,7 @@ Handlers for `SIGINT` and `SIGTERM` are installed after the stale-image sweep (s
 
 - During the build: the build call is synchronous, so a signal sent only to `run`'s process is read after the build returns, not during it. `run` then starts no container, removes the image it built (it also tries the removal when the build itself failed after a signal; if Docker answers `No such image` there, because the build never tagged one, nothing is printed, and any other failed removal prints the failed-removal line as on every other path), releases the slot, and exits 130 (`SIGINT`) or 143 (`SIGTERM`).
 - While the container runs: the signal is forwarded to the Docker client, which by default passes it on to the container's process (not separately exercised in this build). The entry process's own `SIGINT` and `SIGTERM` handlers stop the runner's process group (below), and `run` exits 130 or 143 whatever code the client reported, after removing its image and releasing the slot.
-- `SIGKILL` of `run`: nothing runs. The container ends because its standard input closes (previous section); the image stays tagged `ct-tests-run:{hash}-{pid}` until the next `run` removes it as a stale image (step 2). Recorded live below.
+- `SIGKILL` of `run`: nothing runs. During the build, the process that runs `docker build` for `run` checks once a second whether its parent is still there; when it is not, it kills `docker build` and exits, so the build does not run on (covered by a test with a stand-in `docker`, not exercised against a real build). While the container runs, the container ends because its standard input closes (previous section); the image stays tagged `ct-tests-run:{hash}-{pid}` until the next `run` removes it as a stale image (step 2). Recorded live below.
 
 ### The read-only checkout
 
@@ -91,7 +91,8 @@ Every file in the directory counts, including a stray untracked one such as `.DS
 - creates a private directory `ct-run-{pid}-*` under `/tmp` and gives the runner `TMPDIR` pointing at it; first it removes such directories left by dead processes; its own is removed when the run ends (a removal that fails prints `ct-test-entry: could not remove {path}: {code}`, never decides the exit code and never replaces the trailing line);
 - starts `node tools/run-tests.js {operands}` in the working directory, with `CT_TEST_IN_CONTAINER=1` set, in its own process group and with standard input closed for the runner;
 - stops that whole group with `SIGKILL` when its standard input closes (it exits 137), and on `SIGINT` (exit 130) or `SIGTERM` (exit 143);
-- exits 127 with `ct-test-entry: cannot start the runner: {reason}` when the runner cannot start.
+- exits 127 with `ct-test-entry: cannot start the runner: {reason}` when the runner cannot start;
+- exits 1 with `ct-test-entry: cannot create a temp directory under {root}: {reason}` when it cannot create its private directory, and starts no runner.
 
 When the runner ends by itself it stops any process still in the group, cleans up, and prints the trailing line as the last thing on standard error:
 
@@ -376,7 +377,7 @@ image      built from this worktree's tools/test-container/ (ac2698f4963664b2c79
 image      ac2698f4963664b2c792a2371fc2cb1eb73164cf89cf5220a98945cd623fb1d9 removed
 ```
 
-That is 41,926 tests, 41,900 passed, 0 failed, 26 skipped, in about 761 s. The image hash is the final image's (the content hash after the comment-only Dockerfile edits).
+That is 41,926 tests, 41,900 passed, 0 failed, 26 skipped, in about 761 s. The image hash is the one after the build's comment-only Dockerfile edits. The review later added one more Dockerfile comment (the reason for the `Check-Valid-Until` option), which changes the hash to `7bb9811d…` and nothing the image holds.
 
 ### `run` on the Mac
 
@@ -392,7 +393,7 @@ Pull request #6687, workflow `test.yml`, all on `ubuntu-24.04-arm`:
 
 - Run 47582146618 (first green run, a cold cache for a changed image): `build-image` built and saved the image in 91 s; the four shards and `test` passed.
 - Run 47583745049 (a push that changed nothing under `tools/test-container/`): `build-image` printed `Cache hit for: test-image-66fb8e4a…` and built nothing (3 s). Every shard printed `Cache restored from key: test-image-66fb8e4a…`, `Loaded image: ct-tests-ci:66fb8e4a…` and `image      66fb8e4a… loaded, not built`. In one shard the restore took 2 s, `docker load` 10 s and the tests 89 s. The `test` job's merged log ended with one summary, `# tests 41924`, `# pass 41897`, `# fail 0`, `# skipped 27`, equal to the sum of the four shard summaries (11310 + 10942 + 9452 + 10220 tests).
-- Run 47586097822 (the final image, after the comment-only Dockerfile edits): `build-image` printed `Cache not found` for `test-image-ac2698f4…`, built, and printed `Cache saved`; every shard printed `loaded, not built`; `test` ended `# tests 41926`, `# pass 41899`, `# fail 0`, `# skipped 27`.
+- Run 47586097822 (the image at `ac2698f4…`, after the build's comment-only Dockerfile edits): `build-image` printed `Cache not found` for `test-image-ac2698f4…`, built, and printed `Cache saved`; every shard printed `loaded, not built`; `test` ended `# tests 41926`, `# pass 41899`, `# fail 0`, `# skipped 27`.
 
 The saved image is about 116 MB in the cache (the repository limit is 10 GB), and restoring and loading it (about 12 s) is faster than building it (91 s).
 

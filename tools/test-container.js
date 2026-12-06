@@ -53,6 +53,9 @@ function mountSpec(main) {
 function dockerRunArgs({ main, root, tag, env, operands }) {
   const envArgs = [];
   for (const name of PASS_ENV) if (env[name] !== undefined) envArgs.push('-e', name);
+  // The mount is the main checkout, the working directory the calling checkout's root: a linked worktree's
+  // `.git` file points into the main checkout's git directory, so the tests' git commands need the main
+  // checkout visible at its own path (docs/test-container.md, "The read-only checkout").
   return [
     'run', '--rm', '-i', '--init',
     '--mount', mountSpec(main),
@@ -152,23 +155,24 @@ async function run(argv, deps = {}) {
   }
 
   // Images an earlier run left (it was killed before its own cleanup): tagged with a pid no longer alive.
-  // This is the first Docker call, so it is also where a missing Docker shows, before a slot is taken: a
-  // machine without Docker must not wait in the slot queue just to learn that. Nothing is held yet, so a
-  // stop signal here keeps its default action.
+  // This is the first Docker call, so it is also where a missing Docker (ENOENT) or an unreachable daemon
+  // (the listing exits non-zero) shows, before a slot is taken: a machine whose Docker cannot work must not
+  // wait in the slot queue (on a Mac, minutes) just to fail at the build. Both stop here with one line.
+  // Nothing is held yet, so a stop signal here keeps its default action.
   const listing = d.docker(['images', '--format', '{{.Repository}}:{{.Tag}}', RUN_REPO]);
   if (listing.errorCode === 'ENOENT') {
     say(`${LABEL}: docker is not installed or not on PATH — nothing run`);
     return 1;
   }
   if (listing.status !== 0) {
-    say(`${LABEL}: could not list earlier images (${oneLine(listing.stderr)}) — stale ones stay`);
-  } else {
-    for (const line of listing.stdout.split(/\r?\n/)) {
-      const m = STALE_TAG.exec(line.trim());
-      if (!m || d.isAlive(Number(m[1]))) continue;
-      const rm = d.docker(['rmi', line.trim()]);
-      if (rm.status !== 0) say(`${LABEL}: could not remove stale image ${line.trim()} (${oneLine(rm.stderr)})`);
-    }
+    say(`${LABEL}: docker cannot list images (${oneLine(listing.stderr)}) — nothing run`);
+    return 1;
+  }
+  for (const line of listing.stdout.split(/\r?\n/)) {
+    const m = STALE_TAG.exec(line.trim());
+    if (!m || d.isAlive(Number(m[1]))) continue;
+    const rm = d.docker(['rmi', line.trim()]);
+    if (rm.status !== 0) say(`${LABEL}: could not remove stale image ${line.trim()} (${oneLine(rm.stderr)})`);
   }
 
   let lockPath = null;
