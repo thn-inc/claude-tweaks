@@ -1,0 +1,63 @@
+# Decisions layer — resolving the decision files a critic or a build reads
+
+Read by design-wrapper `review` mode Step 3.8 (d)/(e) (`modes/review.md`) and `pre-build` mode Step 4 (`modes/pre-build.md`), only when they reach the decisions layer. Which files belong to the layer, and which one wins a conflict, is `../_shared/design-craft.md`'s **The two source classes** and **The authority rule**; this file says how to resolve them, what the resolver returns, what to do when it fails, and how a review critic is briefed with each part (#6749).
+
+## Run the resolver
+
+Resolve a session temp path for the changed-file list:
+
+`node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" CHANGED_LIST=design-decisions-changed.txt`
+
+It prints `CHANGED_LIST="<session tmp dir>/design-decisions-changed.txt"`. Write the caller's resolved changed files there with the Write tool, one path per line, then run once:
+
+`node "${CLAUDE_PLUGIN_ROOT}/bin/design-decisions.js" --root "{repo}" --changed-files "{CHANGED_LIST}"`
+
+`{repo}` is the resolved absolute repository path; `{CHANGED_LIST}` is the printed path, substituted bare. Nothing is written to disk.
+
+## Output
+
+Exit 0 prints one JSON line:
+
+- `root` — the resolved repository root.
+- `decisionsDir` — `{value, status, reason?, scanned, invalid}` for policy key `design-decisions-dir`. `status` is `unset`, `ok`, `missing`, `not-a-directory`, `outside-root`, `unreadable`, or `invalid` (a bad policy value — nothing scanned, never read as unset). Every `reason` reads `CODE: detail`.
+- `remedyRoute` — `{value, invalid}` for policy key `design-decision-remedy`.
+- `parts` — one entry per file to read: `role` (`design` for `DESIGN.md`, `sidecar` for `.impeccable/design.json`, `scoped` for a scoped decision file), `path` (absolute), `rel` (repo-relative), `bytes`, `lines`, `longestLine`, `delivery` (`full` or `excerpts`); a scoped part adds `covers` (its globs) and `matched` (the changed files they match); an `excerpts` part adds `excerpt: {frontmatter, sections, outline, longLines}` — 1-based inclusive line ranges for the frontmatter and for each section naming a changed file, every heading with its range, and the line numbers over 2,000 characters inside those ranges.
+- `uncovered` — scoped files whose `covers:` is missing or does not parse, each `{rel, reason}`.
+- `unreadable` — decision files that exist but could not be read, each `{role, rel, path, reason}`.
+- `changedOutsideRoot` — changed files outside `root`, matched against nothing.
+- `totals` — `{files, bytes}` over `parts`.
+
+A part is `full` only when the Read tool can take it whole — at most the byte budget (Read's 25,000-token cap at 2.1 B/token), at most 2,000 lines, no line over 2,000 characters. Anything larger is `excerpts`.
+
+## Failure handling
+
+Never a stop: every failure degrades to a smaller layer and one log line per `../_shared/auto-decision-log.md`.
+
+| Call | Failure | Next move | Log |
+|---|---|---|---|
+| resolver | exit 2 | fall back: resolve `DESIGN.md` (three-path lookup) and the sidecar by hand and send the fallback brief below; a plugin defect, so also surface it once in the run's output | `SCANNED {time} — {step}: decisions resolver exit 2 ({stderr first line}) — two-file layer, size unknown. Reversibility: n/a.` |
+| resolver | exit 1 or any other non-zero | same fallback | same line with the exit code |
+| resolver | exit 0, stdout not one JSON object | same fallback, reason `unparseable resolver output` | same line |
+| resolver | `decisionsDir.status` not `ok`/`unset` | proceed with `DESIGN.md` and the sidecar; no scoped file | `SCANNED … design-decisions-dir {status}: {reason}` |
+| resolver | a part in `unreadable` | send its unreadable sentence; it joins `decisions_layer.unreadable` | `SCANNED … decision file {rel} unreadable: {reason}` |
+| resolver | a file in `uncovered` | never sent; it joins `decisions_layer.uncovered` | none (the summary line names it) |
+
+## Critic brief
+
+One entry per part, in `parts` order, each with its absolute `path`:
+
+- **Two-file full layer** (`DESIGN.md` and the sidecar, whichever exist and are `full`): the absolute paths, then "Read these files first, before judging — DESIGN.md, then .impeccable/design.json when both are listed."
+- **Full scoped part:** `{path} — a scoped decision file; it speaks only for the changed files its covers: globs match: {covers} (matched here: {matched}). Read it after DESIGN.md and the sidecar; where it and DESIGN.md conflict, DESIGN.md wins.`
+- **Excerpts part** (any role), this block, filled from its `excerpt`:
+
+```
+{path} — PARTIAL: this file is over the Read tool's single-read limit; what follows is an excerpt, not the whole file.
+Read these line ranges with Read's offset/limit: {start}-{end} (frontmatter), {start}-{end} ({heading}), …
+Outline (every heading with its lines): {heading} {start}-{end}; …
+Lines over 2,000 characters, which Read truncates: {N}, … — read each whole with Bash: sed -n '{N}p' "{path}" | cut -c1-20000, then cut -c20001-40000, and so on.
+Before claiming this file is silent on anything, Grep the whole file — the ranges above are not all of it.
+```
+
+  Omit the long-lines line when `longLines` is empty, and the frontmatter range when `frontmatter` is null.
+- **Unreadable part:** `{path} exists but could not be read ({reason}) — make no claim that it is silent.`
+- **Fallback** (resolver failed): the two-file instructed read plus `Their size is unknown: Grep a file whole before claiming it is silent on anything.`
