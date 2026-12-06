@@ -49,7 +49,10 @@ const FIXTURE_TIMEOUT_MS = 30000;
 // `opts.execFileSync` (optional) replaces the real spawn, so a test can inject a spawn-level failure.
 function fixtureGit(args, { execFileSync: run = execFileSync, ...opts } = {}) {
   try {
-    return run('git', args, { timeout: FIXTURE_TIMEOUT_MS, ...opts });
+    // A caller with no `env` of its own gets the ambient one minus GIT_DIR and friends (#5431): an
+    // absolute GIT_DIR (a git hook running the tests) beats `-C`, aiming setup at another repo.
+    const env = opts.env === undefined ? { env: cleanGitEnv() } : {};
+    return run('git', args, { timeout: FIXTURE_TIMEOUT_MS, ...env, ...opts });
   } catch (err) {
     // A maxBuffer overflow kills the child with SIGTERM too, so it is told apart by its code first:
     // it is an output-size failure, not contention. A spawn-level ENOBUFS carries no signal and is not one.
