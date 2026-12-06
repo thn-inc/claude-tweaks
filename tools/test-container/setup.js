@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync, spawn: childSpawn } = require('child_process');
-const { hashEntries, contentHash, mountSpec } = require('./image.js');
+const { hashEntries, contentHash, mountSpec, defaultDocker } =require('./image.js');
 const { ENTRY_MARKER } = require('./entry.js');
 const { stateDir, paths, emptyState, readState, withSetupLock } = require('../test-container-state.js');
 const { isPidAlive } = require('../../plugin/bin/lib/suite-slot.js');
@@ -166,7 +166,37 @@ const dockerAnswers = (docker) => docker(['info', '--format', '{{.ServerVersion}
 
 const DOCKER_DOWN = { result: 'docker-down', exit: 0, written: false };
 
-const ABORTED ={ result: 'aborted', exit: 1, written: false };
+const ABORTED = { result: 'aborted', exit: 1, written: false };
+
+// Waits while the container holds runs: reads `docker top` every POLL_MS until no run is inside or `limitMs`
+// has passed. `onWait(runs)` is called once, with the first non-empty list. Resolves { waitedMs, left } where
+// `left` is what was still inside at the limit. A set abort flag returns at once, and so does a container
+// that cannot be read. Every wait is a real macrotask wait, so the abort flag is read after each one.
+async function waitForRunsToEnd({ docker, now, sleep, signal, onWait, limitMs = WAIT_LIMIT_MS }) {
+  const start = now();
+  let announced = false;
+  for (;;) {
+    if (signal && signal.aborted) return { waitedMs: now() - start, left: [] };
+    const runs = runsInside(docker);
+    if (!runs || runs.length === 0) return { waitedMs: now() - start, left: [] };
+    if (!announced) {
+      announced = true;
+      if (typeof onWait === 'function') onWait(runs);
+    }
+    if (now() - start >= limitMs) return { waitedMs: now() - start, left: runs };
+    await sleep(POLL_MS);
+  }
+}
+
+// Removes every ct-tests image except `tag`. A removal that fails is ignored: the next set-up tries again.
+function removeOtherImages(docker, tag) {
+  const listed = docker(['images', '--format', '{{.Repository}}:{{.Tag}}', CONTAINER]);
+  if (listed.status !== 0) return;
+  for (const raw of String(listed.stdout).split('\n')) {
+    const other = raw.trim();
+    if (other && other !== tag) docker(['rmi', other]);
+  }
+}
 
 const lastLine = (file) => {
   let text = '';
@@ -180,7 +210,7 @@ const lastLine = (file) => {
 // under setup.lock, and the abort flag is read after every await.
 async function runSetup({ root, main, force = false }, deps = {}) {
   const dir = deps.dir || stateDir();
-  const docker = deps.docker;
+  const docker = deps.docker || defaultDocker;
   const gitBytes = deps.gitBytes || defaultGitBytes;
   const build = deps.buildImage || buildImage;
   const pid = deps.pid || process.pid;
@@ -222,7 +252,10 @@ async function runSetup({ root, main, force = false }, deps = {}) {
       return { result, exit: 0, written: true, hash, ...extra };
     };
 
-    if (world.imageExists && current) return write('nothing-to-do', { built: false, started: false }, world.builtAt);
+    if (world.imageExists && current) {
+      removeOtherImages(docker, tag);
+      return write('nothing-to-do', { built: false, started: false }, world.builtAt);
+    }
 
     let built = false;
     let buildMs = 0;
@@ -241,7 +274,17 @@ async function runSetup({ root, main, force = false }, deps = {}) {
       buildMs = now() - t0;
     }
 
-    if (c) docker(['rm', '-f', CONTAINER]);
+    if (c) {
+      if (c.running) {
+        await waitForRunsToEnd({ docker, now, sleep, signal, onWait: deps.onWait });
+        if (aborted()) return ABORTED;
+      }
+      const removed = docker(['rm', '-f', CONTAINER]);
+      if (removed.status !== 0) {
+        const why = String(removed.stderr || removed.stdout).split('\n').map((l) => l.trim()).filter(Boolean).join(' ');
+        return { result: 'start-failed', exit: 0, written: false, error: `could not remove the old container: ${why}` };
+      }
+    }
     const started = docker([
       'run', '-d', '--name', CONTAINER, '--init', '--restart', 'unless-stopped', '--mount', mountSpec(main), tag, 'sleep', 'infinity',
     ]);
@@ -249,7 +292,10 @@ async function runSetup({ root, main, force = false }, deps = {}) {
       return { result: 'start-failed', exit: 0, written: false, error: String(started.stderr || started.stdout).trim() };
     }
     const containerId = String(started.stdout).trim();
-    return write('built-and-started', { built, started: true, containerId, buildMs }, readWorld(docker, tag).builtAt);
+    const created = docker(['image', 'inspect', tag, '--format', '{{.Created}}']);
+    const builtAt = created.status === 0 ? String(created.stdout).trim() || null : null;
+    removeOtherImages(docker, tag);
+    return write('built-and-started', { built, started: true, containerId, buildMs }, builtAt);
   }, { dir, pid, now, isAlive, waitMs: 0, sleep });
 
   if (!outcome.taken) return { result: 'lock-held', exit: 0, written: false, owner: outcome.owner };
@@ -258,5 +304,5 @@ async function runSetup({ root, main, force = false }, deps = {}) {
 
 module.exports = {
   WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS, CONTAINER, routedTag, defaultGitBytes, originContentHash, parseRuns, runsInside,
-  readWorld, buildImage, runSetup, dockerAnswers,
+  readWorld, buildImage, runSetup, dockerAnswers, waitForRunsToEnd, removeOtherImages,
 };

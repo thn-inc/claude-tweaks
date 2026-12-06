@@ -8,12 +8,14 @@
 // lines after the header). `world.calls` lists every verb in call order: `info`, `image inspect {tag}`,
 // `images`, `inspect`, `top`, `run {tag}`, `rm ct-tests`, `rmi {tag}` and, for `world.buildImage`,
 // `build {tag}`. `world.runArgs` holds the argv of each `run`.
-// `world.build` ({ status, output, hold }) drives `world.buildImage`: it writes `output` to `opts.logPath`,
-// adds the tag to `world.images` when `status === 0`, and resolves on `setImmediate`; with `hold` it resolves
-// only when `opts.signal` aborts, with { status: 1, aborted: true }.
+// `world.build` ({ status, output, hold, ms }) drives `world.buildImage`: it writes `output` to `opts.logPath`,
+// adds the tag to `world.images` when `status === 0`, and resolves on `setImmediate` after advancing the
+// `clock` option (a fakeClock) by `ms` (default 0); with `hold` it resolves only when `opts.signal` aborts,
+// with { status: 1, aborted: true }.
 // `world.before(verb, fn)` calls `fn(args)` before that verb takes effect (verbs: the docker verbs above and
 // `build`); `fn` may throw, which makes the verb throw.
-// With `dockerUp: false` every docker call answers status 1, "Cannot connect to the Docker daemon".
+// With `dockerUp: false` every docker call answers status 1, "Cannot connect to the Docker daemon"; the
+// call is still listed in `world.calls`.
 // fakeClock(startMs) -> { now, sleep, advance }: `sleep(ms)` adds `ms` to the clock and resolves on
 // `setImmediate`, a macrotask, so abort handlers and other promises run.
 
@@ -46,7 +48,7 @@ function parseMount(spec) {
 }
 
 function makeWorld({
-  images = [], container = null, runs = [], cpus = 8, memBytes = 25159757824, dockerUp = true,
+  images = [], container = null, runs = [], cpus = 8, memBytes = 25159757824, dockerUp = true, clock = null,
 } = {}) {
   const world = {
     images: new Set(images),
@@ -65,27 +67,37 @@ function makeWorld({
   world.before = (verb, fn) => { world.hooks[verb] = fn; };
   const hook = (verb, args) => { if (world.hooks[verb]) world.hooks[verb](args); };
 
+  // The entry `world.calls` gets for a docker call, or null for a verb the fake does not know.
+  const callLabel = (verb, args) => {
+    switch (verb) {
+      case 'info': case 'images': case 'inspect': case 'top': return verb;
+      case 'image inspect': return `image inspect ${args[2]}`;
+      case 'run': return `run ${args[args.indexOf('sleep') - 1]}`;
+      case 'rm': case 'rmi': return `${verb} ${args[args.length - 1]}`;
+      default: return null;
+    }
+  };
+
   world.docker = (args) => {
-    if (!world.dockerUp) return fail(NO_DAEMON);
     const verb = args[0] === 'image' ? `image ${args[1]}` : args[0];
+    // A call is recorded before the daemon answers, so a call made while Docker is down still shows.
+    const label = callLabel(verb, args);
+    if (label !== null) world.calls.push(label);
+    if (!world.dockerUp) return fail(NO_DAEMON);
     switch (verb) {
       case 'info':
-        world.calls.push('info');
         hook('info', args);
         if (args.some((a) => a.includes('.ServerVersion'))) return ok('27.3.1\n');
         return ok(`NCPU=${world.cpus} Mem=${world.memBytes}\n`);
       case 'image inspect': {
         const tag = args[2];
-        world.calls.push(`image inspect ${tag}`);
         hook('image inspect', args);
         return world.images.has(tag) ? ok('2026-04-22T01:48:20.724354564Z\n') : fail(`Error response from daemon: No such image: ${tag}`);
       }
       case 'images':
-        world.calls.push('images');
         hook('images', args);
         return ok([...world.images].map((t) => `${t}\n`).join(''));
       case 'inspect': {
-        world.calls.push('inspect');
         hook('inspect', args);
         const c = world.container;
         if (!c) return fail(`Error response from daemon: No such container: ${CONTAINER}`);
@@ -99,7 +111,6 @@ function makeWorld({
         })}\n`);
       }
       case 'top': {
-        world.calls.push('top');
         hook('top', args);
         if (!world.container || !world.container.running) return fail(`Error response from daemon: No such container: ${CONTAINER}`);
         return ok(`${['PID                 COMMAND', ...world.runs].join('\n')}\n`);
@@ -107,7 +118,6 @@ function makeWorld({
       case 'run': {
         const at = args.indexOf('sleep');
         const tag = args[at - 1];
-        world.calls.push(`run ${tag}`);
         hook('run', args);
         world.runArgs.push(args);
         if (world.container) return fail(`docker: Error response from daemon: Conflict. The container name "/${CONTAINER}" is already in use.`);
@@ -117,14 +127,12 @@ function makeWorld({
         return ok(`${id}\n`);
       }
       case 'rm':
-        world.calls.push(`rm ${args[args.length - 1]}`);
         hook('rm', args);
         if (!world.container) return fail(`Error response from daemon: No such container: ${CONTAINER}`);
         world.container = null;
         return ok(`${CONTAINER}\n`);
       case 'rmi': {
         const tag = args[args.length - 1];
-        world.calls.push(`rmi ${tag}`);
         hook('rmi', args);
         if (!world.images.has(tag)) return fail(`Error response from daemon: No such image: ${tag}`);
         world.images.delete(tag);
@@ -149,6 +157,7 @@ function makeWorld({
       });
     }
     return new Promise((resolve) => setImmediate(() => {
+      if (clock && world.build.ms) clock.advance(world.build.ms);
       if (world.build.status === 0) world.images.add(opts.tag);
       resolve({ status: world.build.status, aborted: false });
     }));

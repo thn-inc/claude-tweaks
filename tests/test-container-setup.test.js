@@ -17,7 +17,7 @@ const { paths, emptyState, readState, writeState, readLockOwner } = require('../
 const { ENTRY_MARKER } = require('../tools/test-container/entry.js');
 const {
   originContentHash, defaultGitBytes, parseRuns, runsInside, routedTag, CONTAINER, WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS,
-  runSetup, buildImage,
+  runSetup, buildImage, waitForRunsToEnd, removeOtherImages,
 } = require('../tools/test-container/setup.js');
 
 const ENTRY = path.join(__dirname, '..', 'tools', 'test-container', 'entry.js');
@@ -196,8 +196,8 @@ const VERBS = /^(build|run|rm|rmi) /;
 function makeCase({ routing = true, state = undefined, symlink = false } = {}) {
   const { repo, dir } = makeRepo({ symlink });
   const sd = scratchDir('ct-setup-state-', { realpath: true });
-  const world = makeWorld();
   const clock = fakeClock(START);
+  const world = makeWorld({ clock });
   if (state !== undefined) fs.writeFileSync(paths(sd).state, state);
   else if (routing !== null) writeState({ ...emptyState(), routing: { on: routing, since: routing ? '2026-12-01T00:00:00.000Z' : null } }, sd);
   const c = { repo, dir, sd, world, clock, tag: () => routedTag(contentHash(dir)) };
@@ -337,6 +337,7 @@ test('with Docker not answering, set-up builds nothing, starts nothing and write
   const r = await c.go();
   assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'docker-down', exit: 0, written: false });
   assert.deepStrictEqual(c.verbs(), []);
+  assert.deepStrictEqual(c.world.calls, ['info'], 'the one call made was the probe; no run was attempted');
   assert.strictEqual(c.stateBytes(), bytes);
   assert.strictEqual(readLockOwner(c.sd), null);
 });
@@ -553,4 +554,289 @@ test('buildImage resolves status 1 with the message in the log when docker canno
   const r = await buildImage({ dir: tmp, tag: 'ct-tests:x', logPath, env: { PATH: path.join(tmp, 'no-such-bin') } });
   assert.deepStrictEqual(r, { status: 1, aborted: false });
   assert.match(fs.readFileSync(logPath, 'utf8'), /ENOENT|spawn/);
+});
+
+// ---- the wait before a container with runs inside is replaced, image cleanup, and the kill points ----
+
+const OLD_TAG = 'ct-tests:old';
+const runLine = (c, pid = 4711) => `${pid}               node ${c.repo}/tools/test-container/entry.js a.test.js`;
+
+// A world that holds an old image and a running old container, as a content change leaves it.
+function makeReplacingCase(opts) {
+  const c = makeCase(opts);
+  c.world.images.add(OLD_TAG);
+  c.world.container = { id: 'old1', image: OLD_TAG, running: true, mount: { src: c.repo, dst: c.repo, rw: false } };
+  return c;
+}
+
+test('waitForRunsToEnd returns at once when docker top fails or no run is inside, and when the abort flag is set', async () => {
+  const sleeps = [];
+  const sleep = async (ms) => { sleeps.push(ms); };
+  const failing = () => ({ status: 1, stdout: '', stderr: 'Error response from daemon: No such container: ct-tests' });
+  assert.deepStrictEqual(await waitForRunsToEnd({ docker: failing, now: () => 100, sleep }), { waitedMs: 0, left: [] });
+  const empty = () => ({ status: 0, stdout: 'PID COMMAND\n1 sleep infinity\n', stderr: '' });
+  assert.deepStrictEqual(await waitForRunsToEnd({ docker: empty, now: () => 100, sleep }), { waitedMs: 0, left: [] });
+  const ac = new AbortController();
+  ac.abort();
+  let called = 0;
+  const counting = () => { called += 1; return empty(); };
+  assert.deepStrictEqual(await waitForRunsToEnd({ docker: counting, now: () => 100, sleep, signal: ac.signal }), { waitedMs: 0, left: [] });
+  assert.strictEqual(called, 0, 'an abort flag that is already set reads nothing');
+  assert.deepStrictEqual(sleeps, []);
+});
+
+test('waitForRunsToEnd with a limit returns what is still inside once the limit has passed', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  const r = await waitForRunsToEnd({ docker: c.world.docker, now: c.clock.now, sleep: c.clock.sleep, limitMs: 3 * POLL_MS });
+  assert.deepStrictEqual(r, { waitedMs: 3 * POLL_MS, left: [{ pid: 4711, worktree: path.basename(c.repo) }] });
+  assert.strictEqual(c.world.calls.filter((x) => x === 'top').length, 4);
+});
+
+test('AC7.1: while a run is inside the old container, set-up does not replace it before the run ends', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  let tops = 0;
+  c.world.before('top', () => { tops += 1; if (tops === 3) c.world.runs.length = 0; });
+  const r = await c.go();
+  const calls = c.world.calls;
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`, 'rm ct-tests', `run ${c.tag()}`, `rmi ${OLD_TAG}`]);
+  assert.strictEqual(calls.slice(0, calls.indexOf('rm ct-tests')).filter((x) => x === 'top').length, 3, 'three reads of the container before the removal');
+  assert.strictEqual(c.clock.now() - START, 2 * POLL_MS);
+});
+
+test('AC7.2: with a run that never ends, the container is replaced once 10 minutes have passed, and not before', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  let lastTop = null;
+  const removals = [];
+  c.world.before('top', () => { lastTop = c.clock.now() - START; });
+  c.world.before('rm', () => { removals.push(c.clock.now() - START); });
+  const r = await c.go();
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.strictEqual(removals.length, 1);
+  assert.ok(removals[0] >= WAIT_LIMIT_MS, `removed at ${removals[0]} ms, before the limit`);
+  assert.ok(lastTop < WAIT_LIMIT_MS + POLL_MS, `the last read was at ${lastTop} ms`);
+  assert.strictEqual(c.world.calls.filter((x) => x === 'top').length, WAIT_LIMIT_MS / POLL_MS + 1);
+});
+
+test('a first set-up, with no old container, does not wait', async () => {
+  const c = makeCase();
+  await c.go();
+  assert.ok(!c.world.calls.includes('top'));
+});
+
+test('a container that exists but is not running is replaced without waiting', async () => {
+  const c = makeReplacingCase();
+  c.world.container.running = false;
+  const r = await c.go();
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.ok(!c.world.calls.includes('top'));
+});
+
+test('onWait receives the runs that are inside', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  let tops = 0;
+  c.world.before('top', () => { tops += 1; if (tops === 3) c.world.runs.length = 0; });
+  const seen = [];
+  await c.go({}, { onWait: (runs) => seen.push(runs) });
+  assert.deepStrictEqual(seen, [[{ pid: 4711, worktree: path.basename(c.repo) }]]);
+  // with no onWait given, a wait calls nothing
+  const d = makeReplacingCase();
+  d.world.runs = [runLine(d)];
+  let n = 0;
+  d.world.before('top', () => { n += 1; if (n === 2) d.world.runs.length = 0; });
+  assert.strictEqual((await d.go()).result, 'built-and-started');
+});
+
+test('the old image is removed after the new container starts', async () => {
+  const c = makeReplacingCase();
+  const r = await c.go();
+  const verbs = c.verbs();
+  assert.deepStrictEqual(verbs.slice(-2), [`run ${c.tag()}`, `rmi ${OLD_TAG}`]);
+  assert.deepStrictEqual([...c.world.images], [c.tag()]);
+  assert.strictEqual(r.result, 'built-and-started');
+});
+
+test('a set-up that finds the container current still removes an old image', async () => {
+  const c = makeCase();
+  const tag = c.tag();
+  c.world.images.add(tag);
+  c.world.images.add(OLD_TAG);
+  c.world.container = { id: 'abc123', image: tag, running: true, mount: { src: c.repo, dst: c.repo, rw: false } };
+  const r = await c.go();
+  assert.strictEqual(r.result, 'nothing-to-do');
+  assert.deepStrictEqual(c.verbs(), [`rmi ${OLD_TAG}`]);
+  assert.deepStrictEqual([...c.world.images], [tag]);
+});
+
+test('removeOtherImages ignores a removal that fails and never removes the current tag', () => {
+  const c = makeCase();
+  c.world.images.add('ct-tests:keep');
+  c.world.images.add('ct-tests:stuck');
+  const docker = (args) => (args[0] === 'rmi' && args[1] === 'ct-tests:stuck'
+    ? { status: 1, stdout: '', stderr: 'conflict: image is being used' }
+    : c.world.docker(args));
+  removeOtherImages(docker, 'ct-tests:keep');
+  assert.deepStrictEqual([...c.world.images], ['ct-tests:keep', 'ct-tests:stuck']);
+  assert.ok(!c.world.calls.includes('rmi ct-tests:keep'));
+});
+
+test('buildMs is the time the build took', async () => {
+  const c = makeCase();
+  c.world.build = { status: 0, output: 'ok\n', ms: 1234 };
+  const r = await c.go();
+  assert.strictEqual(r.result, 'built-and-started');
+  assert.strictEqual(r.buildMs, 1234);
+});
+
+test('an abort flag already set when the lock body starts returns aborted with no docker call and nothing written', async () => {
+  const c = makeCase();
+  const bytes = c.stateBytes();
+  const ac = new AbortController();
+  ac.abort();
+  const r = await c.go({}, { signal: ac.signal });
+  assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'aborted', exit: 1, written: false });
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('an aborted set-up writes nothing more', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  const bytes = c.stateBytes();
+  const ac = new AbortController();
+  c.world.before('top', () => ac.abort());
+  const r = await c.go({}, { signal: ac.signal });
+  assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'aborted', exit: 1, written: false });
+  assert.deepStrictEqual(c.verbs(), [`build ${c.tag()}`], 'the old container is neither removed nor replaced');
+  assert.ok(c.world.container && c.world.container.image === OLD_TAG);
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+test('when the old container cannot be removed, set-up is start-failed, starts nothing and writes nothing', async () => {
+  const c = makeReplacingCase();
+  const bytes = c.stateBytes();
+  const docker = (args) => (args[0] === 'rm'
+    ? { status: 1, stdout: '', stderr: 'Error response from daemon: cannot remove container\nis in use\n' }
+    : c.world.docker(args));
+  const r = await c.go({}, { docker });
+  assert.deepStrictEqual({ result: r.result, exit: r.exit, written: r.written }, { result: 'start-failed', exit: 0, written: false });
+  assert.strictEqual(r.error, 'could not remove the old container: Error response from daemon: cannot remove container is in use');
+  assert.ok(!c.world.calls.some((x) => x.startsWith('run ')), 'no run was attempted');
+  assert.strictEqual(c.stateBytes(), bytes);
+  assert.strictEqual(readLockOwner(c.sd), null);
+});
+
+// The kill harness (engine-crash-and-signal-tests): a seam throws a sentinel once; the test copies state.json
+// and setup.lock at the throw (set-up's own `finally` releases the lock on the way out, a SIGKILL would
+// not), puts both back, and runs set-up again as another process for which the first pid is gone.
+class Killed extends Error {}
+
+const evOf = (args) => `docker:${args[0] === 'image' ? 'image inspect' : args[0]}`;
+
+// Every point a set-up can die at: each docker call, the build, the state read under the lock and the
+// state.json rename. `onEvent(label)` is called before the point takes effect and may throw.
+function seams(c, onEvent) {
+  return {
+    docker: (args) => { onEvent(evOf(args)); return c.world.docker(args); },
+    buildImage: (o) => { onEvent('build'); return c.world.buildImage(o); },
+    readState: (d) => { onEvent('readState'); return readState(d); },
+  };
+}
+
+async function withRenameSeam(c, onEvent, fn) {
+  const real = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (to === paths(c.sd).state) onEvent('rename');
+    return real.call(fs, from, to);
+  };
+  try { return await fn(); } finally { fs.renameSync = real; }
+}
+
+const bytesOrNull = (file) => { try { return fs.readFileSync(file); } catch (_) { return null; } };
+const putBack = (file, bytes) => { if (bytes === null) fs.rmSync(file, { force: true }); else fs.writeFileSync(file, bytes); };
+
+// One clean replacing run: the list of its points.
+async function cleanRunPoints() {
+  const c = makeReplacingCase();
+  const events = [];
+  const onEvent = (e) => events.push(e);
+  const r = await withRenameSeam(c, onEvent, () => c.go({}, seams(c, onEvent)));
+  assert.strictEqual(r.result, 'built-and-started');
+  return events;
+}
+
+// Kills the replacing set-up at point `index`, restores the files as they were at the throw, then runs
+// set-up again as another process. Returns the second case and its result.
+async function killAt(index) {
+  const c = makeReplacingCase();
+  let n = 0;
+  let snap = null;
+  const onEvent = () => {
+    if (n++ !== index) return;
+    snap = { state: bytesOrNull(paths(c.sd).state), lock: bytesOrNull(paths(c.sd).lock) };
+    throw new Killed('killed');
+  };
+  await withRenameSeam(c, onEvent, async () => {
+    await assert.rejects(c.go({}, seams(c, onEvent)), (e) => e instanceof Killed);
+  });
+  assert.ok(snap, `point ${index} was reached`);
+  assert.ok(snap.lock && JSON.parse(snap.lock).pid === SELF, 'the lock named the first set-up at the throw');
+  putBack(paths(c.sd).state, snap.state);
+  putBack(paths(c.sd).lock, snap.lock);
+  const second = await c.go({}, { pid: SELF + 1, isAlive: (p) => p !== SELF });
+  return { c, second };
+}
+
+function assertConverged(c, second, label) {
+  const tag = c.tag();
+  const ct = c.world.container;
+  assert.ok(ct && ct.running && ct.image === tag, `${label}: one running container on the current image`);
+  assert.deepStrictEqual(ct.mount, { src: c.repo, dst: c.repo, rw: false }, `${label}: the read-only mount`);
+  assert.deepStrictEqual([...c.world.images], [tag], `${label}: no leftover image`);
+  const s = c.state();
+  assert.strictEqual(s.image.hash, contentHash(c.dir), `${label}: state names the current hash`);
+  assert.ok(['built-and-started', 'nothing-to-do'].includes(s.setup.result), `${label}: result ${s.setup.result}`);
+  assert.strictEqual(second.result, s.setup.result);
+  assert.deepStrictEqual(fs.readdirSync(c.sd).filter((f) => f.startsWith('setup.lock')), [], `${label}: no lock or stale lock left`);
+}
+
+async function killedAtNamedPoint(find, label) {
+  const events = await cleanRunPoints();
+  const index = find(events);
+  assert.ok(index >= 0 && index < events.length, `${label}: the point exists in a clean run`);
+  const { c, second } = await killAt(index);
+  assertConverged(c, second, label);
+}
+
+test('AC9.1: killed after taking the lock, the next set-up ends with one running container on the current content', async () => {
+  await killedAtNamedPoint((e) => e.indexOf('readState'), 'lock');
+});
+
+test('AC9.1: killed after the build, the next set-up ends with one running container on the current content', async () => {
+  await killedAtNamedPoint((e) => e.indexOf('build') + 1, 'after the build');
+});
+
+test('AC9.1: killed after removing the old container and before starting the new one, the next set-up converges', async () => {
+  await killedAtNamedPoint((e) => e.indexOf('docker:run'), 'between rm and run');
+});
+
+test('AC9.1: killed after starting the new container and before writing state.json, the next set-up converges', async () => {
+  await killedAtNamedPoint((e) => e.indexOf('rename'), 'before the state write');
+});
+
+test('killed at every docker call, build and state write of a replacing set-up, the next set-up converges', async () => {
+  const events = await cleanRunPoints();
+  for (const required of ['readState', 'build', 'docker:rm', 'docker:run', 'docker:rmi', 'rename']) {
+    assert.ok(events.includes(required), `a clean replacing run has a ${required} point`);
+  }
+  for (let i = 0; i < events.length; i += 1) {
+    const { c, second } = await killAt(i);
+    assertConverged(c, second, `point ${i} (${events[i]})`);
+  }
 });
