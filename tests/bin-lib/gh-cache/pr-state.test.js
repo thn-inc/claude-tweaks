@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
-const { splitRepo, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { splitRepo, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { mapIssue, readIssueRest } = require('../../../plugin/bin/lib/gh-cache/issue-state');
 const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
 
 // No reader here may reach the machine cache, whoever launches the file.
@@ -288,6 +289,21 @@ test('a rejected repo string throws before any call', () => {
     assert.throws(() => readRollupRest({ getter: plainGetter(), run, sha: f.head, repo }), /not an owner\/name/);
     assert.throws(() => readHeadRunsRest({ getter: plainGetter(), run, sha: f.head, repo }), /not an owner\/name/);
   }
+});
+
+// A caller that already holds an answer body (gh-read.js, after the agent's getDetailed) maps it without a fetch.
+test('parseObject, mapPull and mapIssue map a held body exactly as the readers do', () => {
+  const pull = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', draft: false, head: { sha: 'a'.repeat(40) }, base: { ref: 'main' }, created_at: '2026-12-05T10:00:00Z' };
+  const body = JSON.stringify(pull);
+  assert.deepEqual(mapPull(parseObject(body, 'repos/o/n/pulls/7'), 7), readPullRest({ getter: plainGetter(), run: () => body, pr: 7 }));
+  const issueBody = JSON.stringify(require('../../fixtures/gh-cache/issue-6727-rest.json'));
+  const gh = require('../../fixtures/gh-cache/issue-6727-gh.json');
+  assert.deepEqual(mapIssue(parseObject(issueBody, 'repos/o/n/issues/6727'), 6727), pick(gh, Object.keys(gh)));
+  assert.deepEqual(mapIssue(parseObject(issueBody, 'x'), 6727), readIssueRest({ getter: plainGetter(), run: () => issueBody, issue: 6727 }));
+  for (const bad of ['null', '[]', '7', '"s"']) assert.throws(() => parseObject(bad, 'repos/o/n/pulls/7'), /^Error: gh api repos\/o\/n\/pulls\/7: not a JSON object$/, bad);
+  assert.throws(() => parseObject('not json', 'p'), SyntaxError);
+  assert.throws(() => mapPull({ head: {} }, 7), /^Error: pulls\/7: no state$/);
+  assert.throws(() => mapIssue({ title: 't' }, 9), /^Error: issues\/9: no state$/);
 });
 
 test('a pull answer with no state string throws, never reads as a state', () => {
