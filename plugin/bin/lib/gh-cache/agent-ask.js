@@ -16,6 +16,9 @@ const NO_GATE = 'NO_GATE';
 const NO_ANSWER = 'NO_ANSWER';
 const ACK_MS = 200;
 const ANSWER_MS = 5000;
+// askSync's worst case: its child is killed this long after the spawn (startup slack plus both waits).
+const askBound = (ackMs, answerMs) => 2000 + ackMs + answerMs;
+const ASK_BOUND_MS = askBound(ACK_MS, ANSWER_MS);
 const CHILD = path.join(__dirname, 'agent-ask-child.js');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -116,6 +119,8 @@ function agentClient({
   const resolveTransport =() => (transport !== undefined ? transport : defaultTransport({ env, platform }));
   const noGate = () => gateAbsent({ env, platform, lstatType });
   return {
+    // The longest one askSync call can take, for a caller that budgets its asks (the PreToolUse hook).
+    askBoundMs: askBound(ackMs, answerMs),
     ask(ask) {
       // The async ask runs its timeouts on `timer`; the sync child keeps its own clock.
       return askAgent(ask, { transport: resolveTransport(), ackMs, answerMs, timer });
@@ -127,7 +132,7 @@ function agentClient({
         res = spawnSync(execPath, [CHILD, ...boundsArgv], {
           input: JSON.stringify(ask),
           encoding: 'utf8',
-          timeout: 2000 + ackMs + answerMs,
+          timeout: askBound(ackMs, answerMs),
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
           env,
@@ -156,4 +161,4 @@ function agentClient({
   };
 }
 
-module.exports = { NO_GATE, NO_ANSWER, isAnswer, askAgent, reportDirectRead, buildAsk, gateAbsent, agentClient };
+module.exports = { NO_GATE, NO_ANSWER, ASK_BOUND_MS, isAnswer, askAgent, reportDirectRead, buildAsk, gateAbsent, agentClient };

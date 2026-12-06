@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { typedReads, checkGhReadGate, MAX_HOOK_HOLD_MS, TYPED_READS } = require('../../../plugin/bin/lib/hooks/gh-read-gate');
-const { NO_ANSWER, NO_GATE } = require('../../../plugin/bin/lib/gh-cache/agent-ask');
+const { NO_ANSWER, NO_GATE, ASK_BOUND_MS, agentClient } = require('../../../plugin/bin/lib/gh-cache/agent-ask');
 const { wireFixture } = require('../../helpers/gh-cache');
 const { readText } = require('../../helpers/read-skill');
 const { GH_READ_GROUPS } = require('../../../plugin/bin/lib/hooks/git-command');
@@ -328,14 +328,35 @@ test('Ruling 5: the time the asks took counts toward maxHoldMs, and a hold is ne
   assert.deepEqual(spent.sleeps, []);
 });
 
-test('Ruling 5: once the asks have taken maxHoldMs, no further read is asked, the command runs and the hold is 0', () => {
-  // Every askSync advances the clock 30 ms; maxHoldMs 50 is passed after the second ask.
+// The first ask moves the injected clock to `elapsed`; the second read would be a budget refusal, so a
+// deny shows it was asked. A long delay makes the hold fill whatever is left of the ceiling.
+function ceilingCase(elapsed) {
   let t = 1000;
-  const agent = fakeAgent([() => { t += 30; return SLOWED; }, () => { t += 30; return SLOWED; }, () => { t += 30; return wire.readAnswerRefused; }]);
-  const { sleeps, deps } = gateDeps(agent, { maxHoldMs: 50, now: () => t });
-  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6 && gh issue list'), deps), { notice: SLOWED.notice });
-  assert.equal(agent.asks.length, 2, 'the third read was not asked');
+  const long = { ...SLOWED, delayMs: 10 * MAX_HOOK_HOLD_MS };
+  const agent = fakeAgent([() => { t = 1000 + elapsed; return long; }, wire.readAnswerRefused]);
+  const { sleeps, deps } = gateDeps(agent, { maxHoldMs: MAX_HOOK_HOLD_MS, now: () => t });
+  return { agent, sleeps, result: checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6'), deps) };
+}
+
+test('Ruling 5: a read whose ask could end past the ceiling is not asked; the command runs and the hold fills the rest', () => {
+  const elapsed = MAX_HOOK_HOLD_MS - ASK_BOUND_MS + 1;
+  const { agent, sleeps, result } = ceilingCase(elapsed);
+  assert.equal(agent.asks.length, 1, 'the second read was not asked');
+  assert.deepEqual(result, { notice: SLOWED.notice });
+  assert.deepEqual(sleeps, [MAX_HOOK_HOLD_MS - elapsed]);
+});
+
+test('Ruling 5: at exactly maxHoldMs minus one ask\'s bound the next read is still asked', () => {
+  const { agent, sleeps, result } = ceilingCase(MAX_HOOK_HOLD_MS - ASK_BOUND_MS);
+  assert.equal(agent.asks.length, 2);
+  assert.deepEqual(result, { deny: wire.readAnswerRefused.text });
   assert.deepEqual(sleeps, []);
+});
+
+test('ASK_BOUND_MS and a default client\'s askBoundMs are the askSync child\'s kill bound', () => {
+  assert.equal(ASK_BOUND_MS, 2000 + 200 + 5000);
+  assert.equal(agentClient({ env: ENV, platform: 'linux' }).askBoundMs, ASK_BOUND_MS);
+  assert.equal(agentClient({ env: ENV, platform: 'linux', ackMs: 50, answerMs: 700 }).askBoundMs, 2750);
 });
 
 test('Review Focus 1: a refusal on the second read denies; two slowed answers hold once at the larger delay with one notice', () => {

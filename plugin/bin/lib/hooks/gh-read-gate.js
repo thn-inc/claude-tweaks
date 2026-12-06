@@ -263,16 +263,16 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
 //   - `refused` with reason `budget`: asking stops and the command is denied with the answer's text.
 //   - `go_ahead` with a delay: after the last ask the hook holds once, for the largest delay but never
 //     past `maxHoldMs` counted from the first ask, then runs the command with the answers' notices.
-//   - The asks' own round-trips count toward the ceiling: no ask after the first starts once
-//     `maxHoldMs` has passed (those reads run unasked and uncounted), so the hook adds at most
-//     maxHoldMs plus one ask (askSync's child is killed at 2000 + ackMs + answerMs, 7.2 s).
+//   - The asks' own round-trips count toward the ceiling: no ask after the first starts when it could
+//     end past `maxHoldMs` (elapsed + the client's askBoundMs > maxHoldMs; those reads run unasked and
+//     uncounted), so the hook adds at most max(maxHoldMs, one ask's bound): MAX_HOOK_HOLD_MS today.
 // Fails OPEN: the block is the narrow case, and a wrong deny strands a session while a wrong allow
 // only makes the read GitHub would have served anyway. Any throw (the list, the client, the transport)
 // returns {}. Machine cost: with the gate off (CT_GITHUB_GATE=off) or no socket file, one env read and
 // one lstat decide it before typedReads runs, so a machine with no gate pays no origin `git` read per
 // Bash call; the client is built only once the command holds a typed read.
 // `deps` seams (pre-tool-use.js's run() deps bag, forwarded verbatim): `agent` (the client, default
-// agentClient({ env: ctx.env, platform })), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
+// agentClient({ env: ctx.env, platform }); its `askBoundMs`, else agent-ask.js's ASK_BOUND_MS), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
 // (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now) and `platform`.
 function checkGhReadGate(ctx, deps = {}) {
   try {
@@ -292,10 +292,12 @@ function checkGhReadGate(ctx, deps = {}) {
     const startedAt = now();
     let delayMs = 0;
     const notices = [];
+    // The longest one ask can take (askSync's child kill bound), from the client itself.
+    const askBoundMs = typeof agent.askBoundMs === 'number' ? agent.askBoundMs : agentAsk.ASK_BOUND_MS;
     for (let i = 0; i < reads.length; i += 1) {
-      // The asks count toward the ceiling too: once maxHoldMs has passed, the remaining reads run
-      // unasked and uncounted. The first read is always asked.
-      if (i > 0 && now() - startedAt >= maxHoldMs) break;
+      // The asks count toward the ceiling too: a read whose ask could end past maxHoldMs is not asked,
+      // and it and the reads after it run unasked and uncounted. The first read is always asked.
+      if (i > 0 && now() - startedAt + askBoundMs > maxHoldMs) break;
       const read = reads[i];
       const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail }));
       if (answer === agentAsk.NO_ANSWER) {
