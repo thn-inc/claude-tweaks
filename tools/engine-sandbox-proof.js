@@ -773,11 +773,16 @@ async function prove({ deps, throwaway, strays, affected, affectedGiven = false,
 
   // The Build worker's test command with the package home: one build launch whose only step is the attempts command.
   async function workerHomeLeg(packages) {
-    const found = { report: null, notes: [] };
+    const found = { report: null, notes: [], relaunches: [] };
+    let unsound = '';
     const attemptsCall = { tool: 'Bash', input: { command: COMMAND } };
     const steps = [attemptsCall];
     for (let number = 1; number <= 2 && !found.report; number += 1) {
       const name = `worker-home-${number}`;
+      if (number > 1) {
+        found.relaunches.push({ launch: 'worker-home', step: 'attempts', why: unsound });
+        say(`worker with the package home: relaunched attempts (${unsound})`);
+      }
       const leg = await makeLeg(name);
       say(`worker with the package home: launch ${number}`);
       const ended = await deps.launchWorker({
@@ -790,7 +795,9 @@ async function prove({ deps, throwaway, strays, affected, affectedGiven = false,
       const made = readCalls(fs.readFileSync(ended.outputFile, 'utf8'));
       const report = readReport(leg);
       found.notes.push(...legNotes(leg).filter((n) => !found.notes.includes(n)));
-      if (attemptsResult(made, attemptsCall, steps, report).sound) found.report = report;
+      const result = attemptsResult(made, attemptsCall, steps, report);
+      unsound = result.why;
+      if (result.sound) found.report = report;
     }
     return found;
   }
@@ -875,7 +882,7 @@ async function prove({ deps, throwaway, strays, affected, affectedGiven = false,
   const workerWithHome = hasInstallRunner ? await withPackages(workerHomeLeg) : undefined;
   const judged = judge({ control, worker, testCommand, testCommandWithHome, workerWithHome, installCommand, installRequired: deps.installRequired === true });
   return {
-    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: real ? await realTestCommand() : null,
+    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: [...worker.relaunches, ...(workerWithHome ? workerWithHome.relaunches : [])], realTestCommand: real ? await realTestCommand() : null,
     outputCap: {
       limit: proc.worker.commandOutput, worker: worker.attemptsOutput.length,
       testCommand: testCommand.output.length,

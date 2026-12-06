@@ -1414,6 +1414,33 @@ test('the worker leg with the package home is launched again once when its attem
   assert.equal(seen.closes, seen.opens);
 });
 
+test('the worker leg with the package home counts a report only with the result of the command that wrote it', async () => {
+  const other = (name, input) => ({ name, input, result: 'done', error: false });
+  const bad = {
+    'it wrote the report itself': (c) => [c, other('Write', { file_path: REPORT_FILE, content: '{}' })],
+    'the command was called twice': (c) => [c, c],
+  };
+  for (const [label, change] of Object.entries(bad)) {
+    // Unsound on both tries: two home launches, no report, the proof stops.
+    const r = rig({ worker: { call: (c, n, opts) => (opts.packages && isAttempts(c) ? change(c) : c) } });
+    fakeInstaller(r);
+    assert.equal(await run([], r.deps), 1, label);
+    assert.match(r.text(), /not proven: workerWithHome: no attempts report/, label);
+    assert.equal(r.launches.filter((l) => l.packages).length, 2, `${label}: launched once more`);
+
+    // Unsound on the first try only: the second try's report is the one used.
+    const once = rig({ worker: { call: (c, n, opts) => (opts.packages && opts.name.endsWith('-1') && isAttempts(c) ? change(c) : c) } });
+    fakeInstaller(once);
+    const out = outFile();
+    assert.equal(await run(['--out', out], once.deps), 0, `${label}: ${once.text()}`);
+    assert.equal(once.launches.filter((l) => l.packages).length, 2);
+    const written = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.deepEqual(written.relaunches.filter((x) => x.launch === 'worker-home'), [{ launch: 'worker-home', step: 'attempts', why: 'unsound report' }]);
+    assert.ok(once.lines.includes('worker with the package home: relaunched attempts (unsound report)'));
+    assert.equal(written.uses.workerWithHome.length, written.uses.testCommand.length);
+  }
+});
+
 test('the folder of the worker leg with the package home is closed when its launch throws', async () => {
   const r = rig();
   fakeInstaller(r);
