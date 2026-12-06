@@ -92,7 +92,7 @@ test('AC7.2: a set design-decision-remedy replaces the route for every file', ()
   assert.match(remedySection, /`remedyRoute\.invalid: true` reads as unset and logs the failure table's `SCANNED` line/);
   assert.match(decisionsLayer, /\| resolver \| `remedyRoute\.invalid: true` \| read as unset \| `SCANNED … design-decision-remedy invalid — neutral route` \|/);
   assert.match(decisionsLayer, /\| fallback \| needs the remedy route \| read it once: `node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/resolve-policy\.js" design-decision-remedy`/);
-  assert.match(decisionsLayer, /match the row's `Path` to a `parts\[\]\.path` by absolute path to take its `rel` and `role` \(in the fallback, `DESIGN\.md` is `design` and the sidecar is `sidecar`\)/);
+  assert.match(decisionsLayer, /match the row's `Path` to a part by its absolute `path` or its repo-relative `rel` to take its `rel` and `role` \(in the fallback, `DESIGN\.md` is `design` and the sidecar is `sidecar`\)/);
   assert.equal(composeRemedy('design/checkout.md', 'scoped', '/team:fix'), 'Remedy: record it in design/checkout.md — /team:fix');
 });
 

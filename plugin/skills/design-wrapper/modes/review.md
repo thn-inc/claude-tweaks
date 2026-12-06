@@ -287,10 +287,11 @@ this mode's other findings, never a path *to* the critic skill in place of its t
    row. Before you claim silence, search the decision files by the behaviour in plain words — what the
    element does, its size, colour, timing, motion — not only by class, selector or component name,
    and Grep the whole of any file sent as excerpts, not only its sent ranges. Report as
-   `Target: decisions`, with `Path:Line` naming the decision file whose scope fits the sub-topic, as
-   the brief lists it — a scoped file whose `covers:` matches every surface the sub-topic binds,
-   otherwise `DESIGN.md` (or `.impeccable/design.json` for a sidecar-held token) — and `Evidence`
-   citing the nearest line you found, or stating that a behaviour search found none."
+   `Target: decisions`, with `Path:Line` naming the decision file whose scope fits the sub-topic, by
+   the path the brief lists for it — a scoped file whose `covers:` matches every surface the sub-topic
+   binds, otherwise the DESIGN.md file the brief lists (or the `.impeccable/design.json` sidecar for a
+   sidecar-held token), never a bare `DESIGN.md` when the brief lists it at another path — and
+   `Evidence` citing the nearest line you found, or stating that a behaviour search found none."
 5. The status-line protocol and the findings template — this literal block:
 
 ```

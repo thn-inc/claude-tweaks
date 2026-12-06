@@ -16,12 +16,12 @@ It prints `CHANGED_LIST="<session tmp dir>/design-decisions-changed.txt"`. Write
 
 ## Output
 
-Exit 0 prints one JSON line:
+Exit 0 prints one JSON object, indented over many lines. An over-budget part's outline makes it as long as the layer is large; when the Bash tool saves a long output to a file instead of showing it, Read that file with offset/limit until the object is whole — never treat a saved output as a failure. It holds:
 
 - `root` — the resolved repository root.
 - `decisionsDir` — `{value, status, reason?, scanned, invalid}` for policy key `design-decisions-dir`. `status` is `unset`, `ok`, `missing`, `not-a-directory`, `outside-root`, `unreadable`, or `invalid` (a bad policy value — nothing scanned, never read as unset). Every `reason` reads `CODE: detail`.
 - `remedyRoute` — `{value, invalid}` for policy key `design-decision-remedy`.
-- `parts` — one entry per file to read: `role` (`design` for `DESIGN.md`, `sidecar` for `.impeccable/design.json`, `scoped` for a scoped decision file), `path` (absolute), `rel` (repo-relative), `bytes`, `lines`, `longestLine`, `delivery` (`full` or `excerpts`); a scoped part adds `covers` (its globs) and `matched` (the changed files they match); an `excerpts` part adds `excerpt: {frontmatter, sections, outline, longLines}` — 1-based inclusive line ranges for the frontmatter and for each section naming a changed file (by its repo path, or by its basename stem, case-insensitively — or, when that stem is a framework-generic name such as `+page` or `index`, or two characters or fewer, by its nearest directory that is not, skipping `(group)` and `[param]` segments), a section whose heading line itself names the file running through its subsections and one named only in its body text covering just its own lines, every heading with its range, and the line numbers over 2,000 characters inside those ranges.
+- `parts` — one entry per file to read: `role` (`design` for `DESIGN.md`, `sidecar` for `.impeccable/design.json`, `scoped` for a scoped decision file), `path` (absolute), `rel` (repo-relative), `bytes`, `lines`, `longestLine`, `delivery` (`full` or `excerpts`); a scoped part adds `covers` (its globs) and `matched` (the changed files they match); an `excerpts` part adds `excerpt: {frontmatter, sections, outline, longLines}` — 1-based inclusive line ranges for the frontmatter and for each section naming a changed file (by its repo path, or by its basename stem, case-insensitively — or, when that stem is a framework-generic name such as `+page` or `index`, or two characters or fewer, by its nearest directory that is not, skipping `(group)` and `[param]` segments), a section whose heading line itself names the file running through its subsections and one named only in its body text covering just its own lines, every heading with its range, and the line numbers over 2,000 characters inside those ranges. A file with no heading at all (the sidecar, or heading-less markdown) has an empty outline, and its sections are instead its whole length after the frontmatter in pages of at most 2,000 lines, each headed `no headings: lines {start}-{end}` with an empty `matchedBy`.
 - `uncovered` — scoped files whose `covers:` is missing or does not parse, each `{rel, reason}`.
 - `unreadable` — decision files that exist but could not be read, each `{role, rel, path, reason}`.
 - `changedOutsideRoot` — changed files outside `root`, matched against nothing.
@@ -56,17 +56,17 @@ One entry per part, in `parts` order, then one per `unreadable` entry, each with
 {path} — PARTIAL: this file is over the Read tool's single-read limit; what follows is an excerpt, not the whole file.
 Read these line ranges with Read's offset/limit: {start}-{end} (frontmatter), {start}-{end} ({heading}), …
 Outline (every heading with its lines): {heading} {start}-{end}; …
-Lines over 2,000 characters, which Read truncates: {N}, … — read each whole with Bash: sed -n '{N}p' "{path}" | cut -c1-20000, then cut -c20001-40000, and so on.
+Lines over 2,000 characters, which Read truncates: {N}, … — read each whole with Bash: sed -n '{N}p' '{path}' | cut -c1-20000, then cut -c20001-40000, and so on.
 Before claiming this file is silent on anything, Grep the whole file — the ranges above are not all of it.
 ```
 
-  Omit the long-lines line when `longLines` is empty, and the frontmatter range when `frontmatter` is null.
+  Omit the long-lines line when `longLines` is empty, and the frontmatter range when `frontmatter` is null. `{path}` in the `sed` command is single-quoted, with any `'` in it written `'\''`: a scoped file's name is the project's, and inside double quotes a `$(…)` or a backtick in it would run.
 - **Unreadable entry** (from `unreadable`, never in `parts`): `{path} exists but could not be read ({reason}) — make no claim that it is silent.`
 - **Fallback** (resolver failed): the two-file instructed read plus `Their size is unknown: Grep a file whole before claiming it is silent on anything.`
 
 ## Remedy line
 
-A critic `decisions` finding's remedy is `record it in {file} — {route}`; review mode Step 4 composes it into the finding's `remedy`, and Step 5.5 writes it as the staged item's `Remedy:` line. `{file}` is the finding's decision file, repo-relative, exactly as the resolver reported it (`rel`): match the row's `Path` to a `parts[].path` by absolute path to take its `rel` and `role` (in the fallback, `DESIGN.md` is `design` and the sidecar is `sidecar`). `{route}` is the resolver's `remedyRoute.value` (policy key `design-decision-remedy`) when it is a non-empty string; otherwise the neutral default for `{file}`'s role:
+A critic `decisions` finding's remedy is `record it in {file} — {route}`; review mode Step 4 composes it into the finding's `remedy`, and Step 5.5 writes it as the staged item's `Remedy:` line. `{file}` is the finding's decision file, repo-relative, exactly as the resolver reported it (`rel`): match the row's `Path` to a part by its absolute `path` or its repo-relative `rel` to take its `rel` and `role` (in the fallback, `DESIGN.md` is `design` and the sidecar is `sidecar`). `{route}` is the resolver's `remedyRoute.value` (policy key `design-decision-remedy`) when it is a non-empty string; otherwise the neutral default for `{file}`'s role:
 
 | `{file}`'s role | Neutral `{route}` |
 |---|---|

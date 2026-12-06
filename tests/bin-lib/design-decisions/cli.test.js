@@ -1,5 +1,5 @@
 // tests/bin-lib/design-decisions/cli.test.js — plugin/bin/design-decisions.js (#6749): the CLI that
-// reads the two policy keys and prints one JSON line describing the decisions layer for a changed-file list.
+// reads the two policy keys and prints one indented JSON object describing the decisions layer for a changed-file list.
 // Fixture-only: every root is a scratchDir, never this repo's live files (IL-80).
 'use strict';
 const { test } = require('node:test');
@@ -38,9 +38,8 @@ function listFile(root, lines) {
 
 function json(res) {
   assert.strictEqual(res.code, 0, res.stderr);
-  const lines = res.stdout.split('\n').filter(Boolean);
-  assert.strictEqual(lines.length, 1);
-  return JSON.parse(lines[0]);
+  assert.ok(res.stdout.endsWith('}\n'), 'stdout is one JSON object and a newline');
+  return JSON.parse(res.stdout);
 }
 
 test('AC1.1: with design-decisions-dir unset the output names exactly DESIGN.md and the sidecar', () => {
@@ -181,12 +180,32 @@ test('--help prints usage and exits 0', () => {
   assert.strictEqual(require(CLI).USAGE.startsWith('usage: design-decisions.js'), true);
 });
 
-test('spawnCli smoke: shebang, one JSON line on stdout, exit 0', () => {
+test('spawnCli smoke: shebang, one indented JSON object on stdout, exit 0', () => {
   assert.ok(readText(CLI).startsWith('#!/usr/bin/env node\n'));
   const { root, home } = project({ 'DESIGN.md': '# Design\n' });
   const list = listFile(root, ['a.txt']);
   const res = spawnCli(CLI, ['--root', root, '--changed-files', list], { env: { ...process.env, HOME: home, USERPROFILE: home } });
   assert.strictEqual(res.code, 0, res.stderr);
-  assert.strictEqual(res.stdout.split('\n').filter(Boolean).length, 1);
   assert.strictEqual(JSON.parse(res.stdout).parts[0].rel, 'DESIGN.md');
+});
+
+test('#6749 review: a large layer prints as short lines, so a saved output still pages through Read', () => {
+  // 600 headings over the byte budget: the outline alone runs past 30,000 characters.
+  const body = Array.from({ length: 600 }, (_, i) => `## Section ${i}\n${'x'.repeat(100)}\n`).join('');
+  const { root, home } = project({ 'DESIGN.md': `# Design\n${body}` });
+  const list = listFile(root, ['a.txt']);
+  const res = call(['--root', root, '--changed-files', list], { home });
+  const out = json(res);
+  assert.strictEqual(out.parts[0].delivery, 'excerpts');
+  assert.ok(res.stdout.length > 30000);
+  assert.ok(res.stdout.split('\n').every((l) => l.length <= 2000), 'no stdout line over Read\'s 2,000-character cap');
+});
+
+test('#6749 review: the injected homeDir finds a factory policy with HOME unset', () => {
+  const { root } = project({ 'DESIGN.md': '# Design\n' });
+  const home = scratchDir('design-decisions-home-');
+  write(home, '.claude-tweaks/factory-policy.yml', `design-decisions-dir: ${DECISIONS}\n`);
+  const list = listFile(root, ['a.txt']);
+  const res = runCliSync(CLI, ['--root', root, '--changed-files', list], { env: {}, deps: { homeDir: () => home } });
+  assert.strictEqual(json(res).decisionsDir.value, DECISIONS);
 });

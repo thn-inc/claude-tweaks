@@ -141,10 +141,12 @@ test('AC3.1: a 300 KB DESIGN.md is excerpts with frontmatter, every matching sec
 test('AC3.2: one 30 000-character line in a small file is excerpts and lists that line', () => {
   const text = [
     '# Design', '', '## Checkout', 'For src/checkout.svelte.', '', 'Long:', 'x'.repeat(30000), '',
-    '## Other', 'nothing', 'y'.repeat(30000),
+    '## Other', 'nothing',
   ].join('\n') + '\n';
   const root = makeRoot({ 'DESIGN.md': text });
   const [part] = dd.resolveDecisionsLayer({ root, changedFiles: ['src/checkout.svelte'], decisionsDir: null }).parts;
+  // Under the byte and line budgets, so the long line alone decides the delivery.
+  assert.ok(part.bytes <= dd.FULL_READ_MAX_BYTES && part.lines <= READ_LINE_CAP);
   assert.strictEqual(part.delivery, 'excerpts');
   assert.strictEqual(part.longestLine, 30000);
   assert.deepStrictEqual(part.excerpt.sections, [{ heading: 'Checkout', start: 3, end: 8, matchedBy: ['src/checkout.svelte'] }]);
@@ -593,4 +595,47 @@ test('M5: the decisions dir\'s own DESIGN.md is the design part, never an uncove
   assert.deepStrictEqual(layer.parts.map((p) => [p.role, p.rel]), [['design', 'docs/design/DESIGN.md'], ['scoped', 'docs/design/checkout.md']]);
   assert.deepStrictEqual(layer.uncovered, [{ rel: 'docs/design/README.md', reason: 'no frontmatter' }]);
   assert.deepStrictEqual(layer.decisionsDir, { value: 'docs/design', status: 'ok', scanned: 2 });
+});
+
+// ── #6749 review fixes
+
+test('covers: a blank or comment line inside a block list keeps every later glob', () => {
+  for (const between of ['  # more', '']) {
+    const content = `---\ncovers:\n  - src/a/**\n${between}\n  - src/b/**\ntitle: t\n---\n# D\n`;
+    assert.deepStrictEqual(dd.parseCovers(content), { status: 'ok', globs: ['src/a/**', 'src/b/**'] }, JSON.stringify(between));
+  }
+});
+
+test('covers: a ? or a root-anchored entry is refused, never kept as a glob that matches nothing', () => {
+  assert.strictEqual(dd.parseCovers(scoped('["src/a?.svelte"]')).status, 'unparseable');
+  assert.strictEqual(dd.parseCovers(scoped('["/src/a/**"]')).status, 'unparseable');
+  assert.strictEqual(dd.parseCovers(scoped('["./src/a/**"]')).status, 'unparseable');
+  // A `[param]` directory is a literal path segment, which globToRegExp matches: kept.
+  assert.deepStrictEqual(dd.parseCovers(scoped('["src/routes/[slug]/**"]')), { status: 'ok', globs: ['src/routes/[slug]/**'] });
+});
+
+test('covers: every refused form really is unmatchable under globToRegExp, so a grammar change fails here', () => {
+  const { globToRegExp } = require('../../../plugin/bin/lib/issues/blast-radius');
+  // Each refused glob beside the repo-relative path it was meant to match.
+  for (const [glob, meant] of [
+    ['src/{a,b}/**', 'src/a/x.svelte'],
+    ['src/a?.svelte', 'src/ab.svelte'],
+    ['/src/a/**', 'src/a/x.svelte'],
+    ['./src/a/**', 'src/a/x.svelte'],
+  ]) {
+    assert.strictEqual(globToRegExp(glob).test(meant), false, glob);
+  }
+});
+
+test('excerpts: a file with no heading (an over-budget sidecar) is sent whole as Read-sized pages', () => {
+  const json = `{${Array.from({ length: 3000 }, (_, i) => `\n  "k${i}": ${i},`).join('')}\n  "long": "${'z'.repeat(3000)}"\n}\n`;
+  const root = makeRoot({ '.impeccable/design.json': json });
+  const [part] = dd.resolveDecisionsLayer({ root, changedFiles: ['src/a.svelte'], decisionsDir: null }).parts;
+  assert.strictEqual(part.role, 'sidecar');
+  assert.strictEqual(part.delivery, 'excerpts');
+  assert.deepStrictEqual(part.excerpt.outline, []);
+  const { sections, longLines } = part.excerpt;
+  assert.deepStrictEqual(sections.map((s) => [s.start, s.end]), [[1, 2000], [2001, part.lines]]);
+  assert.ok(sections.every((s) => s.matchedBy.length === 0));
+  assert.deepStrictEqual(longLines, [3002]);
 });

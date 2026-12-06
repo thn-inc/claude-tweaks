@@ -59,6 +59,9 @@ function parseCovers(content) {
     entries = [];
     for (let i = keyIdx[0] + 1; i < fm.length; i += 1) {
       const item = fm[i].trimStart();
+      // A blank or `#` comment line is legal inside a YAML sequence: skipped, so it
+      // never ends the list early and silently drops the globs after it.
+      if (item === '' || item.startsWith('#')) continue;
       if (item !== '-' && !item.startsWith('- ') && !item.startsWith('-\t')) break;
       entries.push(item.slice(1).trim());
     }
@@ -105,11 +108,17 @@ function splitInline(inner) {
 // One entry -> { glob } or { reason }. An entry no glob could match is refused
 // rather than kept (#6749 final review I2): one that still starts or ends with a
 // quote once unquoted, one holding an unquoted YAML ` #` comment, and one using
-// `{`, `}` or `,` (a brace form globToRegExp has no grammar for). Kept, each
-// would match nothing and drop its file silently: neither matched nor uncovered.
+// `{`, `}`, `,` or `?` (globToRegExp, issues/blast-radius.js, has no brace
+// grammar and reads `?` as a literal), and one starting `/` or `./` (changed
+// files are matched as repo-relative paths, which never start that way). Kept,
+// each would match nothing and drop its file silently: neither matched nor
+// uncovered. tests/bin-lib/design-decisions/index.test.js pins each refused form
+// against globToRegExp, so a grammar change there fails here.
 const QUOTE_REASON = 'covers: an entry has an unclosed or stray quote';
 const COMMENT_REASON = 'covers: an entry holds a # comment, which covers: does not read';
 const BRACE_REASON = 'covers: an entry uses {, } or a comma, which covers: globs do not support';
+const QMARK_REASON = 'covers: an entry uses ?, which covers: globs read as a literal character';
+const ANCHOR_REASON = 'covers: an entry starts with / or ./ — covers: globs are repo-relative';
 
 function unquote(entry) {
   const q = entry[0];
@@ -125,6 +134,8 @@ function unquote(entry) {
     if (entry.endsWith('"') || entry.endsWith("'")) return { reason: QUOTE_REASON };
   }
   if (/[{},]/.test(glob)) return { reason: BRACE_REASON };
+  if (glob.includes('?')) return { reason: QMARK_REASON };
+  if (glob.startsWith('/') || glob.startsWith('./')) return { reason: ANCHOR_REASON };
   return { glob };
 }
 
@@ -198,6 +209,8 @@ function excerptOf(text, changedRel) {
   const rels = changedRel.filter((rel) => rel.trim() !== '');
   const { lines, count } = splitLines(text);
   const split = splitFrontmatterFence(text);
+  // splitFrontmatterFence returns the lines between the fences, so the range
+  // adds two: the opening `---` (line 1) and the closing one.
   const frontmatter = split ? [1, split.frontmatter.length + 2] : null;
   const fenced = fencedLineMask(lines);
 
@@ -244,6 +257,18 @@ function excerptOf(text, changedRel) {
     sections.push({ heading, start, end: byTitle ? subtreeEnd[i] : end, matchedBy });
   });
 
+  // A file with no heading at all — the JSON sidecar, or heading-less markdown —
+  // has no section to match, and an empty excerpt would tell the critic to read
+  // nothing (#6749 review). Its whole length after the frontmatter is sent
+  // instead, as Read-sized pages, with matchedBy empty: no section names a file.
+  if (outline.length === 0) {
+    const first = frontmatter ? frontmatter[1] + 1 : 1;
+    for (let start = first; start <= count; start += READ_LINE_CAP) {
+      const end = Math.min(count, start + READ_LINE_CAP - 1);
+      sections.push({ heading: `no headings: lines ${start}-${end}`, start, end, matchedBy: [] });
+    }
+  }
+
   const longLines = [];
   const ranges = [...(frontmatter ? [frontmatter] : []), ...sections.map((s) => [s.start, s.end])];
   for (const [start, end] of ranges) {
@@ -286,6 +311,9 @@ function resolveDecisionsLayer({ root, changedFiles, decisionsDir }, { fsImpl = 
     const entry = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (entry.trim() === '') continue;
     const abs = path.resolve(rootAbs, entry);
+    // Both spellings of the root: an absolute entry may carry the symlinked form
+    // (`/tmp/…`) or the real one (`/private/tmp/…`). Dropping either would send
+    // an in-root file to changedOutsideRoot, where it matches nothing.
     const base = [rootAbs, rootReal].find((r) => isAncestorOrSelf(r, abs));
     const rel = base === undefined ? '' : relativeDisplayId(base, abs);
     // The root itself is no file inside it, so it goes with the outside entries.

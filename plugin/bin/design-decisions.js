@@ -8,8 +8,11 @@
 // policy.yml) and the two policy keys. Zero runtime npm deps.
 //
 // Usage: design-decisions.js --changed-files <path> [--root <dir>]
-// Output: one stdout line, JSON.stringify({ root, decisionsDir, remedyRoute, parts,
-//   uncovered, unreadable, changedOutsideRoot, totals }) — the resolver's Layer plus
+// Output: one JSON object on stdout, indented over many lines — JSON.stringify({ root,
+//   decisionsDir, remedyRoute, parts, uncovered, unreadable, changedOutsideRoot, totals },
+//   null, 2). Indented, not one line: an over-budget part's outline makes the object as long
+//   as the layer is large, and when the Bash tool saves a long output to a file, Read can page
+//   short lines but truncates one long one at 2,000 characters. The resolver's Layer plus
 //   `root`, `decisionsDir.invalid` and `remedyRoute` ({ value, invalid }, the
 //   design-decision-remedy policy key). An invalid design-decisions-dir reports
 //   decisionsDir.status "invalid" (value null, with an `INVALID: …` reason) and scans nothing; it is never read
@@ -22,7 +25,7 @@
 //
 // Exit codes (the Payload-1/Invocation-2 family, per
 // .claude/skills/gh-api-module-pattern/cli-wrapper-contract.md, as wrap-up-engine.js):
-//   0  the line was printed
+//   0  the object was printed
 //   1  the invocation was well-formed but its payload was not: --root is not a
 //      directory, the --changed-files file cannot be read, or policy.yml exists
 //      but cannot be read
@@ -109,14 +112,19 @@ function run(argv, deps = realDeps) {
 
   let policy;
   try {
-    policy = resolvePolicyConfig({
+    // homeDir goes in as the function: the factory-policy lookup calls it, and falls back to
+    // env.HOME when handed anything else (policy-factory.js), as resolve-policy.js passes it.
+    const resolved = resolvePolicyConfig({
       git: () => root,
       readFile: readFileOrNull,
       keys: [DIR_KEY, REMEDY_KEY],
       cwd: root,
       env: deps.env,
-      homeDir: deps.homeDir(),
-    }).result;
+      homeDir: deps.homeDir,
+    });
+    policy = resolved.result;
+    // Newline-terminated lines (an unreadable factory policy file, say), as resolve-policy.js prints them.
+    for (const warning of resolved.factoryWarnings || []) deps.stderr(warning);
   } catch (err) {
     return fail(EXIT_PAYLOAD, `cannot read policy.yml: ${err.code || err.message}`);
   }
@@ -141,7 +149,7 @@ function run(argv, deps = realDeps) {
     unreadable: layer.unreadable,
     changedOutsideRoot: layer.changedOutsideRoot,
     totals: layer.totals,
-  })}\n`);
+  }, null, 2)}\n`);
   return EXIT_OK;
 }
 
