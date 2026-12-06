@@ -44,7 +44,12 @@
 //            command itself (Planning Decision 5 as the controller amended it): in a shell script
 //            at a command position outside a comment, in a JS or Python script inside a string
 //            argument of a process-start call; any other kind, or any doubt, is allowed. A nested
-//            `source`, `cd` or `exec` inside the script is not followed.
+//            `source`, `cd` or `exec` inside the script is not followed. A script call behind any
+//            prefix word commandWord reads past (`sudo`, `nohup`, `exec`, `time`, `env`, …) is left
+//            with nothing logged.
+// A `-c` text's own segments run where their own cwd is: a declared command there whose checkout is
+// unknown is left with `checkout-unknown`, and one in another checkout is matched against that
+// checkout's declaration and named as the worktree.
 // With routing off for the session, a shape either step would refuse is left as typed with
 // `routing-off` instead: the command or line a refusal prints would not be routed either.
 //
@@ -640,7 +645,7 @@ const SCRIPT_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'node', 'pytho
 const SCRIPT_EXT_RE = /\.(sh|bash|zsh|js|mjs|cjs|py)$/;
 const SCRIPT_EXT_KIND = Object.freeze({ sh: 'shell', bash: 'shell', zsh: 'shell', js: 'js', mjs: 'js', cjs: 'js', py: 'py' });
 const SHELL_POSITION_CHARS = new Set([';', '&', '|', '(', '{', '`']);
-const SHELL_POSITION_WORDS = new Set(['then', 'do', 'else']);
+const SHELL_POSITION_WORDS = new Set(['then', 'do', 'else', 'if', 'elif', 'while', 'until', '!', 'time']);
 const JS_PROCESS_CALLS = new Set(['execSync', 'exec', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
 const PY_PROCESS_CALLS = new Set(['subprocess.run', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.Popen', 'os.system']);
 const SCRIPT_MAX_BYTES = 262144;
@@ -737,37 +742,64 @@ function shellCText(t, at) {
   return null;
 }
 
-// The declared command a segment view starts from inside a wrapper: `{ wrapper, match, typed }`, or
-// null. `outer` is the wrapper already entered (the outermost one is the one named); with none, a
-// declared command at the view's own command position is no wrapped one (the route step's).
-function findWrapped(view, dir, commands, depth, outer, pathImpl) {
+// The checkout every visit of a `-c` text's segment runs in, or null when it is unknown.
+function visitsCheckout(seg, s) {
+  let root;
+  for (const visit of seg.visits) {
+    const r = cwdCheckout(visit.effCwd, s);
+    if (r === null || (root !== undefined && r !== root)) return null;
+    root = r;
+  }
+  return root === undefined ? null : root;
+}
+
+// The declared command a segment view starts from inside a wrapper: `{ wrapper, match, typed,
+// checkout }`, or null. `outer` is the wrapper already entered (the outermost one is the one named);
+// with none, a declared command at the view's own command position is no wrapped one (the route
+// step's). `ctx.checkout` is the checkout the view runs in (null: unknown) and `ctx.commands` the
+// declared commands matched there: that checkout's when it is known, else the enclosing ones, so a
+// match in an unknown cwd is still found and comes back with `checkout: null` (the step then leaves
+// it with checkout-unknown, a deny failing open).
+function findWrapped(view, dir, ctx, depth, outer, s) {
   const lead = commandWord(view.t, view.quoting, dir);
   if (lead.index < 0 || lead.index >= view.t.length) return null;
   const prefixes = view.t.slice(0, lead.index).filter(isPrefixWord).map(baseName);
   if (prefixes.some((name) => !WRAPPER_PREFIX_WORDS.has(name))) return null;
   const wrapper = outer || prefixes[0] || null;
   const { matchCommand } = require('../test-runs/declared');
-  const match = matchCommand(commands, view.t.slice(lead.index));
-  if (match) return wrapper ? { wrapper, match, typed: typedFrom(view, lead.index) } : null;
+  const match = matchCommand(ctx.commands, view.t.slice(lead.index));
+  if (match) return wrapper ? { wrapper, match, typed: typedFrom(view, lead.index), checkout: ctx.checkout } : null;
   const name = baseName(view.t[lead.index]);
   const from = typeof lead.dir === 'string' ? lead.dir : dir;
   let next = -1;
   if (TIMEOUT_WORDS.has(name)) next = skipTimeout(view.t, lead.index + 1);
   else if (name === 'xargs') next = skipXargs(view.t, lead.index + 1);
-  if (next >= 0) return next < view.t.length ? findWrapped(sliceView(view, next), from, commands, depth, wrapper || name, pathImpl) : null;
+  if (next >= 0) return next < view.t.length ? findWrapped(sliceView(view, next), from, ctx, depth, wrapper || name, s) : null;
   if (!SHELL_WORDS.has(name) || depth >= MAX_WRAPPER_DEPTH) return null;
   const text = shellCText(view.t, lead.index);
   if (text === null) return null;
   let walk;
   try {
-    walk = walkLine(text, from, pathImpl);
+    walk = walkLine(text, from, s.pathImpl);
   } catch {
     return null;
   }
-  for (const visit of walk.visits) {
-    if (visit.again) continue;
-    const hit = findWrapped(visit, visit.effCwd, commands, depth + 1, wrapper || `${name} -c`, pathImpl);
+  // Each of the text's own segments runs where its own cwd is, read as the outer line is: unknown
+  // inside an unknown context, past the walk's cwd cap, after a pushd, popd or globbing cd, or under
+  // cwds in two checkouts; a known checkout is matched against its own declaration.
+  let guessed = ctx.checkout === null || walk.lost;
+  for (const seg of groupSegments(walk.visits)) {
+    seg.read = readProgram(seg.visits[0]);
+    const checkout = guessed ? null : visitsCheckout(seg, s);
+    let commands = ctx.commands;
+    if (checkout !== null) {
+      const decl = checkoutOf(checkout, s);
+      commands = decl.status === 'declared' && Array.isArray(decl.commands) ? decl.commands : [];
+    }
+    const hit = findWrapped(seg.visits[0], seg.visits[0].effCwd, { checkout, commands }, depth + 1, wrapper || `${name} -c`, s);
     if (hit) return hit;
+    const program = seg.read && seg.read.program;
+    if (program === 'pushd' || program === 'popd' || (program === 'cd' && cdGlobs(seg))) guessed = true;
   }
   return null;
 }
@@ -877,7 +909,8 @@ function wholeRunAt(text, at, words) {
 }
 
 // Whether `at` (on the line starting at `ls`) is a shell command position: the line start, or after
-// `;`, `&`, `|`, `(`, `{` or a backtick (so `&&`, `||` and `$(` too), or after `then`, `do` or `else`,
+// `;`, `&`, `|`, `(`, `{` or a backtick (so `&&`, `||` and `$(` too), or after a word that leaves the
+// shell at a command position (`then`, `do`, `else`, `if`, `elif`, `while`, `until`, `!`, `time`),
 // with leading assignment words skipped. A run after `ct-test-run --` is at none of these.
 function shellCommandPosition(text, ls, at) {
   let j = at;
@@ -908,6 +941,8 @@ function shellRun(text, commands) {
     let commentLine = -1;
     let commentAt = -1;
     for (let at = text.indexOf(words[0]); at >= 0; at = text.indexOf(words[0], at + 1)) {
+      // Deliberately fails open: past the first `<<` nothing counts, so a here-string (`<<<`) or an
+      // arithmetic shift (`$(( 1 << 2 ))`) also stops the scan and a later run is allowed.
       if (heredoc >= 0 && at > heredoc) break;
       while (nextNl >= 0 && nextNl < at) {
         ls = nextNl + 1;
@@ -940,8 +975,10 @@ const isIdentChar = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (
 // unterminated string or comment, a newline in a one-line string).
 function callStringRun(text, commands, kind) {
   const py = kind === 'py';
-  const calls = []; // the paren depth each process-start call's argument list opened at
-  let depth = 0;
+  // One entry per open bracket: whether a string directly inside it is a process-start call's
+  // argument (the call's own parenthesis, or an array literal at that depth), so a string in a
+  // callback, an options object or a nested call inside the arguments does not count.
+  const brackets = [];
   let pending = false; // the last token was a process-start call's name
   const n = text.length;
   let i = 0;
@@ -965,7 +1002,7 @@ function callStringRun(text, commands, kind) {
         else if (!triple && c !== '`' && text[j] === '\n') return null;
         else j += 1;
       }
-      if (calls.length) {
+      if (brackets.length && brackets[brackets.length - 1]) {
         const run = shellRun(text.slice(i + open, j), commands);
         if (run !== null) return run;
       }
@@ -977,14 +1014,12 @@ function callStringRun(text, commands, kind) {
       const parts = text.slice(i, j).split('.');
       pending = py ? PY_PROCESS_CALLS.has(parts.slice(-2).join('.')) : JS_PROCESS_CALLS.has(parts[parts.length - 1]);
       i = j;
-    } else if (c === '(') {
-      depth += 1;
-      if (pending) calls.push(depth);
+    } else if (c === '(' || c === '[' || c === '{') {
+      brackets.push(c === '(' ? pending : c === '[' && brackets.length > 0 && brackets[brackets.length - 1]);
       pending = false;
       i += 1;
-    } else if (c === ')') {
-      if (calls.length && calls[calls.length - 1] === depth) calls.pop();
-      depth -= 1;
+    } else if (c === ')' || c === ']' || c === '}') {
+      brackets.pop();
       pending = false;
       i += 1;
     } else {
@@ -1095,18 +1130,18 @@ const STEPS = Object.freeze([
         prepareSegment(seg, s);
         if (seg.decl.status !== 'declared') continue;
         const visit = seg.visits[0];
-        const hit = findWrapped(visit, visit.effCwd, seg.decl.commands, 0, null, s.pathImpl);
+        const hit = findWrapped(visit, visit.effCwd, { checkout: seg.checkout, commands: seg.decl.commands }, 0, null, s);
         if (!hit) continue;
-        // A deny fails open: a wrapped command whose checkout is unknown is left, and logged.
-        if (seg.checkout === null) return result(s, { action: 'leave', reason: 'checkout-unknown', spelling: cut(hit.match.run) });
-        if (!found) found = { seg, hit };
+        // A deny fails open: a wrapped command whose checkout is unknown (the segment's, or a `-c`
+        // text's own) is left, and logged.
+        if (hit.checkout === null) return result(s, { action: 'leave', reason: 'checkout-unknown', spelling: cut(hit.match.run) });
+        if (!found) found = hit;
       }
       if (!found) return undefined;
-      const { seg, hit } = found;
-      const run = hit.match.run;
+      const run = found.match.run;
       // With routing off the printed command would not be routed either: left as typed, and logged.
-      if (routingOff(s)) return result(s, { action: 'leave', reason: 'routing-off', spelling: cut(run), worktree: seg.checkout });
-      return result(s, { action: 'refuse', reason: 'wrapper', spelling: cut(run), message: WRAPPER_TEXT(run, hit.wrapper, hit.typed), worktree: seg.checkout });
+      if (routingOff(s)) return result(s, { action: 'leave', reason: 'routing-off', spelling: cut(run), worktree: found.checkout });
+      return result(s, { action: 'refuse', reason: 'wrapper', spelling: cut(run), message: WRAPPER_TEXT(run, found.wrapper, found.typed), worktree: found.checkout });
     },
   }),
   Object.freeze({
@@ -1117,7 +1152,10 @@ const STEPS = Object.freeze([
         if (!seg.read) continue;
         prepareSegment(seg, s);
         if (seg.decl.status !== 'declared') continue;
-        // A declared command's or a runner's operand is a test file, not a script.
+        // A script behind a prefix word (`sudo`, `nohup`, `exec`, `time`, `env`, …) is left, as the
+        // wrapper step leaves a declared command there. A declared command's or a runner's operand
+        // is a test file, not a script.
+        if (seg.read.prefixed) continue;
         if (matchCommand(seg.decl.commands, seg.read.words) || runnerIndex(seg.read.words) >= 0) continue;
         const script = scriptOf(seg.visits[0], seg.read);
         const cwd = script && knownCwd(seg, s);

@@ -497,6 +497,35 @@ test('a wrapped declared command whose checkout is unknown is left with checkout
   }
 });
 
+test('a -c text\'s own cwd decides: an unknown one is left, a non-declaring checkout logs nothing, another declaring one is named', () => {
+  const fx = fixture();
+  fs.mkdirSync(path.join(fx.root, 'x'));
+  const plain = scratchDir('ct-test-route-plain-', { realpath: true });
+  const bare = fixture(null);
+  const other = fixture();
+  const unknown = [
+    'bash -c \'cd "$D" && npm test\'',
+    'timeout 60 sh -c \'pushd x; npm test\'',
+    'bash -c \'cd [s]ub && npm test\'',
+    `bash -c ${shellQuote(`cd ${plain} && npm test`)}`,
+    `bash -c ${shellQuote(`cd ${plain} && sh -c "npm test"`)}`,
+  ];
+  for (const typed of unknown) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'checkout-unknown', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
+  const none = run(fx, `bash -c ${shellQuote(`cd ${bare.root} && npm test`)}`);
+  assert.equal(none.action, 'leave');
+  assert.equal(none.reason, undefined);
+  const elsewhere = run(fx, `bash -c ${shellQuote(`cd ${path.join(other.root, 'sub')} && npm test`)}`);
+  assert.equal(elsewhere.action, 'refuse');
+  assert.equal(elsewhere.worktree, fs.realpathSync.native(other.root));
+  // The text's own cd within this checkout is still this checkout.
+  assert.equal(run(fx, 'bash -c \'cd sub && npm test\'').worktree, fs.realpathSync.native(fx.root));
+});
+
 // A folder outside every checkout holding the named files, and the path of each.
 function scriptDir(files) {
   const dir = scratchDir('ct-test-route-script-', { realpath: true });
@@ -606,6 +635,18 @@ test('a script through a symlink is judged where it really lies', () => {
   assert.equal(run(fx, `bash ${shellQuote(path.join(dir, 'in.sh'))}`).reason, undefined);
 });
 
+test('a script call behind a prefix word is left with nothing logged, as the wrapper step leaves a declared command there', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'npm test\n' });
+  const sh = shellQuote(path.join(dir, 's.sh'));
+  for (const typed of [`sudo bash ${sh}`, `nohup bash ${sh}`, `exec bash ${sh}`, `time bash ${sh}`, `env X=1 ${sh}`, `command bash ${sh}`]) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+  assert.equal(run(fx, `bash ${sh}`).reason, 'script');
+});
+
 test('a script call whose cwd is not known for certain is allowed with nothing logged', () => {
   const fx = fixture();
   const dir = scriptDir({ 's.sh': 'npm test\n' });
@@ -677,6 +718,8 @@ test('a shell script starts a declared command only at a command position, outsi
     ['xnpm test', false], ['echo npm-test', false], ['ct-test-run -- npm test', false], ['ct-test-run --   npm test', false],
     ['npm\ntest', false], ['npmtest', false], ['# run: npm test', false], ['  # npm test', false], ['echo hi # then npm test', false],
     ['cat <<EOF\nnpm test\nEOF', false], ['X=1 echo npm test', false], ['donpm test', false],
+    ['if npm test; then :; fi', true], ['if false; then :; elif npm test; then :; fi', true], ['while npm test; do :; done', true],
+    ['until npm test; do :; done', true], ['! npm test', true], ['time npm test', true],
   ]);
 });
 
@@ -696,6 +739,11 @@ test('a JavaScript script starts a declared command only in a process-start call
     ["execSync(cmd); const note = 'npm test';", false],
     ["spawnSync('npm', ['test']);", false],
     ["execSync('npm test", false],
+    // Only strings at the call's own argument depth (or in an array there) count.
+    ["exec(cmd, () => log('npm test failed'));", false],
+    ["exec(cmd, { env: { NOTE: 'npm test' } });", false],
+    ["execSync(fmt('npm test'));", false],
+    ["exec(cmd, (err) => { if (err) console.error('npm test failed'); });", false],
   ]);
 });
 
@@ -709,6 +757,8 @@ test('a Python script starts a declared command only in a subprocess or os.syste
     ["# subprocess.run('npm test')", false],
     ['"""Run npm test by hand."""', false],
     ["subprocess.run(['npm', 'test'])", false],
+    ["subprocess.run(cmd, env={'NOTE': 'npm test'})", false],
+    ["subprocess.run(fmt('npm test'), shell=True)", false],
     ["run('npm test')", false],
   ]);
 });
