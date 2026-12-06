@@ -20,7 +20,8 @@
 // its control is a scratch measurement of an outline grown by array spread (`outline = [...outline, e]`),
 // quadratic at about 274 ms for 10k entries and 2.2 s for 20k. Budgets sit at about 5× the linear time.
 //   4. section selection over 200,000 headings that all match, alternating `#` and `##` (final review
-//      I1: a matched heading's range runs through its subtree, and a matched descendant folds into it).
+//      I1: a heading matched by its own title runs through its subtree, and a matched descendant folds
+//      into it; every heading here matches by title, so the fold runs on each pair).
 //      Measured 2026-12-06: 120-240 ms. Its control is a scratch measurement of a fold that searches every
 //      earlier section for the one holding a heading, instead of only the last: 88 ms at 10k sections,
 //      294 ms at 20k and 1.4 s at 40k — quadratic, about 8.6 s at this case's 100k.

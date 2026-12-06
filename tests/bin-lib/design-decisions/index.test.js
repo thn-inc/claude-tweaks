@@ -392,6 +392,25 @@ test('longLines: only lines in the frontmatter or a matched section, ascending',
   assert.deepStrictEqual(dd.excerptOf(text, ['src/alpha.svelte']).longLines, [2, 7]);
 });
 
+// #6749 (re-review N1): a single top heading whose intro names the surface must not pull in the whole file —
+// only a heading whose own title names it brings its subsections.
+test('N1: a top heading matched only by its intro sends its own lines; the titled Checkout sends its subtree', () => {
+  const text = [
+    '# Design System: Acme', 'The storefront: checkout, cart and account pages.', '',
+    '## Colors', 'Blue primaries.',
+    '## Checkout', 'Payment form layout.',
+    '### Buttons', 'Large.',
+    '## Account', 'Plain.',
+  ].join('\n') + '\n';
+  const changed = 'src/routes/checkout/+page.svelte';
+  const ex = dd.excerptOf(text, [changed]);
+  assert.deepStrictEqual(ex.sections, [
+    { heading: 'Design System: Acme', start: 1, end: 3, matchedBy: [changed] },
+    { heading: 'Checkout', start: 6, end: 9, matchedBy: [changed] },
+  ]);
+  assert.ok(ex.sections.every((s) => !(s.start === 1 && s.end === 11)), 'the excerpt is not the whole file');
+});
+
 // #6749 (final review I1): a route file's stem is the framework's, not the surface's.
 function routeDesign() {
   return [
@@ -410,7 +429,7 @@ test('AC2 route path: a +page stem probes its directory, so Checkout and its But
   assert.strictEqual(part.delivery, 'excerpts');
   assert.deepStrictEqual(part.excerpt.sections, [{ heading: 'Checkout', start: 3, end: 6, matchedBy: [changed] }]);
   // Every generic stem form, and a multi-dot one, probes the same directory.
-  for (const rel of ['src/routes/checkout/+page.server.ts', 'app/checkout/page.tsx', 'pages/checkout/index.vue', 'src/routes/checkout/+layout.svelte']) {
+  for (const rel of ['src/routes/checkout/+page.server.ts', 'app/checkout/page.tsx', 'pages/checkout/index.vue', 'src/routes/checkout/+layout.svelte', 'app/checkout/_index.tsx']) {
     assert.deepStrictEqual(dd.excerptOf(routeDesign(), [rel]).sections.map((s) => s.heading), ['Checkout'], rel);
   }
 });
@@ -429,7 +448,7 @@ test('I1: a stem of two characters or fewer probes its directory; a three-charac
   assert.deepStrictEqual(dd.excerptOf(text, ['src/other/nav.svelte']).sections.map((s) => s.heading), ['Nav']);
 });
 
-test('I1: a matched heading pulls in its descendant sections; a matching descendant folds into it', () => {
+test('I1: a heading matched by its title pulls in its descendant sections; a matching descendant folds into it', () => {
   const text = [
     '# Top', 'intro',
     '## Checkout', 'checkout rules',
@@ -440,6 +459,8 @@ test('I1: a matched heading pulls in its descendant sections; a matching descend
   ].join('\n') + '\n';
   const ex = dd.excerptOf(text, ['src/checkout.svelte', 'src/links.svelte']);
   assert.deepStrictEqual(ex.sections, [{ heading: 'Checkout', start: 3, end: 10, matchedBy: ['src/checkout.svelte', 'src/links.svelte'] }]);
+  // A heading matched only by its body sends its own lines, never its subtree.
+  assert.deepStrictEqual(dd.excerptOf(text, ['src/intro.svelte']).sections, [{ heading: 'Top', start: 1, end: 2, matchedBy: ['src/intro.svelte'] }]);
   // A last section's subtree runs to the end of the file.
   assert.deepStrictEqual(dd.excerptOf(text, ['src/cart.svelte']).sections, [{ heading: 'Cart', start: 11, end: 12, matchedBy: ['src/cart.svelte'] }]);
 });

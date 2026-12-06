@@ -2465,6 +2465,10 @@ test('#6749: the interactive console offers no-record for a design-decision row 
   assert.ok(text.includes('so its entry is the record and nothing more is logged'), 'no second entry beside the CLI\'s');
   assert.ok(text.includes('With no `console.json` (a plain interactive run), log it yourself as the record: `log-decision.js'), 'the hand log is the no-console.json case only');
   assert.ok(!text.includes('the logged decision below is the record'), 'the pre-fix double-log wording is gone');
+  // Re-review N2: exit 3 has two causes; stderr decides whether a re-run is right.
+  assert.ok(text.includes('On `--set-item` exit 3 (a failed write), stderr says whether the rewrite landed: after `could not write {console.json}` nothing landed, so re-run it once'), 'a console.json write failure is re-run');
+  assert.ok(text.includes('after `rewritten …, but the decisions.md entry could not be written` the resolution stands — report it and never re-run `--set-item`'), 'a landed rewrite is never re-run');
+  assert.ok(!text.includes('exits 3 (the resolution landed, its log entry did not)'), 'the single-cause wording is gone');
 });
 
 test('#3488: resolveAll never auto-files an upstream-draft hand-off — it resolves pending', () => {

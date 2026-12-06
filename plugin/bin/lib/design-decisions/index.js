@@ -155,7 +155,7 @@ function hasBoundedStem(lowerText, stem) {
 // section that cited `+page.svelte`, and never Checkout).
 const GENERIC_NAMES = new Set([
   '+page', '+layout', '+server', '+error', 'page', 'layout', 'index', 'route', 'default', 'loading',
-  'error', 'template', '_app', '_layout', '_document', 'main', 'mod',
+  'error', 'template', '_app', '_layout', '_document', '_index', 'main', 'mod',
   'src', 'app', 'lib', 'routes', 'pages', 'components',
 ]);
 
@@ -183,7 +183,7 @@ function stemProbe(rel) {
 }
 
 // text, changed repo-relative POSIX paths -> the frontmatter range, the
-// sections naming a changed file (each running through its subsections), the
+// sections naming a changed file (through its subsections when its title names it), the
 // full heading outline, and the long lines a Read of those ranges would
 // truncate. Line numbers are 1-based, inclusive.
 function excerptOf(text, changedRel) {
@@ -213,25 +213,28 @@ function excerptOf(text, changedRel) {
     open.push(i);
   });
 
-  // A heading is matched by its own lines (heading to next heading); its range
-  // then runs through its subtree. A matched heading inside the last range sent
-  // is a descendant of it: subtrees nest or are disjoint. It folds into that
-  // range, adding its changed files, so no line is sent twice.
+  // A heading is matched by its own lines (heading to next heading). Only one
+  // whose title line itself names a changed file runs through its subtree; one
+  // matched by body text alone sends just its own lines, so a top `# Design
+  // System` whose intro names the surface never sends the whole file (#6749
+  // re-review N1). A matched heading inside the last range sent is a descendant
+  // of it (subtrees nest or are disjoint) and folds into it, adding its changed
+  // files, so no line is sent twice.
   const probes = rels.map((rel) => ({ rel, stem: stemProbe(rel) }));
+  const names = (text, lower) => ({ rel, stem }) => text.includes(rel) || (stem !== null && hasBoundedStem(lower, stem));
   const sections = [];
   outline.forEach(({ heading, start, end }, i) => {
     const body = lines.slice(start - 1, end).join('\n');
-    const lower = body.toLowerCase();
-    const matchedBy = probes
-      .filter(({ rel, stem }) => body.includes(rel) || (stem !== null && hasBoundedStem(lower, stem)))
-      .map(({ rel }) => rel);
+    const matchedBy = probes.filter(names(body, body.toLowerCase())).map(({ rel }) => rel);
     if (!matchedBy.length) return;
     const last = sections[sections.length - 1];
     if (last && start <= last.end) {
       for (const rel of matchedBy) if (!last.matchedBy.includes(rel)) last.matchedBy.push(rel);
-    } else {
-      sections.push({ heading, start, end: subtreeEnd[i], matchedBy });
+      return;
     }
+    const title = lines[start - 1];
+    const byTitle = probes.some(names(title, title.toLowerCase()));
+    sections.push({ heading, start, end: byTitle ? subtreeEnd[i] : end, matchedBy });
   });
 
   const longLines = [];
