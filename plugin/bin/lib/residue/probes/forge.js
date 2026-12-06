@@ -60,4 +60,23 @@ function probeForge({ scope, run, ownPr = null } = {}) {
   return { ran: true, reason: null, findings, ownPr: ownPrResult };
 }
 
-module.exports = { probeForge };
+// #4821: branch -> latest PR state (OPEN | CLOSED | MERGED), so the worktree probe can
+// keep live or never-landed work out of `remedy: auto`. Null when gh is unavailable
+// or its output is unreadable — the probe then keeps its PR-blind behavior. An OPEN PR
+// wins over any older one on the same branch.
+function readPrStates(run) {
+  const out = run(['gh', 'pr', 'list', '--state', 'all', '--json', 'headRefName,state', '--limit', '200']);
+  if (out === null) return null;
+  let prs;
+  try { prs = JSON.parse(out); } catch { return null; }
+  if (!Array.isArray(prs)) return null;
+  const map = new Map();
+  for (const pr of prs) {
+    if (!pr || typeof pr.headRefName !== 'string') continue;
+    if (map.get(pr.headRefName) === 'OPEN') continue;
+    map.set(pr.headRefName, pr.state);
+  }
+  return map;
+}
+
+module.exports = { probeForge, readPrStates };

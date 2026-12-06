@@ -53,7 +53,7 @@ const EXEMPT = new Set(['lib/repo-resolve.js', ENGINE_GH]);
 // Non-spawn `gh` literals the matcher flags, keyed file -> exact offender count. Each
 // count was settled by reading the line. A spawn site is never listed here.
 const ALLOWED = {
-  'lib/residue/probes/forge.js': { count: 1, reason: "an argv array (`['gh', 'pr', 'list', …]`) handed to residue.js's runner, which wraps a `gh` argv in ghOptions (`argv[0] === 'gh' ? ghOptions : …`)" },
+  'lib/residue/probes/forge.js': { count: 2, reason: "two argv arrays (`['gh', 'pr', 'list', …]`, in probeForge and readPrStates) handed to residue.js's runner, which wraps a `gh` argv in ghOptions (`argv[0] === 'gh' ? ghOptions : …`)" },
   'lib/reconcile/issue-list-cache.js': { count: 1, reason: "`recordSubprocess('gh', argv, ms)` records a finished call's duration for the reconcile timings; it spawns nothing" },
   'lib/compose-context/compose.js': { count: 1, reason: "`transport: ['gh', 'mcp']`, the allowed-values enum of a compose-context condition key" },
 };
