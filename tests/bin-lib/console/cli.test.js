@@ -791,6 +791,7 @@ test('#6749: --set-item dismissed with a reason other than no-record-needed exit
   assert.strictEqual(await run(SET_DISMISSED(fx.runDir, 'design-decision-3.md', 'other'), d), 5);
   assert.match(err(), /a dismissed rewrite takes only reason no-record-needed — nothing written/);
   assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'console.json'), 'utf8'), before);
+  assert.strictEqual(fs.readFileSync(path.join(fx.runDir, 'decisions.md'), 'utf8'), '');
 });
 
 test('--set-item whose decisions.md entry cannot be written exits 3 naming the landed rewrite (#4170)', async () => {

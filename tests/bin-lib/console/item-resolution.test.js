@@ -202,6 +202,22 @@ test('#6749: a dismissed rewrite takes only reason no-record-needed; any other r
   assert.strictEqual(fs.readFileSync(consolePath, 'utf8'), bytes);
 });
 
+test('#6749: the dismissed guards also refuse an already-dismissed item (no unchanged success for a refused call)', () => {
+  const other = consoleFile(DD({ id: 'sdd-ruling-1.md', resolution: 'dismissed' }));
+  const otherBytes = fs.readFileSync(other, 'utf8');
+  const a = dismiss(other, { id: 'sdd-ruling-1.md' });
+  assert.strictEqual(a.status, 'refused');
+  assert.match(a.why, /not a design-decision-\* item/);
+  assert.strictEqual(fs.readFileSync(other, 'utf8'), otherBytes);
+  const dd = consoleFile(DD({ resolution: 'dismissed' }));
+  const ddBytes = fs.readFileSync(dd, 'utf8');
+  const b = dismiss(dd, { reason: 'other' });
+  assert.strictEqual(b.status, 'refused');
+  assert.strictEqual(b.why, 'a dismissed rewrite takes only reason no-record-needed');
+  assert.strictEqual(fs.readFileSync(dd, 'utf8'), ddBytes);
+  assert.strictEqual(dismiss(dd).status, 'unchanged');
+});
+
 test('#6749: REWRITE_FROM, REWRITE_ONLY_IN and CARRY_REWRITE_FROM are unchanged; REWRITE_TARGETS adds dismissed', () => {
   assert.deepStrictEqual(REWRITE_FROM, { 'keep-staged': ['apply'], pending: ['approve'] });
   assert.deepStrictEqual(REWRITE_ONLY_IN, { pending: 'Reference repairs' });

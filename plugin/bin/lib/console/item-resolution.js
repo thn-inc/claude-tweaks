@@ -56,11 +56,12 @@ function rewriteItemResolution({ consolePath, id, resolution, reason, at }) {
     if (matches.length === 0) return { status: 'refused', why: `console.json holds no item ${id}` };
     if (matches.length > 1) return { status: 'refused', why: `console.json holds ${matches.length} items with id ${id}` };
     const item = matches[0];
-    if (item.resolution === resolution) return { status: 'unchanged', item };
+    // The dismissed guards run before the unchanged short-circuit: an already-dismissed item must not turn a refused call into a success.
     if (resolution === DISMISSED_RESOLUTION) {
       if (!id.startsWith(DISMISS_ID_PREFIX)) return { status: 'refused', why: `item ${id} is not a ${DISMISS_ID_PREFIX}* item, not rewritable to ${resolution} (only a ${DISMISS_ID_PREFIX}* item)` };
       if (reason !== DISMISS_REASON) return { status: 'refused', why: `a dismissed rewrite takes only reason ${DISMISS_REASON}` };
     }
+    if (item.resolution === resolution) return { status: 'unchanged', item };
     const allowed = resolution === CARRIED_RESOLUTION ? CARRY_REWRITE_FROM : resolution === DISMISSED_RESOLUTION ? DISMISS_REWRITE_FROM : REWRITE_FROM[resolution] || [];
     if (!allowed.includes(item.resolution)) return { status: 'refused', why: `item ${id} is ${item.resolution}, not rewritable to ${resolution} (only ${allowed.join('/') || 'nothing'} → ${resolution})` };
     const onlyIn = REWRITE_ONLY_IN[resolution];
