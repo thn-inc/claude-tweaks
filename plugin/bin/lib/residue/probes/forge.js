@@ -73,7 +73,8 @@ function readPrStates(run) {
   const map = new Map();
   for (const pr of prs) {
     if (!pr || typeof pr.headRefName !== 'string') continue;
-    if (map.get(pr.headRefName) === 'OPEN') continue;
+    // gh lists newest first: keep the first (newest) state seen; only OPEN overrides it.
+    if (map.has(pr.headRefName) && (pr.state !== 'OPEN' || map.get(pr.headRefName) === 'OPEN')) continue;
     map.set(pr.headRefName, pr.state);
   }
   return map;
