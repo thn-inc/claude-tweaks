@@ -443,6 +443,17 @@ test('proofRun kills the Docker client when its signal aborts and releases the s
   assert.deepStrictEqual(events.filter((e) => e === 'acquire' || e === 'release'), ['acquire', 'release']);
 });
 
+test('a state.json that turned unreadable during the proof is left alone', async () => {
+  const c = makeCase();
+  const written = '{"v":2}\n';
+  c.onProof = () => fs.writeFileSync(paths(c.sd).state, written);
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), 'test-container.js: state.json has a format this checkout does not know — nothing changed\n');
+  assert.strictEqual(c.bytes(), written);
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+  assert.strictEqual(fs.existsSync(paths(c.sd).lock), false);
+});
+
 // ---- fix round 1 ----
 
 test('a failing proof records an image removal that failed as still there, and the container removal as done', async () => {
