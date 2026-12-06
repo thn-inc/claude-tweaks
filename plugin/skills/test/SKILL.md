@@ -142,7 +142,7 @@ Run QA story validation only — types, lint, and tests are skipped.
 3. **Stories found:**
    a. Auto-detect the dev server URL using the shared procedure from `dev-url-detection.md` in `skills/_shared/` (or use `DEV_URL` from pipeline context).
    b. If no dev server is reachable and none can be started — stop and report: "QA validation failed — no dev server available."
-   c. Run the QA procedures from `qa-procedures.md` in this skill's directory (which references `qa-prompts.md` for Phase 3 dispatch and `qa-reporting.md` for Phases 4-5.5).
+   c. Run the QA procedures from `qa-procedures.md` in this skill's directory, following its orchestrator shell rule (#4990) (`qa-prompts.md`: Phase 3; `qa-reporting.md`: Phases 4-5.5).
    d. Pass through any QA-specific arguments: `tag=`, `story=`, `retry=`, `affected`, `journey=`, etc.
    e. **Journey filter:** When `journey={name}` is present, pass it to the QA procedures. This filters stories to only those with `journey: {name}` in their YAML — enabling journey-scoped test execution.
 
