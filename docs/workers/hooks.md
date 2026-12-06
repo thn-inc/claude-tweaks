@@ -6,7 +6,7 @@ A short version written for workers. The long document is the source; follow the
 
 ## One dispatcher
 
-- Every hook registration in `plugin/hooks/hooks.json` is `sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>`; `hooks.sh` finds `node` and runs `hooks.js <event>`. Do not add another entry point.
+- Every hook registration in `plugin/hooks/hooks.json` ends in `hooks.js <event>`: `session-start`, `session-end` and `pre-compact` through `sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>` (which finds `node`), every other event in exec form (`"command": "node"`, `"args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "<event>"]`). Do not add another entry point.
 - Put each event's logic in its own module in `plugin/bin/lib/hooks/`; `hooks.js` dispatches to it.
 - Register one unconditional handler per tool-use event for `Bash`; never per-pattern `if` entries.
 - A new Bash write shape or git action must be reachable through the prefilter's word set (`git-command.js`'s `GUARDED_PROGRAM_WORDS`) and needs its own line in `tests/hooks-bash-prefilter.test.js`'s corpus.

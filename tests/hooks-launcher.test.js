@@ -571,28 +571,29 @@ perShell('hooks.sh AC3.1 round trip: the path session-start saves is the one the
   assert.ok(ctx.includes(NODE_OFF_PATH_WARNING));
 });
 
-// #5392 Task 5: docs/hooks.md's Node launcher bullet and its sub-bullets.
+// #5392 Task 5 / #6700 Task 5: docs/hooks.md's Node launcher bullet and its sub-bullets.
 const { missingFactsOf, assertEachPatternGoesRed } = require('./helpers/conformance-asserts');
 
 const LAUNCHER_DOC_PATTERNS = [
-  [/`sh "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.sh" <event>`/, 'registration form'],
+  [/`sh "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.sh" <event>` for `session-start`, `session-end` and `pre-compact` only/, 'launcher registration scope'],
+  [/`"command": "node"` with `"args": \["\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.js", "<event>"\]` \(exec form\)/, 'exec-form registration'],
   [/`exec`s it on `hooks\.js <event>` with stdin passed through/, 'exec pass-through'],
   [/`command -v node`; the path saved in `~\/\.claude-tweaks\/node-path`/, 'resolution order'],
   [/`lts\/\*`, `node` or a partial version such as `22` is skipped/, 'nvm literal only'],
   [/replaced by `CLAUDE_TWEAKS_NODE_CANDIDATES`/, 'test seam'],
   [/writes `process\.execPath` to `~\/\.claude-tweaks\/node-path`/, 'saved path'],
-  [/reads stdin to EOF, always exits 0, and prints only fixed JSON literals/, 'no-node invariant'],
-  [/`session-start` and `user-prompt-submit` print one `hookSpecificOutput\.additionalContext`/, 'warn events'],
-  [/`pre-tool-use` prints a `permissionDecision: "deny"`/, 'deny event'],
-  [/The deny covers Bash, Edit, Write and NotebookEdit only, matched on the payload's `tool_name`/, 'deny tool scope'],
-  [/AskUserQuestion, Agent, Task and ExitWorktree get nothing/, 'silent tools'],
-  [/never parses `cwd` out of the stdin JSON/, 'process cwd'],
-  [/The accepted risk: after a `cd` into a different repository/, 'accepted cwd risk'],
+  [/exports `CLAUDE_TWEAKS_NODE_OFF_PATH=1` into that exec only/, 'off-PATH export'],
+  [/`session-start` adds one `additionalContext` warning/, 'off-PATH warning'],
+  [/reads stdin to EOF, always exits 0, and prints only a fixed JSON literal/, 'no-node invariant'],
+  [/`session-start` prints one `hookSpecificOutput\.additionalContext`/, 'warn event'],
   [/A hit that cannot run `hooks\.js`/, 'unrunnable hit'],
-  [/`session-end`, `pre-compact`, `post-tool-use`, `post-tool-use-failure` and `subagent-stop` print nothing/, 'silent events'],
+  [/Every other event prints nothing/, 'silent events'],
+  [/Git Bash is needed only for the three session events/, 'Windows session-only'],
   [/"`sh -c` on macOS and Linux, Git Bash on Windows, or PowerShell when Git Bash isn't installed"/, 'Windows shells'],
   [/code\.claude\.com\/docs\/en\/hooks\.md, "Exec form and shell form"/, 'Windows source'],
-  [/Under the PowerShell fallback there is no `sh`/, 'PowerShell consequence'],
+  [/Claude Code 2\.1\.139 is the minimum/, 'minimum version'],
+  [/On 2\.1\.138 the `args` field is ignored/, 'pre-args behavior'],
+  [/Source: `docs\/reference\/exec-form-hooks-probe\.md`/, 'probe source'],
 ];
 
 function launcherBulletOf(text) {
@@ -610,7 +611,7 @@ const assertLauncherFacts = (slice) => {
   assert.deepEqual(missing, [], `missing facts: ${missing.join(', ')}`);
 };
 
-test('hooks.sh AC11.1 + AC12.1: docs/hooks.md documents the launcher, the saved path, the no-node behavior per event and Windows', () => {
+test('hooks.sh AC3.1 AC11.1: docs/hooks.md documents the launcher, the exec-form events, the off-PATH warning and Windows', () => {
   const slice = launcherBulletOf(readText(HOOKS_DOC));
   assertLauncherFacts(slice);
   assertEachPatternGoesRed(slice, LAUNCHER_DOC_PATTERNS, missingFactsOf(LAUNCHER_DOC_PATTERNS));
@@ -625,4 +626,10 @@ test('hooks.sh AC11.1 move-out control: the Windows sentence counts only inside 
   const moved = lines.join('\n') + '\n' + windowsLine;
   assert.notEqual(moved, text);
   assert.throws(() => assertLauncherFacts(launcherBulletOf(moved)), /Windows shells/);
+});
+
+test('hooks.sh AC3.2: README\'s Dependencies table states the minimum Claude Code version', () => {
+  const rows = readText(path.join(ROOT, 'README.md')).split('\n').filter((l) => /^\|\s*Claude Code\b/.test(l));
+  assert.ok(rows.length > 0, 'README Dependencies table has no Claude Code row');
+  assert.ok(rows.some((r) => r.includes('2.1.139')), 'Claude Code row lacks 2.1.139');
 });
