@@ -248,8 +248,9 @@ async function run(argv, deps = {}) {
   } finally {
     if (built) {
       const rm = d.docker(['rmi', tag]);
-      // Silent only for a cut-off build whose image was never tagged: every other failed removal is printed.
-      const neverBuilt = rm.status !== 0 && stop.signal && buildCut && /No such image/i.test(rm.stderr || '');
+      // Silent only for a failed removal of a cut-off build's image that Docker says does not exist (buildCut is
+      // set only after a stop signal): every other failed removal is printed.
+      const neverBuilt = rm.status !== 0 && buildCut && /No such image/i.test(rm.stderr || '');
       if (!neverBuilt) say(rm.status === 0 ? `image      ${hash} removed` : `image      ${hash} could not be removed: ${oneLine(rm.stderr)}`);
     }
     if (lockPath) d.slot.releaseSlot(lockPath, d.pid, { waitLog });
