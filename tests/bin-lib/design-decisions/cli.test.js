@@ -136,7 +136,19 @@ test('exit 1: unreadable --changed-files; exit 1: --root not a directory; exit 1
   const badList = listFile(bad.root, ['a.txt']);
   const unreadable = call(['--root', bad.root, '--changed-files', badList], { home: bad.home });
   assert.strictEqual(unreadable.code, 1);
-  assert.match(unreadable.stderr, /policy/);
+  assert.match(unreadable.stderr, /cannot read policy\.yml: EISDIR/);
+});
+
+test('a throw from the resolver is a defect: it propagates, never exit 1 as a payload failure', () => {
+  const { root, home } = project({ 'DESIGN.md': '# Design\n' });
+  const list = listFile(root, ['a.txt']);
+  assert.throws(
+    () => runCliSync(CLI, ['--root', root, '--changed-files', list], {
+      env: { HOME: home },
+      deps: { homeDir: () => home, resolveLayer: () => { throw new Error('boom'); } },
+    }),
+    /boom/,
+  );
 });
 
 test('exit 2: unknown flag, trailing --root, no --changed-files, repeated flag', () => {

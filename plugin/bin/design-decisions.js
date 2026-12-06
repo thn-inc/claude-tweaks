@@ -28,6 +28,7 @@
 //      but cannot be read
 //   2  malformed invocation: an unknown flag, a value flag with no value or given
 //      twice, a missing --changed-files
+// A throw from the resolver is a defect, not a payload failure: it is not caught here.
 // Nothing is written to disk.
 'use strict';
 const fs = require('fs');
@@ -120,12 +121,10 @@ function run(argv, deps = realDeps) {
   const remedyEntry = policy[REMEDY_KEY];
   const dirInvalid = dirEntry.invalid === true;
 
-  let layer;
-  try {
-    layer = resolveDecisionsLayer({ root, changedFiles, decisionsDir: dirInvalid ? null : dirEntry.value });
-  } catch (err) {
-    return fail(EXIT_PAYLOAD, err.message);
-  }
+  // No try/catch: the resolver reports unreadable files in-band (`unreadable`), so an exception
+  // from it is a defect, not a payload failure. It propagates (an uncaught throw, exit 1 with a
+  // stack) rather than reading as a bad input file.
+  const layer = deps.resolveLayer({ root, changedFiles, decisionsDir: dirInvalid ? null : dirEntry.value });
 
   const decisionsDir = dirInvalid
     ? { ...layer.decisionsDir, status: 'invalid', invalid: true }
@@ -149,6 +148,7 @@ const realDeps = {
   cwd: () => process.cwd(),
   env: process.env,
   homeDir: () => os.homedir(),
+  resolveLayer: resolveDecisionsLayer,
 };
 
 module.exports = { run, realDeps, USAGE, EXIT_OK, EXIT_PAYLOAD, EXIT_INVOCATION };
