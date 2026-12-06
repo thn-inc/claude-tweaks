@@ -9,6 +9,7 @@ const { POLICY_KEYS, RENAMED_KEYS, auditPolicy, resolveValue, resolvePolicyKeys 
 const { readText } = require('./helpers/read-skill');
 const { runCliSync } = require('./helpers/run-cli');
 const { assertLastBump } = require('./helpers/last-bump');
+const { sectionOf } = require('./helpers/conformance-asserts');
 
 function tmpRepo() {
   return scratchDir('ct-policy-schema-');
@@ -43,9 +44,53 @@ test('POLICY_KEYS entries are unique', () => {
   assertLastBump(__filename);
   // Changes only with a recorded reason. Recompute by counting the merged list,
   // never by summing either side's delta (IL-99); history is `git log -L`.
-  // Last bump: 126 -> 127, #6395
-  assert.strictEqual(POLICY_KEYS.length, 127);
-  assert.strictEqual(new Set(POLICY_KEYS.map((k) => k.key)).size, 127);
+  // Last bump: 127 -> 129, #6749
+  assert.strictEqual(POLICY_KEYS.length, 129);
+  assert.strictEqual(new Set(POLICY_KEYS.map((k) => k.key)).size, 129);
+});
+
+const SHARED_DIR = path.join(__dirname, '..', 'plugin', 'skills', '_shared');
+const DD_KEYS = ['design-decisions-dir', 'design-decision-remedy'];
+test('AC12.1: design-decisions-dir and design-decision-remedy resolve null from the default when unset', () => {
+  const r = resolvePolicyKeys(DD_KEYS, { policyRaw: '' });
+  assert.deepStrictEqual(r['design-decisions-dir'], { value: null, source: 'default' });
+  assert.deepStrictEqual(r['design-decision-remedy'], { value: null, source: 'default' });
+});
+test('AC12.1: a set value resolves from policy, quotes stripped, spaces kept', () => {
+  const raw = 'design-decisions-dir: docs/design/decisions\ndesign-decision-remedy: "hand-edit per docs/design/README.md"\n';
+  const r = resolvePolicyKeys(DD_KEYS, { policyRaw: raw });
+  assert.deepStrictEqual(r['design-decisions-dir'], { value: 'docs/design/decisions', source: 'policy' });
+  assert.deepStrictEqual(r['design-decision-remedy'], { value: 'hand-edit per docs/design/README.md', source: 'policy' });
+});
+test('#6749: an unclosed quote and a blank quoted value are invalid, never a truncated value', () => {
+  for (const key of DD_KEYS) {
+    for (const bad of ['"hand-edit # x', '""']) {
+      const r = resolvePolicyKeys([key], { policyRaw: `${key}: ${bad}\n` });
+      assert.strictEqual(r[key].value, null, `${key}: ${bad}`);
+      assert.strictEqual(r[key].invalid, true, `${key}: ${bad}`);
+    }
+  }
+});
+test('#6749: both keys are policyOnly — a run config value never applies', () => {
+  const runConfigRaw = 'design-decisions-dir: from/run\ndesign-decision-remedy: from run\n';
+  const r = resolvePolicyKeys(DD_KEYS, { policyRaw: '', runConfigRaw });
+  assert.deepStrictEqual(r['design-decisions-dir'], { value: null, source: 'default' });
+  assert.deepStrictEqual(r['design-decision-remedy'], { value: null, source: 'default' });
+  for (const key of DD_KEYS) assert.strictEqual(POLICY_KEYS.find((k) => k.key === key).policyOnly, true);
+});
+test('#6749: Code-health focus verticals rows live in their sibling; policy-schema.md keeps key-only stubs', () => {
+  const index = readText(path.join(SHARED_DIR, 'policy-schema.md'));
+  const cases = [
+    ['## Code-health focus verticals', 'policy-schema-code-health-focus.md', ['experiment-flag-patterns', 'experiment-flag-exclude']],
+    ['## Design decisions', 'policy-schema-design-decisions.md', DD_KEYS],
+  ];
+  for (const [heading, sibling, keys] of cases) {
+    const stub = sectionOf(index, heading);
+    assert.ok(!stub.includes('| Canonical home |'), `${heading} stub holds no full table`);
+    assert.ok(stub.includes(sibling), `${heading} stub names ${sibling}`);
+    const full = readText(path.join(SHARED_DIR, sibling));
+    for (const key of keys) assert.ok(full.includes(`| \`${key}\` | \`policy.yml\` |`), `${sibling} holds the ${key} row`);
+  }
 });
 
 test('AC1.1, AC2.1: express-lane defaults on and a project opts out (#4025, #4591)', () => {
