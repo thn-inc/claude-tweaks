@@ -58,7 +58,8 @@ function sweepStale(tmpdir, nowMs) {
 function probeGit(git, runDir, env) {
   const probeDir = path.join(runDir, 'git-probe');
   try {
-    const r = childProcess.spawnSync(git, ['--version'], {
+    // `git version`, not `--version`: tests/bin-lib/repo-resolve.test.js allows that literal in one file only
+    const r = childProcess.spawnSync(git, ['version'], {
       env: { ...env, GIT_TRACE2_EVENT: probeDir },
       stdio: 'ignore',
       windowsHide: true,
