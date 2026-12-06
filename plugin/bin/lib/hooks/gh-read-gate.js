@@ -22,9 +22,9 @@
 // GH_DEBUG=api, the user's planning decision), not the URL's kind.
 //
 // typedReads is pure apart from repoKey's origin read: it never spawns gh and never touches the agent
-// socket (checkGhReadGate, below, is what asks the agent). The
-// repository modules load only once a segment is a gh read on the list. `env` is the hook context's
-// and is required (a hook-only helper; ctxLib.assertEnvObject).
+// socket (checkGhReadGate, below, is what asks the agent). The repository modules load only once a
+// segment is a gh read on the list. `env` is the hook context's and is required (a hook-only helper;
+// ctxLib.assertEnvObject).
 'use strict';
 const path = require('path');
 const ctxLib = require('./context');
@@ -118,8 +118,8 @@ function literalWord(raw, kinds) {
   return true;
 }
 
-// restUrl's base rule (gh-cache/conditional-get.js): api.github.com for github.com, else the GHES API root.
-const restBase = (host) => (host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`);
+// restUrl's base rule, one copy in gh-cache/conditional-get.js, required where it is used (the lazy-load posture).
+const restBase = (host) => require('../gh-cache/conditional-get').restBase(host);
 
 // `gh api …`: { url, api, detail } or null. `words` follow `api`; `literal(i)` says whether word i is a
 // single literal token; `key` is the resolved repository ({ host, owner, name }), `hostFor()` the base's host.
@@ -289,6 +289,10 @@ function checkGhReadGate(ctx, deps = {}) {
     const startedAt = now();
     const command = ctx && ctx.input && ctx.input.tool_input && ctx.input.tool_input.command;
     if (typeof command !== 'string' || !command) return {};
+    // A cheap text test before any require, lstat or segment walk: a command with no `gh` word cannot hold a typed
+    // read. A superset of typedReads (the prefilter's reading, quotes, backslashes and NULs dropped, case-folded),
+    // and a `$` or backtick lets the command through, since a program word can be built by expansion.
+    if (!/gh/i.test(command.replace(/\\\n/g, '').replace(/["'\\\0]/g, '')) && !/[$`]/.test(command)) return {};
     const env = ctx.env;
     const platform = deps.platform || process.platform;
     const homedir = typeof ctx.homeDir === 'function' ? ctx.homeDir : undefined;
@@ -321,15 +325,11 @@ function checkGhReadGate(ctx, deps = {}) {
     }
     if (!delayMs) return {};
     const holdMs = Math.max(0, Math.min(delayMs, maxHoldMs - (now() - startedAt)));
-    if (holdMs > 0) (deps.sleepSync || sleepSync)(holdMs);
+    if (holdMs > 0) (deps.sleepSync || require('../gh-cache/conditional-get').defaultSleepSync)(holdMs);
     return notices.length ? { notice: notices.join(' ') } : {};
   } catch {
     return {};
   }
-}
-
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 module.exports = { typedReads, checkGhReadGate, MAX_HOOK_HOLD_MS, TYPED_READS };

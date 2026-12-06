@@ -2673,6 +2673,8 @@ function run(ctx, deps = {}) {
     try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, deps) || {}; } catch { readGate = {}; }
     if (typeof readGate.deny === 'string') {
       const deny = denyResult(readGate.deny);
+      // Merged, not replaced: no gate decided (permissionDecision is unset), but out.json may still carry other
+      // top-level fields an earlier warn-tier check put there; the deny adds its own beside them.
       out = { ...out, ...deny, json: { ...(out.json || {}), ...deny.json } };
     } else if (typeof readGate.notice === 'string' && readGate.notice) {
       notes.push(readGate.notice);

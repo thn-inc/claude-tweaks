@@ -9,6 +9,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { wireFixture } = require('./gh-cache');
 
 // Whether the round-trip tests run on win32. False because the windows-latest runner's listen on the socket path was
 // refused (EACCES), so reach is unmeasured; see docs/hooks.md, "Measured: hook holds and socket reach".
@@ -63,7 +64,7 @@ async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) 
       if (verdict === 'close') { sock.destroy(); return; }
       if (verdict === 'garbage') { sock.write('not json\n'); return; }
       if (verdict.firstLine) { sock.write(JSON.stringify(verdict.firstLine) + '\n'); return; }
-      const ackLine = JSON.stringify({ acknowledged: true }) + '\n';
+      const ackLine = JSON.stringify(wireFixture().readAcknowledged) + '\n';
       if (verdict.oneWrite) { sock.write(ackLine + JSON.stringify(verdict.oneWrite) + '\n'); return; }
       sock.write(ackLine);
       if (verdict === 'ack-only') return;

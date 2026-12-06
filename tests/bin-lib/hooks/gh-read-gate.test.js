@@ -347,7 +347,7 @@ test('AC16.2: maxHoldMs 0 allows at once with the notice', () => {
   assert.deepEqual(sleeps, []);
 });
 
-test('Ruling 5: the time the asks took counts toward maxHoldMs, and a hold is never negative', () => {
+test('the time the asks took counts toward maxHoldMs, and a hold is never negative', () => {
   const clock = (times) => { const q = [...times]; return () => q.shift(); };
   const shortened = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50, now: clock([1000, 1030]) });
   assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), shortened.deps), { notice: SLOWED.notice });
@@ -367,7 +367,7 @@ function ceilingCase(elapsed) {
   return { agent, sleeps, result: checkGhReadGate(gateCtx('gh issue view 5 && gh pr view 6'), deps) };
 }
 
-test('Ruling 5: a read whose ask could end past the ceiling is not asked; the command runs and the hold fills the rest', () => {
+test('a read whose ask could end past the ceiling is not asked; the command runs and the hold fills the rest', () => {
   const elapsed = MAX_HOOK_HOLD_MS - ASK_BOUND_MS + 1;
   const { agent, sleeps, result } = ceilingCase(elapsed);
   assert.equal(agent.asks.length, 1, 'the second read was not asked');
@@ -375,14 +375,14 @@ test('Ruling 5: a read whose ask could end past the ceiling is not asked; the co
   assert.deepEqual(sleeps, [MAX_HOOK_HOLD_MS - elapsed]);
 });
 
-test('Ruling 5: at exactly maxHoldMs minus one ask\'s bound the next read is still asked', () => {
+test('at exactly maxHoldMs minus one ask\'s bound the next read is still asked', () => {
   const { agent, sleeps, result } = ceilingCase(MAX_HOOK_HOLD_MS - ASK_BOUND_MS);
   assert.equal(agent.asks.length, 2);
   assert.deepEqual(result, { deny: wire.readAnswerRefused.text });
   assert.deepEqual(sleeps, []);
 });
 
-test('Ruling 24: the clock starts at entry, so the socket check and the list count toward maxHoldMs', () => {
+test('the clock starts at entry, so the socket check and the list count toward maxHoldMs', () => {
   let t = 1000;
   const viaGateAbsent = gateDeps(fakeAgent([SLOWED]), { maxHoldMs: 50, now: () => t, gateAbsent: () => { t += 30; return false; } });
   assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), viaGateAbsent.deps), { notice: SLOWED.notice });
@@ -393,10 +393,10 @@ test('Ruling 24: the clock starts at entry, so the socket check and the list cou
   assert.deepEqual(viaList.sleeps, [5], 'the 45 ms the list took came off the hold');
 });
 
-// Minor 5: the socket path's home comes from the hook context (ctx.homeDir) when the env has no HOME, never from
+// The socket path's home comes from the hook context (ctx.homeDir) when the env has no HOME, never from
 // os.homedir(). The agent runs in a child process (askSync's spawnSync blocks this one) at {home}/.config/cc;
 // this process's own HOME points at an empty dir, so a fallback to os.homedir() finds no socket and allows.
-test('Minor 5: with HOME unset, the gate finds the agent under ctx.homeDir', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
+test('with HOME unset, the gate finds the agent under ctx.homeDir', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
   const home = agentTempDir();
   const agent = await startAgentProcess({ dir: path.join(home, '.config'), verdict: { ack: true, answer: wire.readAnswerRefused } });
   t.after(async () => { await agent.close(); require('node:fs').rmSync(home, { recursive: true, force: true }); });
@@ -455,7 +455,7 @@ test('A Bash command with no typed read never builds the agent', () => {
   assert.equal(seen.agent, 0);
 });
 
-test('Ruling 20: with the gate off or no socket file, typedReads is not called and the agent is not built', () => {
+test('with the gate off or no socket file, typedReads is not called and the agent is not built', () => {
   const off = watchedDeps({});
   assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5', { env: { ...ENV, CT_GITHUB_GATE: 'off' } }), off.deps), {});
   assert.deepEqual(off.seen, { agent: 0, typedReads: 0 });
@@ -465,6 +465,22 @@ test('Ruling 20: with the gate off or no socket file, typedReads is not called a
   delete env.CT_GITHUB_GATE;
   assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5', { env }), noSocket.deps), {});
   assert.deepEqual(noSocket.seen, { agent: 0, typedReads: 0 });
+});
+
+test('a command with no gh word returns {} before the socket check, the list and the agent', () => {
+  let absentChecks = 0;
+  const gone = watchedDeps({ gateAbsent: () => { absentChecks += 1; return false; } });
+  for (const command of ['git status', 'rm -rf build && mkdir out', 'echo hi > notes.txt']) {
+    assert.deepEqual(checkGhReadGate(gateCtx(command), gone.deps), {}, command);
+  }
+  assert.deepEqual(gone.seen, { agent: 0, typedReads: 0 });
+  assert.equal(absentChecks, 0);
+  // Every spelling the prefilter reads as a gh word still reaches the list.
+  const through = watchedDeps({ gateAbsent: () => false });
+  for (const command of ['GH issue view 5', '"g"h issue view 5', '/usr/bin/gh.exe issue view 5', 'G=g; ${G}h issue view 5']) {
+    checkGhReadGate(gateCtx(command), through.deps);
+  }
+  assert.equal(through.seen.typedReads, 4);
 });
 
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });

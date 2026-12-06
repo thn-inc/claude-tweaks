@@ -152,6 +152,25 @@ test('askSync forwards its ackMs/answerMs to the child, and derives the kill bou
   assert.equal(seen.opts.timeout, 2000 + 50 + 700);
 });
 
+test('askSync kills its child at the smaller of the caller\'s timeoutMs and the ask bound; none left spawns nothing', () => {
+  const timeouts = [];
+  const client = stubClient((cmd, args, opts) => { timeouts.push(opts.timeout); return { stdout: '"NO_GATE"\n' }; });
+  client.askSync(wire.readAsk, { timeoutMs: 1500 });
+  client.askSync(wire.readAsk, { timeoutMs: 60000 });
+  client.askSync(wire.readAsk, { timeoutMs: Infinity });
+  client.askSync(wire.readAsk, {});
+  assert.deepEqual(timeouts, [1500, 7200, 7200, 7200]);
+  for (const timeoutMs of [0, -5]) {
+    const never = stubClient(() => { throw new Error('must not spawn'); });
+    assert.equal(never.askSync(wire.readAsk, { timeoutMs }), A.NO_GATE, String(timeoutMs));
+  }
+});
+
+test('a transport whose ask throws synchronously resolves NO_ANSWER', async () => {
+  const t = { ask() { throw new Error('connect threw'); }, report: () => Promise.resolve() };
+  assert.equal(await A.askAgent(wire.readAsk, { transport: t, timer: () => never }), A.NO_ANSWER);
+});
+
 test('askSync returns NO_GATE without spawning when the socket file is missing or the gate is off', () => {
   const spawnSyncStub = () => { throw new Error('must not spawn'); };
   const missing = A.agentClient({ env: ENV, platform: 'linux', spawnSync: spawnSyncStub, lstatType: (p) => { assert.equal(p, socketPath({ env: ENV, platform: 'linux' })); return { type: 'missing' }; } });
@@ -235,7 +254,7 @@ async function startNeverClosing(t) {
   return { env: { XDG_CONFIG_HOME: dir }, received };
 }
 
-test('Ruling 9: a report to a never-closing agent resolves within the bound', rt, async (t) => {
+test('a report to a never-closing agent resolves within the bound', rt, async (t) => {
   const agent = await startNeverClosing(t);
   const transport = defaultTransport({ env: agent.env, platform: process.platform });
   // A recording timer: the report waits on it alone (the agent never closes), so firing it is what
@@ -274,13 +293,14 @@ test('the child honours --answer-ms (and falls back to the default on a non-nume
 
 // The --report child forwards --answer-ms to reportDirectRead, and numericFlag drops a negative value. The agent
 // never closes, so the report waits out its bound: with --answer-ms 50 the child exits by itself; with -1 (rejected,
-// so the 5 s default applies) or without the forwarding, the 2 s killer ends it. An outcome bounded by the killer,
+// so the 5 s default applies) or without the forwarding, the 4 s killer ends it. An outcome bounded by the killer,
 // not a timing assertion. The fake agent lives in this process, so the child is spawned asynchronously.
 test('the --report child honours --answer-ms and rejects a negative one', rt, async (t) => {
   const agent = await startNeverClosing(t);
   const run = (argv) => new Promise((resolve) => {
     const c = spawn(process.execPath, [CHILD, '--report', ...argv], { env: { ...process.env, ...agent.env, CT_GITHUB_GATE: '' }, windowsHide: true });
-    const killer = setTimeout(() => c.kill('SIGKILL'), 2000);
+    // 4 s: room for a loaded machine's Node startup, yet below the 5 s default the -1 case must hit.
+    const killer = setTimeout(() => c.kill('SIGKILL'), 4000);
     c.on('close', (status, signal) => { clearTimeout(killer); resolve({ status, signal }); });
     c.stdin.end(JSON.stringify(wire.directReadReport));
   });
@@ -288,7 +308,7 @@ test('the --report child honours --answer-ms and rejects a negative one', rt, as
   assert.equal((await run(['--answer-ms', '-1'])).signal, 'SIGKILL', 'a negative --answer-ms falls back to the 5 s default');
 });
 
-test('Ruling 9: the --report child exits 0 within the bound although the agent never closes', rt, async (t) => {
+test('the --report child exits 0 within the bound although the agent never closes', rt, async (t) => {
   const agent = await startNeverClosing(t);
   // The child's bound is the 5 s default. The fake agent lives in this process, so the child is spawned
   // asynchronously (a spawnSync would block the agent from ever reading); it must exit by itself.

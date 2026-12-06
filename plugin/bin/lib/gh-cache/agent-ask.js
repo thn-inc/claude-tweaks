@@ -13,6 +13,10 @@ const { lstatType: realLstatType } = require('../path-guard');
 
 const NO_GATE = 'NO_GATE';
 const NO_ANSWER = 'NO_ANSWER';
+// The bounds' basis: ACK_MS is the wire's 200 ms acknowledgement window; the agent answers within 3 s, so
+// ANSWER_MS 5 s leaves a margin; askBound is the spec's "2 000 ms plus ackMs plus answerMs" child kill bound
+// (the 2 000 ms is startup slack for a Node cold start). gh-read-gate.js budgets each typed read against
+// askBound under MAX_HOOK_HOLD_MS.
 const ACK_MS = 200;
 const ANSWER_MS = 5000;
 // askSync's worst case: its child is killed this long after the spawn (startup slack plus both waits).
@@ -129,14 +133,18 @@ function agentClient({
       // The async ask runs its timeouts on `timer`; the sync child keeps its own clock.
       return askAgent(ask, { transport: resolveTransport(), ackMs, answerMs, timer });
     },
-    askSync(ask) {
+    // `timeoutMs` (optional) is the caller's time left: the child is killed at the smaller of it and askBoundMs. With
+    // none left (<= 0) no ask is made and the answer is NO_GATE, so no report claims a silent agent.
+    askSync(ask, { timeoutMs } = {}) {
       if (noGate()) return NO_GATE;
+      const bound = typeof timeoutMs === 'number' && !Number.isNaN(timeoutMs) ? Math.min(askBoundMs, timeoutMs) : askBoundMs;
+      if (bound <= 0) return NO_GATE;
       let res;
       try {
         res = spawnSync(execPath, [CHILD, ...boundsArgv], {
           input: JSON.stringify(ask),
           encoding: 'utf8',
-          timeout: askBoundMs,
+          timeout: bound,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
           env: childEnv(),

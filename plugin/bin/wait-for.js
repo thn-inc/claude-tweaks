@@ -35,7 +35,8 @@ function boundedSleepSync(ms) {
 
 // The getter a --run read uses: a conditional getter whose slowed wait is bounded by the read's deadline.
 function ciGetter(options) {
-  return conditionalGetter({ ...options, sleepSync: boundedSleepSync });
+  // The sync ask is bounded by the read's time left too, so a silent agent cannot push a poll past its deadline.
+  return conditionalGetter({ ...options, sleepSync: boundedSleepSync, askTimeoutMs: () => readClock.deadline - readClock.now() });
 }
 
 // One conditional getter per working directory: its repository key spawns git, and every poll of a

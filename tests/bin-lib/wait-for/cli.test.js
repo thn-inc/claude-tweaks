@@ -679,6 +679,27 @@ test('AC9.2 (wait-for): a slowed agent answer\'s wait is clamped to the read\'s 
   assert.deepEqual(roomy.result, { status: 'queued', conclusion: null });
 });
 
+test('a --run read bounds the sync agent ask by the read\'s remaining time', () => {
+  const cp = require('child_process');
+  const real = cp.execFileSync;
+  const key = require.resolve('../../../plugin/bin/wait-for.js');
+  const saved = require.cache[key];
+  let t = 1000;
+  const bounds = [];
+  try {
+    cp.execFileSync = () => 'HTTP/2.0 200 OK\r\nEtag: W/"q"\r\n\r\n{"status":"queued","conclusion":null}';
+    delete require.cache[key];
+    const { realDeps, ciGetter } = require(key);
+    const agent = { askSync: (_ask, opts) => { bounds.push(opts && opts.timeoutMs); return 'NO_GATE'; }, reportDetached: () => {} };
+    const ghCache = ciGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-askbound-'), agent, stderr: () => {} });
+    realDeps.runner({ run: 7 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 8000, ghCache, now: () => t, sleepSync: () => {} });
+  } finally {
+    cp.execFileSync = real;
+    if (saved) require.cache[key] = saved; else delete require.cache[key];
+  }
+  assert.deepEqual(bounds, [8000], 'the ask gets the 8000 ms the read has left');
+});
+
 // Calls realDeps.runner with a cache-enabled getter and a scripted gh: each answer is a string (a 2xx -i
 // response) or an Error (a 304 arrives as a thrown error carrying stdout).
 function pollRun(getter, answers, seen) {

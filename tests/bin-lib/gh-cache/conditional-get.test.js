@@ -572,6 +572,50 @@ test('AC5.4: a failed connect reads as NO_GATE: run is called and no report is s
   assert.equal(reports.length, 0);
 });
 
+test('a transport whose ask throws synchronously reads as NO_ANSWER: run is called and the directReadReport is sent', async () => {
+  const { agent, reports } = asyncAgent(() => { throw new Error('connect threw'); });
+  const { g } = agentGetter(agent);
+  const { run, calls } = fakeRun([issueOk]);
+  assert.equal(await g.getAsync(ISSUE, run), '{"n":1}');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(reports, [{ ...W.directReadReport, url: ISSUE_URL, session: '' }]);
+});
+
+test('askTimeoutMs (a number or a function of the time left) is passed to the sync ask only; none passes no bound', async () => {
+  const seen = [];
+  const agent = { askSync: (ask, opts) => { seen.push(opts); return 'NO_GATE'; }, ask: async (ask, opts) => { seen.push(opts); return 'NO_GATE'; }, reportDetached() {} };
+  const anyRun = () => ok('W/"i"', '{"n":1}');
+  const run = anyRun;
+  const none = agentGetter(agent).g;
+  none.get(ISSUE, anyRun);
+  assert.deepEqual(seen, [undefined]);
+  seen.length = 0;
+  agentGetter(agent, { askTimeoutMs: 1234 }).g.get(ISSUE, anyRun);
+  let left = 900;
+  const fn = agentGetter(agent, { askTimeoutMs: () => left }).g;
+  fn.get(ISSUE, anyRun);
+  left = 40;
+  fn.get(ISSUE, anyRun);
+  await fn.getAsync(ISSUE, run).catch(() => {});
+  assert.deepEqual(seen, [{ timeoutMs: 1234 }, { timeoutMs: 900 }, { timeoutMs: 40 }, undefined], 'the async ask is never bounded');
+});
+
+test('a sync read with no time left makes no ask and sends no report: run is called', () => {
+  let spawned = 0;
+  const reports = [];
+  const client = agentClient({
+    env: {}, lstatType: () => 'socket',
+    spawnSync: () => { spawned += 1; return { stdout: '"NO_ANSWER"\n' }; },
+    spawn: () => { reports.push('spawned'); return { on() {}, unref() {}, stdin: { on() {}, end() {} } }; },
+  });
+  const { g } = agentGetter(client, { askTimeoutMs: () => 0 });
+  const { run, calls } = fakeRun([issueOk]);
+  assert.equal(g.get(ISSUE, run), '{"n":1}');
+  assert.equal(spawned, 0);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(reports, []);
+});
+
 test('AC6.1: the cases of AC1-AC5 hold for the sync get with a stub child', () => {
   const cases = [
     { name: 'hub 2xx', answer: W.readAnswerHub, value: W.readAnswerHub.body, runs: 0, reports: 0, waits: [] },

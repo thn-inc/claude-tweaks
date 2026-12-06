@@ -52,6 +52,8 @@ const { cacheDir, readEntry, writeEntry, touchEntry, repoKey } = require('./stor
 const { agentClient, buildAsk, isAnswer, NO_GATE } = require('./agent-ask');
 
 const REFUSED_CODE = 'GITHUB_READ_REFUSED';
+// The spec's per-process total for scripted reads' slowed waits. It does not apply to typed reads, which the
+// hook caps per command at MAX_HOOK_HOLD_MS (60 000 ms, gh-read-gate.js).
 const WAIT_TOTAL_MS = 120000;
 
 // Per-process state shared by every getter's get and getAsync: the total slowed wait so far, and
@@ -176,10 +178,14 @@ function validEntry(entry) {
   return entry && typeof entry.etag === 'string' && entry.etag && typeof entry.body === 'string' ? entry : null;
 }
 
+// The REST base for a host: api.github.com for github.com, else the GHES API root.
+function restBase(host) {
+  return host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
+}
+
 function restUrl(key, expandedPath) {
   const [host] = key.split('/');
-  const base = host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
-  return `${base}/${expandedPath.replace(/^\/+/, '')}`;
+  return `${restBase(host)}/${expandedPath.replace(/^\/+/, '')}`;
 }
 
 function defaultSleepSync(ms) {
@@ -192,6 +198,7 @@ function defaultSleep(ms) {
 
 function conditionalGetter({
   cwd, env, repo, dir, source = null, now = Date.now, agent, sleepSync = defaultSleepSync, sleep = defaultSleep, session,
+  askTimeoutMs,
   stderr = (text) => process.stderr.write(text),
 } = {}) {
   // `agent: false` (or null) never asks; omitted, the machine's agent is asked through the default client.
@@ -281,7 +288,11 @@ function conditionalGetter({
       } catch { /* fall through */ }
     } else if (gate) {
       let result;
-      try { result = gate.askSync(askFor(req, fresh)); } catch { result = undefined; }
+      try {
+        // The sync ask is bounded by the caller's time left (askTimeoutMs, a number or a function of it).
+        const left = typeof askTimeoutMs === 'function' ? askTimeoutMs() : askTimeoutMs;
+        result = typeof left === 'number' ? gate.askSync(askFor(req, fresh), { timeoutMs: left }) : gate.askSync(askFor(req, fresh));
+      } catch { result = undefined; }
       next = decide(result);
       if (next.hub) return hubBody(next.hub, apiPath);
       if (next.refuse) throw refusedError(next.refuse);
@@ -351,5 +362,5 @@ function conditionalGetter({
 
 module.exports = {
   REFUSED_CODE, WAIT_TOTAL_MS, isCacheablePath, isNotModified, tolerateNotModified, splitResponse, conditionalGetter, _resetWaitTotal,
-  defaultSleepSync,
+  defaultSleepSync, restBase,
 };

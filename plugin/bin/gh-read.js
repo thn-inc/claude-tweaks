@@ -114,6 +114,8 @@ async function run(argv, overrides = {}) {
     const getter = deps.getter || conditionalGetter({ cwd: deps.cwd(), env: deps.env, ...(o.repo ? { repo: o.repo } : {}) });
     const apiPath = `${repoBase(o.repo)}/${o.kind === 'pr' ? 'pulls' : 'issues'}/${o.number}`;
     const detailed = await getter.getDetailed(apiPath, runGh, { fresh: o.fresh });
+    // Replays the body getDetailed already returned through readPullRest/readIssueRest's getter seam, so the read
+    // asks the agent once and is never fetched or counted twice.
     const adapter = { get: () => detailed.body };
     const args = { getter: adapter, run: runGh, repo: o.repo === null ? undefined : o.repo, fresh: o.fresh };
     const values = o.kind === 'pr' ? readPullRest({ ...args, pr: o.number }) : readIssueRest({ ...args, issue: o.number });
