@@ -1372,10 +1372,14 @@ test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false o
 
   const { main, runDir } = fixture({ pr: { number: 7 } });
   // The default getter keys the cache on the checkout's origin; the fake .git has none, so give it one.
+  // cleanGitEnv: an inherited GIT_DIR/GIT_WORK_TREE would init and add the remote to another repository.
   const { execFileSync } = require('child_process');
+  const { cleanGitEnv } = require('../../helpers/git-fixtures');
   fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
-  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore' });
-  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore' });
+  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  assert.equal(execFileSync('git', ['-C', main, 'remote', 'get-url', 'origin'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true }).trim(),
+    'https://github.com/o/r.git', 'the origin landed in the fixture checkout, not in an inherited GIT_DIR');
   assert.equal(run(['--run', runDir], makeDeps(main).deps), 0);
   await settle(1);
   assert.ok(pullAsks().length >= 1, 'the --run pull read asked the agent');

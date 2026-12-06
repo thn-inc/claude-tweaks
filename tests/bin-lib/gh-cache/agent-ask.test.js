@@ -272,6 +272,22 @@ test('the child honours --answer-ms (and falls back to the default on a non-nume
   assert.equal(garbage.signal, 'SIGKILL');
 });
 
+// The --report child forwards --answer-ms to reportDirectRead, and numericFlag drops a negative value. The agent
+// never closes, so the report waits out its bound: with --answer-ms 50 the child exits by itself; with -1 (rejected,
+// so the 5 s default applies) or without the forwarding, the 2 s killer ends it. An outcome bounded by the killer,
+// not a timing assertion. The fake agent lives in this process, so the child is spawned asynchronously.
+test('the --report child honours --answer-ms and rejects a negative one', rt, async (t) => {
+  const agent = await startNeverClosing(t);
+  const run = (argv) => new Promise((resolve) => {
+    const c = spawn(process.execPath, [CHILD, '--report', ...argv], { env: { ...process.env, ...agent.env, CT_GITHUB_GATE: '' }, windowsHide: true });
+    const killer = setTimeout(() => c.kill('SIGKILL'), 2000);
+    c.on('close', (status, signal) => { clearTimeout(killer); resolve({ status, signal }); });
+    c.stdin.end(JSON.stringify(wire.directReadReport));
+  });
+  assert.deepEqual(await run(['--answer-ms', '50']), { status: 0, signal: null }, '--answer-ms 50 reaches the report wait');
+  assert.equal((await run(['--answer-ms', '-1'])).signal, 'SIGKILL', 'a negative --answer-ms falls back to the 5 s default');
+});
+
 test('Ruling 9: the --report child exits 0 within the bound although the agent never closes', rt, async (t) => {
   const agent = await startNeverClosing(t);
   // The child's bound is the 5 s default. The fake agent lives in this process, so the child is spawned

@@ -8,7 +8,8 @@
 // --json prints one JSON object holding exactly the named fields. --raw prints one field as text: a string as it
 // is, `labels` as one name per line, any other value as JSON. The served fields are SERVED_FIELDS, a closed set;
 // any other field exits 2 with the command that serves it. An answer the hub gave prints one stderr line
-// (`from the hub, checked {n} s ago`; for a pull request `for {sha7}, from the hub, checked {n} s ago`).
+// (`from the hub, checked {n} s ago`; for a pull request `for {sha7}, from the hub, checked {n} s ago`), or the
+// undated `from the hub` / `for {sha7}, from the hub` when the answer's `checkedAt` is missing or unparseable.
 // Exit 0 ok; 2 malformed call; 4 a refused read (the refusal text on stderr); 1 any other failed read, a missing
 // `gh` included. A failed read never falls back to another way of reading.
 'use strict';
