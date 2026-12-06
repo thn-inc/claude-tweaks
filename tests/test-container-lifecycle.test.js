@@ -15,7 +15,7 @@ const { contentHash } = require('../tools/test-container/image.js');
 const { paths, emptyState, readState, writeState } = require('../tools/test-container-state.js');
 const { routedTag, defaultGitBytes } = require('../tools/test-container/setup.js');
 const { on, formatDuration, formatVm, tailLines, localDate } = require('../tools/test-container-lifecycle.js');
-const { run, resolveCheckout, proofRun } = require('../tools/test-container.js');
+const { run, resolveCheckout, proofRun, withStopSignals } = require('../tools/test-container.js');
 const { slotLane, defaultSlotBase } = require('../plugin/bin/lib/suite-slot.js');
 
 const SELF = 4242;
@@ -102,7 +102,7 @@ test('AC3.1: on runs build, start container, read the VM, proof, write routing o
   const tag = c.tag();
   assert.deepStrictEqual(c.world.calls.filter((x) => /^(build |run |proof$)/.test(x)), [`build ${tag}`, `run ${tag}`, 'proof']);
   const at = (x) => c.world.calls.lastIndexOf(x);
-  const lastInfo = at('info');
+  const lastInfo = c.world.calls.slice(0, at('proof')).lastIndexOf('info');
   assert.ok(lastInfo > at(`run ${tag}`) && lastInfo < at('proof'), 'the VM is read after the container starts and before the proof');
   assert.deepStrictEqual(insideProof, { on: false, since: null });
   const s = c.state();
@@ -441,4 +441,119 @@ test('proofRun kills the Docker client when its signal aborts and releases the s
   assert.deepStrictEqual(holding.child.kills, ['SIGTERM']);
   assert.deepStrictEqual(r, { code: 1, failed: null });
   assert.deepStrictEqual(events.filter((e) => e === 'acquire' || e === 'release'), ['acquire', 'release']);
+});
+
+// ---- fix round 1 ----
+
+test('a failing proof records an image removal that failed as still there, and the container removal as done', async () => {
+  const c = makeCase();
+  c.proofResult = { code: 1, failed: 2 };
+  const docker = (args) => (args[0] === 'rmi' ? { status: 1, stdout: '', stderr: 'image is in use' } : c.world.docker(args));
+  assert.strictEqual(await c.go({ docker }), 1);
+  assert.strictEqual(c.world.container, null);
+  assert.ok(c.world.images.has(c.tag()), 'the image is still there');
+  const s = c.state();
+  assert.strictEqual(s.mount, null);
+  assert.strictEqual(s.image.hash, contentHash(c.dir));
+
+  const kept = makeCase();
+  kept.proofResult = { code: 1, failed: 2 };
+  const stubborn = (args) => (args[0] === 'rm' ? { status: 1, stdout: '', stderr: 'busy' } : kept.world.docker(args));
+  assert.strictEqual(await kept.go({ docker: stubborn }), 1);
+  assert.ok(kept.world.container);
+  assert.ok(kept.state().mount, 'the mount stays recorded while the container is there');
+  assert.strictEqual(kept.state().image, null);
+});
+
+test('with Docker not answering when the lock is taken after the proof, on says so and removes nothing', async () => {
+  const c = makeCase();
+  c.onProof = () => { c.world.dockerUp = false; };
+  c.proofResult = { code: 1, failed: 4 };
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), 'test-container.js: Docker is not running — nothing changed\n');
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+  assert.strictEqual(c.state().routing.on, false);
+});
+
+test('with the set-up lock held by a live process when on starts, on prints the lock-held line and builds nothing', async () => {
+  const c = makeCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), `test-container.js: the set-up lock is held by process ${OTHER} — nothing changed\n`);
+  assert.ok(!c.world.calls.some((x) => /^(build|run) /.test(x)));
+  assert.ok(!c.world.calls.includes('proof'));
+});
+
+test('on with the image built and the container running prints the already-running line and proves', async () => {
+  const c = makeCase();
+  await c.go();
+  writeState({ ...c.state(), routing: { on: false, since: null } }, c.sd);
+  c.stdout = collector();
+  c.world.calls.length = 0;
+  assert.strictEqual(await c.go(), 0);
+  const lines = c.out().split('\n');
+  assert.strictEqual(lines[0], `image      ${contentHash(c.dir).slice(0, 7)}, tools/test-container/ as on origin/main, already built`);
+  assert.strictEqual(lines[1], `container  ct-tests already running, ${c.repo} mounted read-only`);
+  assert.ok(c.world.calls.includes('proof'));
+});
+
+test('with Docker failing at the VM read after the set-up, on prints the Docker line, runs no proof and leaves the container', async () => {
+  const c = makeCase();
+  let reads = 0;
+  const docker = (args) => {
+    if (args[0] === 'info' && args.some((a) => a.includes('NCPU')) && (reads += 1) === 2) return { status: 1, stdout: '', stderr: 'gone' };
+    return c.world.docker(args);
+  };
+  assert.strictEqual(await c.go({ docker }), 1);
+  assert.strictEqual(c.err(), 'test-container.js: Docker is not running — nothing changed\n');
+  assert.ok(!c.world.calls.includes('proof'));
+  assert.ok(c.world.container);
+});
+
+test('withStopSignals ends with no listener after a suspend that is never resumed, and suspend and resume are idempotent', async () => {
+  const proc = new EventEmitter();
+  const count = () => proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM');
+  const code = await withStopSignals({ proc }, async (signal, stops) => {
+    assert.strictEqual(count(), 2);
+    stops.suspend();
+    stops.suspend();
+    assert.strictEqual(count(), 0);
+    stops.resume();
+    stops.resume();
+    assert.strictEqual(count(), 2);
+    stops.suspend();
+    return 5;
+  });
+  assert.strictEqual(code, 5);
+  assert.strictEqual(count(), 0);
+});
+
+test('proofRun takes the slot with the stop handlers off, has them back when the client starts, and an abort set by then starts no client', async () => {
+  const proc = new EventEmitter();
+  const events = [];
+  const seen = {};
+  const slot = recordingSlot(events);
+  const acquire = slot.acquireSlot;
+  slot.acquireSlot = (opts) => { seen.during = [proc.listenerCount('SIGINT'), proc.listenerCount('SIGTERM')]; return acquire(opts); };
+  const spawnRun = (cmd, args, opts) => {
+    seen.atStart = [proc.listenerCount('SIGINT'), proc.listenerCount('SIGTERM')];
+    return fakeSpawnRun(events, { code: 0, stdoutChunks: ['# fail 0\n'] })(cmd, args, opts);
+  };
+  const env = { CT_TEST_SUITE_SLOT_DIR: scratchDir('ct proof slots ') };
+  const d = { platform: 'darwin', env, proc, stdout: collector(), stderr: collector(), spawnRun, slot, pid: SELF, now: () => 0, isAlive: () => true };
+  const r = await withStopSignals(d, (signal, stops) => proofRun({ root: '/r', env, d, signal, stops }));
+  assert.deepStrictEqual(r, { code: 0, failed: 0 });
+  assert.deepStrictEqual(seen.during, [0, 0]);
+  assert.deepStrictEqual(seen.atStart, [1, 1]);
+  assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
+
+  const events2 = [];
+  const ctl = new AbortController();
+  const slot2 = recordingSlot(events2);
+  slot2.acquireSlot = (opts) => { events2.push('acquire'); ctl.abort(); return `${opts.dir}/lock`; };
+  const spawn2 = fakeSpawnRun(events2);
+  const d2 = { ...d, spawnRun: spawn2, slot: slot2 };
+  assert.deepStrictEqual(await proofRun({ root: '/r', env, d: d2, signal: ctl.signal }), { code: 1, failed: null });
+  assert.deepStrictEqual(events2, ['acquire', 'release']);
+  assert.deepStrictEqual(spawn2.spawns, []);
 });

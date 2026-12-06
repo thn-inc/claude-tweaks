@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { contentHash } = require('./test-container/image.js');
-const { runSetup, readWorld, routedTag, originContentHash, CONTAINER } = require('./test-container/setup.js');
+const { runSetup, readWorld, routedTag, originContentHash, dockerAnswers, CONTAINER } = require('./test-container/setup.js');
 const { paths, readState, emptyState, withSetupLock } = require('./test-container-state.js');
 const { isPidAlive } = require('../plugin/bin/lib/suite-slot.js');
 
@@ -48,7 +48,7 @@ function readVm(docker) {
   return m ? { cpus: Number(m[1]), memBytes: Number(m[2]) } : null;
 }
 
-async function on(d, signal) {
+async function on(d, signal, stops) {
   const out = (line) => d.stdout.write(`${line}\n`);
   const say = (line) => d.stderr.write(`${LABEL}: ${line}\n`);
   const aborted = () => !!(signal && signal.aborted);
@@ -130,6 +130,7 @@ async function on(d, signal) {
     case 'nothing-to-do':
       break;
     default:
+      // A deliberate guard: a result this switch does not know must never fall through to the proof.
       say(`the set-up step ended with ${r.result} — nothing changed`);
       return 1;
   }
@@ -157,7 +158,7 @@ async function on(d, signal) {
   const t0 = d.now();
   let proof;
   try {
-    proof = await d.proof({ root, env: d.env, d, signal });
+    proof = await d.proof({ root, env: d.env, d, signal, stops });
   } catch (_) {
     if (aborted()) return 1;
     proof = { code: 1, failed: null };
@@ -166,6 +167,10 @@ async function on(d, signal) {
   const proofMs = d.now() - t0;
 
   const taken = await withSetupLock(async (lock) => {
+    if (!dockerAnswers(d.docker)) {
+      dockerDown();
+      return 1;
+    }
     const c = readWorld(d.docker, tag).container;
     if (!c || !c.running || c.id !== madeId || c.image !== tag) {
       say('the test container changed during the proof — nothing changed');
@@ -181,13 +186,14 @@ async function on(d, signal) {
       say(typeof proof.failed === 'number'
         ? `${proof.failed} tests failed in the container on this Mac — nothing changed`
         : `the proof run ended without a summary (exit ${proof.code}) — nothing changed`);
-      if (made.container) d.docker(['rm', '-f', CONTAINER]);
-      if (made.image) d.docker(['rmi', tag]);
-      if (state && (made.container || made.image)) {
+      // What the state says is gone is written only for a removal that succeeded.
+      const removedContainer = made.container && d.docker(['rm', '-f', CONTAINER]).status === 0;
+      const removedImage = made.image && d.docker(['rmi', tag]).status === 0;
+      if (state && (removedContainer || removedImage)) {
         lock.write({
           ...state,
-          ...(made.image ? { image: null } : {}),
-          ...(made.container ? { mount: null } : {}),
+          ...(removedImage ? { image: null } : {}),
+          ...(removedContainer ? { mount: null } : {}),
         });
       }
       return 1;

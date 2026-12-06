@@ -154,7 +154,9 @@ function resolveCheckout(d) {
   return { main, root };
 }
 
-// Runs `fn(signal)` with SIGINT and SIGTERM handlers on `d.proc` that record the signal and abort `signal`.
+// Runs `fn(signal, stops)` with SIGINT and SIGTERM handlers on `d.proc` that record the signal and abort `signal`.
+// `stops.suspend()` takes the handlers off (the signals' default action applies, e.g. while a synchronous wait
+// for a suite slot would otherwise queue them) and `stops.resume()` puts them back; both are idempotent.
 // Resolves the signal's exit code (130/143) when one arrived, else `fn`'s code. The handlers come off on every path.
 async function withStopSignals(d, fn) {
   const controller = new AbortController();
@@ -163,12 +165,25 @@ async function withStopSignals(d, fn) {
     if (!received) received = sig;
     controller.abort();
   }]);
-  for (const [sig, handler] of handlers) d.proc.on(sig, handler);
+  let installed = false;
+  const stops = {
+    suspend() {
+      if (!installed) return;
+      installed = false;
+      for (const [sig, handler] of handlers) d.proc.off(sig, handler);
+    },
+    resume() {
+      if (installed) return;
+      installed = true;
+      for (const [sig, handler] of handlers) d.proc.on(sig, handler);
+    },
+  };
+  stops.resume();
   try {
-    const code = await fn(controller.signal);
+    const code = await fn(controller.signal, stops);
     return received ? SIGNAL_EXIT[received] : code;
   } finally {
-    for (const [sig, handler] of handlers) d.proc.off(sig, handler);
+    stops.suspend();
   }
 }
 
@@ -199,7 +214,7 @@ function takeSlot(d, { laneFlags, fileCount, root, say }) {
 // The proof run `on` makes: the whole suite through the entry process inside the running container, with
 // standard output written through to `d.stdout` and its last 8 KB kept for the `# fail N` summary. Aborting
 // `signal` kills the Docker client. Resolves { code, failed }, `failed` a number or null.
-async function proofRun({ root, env, d, signal }) {
+async function proofRun({ root, env, d, signal, stops }) {
   if (signal && signal.aborted) return { code: 1, failed: null };
   const say = (line) => d.stderr.write(`${line}\n`);
   const stop = { signal: null, child: null };
@@ -208,7 +223,15 @@ async function proofRun({ root, env, d, signal }) {
   let tail = Buffer.alloc(0);
   try {
     if (d.platform === 'darwin' && env.CT_TEST_SUITE_SLOT_HELD !== '1') {
-      slotted = takeSlot(d, { laneFlags: true, fileCount: 0, root, say });
+      // The slot wait is synchronous: a stop signal's handler could not run during it, so the handlers come off
+      // for the wait and the signal's default action applies, as for `run`, which installs its own only after.
+      if (stops) stops.suspend();
+      try {
+        slotted = takeSlot(d, { laneFlags: true, fileCount: 0, root, say });
+      } finally {
+        if (stops) stops.resume();
+      }
+      if (signal && signal.aborted) return { code: 1, failed: null };
     }
     const envArgs = [];
     for (const name of PASS_ENV) if (env[name] !== undefined) envArgs.push('-e', name);
@@ -234,7 +257,7 @@ async function proofRun({ root, env, d, signal }) {
 async function runCommand(command, d) {
   const say = (line) => d.stderr.write(`${line}\n`);
   if (command === 'on') {
-    return withStopSignals(d, (signal) => on({ ...d, resolveCheckout, proof: d.proof || proofRun }, signal));
+    return withStopSignals(d, (signal, stops) => on({ ...d, resolveCheckout, proof: d.proof || proofRun }, signal, stops));
   }
   if (command !== 'setup') {
     say(`${LABEL}: ${command} is not implemented yet`);

@@ -18,6 +18,15 @@
 // call is still listed in `world.calls`.
 // fakeClock(startMs) -> { now, sleep, advance }: `sleep(ms)` adds `ms` to the clock and resolves on
 // `setImmediate`, a macrotask, so abort handlers and other promises run.
+// The file also holds the scratch-repository helper: makeRepo({ symlink }) -> { repo, dir } is a real git
+// repository with tools/test-container/ committed and refs/remotes/origin/main at HEAD; `git(repo, args)` runs
+// git there under a hermetic environment (GIT_ENV).
+
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { scratchDir } = require('./tmp-dir.js');
 
 const CONTAINER = 'ct-tests';
 const NO_DAEMON = 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?';
@@ -145,7 +154,6 @@ function makeWorld({
   };
 
   world.buildImage = (opts) => {
-    const fs = require('fs');
     world.calls.push(`build ${opts.tag}`);
     hook('build', opts);
     fs.writeFileSync(opts.logPath, world.build.output);
@@ -183,8 +191,6 @@ const GIT_ENV = (() => {
 })();
 
 function git(repo, args) {
-  const assert = require('node:assert');
-  const { spawnSync } = require('child_process');
   const r = spawnSync('git', [
     '-c', 'core.autocrlf=false', '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
     ...args,
@@ -195,9 +201,6 @@ function git(repo, args) {
 
 // A scratch repository with tools/test-container/ committed and refs/remotes/origin/main set to HEAD.
 function makeRepo({ symlink = true } = {}) {
-  const fs = require('fs');
-  const path = require('path');
-  const { scratchDir } = require('./tmp-dir.js');
   const repo = scratchDir('ct setup repo ', { realpath: true });
   git(repo, ['init', '-q']);
   const dir = path.join(repo, 'tools', 'test-container');
