@@ -34,7 +34,7 @@ const {
   sniffFamily, extractFailingRegion, parseCounts, summaryLine, extractFailingFiles, stripAnsi, unattributedFailureCount,
 } = require('./lib/verify/extract');
 const { planRetry, runRetries, flakyCaveatLines } = require('./lib/verify/flaky');
-const { matchPreExisting, trackedFiles, newAndFixed } = require('./lib/verify/pre-existing');
+const { matchPreExisting, trackedFiles, newAndFixed, unusedOnPass } = require('./lib/verify/pre-existing');
 const { composeReport, writeReportAtomic, dirtyFilePaths, testRunsFor } = require('./lib/verify/report');
 const { createGitReads } = require('./lib/verify/git-reads');
 const {
@@ -1551,6 +1551,11 @@ async function main() {
   // so a consumer reads it instead of re-deriving it from the adjudication fields.
   const effectivePass = report.pass || adjudicatedPass || preExistingPass;
   report.effectivePass = effectivePass;
+  // #3765: report-only — never read by the exit code, the stamp or stamp matching.
+  const preExistingUnused = unusedOnPass({
+    rawPass, preExisting: decl ? decl.preExisting : null, mode: sel ? sel.mode : STAMP_SUITE_MODE, allRan: results.every((c) => !c.skipped),
+  });
+  if (preExistingUnused) report.preExistingUnused = preExistingUnused;
   // #4347: one entry per CI-declared suite this run considered — absent when
   // the declaration names no `ci` source, so such a report is unchanged.
   if (ciAttempts.length) report.ci = ciAttempts;
@@ -1896,6 +1901,9 @@ async function main() {
         }
       }
     }
+  }
+  if (preExistingUnused) {
+    lines.push('', `Pre-existing: none of the ${preExistingUnused.declared.length} declared preExisting entries was needed in this run: ${preExistingUnused.declared.join(', ')}`);
   }
   lines.push('', `report: ${jsonPath}`);
   process.stdout.write(`${lines.join('\n')}\n`);
