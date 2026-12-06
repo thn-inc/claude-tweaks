@@ -2,6 +2,8 @@
 files:
   - plugin/bin/lib/test-cost/measure.js
   - plugin/bin/lib/test-cost/log.js
+  - plugin/bin/lib/test-cost/process-starts.js
+  - plugin/bin/lib/test-cost/preload.js
   - plugin/bin/lib/verify/run.js
   - plugin/bin/lib/verify/flaky.js
   - plugin/bin/lib/verify/report.js
@@ -68,6 +70,7 @@ files:
   - A check stopping or hanging after a status in the 145–150 range (stop and continue signals are never re-raised).
 
 ## Origin
+- Updated during build of #6628 (`cost` and the cost-log line carry `processStarts`, and `perFile` when found; the process-start counter ships switched off, so both read `null`/absent until `COUNTER_ENABLED` is flipped after a quiet-machine overhead measurement).
 - Updated during build of #6626 (the report's `testRuns` block now reads the validated key).
 - Created during build of #6627 (the CPU half of #5888's local-test-cost measurement; part of the local-machine-cost order, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/`).
 - Related: `queue-verify-runs-behind-a-machine-wide-slot-5119.md` (the slot that limits how many suites run at once) and `run-a-deterministic-verification-check.md` (the verification procedure this column extends).
