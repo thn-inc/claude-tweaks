@@ -2715,16 +2715,10 @@ function withRouting(ctx, out, deps) {
     return { ...out, exit: 0, json: { ...(out.json || {}), ...deny.json } };
   }
   if (result.action === 'route' && typeof result.command === 'string') {
-    const toolInput = input.tool_input;
-    let hookSpecificOutput = null;
-    try {
-      const guardRewrite = require('./guard-rewrite');
-      hookSpecificOutput = guardRewrite.guardRewriteOutput(
-        { ...input, tool_input: { ...toolInput, command: result.command } },
-        guardRewrite.rewriteForGuard,
-      );
-    } catch { hookSpecificOutput = null; }
-    if (!hookSpecificOutput) hookSpecificOutput = { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, command: result.command } };
+    const routedInput = { ...input, tool_input: { ...input.tool_input, command: result.command } };
+    const guarded = withGuardRewrite({ ...ctx, input: routedInput }, out);
+    if (guarded !== out) return guarded;
+    const hookSpecificOutput = { hookEventName: 'PreToolUse', updatedInput: routedInput.tool_input };
     return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput } };
   }
   return withGuardRewrite(ctx, out);

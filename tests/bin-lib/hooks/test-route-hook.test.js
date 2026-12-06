@@ -1,7 +1,10 @@
 // tests/bin-lib/hooks/test-route-hook.test.js — #6630: the test-route decision wired into the Bash
-// PreToolUse handler. Each case runs the hook event in process through runHookCli against a fixture
+// PreToolUse handler. Cases run the hook event in process through runHookCli against a fixture
 // checkout (a `.git` folder, a verify declaration naming `npm test`), with TMPDIR and HOME inside the
-// fixture, and reads back the output, the session file and the cost log.
+// fixture, and read back the output, the session file and the cost log. Three cases call
+// `pre.run(ctx, { testRoute })` directly instead: runHookCli's deps never reach the handler's own
+// `deps` (hooks.js calls `mod.run(ctx)` with one argument), so a stubbed decide or a throwing
+// routeBash can only be injected in process through that call.
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,6 +14,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { runHookCli, hookEnv } = require('../../helpers/hook-event');
 const { mainAndWorktree } = require('../../helpers/pre-tool-use');
 const pre = require('../../../plugin/bin/lib/hooks/pre-tool-use');
+const costLog = require('../../../plugin/bin/lib/test-cost/log');
 
 const DECL = {
   checks: { tests: { unit: 'npm test' } },
@@ -49,11 +53,9 @@ async function hook(fx, p, cwd = fx.root) {
   return { code: res.code, stdout: res.stdout, json: res.stdout.trim() ? JSON.parse(res.stdout) : null };
 }
 
-// Every cost-log line under the checkout's `.git`.
+// Every cost-log line under the checkout's `.git`, through the log's own reader.
 function readLines(root) {
-  const dir = path.join(root, '.git', 'claude-tweaks-test-costs');
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+  return costLog.readLines(path.join(root, '.git'), { from: '1970-01-01', to: '9999-12-31' });
 }
 
 test('AC1.1 end to end: the hook prints updatedInput with every other field kept and no permissionDecision', async () => {
@@ -145,18 +147,49 @@ test('AC10.2: the hook exits 0 on garbage stdin', async () => {
   }
 });
 
-test('a load fault in test-route costs only routing', () => {
-  const { main } = mainAndWorktree();
-  fs.mkdirSync(path.join(main, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(main, '.claude-tweaks', 'policy.yml'), 'worktree-always: true\n');
+// What a fault in routing costs: the guard normalizer's rewrite of the typed call, nothing else.
+function guardOnly(fx, wt, deps) {
+  const ctx = { env: fx.env, input: payload(wt, `cd ${wt} && npm test`), runDir: null, runState: null, cwd: wt };
+  return pre.run(ctx, deps);
+}
+
+test('a routeBash that throws costs only routing: the guard rewrite still prints', () => {
+  const { wt } = mainAndWorktree();
   const fx = fixture();
-  const routeBash = () => { throw new Error('boom'); };
-  const deny = pre.run({
-    env: fx.env,
-    input: { tool_name: 'Write', tool_input: { file_path: path.join(main, 'a.txt'), content: 'x' }, cwd: main },
-    runDir: null, runState: null, cwd: main,
-  }, { testRoute: { routeBash } });
-  assert.equal(deny.json.hookSpecificOutput.permissionDecision, 'deny');
-  const bash = pre.run({ env: fx.env, input: payload(fx.root, 'npm test'), runDir: null, runState: null, cwd: fx.root }, { testRoute: { routeBash } });
-  assert.deepEqual(bash, {});
+  writeDecl(wt);
+  const out = guardOnly(fx, wt, { testRoute: { routeBash: () => { throw new Error('boom'); } } });
+  assert.equal(out.json.hookSpecificOutput.updatedInput.command, 'npm test');
+  assert.equal(out.json.hookSpecificOutput.permissionDecision, undefined);
+});
+
+test('a load fault in require("./test-route") costs only routing: the guard rewrite still prints', () => {
+  const { wt } = mainAndWorktree();
+  const fx = fixture();
+  writeDecl(wt);
+  const resolved = require.resolve('../../../plugin/bin/lib/hooks/test-route');
+  const saved = require.cache[resolved];
+  require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, children: [], paths: [], get exports() { throw new Error('load fault'); } };
+  let out;
+  try {
+    out = guardOnly(fx, wt, {});
+  } finally {
+    require.cache[resolved] = saved;
+  }
+  assert.equal(out.json.hookSpecificOutput.updatedInput.command, 'npm test');
+  assert.deepEqual(readLines(wt), []);
+});
+
+test('a refusal through the real decide is a deny with the real message and one refused line', async () => {
+  const fx = fixture();
+  const out = await hook(fx, payload(fx.root, 'timeout 60 npm test'));
+  const spec = out.json.hookSpecificOutput;
+  assert.equal(spec.permissionDecision, 'deny');
+  assert.equal(spec.updatedInput, undefined);
+  assert.match(spec.permissionDecisionReason, /declared test command `npm test`/);
+  const lines = readLines(fx.root);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(
+    { tool: lines[0].tool, event: lines[0].event, reason: lines[0].reason, spelling: lines[0].spelling, worktree: lines[0].worktree },
+    { tool: 'hook', event: 'refused', reason: 'wrapper', spelling: 'npm test', worktree: fx.root },
+  );
 });
