@@ -141,7 +141,10 @@ function main(argv, deps = {}) {
   });
 }
 
-module.exports = { main, readChildTicks, sweep };
+// A run inside the container is recognised by this path in its command line (setup.js's `parseRuns`).
+const ENTRY_MARKER = 'tools/test-container/entry.js';
+
+module.exports = { main, readChildTicks, sweep, ENTRY_MARKER };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

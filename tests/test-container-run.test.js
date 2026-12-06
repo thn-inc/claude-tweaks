@@ -546,7 +546,7 @@ test('a sibling directory whose name starts with the main checkout\'s name is ou
 });
 
 test('usage errors exit 2 and build nothing', async () => {
-  for (const argv of [[], ['run'], ['run', '--'], ['bogus'], ['bogus', 'tests/a.test.js'], ['run', 'tests/a.test.js', '--', '--full'], ['run', '--full']]) {
+  for (const argv of [[], ['run'], ['run', '--'], ['bogus'], ['bogus', 'tests/a.test.js'], ['run', 'tests/a.test.js', '--', '--full'], ['run', '--full'], ['setup', 'x'], ['status', 'x'], ['on', 'x'], ['off', 'x']]) {
     const r = await runWith(argv);
     assert.strictEqual(r.code, 2, JSON.stringify(argv));
     assert.ok(r.lines.length >= 1, `no usage message for ${JSON.stringify(argv)}`);

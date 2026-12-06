@@ -21,7 +21,11 @@ function listEntries(dir, prefix = '') {
     else if (entry.isDirectory()) out.push(...listEntries(dir, rel));
     else if (entry.isFile()) out.push({ rel, symlink: false });
   }
-  return out.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  return out.sort(byRel);
+}
+
+function byRel(a, b) {
+  return a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0;
 }
 
 // sha256 over each entry's relative path and what git tracks of it: a symlink's target string, or a
@@ -29,17 +33,25 @@ function listEntries(dir, prefix = '') {
 // byte length and bytes. A rename, an added or removed file, a retargeted symlink, a chmod +x or one
 // changed byte changes the result.
 function contentHash(dir) {
-  const hash = crypto.createHash('sha256');
-  for (const { rel, symlink } of listEntries(dir)) {
+  return hashEntries(listEntries(dir).map(({ rel, symlink }) => {
     const abs = path.join(dir, ...rel.split('/'));
-    if (symlink) {
-      hash.update(`${rel}\0link\0${fs.readlinkSync(abs)}\0`);
+    if (symlink) return { rel, symlink: true, target: fs.readlinkSync(abs) };
+    return { rel, symlink: false, exec: !!(fs.statSync(abs).mode & 0o100), bytes: fs.readFileSync(abs) };
+  }));
+}
+
+// The one hashing rule, shared by a directory on disk (`contentHash`) and a git tree (setup.js's
+// `originContentHash`). entries: [{ rel, symlink: true, target } | { rel, symlink: false, exec, bytes }].
+function hashEntries(entries) {
+  const hash = crypto.createHash('sha256');
+  const sorted = [...entries].sort(byRel);
+  for (const e of sorted) {
+    if (e.symlink) {
+      hash.update(`${e.rel}\0link\0${e.target}\0`);
       continue;
     }
-    const bytes = fs.readFileSync(abs);
-    const exec = fs.statSync(abs).mode & 0o100 ? 'x' : '-';
-    hash.update(`${rel}\0${exec}\0${bytes.length}\0`);
-    hash.update(bytes);
+    hash.update(`${e.rel}\0${e.exec ? 'x' : '-'}\0${e.bytes.length}\0`);
+    hash.update(e.bytes);
   }
   return hash.digest('hex');
 }
@@ -100,4 +112,12 @@ function ciTag(hash) {
   return `ct-tests-ci:${hash}`;
 }
 
-module.exports = { contentHash, build, defaultDocker, makeDocker, ciTag };
+// The `--mount` value that bind-mounts the main checkout read-only at its own path. Docker parses it as
+// CSV: a field holding a comma or a double quote is quoted, with the quote doubled.
+function mountSpec(main) {
+  if (!/[",]/.test(main)) return `type=bind,src=${main},dst=${main},readonly`;
+  const field = (s) => `"${s.replace(/"/g, '""')}"`;
+  return `type=bind,${field(`src=${main}`)},${field(`dst=${main}`)},readonly`;
+}
+
+module.exports = { contentHash, hashEntries, build, defaultDocker, makeDocker, ciTag, mountSpec };
