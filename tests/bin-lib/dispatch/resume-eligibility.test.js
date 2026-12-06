@@ -341,6 +341,8 @@ const REFUSALS = [
     "#4589's stalled worktree /repo/.claude/worktrees/dispatch-record-4589 is on branch main, not worktree-dispatch-record-4589 — check out worktree-dispatch-record-4589 there, or remove the worktree so resume recreates it, then run /claude-tweaks:dispatch resume #4589", 'resume'],
   ['worktree detached', { worktreeBranch: '' }, 'worktree-branch',
     "#4589's stalled worktree /repo/.claude/worktrees/dispatch-record-4589 is on a detached HEAD, not worktree-dispatch-record-4589 — check out worktree-dispatch-record-4589 there, or remove the worktree so resume recreates it, then run /claude-tweaks:dispatch resume #4589", 'resume'],
+  ['worktree HEAD differs from the PR head', { worktreeBranch: HEAD, worktreeHeadSha: 'c'.repeat(40) }, 'worktree-diverged',
+    "#4589's stalled worktree /repo/.claude/worktrees/dispatch-record-4589 is at ccccccc, not PR #4604's head aaaaaaa — push its commits (git -C \"/repo/.claude/worktrees/dispatch-record-4589\" push origin worktree-dispatch-record-4589) or reset the worktree to origin/worktree-dispatch-record-4589 (git -C \"/repo/.claude/worktrees/dispatch-record-4589\" reset --hard origin/worktree-dispatch-record-4589), then run /claude-tweaks:dispatch resume #4589", 'resume'],
   ['branch checked out elsewhere', { worktreeBranch: null, branchCheckedOutAt: '/repo/.claude/worktrees/other' }, 'branch-checked-out',
     "#4589's branch worktree-dispatch-record-4589 is checked out at /repo/.claude/worktrees/other — remove that worktree (or resume from it), then run /claude-tweaks:dispatch resume #4589", 'resume'],
   ['branch still registered to the missing stalled worktree', { worktreeBranch: null, branchCheckedOutAt: WT }, 'branch-checked-out',
@@ -376,7 +378,7 @@ test('every refusal reason except the run-dir scan\'s two is produced by the tab
   assert.deepStrictEqual(missing, []);
   for (const r of scanOnly) assert.ok(REFUSAL_REASONS.includes(r), r);
   assert.equal(new Set(REFUSAL_REASONS).size, REFUSAL_REASONS.length);
-  assert.equal(REFUSAL_REASONS.length, 26);
+  assert.equal(REFUSAL_REASONS.length, 27);
   assert.ok(Object.isFrozen(REFUSAL_REASONS));
 });
 
@@ -473,6 +475,25 @@ test('branch-diverged does not fire when the worktree exists, nor when the tips 
   // the checked-out/diverged reads belong to a missing worktree only
   const present = verdict({ worktreeBranch: HEAD, branchCheckedOutAt: '/repo/.claude/worktrees/other' });
   assert.equal(present.eligible, true);
+});
+
+test('#4755: an existing worktree whose HEAD differs from the PR head is refused worktree-diverged, naming both shas', () => {
+  const v = verdict({ worktreeBranch: HEAD, worktreeHeadSha: 'c'.repeat(40) });
+  assert.equal(v.eligible, false);
+  assert.equal(v.reason, 'worktree-diverged');
+  assert.equal(v.disposition, 'resume');
+  assert.match(v.line, /ccccccc/);
+  assert.match(v.line, /aaaaaaa/);
+  assert.match(v.line, /push its commits/);
+  assert.match(v.line, /reset the worktree to origin\/worktree-dispatch-record-4589/);
+});
+
+test('#4755: an existing worktree at the PR head stays eligible', () => {
+  assert.equal(verdict({ worktreeBranch: HEAD, worktreeHeadSha: OID }).eligible, true);
+});
+
+test('#4755: a mistyped worktreeHeadSha refuses invalid-input', () => {
+  assert.equal(verdict({ worktreeBranch: HEAD, worktreeHeadSha: '' }).reason, 'invalid-input');
 });
 
 test('an omitted or mistyped worktreeBranch refuses invalid-input; only an explicit null means the worktree is missing', () => {

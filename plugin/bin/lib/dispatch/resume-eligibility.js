@@ -25,7 +25,7 @@ const REFUSAL_REASONS = Object.freeze([
   'no-pr', 'multiple-prs', 'foreign-pr', 'not-draft', 'live-sibling', 'pr-opened', 'live-claim',
   'claim-not-resumable', 'run-mismatch', 'record-closed', 'blocked-by', 'not-granted', 'label-drift',
   'unlisted-label', 'unlisted-state', 'prior-run-live', 'prior-run-other-host', 'dirty-worktree',
-  'worktree-branch', 'branch-diverged', 'branch-checked-out', 'concurrent-resume', 'stale-bound-run',
+  'worktree-branch', 'worktree-diverged', 'branch-diverged', 'branch-checked-out', 'concurrent-resume', 'stale-bound-run',
   'invalid-input', 'multi-record-pr', 'cross-repo-pr',
 ]);
 
@@ -285,7 +285,7 @@ function resumableTombstoneReason(reason) {
 function resumeEligibility(input) {
   const {
     issue: n, prs, claimContent, labels, now, priorRunDir, priorRunOpen, priorRunOwnerHost, siblingLive,
-    worktreePath, worktreeDirty, worktreeBranch, issueState, openBlockers, localBranchSha, branchCheckedOutAt, mainRoot,
+    worktreePath, worktreeDirty, worktreeBranch, worktreeHeadSha, issueState, openBlockers, localBranchSha, branchCheckedOutAt, mainRoot,
     buildAuthority, authorityReasons,
   } = input;
 
@@ -388,6 +388,15 @@ function resumeEligibility(input) {
   if (worktreeBranch !== null && worktreeBranch !== pr.headRefName) {
     const on = worktreeBranch === '' ? 'a detached HEAD' : `branch ${worktreeBranch}`;
     return refuse('worktree-branch', `#${n}'s stalled worktree ${worktreePath} is on ${on}, not ${pr.headRefName} — check out ${pr.headRefName} there, or remove the worktree so resume recreates it, then run ${resumeCmd}`);
+  }
+
+  // #4755: an existing worktree on the right branch must also sit at the PR's head. Unpushed local
+  // commits, or a worktree reset behind the PR, would resume on a tree that is not the PR's head.
+  if (worktreeBranch !== null && worktreeHeadSha !== undefined) {
+    if (nonEmptyString(worktreeHeadSha) === null) return invalidInput(n, 'stalled-worktree HEAD', worktreeHeadSha);
+    if (worktreeHeadSha !== pr.headRefOid) {
+      return refuse('worktree-diverged', `#${n}'s stalled worktree ${worktreePath} is at ${sha7(worktreeHeadSha)}, not PR #${prNo}'s head ${sha7(pr.headRefOid)} — push its commits (git -C "${worktreePath}" push origin ${pr.headRefName}) or reset the worktree to origin/${pr.headRefName} (git -C "${worktreePath}" reset --hard origin/${pr.headRefName}), then run ${resumeCmd}`);
+    }
   }
 
   const worktreeMissing = worktreeBranch === null;
