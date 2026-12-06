@@ -13,7 +13,8 @@ const step2 = STEPS.slice(STEPS.indexOf('## Step 2: Identify What Changed'), STE
 
 test('Step 2 names the per-record base under $MULTISPEC_PARENT_DIR', () => {
   assert.match(step2, /Per-record range under `\$MULTISPEC_PARENT_DIR`/);
-  assert.match(step2, /Materialize spec #\{N\}/);
+  assert.match(step2, /--diff-filter=A[^\n]*spec-\{N\}\/work\/\{N\}-spec\.md/);
+  assert.doesNotMatch(step2, /--grep="\^Materialize spec/);
   assert.match(step2, /`\{branch\}` is `HEAD`/);
   assert.match(step2, /first \(oldest\)/);
 });
@@ -24,5 +25,5 @@ test('Step 2 keeps the integration-branch base for a single-spec review', () => 
 
 test('flow multi-spec.md leaves the range to review Step 2', () => {
   assert.match(FLOW, /Per-record review range \(#4741\)/);
-  assert.match(FLOW, /Materialize spec #\{N\}/);
+  assert.match(FLOW, /spec-\{N\}\/work\/\{N\}-spec\.md/);
 });
