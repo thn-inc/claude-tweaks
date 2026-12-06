@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 
+const { unusedOnPass } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'pre-existing.js'));
 const { matchPreExisting, newAndFixed, trackedFiles } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'pre-existing.js'));
 
 const PRE_EXISTING = ['tests/a.test.js', 'tests/b.test.js'];
@@ -124,4 +125,25 @@ test('trackedFiles: splits git ls-files -z on NUL, drops empties, and returns nu
 test('trackedFiles: lists an unmerged path once and drops tracked files deleted from the working tree (#3313)', () => {
   const listing = (cmd, args) => (args.includes('--deleted') ? 'gone.test.js\0' : 'a.test.js\0conflict.test.js\0conflict.test.js\0conflict.test.js\0gone.test.js\0');
   assert.deepStrictEqual(trackedFiles('/repo', listing), ['a.test.js', 'conflict.test.js']);
+});
+
+test('unusedOnPass: a raw-pass full run with every check run names the declared entries (#3765)', () => {
+  assert.deepStrictEqual(unusedOnPass({ rawPass: true, preExisting: ['tests/a.test.js'], mode: 'full', allRan: true }), { declared: ['tests/a.test.js'], mode: 'full' });
+});
+
+test('unusedOnPass: a failing run, a narrower mode, a skipped check or no declaration reports nothing (#3765)', () => {
+  const base = { rawPass: true, preExisting: ['tests/a.test.js'], mode: 'full', allRan: true };
+  assert.strictEqual(unusedOnPass({ ...base, rawPass: false }), null);
+  assert.strictEqual(unusedOnPass({ ...base, mode: 'scoped' }), null);
+  assert.strictEqual(unusedOnPass({ ...base, mode: 'affected' }), null);
+  assert.strictEqual(unusedOnPass({ ...base, allRan: false }), null);
+  assert.strictEqual(unusedOnPass({ ...base, preExisting: [] }), null);
+  assert.strictEqual(unusedOnPass({ ...base, preExisting: undefined }), null);
+});
+
+test('unusedOnPass: makes no git call — an injected execImpl is never invoked (#3765)', () => {
+  let calls = 0;
+  const execImpl = () => { calls += 1; return ''; };
+  unusedOnPass({ rawPass: true, preExisting: ['tests/a.test.js'], mode: 'full', allRan: true, execImpl });
+  assert.strictEqual(calls, 0);
 });

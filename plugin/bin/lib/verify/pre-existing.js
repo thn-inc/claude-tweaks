@@ -67,4 +67,14 @@ function newAndFixed({ verdict, failingFiles, preExisting, mode, allRan, listTra
   return { new: newFiles, fixed };
 }
 
-module.exports = { matchPreExisting, trackedFiles, newAndFixed };
+// #3765: the report-only note for a raw-pass run. No test failed, so when every
+// check ran in full scope every declared entry was unneeded by definition — no
+// tracked-file enumeration (no git call). Null for any other run: a failing run,
+// a narrower mode or a skipped check cannot claim an entry went unused.
+function unusedOnPass({ rawPass, preExisting, mode, allRan }) {
+  if (!rawPass || mode !== 'full' || !allRan) return null;
+  if (!Array.isArray(preExisting) || preExisting.length === 0) return null;
+  return { declared: [...preExisting], mode };
+}
+
+module.exports = { matchPreExisting, trackedFiles, newAndFixed, unusedOnPass };
