@@ -13,7 +13,7 @@ const path = require('node:path');
 const { readText } = require('./helpers/read-skill');
 const { scratchDir } = require('./helpers/tmp-dir');
 const {
-  INVENTORY_PATH, CLOSED_REASONS, MERGE_PATH_FILES, READ_STATES,
+  INVENTORY_PATH, CLOSED_REASONS, MERGE_PATH_FILES, MCP_ROUTE_FILES, READ_STATES,
   findOccurrences, parseInventory, resolveRow, loadCorpus, violations,
 } = require('./helpers/github-read-inventory.js');
 
@@ -29,6 +29,19 @@ const inv = (...rows) => '# GitHub read text inventory\n\n' + HEADER + rows.join
 const check = (files, inventory) => violations({ files: new Map(Object.entries(files)), inventory, served: SERVED });
 // One corpus file whose line 3 is the given line.
 const doc = (line) => '# A\n\n' + line + '\nmore prose\n';
+// Rows for every line naming gh-read.js (a \-continuation line excluded), so a test of one gh-read.js
+// call check is not also a test of the row-completeness rule.
+const rowsFor = (files) => Object.entries(files).flatMap(([file, text]) => {
+  const lines = text.split('\n');
+  const seen = new Map();
+  return lines.flatMap((l, i) => {
+    const key = l.trim();
+    seen.set(key, (seen.get(key) || 0) + 1);
+    const continued = i > 0 && /\\\s*$/.test(lines[i - 1]);
+    return !continued && l.includes('gh-read.js') ? [row(file, key, seen.get(key), 'swapped')] : [];
+  });
+});
+const checkRowed = (files) => check(files, inv(...rowsFor(files)));
 const hasAt = (v, prefix, body) => v.some((l) => l.startsWith(prefix) && l.includes(body));
 
 test('AC1.1: a swapped line reverted to gh issue view fails with file and line', () => {
@@ -45,8 +58,11 @@ test('AC1.1: a swapped line reverted to gh issue view fails with file and line',
 
 test('AC2.1: a kept reason outside the closed list fails naming the closed list', () => {
   const line = 'Run gh issue view {n} --json comments';
+  // Each reason in a file where it is valid: merge step only in a merge-path file, no gh only in an
+  // MCP-route file, the other three anywhere else.
+  const validIn = { 'merge step': MERGE_PATH_FILES[0], 'no gh': MCP_ROUTE_FILES[0] };
   for (const reason of CLOSED_REASONS) {
-    const file = reason === 'merge step' ? MERGE_PATH_FILES[0] : 'plugin/skills/x.md';
+    const file = validIn[reason] || 'plugin/skills/x.md';
     assert.deepEqual(check({ [file]: doc(line) }, inv(row(file, line, 1, 'kept: ' + reason))), [], reason);
   }
   const original = inv(row('plugin/skills/x.md', line, 1, 'kept: unserved'));
@@ -72,21 +88,64 @@ test('AC4.1: a merge step row in a sixth file fails', () => {
   assert.deepEqual(check(files, other), [merge + ':3: an occurrence in a merge-path file must be kept: merge step']);
 });
 
+test('a no gh row outside the two MCP-route files fails', () => {
+  const line = 'Run gh issue view {n} --json state';
+  const mcp = MCP_ROUTE_FILES[1];
+  assert.equal(mcp, 'plugin/skills/dispatch/mcp-transport.md');
+  const files = { [mcp]: doc(line), 'plugin/skills/x.md': doc(line) };
+  const original = inv(row(mcp, line, 1, 'kept: no gh'), row('plugin/skills/x.md', line, 1, 'kept: unserved'));
+  assert.deepEqual(check(files, original), []);
+  const moved = original.replace('| 1 | kept: unserved |', '| 1 | kept: no gh |');
+  assert.notEqual(moved, original);
+  assert.deepEqual(check(files, moved), ['plugin/skills/x.md:3: no gh is valid only in the two MCP-route files']);
+});
+
+test('only the File | Line | Occurrence | Outcome table is read — another table is never inventory rows', () => {
+  const line = 'Run gh issue view {n} --json comments';
+  const original = inv(row('a.md', line, 1, 'kept: unserved'));
+  assert.deepEqual(check({ 'a.md': doc(line) }, original), []);
+  const otherTable = '| Reason | Meaning |\n|---|---|\n| unserved | a field gh-read.js does not serve |\n\n';
+  const withOther = original.replace('# GitHub read text inventory\n\n', '# GitHub read text inventory\n\n' + otherTable) + '\n' + otherTable;
+  assert.notEqual(withOther, original);
+  assert.deepEqual(check({ 'a.md': doc(line) }, withOther), []);
+  assert.equal(parseInventory(withOther).length, 1);
+  // The table ends at its first non-table line: a row after it is not read.
+  const afterEnd = inv() + '\nprose\n' + row('a.md', line, 1, 'kept: unserved');
+  assert.deepEqual(check({ 'a.md': doc(line) }, afterEnd), ['a.md:3: types `gh issue view` with no inventory row']);
+});
+
+test('every line naming gh-read.js needs an inventory row', () => {
+  const line = 'Run ' + GH_READ + ' issue {n} --raw body';
+  const original = inv(row('a.md', line, 1, 'swapped'));
+  assert.deepEqual(check({ 'a.md': doc(line) }, original), []);
+  const mutated = inv();
+  assert.notEqual(mutated, original);
+  assert.deepEqual(check({ 'a.md': doc(line) }, mutated), ['a.md:3: names gh-read.js with no inventory row']);
+  // Removing --fresh from a swapped, fresh line in the corpus while its row stays fails at file and line.
+  const fresh = line + ' --fresh';
+  const rows = inv(row('a.md', fresh, 1, 'swapped, fresh'));
+  assert.deepEqual(check({ 'a.md': doc(fresh) }, rows), []);
+  const edited = doc(fresh).replace(' --fresh', '');
+  assert.notEqual(edited, doc(fresh));
+  const v = check({ 'a.md': edited }, rows);
+  assert.ok(v.includes('a.md:3: names gh-read.js with no inventory row'), v.join('\n'));
+});
+
 test('AC5.1: an unserved field on a gh-read.js line fails', () => {
   const original = doc('Run ' + GH_READ + ' issue {n} --json number,body');
-  assert.deepEqual(check({ 'a.md': original }, inv()), []);
+  assert.deepEqual(checkRowed({ 'a.md': original }), []);
   const mutated = original.replace('--json number,body', '--json number,comments');
   assert.notEqual(mutated, original);
-  assert.deepEqual(check({ 'a.md': mutated }, inv()), ['a.md:3: gh-read.js issue asks for unserved field comments']);
+  assert.deepEqual(checkRowed({ 'a.md': mutated }), ['a.md:3: gh-read.js issue asks for unserved field comments']);
   // A served pr field through --raw, and a placeholder field list, are both clean.
-  assert.deepEqual(check({ 'a.md': doc('SHA=$(' + GH_READ + ' pr {pr} --raw headRefOid)') }, inv()), []);
-  assert.deepEqual(check({ 'a.md': doc('Run ' + GH_READ + ' issue {n} --json {fields}') }, inv()), []);
+  assert.deepEqual(checkRowed({ 'a.md': doc('SHA=$(' + GH_READ + ' pr {pr} --raw headRefOid)') }), []);
+  assert.deepEqual(checkRowed({ 'a.md': doc('Run ' + GH_READ + ' issue {n} --json {fields}') }), []);
   // The kind decides the field list: headRefOid is served for pr, not for issue.
   const prRaw = doc('Run ' + GH_READ + ' pr {pr} --raw headRefOid');
   const issueRaw = prRaw.replace('gh-read.js" pr', 'gh-read.js" issue');
   assert.notEqual(issueRaw, prRaw);
-  assert.deepEqual(check({ 'a.md': prRaw }, inv()), []);
-  assert.deepEqual(check({ 'a.md': issueRaw }, inv()), ['a.md:3: gh-read.js issue asks for unserved field headRefOid']);
+  assert.deepEqual(checkRowed({ 'a.md': prRaw }), []);
+  assert.deepEqual(checkRowed({ 'a.md': issueRaw }), ['a.md:3: gh-read.js issue asks for unserved field headRefOid']);
 });
 
 test('AC6.1: a swapped, fresh row without --fresh fails', () => {
@@ -97,6 +156,27 @@ test('AC6.1: a swapped, fresh row without --fresh fails', () => {
   const mutated = original.replace(line, mutatedLine);
   assert.notEqual(mutated, original);
   assert.deepEqual(check({ 'a.md': mutated }, inv(row('a.md', mutatedLine, 1, 'swapped, fresh'))), ['a.md:3: swapped, fresh row lacks --fresh']);
+});
+
+test('--fresh is read across a \\-continuation', () => {
+  const text = 'x\n' + GH_READ + ' issue {n} --raw labels \\\n  --fresh\n';
+  const first = GH_READ + ' issue {n} --raw labels \\';
+  const inventory = inv(row('a.md', first, 1, 'swapped, fresh'));
+  assert.deepEqual(check({ 'a.md': text }, inventory), []);
+  const mutated = text.replace('  --fresh', '  --raw labels');
+  assert.notEqual(mutated, text);
+  assert.deepEqual(check({ 'a.md': mutated }, inventory), ['a.md:2: swapped, fresh row lacks --fresh']);
+});
+
+test('the pr-checks.js clause ends at a ". " opening a sentence, not at "e.g. "', () => {
+  const line = 'Run ' + PR_CHECKS + ' --pr {n} and branch on its `state`, e.g. a `green` state proceeds, `red` stops, `pending` waits, `read-failed` parks';
+  assert.deepEqual(check({ 'a.md': doc(line) }, inv(row('a.md', line, 1, 'swapped'))), []);
+  for (const cut of ['. E.g. a ', '. ']) {
+    const mutated = line.replace(', e.g. a ', cut);
+    assert.notEqual(mutated, line);
+    assert.deepEqual(check({ 'a.md': doc(mutated) }, inv(row('a.md', mutated, 1, 'swapped'))),
+      READ_STATES.map((s) => 'a.md:3: rewritten pr checks step does not name ' + s), cut);
+  }
 });
 
 test('R1: swapped, fresh on a pr-checks.js line fails — it applies to gh-read.js lines only', () => {
@@ -120,11 +200,11 @@ test('a swapped row on a line naming neither read command fails', () => {
 
 test('AC7.1: a gh-read.js line with -q fails', () => {
   const original = doc('Run ' + GH_READ + ' issue {n} --json body');
-  assert.deepEqual(check({ 'a.md': original }, inv()), []);
+  assert.deepEqual(checkRowed({ 'a.md': original }), []);
   for (const flag of [' -q .body', " --jq '.body'"]) {
     const mutated = original.replace('--json body', '--json body' + flag);
     assert.notEqual(mutated, original);
-    assert.deepEqual(check({ 'a.md': mutated }, inv()), ['a.md:3: gh-read.js line carries -q/--jq'], flag);
+    assert.deepEqual(checkRowed({ 'a.md': mutated }), ['a.md:3: gh-read.js line carries -q/--jq'], flag);
   }
 });
 
@@ -172,10 +252,10 @@ test('Review Focus 2 — continuation: a \\-continued command is one occurrence 
   assert.deepEqual(findOccurrences('x\ngh -R {o}/{r} \\\n  issue view {n} --json comments\n').map((o) => o.line), [2]);
   // A gh-read.js call's flags on the continuation line are checked too, at the first line.
   const cont = 'x\n' + GH_READ + ' issue {n} \\\n  --json number,body\n';
-  assert.deepEqual(check({ 'a.md': cont }, inv()), []);
+  assert.deepEqual(checkRowed({ 'a.md': cont }), []);
   const contBad = cont.replace('number,body', 'number,comments');
   assert.notEqual(contBad, cont);
-  assert.deepEqual(check({ 'a.md': contBad }, inv()), ['a.md:2: gh-read.js issue asks for unserved field comments']);
+  assert.deepEqual(checkRowed({ 'a.md': contBad }), ['a.md:2: gh-read.js issue asks for unserved field comments']);
 });
 
 test('Review Focus 3 — duplicate text: occurrences 1 and 2 resolve to different lines, 3 is stale', () => {
@@ -215,10 +295,10 @@ test('Review Focus 5 — repo flag: -R and --repo forms are occurrences; --repo 
     assert.ok(hasAt(check({ 'a.md': doc(line) }, mutated), 'a.md:3: ', 'with no inventory row'), line);
   }
   const swapped = doc('Run ' + GH_READ + ' issue {n} --repo {host}/{owner}/{repo} --json number,body');
-  assert.deepEqual(check({ 'a.md': swapped }, inv()), []);
+  assert.deepEqual(checkRowed({ 'a.md': swapped }), []);
   const bad = swapped.replace('number,body', 'number,comments');
   assert.notEqual(bad, swapped);
-  assert.deepEqual(check({ 'a.md': bad }, inv()), ['a.md:3: gh-read.js issue asks for unserved field comments']);
+  assert.deepEqual(checkRowed({ 'a.md': bad }), ['a.md:3: gh-read.js issue asks for unserved field comments']);
 });
 
 test('a missing inventory is reported as missing', () => {
