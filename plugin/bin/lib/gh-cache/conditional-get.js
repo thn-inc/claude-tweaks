@@ -64,6 +64,7 @@ function _resetWaitTotal() {
 }
 
 // The wait a slowed answer gets: its delayMs, cut to what is left of the process's total.
+// "One process waits at most 120 000 ms in total": an answer that would cross it waits the remainder.
 function takeWait(delayMs) {
   const ms = Math.max(0, Math.min(delayMs, WAIT_TOTAL_MS - waitTotalMs));
   waitTotalMs += ms;

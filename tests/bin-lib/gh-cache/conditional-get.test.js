@@ -517,8 +517,11 @@ test('AC4.1, AC4.2: a refusal rejects with code GITHUB_READ_REFUSED, message = t
   assert.equal(calls.length, 0);
 });
 
-test('AC5.1: a never-acknowledging agent: run is called, then one report with the fixture directReadReport keys, reason agent_no_answer', async () => {
-  const { agent, reports } = asyncAgent('never-ack');
+// The injected timer fires at once, standing for "the clock passes 200 ms"; ackMs is set far above the
+// test timeout so a client that ignored the timer could not pass.
+test('AC5.1: a never-acknowledging agent: run is called, then one report with the fixture directReadReport keys, reason agent_no_answer', { timeout: 5000 }, async () => {
+  const timed = [];
+  const { agent, reports } = asyncAgent('never-ack', { ackMs: 60000, timer: (ms) => { timed.push(ms); return Promise.resolve(); } });
   const { g } = agentGetter(agent, { session: W.directReadReport.session });
   let reportsAtRun = null;
   const { run, calls } = fakeRun([(a) => { reportsAtRun = reports.length; return issueOk(a); }]);
@@ -528,6 +531,7 @@ test('AC5.1: a never-acknowledging agent: run is called, then one report with th
   assert.equal(reports.length, 1);
   assert.deepEqual(Object.keys(reports[0]).sort(), Object.keys(W.directReadReport).sort());
   assert.deepEqual(reports[0], { ...W.directReadReport, url: ISSUE_URL });
+  assert.deepEqual(timed, [60000], 'the ack race ran on the injected timer');
 });
 
 test('AC5.2: a throwing report leaves the read\'s result unchanged', async () => {
@@ -572,18 +576,23 @@ test('AC6.1: the cases of AC1-AC5 hold for the sync get with a stub child', () =
     { name: 'refused', answer: W.readAnswerRefused, throws: (e) => e.code === REFUSED_CODE && e.message === W.readAnswerRefused.text && e.resetAt === W.readAnswerRefused.resetAt, runs: 0, reports: 0, waits: [] },
     { name: 'NO_ANSWER', answer: 'NO_ANSWER', value: '{"n":1}', runs: 1, reports: 1, waits: [] },
     { name: 'NO_GATE', answer: 'NO_GATE', value: '{"n":1}', runs: 1, reports: 0, waits: [] },
+    // The 2xx boundary of a hub answer: 200 and 299 answer, 199 and 300 throw the direct-read shape.
+    ...[200, 299].map((status) => ({ name: `hub ${status}`, answer: { ...W.readAnswerHub, status }, value: W.readAnswerHub.body, runs: 0, reports: 0, waits: [] })),
+    ...[199, 300].map((status) => ({ name: `hub ${status}`, answer: { ...W.readAnswerHub, status }, throws: (e) => e.status === status && e.stdout === W.readAnswerHub.body && e.message === `gh api ${ISSUE}: HTTP ${status}`, runs: 0, reports: 0, waits: [] })),
   ];
   for (const c of cases) {
     _resetWaitTotal();
     const { agent, asks, reports } = syncAgent(c.answer);
     const { g, waits, order } = agentGetter(agent);
-    const { run, calls } = fakeRun([(a) => { order.push('run'); return issueOk(a); }]);
+    let reportsAtRun = null;
+    const { run, calls } = fakeRun([(a) => { order.push('run'); reportsAtRun = reports.length; return issueOk(a); }]);
     if (c.throws) assert.throws(() => g.get(ISSUE, run), c.throws, c.name);
     else assert.equal(g.get(ISSUE, run), c.value, c.name);
     assert.equal(asks.length, 1, c.name);
     assert.equal(asks[0].url, ISSUE_URL, c.name);
     assert.equal(calls.length, c.runs, c.name);
     assert.equal(reports.length, c.reports, c.name);
+    if (c.runs) assert.equal(reportsAtRun, 0, `${c.name}: the report follows the read`);
     if (c.reports) assert.deepEqual(Object.keys(reports[0]).sort(), Object.keys(W.directReadReport).sort(), c.name);
     assert.deepEqual(waits, c.waits, c.name);
     if (c.order) assert.deepEqual(order, c.order, c.name);

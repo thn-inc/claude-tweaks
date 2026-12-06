@@ -101,6 +101,7 @@ function agentClient({
   ackMs = ACK_MS,
   answerMs = ANSWER_MS,
   lstatType = realLstatType,
+  timer = defaultTimer,
 } = {}) {
   // The child's own bounds match the parent's kill bound (timeout above is derived from the same values).
   const boundsArgv = ['--ack-ms', String(ackMs), '--answer-ms', String(answerMs)];
@@ -113,7 +114,8 @@ function agentClient({
   };
   return {
     ask(ask) {
-      return askAgent(ask, { transport: resolveTransport(), ackMs, answerMs });
+      // The async ask runs its timeouts on `timer`; the sync child keeps its own clock.
+      return askAgent(ask, { transport: resolveTransport(), ackMs, answerMs, timer });
     },
     askSync(ask) {
       if (noGate()) return NO_GATE;
