@@ -24,7 +24,7 @@ Scope keywords: --watch, gh run watch, POLL_MS, DEFAULT_WINDOW_SECONDS, read-fai
 
 ### Governing project skills (quoted verbatim)
 
-- `pre-tool-use-gate-exemptions` (Tasks 10-11): "**A deny on a call that skill prose prescribes fails OPEN on every unprovable answer, and the same change sweeps every prose route into that call.**" The watch deny is that case; the prose routes into `gh pr checks --watch` / `gh run watch` are `dispatch/close-out-update.md:17,144` (Task 12), `release/execute.md:322` (Task 13) and `_shared/pr-first-merge-appendix.md:86` (quotes output only, runs nothing — no change). Its Anti-Patterns row: "A new gate returning a non-deny `hookSpecificOutput` (`ask`, `additionalContext`, an `allow`) | … Keep a non-deny note in `systemMessage`" — so the hint rides `checkGhReadGate`'s existing `notice` → `systemMessage` path, never `additionalContext`. Its fail-CLOSED bullets govern scoping exemptions; none is added.
+- `pre-tool-use-gate-exemptions` (Tasks 10-11): "**A deny on a call that skill prose prescribes fails OPEN on every unprovable answer, and the same change sweeps every prose route into that call.**" The watch deny is that case; the prose routes into `gh pr checks --watch` / `gh run watch` are `dispatch/close-out-update.md:17,144` (Task 12), `release/execute.md:322` (Task 13) and `_shared/pr-first-merge-appendix.md:86` (quotes output only, runs nothing — no change). Its Anti-Patterns row: "A new gate returning a non-deny `hookSpecificOutput` (`ask`, `additionalContext`, an `allow`) | … Keep a non-deny note in `systemMessage`, or merge the rewrite into the gate's output and test both fields" — plan review settled the hint on the spec's reading ("returns the same line as context with the allowed call"), so Task 11 takes the row's second remedy: the hint is `hookSpecificOutput.additionalContext`, with the guard normalizer's rewrite merged into the same `hookSpecificOutput`, and a test asserts both fields. Its fail-CLOSED bullets govern scoping exemptions; none is added.
 - `hook-event-in-process-tests` (Tasks 10-11), rule 2: "A function only hook events reach takes `env` with no default and throws `TypeError` without it"; rule 5: "It cannot see a native `os.tmpdir()` or `os.homedir()` call … Point `TMPDIR` (`TEMP` on Windows) and `HOME` in the passed env at directories in the test's fixture and assert where each file landed". The count file's directory is `envTmpdir(env)` (`plugin/bin/lib/session-tmp.js`, as `contract-retries.js:30` uses it), never a bare `os.tmpdir()`.
 - `windows-checkout-test-parity` (Task 11): "Take `platform` and `env` as parameters, never stub `process.platform`". The count file's no-follow open uses `constants.O_NOFOLLOW || 0` and skips the uid check where `process.getuid` is absent, exactly as `wait-for/marker.js:58-75` does.
 - `skill-prose-conformance-tests` (Tasks 4, 5, 12, 13): "**A go-red check asserts the presence check fails on the mutated text, never that the removed token is gone.**" Every new prose pin factors its assertion into one function, and its control runs that same function on the mutated text.
@@ -63,7 +63,7 @@ Measured on 2.1.325 (Claude Code) (docs/reference/blocking-wait-probe.md, sectio
                        background call omits the flag and re-issues on bound "call".
 ```
 
-Task 12 uses the **background** form.
+Task 12 uses the **background** form — provided the interactive top-level measurement that plan review asked for (Planning Decisions in the spec) also holds; the orchestrator runs it before dispatching Tasks 9 and 12 and switches Task 12 to the foreground form, and narrows Task 9's FORM sentence, if it does not.
 
 When both initiators are `unsafe`, Task 9 is not dispatched (the spec builds `--until-deadline` only for initiators where both held), AC10 is waived with the Task 0 result as its reason, and Task 12 uses the foreground form.
 
@@ -346,6 +346,7 @@ git commit -m "Name read-refused in the CI readers — it reads as unavailable, 
 ### Task 6: The endings table as a pure module
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/wait-for/ci-endings.js`
@@ -508,6 +509,7 @@ git commit -m "Wait for CI by the answer's source — 10 s from the hub, 60 s fr
 ### Task 8: A 30-minute CI window, the deadline line and `stuck`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/wait-for/index.js:41-44` (constants), `:52-82` (USAGE), `:109` (per-target default), `:307-313` (deadline branch), header `:3-36`
@@ -589,7 +591,7 @@ test('AC10.3: --until-deadline with agents or pid, or with --max-seconds, is exi
 });
 test('AC16.1: the probe doc holds Task 0 for both initiators and USAGE names the form it allows', () => {
   // docs/reference/blocking-wait-probe.md includes '## Background-call probe (#6729)', 'Top-level session' and 'Task-dispatched subagent'
-  // USAGE includes the FORM sentence below, verbatim
+  // USAGE includes Task 0's FORM sentence (the indented block under TASK0-RESULT), verbatim
 });
 ```
 
@@ -603,8 +605,7 @@ Expected: FAIL with "unknown flag: --until-deadline"
 ```
   --until-deadline     ci only: no call bound; the call runs until an ending (deadline, stuck and
                        budget-low included) and prints one line. Start it as a background Bash call.
-                       [FORM, e.g.: Safe in a top-level session; a Task-dispatched subagent calls in the
-                       foreground without it and re-issues on bound "call" (docs/reference/blocking-wait-probe.md).]
+                       {Task 0's FORM sentence, verbatim — the indented block under TASK0-RESULT}
 ```
 
 The `wait-for.js` header and the docs row name the flag and the same form.
@@ -692,18 +693,23 @@ git commit -m "Refuse a typed gh watch command with the wait — the hook asks i
 - Modify: `plugin/bin/lib/hooks/gh-read-gate.js:311-329` (after the ask loop)
 - Modify: `tests/bin-lib/hooks/gh-read-gate.test.js` (hint cases and `countCheck` unit cases)
 - Modify: `docs/hooks.md:171-181` ("GitHub read gate": the watch ask, the composed refusal, the hint, the count file and their fail-open cases)
-- Modify: `docs/plugin-structure.md:31` (`typedReads` `{ url, api, detail, watch? }`; `checks-count.js`)
+- Modify: `plugin/bin/lib/hooks/pre-tool-use.js` (`run()` / `withGuardRewrite` `:2715-2724`: a gate result's `context` becomes `hookSpecificOutput.additionalContext`, merged with the guard rewrite)
+- Moved to Task 13: `docs/plugin-structure.md:31` (`typedReads` `{ url, api, detail, watch? }`; `checks-count.js`) — keeps this task at five files.
 
 **Interfaces:**
 - Consumes: Task 10's `waitLine`, `waitTarget`.
 - Produces: `checksCountPath(sessionId, { env }) -> string | null` (null for an id outside `SESSION_ID_RE` from `../wait-for/marker`); `countCheck(sessionId, key, { env, nowSec, windowSec = 300, constants = fs.constants }) -> number | null` — reads the file the way `wait-for/marker.js:93-123` reads (a symlink, a non-file, an unreadable, replaced or foreign-owned file → `null`), treats a missing file or unparseable / non-object JSON as `{}`, drops every key's entries older than `nowSec - windowSec`, appends `nowSec` under `key`, writes with `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK` and mode `0o600` (foreign-owner check on the fd before writing), and returns that key's count; any throw → `null`. `env` is required (`ctxLib.assertEnvObject`); the directory is `envTmpdir(env)`.
-- Gate rule: after the asks, when no deny was returned and the payload's `session_id` is non-empty, each read with `detail === 'pr checks'` counts once under the number from `/\/pulls\/(\d+)$/` or `_`; the first count `>= 3` adds `waitLine(root, waitTarget(read))` as a notice, joined after any slowed-read notices with one space, and returned as `{ notice }` even when no hold happened. A lost update between two hooks is accepted.
+- Gate rule: after the asks, when no deny was returned and the payload's `session_id` is non-empty, each read with `detail === 'pr checks'` counts once under the number from `/\/pulls\/(\d+)$/` or `_`; the first count `>= 3` returns `waitLine(root, waitTarget(read))` as `context` (beside any slowed-read `notice`, which stays `systemMessage`), returned even when no hold happened. `pre-tool-use.js` turns a gate result's `context` into `hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext }` on the allowed call, and `withGuardRewrite` merges the guard normalizer's rewrite into that same `hookSpecificOutput` instead of returning early when one is present (pre-tool-use-gate-exemptions' second remedy). A lost update between two hooks is accepted. (Plan review, low: a watch command the agent let run also has `detail` `pr checks` and counts toward the hint; kept — it is a typed `gh pr checks`.)
 
 - [ ] **Step 1: Write the failing tests** (ctx env `baseEnv({ TMPDIR: dir, TEMP: dir, TMP: dir })` on a fresh `scratchDir`; answers `readAnswerGoAhead`; `now` advancing 10 s per call):
 
 ```js
 test('AC13.1 AC13.2: the third gh pr checks 5 within 300 s runs with the hint line; the first two carry none', () => {
-  // {}, {}, { notice: LINE('ci --pr 5') }; the file is path.join(dir, 'ct-gh-checks-' + SESSION + '.json')
+  // {}, {}, { context: LINE('ci --pr 5') }; the file is path.join(dir, 'ct-gh-checks-' + SESSION + '.json')
+});
+test('AC13.1 through the hook: the third call returns hookSpecificOutput.additionalContext with the line, and a call the guard normalizer rewrites keeps its updatedInput beside it', () => {
+  // run() on a third `gh pr checks 5` → json.hookSpecificOutput.additionalContext === LINE('ci --pr 5'), no permissionDecision deny
+  // the same with a Bash command the guard normalizer respells → hookSpecificOutput carries both updatedInput and additionalContext
 });
 test('AC13.3: a third gh pr checks 6 in the same window carries none', () => { /* 5, 5, 6 → third {} */ });
 test('AC13.4: an unwritable count-file dir, or a count file replaced by a symlink, gives no hint and blocks nothing', { skip: process.platform === 'win32' && 'chmod/symlink' }, () => {
@@ -720,7 +726,7 @@ test('two gh pr checks 5 in one command count twice', () => {});
 Run: `node --test tests/bin-lib/hooks/gh-read-gate.test.js`
 Expected: FAIL with "Cannot find module '../../../plugin/bin/lib/hooks/checks-count'" (or `{}` where the notice is expected)
 
-- [ ] **Step 3: Implement** per Interfaces. `docs/hooks.md`: the outcomes bullet now says a `refused` answer with `reason: "watch"` on a watch command (`gh pr checks … --watch` / `--watch=true`, `gh run watch`, asked with `watch: true`) denies with the composed line (exact text from Global Constraints) and any other answer runs; a new bullet "The hint" (count file path and shape, 300 s, third, shown as `systemMessage`, fail-open on no session id or an unreadable, unwritable or symlinked file). `docs/plugin-structure.md:31` as listed.
+- [ ] **Step 3: Implement** per Interfaces. `docs/hooks.md`: the outcomes bullet now says a `refused` answer with `reason: "watch"` on a watch command (`gh pr checks … --watch` / `--watch=true`, `gh run watch`, asked with `watch: true`) denies with the composed line (exact text from Global Constraints) and any other answer runs; a new bullet "The hint" (count file path and shape, 300 s, third, returned to the model as `additionalContext` with the allowed call, fail-open on no session id or an unreadable, unwritable or symlinked file). `docs/plugin-structure.md:31` as listed.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -730,7 +736,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/hooks/checks-count.js plugin/bin/lib/hooks/gh-read-gate.js tests/bin-lib/hooks/gh-read-gate.test.js docs/hooks.md docs/plugin-structure.md
+git add plugin/bin/lib/hooks/checks-count.js plugin/bin/lib/hooks/gh-read-gate.js plugin/bin/lib/hooks/pre-tool-use.js tests/bin-lib/hooks/gh-read-gate.test.js docs/hooks.md
 git commit -m "Hint the wait on a session's third gh pr checks in five minutes — the command still runs"
 ```
 
@@ -738,7 +744,7 @@ git commit -m "Hint the wait on a session's third gh pr checks in five minutes �
 
 ### Task 12: close-out-update.md waits with the wait (form follows Task 0)
 
-**Role:** transcription
+**Role:** integration
 
 The form this text names follows Task 0's recorded result (`FORM-TOP-LEVEL` above), which the orchestrator fills in before dispatch: the background `--until-deadline` call when Task 0 found it safe for a top-level session (and Task 9 shipped), else the foreground call re-issued until an ending.
 
@@ -804,6 +810,7 @@ git commit -m "Wait for CI in close-out with wait-for.js ci --pr — read its en
 **Files:**
 - Modify: `plugin/skills/release/execute.md:322`
 - Modify: `plugin/skills/_shared/subagent-dispatch-core.md:119-125`
+- Modify: `docs/plugin-structure.md:31` (moved from Task 11: `typedReads` `{ url, api, detail, watch? }`; the `checks-count.js` module)
 - Modify: `tests/foreground-execution-instruction.test.js:902-912` (`BOUNDED_POLLING`)
 - Modify: `tests/release-block-prose-conformance.test.js` (one new case)
 - Waived `tests/bin-lib/skill-audit/context-cost.test.js`: run in Step 4 to prove the composed `review-dispatch` bundle stays under the rail — read only.
@@ -840,7 +847,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/skills/release/execute.md plugin/skills/_shared/subagent-dispatch-core.md tests/foreground-execution-instruction.test.js tests/release-block-prose-conformance.test.js
+git add docs/plugin-structure.md plugin/skills/release/execute.md plugin/skills/_shared/subagent-dispatch-core.md tests/foreground-execution-instruction.test.js tests/release-block-prose-conformance.test.js
 git commit -m "Name the CI wait in the release recovery line and dispatch core — never a watch command or a sleep loop"
 ```
 
