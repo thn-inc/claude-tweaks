@@ -1058,10 +1058,19 @@ test('a read-back holding only an earlier ready event is ci-mark-ready-failed, n
   assert.strictEqual(v.used, false);
   assert.strictEqual(v.ci.fallback, 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event at or after the mark');
   assert.strictEqual(count(calls, /actions\//), 0);
+  assert.strictEqual(READY_EVENT_SKEW_MS, 60000);
   // An event within the skew allowance before the mark's start is the new one.
   t = markAt + READY_EVENT_SKEW_MS;
   const ok = await call({ ...MARK, ...KEY }, { runner: fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK)), runJobs(52, 'success'), jobLog(52), TIMELINE(MARKED_AT)], [PR_READY]).runner, clk });
   assert.strictEqual(ok.v.used, true, JSON.stringify(ok.v.ci));
+});
+
+test('a read-back holding an unparseable ready stamp is ci-mark-ready-failed', async () => {
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK)), runJobs(52, 'success'), jobLog(52), TIMELINE('not-a-date\n' + MARKED_AT)], [PR_READY]);
+  const { v } = await call(MARK, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event at or after the mark');
+  assert.strictEqual(count(calls, /actions\//), 0);
 });
 
 test('AC5.4: two suites sharing one guard make one gh pr ready call', async () => {
@@ -1138,6 +1147,23 @@ test('two suites sharing one guard make one gh run rerun call and both wait for 
     assert.strictEqual(v.ci.runId, 51);
     assert.strictEqual(v.ci.rerunOf, 51);
   }
+});
+
+test('a re-run run is never its own cancelled ready run, even listed twice under one id', async () => {
+  // After the rerun the listing carries run 51 twice: its new attempt (whose job
+  // skipped) and a stale cancelled entry. Runs are compared by id, so the stale
+  // entry is the same run, not a second cancelled ready run.
+  let rerun = false;
+  const runs = [runsAt()[0], () => (rerun
+    ? runsAt(headRun(52), headRun(51, { run_attempt: 2 }), headRun(51, { conclusion: 'cancelled', run_attempt: 1 }))
+    : runsAt(headRun(52), headRun(51, { conclusion: 'cancelled' })))[1]];
+  const jobs51 = runJobs(51, () => jobOf(51, rerun ? 'skipped' : 'cancelled'));
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runs, runJobs(52, 'skipped'), jobs51, TIMELINE(READY_AT)], [[/^run rerun 51$/, () => { rerun = true; return ''; }]]);
+  const { v } = await call(MARK, { runner });
+  assert.strictEqual(count(calls, /^run rerun/), 1);
+  assert.strictEqual(v.ci.rerunOf, 51);
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(Object.hasOwn(v.ci, 'cancelledRunId'), false);
 });
 
 test('AC6.3: a rerun that throws is ci-rerun-failed', async () => {
