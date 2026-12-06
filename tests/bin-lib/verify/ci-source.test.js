@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-const { fetchCiVerdict, reuseCiVerdict, describeFallback, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
+const { fetchCiVerdict, reuseCiVerdict, describeFallback, createCiOnce, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
   RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 } = require('../../../plugin/bin/lib/verify/ci-source');
 
@@ -25,12 +25,22 @@ function tmpDir() { return scratchDir('ct-ci-source-'); }
 
 // A fake gh: `routes` maps an endpoint matcher to a response (string → JSON
 // body, function → called per hit, Error → thrown). Unknown calls throw loudly.
-function fakeGh(routes) {
+function fakeGh(routes, cmdRoutes = []) {
   const calls = [];
   const timeouts = [];
   const runner = (args, opts) => {
     calls.push(args.join(' '));
     timeouts.push(opts && opts.timeout);
+    // `cmdRoutes` answers a non-api command (`pr ready`, `run rerun`) matched on its whole argv.
+    if (args[0] !== 'api') {
+      for (const [re, resp] of cmdRoutes) {
+        if (re.test(args.join(' '))) {
+          const v = typeof resp === 'function' ? resp(args) : resp;
+          if (v instanceof Error) throw v;
+          return v;
+        }
+      }
+    }
     assert.strictEqual(args[0], 'api');
     for (const [re, resp] of routes) {
       if (re.test(args[1])) {
@@ -974,4 +984,166 @@ test('without any cancelled run no ready-event request is made', async () => {
   const { v } = await call({}, { runner });
   assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
   noTimeline(calls);
+});
+
+test('an older queued run that lists no declared job yet keeps the wait going', async () => {
+  let hits = 0;
+  const older = [/\/actions\/runs\/51\/jobs\?/, () => { hits++; return { jobs: hits < 2 ? [] : [jobOf(51, 'success')] }; }];
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { status: 'queued', conclusion: null })), runJobs(52, 'skipped'), older, jobLog(51)]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.ci.runId, 51);
+  assert.strictEqual(hits, 2);
+});
+
+test('a wait that ends on a pending older run names that run, not the skipping one', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsAt(headRun(52), headRun(51, { status: 'in_progress', conclusion: null })), runJobs(52, 'skipped'), runJobs(51, null, 'in_progress')]);
+  const { v } = await call({}, { runner });
+  assert.strictEqual(v.ci.fallback, 'ci-run-incomplete-within-wait');
+  assert.strictEqual(v.ci.runId, 51);
+  assert.strictEqual(v.ci.runUrl, 'https://example.test/runs/51');
+});
+
+// #5173: under "draftPr": "mark-ready" a draft PR is marked ready, and a cancelled
+// ready run is re-run, at most once per guard (one verify.js invocation).
+const MARK = { draftPr: 'mark-ready' };
+const MARKED_AT = '2026-12-06T22:00:00Z\n';
+const BEFORE_MARK = { created_at: '2026-12-06T21:59:00Z' };
+const AFTER_MARK = { created_at: '2026-12-06T22:00:02Z' };
+const PR_READY = [/^pr ready 7$/, ''];
+const MARK_NOTICE = 'CI: PR #7 was a draft — marked it ready for a CI verdict (undo: gh pr ready 7 --undo)';
+const count = (calls, re) => calls.filter((c) => re.test(c)).length;
+
+test('AC5.1, AC5.2, AC5.3: a draft PR under draftPr is marked ready once, then only post-ready runs decide', async () => {
+  let polls = 0;
+  const runs = [runsAt()[0], () => { polls++; return (polls < 2 ? runsAt(headRun(51, BEFORE_MARK)) : runsAt(headRun(52, AFTER_MARK), headRun(51, BEFORE_MARK)))[1]; }];
+  const notices = [];
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runs, runJobs(51, 'skipped'), runJobs(52, 'success'), jobLog(52), TIMELINE(MARKED_AT)], [PR_READY]);
+  const { v } = await call({ ...MARK, onNotice: (s) => notices.push(s) }, { runner });
+  assert.strictEqual(count(calls, /^pr ready 7$/), 1);
+  assert.ok(calls.indexOf('pr ready 7') < calls.findIndex((c) => c.includes('actions/workflows/')), 'marked before the first runs read');
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.ci.runId, 52);
+  assert.strictEqual(v.ci.markedReady, true);
+  assert.strictEqual(v.ci.draft, true);
+  assert.deepStrictEqual(notices, [MARK_NOTICE]);
+});
+
+test('AC5.2: a run created before the ready event never decides', async () => {
+  const { runner } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(51, BEFORE_MARK)), runJobs(51, 'skipped'), TIMELINE(MARKED_AT)], [PR_READY]);
+  const { v } = await call(MARK, { runner });
+  assert.strictEqual(v.used, false);
+  assert.ok(['ci-run-incomplete-within-wait', 'no-ci-run-within-wait'].includes(v.ci.fallback), v.ci.fallback);
+});
+
+test('a mark whose ready event cannot be read back is ci-mark-ready-failed, never a wait on unfiltered runs', async () => {
+  for (const [timeline, reason] of [[TIMELINE(''), 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event'],
+    [TIMELINE(new Error('HTTP 502')), 'ci-mark-ready-failed: ready event unreadable: HTTP 502']]) {
+    const notices = [];
+    const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(51, BEFORE_MARK)), runJobs(51, 'skipped'), timeline], [PR_READY]);
+    const { v } = await call({ ...MARK, onNotice: (s) => notices.push(s) }, { runner });
+    assert.strictEqual(v.ci.fallback, reason);
+    assert.strictEqual(v.ci.markedReady, true);
+    assert.deepStrictEqual(notices, [MARK_NOTICE]);
+    assert.strictEqual(count(calls, /actions\//), 0);
+  }
+});
+
+test('AC5.4: two suites sharing one guard make one gh pr ready call', async () => {
+  const notices = [];
+  const once = createCiOnce();
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK), headRun(51, BEFORE_MARK)), runJobs(52, 'success'), jobLog(52), TIMELINE(MARKED_AT)], [PR_READY]);
+  const onNotice = (s) => notices.push(s);
+  const a = await call({ ...MARK, once, onNotice, suite: 'a' }, { runner });
+  const b = await call({ ...MARK, once, onNotice, suite: 'b' }, { runner });
+  assert.strictEqual(count(calls, /^pr ready/), 1);
+  for (const { v } of [a, b]) {
+    assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+    assert.strictEqual(v.ci.markedReady, true);
+  }
+  assert.deepStrictEqual(notices, [MARK_NOTICE]);
+});
+
+test('AC6.4: a gh pr ready that throws is ci-mark-ready-failed', async () => {
+  const err = Object.assign(new Error('x'), { stderr: 'GraphQL: Resource not accessible by integration (markPullRequestReadyForReview)\nmore' });
+  const notices = [];
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(51)), runJobs(51, 'skipped'), TIMELINE(MARKED_AT)], [[/^pr ready 7$/, err]]);
+  const { v } = await call({ ...MARK, onNotice: (s) => notices.push(s) }, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-mark-ready-failed: GraphQL: Resource not accessible by integration (markPullRequestReadyForReview)');
+  assert.strictEqual(count(calls, /^pr ready/), 1);
+  assert.strictEqual(count(calls, /actions\//), 0);
+  assert.deepStrictEqual(notices, []);
+});
+
+test('a post-ready run that still skips after mark-ready is not ci-job-skipped-on-draft', async () => {
+  const fixture = () => fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK)), runJobs(52, 'skipped'), TIMELINE(MARKED_AT)], [PR_READY]);
+  const { v } = await call(MARK, { runner: fixture().runner });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(v.ci.markedReady, true);
+  const withKey = await call({ ...MARK, ...KEY }, { runner: fixture().runner });
+  assert.strictEqual(withKey.v.used, true, JSON.stringify(withKey.v.ci));
+  assert.strictEqual(withKey.v.ci.notNeeded, true);
+});
+
+// AC3's runs: 52 skipped the job, 51 (created after the ready event) was cancelled.
+// After `run rerun 51` the listing shows attempt 1 once more, then attempt 2.
+function cancelledReadyFixture({ rerun = '' } = {}) {
+  const state = { rerun: false, after: 0 };
+  const runs = [runsAt()[0], () => {
+    if (state.rerun) state.after++;
+    const fresh = state.rerun && state.after >= 2;
+    return runsAt(headRun(52), headRun(51, fresh ? { run_attempt: 2 } : { conclusion: 'cancelled', run_attempt: 1 }))[1];
+  }];
+  const jobs51 = runJobs(51, () => (state.rerun && state.after >= 2 ? jobOf(51, 'success') : jobOf(51, 'cancelled')));
+  const cmd = [/^run rerun 51$/, () => { if (rerun instanceof Error) throw rerun; state.rerun = true; return rerun; }];
+  return { state, ...fakeGh([PULLS_READY, PR, runs, runJobs(52, 'skipped'), jobs51, jobLog(51), TIMELINE(READY_AT)], [cmd]) };
+}
+
+test('AC6.1, AC6.2: a cancelled ready run is re-run once and its new attempt decides', async () => {
+  const { runner, calls } = cancelledReadyFixture();
+  const { v } = await call(MARK, { runner });
+  assert.strictEqual(count(calls, /^run rerun 51$/), 1);
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.ci.runId, 51);
+  assert.strictEqual(v.ci.rerunOf, 51);
+  assert.strictEqual(count(calls, /\/actions\/runs\/51\/jobs/) >= 2, true);
+  assert.strictEqual(count(calls, /^pr ready/), 0);
+});
+
+test('two suites sharing one guard make one gh run rerun call and both wait for the new attempt', async () => {
+  const once = createCiOnce();
+  const { runner, calls } = cancelledReadyFixture();
+  const a = await call({ ...MARK, once, suite: 'a' }, { runner });
+  const b = await call({ ...MARK, once, suite: 'b' }, { runner });
+  assert.strictEqual(count(calls, /^run rerun/), 1);
+  for (const { v } of [a, b]) {
+    assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+    assert.strictEqual(v.ci.runId, 51);
+    assert.strictEqual(v.ci.rerunOf, 51);
+  }
+});
+
+test('AC6.3: a rerun that throws is ci-rerun-failed', async () => {
+  const err = Object.assign(new Error('x'), { stderr: 'HTTP 403: Must have admin rights to Repository.\nsecond line' });
+  const { runner, calls } = cancelledReadyFixture({ rerun: err });
+  const { v } = await call(MARK, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-rerun-failed: HTTP 403: Must have admin rights to Repository.');
+  assert.strictEqual(count(calls, /^run rerun/), 1);
+});
+
+test('draftPr on a ready PR with nothing cancelled changes nothing', async () => {
+  for (const routes of [
+    () => [PULLS_READY, PR, runsAt(headRun(52), headRun(51)), runJobs(52, 'skipped'), runJobs(51, 'success'), jobLog(51), TIMELINE(READY_AT)],
+    () => [PULLS_READY, PR, runsAt(headRun(52), headRun(51)), runJobs(52, 'skipped'), runJobs(51, 'skipped'), TIMELINE(READY_AT)],
+  ]) {
+    const plain = fakeGh(routes());
+    const keyed = fakeGh(routes());
+    const without = await call({}, { runner: plain.runner });
+    const withKey = await call(MARK, { runner: keyed.runner });
+    noStateChange(keyed.calls);
+    assert.deepStrictEqual(keyed.calls, plain.calls);
+    assert.deepStrictEqual(withKey.v.ci, without.v.ci);
+  }
 });
