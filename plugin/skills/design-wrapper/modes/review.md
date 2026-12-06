@@ -235,10 +235,16 @@ nothing for it, and log
 `SCANNED {time} — review Step 3.8: critic <name> unavailable (not installed at any lookup path). Reversibility: n/a.`
 Availability is per critic; one missing critic never skips the others. On `surface_track === "terminal"`, skip this lookup for the terminal critic — it resolves at `${CLAUDE_PLUGIN_ROOT}/skills/_shared/terminal-ux.md` directly and is never unavailable (`../critics.md`'s Resolution exception).
 
-**(d) Decisions layer.** Resolve `DESIGN.md` (three-path lookup, as in (b)) and the root sidecar
-`.impeccable/design.json` per `../../_shared/design-craft.md`'s **The two source classes** (its Decisions row). Resolve both to their **absolute paths** when present — (e) item 3 sends the critic an instructed read of those paths, never the file content itself. On `surface_track === "terminal"`, skip this resolution — no decisions layer exists on this track; (e) item 3 sends the literal absence sentence, and the critic resolves at the plugin path per `../terminal-routing.md`. When neither exists, note
-it: (e) sends the literal absence sentence instead, and Step 4's absence-nudge conditions read this
-result.
+**(d) Decisions layer.** Resolve it with one resolver call per `../decisions-layer.md` (Run the
+resolver, Output, Failure handling): write Step 2's resolved file list to the session temp list, then
+run `node "${CLAUDE_PLUGIN_ROOT}/bin/design-decisions.js" --root "{repo}" --changed-files "{CHANGED_LIST}"`.
+Its JSON names `DESIGN.md` (three-path lookup, as in (b)), the root sidecar `.impeccable/design.json`,
+and — when policy key `design-decisions-dir` names a directory — each scoped decision file whose
+`covers:` globs match a changed file, per `../../_shared/design-craft.md`'s **The two source classes**
+(its Decisions row), each with its **absolute path**, size and `delivery` (`full` or `excerpts`).
+(e) item 3 sends the critic an instructed read of those paths, never the file content itself. On `surface_track === "terminal"`, skip this resolution — no decisions layer exists on this track; (e) item 3 sends the literal absence sentence, and the critic resolves at the plugin path per `../terminal-routing.md`. When the resolver reports no part (no `DESIGN.md`, no sidecar, no scoped
+part) and no `unreadable` entry, note it: (e) sends the literal absence sentence instead, and Step 4's absence-nudge conditions
+read this result. No part but an `unreadable` entry is not absence: (e) sends its unreadable sentence, never the absence sentence, and no nudge fires.
 
 **(e) Dispatch.** One `Task()` per available critic.
 
@@ -259,19 +265,33 @@ this mode's other findings, never a path *to* the critic skill in place of its t
    `terminal` critic this is `_shared/terminal-ux.md`'s content, resolved per (c)'s exception — not a
    `SKILL.md`.
 2. The resolved absolute repository path (the working-directory anchor), then Step 2's resolved file list as absolute paths.
-3. The decisions layer from (d) as an **instructed read**, never inlined: the absolute path(s)
-   resolved in (d) (`DESIGN.md`, then `.impeccable/design.json` when both exist), paired with the
+3. The decisions layer from (d), never inlined — one entry per part, then one per `unreadable` entry, composed per
+   `../decisions-layer.md`'s **Critic brief**. A `full` part is an **instructed read** of its
+   absolute path: `DESIGN.md`, then `.impeccable/design.json` when both exist, paired with the
    explicit instruction "Read these files first, before judging — DESIGN.md, then
-   .impeccable/design.json when both are listed." This is a named path with an explicit read
+   .impeccable/design.json when both are listed.", then each matched scoped file with its `covers:`
+   globs. An `excerpts` part is sent as its absolute path, the line ranges to read with Read's
+   offset/limit, its heading outline, the long-line instruction, and the statement that the excerpt
+   is partial — never a bare read-first instruction. Both are a named path with an explicit read
    instruction, not the unnamed, uninstructed path item 1's rationale guards against — and every
    critic dispatched here runs as `subagent_type: general-purpose` (below), which carries the `Read`
    tool unconditionally, so the instructed read always resolves. When absent, send the literal
    sentence instead: "No DESIGN.md or sidecar exists for this project — emit no `decisions` rows".
 4. The two questions, verbatim:
-   "1. Conformance: for each file, where does the diff fall short of what DESIGN.md decided, or of your
-   craft principles where DESIGN.md is silent? Report as `Target: code`. 2. Pushback: where is DESIGN.md
-   silent on a sub-topic this diff exercised, or where does a decision it records fall below your
-   principles? Report as `Target: decisions`, with `Path:Line` = `DESIGN.md` or `.impeccable/design.json`."
+   "1. Conformance: for each file, where does the diff fall short of what the decision files decided,
+   or of your craft principles where they are silent? Report as `Target: code`. 2. Pushback: where
+   does a decision the decision files record fall below your principles, or where are they silent on
+   a sub-topic this diff exercised? Silence is a `decisions` row only for a sub-topic that binds more
+   than one surface — two or more routes, pages or components among the changed files or the decision
+   files; a single-surface behaviour that the diff's code and tests already pin is not a `decisions`
+   row. Before you claim silence, search the decision files by the behaviour in plain words — what the
+   element does, its size, colour, timing, motion — not only by class, selector or component name,
+   and Grep the whole of any file sent as excerpts, not only its sent ranges. Report as
+   `Target: decisions`, with `Path:Line` naming the decision file whose scope fits the sub-topic, by
+   the path the brief lists for it — a scoped file whose `covers:` matches every surface the sub-topic
+   binds, otherwise the DESIGN.md file the brief lists (or the `.impeccable/design.json` sidecar for a
+   sidecar-held token), never a bare `DESIGN.md` when the brief lists it at another path — and
+   `Evidence` citing the nearest line you found, or stating that a behaviour search found none."
 5. The status-line protocol and the findings template — this literal block:
 
 ```
@@ -281,7 +301,7 @@ Return ONLY a markdown table, no preamble:
 | Severity | Target | Path:Line | Finding | Evidence |
 |---|---|---|---|---|
 | high | code | src/routes/+page.svelte:42 | Body copy set at 13px, below DESIGN.md's 14px floor | `font-size: 13px` on `.lede` |
-| medium | decisions | DESIGN.md:18 | Type scale records no small-text floor while this diff ships captions | `typography:` block has no `min` |
+| medium | decisions | DESIGN.md:18 | Type scale records no small-text floor while this diff ships captions on the checkout and account pages | Nearest line DESIGN.md:18, a `typography:` block with no `min`; a behaviour search for "caption", "small text" and "12px" found no other |
 
 Target must be exactly `code` or `decisions`.
 Severity scale: critical / high / medium / low / info
@@ -309,7 +329,11 @@ entry; the outcomes are distinct encodings, and none of them may be reported as 
 
 Row hygiene on a parsed reply: a row whose `Target` cell is not exactly `code` or `decisions` is
 **dropped** and counted in `dropped_rows: <n>` on that critic's entry — never coerced, since a
-mis-targeted row could otherwise reach polish. If every row was dropped, encode the entry as
+mis-targeted row could otherwise reach polish. A `decisions` row whose `Path` (before `:Line`) is not
+a decision file the brief delivered — a part (d) reported, or a hand-resolved fallback file, by its
+repo-relative or absolute path — is
+**dropped** and counted in the same `dropped_rows`, so an uncovered, unread or invented file never
+reaches staging. If every row was dropped, encode the entry as
 `{provider, ran: true, parsed: false, reason: "unparseable"}` with the count still present. Surviving
 rows go to Step 4. Absence of output is not absence of findings, and the distinction lives in
 `parsed`, never in the finding count.
@@ -380,17 +404,16 @@ finding:
 - **`severity` is assigned at the boundary**, exactly as for the finishing review: the table's
   critical/high → `error`, medium → `warning`, low/info → `info` — the same three values `/review`
   already maps (`info` → low, `warning` → medium, `error` → high), so no `/review`-side change.
-- **`target`** is copied verbatim (`code` | `decisions`); a `decisions` row keeps `DESIGN.md` or the
-  sidecar path as `file`.
+- **`target`** is copied verbatim (`code` | `decisions`); a `decisions` row keeps its decision file's repo-relative path as `file` and gains `remedy`, composed per `../decisions-layer.md`'s **Remedy line**.
 - **`suggestion` is `null`** (not omitted), per Step 5's rule — a critic names no Impeccable command.
 - These findings join the same `findings` array as critique / audit / finish-review. Step 5's cache filter admits the `code` findings (`source === "audit" || (source === "craft-critic" && target === "code")`) as polish context; a `decisions` finding never enters the cache — Step 5.5 stages it for a human instead.
 
 **Absence-nudge (wrapper-emitted).** When **all** of: the lever from Step 3.8 (a) is `auto`;
-`surface_track === "web"`; Step 2 resolved ≥ 1 file; and decisions are absent (Step 3.8 (b)/(d)) —
+`surface_track === "web"`; Step 2 resolved ≥ 1 file; and decisions are absent (Step 3.8 (b)/(d): no part and no `unreadable` entry) —
 append exactly one finding:
 
 ```json
-{ "source": "craft-critic", "provider": "wrapper", "target": "decisions", "file": "DESIGN.md", "category": "craft", "severity": "info", "message": "UI shipping without a locked direction — run /claude-tweaks:design-wrapper explore to lock one", "suggestion": null }
+{ "source": "craft-critic", "provider": "wrapper", "target": "decisions", "file": "DESIGN.md", "remedy": "/claude-tweaks:design-wrapper explore", "category": "craft", "severity": "info", "message": "UI shipping without a locked direction — run /claude-tweaks:design-wrapper explore to lock one", "suggestion": null }
 ```
 
 `provider: "wrapper"` is a reserved value — no skill of that name is ever dispatched, and the nudge
@@ -490,12 +513,9 @@ message's em dash is not a separator.
 | `provider` | `Remedy:` line |
 |---|---|
 | `wrapper` | `Remedy: /claude-tweaks:design-wrapper explore` — no scope argument; the nudge means no direction is locked at all |
-| any critic | `Remedy: /impeccable:impeccable document` — upstream's own `DESIGN.md` editor, the one command that can address silence or a weak decision on any sub-topic |
+| any critic | `Remedy: record it in {file} — {route}`, composed per `../decisions-layer.md`'s **Remedy line** |
 
-No classification of the finding's prose into a command. The remedy names an *upstream* (or wrapper)
-command for a **human** to run; this mode never invokes either — the wrapper writes no design artifact
-— no `DESIGN.md`, no sidecar, nothing under `.impeccable/`; `DESIGN.md` stays upstream-owned under
-every condition.
+The body's `Remedy:` line is the finding's `remedy`. No classification of the finding's prose into a command. The remedy names a route for a **human**; this mode never runs it, and it writes no decision file — no `DESIGN.md`, no sidecar, no scoped file, nothing under `.impeccable/` — under every route, the policy one included; `DESIGN.md` stays upstream-owned.
 
 Log one line per file written through `bin/log-decision.js`, never a direct append to `decisions.md`, per `../../_shared/auto-decision-log.md`:
 `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status STAGED --section "/review" --step "review Step 5.5" --reversibility "high (staged only)" --text-file "{text-file}"`
@@ -523,9 +543,12 @@ entirely when zero (see Output to caller).
   "design_contract": { "found": true, "file": "src/routes/+page.svelte", "seed": "a1b2c3d4", "recorded_on": 152 },
   "finish_review": { "ran": true, "parsed": true, "keep": "The masthead's asymmetry — do not centre it while fixing spacing." },
   "craft_critics": [ { "provider": "emil-design-eng", "ran": true, "parsed": true }, { "provider": "review-animations", "ran": false, "missed": "not installed at any lookup path" } ],
+  "decisions_layer": { "files": 2, "bytes": 18400, "delivery": "full", "excerpted": [], "uncovered": [] },
   "decisions_staged": 2
 }
 ```
+
+`decisions_layer` is built from Step 3.8 (d)'s resolver output and is **omitted entirely** when Step 3.8 did not dispatch, or (d) found no decisions layer — no part, no `uncovered` and no `unreadable` entry. With no part but an `uncovered` or `unreadable` entry it is still emitted, with `files: 0`, so the summary names those files. `files` and `bytes` come from `totals`; `delivery` is `excerpts` when any delivered part was excerpted, else `full`; `excerpted` and `uncovered` are repo-relative arrays, empty when none; `unreadable` (same form) appears only when non-empty. After a resolver failure the same five fields come from the hand-resolved two-file fallback (`bytes` from one `wc -c` of the files found, `delivery: "full"`, empty arrays) with `"unresolved": "<reason>"` beside them. `/claude-tweaks:review` renders its one `Decisions layer:` line from it.
 
 `finish_review` is built from Step 3.7 and is **omitted entirely** when that step did not run — no
 contract found, or the agent unavailable — the same omission convention `design_contract` and

@@ -1,6 +1,22 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { probeForge } = require('../../../plugin/bin/lib/residue/probes/forge');
+const { probeForge, readPrStates } = require('../../../plugin/bin/lib/residue/probes/forge');
+
+// #4821: readPrStates keeps the newest PR's state per branch (gh lists newest first); OPEN wins.
+test('#4821: readPrStates keeps the newest state per branch, and OPEN overrides', () => {
+  const run = () => JSON.stringify([
+    { headRefName: 'a', state: 'CLOSED' }, { headRefName: 'a', state: 'MERGED' },
+    { headRefName: 'b', state: 'MERGED' }, { headRefName: 'b', state: 'CLOSED' },
+    { headRefName: 'c', state: 'MERGED' }, { headRefName: 'c', state: 'OPEN' },
+    { headRefName: 'd', state: 'OPEN' }, { headRefName: 'd', state: 'CLOSED' },
+  ]);
+  const map = readPrStates(run);
+  assert.strictEqual(map.get('a'), 'CLOSED');
+  assert.strictEqual(map.get('b'), 'MERGED');
+  assert.strictEqual(map.get('c'), 'OPEN');
+  assert.strictEqual(map.get('d'), 'OPEN');
+  assert.strictEqual(readPrStates(() => null), null);
+});
 
 function stubRunner(responses) {
   return (argv) => (Object.prototype.hasOwnProperty.call(responses, argv.join(' ')) ? responses[argv.join(' ')] : null);

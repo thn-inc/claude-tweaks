@@ -138,10 +138,12 @@ Canonical defaults for the keys in this section also live in `_shared/work-recor
 
 ## Code-health focus verticals
 
-| Key | Canonical home | Owner skill(s) | Default | Meaning |
-|---|---|---|---|---|
-| `experiment-flag-patterns` | `policy.yml` | `/claude-tweaks:code-health` `focus=experiment-cleanup` — `bin/lib/code-health/candidates-experiment-cleanup.js` | unset (`[]` — vertical inactive) | Comma-separated regex-source strings naming this repo's own feature-flag/experiment idiom — call-site patterns (e.g. `isEnabled\(['\"]([\w.-]+)['\"]`) or registry-entry patterns, each with a first capture group that is the flag identifier. Empty/absent means the generator is inactive: the focus run reports "no flag idiom configured" and never falls back to scanning the whole repo (IL-115 — absence of configuration is not a resolution failure). Example: `experiment-flag-patterns: isEnabled\(['\"]([\w.-]+)['\"]` |
-| `experiment-flag-exclude` | `policy.yml` | `/claude-tweaks:code-health` `focus=experiment-cleanup` — `bin/lib/code-health/candidates-experiment-cleanup.js` | unset (`[]`) | Comma-separated kill-switch name substrings (case-insensitive) — a flag whose identifier matches any of these, or the shipped defaults `emergency`/`circuit`/`kill`, is never emitted as a candidate regardless of how many decision signals fired. Extends the defaults, never replaces them. Example: `experiment-flag-exclude: rollback,failsafe` |
+Full rows: `policy-schema-code-health-focus.md` (moved for Read-rail headroom, #6749).
+
+| Key |
+|---|
+| `experiment-flag-patterns` |
+| `experiment-flag-exclude` |
 
 ## Auto-mode levers
 
@@ -222,6 +224,15 @@ Registered by #5932 and #5933; read by `bin/deferral-route.js`. Full rows: `poli
 | `deferral-digest-reasons` |
 | `filed-record-evidence` |
 | `run-filed-record-cap` |
+
+## Design decisions
+
+Registered by #6749; read by `bin/design-decisions.js`. Full rows: `policy-schema-design-decisions.md`.
+
+| Key |
+|---|
+| `design-decisions-dir` |
+| `design-decision-remedy` |
 
 ## Control mode
 

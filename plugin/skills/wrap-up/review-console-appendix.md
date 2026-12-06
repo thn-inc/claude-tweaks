@@ -85,9 +85,12 @@ procedure — no row is left unrouted:
   `visual-review-*`, `build-deviation-*`, `simplify-*`, `deepen-*`, `sdd-ruling-*`) applied
   as that step already describes for a non-patch item.
 - A `design-decision-*` item never resolves `apply`: it carries no diff, so it stays `pending — design-decision-human-remedy`
-  for a human to run its `Remedy:` command (`/impeccable:impeccable document`, or
-  `/claude-tweaks:design-wrapper explore` for the nudge). Approving it means running that command,
-  never editing `DESIGN.md` by hand — `DESIGN.md` stays upstream-owned.
+  for a human to act on its `Remedy:` line (`record it in {file} — {route}`) — record the decision in the file it
+  names by the route it states (`/claude-tweaks:design-wrapper explore` for the nudge); the plugin writes no decision file.
+  A human who decides no record is needed settles it `dismissed`, reason `no-record-needed`: on an
+  auto-resolved console, `node "${CLAUDE_PLUGIN_ROOT}/bin/console-resolve.js" --run "{item-run-dir}" --set-item '{name}' --resolution dismissed --reason no-record-needed`
+  (exit 5: refused — not a pending `design-decision-*` item); interactively, the `no-record {#}` verb.
+  A dismissed item is not residue.
 - `apply` on an `sdd-ruling-*` item — ratify. It executes no code change, and what it writes
   depends on the staged header, classified by `bin/lib/console/sdd-ruling.js`'s
   `sddRulingRatifyAction` (#3942):
@@ -199,7 +202,7 @@ procedure — no row is left unrouted:
   its own, and the copy stays in `staged/` like every other staged file. A Low-confidence or
   Contested staged file a later tiebreak verdict superseded — confirmed (the finding went through
   Step 3 Routing) or digested (the materiality digest holds it) — also resolves `dismissed`, as does
-  one a cross-lens debate confirmed, or an inherited can't-tell partner (`covered by {carrier}`).
+  one a cross-lens debate confirmed, or an inherited can't-tell partner (`covered by {carrier}`). A `design-decision-*` item a human settled `no-record-needed` resolves `dismissed` too.
 - `keep-staged`, `pending`, and `refused` — execute **nothing**. They stay in `staged/`, are named
   in the closing pointer, and are never applied; `refused` rows have no default at any tier
   (`refused-proposals.md`).

@@ -350,6 +350,19 @@ test('the default (no isDirty override) never crashes and preserves today\'s loc
   assert.match(done.evidence, /dirty: unknown/);
 });
 
+test('#4821: a worktree whose branch has an open or closed-unmerged PR routes to record, a merged one stays auto', () => {
+  const branchOf = (p) => SCOPE.worktrees.find((w) => w.path === p).branch;
+  const done = '/repo/.claude/worktrees/done';
+  for (const [state, note] of [['OPEN', /PR open/], ['CLOSED', /PR closed unmerged/]]) {
+    const prStateByBranch = new Map([[branchOf(done), state]]);
+    const f = probeWorktrees({ scope: SCOPE, isDirty: () => false, prStateByBranch }).findings.find((x) => x.subject === done);
+    assert.strictEqual(f.remedy, 'record', state);
+    assert.match(f.evidence, note);
+  }
+  const merged = probeWorktrees({ scope: SCOPE, isDirty: () => false, prStateByBranch: new Map([[branchOf(done), 'MERGED']]) }).findings.find((x) => x.subject === done);
+  assert.strictEqual(merged.remedy, 'auto');
+});
+
 test('under --scope blast-radius the probe runs no per-worktree dirty or liveness check and reports no findings (#3479)', () => {
   let dirtyCalls = 0; let pidCalls = 0;
   const r = probeWorktrees({ scope: SCOPE, cliScope: 'blast-radius', isDirty: () => { dirtyCalls += 1; return false; }, isPidAlive: () => { pidCalls += 1; return true; } });
