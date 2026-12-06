@@ -168,11 +168,29 @@ const DOCKER_DOWN = { result: 'docker-down', exit: 0, written: false };
 
 const ABORTED = { result: 'aborted', exit: 1, written: false };
 
+// Resolves after `ms`, or at once when `signal` aborts; the timer and the listener are removed either way.
+function abortableSleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) {
+      resolve();
+      return;
+    }
+    let timer = null;
+    const done = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', done);
+      resolve();
+    };
+    timer = setTimeout(done, ms);
+    if (signal) signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 // Waits while the container holds runs: reads `docker top` every POLL_MS until no run is inside or `limitMs`
 // has passed. `onWait(runs)` is called once, with the first non-empty list. Resolves { waitedMs, left } where
 // `left` is what was still inside at the limit. A set abort flag returns at once, and so does a container
 // that cannot be read. Every wait is a real macrotask wait, so the abort flag is read after each one.
-async function waitForRunsToEnd({ docker, now, sleep, signal, onWait, limitMs = WAIT_LIMIT_MS }) {
+async function waitForRunsToEnd({ docker, now, sleep = abortableSleep, signal, onWait, limitMs = WAIT_LIMIT_MS }) {
   const start = now();
   let announced = false;
   for (;;) {
@@ -184,7 +202,7 @@ async function waitForRunsToEnd({ docker, now, sleep, signal, onWait, limitMs = 
       if (typeof onWait === 'function') onWait(runs);
     }
     if (now() - start >= limitMs) return { waitedMs: now() - start, left: runs };
-    await sleep(POLL_MS);
+    await sleep(POLL_MS, signal);
   }
 }
 
@@ -215,7 +233,7 @@ async function runSetup({ root, main, force = false }, deps = {}) {
   const build = deps.buildImage || buildImage;
   const pid = deps.pid || process.pid;
   const now = deps.now || Date.now;
-  const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep || abortableSleep;
   const isAlive = deps.isAlive || isPidAlive;
   const signal = deps.signal;
   const readStateFn = deps.readState || readState;
@@ -223,7 +241,15 @@ async function runSetup({ root, main, force = false }, deps = {}) {
 
   const outcome = await withSetupLock(async (lock) => {
     if (aborted()) return ABORTED;
-    const read = readStateFn(dir);
+    let read;
+    try {
+      read = readStateFn(dir);
+    } catch (err) {
+      // A file-system error (EACCES, EISDIR) ends the step; anything else is a bug and propagates.
+      // The result is never written to state.json: the closed set of written results is unchanged.
+      if (!err || typeof err.code !== 'string') throw err;
+      return { result: 'state-unreadable', code: err.code, exit: 1, written: false };
+    }
     if (read && read.unknownVersion) return { result: 'unknown-version', exit: 0, written: false };
     const state = read || emptyState();
 
@@ -304,5 +330,5 @@ async function runSetup({ root, main, force = false }, deps = {}) {
 
 module.exports = {
   WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS, CONTAINER, routedTag, defaultGitBytes, originContentHash, parseRuns, runsInside,
-  readWorld, buildImage, runSetup, dockerAnswers, waitForRunsToEnd, removeOtherImages,
+  readWorld, buildImage, runSetup, dockerAnswers, waitForRunsToEnd, removeOtherImages, abortableSleep,
 };

@@ -17,7 +17,7 @@ const { paths, emptyState, readState, writeState, readLockOwner } = require('../
 const { ENTRY_MARKER } = require('../tools/test-container/entry.js');
 const {
   originContentHash, defaultGitBytes, parseRuns, runsInside, routedTag, CONTAINER, WAIT_LIMIT_MS, RETRY_AFTER_MS, POLL_MS,
-  runSetup, buildImage, waitForRunsToEnd, removeOtherImages,
+  runSetup, buildImage, waitForRunsToEnd, removeOtherImages, abortableSleep,
 } = require('../tools/test-container/setup.js');
 
 const { EventEmitter } = require('events');
@@ -530,7 +530,8 @@ test('buildImage resolves status 1 with the message in the log when docker canno
 // ---- the wait before a container with runs inside is replaced, image cleanup, and the kill points ----
 
 const OLD_TAG = 'ct-tests:old';
-const runLine = (c, pid = 4711) => `${pid}               node ${c.repo}/tools/test-container/entry.js a.test.js`;
+// The run's path is the container's (POSIX, whatever the host), so it is built from the checkout's folder name, not its host path.
+const runLine = (c, pid = 4711) => `${pid}               node /w/${path.basename(c.repo)}/tools/test-container/entry.js a.test.js`;
 
 // A world that holds an old image and a running old container, as a content change leaves it.
 function makeReplacingCase(opts) {
@@ -562,6 +563,38 @@ test('waitForRunsToEnd with a limit returns what is still inside once the limit 
   const r = await waitForRunsToEnd({ docker: c.world.docker, now: c.clock.now, sleep: c.clock.sleep, limitMs: 3 * POLL_MS });
   assert.deepStrictEqual(r, { waitedMs: 3 * POLL_MS, left: [{ pid: 4711, worktree: path.basename(c.repo) }] });
   assert.strictEqual(c.world.calls.filter((x) => x === 'top').length, 4);
+});
+
+test('D1: waitForRunsToEnd ends at once when its signal aborts during the default poll sleep', async () => {
+  const c = makeReplacingCase();
+  c.world.runs = [runLine(c)];
+  const ctl = new AbortController();
+  c.world.before('top', () => setImmediate(() => ctl.abort()));
+  const wait = waitForRunsToEnd({ docker: c.world.docker, now: () => 0, signal: ctl.signal }).then(() => 'settled');
+  let guard;
+  const tooSlow = new Promise((resolve) => { guard = setTimeout(() => resolve('still waiting'), POLL_MS / 2); });
+  try {
+    assert.strictEqual(await Promise.race([wait, tooSlow]), 'settled');
+  } finally {
+    clearTimeout(guard);
+  }
+  assert.strictEqual(c.world.calls.filter((x) => x === 'top').length, 1);
+});
+
+test('D1: abortableSleep removes its abort listener and its timer on both ends', async () => {
+  const added = [];
+  const removed = [];
+  const signal = {
+    aborted: false,
+    addEventListener: (type, fn) => added.push(fn),
+    removeEventListener: (type, fn) => removed.push(fn),
+  };
+  await abortableSleep(1, signal);
+  assert.deepStrictEqual(removed, added);
+  assert.strictEqual(added.length, 1);
+  const ctl = new AbortController();
+  ctl.abort();
+  await abortableSleep(POLL_MS, ctl.signal);
 });
 
 test('AC7.1: while a run is inside the old container, set-up does not replace it before the run ends', async () => {
@@ -794,6 +827,7 @@ function assertConverged(c, second, label) {
   assert.ok(['built-and-started', 'nothing-to-do'].includes(s.setup.result), `${label}: result ${s.setup.result}`);
   assert.strictEqual(second.result, s.setup.result);
   assert.deepStrictEqual(fs.readdirSync(c.sd).filter((f) => f.startsWith('setup.lock')), [], `${label}: no lock or stale lock left`);
+  assert.deepStrictEqual(fs.readdirSync(c.sd).filter((f) => /\.(tmp|new)$/.test(f) || f.includes('.stale.')), [], `${label}: no .tmp, .new or .stale. file left`);
 }
 
 async function killedAtNamedPoint(find, label) {

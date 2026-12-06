@@ -27,8 +27,8 @@ const { contentHash, build, defaultDocker, ciTag, mountSpec } = require('./test-
 const suiteSlot = require('../plugin/bin/lib/suite-slot.js');
 const { runLane } = require('./run-tests.js');
 const { stateDir, paths } = require('./test-container-state.js');
-const { runSetup, defaultGitBytes, buildImage, CONTAINER } = require('./test-container/setup.js');
-const { on, off, status } = require('./test-container-lifecycle.js');
+const { runSetup, defaultGitBytes, buildImage, abortableSleep, CONTAINER } = require('./test-container/setup.js');
+const { on, off, status, stateUnreadableLine } = require('./test-container-lifecycle.js');
 
 const LABEL = 'test-container.js';
 const RUN_REPO = 'ct-tests-run';
@@ -285,6 +285,7 @@ async function runCommand(command, d) {
       docker: d.docker, gitBytes: d.gitBytes, buildImage: d.buildImage, dir: d.dir, pid: d.pid, now: d.now,
       sleep: d.sleep, isAlive: d.isAlive, signal,
     });
+    if (r.result === 'state-unreadable') say(`${LABEL}: ${stateUnreadableLine(r.code)}`);
     if (r.result === 'build-failed') say(`${LABEL}: main's test image did not build — see ${paths(d.dir).log}`);
     if (r.result === 'start-failed') say(`${LABEL}: the test container did not start (${oneLine(r.error)})`);
     return r.exit;
@@ -296,7 +297,7 @@ async function run(argv, deps = {}) {
     docker: defaultDocker, git: defaultGit, cwd: process.cwd(), env: process.env, platform: process.platform,
     pid: process.pid, now: Date.now, isAlive: suiteSlot.isPidAlive, stderr: process.stderr, spawnRun: spawn,
     slot: suiteSlot, proc: process, gitBytes: defaultGitBytes, buildImage, stdout: process.stdout, stdin: process.stdin,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleep: abortableSleep,
     kill: (pid, sig) => process.kill(pid, sig), commandOf: defaultCommandOf, ...deps,
   };
   if (!d.dir) d.dir = stateDir(d.env);

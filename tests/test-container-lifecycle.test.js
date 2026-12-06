@@ -1082,3 +1082,152 @@ test('run(["status"]) prints the lines, exits 0 and leaves no listener', async (
   assert.strictEqual(lines(c)[0], 'routing    off');
   assert.strictEqual(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
 });
+
+// ---- final review fixes ----
+
+const UNREADABLE = (code) => `test-container.js: state.json could not be read (${code}) — nothing changed\n`;
+const asDirectory = (c) => { fs.rmSync(paths(c.sd).state, { force: true }); fs.mkdirSync(paths(c.sd).state); };
+
+test('A1: a proof that exits 0 with no summary is a failed proof: routing stays off and what this on made is removed', async () => {
+  const c = makeCase();
+  c.proofResult = { code: 0, failed: null };
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), 'test-container.js: the proof run ended without a summary (exit 0) — nothing changed\n');
+  assert.strictEqual(c.world.container, null);
+  assert.strictEqual(c.world.images.size, 0);
+  assert.strictEqual(c.state().routing.on, false);
+  assert.ok(!c.out().includes('this Mac now runs'));
+});
+
+test('A2: an abort during the lock wait after the proof returns 1, prints nothing, writes nothing and leaves the container', async () => {
+  const c = makeCase();
+  const ctl = new AbortController();
+  c.onProof = () => fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  let atAbort = null;
+  const sleep = async () => {
+    atAbort = { out: c.out(), bytes: c.bytes() };
+    ctl.abort();
+    fs.unlinkSync(paths(c.sd).lock); // the owner lets go in the same turn: only the abort check stops the write
+  };
+  assert.strictEqual(await c.go({ sleep }, ctl.signal), 1);
+  assert.ok(atAbort, 'the wait was entered');
+  assert.strictEqual(c.err(), '');
+  assert.strictEqual(c.out(), atAbort.out);
+  assert.strictEqual(c.bytes(), atAbort.bytes);
+  assert.ok(c.world.container && c.world.images.has(c.tag()));
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+});
+
+test('A3: a stop signal that arrives in the turn after the proof resolves ends on with 130 and changes nothing', async () => {
+  const c = makeCase();
+  const proc = new EventEmitter();
+  let atProof = null;
+  const proof = async () => {
+    atProof = c.bytes();
+    setImmediate(() => proc.emit('SIGINT'));
+    return { code: 0, failed: null };
+  };
+  assert.strictEqual(await run(['on'], { ...c.d({ proof }), proc }), 130);
+  assert.ok(atProof, 'the proof ran');
+  assert.strictEqual(c.bytes(), atProof);
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+  assert.ok(c.world.container, 'the container is left as it is');
+  assert.strictEqual(c.err(), '');
+});
+
+test('A4: on with a state.json that cannot be read prints the line, exits 1 and writes nothing', async () => {
+  const c = makeCase();
+  asDirectory(c);
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), UNREADABLE('EISDIR'));
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.ok(fs.statSync(paths(c.sd).state).isDirectory());
+});
+
+test('A4: on with a state.json that turns unreadable during the proof leaves everything as it is', async () => {
+  const c = makeCase();
+  c.onProof = () => asDirectory(c);
+  assert.strictEqual(await c.go(), 1);
+  assert.strictEqual(c.err(), UNREADABLE('EISDIR'));
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+  assert.strictEqual(fs.existsSync(paths(c.sd).lock), false);
+});
+
+test('A4: off with a state.json that cannot be read prints the line, exits 1 and writes nothing', async () => {
+  const c = makeRoutedCase();
+  asDirectory(c);
+  assert.strictEqual(await c.goOff(), 1);
+  assert.strictEqual(c.err(), UNREADABLE('EISDIR'));
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.ok(fs.statSync(paths(c.sd).state).isDirectory());
+});
+
+test('A4: off with a state.json that turns unreadable before it takes the lock prints the line and removes nothing', async () => {
+  const c = makeRoutedCase();
+  let swapped = false;
+  const now = () => {
+    if (!swapped) { swapped = true; asDirectory(c); }
+    return c.clock.now();
+  };
+  assert.strictEqual(await c.goOff({ now }), 1);
+  assert.strictEqual(c.err(), UNREADABLE('EISDIR'));
+  assert.ok(c.world.container);
+  assert.ok(!c.world.calls.some((x) => /^rmi? /.test(x)));
+});
+
+test('A4: setup with a state.json that cannot be read prints the line, exits 1 and writes nothing', async () => {
+  const c = makeCase();
+  asDirectory(c);
+  const proc = new EventEmitter();
+  assert.strictEqual(await run(['setup'], { ...c.d(), proc }), 1);
+  assert.strictEqual(c.err(), UNREADABLE('EISDIR'));
+  assert.deepStrictEqual(c.world.calls, []);
+  assert.ok(fs.statSync(paths(c.sd).state).isDirectory());
+  const r = await runSetup({ root: c.repo, main: c.repo }, {
+    docker: c.world.docker, gitBytes: defaultGitBytes, buildImage: c.world.buildImage, dir: c.sd, pid: SELF, now: c.clock.now,
+    sleep: c.clock.sleep, isAlive: () => false,
+  });
+  assert.deepStrictEqual(r, { result: 'state-unreadable', code: 'EISDIR', exit: 1, written: false });
+});
+
+test('A5: on names a lock owner that is not a test-container process, and keeps the generic line for the other two readings', async () => {
+  const c = makeCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  assert.strictEqual(await c.go({ commandOf: () => '/usr/bin/some-daemon' }), 1);
+  assert.strictEqual(c.err(), `test-container.js: the set-up lock names process ${OTHER}, which is not a test-container process — remove ${paths(c.sd).lock} and run on again\n`);
+  assert.ok(!c.world.calls.some((x) => /^(build|run) /.test(x)));
+  for (const command of ['node /x/tools/test-container.js setup', '']) {
+    const d = makeCase();
+    fs.writeFileSync(paths(d.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+    assert.strictEqual(await d.go({ commandOf: () => command }), 1);
+    assert.strictEqual(d.err(), `test-container.js: the set-up lock is held by process ${OTHER} — nothing changed\n`);
+  }
+});
+
+test('A5: status names a lock owner that is not a test-container process, and keeps its running line for the other two readings', async () => {
+  const c = makeRoutedCase();
+  fs.writeFileSync(paths(c.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+  assert.strictEqual(await status(c.d({ commandOf: () => '/usr/bin/some-daemon' })), 0);
+  assert.strictEqual(lines(c)[3], `set-up     lock held by process ${OTHER}, which is not a test-container process — remove ${paths(c.sd).lock}`);
+  for (const command of ['node /x/tools/test-container.js setup', '']) {
+    const d = makeRoutedCase();
+    fs.writeFileSync(paths(d.sd).lock, JSON.stringify({ pid: OTHER, at: new Date(START).toISOString() }));
+    assert.strictEqual(await status(d.d({ commandOf: () => command })), 0);
+    assert.strictEqual(lines(d)[3], `set-up     running now (process ${OTHER})`);
+  }
+});
+
+test('B1: off adds its abort listener once and removes it when it returns', async () => {
+  const c = makeRoutedCase();
+  const added = [];
+  const removed = [];
+  const signal = {
+    aborted: false,
+    addEventListener: (type, fn, opts) => added.push({ type, fn, opts }),
+    removeEventListener: (type, fn) => removed.push({ type, fn }),
+  };
+  assert.strictEqual(await c.goOff({}, signal), 0);
+  assert.strictEqual(added.length, 1);
+  assert.deepStrictEqual(added[0].opts, { once: true });
+  assert.deepStrictEqual(removed.map((r) => [r.type, r.fn]), [['abort', added[0].fn]]);
+});

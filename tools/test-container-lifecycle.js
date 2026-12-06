@@ -15,6 +15,31 @@ const { isPidAlive } = require('../plugin/bin/lib/suite-slot.js');
 const LABEL = 'test-container.js';
 const INFO_ARGS = ['info', '--format', 'NCPU={{.NCPU}} Mem={{.MemTotal}}'];
 const LOCK_WAIT_MS = 10000;
+const TERMINAL_REFUSAL = '`on` and `off` change every session\'s runs on this Mac, so only a person at a terminal runs them — nothing changed';
+const UNKNOWN_FORMAT = 'state.json has a format this checkout does not know';
+
+// The line for a state.json that exists but cannot be read (EACCES, EISDIR); `code` is the error's code.
+const stateUnreadableLine = (code) => `state.json could not be read (${code}) — nothing changed`;
+
+// { state } from `readState`, or { code } when the file exists but cannot be read.
+function tryReadState(dir) {
+  try {
+    return { state: readState(dir) };
+  } catch (err) {
+    // A file-system error (EACCES, EISDIR); anything else is a bug and propagates.
+    if (!err || typeof err.code !== 'string') throw err;
+    return { code: err.code };
+  }
+}
+
+// The lock owner's command read three ways, as `off` reads it: 'foreign' (a command that is not a test-container
+// process), 'unreadable' (no command could be read), or 'test-container'. Without `d.commandOf` nothing is known.
+function ownerKind(d, pid) {
+  if (typeof d.commandOf !== 'function') return 'test-container';
+  const command = String(d.commandOf(pid));
+  if (command === '') return 'unreadable';
+  return command.includes('test-container.js') ? 'test-container' : 'foreign';
+}
 
 // `42 s`, `2 min 10 s`, whole seconds.
 function formatDuration(ms) {
@@ -54,15 +79,20 @@ async function on(d, signal, stops) {
   const aborted = () => !!(signal && signal.aborted);
 
   if (!(d.stdin && d.stdin.isTTY && d.stdout && d.stdout.isTTY)) {
-    say('`on` and `off` change every session\'s runs on this Mac, so only a person at a terminal runs them — nothing changed');
+    say(TERMINAL_REFUSAL);
     return 1;
   }
   if (d.platform !== 'darwin') {
     say('the container saves CPU only on macOS — nothing changed');
     return 1;
   }
-  const unknownFormat = () => say('state.json has a format this checkout does not know — nothing changed');
-  const first = readState(d.dir);
+  const unknownFormat = () => say(`${UNKNOWN_FORMAT} — nothing changed`);
+  const firstRead = tryReadState(d.dir);
+  if (firstRead.code) {
+    say(stateUnreadableLine(firstRead.code));
+    return 1;
+  }
+  const first = firstRead.state;
   if (first && first.unknownVersion) {
     unknownFormat();
     return 1;
@@ -98,9 +128,20 @@ async function on(d, signal, stops) {
     docker: d.docker, gitBytes: d.gitBytes, buildImage: d.buildImage, dir: d.dir, pid: d.pid, now: d.now,
     sleep: d.sleep, isAlive: d.isAlive, signal,
   });
+  // A held lock: a live owner that is no test-container process (a crashed step's reused pid) says so.
+  const heldLine = (owner) => {
+    const pid = owner && owner.pid;
+    if (pid && ownerKind(d, pid) === 'foreign') {
+      return `the set-up lock names process ${pid}, which is not a test-container process — remove ${paths(d.dir).lock} and run on again`;
+    }
+    return `the set-up lock is held by process ${pid} — nothing changed`;
+  };
   switch (r.result) {
     case 'lock-held':
-      say(`the set-up lock is held by process ${r.owner && r.owner.pid} — nothing changed`);
+      say(heldLine(r.owner));
+      return 1;
+    case 'state-unreadable':
+      say(stateUnreadableLine(r.code));
       return 1;
     case 'docker-down':
       dockerDown();
@@ -163,10 +204,13 @@ async function on(d, signal, stops) {
     if (aborted()) return 1;
     proof = { code: 1, failed: null };
   }
+  // A stop signal that reached the Docker client and `on` together is handled in a later turn: let it run.
+  await new Promise((resolve) => setImmediate(resolve));
   if (aborted()) return 1;
   const proofMs = d.now() - t0;
 
   const taken = await withSetupLock(async (lock) => {
+    if (aborted()) return 1;
     if (!dockerAnswers(d.docker)) {
       dockerDown();
       return 1;
@@ -176,13 +220,19 @@ async function on(d, signal, stops) {
       say('the test container changed during the proof — nothing changed');
       return 1;
     }
-    const current = readState(d.dir);
+    const currentRead = tryReadState(d.dir);
+    if (currentRead.code) {
+      say(stateUnreadableLine(currentRead.code));
+      return 1;
+    }
+    const current = currentRead.state;
     if (current && current.unknownVersion) {
       unknownFormat();
       return 1;
     }
     const state = current;
-    if (proof.code !== 0) {
+    // The Docker client exits 0 when a signal stops it, so a pass needs the suite's own `# fail 0` summary too.
+    if (proof.code !== 0 || proof.failed !== 0) {
       say(typeof proof.failed === 'number'
         ? `${proof.failed} tests failed in the container on this Mac — nothing changed`
         : `the proof run ended without a summary (exit ${proof.code}) — nothing changed`);
@@ -207,9 +257,10 @@ async function on(d, signal, stops) {
     });
     out('this Mac now runs its test suite in the Linux test container');
     return 0;
-  }, { dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: LOCK_WAIT_MS, sleep: d.sleep });
+  }, { dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: LOCK_WAIT_MS, sleep: d.sleep, signal });
   if (!taken.taken) {
-    say(`the set-up lock is held by process ${taken.owner && taken.owner.pid} — nothing changed`);
+    if (taken.aborted) return 1;
+    say(heldLine(taken.owner));
     return 1;
   }
   return taken.value;
@@ -224,13 +275,18 @@ async function off(d, signal) {
   const out = (line) => d.stdout.write(`${line}\n`);
   const say = (line) => d.stderr.write(`${LABEL}: ${line}\n`);
   const aborted = () => !!(signal && signal.aborted);
-  const unknownFormat = () => say('state.json has a format this checkout does not know — nothing changed');
+  const unknownFormat = () => say(`${UNKNOWN_FORMAT} — nothing changed`);
 
   if (!(d.stdin && d.stdin.isTTY && d.stdout && d.stdout.isTTY)) {
-    say('`on` and `off` change every session\'s runs on this Mac, so only a person at a terminal runs them — nothing changed');
+    say(TERMINAL_REFUSAL);
     return 1;
   }
-  const first = readState(d.dir);
+  const firstRead = tryReadState(d.dir);
+  if (firstRead.code) {
+    say(stateUnreadableLine(firstRead.code));
+    return 1;
+  }
+  const first = firstRead.state;
   if (first && first.unknownVersion) {
     unknownFormat();
     return 1;
@@ -238,8 +294,9 @@ async function off(d, signal) {
 
   // `waitSignal` ends the lock wait on the person's abort and on a signal that failed.
   const waitCtl = new AbortController();
+  const onAbort = () => waitCtl.abort();
   if (aborted()) waitCtl.abort();
-  else if (signal) signal.addEventListener('abort', () => waitCtl.abort(), { once: true });
+  else if (signal) signal.addEventListener('abort', onAbort, { once: true });
   let foreign = null;
   let unreadable = null;
   let signalFailure = null;
@@ -262,9 +319,14 @@ async function off(d, signal) {
     }
   };
 
-  const taken = await withSetupLock(async (lock) => {
+  const pending = withSetupLock(async (lock) => {
     if (aborted()) return 1;
-    const current = readState(d.dir);
+    const currentRead = tryReadState(d.dir);
+    if (currentRead.code) {
+      say(stateUnreadableLine(currentRead.code));
+      return 1;
+    }
+    const current = currentRead.state;
     if (current && current.unknownVersion) {
       unknownFormat();
       return 1;
@@ -323,6 +385,12 @@ async function off(d, signal) {
   }, {
     dir: d.dir, pid: d.pid, now: d.now, isAlive: d.isAlive || isPidAlive, waitMs: OFF_WAIT_MS, sleep: d.sleep, onHeld, signal: waitCtl.signal,
   });
+  let taken;
+  try {
+    taken = await pending;
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
   if (taken.taken) return taken.value;
   if (aborted()) return 1;
   const owner = taken.owner && taken.owner.pid;
@@ -378,7 +446,7 @@ async function status(d) {
   if (unreadable !== null) {
     out('routing', `unknown: state.json could not be read (${unreadable})`);
   } else if (unknown) {
-    out('routing', 'unknown: state.json has a format this checkout does not know — update this checkout');
+    out('routing', `unknown: ${UNKNOWN_FORMAT} — update this checkout`);
   } else if (state && state.routing && state.routing.on === true) {
     out('routing', `on since ${state.routing.since}`);
   } else {
@@ -421,6 +489,10 @@ async function status(d) {
     owner = null; // a lock that cannot be read counts as no live owner
   }
   if (owner && owner.alive === true) {
+    if (owner.pid && ownerKind(d, owner.pid) === 'foreign') {
+      out('set-up', `lock held by process ${owner.pid}, which is not a test-container process — remove ${paths(d.dir).lock}`);
+      return 0;
+    }
     // Waiting: the running container still serves an older image while main's new one is ready and runs are inside it.
     let waiting = null;
     if (dockerUp && originHash !== null) {
@@ -462,4 +534,4 @@ async function status(d) {
   return 0;
 }
 
-module.exports = { on, off, status, formatDuration, formatVm, tailLines, localDate, localDateTime };
+module.exports = { on, off, status, stateUnreadableLine, formatDuration, formatVm, tailLines, localDate, localDateTime };
