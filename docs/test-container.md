@@ -13,7 +13,7 @@ node tools/test-container.js run -- --full
 node tools/test-container.js run -- --shard 2/4
 ```
 
-Operands are either test files, or runner flags after a leading `--` (they go to `tools/run-tests.js` unchanged). The two forms cannot be mixed: a flag among files, or a `--` anywhere but first, is a usage error. Anything that is not `run` is also a usage error (`unknown command ...` or `no command`), as is `run` with no files and `run --` with no flags. A usage error prints `test-container.js: {reason}` and the two usage lines, and exits 2.
+Operands are either test files, or runner flags after a leading `--` (they go to `tools/run-tests.js` unchanged). The two forms cannot be mixed: a flag among files, or a `--` anywhere but first, is a usage error. A first word that is not `run` or one of the four lifecycle commands (`on`, `off`, `setup`, `status`, described under "The routed container on a Mac") is also a usage error (`unknown command ...` or `no command`), as is `run` with no files and `run --` with no flags. A usage error prints `test-container.js: {reason}` and the usage lines (one per form of the tool), and exits 2.
 
 Tests that reach GitHub call the real `gh` with `GH_TOKEN`, and the container cannot read the host's `gh` login. On a Mac, set `GH_TOKEN` in the environment of the command for such a run, for example:
 
