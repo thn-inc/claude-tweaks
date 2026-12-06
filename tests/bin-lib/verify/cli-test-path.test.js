@@ -93,6 +93,26 @@ test('AC8.2: a gate check\'s child sees CT_TEST_RUN_ENTRY=verify and FAKE_MAX_WO
   assert.strictEqual(costLines(r).find((l) => l.check === 'tests').workers, Number(g.seen.env.CT_TEST_WORKERS));
 });
 
+// #6628: the counter seam of verify.js. The shim (test-owned, preloaded into the gate process only through
+// NODE_OPTIONS) turns the shipped-off constant on before measure.js reads it; nothing in the plugin changes.
+test('counter on: the gate hands routeGateChecks\' files and root to the measured check (numeric processStarts, perFile by relative name)', POSIX, async () => {
+  const r = fixture({ commands: [{ run: 'node counted-runner.js' }], files: ['tests/**/*.test.js'] });
+  fs.writeFileSync(path.join(r.repo, 'counted-runner.js'), `'use strict';
+const cp = require('child_process');
+for (const f of process.argv.slice(2)) cp.spawnSync(process.execPath, [f], { windowsHide: true });
+`);
+  const shim = path.join(tmpDir(), 'counter-on.js');
+  const mod = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'test-cost', 'process-starts.js');
+  fs.writeFileSync(shim, `const p = ${JSON.stringify(mod)}; const real = require(p); require.cache[require.resolve(p)].exports = { ...real, COUNTER_ENABLED: true };\n`);
+  // an enclosing counted run's variables are blanked (all read as unset), so the gate starts its own run
+  const blank = Object.fromEntries(['CT_COST_DIR', 'CT_COST_FILES', 'CT_COST_FILE', 'CT_COST_SEEN', 'CT_COST_GIT', 'GIT_TRACE2_EVENT'].map((k) => [k, '']));
+  const g = await gate(r, 'node counted-runner.js tests/a.test.js tests/b.test.js', { env: { ...blank, NODE_OPTIONS: `--require "${shim}"` } });
+  assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
+  const line = costLines(r).find((l) => l.check === 'tests');
+  assert.strictEqual(line.processStarts, 3, JSON.stringify(line));
+  assert.deepStrictEqual(line.perFile.map((e) => e.file).sort(), ['tests/a.test.js', 'tests/b.test.js'], JSON.stringify(line.perFile));
+});
+
 test('a --cmd-env value wins over the path\'s env for that variable', POSIX, async () => {
   const r = fixture(DECLARED);
   const g = await gate(r, 'node runner.js tests/a.test.js', { args: ['--cmd-env', 'tests=FAKE_MAX_WORKERS=77'] });

@@ -182,7 +182,18 @@ test('AC1.1 (end to end): prepare/collect returns processStarts and perFile for 
 test('AC5.1: enabled false — collect returns processStarts null and no perFile key, and the prepared env equals the input', { skip: SKIP }, (t) => {
   const d = tmp(t);
   const env = cleanEnv({ NODE_OPTIONS: '--max-old-space-size=100' });
-  const prepared = prepare('true', { timesFile: path.join(d, 'times'), env, files: [], root: d, enabled: false });
+  // os.tmpdir() follows TMPDIR: point it at an empty folder to see whether the call makes any run folder
+  const savedTmp = process.env.TMPDIR;
+  const probeTmp = tmp(t);
+  process.env.TMPDIR = probeTmp;
+  let prepared;
+  try {
+    prepared = prepare('true', { timesFile: path.join(d, 'times'), env, files: [], root: d, enabled: false });
+  } finally {
+    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+  }
+  assert.deepEqual(fs.readdirSync(probeTmp), [], 'no ct-cost-* folder was made');
+  assert.equal(prepared.run.active, false);
   assert.deepEqual(prepared.env, env);
   const r = spawnSync('/bin/sh', ['-c', prepared.command], { env: prepared.env, windowsHide: true });
   const cost = collect(prepared, { exitCode: r.status, readFile: readText });
@@ -207,6 +218,18 @@ for (const sig of ['TERM', 'INT']) {
     assert.equal(fs.existsSync(runDir), false);
   });
 }
+
+test('AC4.1: a failing run (non-zero exit, readable times) removes the folder through collect and still counts', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const prepared = prepare('exit 3', { timesFile: path.join(d, 'times'), env: cleanEnv(), files: [], root: d, enabled: true });
+  const { runDir } = prepared.run;
+  const r = spawnSync('/bin/sh', ['-c', prepared.command], { env: prepared.env, windowsHide: true });
+  assert.equal(r.status, 3);
+  const cost = collect(prepared, { exitCode: r.status, readFile: readText });
+  assert.equal(typeof cost.cpuUserMs, 'number');
+  assert.equal(typeof cost.processStarts, 'number');
+  assert.equal(fs.existsSync(runDir), false);
+});
 
 test('collect removes the run folder when the check was killed too (unavailable result, no counts)', { skip: SKIP }, (t) => {
   const d = tmp(t);

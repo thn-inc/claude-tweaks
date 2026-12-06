@@ -733,6 +733,51 @@ test('a measured run spawns the wrapped command, logs the original, reads the si
   assert.ok(!fs.existsSync(timesFile));
 });
 
+// runOne reads process.env: an enclosing counted run's variables are removed for the call, then restored.
+async function withoutCounterEnv(fn) {
+  const names = ['CT_COST_DIR', 'CT_COST_FILES', 'CT_COST_FILE', 'CT_COST_SEEN', 'CT_COST_GIT', 'GIT_TRACE2_EVENT', 'NODE_OPTIONS'];
+  const saved = names.map((k) => [k, process.env[k]]);
+  for (const k of names) delete process.env[k];
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+test('counter on (#6628): the child is spawned with prepared.env, the declared files reach the run, and the folder is gone after', { skip: process.platform === 'win32' }, () => withoutCounterEnv(async () => {
+  const { spawnImpl, spawnedOpts } = makeFakeSpawn(anyCommand({ exit: 0 }));
+  const seen = [];
+  const files = [path.join(os.tmpdir(), 'x', 'a.test.js')];
+  const root = path.join(os.tmpdir(), 'x');
+  const result = await runOne({
+    name: 'tests', command: 'npm test', logDir: tmpLogDir(), now: Date.now,
+    spawnImpl: (command, opts) => {
+      seen.push({ dir: opts.env.CT_COST_DIR, listed: JSON.parse(fs.readFileSync(opts.env.CT_COST_FILES, 'utf8')) });
+      return spawnImpl(command, opts);
+    },
+    env: { ONLY_FOR: 'this-check' },
+    measure: {
+      platform: 'linux', findShell: SHELL, readFile: () => '0m0.100s 0m0.050s\n0m1.500s 0m0.250s\n', enabled: true, files, root,
+    },
+  });
+  assert.match(spawnedOpts[0].env.NODE_OPTIONS, /--require ".*preload\.js"/);
+  assert.strictEqual(spawnedOpts[0].env.ONLY_FOR, 'this-check', 'the check\'s own env survives');
+  assert.deepStrictEqual(seen[0].listed, files);
+  assert.strictEqual(typeof result.cost.processStarts, 'number');
+  assert.strictEqual(fs.existsSync(seen[0].dir), false);
+}));
+
+test('counter off (#6628): the child is spawned with the plain env', () => withoutCounterEnv(async () => {
+  const { spawnImpl, spawnedOpts } = makeFakeSpawn(anyCommand({ exit: 0 }));
+  await runOne({
+    name: 'tests', command: 'npm test', logDir: tmpLogDir(), spawnImpl, now: Date.now,
+    measure: { platform: 'linux', findShell: SHELL, readFile: () => '0m0.100s 0m0.050s\n0m1.500s 0m0.250s\n', enabled: false },
+  });
+  assert.strictEqual(spawnedOpts[0].env.CT_COST_DIR, undefined);
+  assert.ok(!String(spawnedOpts[0].env.NODE_OPTIONS || '').includes('preload.js'));
+}));
+
 test('AC9.1: a check ended by its timeout has cost killed and the same verdict as without measurement (#6627)', async () => {
   const run = async (measure) => {
     const { spawnImpl } = makeFakeSpawn(anyCommand({ manual: true }));

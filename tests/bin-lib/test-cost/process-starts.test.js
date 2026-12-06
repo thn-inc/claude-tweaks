@@ -222,6 +222,25 @@ test('files.json holds the files exactly as given', { skip: SKIP }, (t) => {
   finishRun(run);
 });
 
+test('the git probe runs once per git command and process; freshProbe forces another', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const calls = path.join(d, 'calls');
+  const fake = path.join(d, 'fake-git');
+  fs.writeFileSync(fake, `#!/bin/sh\necho x >> '${calls}'\n: > "$GIT_TRACE2_EVENT/trace-$$"\n`, { mode: 0o755 });
+  const count = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).length : 0);
+  const go = (extra = {}) => {
+    const run = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir: tmp(t), git: fake, ...extra });
+    const gitCounted = run.env.CT_COST_GIT === '1';
+    finishRun(run);
+    return gitCounted;
+  };
+  assert.equal(go(), true);
+  assert.equal(go(), true);
+  assert.equal(count(), 1, 'the second run reuses the verdict');
+  assert.equal(go({ freshProbe: true }), true);
+  assert.equal(count(), 2);
+});
+
 test('a git probe that outlives its timeout counts as failed: git counting off', { skip: SKIP }, (t) => {
   const d = tmp(t);
   const slow = path.join(d, 'slow-git');

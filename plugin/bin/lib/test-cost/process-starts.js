@@ -63,6 +63,17 @@ function sweepStale(tmpdir, nowMs) {
   }
 }
 
+// The probe verdict per git command, for the life of this process: the probe is a synchronous spawn, and a
+// gate measures several checks one after another. `freshProbe` bypasses and replaces the stored verdict.
+const probeVerdicts = new Map();
+
+function probeGitOnce(git, runDir, env, timeout, fresh) {
+  if (!fresh && probeVerdicts.has(git)) return probeVerdicts.get(git);
+  const verdict = probeGit(git, runDir, env, timeout);
+  probeVerdicts.set(git, verdict);
+  return verdict;
+}
+
 function probeGit(git, runDir, env, timeout) {
   const probeDir = path.join(runDir, 'git-probe');
   try {
@@ -81,7 +92,7 @@ function probeGit(git, runDir, env, timeout) {
 
 function startRun({
   env, files, root, enabled = COUNTER_ENABLED, tmpdir = os.tmpdir(), git = 'git', nowMs = Date.now(),
-  preloadPath = PRELOAD_PATH, probeTimeoutMs = PROBE_TIMEOUT_MS,
+  preloadPath = PRELOAD_PATH, probeTimeoutMs = PROBE_TIMEOUT_MS, freshProbe = false,
 } = {}) {
   if (!enabled || (env && env.CT_COST_DIR)) return { active: false, env };
   let runDir = null;
@@ -99,7 +110,7 @@ function startRun({
     next.CT_COST_FILES = filesJson;
 
     const userTrace = Boolean(env.GIT_TRACE2_EVENT);
-    const gitCounted = !userTrace && probeGit(git, runDir, env, probeTimeoutMs);
+    const gitCounted = !userTrace && probeGitOnce(git, runDir, env, probeTimeoutMs, freshProbe);
     if (gitCounted) {
       next.GIT_TRACE2_EVENT = path.join(runDir, 'git-run');
       next.CT_COST_GIT = '1';
