@@ -167,3 +167,80 @@ These fields and the file layout are as observed on the probed Claude Code versi
 - Environment spoofing from a session's Bash child: one that clears `CLAUDECODE` and `CLAUDE_CODE_SESSION_ID` and runs `drive.js #N` under a pty takes the terminal path, and one that points `CLAUDE_CONFIG_DIR` at a directory holding a forged transcript passes the transcript check. The session path is the default for a model-run `drive.js`, not a barrier; this is the same class as the label added by hand.
 - A launcher that sets neither `CC_POSTURE` nor `CC_LAUNCHED_BY`, gives the session a terminal and puts the command on the launch line: no transcript field separates a launch line from a typed one (the probe above), and condition 4 passes when no launcher variable is set, so a launcher is covered only once it marks its sessions. `cc` is covered by thn-inc/claude-user-config#50.
 - A wrapper that gives `drive.js #N` a terminal outside a session (`docs/driver.md`).
+
+## GitHub read gate
+
+### Measured: hook holds and socket reach
+
+MAX_HOOK_HOLD_MS = 0
+
+Measured 2026-12-06 on macOS (Darwin 27.2.0) with Claude Code 2.1.325 and Node 26.13.1 (#6727, Task 0). A scratch project registered one `PreToolUse` hook for `Bash` whose command was a Node script that appended `start <ms>` to `hold.log`, slept the hold, connected to the scratch socket, appended `end <ms>` and exited 0 with no output. The registration had no `timeout` key, as the plugin's own has none. Each run was `claude -p --output-format stream-json --verbose --permission-mode bypassPermissions` in that project. A hold counts as safe for an initiator when the command's marker file `ran-{d}.txt` exists, `hold.log` has the matching `end` line and the transcript shows no hook error or timeout text.
+
+| Initiator | 5 s | 20 s | 60 s |
+|---|---|---|---|
+| Top-level session | not measured | not measured | not measured |
+| Task-dispatched subagent | safe | safe | safe |
+| Headless `claude -p` | safe | safe | safe |
+
+The top-level session is `not measured` because `tmux` is not installed on the measuring machine (`command -v tmux` printed nothing), and `not measured` counts as unsafe. `MAX_HOOK_HOLD_MS` is therefore 0, although every measured hold was safe. With the value 0, typed reads are counted and refused but never slowed. This departs from the storyboard's scene 8.
+
+Observed output, trimmed to the lines that show the outcome. Each block holds the driver's summary line, the hook's `hold.log` lines and the transcript's tool events:
+
+```text
+headless 5 s:  label=headless-5s mode=headless hold=5000 exit=0 signal=null elapsed_ms=16982
+               ran file exists: true
+               start 1796564639553 hold=5000
+               end 1796564644560 hold=5000
+               tool_use Bash parent=- input={"command":"echo ran > ran-headless-5s.txt",...}
+               tool_result parent=- is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+headless 20 s: label=headless-20s mode=headless hold=20000 exit=0 signal=null elapsed_ms=31594
+               ran file exists: true
+               start 1796564656881 hold=20000
+               end 1796564676885 hold=20000
+               tool_result parent=- is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+headless 60 s: label=headless-60s mode=headless hold=60000 exit=0 signal=null elapsed_ms=69200
+               ran file exists: true
+               start 1796564685581 hold=60000
+               end 1796564745585 hold=60000
+               tool_result parent=- is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+```
+
+```text
+subagent 5 s:  label=sub-5s mode=sub hold=5000 exit=0 signal=null elapsed_ms=22493
+               ran file exists: true
+               start 1796564773625 hold=5000
+               end 1796564778628 hold=5000
+               tool_use Agent parent=- ...
+               tool_use Bash parent=toolu_01SzcXfzZsPqX64ghALGwQTo input={"command":"echo ran > ran-sub-5s.txt",...}
+               tool_result parent=toolu_01SzcXfzZsPqX64ghALGwQTo is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+subagent 20 s: label=sub-20s mode=sub hold=20000 exit=0 signal=null elapsed_ms=38313
+               ran file exists: true
+               start 1796564797091 hold=20000
+               end 1796564817094 hold=20000
+               tool_result parent=toolu_01HvsgXBWsVau8msqD7AEmaZ is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+subagent 60 s: label=sub-60s mode=sub hold=60000 exit=0 signal=null elapsed_ms=141645
+               ran file exists: true
+               start 1796564835688 hold=60000
+               end 1796564895697 hold=60000
+               tool_result parent=toolu_014PjEPAYuQ6PfHU7WLdpeG3 is_error=false (Bash completed with no output)
+               transcript hook-error/timeout lines: 0
+```
+
+In the subagent 60 s run the parent session made a second Bash call afterwards to check the file, and that call was held 60 s too (`start 1796564902936` / `end 1796564962944`, `is_error=false`). Every marker file's mtime falls 100 ms to 220 ms after its hook's `end` line, so the command ran after the hold and not beside it. The stream-json transcript carries `hook_started`/`hook_response` events for `SessionStart` hooks only; it shows no event for the `PreToolUse` hook, so a hold leaves no trace there. Every run's stderr was empty. A 60 s hold plus the connect, about 60.01 s in all, was not killed, so the default command-hook timeout that applies with no `timeout` key is longer than 60 s.
+
+Connect from the hook process: reached
+Connect from a sandboxed Bash-tool script: refused (EPERM connect EPERM xdg/cc/github-gate.sock)
+Connect from Node on win32: measured in Task 9
+
+The hook and the script connected to a throwaway `net.createServer().listen()` socket at `{scratch}/xdg/cc/github-gate.sock`, by the relative path `xdg/cc/github-gate.sock`: the absolute scratch path was longer than macOS's 104-byte socket path limit (the real `~/.config/cc/github-gate.sock` is well inside it). The hook reached the server in every run (`hook reached: ok`). The sandboxed script ran in a `claude -p` session started with `--settings '{"sandbox":{"enabled":true}}'`; the Bash call did not set `dangerouslyDisableSandbox`, and it printed `bash refused: EPERM connect EPERM xdg/cc/github-gate.sock`. Retried with the socket's absolute path allowed, the same script printed `bash reached: ok` and the server logged both callers (`server accepted: ["hook","bash"]`). The setting a machine needs for a sandboxed Bash-tool script to reach the gate is `sandbox.network.allowUnixSockets` listing the socket's absolute path:
+
+```json
+{ "sandbox": { "enabled": true, "network": { "allowUnixSockets": ["<config dir>/cc/github-gate.sock"] } } }
+```
+
+where `<config dir>` is `$XDG_CONFIG_HOME`, else `~/.config`, written out as an absolute path.
