@@ -67,7 +67,6 @@ Invoke the `code-simplifier:code-simplifier` subagent on the scoped files. Follo
 ```
 SCOPE (required):
 - Files to simplify: {space-separated relative paths from Step 1}
-- Read every listed file (or, under a diff-range scope, its hunks) before replying; a `READ` line that says the file was not read fails this dispatch.
 - Constraints: preserve all behavior; never expand scope beyond the listed files; never replace a literal expected value in a test assertion with the production constant or function it checks (a test-local constant is fine). Do not run `git commit`, `git merge`, `git push`, or any other git mutation — edit the working tree only and return control; the caller commits (Step 4's "Note on committing").
 
 OUTPUT FORMAT (required):
@@ -80,7 +79,7 @@ Then return ONLY a markdown table, no preamble:
 | {relative path} | {one-line description of the simplification} | -N/+M |
 
 If no simplifications were made: return literal text "No simplifications needed."
-After it, one line per listed file: `READ {path}: {the hunks you read}`.
+After it, one line per listed file, each read before replying: `READ {path}: {the hunks you read}`.
 Do not add narration, headers, or summaries.
 ```
 
@@ -88,7 +87,7 @@ Do not add narration, headers, or summaries.
 
 **A reply with no `READ` line for a listed file covered it partly** (#6656: a 2-tool-call "No simplifications needed" over 10 files): re-dispatch that file once, and never log build's simplified-tree `SCANNED` line on it.
 
-**When dispatched with file-path scope** (rather than a diff range), the subagent optimizes the whole file — it has no way to know which lines the caller's own work actually touched. The diff-and-revert check — diffing the returned changes against the caller's own change scope and reverting anything outside it — must run only after the subagent's reply, carrying its required `STATUS:` line, has actually been received. A working-tree check taken before that reply arrives is not the agent's final state: the dispatch is asynchronous, so the agent may still be writing, and any edits it writes after an early revert survive uncaught into the caller's commit.
+**When dispatched with file-path scope** (rather than a diff range), the subagent optimizes the whole file, not knowing which lines the caller's work touched. The diff-and-revert check — diffing the returned changes against the caller's own change scope and reverting anything outside it — must run only after the subagent's reply, carrying its required `STATUS:` line, has actually been received. A working-tree check taken before that reply arrives is not the agent's final state: the dispatch is asynchronous, so the agent may still be writing, and any edits it writes after an early revert survive uncaught into the caller's commit.
 
 ## Step 3: Verify
 
