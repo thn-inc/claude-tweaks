@@ -34,6 +34,23 @@ test('AC2: --allocate only on the no-match branch, never nudge or dedupe match',
   assert.equal(step55.split('--id design-decision-1 --allocate').length - 1, 1);
 });
 
+test('each log-decision.js command passes --reversibility and its text has no Reversibility clause', () => {
+  const cases = [
+    [step55, '--reversibility "high (staged only)"'],
+    [step38a, '--reversibility "n/a (a policy read)"'],
+    [seed, '--reversibility high'],
+  ];
+  for (const [text, flag] of cases) {
+    const cmd = /node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/log-decision\.js"[^`]*`/.exec(text);
+    assert.ok(cmd, 'log-decision command present');
+    assert.ok(cmd[0].includes(flag), `missing ${flag}`);
+    assert.ok(cmd[0].includes('--text-file'));
+  }
+  assert.doesNotMatch(step55, /\{filename\}\. Remedy[^`]*Reversibility:/);
+  assert.doesNotMatch(step38a, /\(source: \{source\}\)\. Reversibility:/);
+  assert.doesNotMatch(seed, /Reversibility:\s/);
+});
+
 test('AC3: Step 3.8(a) and seed capture log through log-decision.js', () => {
   assert.match(step38a, /bin\/log-decision\.js/);
   assert.match(seed, /bin\/log-decision\.js/);
