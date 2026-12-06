@@ -10,7 +10,7 @@ Step 6.5 queues it for the same reason Step 6 queues `worktree-always`: a `workt
 write mid-run would deny this same run's own remaining direct-to-main-checkout writes (#1794).
 Cited by `SKILL.md`'s Phase 0 stub (Finalizing the worktree-always Decision) and
 its Phase 9 stub (Worktree Policy Finalization); both need this whole file. Section names in the
-body below (Input, Actions Performed, Step 6, Step 17) name sections of `SKILL.md`; "below" and
+body below (Input, Actions Performed, Step 6, Step 22) name sections of `SKILL.md`; "below" and
 "above" between the two halves resolve within this file.
 
 ## Every exit path (the rule)
@@ -21,7 +21,7 @@ If this invocation instead reaches Phase 9, the decision(s) are finalized there 
 
 ## The Phase 9 path (Worktree Policy Finalization)
 
-Write this AFTER every write in the Actions Performed table above has completed — it must be the very last filesystem action of the entire `/init` invocation. If Step 6 queued a `worktree-always` decision and/or Step 6.5 queued a `port-services` decision and/or Step 21 queued the `release-*` rows, write whichever are queued now, bundled into the same worktree/commit/merge as this same Phase 9's own confirmed generated-file writes (the Actions Performed table above) — see "Isolated Write Step" in `SKILL.md`'s Phase 9 for that mechanism. It is still deferred to this point in the run for the same reason as before: this run's own Steps 7-17, Phases 1-8.5, and Phase 9's writes must never be blocked by a policy that turned on mid-run — but under the isolated-worktree mechanism, only Steps 7-17's *direct-to-main-checkout* writes are actually at risk; Phase 9's own writes were never at risk in the first place, since they isolate themselves in a worktree unconditionally regardless of what this policy says. (The `bootstrap`-only scope already wrote its queued decision(s) immediately after Step 17 — the last Optional Companion step Phase 0 runs through — see "Finalizing the worktree-always Decision" after Phase 0 — so there is nothing to do here for that scope.)
+Write this AFTER every write in the Actions Performed table above has completed — it must be the very last filesystem action of the entire `/init` invocation. If Step 6 queued a `worktree-always` decision and/or Step 6.5 queued a `port-services` decision and/or Step 21 queued the `release-*` rows, write whichever are queued now, bundled into the same worktree/commit/merge as this same Phase 9's own confirmed generated-file writes (the Actions Performed table above) — see "Isolated Write Step" in `SKILL.md`'s Phase 9 for that mechanism. It is still deferred to this point in the run for the same reason as before: this run's own Steps 7-22, Phases 1-8.5, and Phase 9's writes must never be blocked by a policy that turned on mid-run — but under the isolated-worktree mechanism, only Steps 7-22's *direct-to-main-checkout* writes are actually at risk; Phase 9's own writes were never at risk in the first place, since they isolate themselves in a worktree unconditionally regardless of what this policy says. (The `bootstrap`-only scope already wrote its queued decision(s) immediately after Step 22 — the last Optional Enhancement step Phase 0 runs through — see "Finalizing the worktree-always Decision" after Phase 0 — so there is nothing to do here for that scope.)
 
 ## How the write itself happens
 
