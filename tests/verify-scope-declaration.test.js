@@ -96,15 +96,17 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
 });
 
 // #4347: the full `tests` run is taken from the PR's test.yml `test` job whenever
-// HEAD is that PR's head. The suite runs in parallel `shard` jobs (`npm test --
-// --shard i/n`), and the `test` job prints their merged log, so that one job's log
-// still carries the whole suite verify.js reads.
+// HEAD is that PR's head. The suite runs in parallel `shard` jobs (`node tools/test-container.js
+// run -- --shard i/n`, inside the test image), and the `test` job prints their merged log, so
+// that one job's log still carries the whole suite verify.js reads.
 const TEST_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'test.yml');
 const SHARD_FACTS = {
   // A job's name is its key unless it sets `name:`, and the ci source matches the name.
   'a job keyed `test` with no name: override, run after a red shard but not after a cancel':
     /^ {2}test:\n {4}needs: shard\n {4}if: \$\{\{ !cancelled\(\) \}\}\n {4}runs-on: [^\n]+\n(?: {4}timeout-minutes: \d+\n)? {4}steps:\n/m,
-  'each shard runs npm test on its slice, keeping the exit code through tee': /^ {8}shell: bash\n {8}run: npm test --silent -- --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} \| tee "\$RUNNER_TEMP\/shard-\$\{\{ matrix\.shard \}\}\.tap"\n/m,
+  'each shard runs its slice inside the image, keeping the exit code through tee': /^ {8}shell: bash\n {8}run: node tools\/test-container\.js run -- --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} \| tee "\$RUNNER_TEMP\/shard-\$\{\{ matrix\.shard \}\}\.tap"\n/m,
+  'the shard jobs run on ubuntu-24.04-arm': /^ {4}name: shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}\n {4}runs-on: ubuntu-24\.04-arm\n/m,
+  'the shards need build-image': /^ {4}needs: build-image\n/m,
   'shards do not cancel each other': /^ {6}fail-fast: false\n/m,
   'each shard uploads its log even when red': /^ {6}- uses: actions\/upload-artifact@v\d+\n {8}if: always\(\)\n {8}with:\n {10}name: shard-tap-\$\{\{ matrix\.shard \}\}\n/m,
   'test prints the merged log': /^ {8}run: node tools\/merge-shard-logs\.js --expect (\d+) "\$RUNNER_TEMP\/shards"\n/m,
@@ -113,7 +115,7 @@ const SHARD_FACTS = {
 };
 const missingShardFacts = (text) => Object.keys(SHARD_FACTS).filter((k) => !SHARD_FACTS[k].test(text));
 
-test('the tests suite declares test.yml\'s test job as its CI source, and that job prints the whole sharded npm test run (#4347)', () => {
+test('the tests suite declares test.yml\'s test job as its CI source, and that job prints the whole sharded suite run (#4347)', () => {
   const r = readDeclaration(DECL);
   assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
   assert.deepStrictEqual(Object.keys(r.decl.ci), ['tests']);
@@ -139,10 +141,154 @@ test('the tests suite declares test.yml\'s test job as its CI source, and that j
   }
 });
 
+// #6645: the image is built once in `build-image` and shared through the Actions cache. The shared
+// composite action (.github/actions/test-image) holds the hash, lookup, build and save steps; it is
+// used by test.yml's build-image job and by test-image.yml, which saves the entry from main (a cache
+// saved on a pull request's ref is readable by that pull request only). The combined `actions/cache@`
+// cannot both look up (lookup-only saves nothing in its post-step) and save, so the action restores
+// with lookup-only and saves with an explicit step after `docker save`.
+const TEST_IMAGE_ACTION = path.join(REPO_ROOT, '.github', 'actions', 'test-image', 'action.yml');
+const TEST_IMAGE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'test-image.yml');
+const jobSection = (text, key) => {
+  const m = new RegExp(`^ {2}${key}:\\n[\\s\\S]*?(?=^ {2}[\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(text);
+  return m ? m[0] : '';
+};
+const stepsOf = (section, indent) => section.split(new RegExp(`^ {${indent}}- `, 'm')).slice(1);
+const stepNamed = (steps, name) => steps.find((s) => s.startsWith(`name: ${name}\n`)) || '';
+const MISS = "if: steps.cache.outputs.cache-hit != 'true'";
+const HASH_KEY = 'key: test-image-${{ steps.hash.outputs.hash }}';
+const SPARSE = /^ {10}sparse-checkout: \|\n {12}tools\n {12}\.github\/actions\n/m;
+// Every fact is a predicate over the three workflow texts; a fact whose step is missing is false.
+const cacheFacts = ({ action, test, push }) => {
+  const a = stepsOf(action, 4);
+  const hash = stepNamed(a, 'Hash the image definition');
+  const lookup = stepNamed(a, 'Look the image up in the cache');
+  const build = stepNamed(a, 'Build the image');
+  const dockerSave = stepNamed(a, 'Save the image to a file');
+  const save = stepNamed(a, 'Cache the image');
+  const bi = jobSection(test, 'build-image');
+  const sh = stepsOf(jobSection(test, 'shard'), 6);
+  const restore = stepNamed(sh, 'Restore the test image');
+  const load = stepNamed(sh, 'Load the test image');
+  return {
+    'the lookup step is actions/cache/restore@v6': /^ {6}uses: actions\/cache\/restore@v6$/m.test(lookup),
+    'the lookup step has id: cache': /^ {6}id: cache$/m.test(lookup),
+    'the lookup is lookup-only': /^ {8}lookup-only: true$/m.test(lookup),
+    'the lookup key is test-image-{hash}': lookup.includes(HASH_KEY),
+    'the docker build step runs only on a miss': build.includes(MISS),
+    'the docker save step runs only on a miss': dockerSave.includes(MISS),
+    'the cache save step is actions/cache/save@v6': /^ {6}uses: actions\/cache\/save@v6$/m.test(save),
+    'the cache save step runs only on a miss': save.includes(MISS),
+    'the cache save key is test-image-{hash}': save.includes(HASH_KEY),
+    'the cache save step comes after docker save': dockerSave !== '' && save !== '' && a.indexOf(dockerSave) < a.indexOf(save),
+    'no step uses the combined actions/cache@': !/uses: actions\/cache@/.test(action),
+    'the hash step fails on an empty hash': hash.includes('test -n "$hash"'),
+    'the hash step writes the hash and the tag outputs': hash.includes('echo "hash=$hash" >> "$GITHUB_OUTPUT"') && hash.includes('echo "tag=$tag" >> "$GITHUB_OUTPUT"'),
+    'the build and save steps take the tag from the hash step': [build, dockerSave].every((s) => s.includes('TAG: ${{ steps.hash.outputs.tag }}') && s.includes('"$TAG"')),
+    'every run step of the action sets shell: bash': a.filter((s) => /^ {6}run:/m.test(s)).every((s) => /^ {6}shell: bash$/m.test(s)) && a.some((s) => /^ {6}run:/m.test(s)),
+    'the action exports hash': /^outputs:\n {2}hash:\n(?: {4}[^\n]+\n)*? {4}value: \$\{\{ steps\.hash\.outputs\.hash \}\}\n/m.test(action),
+    'build-image uses the shared action as step image': /^ {8}id: image\n {8}uses: \.\/\.github\/actions\/test-image\n/m.test(bi),
+    'build-image exports the hash of that step': /^ {6}hash: \$\{\{ steps\.image\.outputs\.hash \}\}$/m.test(bi),
+    'build-image checks out .github/actions': SPARSE.test(bi),
+    'the shard restores with actions/cache/restore@v6': /^ {8}uses: actions\/cache\/restore@v6$/m.test(restore),
+    'the shard restore key is test-image-{build-image hash}': restore.includes('key: test-image-${{ needs.build-image.outputs.hash }}'),
+    'the shard loads the image with docker load': /docker load -i /.test(load),
+    'the shard loads only on a cache hit': load.includes("if: steps.cache.outputs.cache-hit == 'true'"),
+    'test-image.yml triggers on push to main': /^on:\n {2}push:\n {4}branches: \[main\]\n/m.test(push),
+    'test-image.yml has no paths filter': !/^ {4}paths(-ignore)?:/m.test(push),
+    'test-image.yml can be dispatched': /^ {2}workflow_dispatch: \{\}$/m.test(push),
+    'test-image.yml runs on ubuntu-24.04-arm': /^ {4}runs-on: ubuntu-24\.04-arm$/m.test(push),
+    'test-image.yml uses the shared action': /^ {8}uses: \.\/\.github\/actions\/test-image$/m.test(push),
+    'test-image.yml checks out .github/actions': SPARSE.test(push),
+    'test-image.yml never cancels a build in progress': /^concurrency:\n {2}group: [^\n]+\n {2}cancel-in-progress: false\n/m.test(push),
+    'test-image.yml keys its concurrency group on the commit, so a queued push is never cancelled': /^concurrency:\n {2}group: test-image-\$\{\{ github\.sha \}\}\n/m.test(push),
+  };
+};
+const failingFacts = (files) => Object.entries(cacheFacts(files)).filter(([, ok]) => !ok).map(([k]) => k);
+// Rewrites only inside the step (or job) block that starts at `anchor`, up to the next list item or job.
+const inBlock = (text, anchor, from, to) => {
+  const s = text.indexOf(anchor);
+  assert.ok(s >= 0, `no block starts at ${anchor}`);
+  const m = /\n {4,6}- |\n {2}[\w-]+:\n/.exec(text.slice(s + anchor.length));
+  const e = m ? s + anchor.length + m.index + 1 : text.length;
+  const block = text.slice(s, e);
+  assert.ok(block.includes(from), `${anchor} has no ${from}`);
+  return text.slice(0, s) + block.replace(from, () => to) + text.slice(e);
+};
+const dropLine = (text, anchor, line) => inBlock(text, anchor, line, '');
+
+test('the image is hashed, looked up, built and saved by one shared action that build-image and a main-branch workflow both use, and every cache fact fails on its own (#6645)', () => {
+  const files = { action: readText(TEST_IMAGE_ACTION), test: readText(TEST_WORKFLOW), push: readText(TEST_IMAGE_WORKFLOW) };
+  assert.deepStrictEqual(failingFacts(files), []);
+  const N = (n) => `    - name: ${n}\n`;
+  const LOOKUP = N('Look the image up in the cache');
+  const SAVEF = N('Save the image to a file');
+  const CACHE = N('Cache the image');
+  const BUILD = N('Build the image');
+  const SHARD_RESTORE = '      - name: Restore the test image\n';
+  const SHARD_LOAD = '      - name: Load the test image\n';
+  const act = (fn) => (f) => ({ ...f, action: fn(f.action) });
+  const tst = (fn) => (f) => ({ ...f, test: fn(f.test) });
+  const psh = (fn) => (f) => ({ ...f, push: fn(f.push) });
+  const mutations = [
+    ['the lookup step is actions/cache/restore@v6', act((t) => inBlock(t, LOOKUP, 'actions/cache/restore@v6', 'actions/cache/other@v6'))],
+    ['the lookup step has id: cache', act((t) => dropLine(t, LOOKUP, '      id: cache\n'))],
+    ['the lookup is lookup-only', act((t) => dropLine(t, LOOKUP, '        lookup-only: true\n'))],
+    ['the lookup key is test-image-{hash}', act((t) => inBlock(t, LOOKUP, HASH_KEY, 'key: test-image'))],
+    ['the docker build step runs only on a miss', act((t) => dropLine(t, BUILD, `      ${MISS}\n`))],
+    ['the docker save step runs only on a miss', act((t) => dropLine(t, SAVEF, `      ${MISS}\n`))],
+    ['the cache save step is actions/cache/save@v6', act((t) => inBlock(t, CACHE, 'actions/cache/save@v6', 'actions/cache/other@v6'))],
+    ['the cache save step runs only on a miss', act((t) => dropLine(t, CACHE, `      ${MISS}\n`))],
+    ['the cache save key is test-image-{hash}', act((t) => inBlock(t, CACHE, HASH_KEY, 'key: test-image'))],
+    ['the cache save step comes after docker save', act((t) => {
+      const i = t.indexOf(CACHE);
+      const block = t.slice(i);
+      return t.slice(0, t.indexOf(SAVEF)) + block + t.slice(t.indexOf(SAVEF), i);
+    })],
+    ['no step uses the combined actions/cache@', act((t) => `${t}    - uses: actions/cache@v6\n`)],
+    ['the hash step fails on an empty hash', act((t) => t.replace(/ {8}test -n "\$hash"[^\n]*\n/, ''))],
+    ['the hash step writes the hash and the tag outputs', act((t) => t.replace(/ {8}echo "tag=\$tag" >> "\$GITHUB_OUTPUT"\n/, ''))],
+    ['the build and save steps take the tag from the hash step', act((t) => inBlock(t, BUILD, 'TAG: ${{ steps.hash.outputs.tag }}', 'TAG: x'))],
+    ['every run step of the action sets shell: bash', act((t) => dropLine(t, BUILD, '      shell: bash\n'))],
+    ['the action exports hash', act((t) => t.replace('    value: ${{ steps.hash.outputs.hash }}', '    value: x'))],
+    ['build-image uses the shared action as step image', tst((t) => t.replace('uses: ./.github/actions/test-image', 'uses: ./.github/actions/other'))],
+    ['build-image exports the hash of that step', tst((t) => t.replace('hash: ${{ steps.image.outputs.hash }}', 'hash: x'))],
+    ['build-image checks out .github/actions', tst((t) => t.replace('            .github/actions\n', ''))],
+    ['the shard restores with actions/cache/restore@v6', tst((t) => inBlock(t, SHARD_RESTORE, 'actions/cache/restore@v6', 'actions/cache/other@v6'))],
+    ['the shard restore key is test-image-{build-image hash}', tst((t) => inBlock(t, SHARD_RESTORE, 'key: test-image-${{ needs.build-image.outputs.hash }}', 'key: test-image'))],
+    ['the shard loads the image with docker load', tst((t) => inBlock(t, SHARD_LOAD, 'docker load -i', 'docker inspect -i'))],
+    ['the shard loads only on a cache hit', tst((t) => dropLine(t, SHARD_LOAD, "        if: steps.cache.outputs.cache-hit == 'true'\n"))],
+    ['test-image.yml triggers on push to main', psh((t) => t.replace('    branches: [main]', '    branches: [trunk]'))],
+    ['test-image.yml has no paths filter', psh((t) => t.replace('    branches: [main]\n', '    branches: [main]\n    paths: [tools/**]\n'))],
+    ['test-image.yml can be dispatched', psh((t) => t.replace('  workflow_dispatch: {}\n', ''))],
+    ['test-image.yml runs on ubuntu-24.04-arm', psh((t) => t.replace('runs-on: ubuntu-24.04-arm', 'runs-on: ubuntu-latest'))],
+    ['test-image.yml uses the shared action', psh((t) => t.replace('uses: ./.github/actions/test-image', 'uses: ./.github/actions/other'))],
+    ['test-image.yml checks out .github/actions', psh((t) => t.replace('            .github/actions\n', ''))],
+    ['test-image.yml never cancels a build in progress', psh((t) => t.replace('cancel-in-progress: false', 'cancel-in-progress: true'))],
+    ['test-image.yml keys its concurrency group on the commit, so a queued push is never cancelled', psh((t) => t.replace('group: test-image-${{ github.sha }}', 'group: test-image-${{ github.ref }}'))],
+  ];
+  // Every fact has a mutation, and each mutation changes the text and turns exactly its own fact red.
+  assert.deepStrictEqual(mutations.map(([f]) => f).sort(), Object.keys(cacheFacts(files)).sort());
+  for (const [fact, mutate] of mutations) {
+    const doctored = mutate(files);
+    assert.notDeepStrictEqual(doctored, files, `mutation changes nothing: ${fact}`);
+    assert.deepStrictEqual(failingFacts(doctored), [fact]);
+  }
+});
+
+test('AC10.1: the changed workflow is still test.yml with a job keyed test and no name: override (#6645)', () => {
+  const workflow = readText(TEST_WORKFLOW);
+  assert.match(workflow, SHARD_FACTS['a job keyed `test` with no name: override, run after a red shard but not after a cancel']);
+  const r = readDeclaration(DECL);
+  assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+  assert.strictEqual(r.decl.ci.tests.workflow, 'test.yml');
+  assert.strictEqual(r.decl.ci.tests.job, 'test');
+});
+
 // #5319: a bare local `npm test` runs only the impact-selected files, so every caller that needs the whole
 // suite must say so (--shard, --record-durations or --full) or rely on CI being set. Scans the live workflows.
 const WORKFLOW_DIR = path.join(REPO_ROOT, '.github', 'workflows');
-const SUITE_RUN = /\bnpm test\b(?!:)|\bnode\s+\S*run-tests\.js/;
+const SUITE_RUN = /\bnpm test\b(?!:)|\bnode\s+\S*run-tests\.js|\bnode\s+\S*test-container\.js\s+run\b/;
 const TRACER_RUN = /\bnode\s+\S*test-impact\.js\s+trace\b/;
 const WHOLE_SUITE_FLAG = /--(shard|full|record-durations)\b/;
 function workflowSuiteLines() {
@@ -244,7 +390,7 @@ test('a ledger-row delta resolves to none; a skill-prose delta is impact-selecte
 
 test('the common superseding paths are static impact rules (#4321)', () => {
   const { decl } = readDeclaration(DECL);
-  for (const m of ['.claude/**', '.github/workflows/**', 'perf/**', '.release-please-manifest.json']) {
+  for (const m of ['.claude/**', '.github/workflows/**', '.github/actions/**', 'perf/**', '.release-please-manifest.json']) {
     const rule = decl.rules.find((x) => x.match === m);
     assert.ok(rule && rule.impact === true, `${m} must be an impact rule`);
     assert.strictEqual(rule.static, true, `${m} keeps the static checks`);
@@ -275,7 +421,7 @@ test('AC3.1: a project-skill-only delta is impact-selected, not superseded (#432
 // runs the engine, so a shadowed or missing rule leaves the path unmatched and superseding.
 test('each common superseding path reaches the impact path, matched and not superseded (#4321)', () => {
   const { decl } = readDeclaration(DECL);
-  for (const p of ['.github/workflows/x.yml', 'perf/x.test.js', '.release-please-manifest.json']) {
+  for (const p of ['.github/workflows/x.yml', '.github/actions/test-image/action.yml', 'perf/x.test.js', '.release-please-manifest.json']) {
     const sel = selectTracedBy(decl, p);
     assert.strictEqual(sel.mode, 'scoped', p);
     assert.deepStrictEqual(sel.unmatched, [], p);
