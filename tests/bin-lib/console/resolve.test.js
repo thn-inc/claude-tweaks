@@ -2406,7 +2406,7 @@ test('#4038: every design-decision item, the nudge included, classifies pending 
 });
 
 test('#4038: resolveAll never applies a design-decision item — it resolves pending, not "patch validated"', () => {
-  const body = 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: /impeccable:impeccable document\n';
+  const body = 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: record it in DESIGN.md — edit it by hand, or run /impeccable:impeccable document\n';
   const runDir = fixture({ staged: { 'design-decision-1.md': body, 'polish-suggestion-1.md': 'polish' } });
   const items = resolveAll({ runDir, policy: 'console-auto', deps: deps() }).items;
   const item = items.find((i) => i.id === 'design-decision-1.md');
@@ -2423,6 +2423,42 @@ test('#4038: review-console-appendix.md keeps design-decision-* out of the apply
   assert.ok(applyList, 'the apply-executes list is present');
   assert.ok(!applyList[1].includes('design-decision-'), applyList[1]);
   assert.ok(text.includes('pending — design-decision-human-remedy'));
+});
+
+test('#6749 expand-contract: an old-remedy and a new-remedy design-decision item both resolve pending with the human-remedy reason', () => {
+  const runDir = fixture({ staged: {
+    'design-decision-1.md': 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: /impeccable:impeccable document\n',
+    'design-decision-2.md': 'Kind: decisions\nMessage: DESIGN.md is silent on the new card\nRemedy: record it in DESIGN.md — edit it by hand, or run /impeccable:impeccable document\n',
+  } });
+  const items = resolveAll({ runDir, policy: 'console-auto', deps: deps() }).items;
+  for (const id of ['design-decision-1.md', 'design-decision-2.md']) {
+    const item = items.find((i) => i.id === id);
+    assert.ok(item, id);
+    assert.strictEqual(item.resolution, 'pending', id);
+    assert.strictEqual(item.reason, 'design-decision-human-remedy', id);
+  }
+});
+
+test('#6749: the appendix states the new remedy, the dismissal command, and drops the hand-edit ban', () => {
+  const text = APPENDIX.replace(/\s+/g, ' ');
+  assert.ok(text.includes('pending — design-decision-human-remedy'));
+  assert.ok(text.includes("--set-item '{name}' --resolution dismissed --reason no-record-needed"));
+  assert.ok(text.includes('record it in'));
+  assert.ok(!text.includes('never editing `DESIGN.md` by hand'));
+  assert.ok(/a `design-decision-\*` item a human settled `no-record-needed`/.test(text), 'the dismissed bullet names it');
+  // go-red control: the frozen pre-change bullet carries the ban
+  const frozen = 'Approving it means running that command, never editing `DESIGN.md` by hand — `DESIGN.md` stays upstream-owned.';
+  assert.ok(frozen.includes('never editing `DESIGN.md` by hand'));
+});
+
+test('#6749: the interactive console offers no-record for a design-decision row and records dismissed, not only a deletion', () => {
+  const text = readText(path.join(ROOT, 'plugin', 'skills', 'wrap-up', 'review-console-interactive.md')).replace(/\s+/g, ' ');
+  assert.ok(/\*\*`design-decision-\*` rows \(Pending review, #6749\):\*\*/.test(text));
+  assert.ok(/`no-record \{#\}`/.test(text));
+  assert.ok(text.includes('no-record-needed'));
+  assert.ok(text.includes('--resolution dismissed --reason no-record-needed'), 'the verb records the stored resolution');
+  assert.ok(text.includes('--status KEPT-PROMPT'), 'logged as a human decision, never AUTO');
+  assert.ok(text.includes('dismissed by a human — no-record-needed'));
 });
 
 test('#3488: resolveAll never auto-files an upstream-draft hand-off — it resolves pending', () => {
