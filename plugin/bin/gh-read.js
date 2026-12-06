@@ -18,8 +18,8 @@ const { execFileSync } = require('child_process');
 const { ghAvailable, ghOptions, pinExplicitRepoHost } = require('./lib/repo-resolve');
 const { GH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
 const { conditionalGetter, REFUSED_CODE } = require('./lib/gh-cache/conditional-get');
-const { splitRepo, repoBase, readPullRest } = require('./lib/gh-cache/pr-state');
-const { readIssueRest } = require('./lib/gh-cache/issue-state');
+const { splitRepo, repoBase, parseObject, mapPull } = require('./lib/gh-cache/pr-state');
+const { mapIssue } = require('./lib/gh-cache/issue-state');
 
 const SERVED_FIELDS = {
   issue: ['number', 'title', 'body', 'state', 'stateReason', 'labels', 'url', 'createdAt', 'closedAt', 'updatedAt'],
@@ -114,12 +114,10 @@ async function run(argv, overrides = {}) {
     const getter = deps.getter || conditionalGetter({ cwd: deps.cwd(), env: deps.env, ...(o.repo ? { repo: o.repo } : {}) });
     const apiPath = `${repoBase(o.repo)}/${o.kind === 'pr' ? 'pulls' : 'issues'}/${o.number}`;
     const detailed = await getter.getDetailed(apiPath, runGh, { fresh: o.fresh });
-    // Replays the body getDetailed already returned through readPullRest/readIssueRest's getter seam, so the read
-    // asks the agent once and is never fetched or counted twice.
-    const adapter = { get: () => detailed.body };
-    const args = { getter: adapter, run: runGh, repo: o.repo === null ? undefined : o.repo, fresh: o.fresh };
-    const values = o.kind === 'pr' ? readPullRest({ ...args, pr: o.number }) : readIssueRest({ ...args, issue: o.number });
-    if (detailed.from === 'hub') deps.stderr(hubLine(o.kind, detailed, o.kind === 'pr' ? JSON.parse(String(detailed.body)) : null, deps.now));
+    // Maps the body getDetailed already returned, so the read asks the agent once and is never fetched or counted twice.
+    const rest = parseObject(detailed.body, apiPath);
+    const values = o.kind === 'pr' ? mapPull(rest, o.number) : mapIssue(rest, o.number);
+    if (detailed.from === 'hub') deps.stderr(hubLine(o.kind, detailed, o.kind === 'pr' ? rest : null, deps.now));
     if (o.json !== null) deps.stdout(`${JSON.stringify(Object.fromEntries(o.fields.map((f) => [f, values[f]])))}\n`);
     else deps.stdout(`${rawText(o.fields[0], values[o.fields[0]])}\n`);
     return 0;
