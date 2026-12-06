@@ -902,7 +902,7 @@ function writeGitTemplateDir(dir, env, { git = (args, opts) => execFileSync('git
 
 // The env the runner hands its `node --test` child: `env` with maintenance off, the run's template
 // (when one was built), TMPDIR/TMP/TEMP and the repo-info store inside `runRoot`, the slot-held mark, and the
-// factory policy file relocated to a path inside `runRoot` that is never created, and the gh read cache off.
+// factory policy file relocated to a path inside `runRoot` that is never created, the gh read cache off, and the GitHub read gate's agent socket off (CT_GITHUB_GATE).
 function runnerChildEnv(env, { runRoot, templateDir }) {
   // The factory layer (#6006) is the machine's own policy: a test run never inherits its variable, and
   // CT_FACTORY_POLICY_FILE moves its file off ~/.claude-tweaks/factory-policy.yml, so a suite cannot pass or

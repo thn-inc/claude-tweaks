@@ -44,6 +44,7 @@ function connect(netMod, file, message, { onLine, onFail, onEnd }) {
   });
   sock.on('data', (chunk) => {
     buf += chunk;
+    // The 4 MB cap counts characters (UTF-16 units) across the whole unterminated buffer.
     if (buf.length > MAX_LINE_CHARS + 1) {
       fail(failure('BAD_LINE', 'agent line exceeds the 4 MB limit'));
       sock.destroy();
@@ -66,11 +67,15 @@ function connect(netMod, file, message, { onLine, onFail, onEnd }) {
     fail(failure(connected ? 'CLOSED' : 'NO_GATE', `${connected ? 'agent connection failed' : 'no agent at the socket'}: ${err.code || err.message}`));
   });
   sock.on('close', () => {
+    // Defensive: a failed connect always emits 'error' first, so this branch is not normally reached.
     if (!connected) fail(failure('NO_GATE', 'no agent at the socket'));
     else if (onEnd) onEnd(fail);
   });
   return sock;
 }
+
+// Marks a promise handled without changing what an awaiter sees.
+function handled(p) { p.catch(() => {}); return p; }
 
 function defaultTransport({ env = process.env, platform = process.platform, net: netMod = net } = {}) {
   if (env.CT_GITHUB_GATE === 'off') return null;
@@ -82,7 +87,9 @@ function defaultTransport({ env = process.env, platform = process.platform, net:
       const answer = new Promise((res, rej) => { resolveAnswer = res; rejectAnswer = rej; });
       let acked = false;
       let answered = false;
-      connect(netMod, file, message, {
+      handled(acknowledged);
+      handled(answer);
+      const sock = connect(netMod, file, message, {
         onLine(i, parsed) {
           if (i === 0) {
             if (!parsed || parsed.acknowledged !== true) {
@@ -103,7 +110,9 @@ function defaultTransport({ env = process.env, platform = process.platform, net:
           if (!answered) fail(failure('CLOSED', acked ? 'agent closed before the answer' : 'agent closed before the acknowledgement'));
         },
       });
-      return { acknowledged, answer };
+      // close() drops the connection (a client that gave up on its timeout). Both promises are
+      // already marked handled, so a late rejection is never unhandled; awaiters still see it.
+      return { acknowledged, answer, close() { sock.destroy(); } };
     },
     report(message) {
       return new Promise((resolve, reject) => {

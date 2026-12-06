@@ -25,6 +25,7 @@ function tempDir() {
 }
 
 // onAsk(ask) -> 'silent' | 'ack-only' | 'garbage' | 'close' | { ack: true, answer: object }
+//   | { firstLine: object } (that object as the first line instead of the acknowledgement)
 //   | { oneWrite: object } (acknowledgement and answer lines in a single write)
 //   | { chunks: string[] } (the answer line written in pieces after the acknowledgement)
 async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) {
@@ -36,9 +37,10 @@ async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) 
   const asks = [];
   const reports = [];
   const sockets = new Set();
+  const connectionsClosed = { count: 0 };
   const server = net.createServer((sock) => {
     sockets.add(sock);
-    sock.on('close', () => sockets.delete(sock));
+    sock.on('close', () => { sockets.delete(sock); connectionsClosed.count += 1; });
     sock.on('error', () => {});
     let buf = '';
     let handled = false;
@@ -59,7 +61,8 @@ async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) 
       if (verdict === 'silent') return;
       if (verdict === 'close') { sock.destroy(); return; }
       if (verdict === 'garbage') { sock.write('not json\n'); return; }
-      const ackLine = JSON.stringify({ acknowledged: true }) + '\n';
+      if (verdict.firstLine) { sock.write(JSON.stringify(verdict.firstLine) + '\n'); return; }
+      const ackLine =JSON.stringify({ acknowledged: true }) + '\n';
       if (verdict.oneWrite) { sock.write(ackLine + JSON.stringify(verdict.oneWrite) + '\n'); return; }
       sock.write(ackLine);
       if (verdict === 'ack-only') return;
@@ -85,6 +88,7 @@ async function startAgent({ dir, onAsk = () => 'silent', onReport = () => {} }) 
     env: { XDG_CONFIG_HOME: dir },
     asks,
     reports,
+    connectionsClosed,
     async close() {
       for (const s of sockets) s.destroy();
       await new Promise((resolve) => server.close(resolve));
