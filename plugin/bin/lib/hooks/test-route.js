@@ -1285,8 +1285,49 @@ function decide(payload, deps) {
   return result(s, { action: 'leave' });
 }
 
+// The Bash handler's one call (#6630): reads the session, starts one when there is none, decides,
+// keeps the declared-words cache current (written only when it differs) and logs the cost line for
+// a bypass, a refusal and a left call that carries a reason. `ctx` is the hook context (`env`,
+// `input`, `homeDir`); `deps.decide` replaces `decide` in tests. null on any throw, so a fault
+// costs only routing.
+const LOG_EVENTS = Object.freeze({ bypass: 'bypass', refuse: 'refused', leave: 'unrouted' });
+
+function routeBash(ctx, deps = {}) {
+  try {
+    const env = requireEnv(ctx && ctx.env, 'test-route routeBash');
+    const input = isPlainObject(ctx.input) ? ctx.input : {};
+    const sid = input.session_id;
+    let session = readSession(sid, env);
+    if (!session && sessionFilePath(sid, env)) {
+      const { resolvePluginVersion } = require('../plugin-version');
+      const fresh = { v: 1, pluginRoot: env.CLAUDE_PLUGIN_ROOT, build: resolvePluginVersion(env), routing: 'on', declaredWords: {} };
+      if (writeSession(sid, env, fresh)) session = fresh;
+    }
+    const decideFn = deps.decide || decide;
+    const result = decideFn(input, { env, homeDir: ctx.homeDir, session });
+    if (!isPlainObject(result)) return null;
+    if (isPlainObject(result.declared) && typeof result.declared.root === 'string' && sessionFilePath(sid, env)) {
+      const words = isPlainObject(session && session.declaredWords) ? session.declaredWords : {};
+      if (JSON.stringify(words[result.declared.root]) !== JSON.stringify(result.declared)) {
+        writeSession(sid, env, { declaredWords: { ...words, [result.declared.root]: result.declared } });
+      }
+    }
+    const event = LOG_EVENTS[result.action];
+    if (event && (result.action !== 'leave' || result.reason)) {
+      const { appendRunLine } = require('../test-cost/log');
+      const { commonDirFor } = require('../test-cost/totals');
+      const worktree = result.worktree || checkoutRoot(input.cwd) || input.cwd;
+      appendRunLine(commonDirFor(worktree), { tool: 'hook', event, reason: result.reason, spelling: result.spelling }, { worktree });
+    }
+    return result;
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
   decide,
+  routeBash,
   STEPS,
   WRAPPER_TEXT,
   SCRIPT_TEXT,

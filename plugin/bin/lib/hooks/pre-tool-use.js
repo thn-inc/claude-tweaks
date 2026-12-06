@@ -2678,13 +2678,13 @@ function run(ctx, deps = {}) {
       + `If this project requires an isolated worktree, verify manually.`,
     );
   }
-  if (!notes.length) return withGuardRewrite(ctx, out);
+  if (!notes.length) return withRouting(ctx, out, deps);
 
   const json = { ...(out.json || {}) };
   json.systemMessage = json.systemMessage ? [json.systemMessage, ...notes].join(' ') : notes.join(' ');
   // exit stays 0 on every path, deny included — the deny signal is the stdout
   // JSON's permissionDecision, never the exit code (see this file's header).
-  return withGuardRewrite(ctx, { ...out, exit: 0, json });
+  return withRouting(ctx, { ...out, exit: 0, json }, deps);
 }
 
 // #4028: an outcome with no hookSpecificOutput (no deny, no other decision)
@@ -2694,6 +2694,42 @@ function run(ctx, deps = {}) {
 // reaches here because bash-prefilter.js's own rewrite runs only on its skip path.
 // Required lazily inside the try: a load-time fault in guard-rewrite.js must
 // cost only the rewrite, never this module's load (every deny gate above).
+// #6630: a typed, declared test command is routed to `ct-test-run -- <command>`; a shape the hook
+// cannot route is denied. A deny from any gate above wins (an outcome holding hookSpecificOutput is
+// returned untouched). test-route.js is required lazily inside the try, so a load or run fault costs
+// only routing, falling back to the guard normalizer. The routed command still goes through the
+// guard normalizer, so the call carries one combined updatedInput and never a permissionDecision.
+function withRouting(ctx, out, deps) {
+  if (out.json && out.json.hookSpecificOutput) return out;
+  const input = ctx && ctx.input;
+  if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input !== 'object') return withGuardRewrite(ctx, out);
+  let result = null;
+  try {
+    const testRoute = (deps && deps.testRoute) || {};
+    const routeBash = testRoute.routeBash || require('./test-route').routeBash;
+    result = routeBash(ctx, testRoute.decide ? { decide: testRoute.decide } : {});
+  } catch { result = null; }
+  if (!result) return withGuardRewrite(ctx, out);
+  if (result.action === 'refuse' && typeof result.message === 'string') {
+    const deny = denyResult(result.message);
+    return { ...out, exit: 0, json: { ...(out.json || {}), ...deny.json } };
+  }
+  if (result.action === 'route' && typeof result.command === 'string') {
+    const toolInput = input.tool_input;
+    let hookSpecificOutput = null;
+    try {
+      const guardRewrite = require('./guard-rewrite');
+      hookSpecificOutput = guardRewrite.guardRewriteOutput(
+        { ...input, tool_input: { ...toolInput, command: result.command } },
+        guardRewrite.rewriteForGuard,
+      );
+    } catch { hookSpecificOutput = null; }
+    if (!hookSpecificOutput) hookSpecificOutput = { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, command: result.command } };
+    return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput } };
+  }
+  return withGuardRewrite(ctx, out);
+}
+
 function withGuardRewrite(ctx, out) {
   if (out.json && out.json.hookSpecificOutput) return out;
   let hookSpecificOutput = null;
