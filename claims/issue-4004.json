@@ -1,6 +1,7 @@
 {
-  "released": true,
-  "runId": "2026-11-23T190452-drive-4004",
-  "reason": "drive.js settle: express-escalated at review",
-  "releasedAt": "2026-11-23T19:14:59.328Z"
+  "runId": "2026-12-06T081301-engine-4004",
+  "claimedAt": "2026-12-06T08:13:04.974Z",
+  "ttlHours": 8760,
+  "host": "Thomass-MacBook-Pro-3376.local",
+  "machine": "00ddebc5-27b9-45e0-8549-e5bf32c73643"
 }
