@@ -403,8 +403,7 @@ finding:
 - **`severity` is assigned at the boundary**, exactly as for the finishing review: the table's
   critical/high → `error`, medium → `warning`, low/info → `info` — the same three values `/review`
   already maps (`info` → low, `warning` → medium, `error` → high), so no `/review`-side change.
-- **`target`** is copied verbatim (`code` | `decisions`); a `decisions` row keeps `DESIGN.md` or the
-  sidecar path as `file`.
+- **`target`** is copied verbatim (`code` | `decisions`); a `decisions` row keeps its decision file's repo-relative path as `file` and gains `remedy`, composed per `../decisions-layer.md`'s **Remedy line**.
 - **`suggestion` is `null`** (not omitted), per Step 5's rule — a critic names no Impeccable command.
 - These findings join the same `findings` array as critique / audit / finish-review. Step 5's cache filter admits the `code` findings (`source === "audit" || (source === "craft-critic" && target === "code")`) as polish context; a `decisions` finding never enters the cache — Step 5.5 stages it for a human instead.
 
@@ -413,7 +412,7 @@ finding:
 append exactly one finding:
 
 ```json
-{ "source": "craft-critic", "provider": "wrapper", "target": "decisions", "file": "DESIGN.md", "category": "craft", "severity": "info", "message": "UI shipping without a locked direction — run /claude-tweaks:design-wrapper explore to lock one", "suggestion": null }
+{ "source": "craft-critic", "provider": "wrapper", "target": "decisions", "file": "DESIGN.md", "remedy": "/claude-tweaks:design-wrapper explore", "category": "craft", "severity": "info", "message": "UI shipping without a locked direction — run /claude-tweaks:design-wrapper explore to lock one", "suggestion": null }
 ```
 
 `provider: "wrapper"` is a reserved value — no skill of that name is ever dispatched, and the nudge
@@ -513,12 +512,9 @@ message's em dash is not a separator.
 | `provider` | `Remedy:` line |
 |---|---|
 | `wrapper` | `Remedy: /claude-tweaks:design-wrapper explore` — no scope argument; the nudge means no direction is locked at all |
-| any critic | `Remedy: /impeccable:impeccable document` — upstream's own `DESIGN.md` editor, the one command that can address silence or a weak decision on any sub-topic |
+| any critic | `Remedy: record it in {file} — {route}`, composed per `../decisions-layer.md`'s **Remedy line** |
 
-No classification of the finding's prose into a command. The remedy names an *upstream* (or wrapper)
-command for a **human** to run; this mode never invokes either — the wrapper writes no design artifact
-— no `DESIGN.md`, no sidecar, nothing under `.impeccable/`; `DESIGN.md` stays upstream-owned under
-every condition.
+The body's `Remedy:` line is the finding's `remedy`. No classification of the finding's prose into a command. The remedy names a route for a **human**; this mode never runs it, and it writes no decision file — no `DESIGN.md`, no sidecar, no scoped file, nothing under `.impeccable/` — under every route, the policy one included; `DESIGN.md` stays upstream-owned.
 
 Log one line per file written through `bin/log-decision.js`, never a direct append to `decisions.md`, per `../../_shared/auto-decision-log.md`:
 `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status STAGED --section "/review" --step "review Step 5.5" --reversibility "high (staged only)" --text-file "{text-file}"`
@@ -546,9 +542,12 @@ entirely when zero (see Output to caller).
   "design_contract": { "found": true, "file": "src/routes/+page.svelte", "seed": "a1b2c3d4", "recorded_on": 152 },
   "finish_review": { "ran": true, "parsed": true, "keep": "The masthead's asymmetry — do not centre it while fixing spacing." },
   "craft_critics": [ { "provider": "emil-design-eng", "ran": true, "parsed": true }, { "provider": "review-animations", "ran": false, "missed": "not installed at any lookup path" } ],
+  "decisions_layer": { "files": 2, "bytes": 18400, "delivery": "full", "excerpted": [], "uncovered": [] },
   "decisions_staged": 2
 }
 ```
+
+`decisions_layer` is built from Step 3.8 (d)'s resolver output and is **omitted entirely** when Step 3.8 did not dispatch, or (d) found no decisions layer. `files` and `bytes` come from `totals`; `delivery` is `excerpts` when any delivered part was excerpted, else `full`; `excerpted` and `uncovered` are repo-relative arrays, empty when none; `unreadable` (same form) appears only when non-empty. After a resolver failure the same five fields come from the hand-resolved two-file fallback (`bytes` from one `wc -c` of the files found, `delivery: "full"`, empty arrays) with `"unresolved": "<reason>"` beside them. `/claude-tweaks:review` renders its one `Decisions layer:` line from it.
 
 `finish_review` is built from Step 3.7 and is **omitted entirely** when that step did not run — no
 contract found, or the agent unavailable — the same omission convention `design_contract` and

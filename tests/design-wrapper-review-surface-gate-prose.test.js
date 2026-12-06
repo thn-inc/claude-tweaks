@@ -364,7 +364,7 @@ test('#6749: decisions-layer.md failure table covers every resolver outcome', ()
     [/^\| resolver \| exit 1 or any other non-zero \|/m, 'exit 1 / other non-zero row'],
     [/^\| resolver \| exit 0, stdout not one JSON object \|/m, 'unparseable stdout row'],
     [/^\| resolver \| `decisionsDir\.status` not `ok`\/`unset` \|/m, 'decisionsDir non-ok status row'],
-    [/^\| resolver \| a part in `unreadable` \|/m, 'unreadable part row'],
+    [/^\| resolver \| an `unreadable` entry \|/m, 'unreadable entry row'],
     [/^\| resolver \| a file in `uncovered` \|/m, 'uncovered file row'],
   ];
   const missing = missingFactsOf(facts);

@@ -21,6 +21,7 @@ When **all** of the following hold, render the compact block below instead of th
 
 **Review effort:** {tier} ({derivation source, same format as the full template's Review effort line})
 **Status:** Spec compliance {met | skipped — fast-lane | n/a — no spec} · Tests pass · QA {status} · Findings 0 · Hindsight clean · Simplification {none needed | skipped — /build simplified at {sha}} · Visual {status, one word} · Design Quality {skipped ({reason}) | 0 findings} · Fan-out leftovers 0
+{only when the design wrapper returned decisions_layer:} **Decisions layer:** {bytes} across {files} file(s) — critics received {all of it | excerpts of {excerpted paths}}{; uncovered (never sent): {paths}}{; unreadable: {paths}} — or, when `unresolved` is present, **Decisions layer:** {bytes} across {files} file(s), resolver unavailable ({reason}) — critics received an instructed read of DESIGN.md and the sidecar. (`{bytes}` rendered with a `B` unit.)
 {only when 3j printed a table:} **Skill load delta:** {N} entry point(s) moved (a grouped `{count} entries:` row counts as {count}) — largest ΔClosure {signed bytes} on {entry, or a grouped row's first name and "+{count−1} more"}
 {only when a lens fell back to single-read coverage — `step3-tier-variants.md`'s partner-died paragraph:} **Coverage caveat:** {every affected lens with its reason, e.g. 3b (timed out), 3c (unavailable)} — single-read coverage, findings unconfirmed
 {only when Step 3 found no Agent tool — `step3-tier-variants.md`'s run-level no-Agent note:} **Independence: degraded** — no Agent tool in this host; every lens and tiebreak was judged by the reviewer itself{only when this review runs in the same `/claude-tweaks:flow` call whose step list also ran `build` (omitted when that is unknown, e.g. a standalone review), append "; the reviewer is the same session that ran this build's implementation"}
@@ -129,7 +130,9 @@ Possible QA statuses (the four canonical values from qa-reporting.md's Status de
 
 ### Design Quality (from /claude-tweaks:design-wrapper review)
 
-{Include when the design wrapper returned `result: advisory` with findings. Omit when the wrapper skipped (non-frontend, no Impeccable, kill-switch disabled).}
+{Include when the design wrapper returned `result: advisory` with findings, or when it returned `decisions_layer`. Omit when the wrapper skipped (non-frontend, no Impeccable, kill-switch disabled).}
+
+{If the wrapper returned `decisions_layer`: render the same line as the compact block above — **Decisions layer:** {bytes} across {files} file(s) — critics received {all of it | excerpts of {excerpted paths}}{; uncovered (never sent): {paths}}{; unreadable: {paths}} — or, when `unresolved` is present, **Decisions layer:** {bytes} across {files} file(s), resolver unavailable ({reason}) — critics received an instructed read of DESIGN.md and the sidecar.}
 
 {If the wrapper returned `score_trend`: render one line above the findings table — **Design Health:** {critique.current}/{critique.max} ({arrow}{delta} from {previous}/{max}, or "first captured score" when `previous` is null) · **Audit Health:** {audit.current}/{audit.max} ({same format}), where `{arrow}` is `↑` for a positive delta, `↓` for a negative delta (render the absolute value), or `→` for zero change. Omit either clause when that score type's key is absent from `score_trend`. Omit this line entirely when `score_trend` is absent from the wrapper's return.}
 
@@ -145,11 +148,11 @@ Possible QA statuses (the four canonical values from qa-reporting.md's Status de
 
 {Include only when the wrapper returned `target: "decisions"` findings that were **not** staged (`decisions_staged` absent — standalone review). Omit this sub-heading entirely when there are none, or when they were staged for the Review Console.}
 
-These challenge the project's DESIGN.md, not the diff — the wrapper never edits DESIGN.md; act on the remedy or decline.
+These challenge the project's DESIGN.md, not the diff — the wrapper never edits a decision file; act on the remedy or decline.
 
 | Provider | File | Severity | Finding | Remedy |
 |----------|------|----------|---------|--------|
-| {provider} | {DESIGN.md or .impeccable/design.json} | {info/warning/error} | {message} | {`/claude-tweaks:design-wrapper explore` for `wrapper`; `/impeccable:impeccable document` for any critic} |
+| {provider} | {the finding's decision file} | {info/warning/error} | {message} | {the finding's remedy, verbatim} |
 
 (or, when the wrapper skipped entirely — this whole section, Decisions sub-heading included: "Design Quality skipped — {skip reason from wrapper}.")
 

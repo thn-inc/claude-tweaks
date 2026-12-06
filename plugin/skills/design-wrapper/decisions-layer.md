@@ -39,7 +39,7 @@ Never a stop: every failure degrades to a smaller layer and one log line per `..
 | resolver | exit 1 or any other non-zero | same fallback | same line with the exit code |
 | resolver | exit 0, stdout not one JSON object | same fallback, reason `unparseable resolver output` | same line |
 | resolver | `decisionsDir.status` not `ok`/`unset` | proceed with `DESIGN.md` and the sidecar; no scoped file | `SCANNED … design-decisions-dir {status}: {reason}` |
-| resolver | a part in `unreadable` | send its unreadable sentence; it joins `decisions_layer.unreadable` | `SCANNED … decision file {rel} unreadable: {reason}` |
+| resolver | an `unreadable` entry | send its unreadable sentence; it joins `decisions_layer.unreadable` | `SCANNED … decision file {rel} unreadable: {reason}` |
 | resolver | a file in `uncovered` | never sent; it joins `decisions_layer.uncovered` | none (the summary line names it) |
 
 ## Critic brief
@@ -61,3 +61,14 @@ Before claiming this file is silent on anything, Grep the whole file — the ran
   Omit the long-lines line when `longLines` is empty, and the frontmatter range when `frontmatter` is null.
 - **Unreadable entry** (from `unreadable`, never in `parts`): `{path} exists but could not be read ({reason}) — make no claim that it is silent.`
 - **Fallback** (resolver failed): the two-file instructed read plus `Their size is unknown: Grep a file whole before claiming it is silent on anything.`
+
+## Remedy line
+
+A critic `decisions` finding's remedy is `record it in {file} — {route}`; review mode Step 4 composes it into the finding's `remedy`, and Step 5.5 writes it as the staged item's `Remedy:` line. `{file}` is the finding's decision file, repo-relative, exactly as the resolver reported it (`rel`). `{route}` is the resolver's `remedyRoute.value` (policy key `design-decision-remedy`) when it is a non-empty string; otherwise the neutral default for `{file}`'s role:
+
+| `{file}`'s role | Neutral `{route}` |
+|---|---|
+| `design` (`DESIGN.md`) or `sidecar` | `edit it by hand, or run /impeccable:impeccable document` |
+| `scoped` | `edit it by hand` — upstream's `document` verb cannot edit a scoped file |
+
+`remedyRoute.invalid: true` reads as unset and logs one `SCANNED` line naming it. The absence-nudge keeps `/claude-tweaks:design-wrapper explore`. No route makes the wrapper write a decision file.
