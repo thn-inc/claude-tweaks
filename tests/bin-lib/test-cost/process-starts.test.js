@@ -52,7 +52,10 @@ for (const f of [${JSON.stringify(a)}, ${JSON.stringify(b)}]) {
   assert.equal(r.status, 0, String(r.stderr));
   const spawned = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length;
   const aOut = fs.readFileSync(path.join(d, 'a.out'), 'utf8').trim();
-  return { d, run, spawned, aOut, a, b };
+  const kinds = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  const nodeSpawns = kinds.filter((k) => k !== 'git').length;
+  const gitSpawns = kinds.filter((k) => k === 'git').length;
+  return { d, run, spawned, nodeSpawns, gitSpawns, aOut, a, b };
 }
 
 test('COUNTER_ENABLED is a boolean and PRELOAD_PATH is the preload', () => {
@@ -68,7 +71,8 @@ test('AC1.1: one node process per test file, three git and two node children for
   // spawned counts the runner's 2 file children, a's 5 children; +1 for the runner itself
   assert.equal(res.processStarts, f.spawned + 1);
   assert.equal(res.gitStarts, 3);
-  assert.equal(res.nodeStarts, res.processStarts - 3);
+  assert.equal(res.nodeStarts, f.nodeSpawns + 1);
+  assert.equal(res.gitStarts, f.gitSpawns);
   const rel = (p) => path.relative(f.d, p);
   const pf = Object.fromEntries(res.perFile.map((e) => [e.file, e]));
   assert.equal(pf[rel(f.a)].processStarts, 6);
@@ -78,14 +82,20 @@ test('AC1.1: one node process per test file, three git and two node children for
 
 test('AC1.1 inside an enclosing counted run: scrubbed env gives the same counts', { skip: SKIP }, (t) => {
   const tmpdir = tmp(t);
-  const outer = { ...process.env, CT_COST_DIR: '/nonexistent/outer', CT_COST_FILE: '/x', CT_COST_SEEN: '1' };
-  const scrubbed = (() => {
-    const e = { ...outer };
-    for (const k of SCRUB) delete e[k];
-    return e;
-  })();
-  delete scrubbed.NODE_OPTIONS;
-  const f = fixture(t, { tmpdir, env: scrubbed });
+  // the parent process env carries an outer run's variables; the shared helper must scrub them
+  const saved = SCRUB.map((k) => [k, process.env[k]]);
+  Object.assign(process.env, { CT_COST_DIR: '/nonexistent/outer', CT_COST_FILE: '/x', CT_COST_SEEN: '1' });
+  let env;
+  try {
+    env = cleanEnv();
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  for (const k of SCRUB) assert.equal(env[k], undefined, k);
+  const f = fixture(t, { tmpdir, env });
   const res = finishRun(f.run);
   assert.equal(res.processStarts, f.spawned + 1);
   assert.equal(res.perFile.find((e) => e.file === 'a.test.js').processStarts, 6);
@@ -171,14 +181,39 @@ test('AC4.1: the run folder is deleted after a passing run and a failing run', {
   finishRun(failing);
   assert.deepEqual(costFolders(tmpdir), []);
 
-  // a reader that throws still removes the folder
-  const broken = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir });
-  fs.writeFileSync(path.join(broken.runDir, 'nodes.jsonl'), [
+});
+
+test('a root that is not a string gives counts and absolute posix perFile names, and does not throw', { skip: SKIP }, (t) => {
+  const tmpdir = tmp(t);
+  const run = startRun({ env: cleanEnv(), files: [], root: null, enabled: true, tmpdir, git: '/nonexistent/git' });
+  fs.writeFileSync(path.join(run.runDir, 'nodes.jsonl'), [
     { pid: 1, ppid: 0, cpuMs: 1, file: '/x/a', own: true },
-    { pid: 2, ppid: 0, cpuMs: 1, file: '/x/b', own: true },
+    { pid: 2, ppid: 0, cpuMs: 2, file: '/x/b', own: true },
   ].map((l) => JSON.stringify(l)).join('\n') + '\n');
-  assert.throws(() => finishRun({ ...broken, root: null }));
+  const res = finishRun(run);
+  assert.equal(res.nodeStarts, 2);
+  assert.deepEqual(res.perFile.map((e) => e.file), ['/x/b', '/x/a']);
   assert.deepEqual(costFolders(tmpdir), []);
+});
+
+test('files.json holds the files exactly as given', { skip: SKIP }, (t) => {
+  const files = ['/abs/one.test.js', '/abs/two dir/two.test.js'];
+  const run = startRun({ env: cleanEnv(), files, root: '/r', enabled: true, tmpdir: tmp(t) });
+  assert.equal(run.env.CT_COST_FILES, path.join(run.runDir, 'files.json'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(run.env.CT_COST_FILES, 'utf8')), files);
+  finishRun(run);
+});
+
+test('a git probe that outlives its timeout counts as failed: git counting off', { skip: SKIP }, (t) => {
+  const d = tmp(t);
+  const slow = path.join(d, 'slow-git');
+  fs.writeFileSync(slow, '#!/bin/sh\nexec sleep 5\n', { mode: 0o755 });
+  const t0 = Date.now();
+  const run = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir: tmp(t), git: slow, probeTimeoutMs: 200 });
+  assert.ok(Date.now() - t0 < 4000);
+  assert.equal(run.active, true);
+  assert.equal(run.env.CT_COST_GIT, undefined);
+  assert.equal(finishRun(run).gitStarts, null);
 });
 
 test('AC5.1: enabled false adds no --require and makes no folder', () => {
@@ -249,11 +284,15 @@ test('stale ct-cost-* folders older than 24 h are removed by startRun; a fresh o
   const stale = path.join(tmpdir, 'ct-cost-old');
   const fresh = path.join(tmpdir, 'ct-cost-new');
   const other = path.join(tmpdir, 'unrelated-old');
-  for (const p of [stale, fresh, other]) fs.mkdirSync(p);
+  const live = path.join(tmpdir, 'ct-cost-live');
+  for (const p of [stale, fresh, other, live]) fs.mkdirSync(p);
+  fs.writeFileSync(path.join(live, 'nodes.jsonl'), '');
   const old = new Date(Date.now() - 25 * 3600 * 1000);
   fs.utimesSync(stale, old, old);
   fs.utimesSync(other, old, old);
+  fs.utimesSync(live, old, old); // old folder mtime, fresh nodes.jsonl: a long live run
   const run = startRun({ env: cleanEnv(), files: [], root: '/r', enabled: true, tmpdir });
+  assert.equal(fs.existsSync(live), true);
   assert.equal(fs.existsSync(stale), false);
   assert.equal(fs.existsSync(fresh), true);
   assert.equal(fs.existsSync(other), true);

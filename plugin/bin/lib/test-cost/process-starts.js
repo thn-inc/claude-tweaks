@@ -25,6 +25,7 @@ const OFF_RESULT = Object.freeze({ nodeStarts: null, gitStarts: null, processSta
 const STALE_MS = 24 * 60 * 60 * 1000;
 const RUN_PREFIX = 'ct-cost-';
 const TOP_FILES = 10;
+const PROBE_TIMEOUT_MS = 5000;
 
 const posix = (p) => String(p).split(path.sep).join('/');
 
@@ -48,14 +49,21 @@ function sweepStale(tmpdir, nowMs) {
     if (!name.startsWith(RUN_PREFIX)) continue;
     const p = path.join(tmpdir, name);
     try {
-      if (nowMs - fs.statSync(p).mtimeMs > STALE_MS) fs.rmSync(p, { recursive: true, force: true });
+      // a long live run barely touches its folder; its nodes.jsonl is the fresher sign of life
+      let newest = fs.statSync(p).mtimeMs;
+      try {
+        newest = Math.max(newest, fs.statSync(path.join(p, 'nodes.jsonl')).mtimeMs);
+      } catch (_) {
+        // no lines written yet
+      }
+      if (nowMs - newest > STALE_MS) fs.rmSync(p, { recursive: true, force: true });
     } catch (_) {
       // a folder we cannot age or remove is left alone
     }
   }
 }
 
-function probeGit(git, runDir, env) {
+function probeGit(git, runDir, env, timeout) {
   const probeDir = path.join(runDir, 'git-probe');
   try {
     // `git version`, not `--version`: tests/bin-lib/repo-resolve.test.js allows that literal in one file only
@@ -63,6 +71,7 @@ function probeGit(git, runDir, env) {
       env: { ...env, GIT_TRACE2_EVENT: probeDir },
       stdio: 'ignore',
       windowsHide: true,
+      timeout, // a timeout sets r.error: a failed probe
     });
     return !r.error && r.status === 0 && countEntries(probeDir) > 0;
   } catch (_) {
@@ -72,7 +81,7 @@ function probeGit(git, runDir, env) {
 
 function startRun({
   env, files, root, enabled = COUNTER_ENABLED, tmpdir = os.tmpdir(), git = 'git', nowMs = Date.now(),
-  preloadPath = PRELOAD_PATH,
+  preloadPath = PRELOAD_PATH, probeTimeoutMs = PROBE_TIMEOUT_MS,
 } = {}) {
   if (!enabled || (env && env.CT_COST_DIR)) return { active: false, env };
   let runDir = null;
@@ -90,7 +99,7 @@ function startRun({
     next.CT_COST_FILES = filesJson;
 
     const userTrace = Boolean(env.GIT_TRACE2_EVENT);
-    const gitCounted = !userTrace && probeGit(git, runDir, env);
+    const gitCounted = !userTrace && probeGit(git, runDir, env, probeTimeoutMs);
     if (gitCounted) {
       next.GIT_TRACE2_EVENT = path.join(runDir, 'git-run');
       next.CT_COST_GIT = '1';
@@ -146,7 +155,7 @@ function buildPerFile(lines, runDir, root, gitCounted) {
   }
   return [...byFile.entries()]
     .map(([file, e]) => ({
-      file: posix(path.relative(root, file)),
+      file: posix(typeof root === 'string' ? path.relative(root, file) : file),
       cpuMs: e.cpuMs,
       processStarts: gitCounted ? e.nodes + e.git : null,
     }))
