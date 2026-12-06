@@ -44,7 +44,7 @@ Never a stop: every failure degrades to a smaller layer and one log line per `..
 
 ## Critic brief
 
-One entry per part, in `parts` order, each with its absolute `path`:
+One entry per part, in `parts` order, then one per `unreadable` entry, each with its absolute `path`:
 
 - **Two-file full layer** (`DESIGN.md` and the sidecar, whichever exist and are `full`): the absolute paths, then "Read these files first, before judging — DESIGN.md, then .impeccable/design.json when both are listed."
 - **Full scoped part:** `{path} — a scoped decision file; it speaks only for the changed files its covers: globs match: {covers} (matched here: {matched}). Read it after DESIGN.md and the sidecar; where it and DESIGN.md conflict, DESIGN.md wins.`
@@ -59,5 +59,5 @@ Before claiming this file is silent on anything, Grep the whole file — the ran
 ```
 
   Omit the long-lines line when `longLines` is empty, and the frontmatter range when `frontmatter` is null.
-- **Unreadable part:** `{path} exists but could not be read ({reason}) — make no claim that it is silent.`
+- **Unreadable entry** (from `unreadable`, never in `parts`): `{path} exists but could not be read ({reason}) — make no claim that it is silent.`
 - **Fallback** (resolver failed): the two-file instructed read plus `Their size is unknown: Grep a file whole before claiming it is silent on anything.`

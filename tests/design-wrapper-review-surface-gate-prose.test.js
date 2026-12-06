@@ -243,6 +243,7 @@ test('AC1.2: item 3 keeps the two-file instructed read for full parts', () => {
 const ITEM3_FACTS = [
   [prose("An `excerpts` part is sent as its absolute path, the line ranges to read with Read's offset/limit, its heading outline, the long-line instruction, and the statement that the excerpt is partial"), 'excerpts part carries path, ranges, outline, long-line instruction, partial statement'],
   [prose('never a bare read-first instruction'), 'excerpts part is never a bare read-first'],
+  [prose('one entry per part, then one per `unreadable` entry'), 'unreadable entries are briefed after the parts'],
 ];
 const EXCERPT_BLOCK_FACTS = [
   [/PARTIAL/, 'block states the excerpt is partial'],
@@ -289,9 +290,30 @@ test('#6749: item 5 example decisions row cites its nearest line and a behaviour
   assert.match(row, /a behaviour search for "caption", "small text" and "12px" found no other \|$/);
 });
 
+test('#6749: the Critic brief reaches unreadable entries and states when to omit empty excerpt lines', () => {
+  const brief = sectionOf(read(DECISIONS_LAYER_MD), '## Critic brief');
+  const facts = [
+    [prose('One entry per part, in `parts` order, then one per `unreadable` entry'), 'brief order covers unreadable entries'],
+    [prose('`{path} exists but could not be read ({reason}) — make no claim that it is silent.`'), 'unreadable entry sentence'],
+    [prose('Omit the long-lines line when `longLines` is empty, and the frontmatter range when `frontmatter` is null'), 'omit empty long-lines line and null frontmatter range'],
+  ];
+  const missing = missingFactsOf(facts);
+  assert.deepEqual(missing(brief), []);
+  assertEachPatternGoesRed(brief, facts, missing);
+});
+
+const STEP_F_DROP = inOrder('A `decisions` row whose `Path`', 'is not a decision file the brief delivered', 'a part (d) reported, or a hand-resolved fallback file', 'is **dropped** and counted in the same `dropped_rows`');
+
 test('AC8.1: (f) drops and counts a decisions row naming an undelivered file', () => {
   const stepF = stepFOf(read(REVIEW_MD));
-  assert.match(stepF, inOrder('A `decisions` row whose `Path`', 'is not a decision file the brief delivered', 'is **dropped** and counted in the same `dropped_rows`'));
+  assert.match(stepF, STEP_F_DROP);
+});
+
+test('go-red: (f) without the hand-resolved fallback clause fails the drop-rule pin', () => {
+  const stepF = stepFOf(read(REVIEW_MD));
+  const mutated = stepF.replace(/, or a hand-resolved fallback file/, '');
+  assert.notEqual(mutated, stepF, 'the fallback clause was not found — the control cannot discriminate');
+  assert.doesNotMatch(mutated, STEP_F_DROP, '(f) drop rule must name the hand-resolved fallback file');
 });
 
 // Each --flag in a pinned call line must appear in the CLI's own usage string.

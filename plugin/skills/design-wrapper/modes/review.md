@@ -265,7 +265,7 @@ this mode's other findings, never a path *to* the critic skill in place of its t
    `terminal` critic this is `_shared/terminal-ux.md`'s content, resolved per (c)'s exception — not a
    `SKILL.md`.
 2. The resolved absolute repository path (the working-directory anchor), then Step 2's resolved file list as absolute paths.
-3. The decisions layer from (d), never inlined — one entry per part, composed per
+3. The decisions layer from (d), never inlined — one entry per part, then one per `unreadable` entry, composed per
    `../decisions-layer.md`'s **Critic brief**. A `full` part is an **instructed read** of its
    absolute path: `DESIGN.md`, then `.impeccable/design.json` when both exist, paired with the
    explicit instruction "Read these files first, before judging — DESIGN.md, then
@@ -329,7 +329,8 @@ entry; the outcomes are distinct encodings, and none of them may be reported as 
 Row hygiene on a parsed reply: a row whose `Target` cell is not exactly `code` or `decisions` is
 **dropped** and counted in `dropped_rows: <n>` on that critic's entry — never coerced, since a
 mis-targeted row could otherwise reach polish. A `decisions` row whose `Path` (before `:Line`) is not
-a decision file the brief delivered — a part (d) reported, by its repo-relative or absolute path — is
+a decision file the brief delivered — a part (d) reported, or a hand-resolved fallback file, by its
+repo-relative or absolute path — is
 **dropped** and counted in the same `dropped_rows`, so an uncovered, unread or invented file never
 reaches staging. If every row was dropped, encode the entry as
 `{provider, ran: true, parsed: false, reason: "unparseable"}` with the count still present. Surviving
