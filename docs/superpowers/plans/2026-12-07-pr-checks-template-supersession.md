@@ -19,7 +19,7 @@ Scope keywords: matchesJobTemplate, HELD_CONCLUSIONS
 - `ci-source.js` stops exporting `matchesJobTemplate` (spec Deliverable 1); no re-export facade — the only importer is `lib/init/ci-source-jobs.js` (proving grep: `git grep -n -E "matchesJobTemplate|templateParts|kmpFind" -- plugin tests` at base lists ci-source.js, ci-source-jobs.js:26/408, ci-source-jobs.test.js:56-57, ci-source.test.js:12/662-679 and nothing else; no skill prose requires it).
 - `lib-module-split` rule, quoted: "Prose and code that describe where things live now lie." — sweep `docs/plugin-structure.md` lines 83 and 110 and code comments naming the old location.
 - `prose-code-twin-pin` rule, quoted: "If a twin exists, does a conformance test pin the two equal?" — the new prose sentence names `supersededTemplateRows`, and a conformance test pins that the export exists and both prose files state the rule.
-- `_shared/pr-first-merge.md` is a contract a live run on the previous release reads (spec Gotchas): the `gh pr checks` field addition is additive; the HELD bullet keeps its `(held; code twin \`HELD_CONCLUSIONS\`)` text and its `\`conclusion\` in … →` token span (pinned by tests/pr-check-gate-conformance.test.js AC2.1 and tests/merge-verification-gate-conformance.test.js:154).
+- `_shared/pr-first-merge.md` is a contract a live run on the previous release reads (spec Gotchas): the `gh pr checks` field addition is additive; the HELD bullet keeps its `(held; code twin `HELD_CONCLUSIONS`)` text and its ``conclusion` in … →` token span (pinned by tests/pr-check-gate-conformance.test.js AC2.1 and tests/merge-verification-gate-conformance.test.js:154).
 - Byte rail: RAIL_BYTES = 52,500. `pr-first-merge.md` is 37,278 B at base (+~600 B planned → ~37.9 KB, ~14.6 KB headroom); `pr-check-gate.md` is 7,873 B (+~300 B).
 - Commit style: `{Verb} {what} — {detail}`, every message ends `refs #6659` (never closes/fixes).
 - Scope and edit discipline: "Commit tests only where the task asks for them or the repo already keeps tests for this kind of change, sized like the neighboring test files; scratch checks stay scratch. Touch only what the task requires — a pre-existing bug you notice is a follow-up to report, not a fix to fold in, unless the task cannot work without it. Don't reformat or \"improve\" adjacent code; edit in place rather than rewrite when the result is the same."
@@ -38,7 +38,7 @@ Waived plugin/bin/lib/gh-cache/pr-state.js: read while planning (Task 2's Interf
 
 ### Task 1: Shared matcher module `plugin/bin/lib/ci-job-template.js`
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Create: `plugin/bin/lib/ci-job-template.js`
@@ -85,6 +85,7 @@ test('AC7.2: ci-source.js no longer exports matchesJobTemplate; ci-source-jobs a
 **Files:**
 - Modify: `plugin/bin/lib/pr-checks/classify.js` (header comment: one bullet for #6659; `heldChecks`; new `supersededTemplateRows`; `module.exports`)
 - Test: `tests/bin-lib/pr-checks/classify.test.js` (append tests after the existing #3467 block, ~line 250)
+- Modify: `tests/merge-watch-ready-run.test.js:69` (sandbox also copies `plugin/bin/lib/ci-job-template.js` to `{dir}/bin/lib/ci-job-template.js`, since classify.js now requires `../ci-job-template` — keeps this task's commit green)
 - Modify: `docs/plugin-structure.md` line 83 (append one clause: `supersededTemplateRows` (#6659) — a held row named by an unexpanded `${{ … }}` template is dropped from held/pending when a strictly newer row's name is an expansion of it)
 
 **Interfaces:**
@@ -94,10 +95,11 @@ test('AC7.2: ci-source.js no longer exports matchesJobTemplate; ci-source-jobs a
 - [ ] **Step 1: Write the failing tests** in classify.test.js (import `supersededTemplateRows` in the line-4 destructure). Fixtures: `const TPL = 'Test (${{ matrix.package }}, shard ${{ matrix.shard }}/${{ matrix.total }})';` `const EXP = ['Test (packages/core, shard 1/3)', 'Test (packages/core, shard 2/3)', 'Test (packages/core, shard 3/3)'];` `const at = (r, startedAt) => ({ ...r, startedAt });` with `T1`/`T2` from the existing block. Tests (rollup-shaped rows via the existing `run(...)` helper):
   - `'AC1.1: a CANCELLED template row superseded by newer expanded SUCCESS rows reads green'` — rollup `[at(run(TPL,'COMPLETED','CANCELLED'),T1), ...EXP.map((n)=>at(run(n,'COMPLETED','SUCCESS'),T2))]` → `state 'green'`, `'held' in r === false`.
   - `'AC1.2: … and pending is empty'` — same input via classifyRollup with `headRuns: []`: `assert.deepEqual(r.pending ?? [], [])` (green results carry `pending: []`).
-  - `'AC2.1: expanded rows started before the template row leave it held'` — template at T2, expansions at T1 → `state 'pending'`, `r.held.map(h=>h.name)` deepEquals `[TPL]`, `r.pending` deepEquals `[TPL]`.
-  - `'AC3.1: newer rows with a different literal prefix do not supersede'` — expansions renamed `'Lint (packages/core, shard 1/3)'` etc. at T2 → `'pending'`, held `[TPL]`.
-  - `'AC4.1: a non-template CANCELLED row is held as before'` — rollup `[at(run('test','COMPLETED','CANCELLED'),T1), at(run('test-2','COMPLETED','SUCCESS'),T2)]` → `'pending'`, held names `['test']`.
-  - `'AC4.2: the tie-at-max fail-closed rule is unchanged'` — `bothOrders(hr('test','completed','success'), hr('test','completed','cancelled'))` → `['pending','pending']` (re-asserts the existing rule beside the new pass).
+  - Every test below that pins behaviour which must not change (AC2.1, AC3.1, AC4.1, AC4.2) also asserts a **superseding control** in the same test body — the AC1.1 rollup (template CANCELLED T1, expansions SUCCESS T2) reads `'green'` — so reverting the supersession change turns the control half red and the test fails (AC8.1 as written: "Each new test fails when its production change is reverted").
+  - `'AC2.1: expanded rows started before the template row leave it held'` — template at T2, expansions at T1 → `state 'pending'`, `r.held.map(h=>h.name)` deepEquals `[TPL]`, `r.pending` deepEquals `[TPL]`; plus the superseding control.
+  - `'AC3.1: newer rows with a different literal prefix do not supersede'` — expansions renamed `'Lint (packages/core, shard 1/3)'` etc. at T2 → `'pending'`, held `[TPL]`; plus the superseding control.
+  - `'AC4.1: a non-template CANCELLED row is held as before'` — rollup `[at(run('test','COMPLETED','CANCELLED'),T1), at(run('test-2','COMPLETED','SUCCESS'),T2)]` → `'pending'`, held names `['test']`; plus the superseding control.
+  - `'AC4.2: the tie-at-max fail-closed rule is unchanged'` — `bothOrders(hr('test','completed','success'), hr('test','completed','cancelled'))` → `['pending','pending']` (re-asserts the existing rule beside the new pass); plus the superseding control.
   - `'AC5.1: a newer expanded FAILURE row is red'` — template CANCELLED T1 + one expansion FAILURE T2 → `'red'`, failing names `[EXP[0]]`.
   - Review Focus tests: `'zero-time template row is superseded by a dated expansion'` (template `startedAt: '0001-01-01T00:00:00Z'`, expansions T2 → green); `'identical template name in a newer row does not supersede'` (CANCELLED T1 + SUCCESS T2 both named TPL → the group's newest is SUCCESS → green; and a CANCELLED TPL at T2 + a CANCELLED other-template `'Test (${{ matrix.package }})'`… use instead: `supersededTemplateRows([{name: TPL, startedAt: T1}, {name: TPL, startedAt: T2}])` → empty Set); `'a newer template-named row does not supersede'` (`supersededTemplateRows([{name:'Test (${{ a }})',startedAt:T1},{name:TPL,startedAt:T2}])` → empty Set); `'rows naming different workflows never supersede'` (gh-pr-checks shape `{name, state, startedAt, workflow}`: TPL CANCELLED T1 workflow 'ci', EXP SUCCESS T2 workflow 'other' → Set empty; same with workflow 'ci' on both → Set `{TPL}`; one side without workflow → Set `{TPL}`); `'an undated expanded row does not supersede'` (expansion without startedAt → Set empty).
   - `'supersededTemplateRows reads gh pr checks rows'` — `[{name: TPL, state: 'CANCELLED', startedAt: T1, workflow: 'ci'}, ...EXP.map((name)=>({name, state:'SUCCESS', startedAt:T2, workflow:'ci'}))]` → `[...set]` deepEquals `[TPL]`; non-array input → size 0.
@@ -106,13 +108,13 @@ test('AC7.2: ci-source.js no longer exports matchesJobTemplate; ci-source-jobs a
   Run: `node --test tests/bin-lib/pr-checks/classify.test.js`
   Expected: FAIL — `supersededTemplateRows is not a function` and AC1.1 state `'pending'` ≠ `'green'`. (AC2.1/AC3.1/AC4.x pass already — they pin today's behavior that must not change.)
 
-- [ ] **Step 3: Implement** — extract the existing key computation in `heldChecks` into a local `orderKey(raw)` (same rules, used by both); add `supersededTemplateRows` per the Interfaces contract; in `heldChecks`, while grouping, also push `{ name: row.name, key, workflow }` into a flat list (`workflow` from `raw.workflowName ?? raw.workflow` when a string), compute `const superseded = supersededTemplateRows(flat)` after grouping, and skip any group whose name is in `superseded` when choosing held rows. `classifyRollup` needs no change (held feeds pending). Add `supersededTemplateRows` to `module.exports`. Header comment: one bullet `- \`supersededTemplateRows\` (#6659): …` under the `held` bullet.
+- [ ] **Step 3: Implement** — extract the existing key computation in `heldChecks` into a local `orderKey(raw)` (same rules, used by both); add `supersededTemplateRows` per the Interfaces contract; in `heldChecks`, while grouping, also push `{ name: row.name, key, workflow }` into a flat list (`workflow` from `raw.workflowName ?? raw.workflow` when a string), compute `const superseded = supersededTemplateRows(flat)` after grouping, and skip any group whose name is in `superseded` when choosing held rows. `classifyRollup` needs no change (held feeds pending). Add `supersededTemplateRows` to `module.exports`. Header comment: one bullet `- `supersededTemplateRows` (#6659): …` under the `held` bullet.
 
 - [ ] **Step 4: Run to verify pass**
   Run: `node --test tests/bin-lib/pr-checks/classify.test.js tests/pr-check-gate-conformance.test.js tests/merge-watch-ready-run.test.js`
-  Expected: classify.test.js PASS. (merge-watch-ready-run.test.js will FAIL here because its sandbox copies only classify.js and classify now requires `../ci-job-template` — Task 3 Step 3 fixes the sandbox; note it, do not fix it in this task.)
+  Expected: all PASS (the sandbox copy above keeps merge-watch-ready-run.test.js green).
 
-- [ ] **Step 5: Commit** — `git add plugin/bin/lib/pr-checks/classify.js tests/bin-lib/pr-checks/classify.test.js docs/plugin-structure.md`; `git commit -m "Supersede held template-named check rows in classify.js — a newer expansion of a cancelled matrix template no longer holds the gate; refs #6659"`
+- [ ] **Step 5: Commit** — `git add plugin/bin/lib/pr-checks/classify.js tests/bin-lib/pr-checks/classify.test.js tests/merge-watch-ready-run.test.js docs/plugin-structure.md`; `git commit -m "Supersede held template-named check rows in classify.js — a newer expansion of a cancelled matrix template no longer holds the gate; refs #6659"`
 
 ### Task 3: Merge gate held read + prose twins
 
@@ -124,15 +126,15 @@ test('AC7.2: ci-source.js no longer exports matchesJobTemplate; ci-source-jobs a
 - Modify: `plugin/skills/_shared/pr-first-merge-appendix.md:91` (last sentence's `--json name,state` → `--json name,state,startedAt,workflow`, plus "and drops held template rows `supersededTemplateRows` marks superseded")
 - Modify: `plugin/skills/_shared/pr-check-gate.md` Classification authority paragraph (lines 11-25): one sentence on held + supersession
 - Test: `tests/pr-check-gate-conformance.test.js` (new twin test)
-- Test: `tests/merge-watch-ready-run.test.js` (sandbox copies `bin/lib/ci-job-template.js`; line 234's `'--json name,state'` locator still matches the new line — leave it; new AC6 tests)
+- Test: `tests/merge-watch-ready-run.test.js` (line 234's `'--json name,state'` locator still matches the new line — leave it; new AC6 tests)
 - Modify: `tests/session-tmp-root-migration.test.js:194` (regex `--json name,state >` → `--json name,state,startedAt,workflow >`)
 - Read, no change: `plugin/bin/lib/learned-skills/drain.js`
 - Read, no change: `plugin/bin/lib/release-preflight/pack.js`
 - Test: `tests/display-ci-readers-conformance.test.js` (run in Step 4, no edit expected)
 - Test: `tests/merge-verification-gate-conformance.test.js` (run in Step 4, no edit expected)
-- Why no change: drain.js:99 and pack.js:389 read `HELD_CONCLUSIONS` per row for their own display/drain verdicts, not the PR-check gate or merge gate the spec scopes (Deliverables 2-3); `tests/display-ci-readers-conformance.test.js:243` pins the HELD set, which is unchanged; `tests/merge-verification-gate-conformance.test.js:131,154` pin the RC=1 bullet and the held line's `(held; code twin \`HELD_CONCLUSIONS\`)` text — both kept; run it in Step 4.
+- Why no change: drain.js:99 and pack.js:389 read `HELD_CONCLUSIONS` per row for their own display/drain verdicts, not the PR-check gate or merge gate the spec scopes (Deliverables 2-3); `tests/display-ci-readers-conformance.test.js:243` pins the HELD set, which is unchanged; `tests/merge-verification-gate-conformance.test.js:131,154` pin the RC=1 bullet and the held line's `(held; code twin `HELD_CONCLUSIONS`)` text — both kept; run it in Step 4.
 
-**Byte budget (blocking).** `pr-first-merge.md` is composed into the `merge` bundle with `pr-checklist-refresh.md` (`plugin/bin/lib/compose-context/phases.js:35`), already at 52,456 of the 52,500-byte rail at base — 44 B headroom. The net growth of `pr-first-merge.md` from this task must be ≤ 40 B. Offset the additions inside the same Bounded-watch passage, without touching any text a test pins: (a) replace lines 191-192's `gh exits \`0\` for \`CANCELLED\` and \`1\` for \`ACTION_REQUIRED\`, so on \`0\`/\`1\` the loop re-reads\n\`--json name,state\`: \`FAILING_CONCLUSIONS\` → \`1\`, \`HELD_CONCLUSIONS\` → \`8\` (appendix Signatures (g)):` with `On \`0\`/\`1\` (gh exits \`0\` for \`CANCELLED\`, \`1\` for \`ACTION_REQUIRED\`) the loop re-reads the \`--json\` rows: \`FAILING_CONCLUSIONS\` → \`1\`, an unsuperseded \`HELD_CONCLUSIONS\` row → \`8\` (appendix Signatures (g)):`; (b) drop the fence line 199 trailing comment `# gh exits 0 for CANCELLED, 1 for ACTION_REQUIRED: re-read by state` (the prose above states it); (c) drop `captured (Task 0): ` → `captured in Task 0:`-free wording only if still short. Measure with the worktree's own `node plugin/bin/plan-audit.js docs/superpowers/plans/2026-12-07-pr-checks-template-supersession.md --repo-root .` — every `headroom.composed[]` entry for step `merge` must have `max` ≤ 52500 — and `node --test tests/bin-lib/skill-audit/context-cost.test.js` must pass.
+**Byte budget (blocking).** `pr-first-merge.md` is composed into the `merge` bundle with `pr-checklist-refresh.md` (`plugin/bin/lib/compose-context/phases.js:35`), already at 52,456 of the 52,500-byte rail at base — 44 B headroom. The exact edits in Step 3 were measured against base: held sentence +161, lines 189-192 rewrite −92, line 199 comment drop −102, line 200 field list +19, line 201 +40 → net **+26 B** (bundle ≈ 52,482). Use the Step 3 text verbatim; any wording change must keep the net ≤ +40 B. Measure with the worktree's own `node plugin/bin/plan-audit.js docs/superpowers/plans/2026-12-07-pr-checks-template-supersession.md --repo-root .` — every `headroom.composed[]` entry for step `merge` must have `max` ≤ 52500 — and `node --test tests/bin-lib/skill-audit/context-cost.test.js` must pass. If it is still over: STOP and report BLOCKED with the measured bytes; never cut the held sentence or the code-twin name to fit.
 
 **Interfaces:**
 - Consumes: `supersededTemplateRows`, `FAILING_CONCLUSIONS`, `HELD_CONCLUSIONS` from classify.js (Task 2).
@@ -142,11 +144,11 @@ test('AC7.2: ci-source.js no longer exports matchesJobTemplate; ci-source-jobs a
 Verbatim command run once (read-only, 2026-12-07): `gh pr checks 6772 --json name,state,startedAt,workflow` → `[{"name":"test","startedAt":"2026-12-06T23:06:49Z","state":"SUCCESS","workflow":"test"},{"name":"shard 1/4",…,"workflow":"test"},…]` — all four fields exist; `state` is the uppercase conclusion.
 
 - [ ] **Step 1: Write the failing tests.**
-  - merge-watch-ready-run.test.js: in `sandbox()` also `fs.copyFileSync(path.join(__dirname,'..','plugin','bin','lib','ci-job-template.js'), path.join(dir,'bin','lib','ci-job-template.js'))`. Add a helper `heldReadLine(fence)` returning the single fence line containing `HELD_CONCLUSIONS` (assert exactly one), and run it as `RC=0\n{substituted line}\necho "RC=$RC"` under each present shell with `{pr-checks-json-path}` written from a fixture. Tests:
+  - merge-watch-ready-run.test.js (sandbox already copies ci-job-template.js from Task 2): add a helper `heldReadLine(fence)` returning the single fence line containing `HELD_CONCLUSIONS` (assert exactly one), and run it as `RC=0\n{substituted line}\necho "RC=$RC"` under each present shell with `{pr-checks-json-path}` written from a fixture. Tests:
     - `'AC6.1: the held re-read keeps the incoming RC when a cancelled template row was superseded by newer expansions'` — fixture gh rows `[{name: TPL, state:'CANCELLED', startedAt:T1, workflow:'ci'}, ...EXP at T2 SUCCESS workflow 'ci']` → `RC=0`.
-    - `'AC6.2: the held re-read prints 8 when the expansions are older than the cancelled template row'` → `RC=8`.
+    - `'AC6.2: the held re-read prints 8 when the expansions are older than the cancelled template row'` → `RC=8`; the same test also runs the AC6.1 fixture as a control and asserts `RC=0`, so reverting the gate change fails it.
     - `'AC6.3: a failing row still prints 1'` — add an EXP row `state:'FAILURE'` at T2 → `RC=1`.
-  - pr-check-gate-conformance.test.js: `'AC4 twin: both gate prose files state template supersession and name its code twin'` — the held bullet (`heldLine(MERGE)`) includes `supersededTemplateRows` and `matchesJobTemplate` and `strictly newer`; pr-check-gate.md's text includes `supersededTemplateRows` and `strictly newer`; `typeof supersededTemplateRows === 'function'` from classify; go-red control: the held line with `supersededTemplateRows` removed fails the includes. Also `'the merge-gate held re-read requests startedAt and calls supersededTemplateRows'` — the bounded-watch fence's `--json` line includes `name,state,startedAt,workflow` and the `HELD_CONCLUSIONS` line includes `supersededTemplateRows(`.
+  - pr-check-gate-conformance.test.js: `'AC4 twin: both gate prose files state template supersession and name its code twin'` — the held bullet (`heldLine(MERGE)`) includes `supersededTemplateRows`, `strictly newer` and `expands a held`; pr-check-gate.md's text includes `supersededTemplateRows` and `strictly newer`; `typeof supersededTemplateRows === 'function'` from classify; go-red control: the held line with `supersededTemplateRows` removed fails the includes. Also `'the merge-gate held re-read requests startedAt and calls supersededTemplateRows'` — the bounded-watch fence's `--json` line includes `name,state,startedAt,workflow` and the `HELD_CONCLUSIONS` line includes `supersededTemplateRows(`.
 
 - [ ] **Step 2: Run to verify failure**
   Run: `node --test tests/merge-watch-ready-run.test.js tests/pr-check-gate-conformance.test.js tests/session-tmp-root-migration.test.js`
@@ -157,9 +159,22 @@ Verbatim command run once (read-only, 2026-12-07): `gh pr checks 6772 --json nam
 ```
     RC=$(node -e "const c=require(process.argv[2]),r=require(process.argv[1]),u=c.supersededTemplateRows(r);console.log(r.some((x)=>c.FAILING_CONCLUSIONS.includes(x.state))?'1':r.some((x)=>!u.has(x.name)&&c.HELD_CONCLUSIONS.includes(x.state))?'8':process.argv[3])" -- "{pr-checks-json-path}" "${CLAUDE_PLUGIN_ROOT}/bin/lib/pr-checks/classify.js" "$RC") || { RC=2; break; }
 ```
-  - Line 200: field list `--json name,state,startedAt,workflow`; line 192 per the Byte budget's (a).
-  - Held bullet (line 159) — append after the existing sentence, keeping the existing text unchanged: ` A held entry named by an unexpanded \`${{ … }}\` template is superseded (neither held nor pending) by a strictly newer entry whose name expands it (\`matchesJobTemplate\`, same workflow when both name one; code twin \`supersededTemplateRows\`).`
-  - pr-check-gate.md Classification authority paragraph: add after the StatusContext normalization sentence: `A held check (newest run cancelled, action_required or stale) reads pending, except a held check named by an unexpanded \`${{ … }}\` matrix template, which is superseded once a strictly newer check's name is an expansion of it — the merge gate's same rule, code twin \`supersededTemplateRows\`.`
+  - Line 199: drop the trailing comment, leaving `  if [ "$RC" -le 1 ]; then`.
+  - Line 200: field list `--json name,state,startedAt,workflow`.
+  - Lines 189-192 (from `` `gh pr checks` and key on its exit code `` through `(appendix Signatures (g)):`) become exactly these three lines (line 188 still ends `Poll`):
+```
+`gh pr checks` and key on its exit code (Task 0): `0` all green, `8` a check still pending, `1` a check
+failed (the Red path, at any minute). On `0`/`1` (gh's `CANCELLED`/`ACTION_REQUIRED` codes) the loop
+re-reads the `--json` rows: `FAILING_CONCLUSIONS` → `1`, `HELD_CONCLUSIONS` → `8` (appendix Signatures (g)):
+```
+  - Held bullet (line 159) — append after the existing sentence (one space, then this text, on the same line), keeping the existing text unchanged:
+```
+A strictly newer entry whose name expands a held `${{ … }}` template entry supersedes it (same workflow if both name one; code twin `supersededTemplateRows`).
+```
+  - pr-check-gate.md Classification authority paragraph: add after the StatusContext normalization sentence (wrap at the paragraph's ~100-column width):
+```
+A held check (newest run cancelled, action_required or stale) reads pending, except one named by an unexpanded `${{ … }}` matrix template once a strictly newer check's name expands it — the merge gate's same rule, code twin `supersededTemplateRows`.
+```
   - Appendix (g) last sentence per Files.
 
 - [ ] **Step 4: Run to verify pass**
@@ -175,4 +190,4 @@ Verbatim command run once (read-only, 2026-12-07): `gh pr checks 6772 --json nam
 | Deliverable 1, AC7.1, AC7.2 | Task 1 |
 | Deliverable 2, AC1.1, AC1.2, AC2.1, AC3.1, AC4.1, AC4.2, AC5.1 | Task 2 |
 | Deliverable 3, Deliverable 4, AC6.1, AC6.2 | Task 3 |
-| AC8.1 (each new test fails when its production change is reverted) | Each task's Step 2 red run against the unchanged production code; logged as an AC evidence entry by the controller |
+| AC8.1 (each new test fails when its production change is reverted) | Each task's Step 2 red run against the unchanged production code — behaviour-preserving tests (AC2.1, AC3.1, AC4.1, AC4.2, AC6.2) carry a superseding control so they go red too; the controller logs one AC evidence entry |
