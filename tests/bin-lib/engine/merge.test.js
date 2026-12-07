@@ -671,6 +671,37 @@ test('the facts pass that goes on to land records the diff\'s guarded files, as 
   assert.deepStrictEqual(clean.cp().guardedTouched, []);
 });
 
+const CARD_FILE = '.claude-tweaks/project-card.yml';
+const noCardGuards = (w) => w.files.set(CARD_FILE, { ...w.files.get(CARD_FILE), text: w.files.get(CARD_FILE).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+
+test('AC2.1 AC2.2 AC2.3: under a card that guards nothing, a change to the engine\'s own code or to the card is held guarded-file naming the path', async (t) => {
+  for (const file of ['plugin/bin/lib/engine/facts.js', CARD_FILE]) {
+    await t.test(file, async (tt) => {
+      const w = await opened(tt, { file });
+      noCardGuards(w);
+      assert.ok(w.files.get(CARD_FILE).text.includes('guarded: []'));
+      ciRun(w);
+      const r = await go(w);
+      assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+      assert.ok(questions(w)[0].body.includes(`1 guarded file: \`${file}\``), questions(w)[0].body);
+      assert.strictEqual(merges(w).length, 0);
+    });
+  }
+});
+
+test('AC3.1 AC4.1: a merge answer lets the engine\'s own file land and records it', async (t) => {
+  const FILE = 'plugin/engine/process.json';
+  const w = await opened(t, { file: FILE });
+  noCardGuards(w);
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file']);
+  assert.deepStrictEqual(w.cp().guardedTouched, [FILE]);
+  assert.strictEqual(merges(w).length, 1);
+});
+
 test('guardedTouched is judged by the card before the merge: a change that edits the guarded list is not judged by its own edit', async (t) => {
   const w = await opened(t, { file: GUARDED });
   ciRun(w);

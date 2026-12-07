@@ -142,9 +142,28 @@ test('AC1.1: no conflict fails for a conflict, and says unknown when GitHub has 
   assert.deepEqual(facts.noConflict({ mergeable: null, mergeableState: 'unknown' }), { ok: false, unknown: true, detail: 'GitHub has not worked out whether it conflicts' });
 });
 
-test('AC1.1: no guarded file passes when nothing matches the card', () => {
+test('AC5.1: no guarded file passes when nothing matches the card or the engine\'s own list', () => {
   const r = facts.noGuarded({ files: [F('src/a.js'), F('src/b.js')], guarded: ['.github/**'], allowed: null });
-  assert.deepEqual(r, { ok: true, detail: '2 files, none match the project card on the default branch' });
+  assert.deepEqual(r, { ok: true, detail: '2 files, none match the project card on the default branch, or the engine\'s own guarded files' });
+  assert.equal(facts.noGuarded({ files: [F('src/a.js')], guarded: [], sha7: 'abc1234' }).detail, '1 file, none match the project card on the default branch, abc1234, or the engine\'s own guarded files');
+});
+
+test('AC1.1: ENGINE_GUARDED is the engine\'s four globs, and guardedGlobs adds them to an empty card list', () => {
+  const four = ['.claude-tweaks/project-card.yml', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/**', 'plugin/engine/**'];
+  assert.deepEqual(facts.ENGINE_GUARDED, four);
+  assert.ok(Object.isFrozen(facts.ENGINE_GUARDED));
+  assert.deepEqual(facts.guardedGlobs({ guarded: [] }), four);
+  assert.deepEqual(facts.guardedGlobs({}), four);
+  assert.deepEqual(facts.guardedGlobs({ guarded: 'docs/**' }), four);
+});
+
+test('AC1.2: guardedGlobs lists the card\'s globs first and each glob once', () => {
+  assert.deepEqual(facts.guardedGlobs({ guarded: ['docs/**', 'plugin/engine/**'] }), ['docs/**', 'plugin/engine/**', '.claude-tweaks/project-card.yml', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/**']);
+});
+
+test('check: the guarded fact reads the engine\'s own list under a card that guards nothing', () => {
+  const rows = facts.check(inputs({ card: { guarded: [], screens: [] }, files: [F('plugin/bin/lib/engine/facts.js')] }));
+  assert.deepEqual(rows[3], { name: 'no guarded file', ok: false, detail: '1 guarded file: `plugin/bin/lib/engine/facts.js`' });
 });
 
 test('AC1.1: no guarded file fails naming the guarded paths', () => {
@@ -166,6 +185,14 @@ test('a guarded file answered with merge is not asked again unless the guarded p
   // an answer for another reason, or without a hash, does not allow it
   assert.equal(facts.noGuarded({ files: before, guarded, allowed: { reasons: ['screen-path'], hashes: allowed.hashes } }).ok, false);
   assert.equal(facts.noGuarded({ files: before, guarded, allowed: { reasons: ['guarded-file'], hashes: {} } }).ok, false);
+});
+
+test('AC3.2: an answer covers the engine\'s own list, and a later change to the same file is asked again', () => {
+  const guarded = facts.guardedGlobs({ guarded: [] });
+  const before = [F('plugin/engine/process.json', 'one')];
+  const allowed = { reasons: ['guarded-file'], hashes: { 'guarded-file': facts.partHash(before, guarded) } };
+  assert.deepEqual(facts.noGuarded({ files: before, guarded, allowed }), { ok: true, detail: 'allowed by your answer' });
+  assert.equal(facts.noGuarded({ files: [F('plugin/engine/process.json', 'two')], guarded, allowed }).ok, false);
 });
 
 test('AC1.1: no screen path passes when nothing matches the card', () => {
@@ -226,10 +253,10 @@ function inputs(over = {}) {
 
 test('the guarded and screen pass texts carry the card sha when check is given one', () => {
   const rows = facts.check(inputs({ card: { guarded: ['.github/**'], screens: ['ui/**'], sha7: 'abc1234' } }));
-  assert.equal(rows[3].detail, '1 file, none match the project card on the default branch, abc1234');
+  assert.equal(rows[3].detail, '1 file, none match the project card on the default branch, abc1234, or the engine\'s own guarded files');
   assert.equal(rows[4].detail, '1 file, none match the project card on the default branch, abc1234');
   const none = facts.check(inputs({ card: { guarded: [], screens: [], sha7: null } }));
-  assert.equal(none[3].detail, '1 file, none match the project card on the default branch');
+  assert.equal(none[3].detail, '1 file, none match the project card on the default branch, or the engine\'s own guarded files');
 });
 
 test('check lists the six facts in order', () => {

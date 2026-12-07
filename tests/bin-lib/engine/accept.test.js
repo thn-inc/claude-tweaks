@@ -140,6 +140,12 @@ test('questionText: guarded files, review counts and a missing card', () => {
   assert.ok(both.includes('The reviewer\'s readings, a model\'s and not a check: changes an instruction an agent follows · touches something sensitive.'));
 });
 
+test('AC4.2: a guarded file of the engine\'s own list, allowed at Merge, is named in the question', () => {
+  const base = { repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Small route', yes: [], readings: null, card: null, notes: [], filed: [] };
+  const lines = accept.questionText({ ...base, guarded: { touched: ['plugin/engine/process.json'], allowed: true } }).split('\n');
+  assert.ok(lines.includes('Guarded files: `plugin/engine/process.json`, allowed by your answer at Merge.'), lines.join('\n'));
+});
+
 test('routeLine reads the shipped example events', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accept-route-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

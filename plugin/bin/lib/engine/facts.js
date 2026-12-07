@@ -113,10 +113,19 @@ function listFact({ diffFiles, globs, allowed, reason, one, many, none }) {
 
 const noneMatch = (diffFiles, sha7) => `${plural((diffFiles || []).length, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`;
 
+// The engine's own code and its card, guarded whatever the project card on the default branch says: a change to them is
+// asked about at Merge even by a repository whose card guards nothing.
+const ENGINE_GUARDED = Object.freeze(['.claude-tweaks/project-card.yml', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/**', 'plugin/engine/**']);
+
+// The card's guarded globs, then the engine's, each once. -> string[]
+const guardedGlobs = (card) => [...new Set([...(card && Array.isArray(card.guarded) ? card.guarded : []), ...ENGINE_GUARDED])];
+
+const noGuardedNone = (diffFiles, sha7) => `${noneMatch(diffFiles, sha7)}, or the engine's own guarded files`;
+
 function noGuarded({ files: diffFiles, guarded, allowed, sha7 }) {
   return listFact({
     diffFiles, globs: guarded, allowed, reason: 'guarded-file', one: 'guarded file', many: 'guarded files',
-    none: noneMatch(diffFiles, sha7),
+    none: noGuardedNone(diffFiles, sha7),
   });
 }
 
@@ -149,11 +158,11 @@ function check(inputs) {
     ['granted to merge', g],
     ['CI green', ciGreen(inputs.ci)],
     ['no conflict with main', noConflict(inputs.conflict)],
-    ['no guarded file', noGuarded({ files: inputs.files, guarded: card.guarded, allowed, sha7: card.sha7 })],
+    ['no guarded file', noGuarded({ files: inputs.files, guarded: guardedGlobs(card), allowed, sha7: card.sha7 })],
     ['no screen path', noScreen({ files: inputs.files, screens: card.screens, allowed, sha7: card.sha7 })],
     ['no serious finding open', noOpenFindingFact({ itemDir: inputs.itemDir })],
   ];
   return rows.map(([name, r]) => ({ name, ...r }));
 }
 
-module.exports = { latest, PUSH_WAIT, grant, ciGreen, ciVerdict, noConflict, noGuarded, noScreen, noOpenFindingFact, partHash, check };
+module.exports = { latest, PUSH_WAIT, grant, ciGreen, ciVerdict, noConflict, noGuarded, ENGINE_GUARDED, guardedGlobs, noScreen, noOpenFindingFact, partHash, check };

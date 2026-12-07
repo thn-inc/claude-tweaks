@@ -240,7 +240,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
     ci: { run, jobs, job: card.ci.job, headSha: pr.headSha },
     conflict: { mergeable: pr.mergeable, mergeableState: pr.mergeableState },
     files: diff,
-    card: { guarded: card.guarded, screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
+    card: { guarded: facts.guardedGlobs(card), screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
     itemDir: s.itemDir,
     allowed: cp.allowed || null,
   });
@@ -263,7 +263,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
       // the guarded and screen parts of the diff the question was asked about: a part that changes since is asked again
       extra: {
         reasons: failing.map(([, reason]) => reason),
-        hashes: { 'guarded-file': facts.partHash(diff, card.guarded), 'screen-path': facts.partHash(diff, card.screens) },
+        hashes: { 'guarded-file': facts.partHash(diff, facts.guardedGlobs(card)), 'screen-path': facts.partHash(diff, card.screens) },
       },
     });
   }
@@ -313,7 +313,7 @@ function guardedOf(s, cp) {
     const got = cardNow(s);
     if (got.bad) return null;
     what = `the files of pull request #${cp.pr}`;
-    return pathGlobs.matching(pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path), got.card.guarded || []);
+    return pathGlobs.matching(pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path), facts.guardedGlobs(got.card));
   } catch (err) {
     if (!(err && err.name === 'GithubError')) throw err;
     say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files were not recorded`);

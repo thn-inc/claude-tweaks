@@ -339,6 +339,16 @@ test('engine check #N: would be taken, with the guarded-file note (a key file un
   assert.strictEqual(w.blobs.size, 0);
 });
 
+test('AC6.1: engine check #N: a key file of the engine\'s own list is guarded under a card that guards nothing', async (t) => {
+  const { w, f } = fixture(t, { issues: [goodIssue({ body: 'A body.\n\n### Key Files\n\n- `plugin/bin/lib/engine/loop.js`\n' })], bodyless: false });
+  const card = w.files.get(CARD);
+  w.files.set(CARD, { ...card, text: card.text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  assert.ok(w.files.get(CARD).text.includes('guarded: []'));
+  const r = await runCli(w, f, ['check', '7']);
+  assert.deepStrictEqual(r.lines, [`${SLUG} #7: would be taken · its key files include a guarded file, so you will be asked at Merge`]);
+  assert.strictEqual(r.code, 0);
+});
+
 test('engine check #N: refused · medium (no route yet), and large', async (t) => {
   const { w, f } = fixture(t, { issues: [goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }), goodIssue({ number: 9, labels: ['ready', 'size:high', 'auto:build'] })], bodyless: false });
   const medium = await runCli(w, f, ['check', '#8']);

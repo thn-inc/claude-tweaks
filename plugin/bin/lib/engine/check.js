@@ -16,6 +16,7 @@ const { TEST_ENV, pick } = require('./sandbox');
 const paths = require('./paths');
 const { collapse } = require('./files');
 const claim = require('./claim');
+const facts = require('./facts');
 const issues = require('./issues');
 const pulls = require('./pulls');
 const { CLAIMS_BRANCH } = require('../issues/claims');
@@ -177,7 +178,7 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
   const where = `${slug} #${number}`;
   const r = admit({ github, slug, number, host: machine, machine: machineId, dir, process: proc, account, now, named: true, checkAllowance });
   if (r.ok) {
-    const guarded = r.plan.keyFiles.some((f) => matchesAny(f, r.plan.projectCard.guarded));
+    const guarded = r.plan.keyFiles.some((f) => matchesAny(f, facts.guardedGlobs(r.plan.projectCard)));
     return { lines: [`${where}: would be taken${guarded ? ' · its key files include a guarded file, so you will be asked at Merge' : ''}`], code: 0 };
   }
   if (r.gone) return { lines: [`${where}: ${collapse(r.text, 300)}`], code: 1 };
