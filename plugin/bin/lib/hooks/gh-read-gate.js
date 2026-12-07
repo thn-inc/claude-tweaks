@@ -6,8 +6,8 @@
 // value). The list is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body
 // field, and `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`.
 // Any other gh command, a `gh api` call with a write method or a body field, and a graphql call whose
-// query is unreadable or holds `mutation` return nothing and run untouched. `gh search …` stays off the list: it spends GitHub's separate search budget, which the
-// wire's `api` cannot name (docs/hooks.md lists it as knowingly uncounted).
+// query is unreadable or holds `mutation` return nothing and run untouched. `gh search …` stays
+// off the list: it spends GitHub's separate search budget, which the wire's `api` cannot name (docs/hooks.md lists it as knowingly uncounted).
 //
 // Each segment is read with git-command.js's own walk (forEachCommandSegment, commandWord,
 // dropRedirections), as ghPrLifecycleCalls reads it: the command word past assignments, prefix words
