@@ -318,6 +318,19 @@ test('AC7.2: a grant put on by an account without admin rights holds and asks me
   assert.deepStrictEqual(w.cp().question.offers, ['merge', 'change', 'stop']);
 });
 
+test('AC19.2: an auto:merge put on under the engine\'s own login is not counted, whatever GitHub reports for that login', async (t) => {
+  const w = await opened(t, { granted: false });
+  const issue = w.issues.get(7);
+  issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'engine-bot', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions['engine-bot'] = 'admin';
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-merge-grant']);
+  assert.strictEqual(merges(w).length, 0);
+  assert.ok(questions(w)[0].body.includes('auto:merge was put on by an account without admin rights'), questions(w)[0].body);
+});
+
 test('a conflict with main closes the pull request and sends the item back to Build on a fresh branch', async (t) => {
   const w = await opened(t);
   const old = w.cp();

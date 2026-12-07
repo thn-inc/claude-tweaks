@@ -101,6 +101,32 @@ test('the deciding grant is the latest by time, whatever order the events come i
   assert.equal(facts.grant(G({ events: [{ ...unlabeled(t), id: 8 }, { ...labeled(t), id: 9 }] })).ok, true);
 });
 
+test('AC8.1: an admin put auto:merge on and a non-admin took it off: it passes, and says the take-out was not counted', () => {
+  const r = facts.grant(G({ events: [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('dev'))], permissionOf: perms({ boss: 'admin', dev: 'write' }) }));
+  assert.deepEqual(r, { ok: true, detail: "auto:merge on the issue, put on by an account with admin rights on 2026-12-15, on or after the card's merge-grants-from; taken off since by an account without admin rights, not counted" });
+});
+
+test('AC8.2: an admin took auto:merge off last: it fails', () => {
+  const events = [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('boss2'))];
+  assert.deepEqual(facts.grant(G({ events, permissionOf: perms({ boss: 'admin', boss2: 'admin' }) })), { ok: false, detail: 'auto:merge was taken off by an account with admin rights' });
+});
+
+test('AC8.3: a non-admin put auto:merge on with no admin change: it fails with the account text', () => {
+  assert.deepEqual(facts.grant(G({ events: [labeled('2026-12-15T09:00:00Z', user('dev'))], permissionOf: perms({ dev: 'write' }) })), { ok: false, detail: 'auto:merge was put on by an account without admin rights' });
+});
+
+test('AC8.4 AC8.5: no change fails with the label text, an unreadable permission with its own', () => {
+  assert.deepEqual(facts.grant(G({ events: [] })), { ok: false, detail: 'no auto:merge on the issue' });
+  assert.deepEqual(facts.grant(G({ events: [unlabeled('2026-12-15T09:00:00Z', user('dev'))], permissionOf: perms({ dev: 'write' }) })), { ok: false, detail: 'no auto:merge on the issue' });
+  assert.deepEqual(facts.grant(G({ permissionOf: perms({}) })), { ok: false, detail: "the labeler's permission could not be read" });
+});
+
+test('AC8.6: the merge-grants-from date reads the counted put-on, not a later change that was not counted', () => {
+  const events = [labeled('2026-12-14T09:00:00Z'), labeled('2026-12-16T09:00:00Z', user('dev'))];
+  const r = facts.grant(G({ events, permissionOf: perms({ boss: 'admin', dev: 'write' }) }));
+  assert.deepEqual(r, { ok: false, detail: "auto:merge was put on 2026-12-14, before the card's merge-grants-from 2026-12-15" });
+});
+
 test('AC1.1: CI green passes for a completed run of this commit with the named job green', () => {
   assert.deepEqual(facts.ciGreen(C()), { ok: true, detail: 'run 99, job test, on this commit' });
 });

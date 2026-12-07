@@ -19,6 +19,7 @@ const crypto = require('node:crypto');
 const files = require('./files');
 const paths = require('./paths');
 const findings = require('./findings');
+const { labelState } = require('./admin-labels');
 const { isDay } = require('./shapes'); // a real calendar day, as the card's validator reads merge-grants-from
 // A file name of the repository is shown in a code span (files.codeSpan: a longer fence when it holds backticks): the
 // detail reaches a question on the issue, and GitHub links nothing inside a code span (`notes/#12.md`, `acme/widgets#4`).
@@ -35,32 +36,29 @@ const labelNames = (labels) => (labels || []).map((l) => (l !== null && typeof l
 
 function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   if (!labelNames(labels).includes(LABEL)) return fail(`no ${LABEL} on the issue`);
-  // oldest first by time, then id: the rule does not rest on the order GitHub lists them in
-  const ordered = [...(events || [])].filter(Boolean).sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || (a.id || 0) - (b.id || 0));
-  let put = null;
-  for (const e of ordered) {
-    if (!e || e.label !== LABEL) continue;
-    if (e.event === 'labeled') put = e;
-    else if (e.event === 'unlabeled') put = null;
-  }
-  if (!put) return fail(`no ${LABEL} on the issue`);
+  // the admin test for labels (#6812): the counted change is the newest one by an account that holds admin rights today
+  const safe = (login) => {
+    try { return permissionOf(login); } catch (err) {
+      if (err && err.name === 'NoCredentialError') throw err;
+      return null;
+    }
+  };
+  const state = labelState(events, LABEL, safe);
+  const lastPut = [...state.notCounted].reverse().find((c) => c.event === 'labeled');
+  if (!state.on && state.at !== null) return fail(`${LABEL} was taken off by an account with admin rights`);
+  if (!state.on && !lastPut) return fail(`no ${LABEL} on the issue`);
   if (!isDay(mergeGrantsFrom)) return fail("the card's merge-grants-from could not be read");
-  const actor = put.actor;
-  if (!actor || actor.type !== 'User' || typeof actor.login !== 'string' || actor.login === '') {
-    return fail(`${LABEL} was put on by a bot or a deleted account`);
+  if (state.unreadable !== null) return fail("the labeler's permission could not be read");
+  if (!state.on) {
+    return fail(lastPut.type !== 'User' || lastPut.by === null ? `${LABEL} was put on by a bot or a deleted account` : `${LABEL} was put on by an account without admin rights`);
   }
-  let permission = null;
-  try { permission = permissionOf(actor.login); } catch (err) {
-    if (err && err.name === 'NoCredentialError') throw err;
-    permission = null;
-  }
-  if (permission === null || permission === undefined) return fail("the labeler's permission could not be read");
-  if (permission !== 'admin') return fail(`${LABEL} was put on by an account without admin rights`);
-  const at = new Date(typeof put.createdAt === 'string' ? put.createdAt : NaN); // new Date(null) is 1970, not unreadable
+  const at = new Date(typeof state.at === 'string' ? state.at : NaN); // new Date(null) is 1970, not unreadable
   if (Number.isNaN(at.getTime())) return fail(`the time ${LABEL} was put on could not be read`);
   const date = at.toISOString().slice(0, 10);
   if (date < mergeGrantsFrom) return fail(`${LABEL} was put on ${date}, before the card's merge-grants-from ${mergeGrantsFrom}`);
-  return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}, on or after the card's merge-grants-from`);
+  const last = state.notCounted[state.notCounted.length - 1];
+  const since = last && last.event === 'unlabeled' ? '; taken off since by an account without admin rights, not counted' : '';
+  return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}, on or after the card's merge-grants-from${since}`);
 }
 
 // The newest of a commit's runs (pulls.runsFor rows), by id; null for none. Merge's ci step and a take-out's revert
