@@ -2,10 +2,12 @@
 // existing pull-request workflow job can be proposed as the `ci` verification
 // source of (#6452). proposeCiSources takes the declaration's checks.tests
 // (a command string, a {suite: command} map or null), whether it is
-// tool-scoped, the declared ci / localRuns / ciSkipped values, the rows
+// tool-scoped, the declared ci / localRuns / ciSkipped / draftPr values, the rows
 // listCiJobs returned, the root package.json scripts and any unreadable entries
 // the caller already knows; it returns the proposals, the suites it declines
-// with the reason, and the localRuns / ciSkipped offers that follow.
+// with the reason, and the localRuns / ciSkipped / draftPr offers that follow.
+// draftPr is offered only when draftSkipWithCiSource says a draft-skipping
+// workflow is named by a ci source.
 //
 // A job is proposed only when exactly one always-reporting job runs the suite's
 // command verbatim: a step's first line equals the command (trimmed), or is
@@ -188,7 +190,7 @@ function suitesOf(tests, toolScoped) {
   return Object.entries(tests);
 }
 
-function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, rootScripts, extraUnreadable }) {
+function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, draftPr, draftSkipWithCiSource, rows, rootScripts, extraUnreadable }) {
   const declared = ci && typeof ci === 'object' ? ci : {};
   const unreadable = unreadableOf(rows, extraUnreadable);
   const proposed = [];
@@ -225,6 +227,7 @@ function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, r
     notProposed,
     localRuns: hasCi && (localRuns === null || localRuns === undefined),
     ciSkipped: skipped,
+    draftPr: hasCi && draftSkipWithCiSource === true && (draftPr === null || draftPr === undefined),
     unreadable,
     prWorkflows: rows.filter((r) => r.prTrigger === true).length,
   };

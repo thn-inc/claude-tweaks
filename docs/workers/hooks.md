@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 87e3e1ef928718f0ddce67acc178e2372237facd4a9aff2d1c88fdbbaac6c992
+Source: docs/hooks.md sha256 37f51ce5d229347ba175036dc0d665b797bd9bb487837d834351de09c65f0539
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -58,8 +58,9 @@ A short version written for workers. The long document is the source; follow the
 
 ## GitHub read gate
 
-- `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"` denies.
-- Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call.
+- `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"`, or `reason: "watch"` on a watch read, denies.
+- Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call; the one exception is the hint, which needs a session id and `pr` … `checks` in the text.
+- The hint (a session's third `gh pr checks` inside 300 s) reaches the model as `additionalContext` on the allowed call; `withGuardRewrite` merges the guard rewrite into that same `hookSpecificOutput`. Any fault in its count file gives no hint and blocks nothing.
 - A hold never passes `MAX_HOOK_HOLD_MS`, counted from the gate's entry (its own work counts), and no ask after the first starts when it could end past it (elapsed plus `ASK_BOUND_MS`).
 - Without `XDG_CONFIG_HOME` or `HOME` in `ctx.env`, the socket path's home is `ctx.homeDir`, never `os.homedir()`.
 

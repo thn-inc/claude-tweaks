@@ -9,6 +9,7 @@ const { spawn } = require('child_process');
 const { runCli } = require('../../helpers/run-cli');
 const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { readText } = require('../../helpers/read-skill');
 const { conditionalGetter, REFUSED_CODE, _resetWaitTotal } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { appendStop, appendWait, stopsPath, waitsPath } = require('../../../plugin/bin/lib/wait-for/marker');
 
@@ -462,15 +463,16 @@ test('AC3.1: pid with no change exits 3 at the call bound', async (t) => {
   assert.equal(calls, 101);
 });
 
-test('AC3.1: ci with no change sleeps ceil(100/30) times, the last cut to the time left', async (t) => {
+test('AC3.1: ci --pr with no change reads three times at the 60 s GitHub cadence, the last sleep cut to the time left', async (t) => {
   const dir = tmp(t);
   const c = clock(T);
   const { runner, queries } = scripted(new Array(10).fill({ state: 'pending' }));
   const r = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner, cwd: () => dir } });
   assert.equal(r.code, 3, r.stderr);
   assert.equal(r.out.bound, 'call');
-  assert.deepEqual(c.sleeps, [30000, 30000, 30000, 10000]);
-  assert.equal(queries.length, 5);
+  // A sourceless envelope reads as GitHub: 60 s between reads.
+  assert.deepEqual(c.sleeps, [60000, 40000]);
+  assert.equal(queries.length, 3);
   assert.equal(r.out.readFailures, 0);
 });
 
@@ -517,10 +519,10 @@ test('AC5.1: ci --pr exits 0 with green after two sleeps', async (t) => {
   assert.equal(r.out.state, 'green');
   assert.equal(r.out.changed, true);
   assert.equal(c.sleeps.length, 2);
-  assert.deepEqual(queries, [{ pr: 7 }, { pr: 7 }, { pr: 7 }]);
+  assert.deepEqual(queries, [{ pr: 7, fresh: true }, { pr: 7 }, { pr: 7 }]);
 });
 
-for (const state of ['red', 'inherited-red', 'no-ci', 'stale']) {
+for (const state of ['red', 'inherited-red', 'green']) {
   test(`AC5.2: ci --pr exits 0 on the first poll for ${state}`, async (t) => {
     const dir = tmp(t);
     const c = clock(T);
@@ -751,13 +753,18 @@ test('realDeps.runner spawns pr-checks.js as a child with the poll timeout, cwd 
   assert.equal(r.opts.cwd, os.tmpdir());
 });
 
+test('realDeps.runner passes --fresh to pr-checks.js for a fresh query', () => {
+  const r = runRealRunner({ pr: 7, fresh: true }, { cwd: os.tmpdir(), env: {}, timeoutMs: 23456 }, '{"state":"pending"}');
+  assert.deepEqual(r.args, [path.resolve(__dirname, '../../../plugin/bin/pr-checks.js'), '--pr', '7', '--fresh']);
+});
+
 test('each ci poll gets timeoutMs = the time left until the call bound plus 20 s', async (t) => {
   const dir = tmp(t);
   const c = clock(T);
   const { runner, optsSeen } = scripted(new Array(10).fill({ state: 'pending' }));
   const r = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner, cwd: () => dir } });
   assert.equal(r.code, 3, r.stderr);
-  assert.deepEqual(optsSeen.map((o) => o.timeoutMs), [120000, 90000, 60000, 30000, 20000]);
+  assert.deepEqual(optsSeen.map((o) => o.timeoutMs), [120000, 60000, 20000]);
 });
 
 test('a window deadline nearer than the call bound sets the ci poll timeout', async (t) => {
@@ -767,7 +774,7 @@ test('a window deadline nearer than the call bound sets the ci poll timeout', as
   const r = await callWith(['ci', '--pr', '7', '--max-seconds', '100', '--window-seconds', '60'], { c, dir, deps: { runner, cwd: () => dir } });
   assert.equal(r.code, 3, r.stderr);
   assert.equal(r.out.bound, 'deadline');
-  assert.deepEqual(optsSeen.map((o) => o.timeoutMs), [80000, 50000, 20000]);
+  assert.deepEqual(optsSeen.map((o) => o.timeoutMs), [80000, 20000]);
 });
 
 test('USAGE states the real longest call for agents/pid and for ci', () => {
@@ -869,27 +876,476 @@ test('fractional monotonic time through the real runner: execFileSync only ever 
   assert.ok(timeouts.every(Number.isInteger), timeouts.join(','));
 });
 
-// #6727: a refused read (the machine's read gate said no) throws out of the real --run reader like any
-// other failed read: the first one ends the call (exit 2), a later one is counted and polling continues.
-test('AC9.2 (AC9.4, wait-for): ci --run 7 counts a refused read in readFailures', async (t) => {
+// #6727 then #6729: a refused read (the machine's read gate said no) ends the wait budget-low at once — exit 3,
+// bound budget, the refusal's resetAt — whether it is the first read or a later one.
+test('ci --run: a refused read ends budget-low with the refusal resetAt, on the first read and on a later one', async (t) => {
   const refused = wireFixture().readAnswerRefused;
   const refusal = () => Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+  const { realDeps } = require('../../../plugin/bin/wait-for.js');
   const reads = [
     () => JSON.stringify({ status: 'in_progress', conclusion: null }),
     () => { throw refusal(); },
-    () => JSON.stringify({ status: 'completed', conclusion: 'success' }),
   ];
-  const ghCache = { get: () => reads.shift()() };
-  const { realDeps } = require('../../../plugin/bin/wait-for.js');
-  const runner = (query, o) => realDeps.runner(query, { ...o, ghCache });
+  const runner = (query, o) => realDeps.runner(query, { ...o, ghCache: { get: () => reads.shift()() } });
   const dir = tmp(t);
-  const r = await callWith(['ci', '--run', '7'], { c: clock(T), dir, deps: { runner, cwd: () => dir } });
-  assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.out.state, 'completed');
-  assert.equal(r.out.readFailures, 1);
-  // A refusal on the very first read ends the call like any first-read failure.
+  const c = clock(T);
+  const later = await callWith(['ci', '--run', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(later.code, 3, later.stderr);
+  assert.equal(later.out.bound, 'budget');
+  assert.equal(later.out.ending, 'budget-low');
+  assert.equal(later.out.state, 'read-refused');
+  assert.equal(later.out.resetAt, refused.resetAt);
+  assert.equal(later.out.readFailures, 0, 'a refusal is not a failed read');
+  assert.ok(later.out.line.includes(refused.text), later.out.line);
+  assert.deepEqual(c.sleeps, [30000]);
+  assert.equal(reads.length, 0);
   const refuseFirst = (query, o) => realDeps.runner(query, { ...o, ghCache: { get: () => { throw refusal(); } } });
-  const first = await callWith(['ci', '--run', '7'], { c: clock(T), dir: tmp(t), deps: { runner: refuseFirst, cwd: () => dir } });
-  assert.equal(first.code, 2);
-  assert.ok(first.stderr.includes(refused.text), first.stderr);
+  const dir2 = tmp(t);
+  const first = await callWith(['ci', '--run', '7'], { c: clock(T), dir: dir2, deps: { runner: refuseFirst, cwd: () => dir2 } });
+  assert.equal(first.code, 3, first.stderr);
+  assert.equal(first.out.bound, 'budget');
+  assert.equal(first.out.ending, 'budget-low');
+  assert.equal(first.out.resetAt, refused.resetAt);
+  assert.equal(first.stderr, '');
+});
+
+// ---- #6729: the endings, intervals and fresh first read ----
+
+const H = 'abcdef0123456789abcdef0123456789abcdef01';
+const HUB = (c) => ({ from: 'hub', commit: H, checkedAt: new Date(c.now() - 2000).toISOString() });
+const GH = { from: 'github', commit: null, checkedAt: null };
+// An envelope as pr-checks.js --pr prints it; the hub source is stamped 2 s before the clock's now.
+const envOf = (c) => (over = {}) => ({ state: 'pending', failing: [], pending: ['test'], headRefOid: H, headRunCount: 1, checkCounts: { total: 1, finished: 0, running: 1 }, source: HUB(c), ...over });
+const { MERGE_TAIL } = require('../../../plugin/bin/lib/wait-for/ci-endings');
+const { readWaits } = require('../../../plugin/bin/lib/wait-for/marker');
+
+test('AC1.1: hub envelopes sleep 10 000 ms between reads', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const { runner } = scripted([env(), env(), env(), env({ state: 'green', pending: [], checkCounts: { total: 1, finished: 1, running: 0 } })]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(c.sleeps, [10000, 10000, 10000]);
+});
+
+test('AC1.2: github envelopes sleep 60 000 ms between reads', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const { runner } = scripted([env({ source: GH }), env({ source: GH }), env({ state: 'green', pending: [], source: GH })]);
+  const r = await callWith(['ci', '--pr', '7', '--max-seconds', '150'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(c.sleeps, [60000, 60000]);
+});
+
+test('AC1.3: ci --run sleeps 30 000 ms whatever its answers carry', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const hub = HUB(c);
+  const { runner } = scripted([
+    { status: 'queued', conclusion: null, source: hub },
+    { status: 'in_progress', conclusion: null, source: hub },
+    { status: 'completed', conclusion: 'success', source: hub },
+  ]);
+  const r = await callWith(['ci', '--run', '99'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(c.sleeps, [30000, 30000]);
+});
+
+test('AC3.1 AC3.2: the first read of a new window is fresh; later reads and a joining call are not', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const one = scripted(new Array(10).fill(env({ source: GH })));
+  const r1 = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner: one.runner, cwd: () => dir } });
+  assert.equal(r1.code, 3, r1.stderr);
+  assert.ok(one.queries.length > 1);
+  assert.deepEqual(one.queries[0], { pr: 7, fresh: true });
+  for (const q of one.queries.slice(1)) assert.deepEqual(q, { pr: 7 });
+  const two = scripted(new Array(10).fill(env({ source: GH })));
+  const r2 = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner: two.runner, cwd: () => dir } });
+  assert.equal(r2.code, 3, r2.stderr);
+  assert.equal(r2.out.window, 1, 'call 2 joined the open window');
+  assert.deepEqual(two.queries[0], { pr: 7 });
+});
+
+for (const state of ['red', 'inherited-red']) {
+  test(`AC4.${state === 'red' ? '1' : '2'}: ${state} with two failing checks while a third runs ends failed at once, naming both and one still running`, async (t) => {
+    const dir = tmp(t);
+    const c = clock(T);
+    const env = envOf(c);
+    const { runner } = scripted([env({ state, failing: [{ name: 'lint' }, { name: 'unit' }], pending: [], checkCounts: { total: 3, finished: 2, running: 1 } })]);
+    const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.out.ending, 'failed');
+    assert.equal(r.out.state, state);
+    assert.equal(c.sleeps.length, 0);
+    for (const part of ['lint', 'unit', '1 still running']) assert.ok(r.out.line.includes(part), r.out.line);
+  });
+}
+
+test('AC5.1: green ends finished with sha7, the source phrase and the merge tail', async (t) => {
+  for (const [source, phrase] of [['hub', 'from the hub, checked'], ['github', 'read from GitHub']]) {
+    const dir = tmp(t);
+    const c = clock(T);
+    const env = envOf(c);
+    const { runner } = scripted([env({ state: 'green', pending: [], checkCounts: { total: 2, finished: 2, running: 0 }, ...(source === 'github' ? { source: GH } : {}) })]);
+    const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.out.ending, 'finished');
+    assert.ok(r.out.line.includes(H.slice(0, 7)), r.out.line);
+    assert.ok(r.out.line.includes(phrase), r.out.line);
+    assert.ok(r.out.line.endsWith(MERGE_TAIL), r.out.line);
+    assert.deepEqual(r.out.source, source === 'hub' ? HUB(c) : GH);
+  }
+});
+
+// Three calls on one window: --max-seconds 150 at 60 s a read puts the third call's second read at 360 s.
+async function noChecksSchedule(t, answer) {
+  const dir = tmp(t);
+  const c = clock(T);
+  const argv = ['ci', '--pr', '7', '--window-seconds', '3600', '--max-seconds', '150'];
+  const results = [];
+  for (let i = 0; i < 3; i++) {
+    const { runner } = scripted(new Array(10).fill(answer));
+    results.push(await callWith(argv, { c, dir, deps: { runner, cwd: () => dir } }));
+  }
+  return { c, results };
+}
+
+test('AC7.1: no-ci, and pending with no entry and headRunCount 0, end no-checks only once 360 s passed since the first read', async (t) => {
+  for (const answer of [{ state: 'no-ci', source: GH }, { state: 'pending', pending: [], headRunCount: 0, source: GH }]) {
+    const { c, results: [r1, r2, r3] } = await noChecksSchedule(t, answer);
+    for (const r of [r1, r2]) {
+      assert.equal(r.code, 3, r.stderr);
+      assert.equal(r.out.bound, 'call');
+    }
+    assert.equal(r3.code, 0, r3.stderr);
+    assert.equal(r3.out.ending, 'no-checks');
+    assert.ok(c.now() - T >= 360000, `ended at ${(c.now() - T) / 1000}s`);
+  }
+});
+
+test('AC7.2: pending with one check entry never ends no-checks', async (t) => {
+  const { results } = await noChecksSchedule(t, { state: 'pending', pending: ['test'], headRunCount: 0, source: GH });
+  for (const r of results) {
+    assert.equal(r.code, 3, r.stderr);
+    assert.equal(r.out.bound, 'call');
+    assert.equal(r.out.ending, undefined);
+  }
+});
+
+// A push inside an open window: the no-checks clock restarts on the first read of the new head, so a call that
+// joins the window more than 360 s after its first read does not end no-checks on the new commit at once.
+test('a new head inside a window restarts the no-checks clock and makes the next read fresh', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const B = 'b'.repeat(40);
+  const noChecks = { state: 'pending', failing: [], pending: [], headRunCount: 0, checkCounts: { total: 0, finished: 0, running: 0 }, headRefOid: B, source: GH };
+  const r1 = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner: scripted(new Array(10).fill(env({ source: GH }))).runner, cwd: () => dir } });
+  assert.equal(r1.code, 3, r1.stderr);
+  assert.equal(r1.out.bound, 'call');
+  c.advance(320 * 1000);
+  const seenB = c.now();
+  const two = scripted(new Array(10).fill(env(noChecks)));
+  const r2 = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner: two.runner, cwd: () => dir } });
+  assert.equal(r2.code, 3, r2.stderr);
+  assert.equal(r2.out.window, 1, 'call 2 joined the open window');
+  assert.equal(r2.out.bound, 'call');
+  assert.equal(r2.out.ending, undefined, 'the first read of a new head does not end no-checks');
+  assert.deepEqual(two.queries, [{ pr: 7 }, { pr: 7, fresh: true }, { pr: 7 }]);
+  const firsts = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'first-read');
+  assert.deepEqual(firsts.map((w) => [w.at, w.head]), [[T / 1000, H], [seenB / 1000, B]]);
+
+  const three = scripted(new Array(20).fill(env(noChecks)));
+  const r3 = await callWith(['ci', '--pr', '7', '--until-deadline'], { c, dir, deps: { runner: three.runner, cwd: () => dir } });
+  assert.equal(r3.code, 0, r3.stderr);
+  assert.equal(r3.out.ending, 'no-checks');
+  const since = c.now() - seenB;
+  assert.ok(since >= 360000 && since < 420000, `ended ${since / 1000}s after head B was first read`);
+  for (const q of three.queries) assert.deepEqual(q, { pr: 7 }, 'an unchanged head reads without fresh');
+});
+
+test('AC8.1: a read-refused envelope ends budget-low: exit 3, bound budget, resetAt and the line', async (t) => {
+  const refused = wireFixture().readAnswerRefused;
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const { runner } = scripted([env(), { state: 'read-refused', reason: refused.text, resetAt: refused.resetAt, source: GH }]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.out.bound, 'budget');
+  assert.equal(r.out.ending, 'budget-low');
+  assert.equal(r.out.resetAt, refused.resetAt);
+  assert.equal(r.out.readFailures, 0);
+  assert.deepEqual(r.out.source, GH);
+  assert.ok(r.out.line.includes(refused.resetAt), r.out.line);
+  assert.ok(r.out.line.includes(refused.text), r.out.line);
+  assert.ok(r.out.line.endsWith('then run the wait again'), r.out.line);
+  assert.equal(c.sleeps.length, 1);
+});
+
+test('AC8.2: a refusal on the first read is budget-low too, and writes no close and no first-read record', async (t) => {
+  const refused = wireFixture().readAnswerRefused;
+  const dir = tmp(t);
+  const c = clock(T);
+  const { runner, queries } = scripted([{ state: 'read-refused', reason: refused.text, resetAt: refused.resetAt, source: GH }]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.out.bound, 'budget');
+  assert.equal(r.out.ending, 'budget-low');
+  assert.equal(r.out.resetAt, refused.resetAt);
+  assert.equal(queries.length, 1);
+  assert.deepEqual(readWaits(SID, { tmpDir: dir }).map((w) => w.kind), ['open']);
+});
+
+test('AC9.1: a stale envelope is a failed read with the reason unknown pr-checks state stale', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const { runner } = scripted([envOf(c)({ state: 'stale' })]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 2);
+  assert.equal(r.stdout, '');
+  assert.ok(r.stderr.includes('unknown pr-checks state stale'), r.stderr);
+});
+
+test('a failed read after a good one makes the next --pr interval 60 000 ms, even on a hub window', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const { runner } = scripted([env(), new Error('flaky'), env(), env({ state: 'green', pending: [] })]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.out.readFailures, 1);
+  assert.deepEqual(c.sleeps, [10000, 60000, 10000]);
+});
+
+test('a good --pr read writes one first-read record per window, at the first good read', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const argv = ['ci', '--pr', '7', '--max-seconds', '30'];
+  await callWith(argv, { c, dir, deps: { runner: scripted(new Array(10).fill(env())).runner, cwd: () => dir } });
+  await callWith(argv, { c, dir, deps: { runner: scripted(new Array(10).fill(env())).runner, cwd: () => dir } });
+  const firsts = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'first-read');
+  assert.equal(firsts.length, 1);
+  assert.equal(firsts[0].at, T / 1000);
+  assert.equal(firsts[0].window, readWaits(SID, { tmpDir: dir }).find((w) => w.kind === 'open').window);
+});
+
+test('pre-existing output keys keep their values', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const pr = await callWith(['ci', '--pr', '7', '--window-seconds', '1200'], { c, dir, deps: { runner: scripted([{ state: 'green' }]).runner, cwd: () => dir } });
+  assert.equal(pr.code, 0, pr.stderr);
+  const { ending, line, source, ...rest } = pr.out;
+  assert.equal(ending, 'finished');
+  assert.equal(typeof line, 'string');
+  assert.equal(source, null);
+  assert.deepStrictEqual(rest, { target: 'ci', state: 'green', changed: true, elapsedSeconds: 0, deadlineEpoch: T / 1000 + 1200, window: 1, readFailures: 0 });
+  const runDir = tmp(t);
+  const rc = clock(T);
+  const run = await callWith(['ci', '--run', '99', '--window-seconds', '1200'], { c: rc, dir: runDir, deps: { runner: scripted([{ status: 'in_progress', conclusion: null }, { status: 'completed', conclusion: 'success' }]).runner, cwd: () => runDir } });
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepStrictEqual(run.out, { target: 'ci', state: 'completed', changed: true, elapsedSeconds: 30, deadlineEpoch: T / 1000 + 1200, window: 1, readFailures: 0, conclusion: 'success' });
+  const agentDir = tmp(t);
+  appendStop(SID, final('a'), { tmpDir: agentDir });
+  const ag = await call(['agents', '--ids', 'a'], { c: clock(T), dir: agentDir });
+  assert.equal(ag.code, 0, ag.stderr);
+  assert.deepStrictEqual(ag.out, { target: 'agents', state: 'reported', changed: true, elapsedSeconds: 0, deadlineEpoch: T / 1000 + 1200, window: 1, reported: ['a'], pending: [], stops: 1 });
+});
+
+// ---- #6729: the 30-minute CI window, the deadline line and stuck ----
+
+const seedWindow = (dir, n, head) => {
+  appendWait(SID, { kind: 'open', window: `ci:pr:7:${n}`, target: 'ci', key: 'pr:7', openedAt: T / 1000 - 10000 + n, deadline: T / 1000 - 9000 + n, n }, { tmpDir: dir });
+  appendWait(SID, { kind: 'close', window: `ci:pr:7:${n}`, reason: 'deadline', at: T / 1000 - 9000 + n, ...(head ? { head } : {}) }, { tmpDir: dir });
+};
+
+test('AC11.1 AC11.2: ci --pr defaults to an 1800 s window, agents to 1200 s', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const { runner } = scripted([{ state: 'green' }]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.out.deadlineEpoch, T / 1000 + 1800);
+  const dir2 = tmp(t);
+  const run = await callWith(['ci', '--run', '9'], { c: clock(T), dir: dir2, deps: { runner: scripted([{ status: 'completed', conclusion: 'success' }]).runner, cwd: () => dir2 } });
+  assert.equal(run.out.deadlineEpoch, T / 1000 + 1800);
+  const dir3 = tmp(t);
+  appendStop(SID, final('a'), { tmpDir: dir3 });
+  const ag = await call(['agents', '--ids', 'a'], { c: clock(T), dir: dir3 });
+  assert.equal(ag.out.deadlineEpoch, T / 1000 + 1200);
+  const dir4 = tmp(t);
+  const explicit = await callWith(['ci', '--pr', '7', '--window-seconds', '60'], { c: clock(T), dir: dir4, deps: { runner: scripted([{ state: 'green' }]).runner, cwd: () => dir4 } });
+  assert.equal(explicit.out.deadlineEpoch, T / 1000 + 60);
+});
+
+test('AC6.1 AC6.2: deadline on the first and second window of one head, stuck on the third, deadline again after the head changes', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const argv = ['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'];
+  const run = (over) => callWith(argv, { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH, ...over }))).runner, cwd: () => dir } });
+  const r1 = await run();
+  const r2 = await run();
+  const r3 = await run();
+  const r4 = await run({ headRefOid: 'f'.repeat(40) });
+  for (const r of [r1, r2, r3, r4]) { assert.equal(r.code, 3, r.stderr); assert.equal(r.out.bound, 'deadline'); }
+  assert.deepEqual([r1, r2, r3, r4].map((r) => r.out.window), [1, 2, 3, 4]);
+  assert.deepEqual([r1, r2, r3, r4].map((r) => r.out.ending), ['deadline', 'deadline', 'stuck', 'deadline']);
+  assert.ok(r1.out.line.includes('checks finished when the window closed'), r1.out.line);
+  assert.ok(r3.out.line.includes('report it and do not wait again'), r3.out.line);
+  const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close');
+  assert.deepEqual(closes.map((w) => w.head), [H, H, H, 'f'.repeat(40)]);
+});
+
+test('AC6.3: a close record with no head is not counted', async (t) => {
+  const seeded = async (head) => {
+    const dir = tmp(t);
+    seedWindow(dir, 1, head);
+    seedWindow(dir, 2, head);
+    const c = clock(T);
+    const env = envOf(c);
+    return callWith(['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'], { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH }))).runner, cwd: () => dir } });
+  };
+  const without = await seeded(null);
+  assert.equal(without.out.bound, 'deadline');
+  assert.equal(without.out.ending, 'deadline');
+  const withHead = await seeded(H);
+  assert.equal(withHead.out.ending, 'stuck');
+});
+
+test('AC8.3: after budget-low the window stays open and a later deadline on that commit counts as the first', async (t) => {
+  const refused = wireFixture().readAnswerRefused;
+  const dir = tmp(t);
+  // One earlier deadline window on this head: the deadline below is then the second, so `deadline`; had the
+  // budget-low call counted as a deadline window too, it would be the third, so `stuck`.
+  seedWindow(dir, 1, H);
+  const c = clock(T);
+  const env = envOf(c);
+  const argv = ['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'];
+  const a = await callWith(argv, { c, dir, deps: { runner: scripted([env({ source: GH }), { state: 'read-refused', reason: refused.text, resetAt: refused.resetAt, source: GH }]).runner, cwd: () => dir } });
+  assert.equal(a.out.bound, 'budget');
+  assert.equal(readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close' && w.window !== 'ci:pr:7:1').length, 0, 'budget-low does not close the window');
+  const b = await callWith(argv, { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH }))).runner, cwd: () => dir } });
+  assert.equal(b.out.window, 2);
+  assert.equal(b.out.deadlineEpoch, a.out.deadlineEpoch);
+  assert.equal(b.out.bound, 'deadline');
+  assert.equal(b.out.ending, 'deadline');
+  const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close' && w.window !== 'ci:pr:7:1');
+  assert.equal(closes.length, 1);
+  assert.equal(closes[0].head, H);
+});
+
+// Final review Critical 1: an ending closes the window `done`, so a later call on the PR opens its own window — a
+// fresh first read, its own deadline and its own no-checks clock — instead of joining the finished one.
+test('a failed, finished or no-checks ending closes its window done; the next call opens a new window and reads fresh', async (t) => {
+  const B = 'b'.repeat(40);
+  const noChecks = { state: 'pending', failing: [], pending: [], headRunCount: 0, checkCounts: { total: 0, finished: 0, running: 0 } };
+  for (const [ending, first] of [
+    ['failed', { state: 'red', failing: [{ name: 'lint', url: 'u' }], pending: [], checkCounts: { total: 1, finished: 1, running: 0 } }],
+    ['finished', { state: 'green', pending: [], checkCounts: { total: 1, finished: 1, running: 0 } }],
+    ['no-checks', noChecks],
+  ]) {
+    const dir = tmp(t);
+    const c = clock(T);
+    const env = envOf(c);
+    const r1 = await callWith(['ci', '--pr', '7', '--until-deadline'], { c, dir, deps: { runner: scripted(new Array(20).fill(env({ source: GH, ...first }))).runner, cwd: () => dir } });
+    assert.equal(r1.code, 0, r1.stderr);
+    assert.equal(r1.out.ending, ending);
+    const open1 = readWaits(SID, { tmpDir: dir }).find((w) => w.kind === 'open');
+    assert.ok(readWaits(SID, { tmpDir: dir }).some((w) => w.kind === 'close' && w.window === open1.window && w.reason === 'done'), `${ending}: the window is closed done`);
+    c.advance(7 * 60 * 1000);
+    const start2 = c.now();
+    const two = scripted(new Array(10).fill(env({ source: GH, headRefOid: B, ...noChecks })));
+    const r2 = await callWith(['ci', '--pr', '7', '--max-seconds', '30'], { c, dir, deps: { runner: two.runner, cwd: () => dir } });
+    assert.equal(r2.code, 3, `${ending}: ${r2.stderr}`);
+    assert.equal(r2.out.bound, 'call', ending);
+    assert.equal(r2.out.ending, undefined, `${ending}: a new commit with no checks yet does not end no-checks at once`);
+    assert.equal(r2.out.deadlineEpoch, Math.floor(start2 / 1000) + 1800, `${ending}: a new window`);
+    assert.equal(r2.out.window, 1, `${ending}: a done close does not count toward window`);
+    assert.deepEqual(two.queries[0], { pr: 7, fresh: true }, ending);
+  }
+});
+
+test('a call joins only a window of its own target: a pid window under the same key is not joined', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  // A hand-made open window whose key matches ci --pr 7's but whose target is pid.
+  appendWait(SID, { kind: 'open', window: 'pid:pr:7:1', target: 'pid', key: 'pr:7', openedAt: T / 1000 - 100, deadline: T / 1000 + 50, n: 1 }, { tmpDir: dir });
+  const { runner, queries } = scripted(new Array(10).fill({ state: 'pending', pending: ['test'], headRunCount: 1 }));
+  const r = await callWith(['ci', '--pr', '7', '--max-seconds', '30'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.out.deadlineEpoch, T / 1000 + 1800, 'a new ci window, not the pid one');
+  assert.deepEqual(queries[0], { pr: 7, fresh: true });
+});
+
+// ---- #6729: --until-deadline ----
+
+const FORM = [
+  '                       Measured safe as a background Bash call in a top-level session and in a',
+  '                       subagent of an interactive session: it runs past 180 s and wakes the caller',
+  '                       once when it exits (docs/reference/blocking-wait-probe.md). A dispatched agent',
+  '                       follows the Subagent Contract\'s foreground rule instead',
+  '                       (plugin/skills/_shared/subagent-dispatch-core.md) and omits the flag. A caller',
+  '                       that cannot start a background call omits the flag and re-issues on bound "call".',
+].join('\n');
+
+function pendingThenGreen(c) {
+  const env = envOf(c);
+  return scripted([...new Array(5).fill(env({ source: GH })), env({ state: 'green', pending: [], source: GH })]);
+}
+
+test('AC10.1 AC10.2: --until-deadline reads past the call bound and ends only on an ending; without it the call ends at bound call', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const withFlag = await callWith(['ci', '--pr', '5', '--until-deadline'], { c, dir, deps: { runner: pendingThenGreen(c).runner, cwd: () => dir } });
+  assert.equal(withFlag.code, 0, withFlag.stderr);
+  assert.equal(withFlag.out.ending, 'finished');
+  assert.equal(withFlag.out.bound, undefined);
+  assert.ok(c.now() - T > 100000, 'the call outlasted the default 100 s bound');
+
+  const dir2 = tmp(t);
+  const c2 = clock(T);
+  const without = await callWith(['ci', '--pr', '5'], { c: c2, dir: dir2, deps: { runner: pendingThenGreen(c2).runner, cwd: () => dir2 } });
+  assert.equal(without.code, 3, without.stderr);
+  assert.equal(without.out.bound, 'call');
+});
+
+test('AC10.1: --until-deadline still ends at the window deadline with bound deadline', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const { runner } = scripted(new Array(40).fill(env({ source: GH })));
+  const r = await callWith(['ci', '--pr', '5', '--until-deadline', '--window-seconds', '300'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.out.bound, 'deadline');
+  assert.ok(c.now() - T >= 300000);
+});
+
+test('AC10.3: --until-deadline with agents or pid, or with --max-seconds, is exit 2 with the usage', async (t) => {
+  const dir = tmp(t);
+  for (const argv of [
+    ['agents', '--ids', 'a', '--until-deadline'],
+    ['pid', '--pid', '42', '--until-deadline'],
+    ['ci', '--pr', '5', '--until-deadline', '--max-seconds', '50'],
+    ['ci', '--pr', '5', '--max-seconds', '50', '--until-deadline'],
+    ['ci', '--pr', '5', '--until-deadline', '--until-deadline'],
+  ]) {
+    const r = await call(argv, { c: clock(T), dir });
+    assert.equal(r.code, 2, JSON.stringify(argv));
+    assert.equal(r.stdout, '', JSON.stringify(argv));
+    assert.ok(r.stderr.includes(USAGE), JSON.stringify(argv));
+  }
+});
+
+test('AC16.1: the probe doc holds Task 0 for both initiators and USAGE names the form it allows', () => {
+  const doc = readText(path.resolve(__dirname, '../../../docs/reference/blocking-wait-probe.md'));
+  for (const part of ['## Background-call probe (#6729)', 'Top-level session', 'Task-dispatched subagent']) {
+    assert.ok(doc.includes(part), part);
+  }
+  assert.ok(USAGE.includes(FORM), 'USAGE carries the recorded form sentence');
+  assert.ok(USAGE.includes('--until-deadline'));
 });

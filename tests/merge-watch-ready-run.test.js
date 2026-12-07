@@ -67,6 +67,7 @@ function sandbox() {
   fs.writeFileSync(path.join(dir, 'bin', 'ready-run.js'), STUB_CLI);
   fs.mkdirSync(path.join(dir, 'bin', 'lib', 'pr-checks'), { recursive: true });
   fs.copyFileSync(path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'pr-checks', 'classify.js'), path.join(dir, 'bin', 'lib', 'pr-checks', 'classify.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'ci-job-template.js'), path.join(dir, 'bin', 'lib', 'ci-job-template.js'));
   const paths = {
     '{pr-checks-path}': fwd(path.join(dir, 'pr-checks.txt')),
     '{pr-runs-path}': fwd(path.join(dir, 'pr-runs.json')),
@@ -261,6 +262,48 @@ for (const shell of SHELLS) {
     const old = park.replace(/printf '[^\n]*\n/, "printf 'Parked by merge-verification (%s): %s on PR #%s. Resume once green.\\n' \"$VALUE\" \"$REASON\" \"$PR\" > \"{park-comment-path}\"\n");
     assert.notEqual(old, park);
     assert.match(record(old), /Resume once green/);
+  });
+}
+
+// AC6: the held re-read's template supersession, run as the extracted fence line against the shipped classify.js.
+const heldReadLine = (fence) => {
+  const hits = fence.split('\n').filter((l) => l.includes('HELD_CONCLUSIONS'));
+  assert.equal(hits.length, 1, 'exactly one fence line reads HELD_CONCLUSIONS');
+  return hits[0];
+};
+const TPL = 'Test (${{ matrix.package }}, shard ${{ matrix.shard }}/${{ matrix.total }})';
+const EXPS = [1, 2, 3].map((n) => `Test (packages/core, shard ${n}/3)`);
+const T1 = '2026-12-06T10:00:00Z';
+const T2 = '2026-12-06T11:00:00Z';
+function runHeldRead(shell, rows) {
+  const { dir, paths } = sandbox();
+  fs.writeFileSync(path.join(dir, 'pr-checks-json.json'), JSON.stringify(rows));
+  const script = `RC=0\n${substitute(heldReadLine(FENCE), paths)}\necho "RC=$RC"`;
+  const r = run(shell, script, dir, {});
+  const m = /^RC=(\d+)$/m.exec(r.stdout);
+  assert.ok(m, `${shell.name}: no RC line.\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}`);
+  return Number(m[1]);
+}
+const supersededRows = [
+  { name: TPL, state: 'CANCELLED', startedAt: T1, workflow: 'ci' },
+  ...EXPS.map((name) => ({ name, state: 'SUCCESS', startedAt: T2, workflow: 'ci' })),
+];
+
+for (const shell of SHELLS) {
+  const t = (name, fn) => test(`${name} [${shell.name}]`, { skip: shell.present ? false : `${shell.name} not on PATH — loop not executed under it` }, fn);
+
+  t('AC6.1: the held re-read keeps the incoming RC when a cancelled template row was superseded by newer expansions', () => {
+    assert.equal(runHeldRead(shell, supersededRows), 0);
+  });
+
+  t('AC6.2: the held re-read prints 8 when the expansions are older than the cancelled template row', () => {
+    assert.equal(runHeldRead(shell, supersededRows), 0, 'control: the superseded fixture keeps the incoming RC');
+    const older = supersededRows.map((row, n) => ({ ...row, startedAt: n === 0 ? T2 : T1 }));
+    assert.equal(runHeldRead(shell, older), 8);
+  });
+
+  t('AC6.3: a failing row still prints 1', () => {
+    assert.equal(runHeldRead(shell, [...supersededRows, { name: EXPS[0], state: 'FAILURE', startedAt: T2, workflow: 'ci' }]), 1);
   });
 }
 

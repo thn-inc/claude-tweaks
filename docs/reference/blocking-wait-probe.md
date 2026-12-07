@@ -123,6 +123,32 @@ Waiter 2: `SLEEP_EPOCHS: 1794790072 1794790612 foreground` — 540 s in one fore
 - In a headless `claude -p` worker a 540 s foreground call ran to the end, and a launch that did not request the background ran synchronously; whether a headless subagent can launch in the background was not tried.
 - The `SubagentStop` side holds at every depth tried: the hook fires for a child of a dispatched agent and of a depth-2 agent, keyed by the root session's id, which equals `CLAUDE_CODE_SESSION_ID` in the waiter's shell, with the launch result's `agentId` as `agent_id`.
 
+## Background-call probe (#6729)
+
+Measured 2026-12-07 on Claude Code 2.1.325 (Claude Code), macOS, for record #6729 (Task 0). It answers one question for `wait-for.js ci --until-deadline`: when a `wait-for.js` call is started as a background Bash call (`run_in_background: true`) and runs past the 180 s foreground ceiling measured above, does it keep running, and is the model woken once when it exits? #5984 (a host whose default foreground Bash timeout is under 150 s) was read first: a background call has no foreground timeout, so that host's limit does not apply to this form.
+
+The call, the same for every waiter, with a live `node` process as `{pid}`:
+
+```
+date +%s >> {log}; node ".../plugin/bin/wait-for.js" pid --pid {pid} --max-seconds 150 >> {log}; node ".../plugin/bin/wait-for.js" pid --pid {pid} --max-seconds 150 >> {log}; date +%s >> {log}; echo done >> {log}
+```
+
+Each waiter started it with `run_in_background: true` and no `timeout`, read the clock, then ended its turn without polling, sleeping or reading the log.
+
+| Waiter | Ran past 180 s | Woken once when it exited |
+|---|---|---|
+| Top-level session (headless `claude -p --model haiku --allowedTools Bash`) | yes: `1796598098` to `1796598399` (301 s) | yes: `num_turns` 2, its second turn began `WOKEN epoch=1796598402` with the `task-notification` for the background command (`completed (exit code 0)`) |
+| Top-level session (interactive `claude --model haiku --allowedTools Bash`, driven through a pseudo-terminal) | yes: `1796602442` to `1796602742` (300 s) | yes: it replied `WAITING epoch=1796602442` and ended its turn; when the background command completed it was woken once and replied `WOKEN epoch=1796602747` with the log |
+| Task-dispatched subagent (`general-purpose`, `haiku`, of an interactive session) | yes: `1796598092` to `1796598392` (300 s) | yes: its first reply was `WAITING epoch=1796598090`; it was woken once and replied `WOKEN epoch=1796598396` with the log. The parent's launch notification said the agent "is waiting on its own background work" and notified again when it finished |
+
+Both `wait-for.js` calls in each log printed `{"target":"pid","state":"alive","changed":false,"elapsedSeconds":150,…,"window":1,"bound":"call"}`, so the background call ran its full length.
+
+The orchestrating session ran in a harness whose shell refuses `run_in_background`, so the interactive row was measured in a separate interactive session started without that harness and typed into through a pseudo-terminal. An earlier interactive attempt is not counted: its watched process exited on its own timer after 89 s, before the 180 s mark.
+
+**What this allows.** `wait-for.js ci --pr <n> --until-deadline` (and `ci --run <id> --until-deadline`) is started as one background Bash call in a top-level session and in a subagent of an interactive session, the two seats measured above. A dispatched agent follows the Subagent Contract's foreground rule (`plugin/skills/_shared/subagent-dispatch-core.md`) and does not start one. A caller that cannot start a background call omits the flag, calls in the foreground, and re-issues while the call exits 3 with `"bound":"call"`.
+
 ## Depended on by
 
 After the gate fired, Deliverables 3 to 6 were re-shaped against the 180 s ceiling and shipped: `plugin/bin/wait-for.js` takes `--max-seconds` default 100, at most 150 (`MAX_SECONDS_CAP` in `plugin/bin/lib/wait-for/index.js`), and a `ci` call may run 20 s past it (`POLL_GRACE_MS`), so the longest call is 170 s and callers pass no `timeout`. The stop marker `wait-for.js agents` reads rests on Q1 and Q2. A re-probe after a Claude Code upgrade that measures a different ceiling, or a changed `session_id`/`agent_id` match, re-checks those constants and the marker condition in `plugin/bin/lib/hooks/subagent-stop.js`.
+
+The background-call probe (#6729) is depended on by `wait-for.js ci --until-deadline` (`--pr` and `--run`), which has no call bound and is only safe as a background Bash call, and by its one skill caller, `plugin/skills/dispatch/close-out-update.md` step 6. A re-probe after a Claude Code upgrade that finds a background call stopped at a ceiling, or a waiter not woken when it exits, re-checks that flag and that step.

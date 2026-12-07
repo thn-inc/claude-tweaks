@@ -2,13 +2,17 @@
 // bin/wait-for.js — a bounded foreground wait an agent calls instead of polling
 // with `sleep` (#5602).
 //   node bin/wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-//     [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1200 (<=3600)] [--session <id>] [--help]
+//     [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
 // Call it with no Bash timeout: an agents or pid call ends within 150 s and a ci call
-// within 170 s (a slow read may run 20 s past the bound), under the measured
+// within 170 s (a slow read may run 20 s past the bound; --until-deadline, below, excepted), under the measured
 // 180-second foreground ceiling (docs/reference/blocking-wait-probe.md). Prints one JSON
-// line. Exit codes: 0 the target changed; 3 a bound was hit (`bound`: "call" or
-// "deadline"); 2 a malformed invocation, a missing or invalid session id, a
-// refused marker file, or an unexpected error. The contract, the per-session
+// line. Exit codes: 0 the target changed; 3 a bound was hit (`bound`: "call",
+// "deadline" or "budget"); 2 a malformed invocation, a missing or invalid session id, a
+// refused marker file, or an unexpected error. `ci --until-deadline` has no call bound: it runs
+// until an ending and is started as a background Bash call (measured safe in a top-level
+// session and in a subagent of an interactive session only; a dispatched agent follows the
+// Subagent Contract's foreground rule, plugin/skills/_shared/subagent-dispatch-core.md, and omits
+// it); a caller that cannot start a background call omits it and re-issues on bound "call". The contract, the per-session
 // window and the targets live in bin/lib/wait-for/index.js; its USAGE is the
 // full statement.
 'use strict';
@@ -58,7 +62,7 @@ function getterFor(cwd, env) {
 // `now` and `sleepSync` are injectable for tests (default: the monotonic clock and a real blocking sleep).
 function runner(query, { cwd, env, timeoutMs, ghCache, now = () => performance.now(), sleepSync = defaultSleepSync }) {
   if (query.pr !== undefined) {
-    return JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'pr-checks.js'), '--pr', String(query.pr)], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, windowsHide: true }));
+    return JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'pr-checks.js'), '--pr', String(query.pr), ...(query.fresh === true ? ['--fresh'] : [])], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, windowsHide: true }));
   }
   Object.assign(readClock, { deadline: now() + timeoutMs, now, sleepSync });
   const run = (args) => {
