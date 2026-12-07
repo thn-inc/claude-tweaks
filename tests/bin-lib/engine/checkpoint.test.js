@@ -77,6 +77,22 @@ test('the additive keys round trip and a wrong type is refused with the key name
   }
 });
 
+const WINDOW_UNTIL = '2026-12-14T10:00:00.000Z';
+const refuses = (key, value) => { const { i } = item(); assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: value }), NOW), new RegExp(`${key} must be`)); };
+
+test('AC13.1: round-trips changedAfterMerge 2 and afterAccept', () => {
+  const { i } = item();
+  const extra = { changedAfterMerge: 2, afterAccept: { until: WINDOW_UNTIL, offers: ['take-out'] } };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+});
+test('AC13.2: refuses changedAfterMerge: -1', () => refuses('changedAfterMerge', -1));
+test('AC13.3: refuses afterAccept with until: 5', () => refuses('afterAccept', { until: 5, offers: ['take-out'] }));
+test('AC13.4: refuses afterAccept with until: \'not a time\'', () => refuses('afterAccept', { until: 'not a time', offers: ['take-out'] }));
+test('AC13.5: refuses afterAccept with offers: []', () => refuses('afterAccept', { until: WINDOW_UNTIL, offers: [] }));
+test('AC13.6: refuses afterAccept with offers: [\'accept\']', () => refuses('afterAccept', { until: WINDOW_UNTIL, offers: ['accept'] }));
+test('AC13.7: refuses afterAccept with offers: [\'take-out\', \'take-out\']', () => refuses('afterAccept', { until: WINDOW_UNTIL, offers: ['take-out', 'take-out'] }));
+
 test('the merge keys round trip: ciOnMain, question, lastAnswer, mergeCommit, allowed, asked', () => {
   const { i } = item();
   const extra = {

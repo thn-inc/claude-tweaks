@@ -195,6 +195,13 @@ test('the closed reason and by vocabularies are enforced', () => {
   assert.strictEqual(validateEvent(withField(lineOf('stopped'), 'reason', 'anything')).ok, true);
 });
 
+test('AC13.8: validateEvent accepts a decided event with openUntil as a string and openTo as an array, and refuses openUntil: 5', () => {
+  const open = { ...copy(lineOf('decided')), openUntil: '2026-12-14T10:00:00.000Z', openTo: ['take-out'] };
+  assert.deepStrictEqual(validateEvent(open), { ok: true, errors: [] });
+  assert.strictEqual(validateEvent({ ...open, openUntil: 5 }).ok, false);
+  assert.strictEqual(validateEvent({ ...open, openTo: 'x' }).ok, false);
+});
+
 test('held and sent-back reasons are closed lists; a held event with no reason still passes', () => {
   assert.deepStrictEqual(HELD_REASONS, [
     'guarded-file', 'no-merge-grant', 'screen-path', 'findings-over-limit', 'third-trip-back', 'gap', 'ceiling',

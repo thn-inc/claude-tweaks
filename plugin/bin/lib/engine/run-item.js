@@ -875,8 +875,9 @@ async function drive(s) {
     }
     // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
     if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
-    // an /answer posted after the question was answered draws one already-answered reply
-    if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
+    // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
+    // acceptance, where Accept reads the answers itself (#6810)
+    if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);
     const mergePhase = merge.phaseOfMerge(cp);
     // an admin's merge or close by hand, before every merge step up to land
     if (['open', 'ci', 'facts', 'land'].includes(mergePhase)) {
