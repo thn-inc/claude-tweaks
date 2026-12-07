@@ -397,6 +397,26 @@ test('AC10.1: the MCP single-issue row names gh-read.js issue', () => {
   assert.throws(() => assertSingleIssueRow(noGh), { message: 'the single-issue row does not name gh issue view' });
 });
 
+// AC3.1: /flow's Resolution reads the record through gh-read.js, never a typed gh issue view.
+const MATERIALIZE_PATH = 'plugin/skills/flow/materialize.md';
+const MATERIALIZE_READ = 'gh-read.js" issue {n} --json number,title,body,labels,url';
+const MATERIALIZE_GH_VIEW = 'gh issue view {n} --json number,title,body,labels,url';
+function assertMaterializeRead(text) {
+  assert.ok(text.includes(MATERIALIZE_READ), 'materialize.md does not read the record through gh-read.js');
+  assert.ok(!text.includes(MATERIALIZE_GH_VIEW), 'materialize.md still names gh issue view {n} --json number,title,body,labels,url');
+}
+
+test('AC3.1: materialize reads the record through gh-read.js', () => {
+  const original = readText(path.join(REPO_ROOT, MATERIALIZE_PATH));
+  assertMaterializeRead(original);
+  const reverted = original.split('node "${CLAUDE_PLUGIN_ROOT}/bin/' + MATERIALIZE_READ).join(MATERIALIZE_GH_VIEW);
+  assert.notEqual(reverted, original);
+  assert.throws(() => assertMaterializeRead(reverted), { message: 'materialize.md does not read the record through gh-read.js' });
+  const both = original + '\n' + MATERIALIZE_GH_VIEW + '\n';
+  assert.notEqual(both, original);
+  assert.throws(() => assertMaterializeRead(both), { message: 'materialize.md still names gh issue view {n} --json number,title,body,labels,url' });
+});
+
 test('live corpus: every occurrence decided, every row resolves', () => {
   const corpus = loadCorpus(REPO_ROOT);
   const mergeOccurrences = MERGE_PATH_FILES.reduce((n, f) => {
