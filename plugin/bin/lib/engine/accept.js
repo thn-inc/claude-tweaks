@@ -16,7 +16,7 @@
 //   a verdict         -> finish    a kill after a changes-requested move: the folder removed, no second event or reply; an accept
 //                                  keeps its checkpoint for the window (afterAccept) and removes only the working copy (#6810)
 //   an accept, open   -> window    before `afterAccept.until`: an admin's `/answer change` (once after the merge) or
-//                                  `/answer take-out` is carried out as at the question; anything else gets one reply
+//                                  `/answer take-out` is carried out as at the question; any other /answer gets one reply
 //   an accept, closed -> closing   at or after `until`: answers created before it are read as the window reads them, every
 //                                  later one gets one reply that the window is closed; with none carried out the item ends
 //
@@ -292,7 +292,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) 
   }
   replied();
   if (verdict === 'accept') {
-    const offers = hasChangedOnce(cp) ?['take-out'] : ['change', 'take-out'];
+    const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
     const past = Math.max(cp.lastAnswer || 0, cp.question.id, lastAnswer || 0, newest || 0);
     mv(s, { question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past }, { ...decidedEvent(ASK, verdict), openUntil: until, openTo: offers });
