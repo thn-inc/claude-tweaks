@@ -79,10 +79,10 @@ tooling problem with the read itself — treat it exactly like `read-failed` bel
   `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status AUTO --section "{/test|/review}" --step "PR-check gate" --reversibility high --text-file "{text-file}"`, `{text-file}` holding `PR #{pr} checks {state} at {headRefOid short} ({pending names, or 'HEAD not yet pushed' when stale, 'no run since ready: {files}' when only awaitingReadyRun holds it, 'no pull_request run yet (settle window until {until or unknown})' when only prEventSettle holds it, 'no check reported yet' when pending}) — passed with caveat` per `_shared/auto-decision-log.md`'s Text from git or a user paragraph (check names are forge-supplied).
   The merge gate's bounded watch settles them later.
 - **`green`** — pass; nothing to log.
-- **`no-pr`**, **`gh-absent`**, **`no-ci`**, or **`read-failed`** (and exit 2/3) — fail open
+- **`no-pr`**, **`gh-absent`**, **`no-ci`**, **`read-failed`** or **`read-refused`** (and exit 2/3) — fail open
   exactly as before this gate existed: the caller's local result stands. One `SKIP` entry is
   logged per `_shared/auto-decision-log.md`'s degrade-trace rule — the CLI already wrote it; on
   `logged: false`, or on exit 2/3, write it yourself with the same text:
   `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "$PIPELINE_RUN_DIR" --status SKIP --section "{/test|/review}" --step "PR-check gate" --reversibility n/a --text-file "{text-file}"`, `{text-file}` holding `condition: pr-checks.js {state}{: reason} → fallback: local verification only` per `_shared/auto-decision-log.md`'s Text from git or a user paragraph (the reason is tool-supplied).
-  `no-pr` is the `local-merge` (and pre-PR) case; `read-failed` is never read as green — it only
-  means this gate could not tell, and the merge gate's own read will.
+  `no-pr` is the `local-merge` (and pre-PR) case; `read-failed` and `read-refused` are never read as green — they only
+  mean this gate could not tell, and the merge gate's own read will; `read-refused` is the machine's GitHub budget refusing the read (`resetAt` says until when).

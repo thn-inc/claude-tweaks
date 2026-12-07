@@ -48,11 +48,27 @@ test('pending/stale pass with a caveat and an AUTO line', () => {
   assert.match(p, /--status AUTO/);
 });
 
-test('no-pr / gh-absent / no-ci / read-failed fail open with a SKIP trace', () => {
-  const f = section(GATE, /\*\*`no-pr`\*\*/, /\n- \*\*|\n## /);
-  for (const s of ['`gh-absent`', '`no-ci`', '`read-failed`']) assert.ok(f.includes(s), `fail-open bullet names ${s}`);
+// The fail-open bullet's assertions, factored so a go-red check can run them on a mutated bullet.
+function assertFailOpen(f) {
+  for (const s of ['`gh-absent`', '`no-ci`', '`read-failed`', '`read-refused`']) assert.ok(f.includes(s), `fail-open bullet names ${s}`);
+  assert.match(f, /\*\*`read-failed`\*\*,? or \*\*`read-refused`\*\*/);
   assert.match(f, /--status SKIP/);
   assert.match(f, /_shared\/auto-decision-log\.md/);
+}
+
+test('no-pr / gh-absent / no-ci / read-failed / read-refused fail open with a SKIP trace', () => {
+  const f = section(GATE, /\*\*`no-pr`\*\*/, /\n- \*\*|\n## /);
+  assertFailOpen(f);
+  // Go-red: the bullet without read-refused must fail the same assertions.
+  assert.throws(() => assertFailOpen(f.replace(' or **`read-refused`**', '')));
+  assert.throws(() => assertFailOpen(f.replaceAll('read-refused', 'read-other')));
+});
+
+test('every state pr-checks.js logs as a SKIP degrade trace is named in the fail-open bullet (code twin of DEGRADED)', () => {
+  const { DEGRADED } = require('../plugin/bin/pr-checks');
+  const f = section(GATE, /\*\*`no-pr`\*\*/, /\n- \*\*|\n## /);
+  assert.ok(DEGRADED.length >= 5, 'DEGRADED lists the degrade states');
+  for (const s of DEGRADED) assert.ok(f.includes(`**\`${s}\`**`), `fail-open bullet names ${s}`);
 });
 
 test('/test pipeline behavior cites the shared gate', () => {

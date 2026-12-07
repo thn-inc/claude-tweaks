@@ -54,7 +54,7 @@ One table, one row per eligible PR from Step 2:
 ```
 
 - **Park reason** — parsed from the original park comment `_shared/pr-first-merge.md`'s Red path posted (the `reason: check-failed:{names} | checks-pending-timeout | draft-skip-without-ready-trigger:{files}` text `_shared/pr-first-merge.md`'s Step 2.5 log line already uses).
-- **CI status** — mapped from Step 2's `state` to the vocabulary `resume-confirmation.md` uses: `pending` → `pending`; `green`/`no-ci` → `passing`; `red`/`inherited-red` → `failing`; `read-failed`/`gh-absent` → `unavailable`.
+- **CI status** — mapped from Step 2's `state` to the vocabulary `resume-confirmation.md` uses: `pending` → `pending`; `green`/`no-ci` → `passing`; `red`/`inherited-red` → `failing`; `read-failed`/`read-refused`/`gh-absent` → `unavailable`.
 - **Files changed** — from `gh pr diff {n} --name-only | wc -l`.
 
 Then one `AskUserQuestion` call, **multi-select** — distinct from
