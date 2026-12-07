@@ -602,10 +602,9 @@ async function run(ctx) {
     parts.push(NODE_OFF_PATH_WARNING);
     if (worktreeAlwaysOn) parts.push(NODE_OFF_PATH_STOP_EDITS);
   }
-  // No worktree-always stop-editing line here, unlike the off-PATH case above:
-  // the spec (#6700 Deliverable 3) scopes that advice to node being off PATH,
-  // and NODE_OFF_PATH_STOP_EDITS names the node-restart fix, which an old
-  // Claude Code does not need — its own warning already names the upgrade.
+  // No stop-editing line here, unlike the off-PATH case above: #6700 scopes it to
+  // node being off PATH, and it names a node-restart fix an old Claude Code does
+  // not need — its own warning already names the upgrade.
   if (claudeCodeBelowExecForm(env)) parts.push(CLAUDE_CODE_TOO_OLD_WARNING);
   if (!parts.length) return {};
   return { json: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } } };
