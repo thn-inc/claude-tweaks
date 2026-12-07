@@ -92,7 +92,7 @@ Substitute the second, third and fourth lines' literal values (the resolved
 for `{resolved-window}`, `{resolved-eval-window}` and `{resolved-follow-up-rate}` below. If the
 `gh` call, the `git log`
 call, or the node block fails for any reason, skip the chain — the record stays a plain capture:
-this path fails toward the default, never toward the grant The three values reach the
+this path fails toward the default, never toward the grant. The three values reach the
 script as `process.argv` args after `--`, never spliced into the JS source — a value containing a
 quote character would otherwise break out of the string literal, the same reason
 `code-health/focus-mode.md`'s F1 block passes its own values that way.
