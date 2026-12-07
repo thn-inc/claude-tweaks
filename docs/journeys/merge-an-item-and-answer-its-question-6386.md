@@ -3,6 +3,7 @@ files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/merge.js
   - plugin/bin/lib/engine/facts.js
+  - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/holds.js
   - plugin/bin/lib/engine/question.js
   - plugin/bin/lib/engine/answers.js
@@ -44,11 +45,14 @@ files:
 - **Action:** read it. All six `yes` lands the item as one squash merge, pinned to the head the facts were checked on.
 - **Should feel:** checkable. Every `no` names the file, the run or the label that decided it.
 - **Should understand:**
-  - The card, the guarded globs and the screen globs are read from main as it is now.
+  - The card, the guarded globs and the screen globs are read from main as it is now. The guarded globs are the card's list plus the engine's own, fixed in code: the project card, `plugin/bin/engine.js`, `plugin/bin/lib/engine/**` and `plugin/engine/**`. A change to any of them is held `guarded-file` even when the card's list is edited or emptied, and the `no guarded file` detail ends `or the engine's own guarded files` (#6812).
+  - `granted to merge` counts `auto:merge` only as the last change an account with admin rights made to it, on or off. A put-on by a non-admin, a bot or a deleted account is not counted; a non-admin's take-off is not counted either, and the detail ends `; taken off since by an account without admin rights, not counted`.
   - A conflict with main closes the pull request and starts Build again on a fresh branch from main (`conflict`).
   - A head that moved after the facts were read is never merged.
 - **Red flags:**
   - A merge with any fact `no`.
+  - A change to the engine's own code or the project card merged without the maintainer's `merge` answer.
+  - `granted to merge` read from a label a non-admin put on, or failed because a non-admin took it off after an admin put it on.
   - A merge of a commit other than the one the facts saw.
 
 ### 3. Answer the question on the issue
@@ -84,10 +88,11 @@ files:
 
 ### 5. See the item end
 - **URL:** the line `merged as {sha7} (pull request #{n})`, or for an end without a merge a closing comment on the issue
-- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, or a removed `auto:build`) first closes the pull request when there is one, then posts one closing comment: `The engine has stopped this item: {why}. Nothing was merged.`, then `Its branch {branch} is kept, at {sha7}.` (or `No commit of it was pushed.`), `Pull request #{n} is closed.` when there was one, and `If it is admitted again, it starts on a fresh branch from main.` The item's line reads `stopped: {why}; nothing was merged`.
+- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, or `auto:build` taken off by an account with admin rights) first closes the pull request when there is one, then posts one closing comment: `The engine has stopped this item: {why}. Nothing was merged.`, then `Its branch {branch} is kept, at {sha7}.` (or `No commit of it was pushed.`), `Pull request #{n} is closed.` when there was one, and `If it is admitted again, it starts on a fresh branch from main.` The item's line reads `stopped: {why}; nothing was merged`.
 - **Should feel:** final and tidy. After an end without a merge nothing of the item is left on the machine but its kept Build streams, and the branch is kept for a human to pick up. After a merge only the checkpoint stays, for Accept.
 - **Should understand:**
   - A kill at any point in an end is finished by the next run, with one closing comment, one close and one claim release.
+  - Before each step up to land the engine reads `auto:build` as the last change an admin made to it. A non-admin taking it off does not end the item: the terminal prints once `#N  auto:build was taken off by {login}, who has no admin rights: not counted` and the item goes on (#6812).
   - Before the item's folder is removed at an end without a merge, its Build workers' streams (`workers/build-*.out.jsonl` and their `.tally.jsonl`) are copied to `kept-streams/{repository name}-{issue number}-{run}/` in the engine's folder, as at Accept (#6544). A copy that fails prints one terminal line, `the Build streams could not be kept (…); the item's folder is removed all the same`, writes no event, and the end goes on.
   - A pull request that fails to close, or a `ready` that fails to come off after `stop`, keeps the claim and the item's folder. The line says so (`…; the next run closes it again`), and the next run repeats the end from there.
   - An end repeated after its closing comment failed to post, which finds the issue claimed again by another run since, posts no comment and leaves `ready` and the new claim alone: `the closing comment is not posted: the issue has been claimed again since`.
@@ -111,4 +116,5 @@ files:
 - Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.
 - Updated during the build of #6806 (run `2026-12-07T150639-spec-6806`): step 3 says answers are read every half minute, also while a worker runs.
 - Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 3 says a `merge` answer's update also moves the item's base to the merged main, so later Test failures are compared with the main the item now contains.
+- Updated during the build of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says the engine's own code and the card are always guarded and `granted to merge` counts only an admin's last change; step 5 says only an admin's take-off of `auto:build` ends the item, and a non-admin's prints a not-counted line.
 - Updated during the build of #6808 (run `2026-12-07T153958-spec-6808`): step 3 says a hold's question carries `Needs reading: yes (…)` and the note limit, and its `held` event carries the same as a `question` block.
