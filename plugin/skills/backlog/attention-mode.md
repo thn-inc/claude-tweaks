@@ -19,7 +19,7 @@ it when fresh, falling through to one plain `gh issue list --state open --json {
 --limit 200` refresh when stale or absent, adapted from that contract's plain-fetch fallback. The resulting
 open-record set is then filtered to three sets: records whose labels include any name starting
 with `needs:`, records whose labels include `bot:blocked`, and records whose labels include
-`bot:parked` — a record can land in more than one.
+`bot:parked` — a record can land in more than one. A record carrying `parked` (a kept task, `capture/SKILL.md`'s Owner capture paragraph) is not waiting on anyone, so a record carrying `parked` is left out of the `needs:*` set; `bot:parked` is a different label and is unaffected.
 
 Two `gh issue list` calls remain direct label-based fetches (`needs:*`, `bot:blocked`, and
 `bot:parked` now come from the session-scoped snapshot above, not from a `--label` call). `--label` ANDs multiple values
@@ -57,7 +57,7 @@ else
 fi
 node -e "
   const records = require('$ST_BACKLOG_ATTENTION_SNAPSHOT_RAW').filter((r) => !r.state || r.state === 'OPEN');
-  const needsRecords = records.filter((r) => r.labels.some((l) => l.name.startsWith('needs:')));
+  const needsRecords = records.filter((r) => r.labels.some((l) => l.name.startsWith('needs:')) && !r.labels.some((l) => l.name === 'parked'));
   const botBlockedRecords = records.filter((r) => r.labels.some((l) => l.name === 'bot:blocked'));
   const botParkedRecords = records.filter((r) => r.labels.some((l) => l.name === 'bot:parked'));
   console.log(JSON.stringify({ needsRecords, botBlockedRecords, botParkedRecords }));
