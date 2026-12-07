@@ -33,5 +33,12 @@ test('attention leaves parked records out of the needs set', () => {
 });
 
 test('attention prose says why', () => {
+  assert.ok(attention.includes('A `parked` record, deferred or kept'), 'both parked forms named');
   assert.ok(attention.includes('a record carrying `parked` is left out of the `needs:*` set'));
+});
+
+test('tidy Defer on github-issues writes a Trigger line so a deferral never reads as a kept task', () => {
+  const actions = read('plugin/skills/tidy/actions-github-issues.md');
+  const defer = actions.slice(actions.indexOf('## Defer'), actions.indexOf('## Absorb'));
+  assert.ok(defer.includes('appending the trigger to the body as a `**Trigger:** {condition}` line, plus a `**Watched paths:** {paths}` line when the trigger names files'));
 });
