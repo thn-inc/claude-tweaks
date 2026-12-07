@@ -56,7 +56,7 @@ files:
 
 ### 5. The text sends sessions here — close-out step 6 and the release recovery line
 - **URL:** `plugin/skills/dispatch/close-out-update.md` step 6; `plugin/skills/release/execute.md`'s recovery line
-- **Action:** Close-out step 6 waits with one background `wait-for.js ci --pr {number} --until-deadline` and reads its `ending` in place of a watch's exit. The release recovery line names `wait-for.js ci --run {databaseId}`.
+- **Action:** Close-out step 6 waits with one background `wait-for.js ci --pr {number} --until-deadline` and reads its `ending` in place of a watch's exit. The release recovery line names `wait-for.js ci --run {databaseId} --repo {owner}/{repo}`, with `gh run view {databaseId} --repo {owner}/{repo}` for an operator outside a session.
 - **Should feel:** The same wait everywhere, with no skill telling a session to watch.
 - **Should understand:** `pr-checks.js` reports a read the agent refused as `read-refused`, which every other reader treats as `read-failed`.
 - **Red flags:** Skill text that still names `gh pr checks --watch` or `gh run watch` as the way to wait.
