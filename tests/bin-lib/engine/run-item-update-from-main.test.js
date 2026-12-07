@@ -474,3 +474,18 @@ test('a run-again clears baseRed in its move: the Test it sets running finds non
   assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
   assert.strictEqual(atRun.baseRed, null);
 });
+
+test('the pickup on a run-again at Test: answer and answeredAt from the comment, behind only when deps.behind is set', async (t) => {
+  const WHEN = '2026-12-16T10:00:00Z';
+  const pickedUp = (w) => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login: 'boss', type: 'User', body: '/answer run-again', createdAt: WHEN }); return id; };
+  const plain = await heldAtTest(t);
+  const plainId = pickedUp(plain);
+  await goTest(plain);
+  const [p] = decided(plain);
+  assert.deepStrictEqual([p.decision, p.answer, p.answeredAt, 'behind' in p], ['run-again', plainId, WHEN, false]);
+  const behind = await heldAtTest(t);
+  const behindId = pickedUp(behind);
+  await goTest(behind, { deps: { behind: 'acme/widgets#8' } });
+  const [b] = decided(behind);
+  assert.deepStrictEqual([b.decision, b.answer, b.answeredAt, b.behind], ['run-again', behindId, WHEN, 'acme/widgets#8']);
+});

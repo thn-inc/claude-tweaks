@@ -248,3 +248,15 @@ test('AC11.5: run-again at CI that meets a conflict with main is refused, the pu
   assert.deepStrictEqual([cp.lastAnswer, Boolean(cp.held), cp.question.id, cp.commit], [id, true, before.question.id, before.commit]);
   assert.deepStrictEqual([decisions(w).length, kinds(w, 'sent-back').length, w.launches.length, opens(w).length], [0, 0, launches, 1]);
 });
+
+test('the pickup on a run-again at CI: answer and answeredAt from the comment, and no behind, since the move leaves the item at open', async (t) => {
+  const WHEN = '2026-12-16T10:00:00Z';
+  for (const held of [heldRed, heldNoRun]) {
+    const w = await held(t);
+    const id = ++w.commentIds;
+    w.comments.push({ number: 7, id, login: 'boss', type: 'User', body: '/answer run-again', createdAt: WHEN });
+    await go(w, { deps: { beforeStep: stopAtOpen, behind: 'acme/widgets#8' } });
+    const [e] = kinds(w, 'decided');
+    assert.deepStrictEqual([e.decision, e.station, e.step, e.answer, e.answeredAt, 'behind' in e], ['run-again', 'merge', 'ci', id, WHEN, false], held.name);
+  }
+});

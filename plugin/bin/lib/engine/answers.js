@@ -206,11 +206,12 @@ const decidedEvent = (where, decision, extra = {}) => ({ kind: 'decided', ...whe
 // What a decided event says of the comment it answers: its id, and the time GitHub gave it when it has one (#6806).
 const pickupOf = (c) => ({ answer: c.id, ...(typeof c.createdAt === 'string' ? { answeredAt: c.createdAt } : {}) });
 // The `behind` of a change answer's decided event: the item is on its way to a step that runs a worker, and the caller
-// (deps.behind, a key "{owner}/{repo}#{N}") says the answer waited behind a running step. Read from the checkpoint the trip back wrote.
-function behindOf(s) {
+// (deps.behind, a key "{owner}/{repo}#{N}") says the answer waited behind a running step. Read from the checkpoint the trip back wrote,
+// with `patch` laid over it when the decided event goes in the same move as the patch (run-again at Test).
+function behindOf(s, patch = {}) {
   if (!s.deps.behind) return {};
   const { checkpoint } = lazy();
-  const after = { ...checkpoint.readCheckpoint(s.itemDir), question: null };
+  const after = { ...checkpoint.readCheckpoint(s.itemDir), question: null, ...patch };
   return !after.held && !checkpoint.READ_PHASES.includes(checkpoint.phaseOf(after)) ? { behind: s.deps.behind } : {};
 }
 
@@ -372,7 +373,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
 // When main had not moved the new pull request's commit is the old one's: the ids of that commit's runs are recorded first
 // (`ciSeen`, a read that fails before the reply), and the CI step never reads them. A no-ci-run hold's repository wait is
 // ended before the reply and the move: a kill after it carries the answer out again (an unreplied answer, or interruptedCarry).
-function carryRunAgain(s, cp, { id, self, where, replied, refuse }) {
+function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
   const { state, start, workspace, checkpoint, shapes } = lazy();
   const atCi = where.station === 'merge';
   const r = start.bringUpToDate(s, cp, atCi ? { beforeMerge: () => state.closePullIfOpen(s, cp.pr, where) } : {});
@@ -402,16 +403,17 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse }) {
       lastAnswer: id, held: null, question: null, updating: null, pr: null, ciOnMain: null, ciSeen,
       ...(merged ? { commit: r.commit, base: r.base, pushed: true } : {}),
       last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 },
-    }, decidedEvent(where, 'run-again'));
+    }, decidedEvent(where, 'run-again', pick));
     s.say(s.scrub(`answer carried out: run-again; CI runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
     return null;
   }
   // At Test: `last` stays at build · commit, so Test runs next; baseRed is cleared, or that Test would bring main in first.
   replied();
-  state.mv(s, {
+  const patch = {
     lastAnswer: id, held: null, question: null, updating: null, baseRed: null,
     ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}),
-  }, decidedEvent(where, 'run-again'));
+  };
+  state.mv(s, patch, decidedEvent(where, 'run-again', { ...pick, ...behindOf(s, patch) }));
   s.say(s.scrub(`answer carried out: run-again; Test runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
   return null;
 }
