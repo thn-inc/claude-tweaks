@@ -28,6 +28,7 @@ description: Use when writing or converting a test for a `plugin/bin/hooks.js` h
 | A `git` or `gh` stub on the real `PATH` instead of the passed env's | The event never sees it; on Windows find the key without spelling it (`Path`) |
 | An in-process `reconcile` assertion on a check outside the fast set with a pr-first fixture | Those checks still read `process.env` (`docs/hooks.md`, #5606); use a no-remote fixture |
 | Lowering a Scan floor, or raising `CEILING`, without removing a call | The floor is what catches the next silent matcher drop, and the ceiling is the record's acceptance number |
+| A fake server (a socket the event talks to) hosted in the test's own process when the event reaches it through a `spawnSync` child | `runHookCli` runs the event in-process, so the sync spawn blocks the test's event loop and the server cannot answer until the wait is over; the ask runs out its timeout, and an event that falls back on failure then allows, which looks like a passing "no answer" case. Host the fake in its own process: `tests/helpers/agent-socket.js`'s `startAgentProcess` (#6727, `tests/hooks-gh-read-gate.test.js`) |
 
 ## Reference
 

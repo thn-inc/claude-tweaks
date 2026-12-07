@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, heldChecks, supersededTemplateRows, normalizeEntry, normalizeHeadRun, classifyRollup, failingNamesAt, applyBaseComparison } = require('../../../plugin/bin/lib/pr-checks/classify');
+const { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, heldChecks, supersededTemplateRows, normalizeEntry, normalizeHeadRun, classifyRollup, checkCounts, failingNamesAt, applyBaseComparison } = require('../../../plugin/bin/lib/pr-checks/classify');
 
 const HEAD = 'a'.repeat(40);
 const run = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion, detailsUrl: `https://ci.example/${name}` });
@@ -797,6 +797,24 @@ test('headCommittedAtArgs builds the head commit\'s committer-date read', () => 
   assert.deepEqual(headCommittedAtArgs('{owner}/{repo}', HEAD), ['api', `repos/{owner}/{repo}/commits/${HEAD}`, '--jq', '.commit.committer.date']);
 });
 
+test('checkCounts: distinct names over the rollup and the head runs; running = names with any entry not COMPLETED', () => {
+  const rollup = [run('a', 'COMPLETED', 'FAILURE'), run('b', 'COMPLETED', 'FAILURE'), run('c', 'IN_PROGRESS', '')];
+  assert.deepEqual(checkCounts({ rollup, headRuns: [] }), { total: 3, finished: 2, running: 1 });
+  assert.deepEqual(checkCounts({ rollup: [], headRuns: undefined }), { total: 0, finished: 0, running: 0 });
+  assert.equal(checkCounts({ rollup: undefined }), null);
+});
+
+test('checkCounts: a name in both sources counts once, and counts running when either entry is not COMPLETED', () => {
+  const rollup = [run('ci', 'COMPLETED', 'SUCCESS'), run('lint', 'COMPLETED', 'SUCCESS')];
+  const headRuns = [{ name: 'ci', status: 'in_progress', conclusion: '', url: 'u', databaseId: 1 }, { name: 'e2e', status: 'queued', conclusion: '', url: 'u', databaseId: 2 }];
+  assert.deepEqual(checkCounts({ rollup, headRuns }), { total: 3, finished: 1, running: 2 });
+});
+
+test('checkCounts: an entry without a name is not counted, and a pending StatusContext runs', () => {
+  const rollup = [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }, { __typename: 'StatusContext', context: 'ext', state: 'PENDING' }];
+  assert.deepEqual(checkCounts({ rollup }), { total: 1, finished: 0, running: 1 });
+});
+
 // #6659 — a held template-named row is superseded by strictly newer expanded rows.
 const TPL = 'Test (${{ matrix.package }}, shard ${{ matrix.shard }}/${{ matrix.total }})';
 const EXP = ['Test (packages/core, shard 1/3)', 'Test (packages/core, shard 2/3)', 'Test (packages/core, shard 3/3)'];
@@ -880,4 +898,11 @@ test('supersededTemplateRows reads gh pr checks rows', () => {
   const rows = [{ name: TPL, state: 'CANCELLED', startedAt: T1, workflow: 'ci' }, ...EXP.map((name) => ({ name, state: 'SUCCESS', startedAt: T2, workflow: 'ci' }))];
   assert.deepEqual([...supersededTemplateRows(rows)], [TPL]);
   assert.equal(supersededTemplateRows('nope').size, 0);
+});
+
+test('checkCounts: a superseded template job is not counted, nor counted running (#6659)', () => {
+  assert.deepEqual(checkCounts({ rollup: supersedingRollup() }), { total: 3, finished: 3, running: 0 });
+  const tpl = atT(run(TPL, 'IN_PROGRESS', ''), T1);
+  assert.deepEqual(checkCounts({ rollup: [tpl, ...EXP.map((n) => atT(run(n, 'COMPLETED', 'SUCCESS'), T2))] }), { total: 3, finished: 3, running: 0 });
+  assert.deepEqual(checkCounts({ rollup: [atT(run(TPL, 'COMPLETED', 'CANCELLED'), T2), atT(run(EXP[0], 'COMPLETED', 'SUCCESS'), T1)] }), { total: 2, finished: 2, running: 0 });
 });
