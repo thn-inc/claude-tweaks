@@ -152,7 +152,7 @@ When `### Approved parts list (checked first)` (Step 1) exited 0, its JSON decid
 
 When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body, and before `### Blockers check`: the bodies it settles are the text the blockers check reads.
 
-1. **Units file.** Write it with the Write tool to its own session temp path, separate from the blockers check's units file: one `{name, risk, body, keyFiles}` entry per unit of `filing.file`, built as the blockers check's step 1 builds them, risk judged first. Add each part named in `filing.skipped` as a read-only unit `{name, body, filed}`: `filed` is its `owner/name#N` from `check-approval`'s `parts[].issue` (`filing.skipped` holds names only), and `body` is `gh issue view {N} --repo {owner/name} --json body -q .body`. A failed fetch leaves that unit out, and Step 9's summary names it.
+1. **Units file.** Write it with the Write tool to its own session temp path, separate from the blockers check's units file: one `{name, risk, body, keyFiles}` entry per unit of `filing.file`, built as the blockers check's step 1 builds them, risk judged first. Add each part named in `filing.skipped` as a read-only unit `{name, body, filed}`: `filed` is its `owner/name#N` from `check-approval`'s `parts[].issue` (`filing.skipped` holds names only), and `body` is `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {N} --repo {owner/name} --raw body`. A failed fetch leaves that unit out, and Step 9's summary names it.
 2. **Brief and reader.**
 
    ```bash
