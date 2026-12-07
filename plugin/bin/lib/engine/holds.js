@@ -20,12 +20,12 @@ const HOLDS = Object.freeze(Object.fromEntries(Object.entries({
   'no-merge-grant': ['the item is not granted to merge', 'none: CI is green and the pull request is open; merge it?', ALL],
   'screen-path': ['the change touches a screen path', 'stop: there is no screen route yet.', UNMERGED],
   'findings-over-limit': ['the open findings are over the limit a worker can be handed', 'stop, to split it.', UNMERGED],
-  'third-trip-back': ['a third trip back to Build would be needed', 'stop.', UNMERGED],
+  'third-trip-back': ['a third trip back to Build would be needed', 'stop.', UNMERGED], // run-again comes by cause, through offersFor
   gap: ['the worker met a gap it cannot settle', "change, with the worker's own suggested reading as the note, named as the worker's.", UNMERGED],
   ceiling: ['two tries ended at a ceiling or with a partial card', 'stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.', UNMERGED],
   'no-valid-card': ['two tries ended without a valid card', 'stop.', UNMERGED],
   'diff-too-large': ['the diff is too large to review', 'stop, to split it.', UNMERGED],
-  'no-ci-run': ['no CI run started for the pull request', 'stop.', UNMERGED],
+  'no-ci-run': ['no CI run started for the pull request', 'stop.', RUN_AGAIN],
 }).map(([reason, [title, rule, offers]]) => [reason, Object.freeze({ title, rule, offers: Object.freeze([...offers]) })])));
 
 // The holds `merge` can answer, when they are raised at Merge's facts step (a pull request open, CI green).

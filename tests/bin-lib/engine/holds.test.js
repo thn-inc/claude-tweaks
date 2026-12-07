@@ -12,6 +12,7 @@ const { HOLDS, offersFor, questionText, ruleFor, RAN_RULE } = require(path.join(
 const { makeState, hold, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
 const { world, SLUG } = require('./engine-world');
 
 // The fixed rule texts, written out here so a change to the table is a change to this test.
@@ -463,7 +464,6 @@ test('AC3.2: no offer set holds both merge and run-again', () => {
 });
 
 test('AC4.1 AC4.2 AC4.3: the run-again line names the step it runs again, before change, under the run rule', () => {
-  const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
   const at = (station, cause) => questionText(input('third-trip-back', { station, cause, offers: offersFor('third-trip-back', { cause }) })).split('\n');
   const test_ = at('test', 'tests-failed');
   const i = test_.findIndex((l) => l.startsWith('  /answer run-again'));

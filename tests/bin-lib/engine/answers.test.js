@@ -566,3 +566,31 @@ test('AC11.1: a change note over the limit on a held question is refused in one 
     assert.strictEqual(require(path.join(LIB, 'engine', 'checkpoint')).readMaterial(w.itemDir).note, NOTES[name], name);
   }
 });
+
+// ---- #6809: run-again on a question that does not take it, and a word carry does not carry out ----
+
+test('AC19.1 AC19.2: a question posted before run-again existed refuses /answer run-again and carries nothing out', async (t) => {
+  const w = await held(t);
+  const cp = w.cp();
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, question: { ...cp.question, offers: ['change', 'stop'] } }));
+  const pushes = w.pushes.length;
+  comment(w, '/answer run-again');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['That answer cannot be used: this question does not take run-again. This question takes: /answer change <note>, /answer stop.']);
+  assert.deepStrictEqual([kinds(w, 'decided').length, w.pushes.length], [0, pushes]);
+  unchanged(w, cp.question.id);
+});
+
+test('a word in a question\'s offers that carry does not carry out is refused, never merged', async (t) => {
+  const w = await held(t);
+  const cp = w.cp();
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, question: { ...cp.question, offers: ['accept', 'change', 'stop'] } }));
+  const id = comment(w, '/answer accept');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['This /answer could not be carried out: a held question does not carry out accept. The question is still open. This question takes: /answer accept, /answer change <note>, /answer stop.']);
+  assert.strictEqual(merges(w), 0);
+  assert.strictEqual(w.cp().lastAnswer, id);
+  unchanged(w, cp.question.id);
+});
