@@ -143,7 +143,7 @@ Status: done
 | 5 | One new visit after an acceptance | size:medium | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#6810 |
 | 6 | The Engine settings issue and its typed lines | size:medium | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#6811 |
 | 7 | Guard the engine's own code and count label changes only from an admin | size:medium | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#6812 |
-| 8 | The stand-in Clean accepts | size:high | thn-inc/claude-tweaks | Questions carry their answers and the mark, The Engine settings issue and its typed lines, One new visit after an acceptance | thn-inc/claude-tweaks#6813 |
+| 8 | The stand-in Clean accepts | size:high | thn-inc/claude-tweaks | Read answers every half minute while a worker runs, Questions carry their answers and the mark, The Engine settings issue and its typed lines, One new visit after an acceptance | thn-inc/claude-tweaks#6813 |
 | 9 | The measure in the engine report | size:medium | thn-inc/claude-tweaks | Questions carry their answers and the mark, The stand-in Clean accepts | thn-inc/claude-tweaks#6814 |
 | 10 | The deputy | size:high | thn-inc/claude-tweaks | Questions carry their answers and the mark, The answer Run again, The Engine settings issue and its typed lines, The stand-in Clean accepts, The measure in the engine report | thn-inc/claude-tweaks#6815 |
 | 11 | Connect GitHub through the Dispatch answers app | size:medium | thn-inc/dispatch | — | left for thn-inc/dispatch |
@@ -156,7 +156,7 @@ Status: done
 | 18 | The line and the item's card | size:high | thn-inc/dispatch | Answer an engine question from the board, The engine's line: set aside and priority first | left for thn-inc/dispatch |
 
 Estimate: 18 parts — 1 size:low, 12 size:medium, 5 size:high. Tokens: not estimated — v6 records no per-size token use in its timing or model-profile data.
-Longest chain: 5 parts — 0 size:low, 2 size:medium, 3 size:high: Questions carry their answers and the mark → The stand-in Clean accepts → The measure in the engine report → The deputy → The Stand-ins page
+Longest chain: 5 parts — 0 size:low, 2 size:medium, 3 size:high: Read answers every half minute while a worker runs → The stand-in Clean accepts → The measure in the engine report → The deputy → The Stand-ins page
 Waves: 5 waves of 7, 5, 4, 1, 1 parts
 
 Every pair of parts that depend on each other or change the same files has a row below. A row that does not block says which files the two share; the part built second brings its branch up to date with main and keeps both sides' changes.
@@ -184,7 +184,7 @@ Every pair of parts that depend on each other or change the same files has a row
 | Guard the engine's own code and count label changes only from an admin | The answer Run again | overlap | no | — | Both change `docs/engine-files.md`, `plugin/bin/lib/engine/merge.js`, `plugin/bin/lib/engine/run-item.js` and their tests. The part built second brings its branch up to date with main and keeps both sides' changes; where both changed one function, it puts its own change on top of the other's. |
 | Guard the engine's own code and count label changes only from an admin | One new visit after an acceptance | overlap | no | — | Both change `docs/engine-files.md`, `plugin/bin/lib/engine/accept.js` and their tests. The part built second brings its branch up to date with main and keeps both sides' changes; where both changed one function, it puts its own change on top of the other's. |
 | Guard the engine's own code and count label changes only from an admin | The Engine settings issue and its typed lines | overlap | no | — | Both change `docs/engine-files.md`, `docs/engine-setup.md`, `plugin/bin/lib/engine/admit.js`, `plugin/bin/lib/engine/check.js`, `plugin/bin/lib/engine/issues.js`, `plugin/bin/lib/engine/loop.js` and their tests. The part built second brings its branch up to date with main and keeps both sides' changes; where both changed one function, it puts its own change on top of the other's. |
-| The stand-in Clean accepts | Read answers every half minute while a worker runs | overlap | no | — | Both change `docs/engine-files.md`, `plugin/bin/lib/engine/accept.js`, `plugin/bin/lib/engine/shapes.js` and their tests. The part built second brings its branch up to date with main and keeps both sides' changes; where both changed one function, it puts its own change on top of the other's. |
+| The stand-in Clean accepts | Read answers every half minute while a worker runs | code | yes | Its criterion 16 tests the half-minute read that part builds: an Accept question the read reaches is decided once and counted once. | — |
 | The stand-in Clean accepts | An engine says its version and what it knows | overlap | no | — | The part built second adds its own entry to the list of what the engine knows, which the word event carries. Shared files: `docs/engine-files.md`, `plugin/bin/lib/engine/report.js`, `plugin/bin/lib/engine/shapes.js` and their tests. |
 | The stand-in Clean accepts | Questions carry their answers and the mark | code | yes | It answers only a question that carries the mark that part works out. | — |
 | The stand-in Clean accepts | The answer Run again | overlap | no | — | Both change `docs/engine-files.md` and their tests. The part built second brings its branch up to date with main and keeps both sides' changes; where both changed one function, it puts its own change on top of the other's. |
@@ -237,7 +237,14 @@ Every pair of parts that depend on each other or change the same files has a row
 
 ## Approval
 Status: done
-Approved: 2026-12-07 — digest sha256:1dd6571b54de9f15750a0142c3105e87c2b8b38d66811ebfa3008132d895d8da
+Approved: 2026-12-07 — digest sha256:11bf81a736bb714e3de73ff143077a5936a1a21e100c1df3e4c9ef0eb779f3f8
+
+## Filing
+Status: done
+Parent: thn-inc/claude-tweaks#6805
+Blockers check: 55 rows checked, 41 flagged — kept
+Part check: not run — readers used
+Plan at specify: on
 
 ## Decisions
 
@@ -274,3 +281,7 @@ Approved: 2026-12-07 — digest sha256:1dd6571b54de9f15750a0142c3105e87c2b8b38d6
 - 2026-12-07 — the parts went back for a new approval, since drafting the 11 engine parts' bodies showed what the first table missed: "One new visit after an acceptance" is size:medium, because it also keeps an accepted item open to Change and Take out for 7 days, which the engine does not do today; "The stand-in Clean accepts" waits for it; "The deputy" waits for "The measure in the engine report"; and every pair of engine parts that changes the same files has a row naming the files (32 rows added, 10 given their files). Longest chain: 5 parts — 0 size:low, 2 size:medium, 3 size:high: Questions carry their answers and the mark → The stand-in Clean accepts → The measure in the engine report → The deputy → The Stand-ins page. Waves: 5 waves of 7, 5, 4, 1, 1 parts — by: maintainer
 - 2026-12-07 — approved again: the frame, way C, the 18 parts with the changed size and blockers, and the estimate — by: maintainer
 - 2026-12-07 — settled while drafting the parts: an event that only repeats the engine's current state (the word, the line, the measure's reading) is a new kind and ships in the engine first, as the approved order has it. The hub refuses a line of a kind it does not know and keeps the machine's other lines, and the engine writes such an event again after each start and on each change, so nothing is lost. This narrows "What the build rests on", which says a new kind ships in the hub first; that still holds for a fact written once. The session lane's skipping of the "Engine settings" issue is part of "The Engine settings issue and its typed lines" — by: model
+- 2026-12-07 — the parts went back for a new approval at planning: "The stand-in Clean accepts" tests the half-minute read that "Read answers every half minute while a worker runs" builds (an Accept question the read reaches is decided once and counted once), so it now waits for that part and the row between them blocks — by: maintainer
+- 2026-12-07 — approved again: the 18 parts with that one added blocker, and the estimate — by: maintainer
+- 2026-12-07 — plan-at-specify restored after filing — by: model
+- 2026-12-07 — filed: parent thn-inc/claude-tweaks#6805 with the 11 engine parts as thn-inc/claude-tweaks#6806 to #6816, each planned at filing with its plan stored; the 7 hub parts are left for thn-inc/dispatch — by: model
