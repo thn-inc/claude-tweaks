@@ -5,13 +5,13 @@
 # To allow a deliberate increase, set the limit to the new count and add an exception:
 #   <path> <limit> exception YYYY-MM-DD: <reason>
 # --write-baseline is for creating the initial file only: it raises every limit to the current count and discards every exception.
-plugin/skills/accept/SKILL.md 5509
+plugin/skills/accept/SKILL.md 5506
 plugin/skills/activity/SKILL.md 1455
 plugin/skills/assess-agent-autonomy/SKILL.md 907
 plugin/skills/backlog/SKILL.md 3767
 plugin/skills/browse/SKILL.md 1795
-plugin/skills/build/SKILL.md 7100
-plugin/skills/capture/SKILL.md 6094
+plugin/skills/build/SKILL.md 7093
+plugin/skills/capture/SKILL.md 6088
 plugin/skills/challenge/SKILL.md 2764
 plugin/skills/ci-health/SKILL.md 3667
 plugin/skills/code-health/SKILL.md 5704
@@ -30,7 +30,7 @@ plugin/skills/intake/SKILL.md 1888
 plugin/skills/journey-health/SKILL.md 4781
 plugin/skills/journeys/SKILL.md 2391
 plugin/skills/ledger/SKILL.md 2218
-plugin/skills/pipeline-smoke-test/SKILL.md 1814
+plugin/skills/pipeline-smoke-test/SKILL.md 1806
 plugin/skills/reflect/SKILL.md 3968
 plugin/skills/release/SKILL.md 7987
 plugin/skills/research/SKILL.md 1466
@@ -38,12 +38,12 @@ plugin/skills/review/SKILL.md 1885
 plugin/skills/routine/SKILL.md 2781
 plugin/skills/routine-kickoff/SKILL.md 1309
 plugin/skills/simplify/SKILL.md 1390
-plugin/skills/specify/SKILL.md 6054
+plugin/skills/specify/SKILL.md 6053
 plugin/skills/stories/SKILL.md 5260
 plugin/skills/sweep/SKILL.md 1985
 plugin/skills/test/SKILL.md 3986
-plugin/skills/tidy/SKILL.md 6375
+plugin/skills/tidy/SKILL.md 6371
 plugin/skills/visual-review/SKILL.md 3322
 plugin/skills/visualize/SKILL.md 1877
 plugin/skills/walkthrough/SKILL.md 1468
-plugin/skills/wrap-up/SKILL.md 6341
+plugin/skills/wrap-up/SKILL.md 6333

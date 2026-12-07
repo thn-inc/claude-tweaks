@@ -42,6 +42,27 @@ function advisoryBanner(header, lines, trailer) {
 // whose whole point is to report what it did).
 const FAST_CHECKS = ['mirror', 'red-tip', 'console'];
 
+const NODE_OFF_PATH_WARNING = 'claude-tweaks: node is not on the PATH this session started with — the launcher found one elsewhere for the session hooks only. Every per-tool-call claude-tweaks guard (the write gate, the commit and push checks, the worktree-always guard, run event logging) is off for this session. Tell the user this in your next reply. The fix is to quit and restart Claude Code from a shell where `command -v node` prints a path.';
+const NODE_OFF_PATH_STOP_EDITS = 'claude-tweaks: this project sets worktree-always, and its guard is off this session — stop making repository edits until Claude Code is restarted from a shell where node resolves.';
+const CLAUDE_CODE_TOO_OLD_WARNING = 'claude-tweaks: this Claude Code is older than 2.1.139, the first version that runs exec-form hooks, so every per-tool-call claude-tweaks guard (the write gate, the commit and push checks, the worktree-always guard, run event logging) is off for this session. Tell the user this in your next reply. The fix is to upgrade Claude Code to 2.1.139 or later.';
+
+// #6700: exec form (`args`) arrived in Claude Code 2.1.139. An older client
+// ignores `args` and runs bare `node`, so every per-call hook fails as a
+// non-blocking error (docs/reference/exec-form-hooks-probe.md, section (b)).
+// Claude Code exports its own version to a hook process as
+// AI_AGENT=claude-code_<major>-<minor>-<patch>_<role> (section (d)). A missing
+// or unparseable value warns nothing.
+const EXEC_FORM_MIN_CLAUDE_CODE = [2, 1, 139];
+function claudeCodeBelowExecForm(env) {
+  const m = /^claude-code_(\d+)-(\d+)-(\d+)(?:_|$)/.exec(typeof env.AI_AGENT === 'string' ? env.AI_AGENT : '');
+  if (!m) return false;
+  for (let i = 0; i < 3; i++) {
+    const part = Number(m[i + 1]);
+    if (part !== EXEC_FORM_MIN_CLAUDE_CODE[i]) return part < EXEC_FORM_MIN_CLAUDE_CODE[i];
+  }
+  return false;
+}
+
 // #137: complements (never replaces) the seven-copy routine preamble
 // paragraph (skills/_shared/routine-template-schema.md) that reports the
 // resolved build in a routine firing's own *output* -- readable back from a
@@ -95,8 +116,11 @@ function restampOwnerPidOnResume(ctx) {
 
 // #5392: the launcher (bin/hooks.sh) finds node by PATH, then by the first
 // line of $HOME/.claude-tweaks/node-path, then by well-known install
-// locations. This fills that second rung with the node running this hook, so a
-// later session whose PATH lacks node still reaches hooks.js. `home` comes from
+// locations. This fills that second rung with the node running this hook, so
+// the session events (session-start, session-end, pre-compact) of a later
+// session whose PATH lacks node still reach hooks.js, and its session-start
+// raises the off-PATH warning. The per-call events run in exec form and never
+// read this file (#6700). `home` comes from
 // the caller: the context's HOME before its homeDir(), because on win32
 // os.homedir() reads USERPROFILE, which can differ from the HOME the
 // launcher's shell reads. Rewrites only on a content difference; a write
@@ -500,6 +524,7 @@ async function run(ctx) {
       });
     }
   } catch { /* best-effort */ }
+  let worktreeAlwaysOn = false;
   try {
     // Cheap fs-only pre-check: if no policy.yml exists anywhere in the
     // ancestor chain, there is definitely nothing to enforce — skip forking
@@ -511,6 +536,7 @@ async function run(ctx) {
       const { repoRoot, isLinkedWorktree } = wtDetect.repoInfo(ctx.cwd, {}, { env });
       if (repoRoot) {
         const { on, matchedKey } = policy.resolveWorktreeAlways(repoRoot);
+        worktreeAlwaysOn = on;
         parts.push(
           `claude-tweaks: worktree-always: ${on ? 'ON' : 'OFF'} (${matchedKey ? `matched key: ${matchedKey}` : 'no key'})`,
         );
@@ -570,8 +596,18 @@ async function run(ctx) {
       }
     }
   } catch { /* best-effort */ }
+  // #6700: hooks.sh exports this when it found node off the session's PATH, so the
+  // per-tool-call hooks (exec-form, plain `node`) cannot run this session.
+  if (env.CLAUDE_TWEAKS_NODE_OFF_PATH === '1') {
+    parts.push(NODE_OFF_PATH_WARNING);
+    if (worktreeAlwaysOn) parts.push(NODE_OFF_PATH_STOP_EDITS);
+  }
+  // No stop-editing line here, unlike the off-PATH case above: #6700 scopes it to
+  // node being off PATH, and it names a node-restart fix an old Claude Code does
+  // not need — its own warning already names the upgrade.
+  if (claudeCodeBelowExecForm(env)) parts.push(CLAUDE_CODE_TOO_OLD_WARNING);
   if (!parts.length) return {};
   return { json: { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') } } };
 }
 
-module.exports = { run, FAST_CHECKS, resolveBuildLine, saveNodePath };
+module.exports = { run, FAST_CHECKS, resolveBuildLine, saveNodePath, NODE_OFF_PATH_WARNING, NODE_OFF_PATH_STOP_EDITS, CLAUDE_CODE_TOO_OLD_WARNING };

@@ -18,7 +18,7 @@ Then bind the adopted run to the typed record: its `config.yml` `spec:` value mu
 
 ## Preconditions
 
-Each one stops before any merge step, with no cleanup, and reports which failed: the project does not resolve to `integration-model: pr-first` (`_shared/integration-model.md`); `run-state.json` carries no `pr` object; the PR is neither `OPEN` nor `MERGED` (`gh pr view {pr} --json state`). A `MERGED` PR — an `armed` run's auto-merge, or a merge on GitHub, landing before the human types this — skips Procedure steps 1-2 and runs the Already merged section below.
+Each one stops before any merge step, with no cleanup, and reports which failed: the project does not resolve to `integration-model: pr-first` (`_shared/integration-model.md`); `run-state.json` carries no `pr` object; the PR is neither `OPEN` nor `MERGED` (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" pr {pr} --json state --fresh`). A `MERGED` PR — an `armed` run's auto-merge, or a merge on GitHub, landing before the human types this — skips Procedure steps 1-2 and runs the Already merged section below.
 
 ## Procedure
 

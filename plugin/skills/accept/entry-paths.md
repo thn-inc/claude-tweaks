@@ -50,7 +50,7 @@ never carry the `risk:*`/`size:*` data a pre-fill would need.
 **`work-backend: github-issues`:**
 
 ```bash
-gh issue view {n} --json number,title,body,labels,url,state > "{RECORD}"
+node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json number,title,body,labels,url,state > "{RECORD}"
 ```
 
 A non-zero exit — no such record, the wrong repo, a failed read — means this `#N` does not resolve:
@@ -170,7 +170,7 @@ git show --name-only --first-parent --format='%H%n%s%n%n%b' {sha}
 (`--first-parent` so a merge commit lists its files rather than nothing.) Compose the brief in the
 same shape as the no-arguments path, sourced like this:
 
-- **The ask** — the record's own title and body, from the `gh issue view` above. The commit
+- **The ask** — the record's own title and body, from the `gh-read.js` read above. The commit
   subject says what shipped, not what was asked for.
 - **What shipped** — the commit subject and body, plus its changed-path list.
 - **Confirmed** — this brief is a **reconstruction**: it was composed after the fact from a
