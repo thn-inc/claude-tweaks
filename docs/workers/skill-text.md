@@ -1,4 +1,4 @@
-Source: docs/skill-authoring.md sha256 c308eb9899928519fdee2a69ac2383eccfd01a68c03c2a1a16f3fdb6bdb14a89
+Source: docs/skill-authoring.md sha256 ab3b10395bf31fcfaec7df9f1edb9e81e9a53676238868a70244a3de1d70dc43
 
 # Skill text: rules for a worker changing plugin/skills/**
 
@@ -86,5 +86,5 @@ A short version written for workers. The long document is the source; follow the
 ## Reading GitHub state
 
 - Read an issue or pull request with `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js"` and a pull request's checks with `pr-checks.js --pr`; never a typed `gh issue view`, `gh pr view` or `gh pr checks`, except for a reason in the closed list in `docs/reference/github-read-text-inventory.md` (update the row when you edit a kept line).
-- The five merge-path files keep their typed reads. Add `--fresh` after the step's own write, on a read the step calls live, and on a read that decides a merge path.
+- The five merge-path files keep their typed reads. Add `--fresh` to a `gh-read.js` read after the step's own write, on a read the step calls live, and on a read that decides a merge path; `pr-checks.js --pr` takes no `--fresh`.
 - A `gh-read.js` exit 1 takes the step's existing failed-read path; exit 4 ends the turn as the refusal says. Never retype the read as `gh` to get around either, and read into a variable and branch on exit 4 before any `|| …` or pipe that would hide it.
