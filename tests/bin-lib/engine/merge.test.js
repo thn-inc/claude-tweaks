@@ -1558,3 +1558,47 @@ test('one item goes through Build, Test, Review and Merge with the real findings
   assert.strictEqual(cp.mergeCommit, w.pulls.get(cp.pr).mergeCommit);
   assert.deepStrictEqual(cp.last, { station: 'merge', step: 'clean-up', try: 1 });
 });
+
+// #6809 AC17.1 AC17.2 AC17.3 AC17.4: after a run-again at CI the step leaves out the runs ciSeen names for this commit.
+const seenRuns = (w, commit, runs) => checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { ciSeen: { commit, runs } }), w.ctx().now);
+const secondRun = (w, conclusion) => { w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion, headSha: w.cp().commit, workflow: 'test.yml' }); w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion }]); };
+
+test('AC17.1: a red run that ciSeen names for this commit is left out: the step waits, with no trip back and no hold', async (t) => {
+  const w = await opened(t);
+  ciRun(w, { conclusion: 'failure' });
+  seenRuns(w, w.cp().commit, [RUN]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci']);
+  assert.strictEqual(kinds(w, 'sent-back').length, 0);
+  assert.strictEqual(kinds(w, 'held').length, 0);
+});
+
+test('AC17.2: a green run ciSeen does not name is read, and the step goes on to facts', async (t) => {
+  const w = await opened(t);
+  ciRun(w, { conclusion: 'failure' });
+  seenRuns(w, w.cp().commit, [RUN]);
+  secondRun(w, 'success');
+  await go(w);
+  assert.strictEqual(kinds(w, 'sent-back').length, 0);
+  assert.notStrictEqual(last(w), 'merge · open');
+  assert.strictEqual(last(w), 'merge · clean-up');
+});
+
+test('AC17.3: a red run ciSeen does not name, at two trips back, is held third-trip-back', async (t) => {
+  const w = await opened(t);
+  checkpoint.writeCheckpoint(w.itemDir, { ...w.cp(), roundTrips: 2 }, w.ctx().now);
+  ciRun(w, { conclusion: 'failure' });
+  seenRuns(w, w.cp().commit, [RUN]);
+  secondRun(w, 'failure');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+});
+
+test('AC17.4: ciSeen for a different commit leaves nothing out: the red run takes the ci-red trip', async (t) => {
+  const w = await opened(t);
+  ciRun(w, { conclusion: 'failure' });
+  seenRuns(w, 'b'.repeat(40), [RUN]);
+  w.queue.push(edit('src/a.js', 'mended'));
+  await go(w);
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['ci-red']);
+});

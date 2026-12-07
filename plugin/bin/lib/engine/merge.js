@@ -127,7 +127,10 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     return waitFor(s, 'setup', PUSH_WAIT, { scope: 'repo' });
   }
-  const run = latest(runs.filter((r) => r.event === 'pull_request'));
+  // After a run-again at CI the checkpoint names the runs of this commit already read: they are left out here (never a time comparison).
+  const seen = cp.ciSeen && cp.ciSeen.commit === cp.commit ? cp.ciSeen.runs : [];
+  const fresh = runs.filter((r) => !seen.includes(r.id));
+  const run = latest(fresh.filter((r) => r.event === 'pull_request'));
   if (!run) {
     // GitHub starts no pull_request run for a pull request that conflicts with its base: a conflict is the conflict trip
     // facts takes, not a missing run (a mergeability GitHub has not worked out yet waits as before). A closed pull request

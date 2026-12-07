@@ -163,6 +163,18 @@ test('baseRed round trips as {base, command} or null; a wrong one is refused wit
   }
 });
 
+test('ciSeen round trips as {commit, runs} or null; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  const seen = { commit: 'a'.repeat(40), runs: [11, 12] };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ciSeen: seen }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).ciSeen, seen);
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ciSeen: null }), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).ciSeen, null);
+  for (const bad of [{ commit: 5, runs: [] }, { commit: 'a'.repeat(40), runs: ['x'] }, 'a'.repeat(40)]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ciSeen: bad }), NOW), /ciSeen must be/, JSON.stringify(bad));
+  }
+});
+
 test('engine takes a null boot id (unreadable) and refuses a missing or non-string one', () => {
   const { i } = item();
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { engine: { pid: 5, bootId: null } }), NOW);
