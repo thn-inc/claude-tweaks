@@ -16,6 +16,7 @@ const pauseModule = require(path.join(LIB, 'engine', 'pause'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG } = require('./engine-world');
 const { asked } = require('./accept-fixture');
 const { KNOWS } = require(path.join(LIB, 'engine', 'word'));
+const ENGINE_VERSION = require(path.join(LIB, 'engine', 'files')).engineVersion();
 const { ANSWER_READ_MS } = require(path.join(LIB, 'engine', 'answer-read'));
 
 const GH_CAP = 4000;
@@ -582,6 +583,7 @@ async function ticksDuringA(t, argv, wordsAt) {
   const run = engine.run(argv, c.deps);
   await within(a.started);
   await until("the read's timer", () => caught.length === 1);
+  assert.strictEqual(caught.length, 1, 'one thirty-second timer, no other');
   const before = wordsOf(w).length;
   // a worker turn of A lasting 150 s: five ticks, each thirty seconds on
   for (let i = 0; i < 5; i++) { w.tick(ANSWER_READ_MS); caught[0](); await sleep(20); }
@@ -595,7 +597,7 @@ test("AC19.1: under engine run, a worker turn of A lasting 150 s with the defaul
   assert.deepStrictEqual(KNOWS, [{ name: 'answers-while-working' }]);
   const { during, words } = await ticksDuringA(t, ['run']);
   assert.ok(during >= 2, `word events written by the ticks: ${during}`);
-  assert.ok(words.every((e) => e.version === require(path.join(LIB, 'engine', 'files')).engineVersion() && JSON.stringify(e.knows) === JSON.stringify(KNOWS)));
+  assert.ok(words.every((e) => e.version === ENGINE_VERSION && JSON.stringify(e.knows) === JSON.stringify(KNOWS)));
 });
 
 test('AC19.2: under engine once, no tick says the word', async (t) => {
@@ -611,15 +613,18 @@ test("AC19.1: a throw from the word stops neither the read nor the main flow", a
   const wordModule = require(path.join(LIB, 'engine', 'word'));
   const real = wordModule.sayWord;
   t.after(() => { wordModule.sayWord = real; });
-  wordModule.sayWord = () => { throw new Error('boom'); };
+  let sayCalls = 0;
+  wordModule.sayWord = () => { sayCalls += 1; throw new Error('boom'); };
   const c = cliDeps(w);
   const loop = { may: () => true, cooling: () => false, quiet: () => false, halt: () => false, ended() {}, pick: () => null };
   const main = engine.engineMain({ deps: c.deps, out: (l) => c.out.push(l), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [A], boot: null, said: true, loop });
   await within(a.started);
   await until("the read's timer", () => caught.length === 1);
+  assert.strictEqual(caught.length, 1, 'one thirty-second timer, no other');
   comment(w, '/answer merge');
   caught[0]();
   await until("B's decided merge", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'merge'));
   a.release();
   await within(main);
+  assert.ok(sayCalls >= 1, 'the throwing sayWord was called');
 });
