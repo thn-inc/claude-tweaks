@@ -57,14 +57,14 @@ function parseSetLine(body) {
     if (rest.length === 1) return unusable('limit needs a whole number from 0 to 1000');
     if (!WHOLE.test(rest[1]) || Number(rest[1]) > 1000) return unusable('the limit is a whole number from 0 to 1000');
     if (rest.length > 2) return unusable('nothing may follow the limit');
-    return set('clean-accepts-limit', Number(rest[1]), `limit ${rest[1]}`);
+    return set('clean-accepts-limit', Number(rest[1]), rest[1]);
   }
   if (name === 'clean-accepts' || name === 'deputy') {
     if (name === 'deputy' && rest[0] === 'points') {
       if (rest.length === 1) return unusable('points needs a number from 0 to 10');
       if (!DECIMAL.test(rest[1]) || Number(rest[1]) > 10) return unusable('points is a number from 0 to 10 with at most three decimals');
       if (rest.length > 2) return unusable('nothing may follow the points');
-      return set('deputy-points', Number(rest[1]), `points ${rest[1]}`);
+      return set('deputy-points', Number(rest[1]), rest[1]);
     }
     return standIn(name, rest);
   }
@@ -74,6 +74,10 @@ function parseSetLine(body) {
   }
   return unusable('the setting name is not one of the five settings');
 }
+
+// A setting's default in the words of a line after the setting name, as a decided event publishes it for a voided setting.
+const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off' });
+const defaultWords = (setting) => DEFAULT_WORDS[setting];
 
 // ---- the marker ----
 
@@ -156,18 +160,18 @@ const LINES = [
 ];
 
 function renderText({ slug, version, rules = RULE_TEXTS }) {
-  const standIns = (name) => rules.filter((r) => r.standIn === name);
-  const lines = [];
-  for (const [line, setting, effect] of LINES) {
-    const named = line.includes('on rule') ? standIns(setting) : [];
-    if (named.length === 0) lines.push(`- \`${line}\`: ${effect}`);
-    else for (const r of named) lines.push(`- \`${line.replace('{n}', r.number)}\`: ${effect.replace('{n}', r.number)}`);
-  }
+  // Always the eight lines; an on-rule line shows the rule number of its stand-in's newest entry, {n} when it has none.
+  const newest = (name) => rules.filter((r) => r.standIn === name).pop();
+  const lines = LINES.map(([line, setting, effect]) => {
+    const r = line.includes('on rule') ? newest(setting) : undefined;
+    const n = r ? String(r.number) : '{n}';
+    return `- \`${line.replace('{n}', n)}\`: ${effect.replace('{n}', n)}`;
+  });
   const paragraphs = rules.map((r) => `Rule ${r.number} (${r.standIn}): ${r.text}`);
   return [
     `# Engine settings for ${slug} (engine ${version})`,
     '',
-    'Change a setting by posting a comment on this issue whose first line is one of the lines below. Only an admin of this repository can; the newest line for a setting counts, and an edited comment puts its setting back to its default.',
+    'Change a setting by posting a comment on this issue whose first line is one of the lines below. Only an admin of this repository can; the newest line for a setting counts, and an edited line from an admin puts the setting it names back to its default until a new comment (an edited line that cannot be read changes nothing).',
     'A line the engine cannot read changes nothing, and the engine replies to it once. Words are one or more spaces or tabs apart, in lowercase.',
     '',
     ...lines,
@@ -181,5 +185,5 @@ function renderText({ slug, version, rules = RULE_TEXTS }) {
 
 module.exports = {
   SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS,
-  parseSetLine, findSettingsIssue, readSettings, renderText, versionOf, judge,
+  parseSetLine, defaultWords, findSettingsIssue, readSettings, renderText, versionOf, judge,
 };

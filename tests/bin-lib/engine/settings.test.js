@@ -7,7 +7,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const settings = require(path.join(LIB, 'engine', 'settings'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 
-const { parseSetLine, readSettings, renderText, versionOf, judge, DEFAULTS } = settings;
+const { parseSetLine, defaultWords, readSettings, renderText, versionOf, judge, DEFAULTS } = settings;
 const SLUG = 'acme/widgets';
 const T0 = '2026-12-01T10:00:00Z';
 
@@ -48,10 +48,10 @@ const c = (id, body, { edited = false, ...extra } = {}) => ({ id, login: 'boss',
 const LINES = [
   ['/set clean-accepts on rule 1', 'clean-accepts', { on: true, rule: 1 }, 'on rule 1'],
   ['/set clean-accepts off', 'clean-accepts', { on: false, rule: null }, 'off'],
-  ['/set clean-accepts limit 20', 'clean-accepts-limit', 20, 'limit 20'],
+  ['/set clean-accepts limit 20', 'clean-accepts-limit', 20, '20'],
   ['/set deputy on rule 1', 'deputy', { on: true, rule: 1 }, 'on rule 1'],
   ['/set deputy off', 'deputy', { on: false, rule: null }, 'off'],
-  ['/set deputy points 0.10', 'deputy-points', 0.1, 'points 0.10'],
+  ['/set deputy points 0.10', 'deputy-points', 0.1, '0.10'],
   ['/set priority-first on', 'priority-first', true, 'on'],
   ['/set priority-first off', 'priority-first', false, 'off'],
 ];
@@ -64,7 +64,7 @@ LINES.forEach(([line, setting, value, text], i) => {
 });
 
 test('AC1: the words may be several spaces or tabs apart, and text keeps the digits as typed', () => {
-  assert.deepStrictEqual(parseSetLine('/set\tdeputy  points\t 0.10'), { kind: 'set', setting: 'deputy-points', value: 0.1, text: 'points 0.10' });
+  assert.deepStrictEqual(parseSetLine('/set\tdeputy  points\t 0.10'), { kind: 'set', setting: 'deputy-points', value: 0.1, text: '0.10' });
   assert.deepStrictEqual(parseSetLine('/set clean-accepts on rule 007').value, { on: true, rule: 7 });
 });
 
@@ -96,8 +96,7 @@ test('AC2.2: a /set line that cannot be read is unusable, with a reason', () => 
 // ---- reading ----
 
 test('AC3.1: no settings issue gives exactly the defaults', () => {
-  const w = world({ issues: [{ number: 3, labels: [] }] });
-  w.issues = []; // the query filters on the label, so a repository with none answers an empty list
+  const w = world({ issues: [] }); // the query filters on the label, so a repository with none answers an empty list
   const r = readSettings(w, SLUG);
   assert.deepStrictEqual(r, { ok: true, issue: null, values: DEFAULTS, from: Object.fromEntries(shapes.SETTING_NAMES.map((n) => [n, null])) });
   assert.deepStrictEqual(DEFAULTS, {
@@ -177,9 +176,7 @@ test('a failed read of the issue list is { ok: false, why }', () => {
 test('AC6.2: newest means the highest comment id, whatever order the list is in', () => {
   const w = world({ comments: [c(5, '/set priority-first on'), c(2, '/set priority-first off')] });
   assert.strictEqual(readSettings(w, SLUG).values['priority-first'], true);
-  // judge keeps the order it was given; readSettings sorts for itself
-  const out = readSettings({ ...w, api: w.api, engineMatcher: w.engineMatcher }, SLUG);
-  assert.strictEqual(out.from['priority-first'], 5);
+  assert.strictEqual(readSettings(w, SLUG).from['priority-first'], 5); // ordering comes from pulls.comments
 });
 
 test('AC6.3: each comment is judged in the contract\'s order', () => {
@@ -302,6 +299,24 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
   assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
   assert.ok(text.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.deepStrictEqual(versionOf(text), { major: 6, minor: 192, patch: 0 });
+});
+
+test('defaultWords gives each default in the words of a line, the same words a parsed line carries', () => {
+  assert.deepStrictEqual(shapes.SETTING_NAMES.map(defaultWords), ['off', '20', 'off', '0.10', 'off']);
+  assert.strictEqual(defaultWords('deputy-points'), parseSetLine('/set deputy points 0.10').text);
+  assert.strictEqual(defaultWords('clean-accepts-limit'), parseSetLine('/set clean-accepts limit 20').text);
+  assert.strictEqual(defaultWords('deputy'), parseSetLine('/set deputy off').text);
+  assert.strictEqual(defaultWords('priority-first'), parseSetLine('/set priority-first off').text);
+});
+
+test('the body always lists the eight lines; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
+  const rules = [{ standIn: 'deputy', number: 2, text: 'First rule.' }, { standIn: 'deputy', number: 3, text: 'Second rule.' }];
+  const text = renderText({ slug: SLUG, version: '6.192.0', rules });
+  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
+  assert.ok(text.includes('/set deputy on rule 3') && !text.includes('/set deputy on rule 2'));
+  assert.ok(text.includes('/set clean-accepts on rule {n}'));
+  assert.ok(text.includes('First rule.') && text.includes('Second rule.'));
+  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('Rule ')).length, 2);
 });
 
 test('the module names the five settings and the label', () => {
