@@ -17,7 +17,7 @@ Lifecycle: `/claude-tweaks:init` → **`/claude-tweaks:capture`** → `/superpow
 - "We should probably..." or "Don't forget to..." moments
 - Anything that would otherwise be lost or forgotten
 
-> **Backlog vs parked:** Use `/claude-tweaks:capture` for new ideas and half-formed features — these land as fresh backlog records: no stage label under `work-backend: github-issues`, no `stage:` frontmatter under `work-backend: local-files`. Work deferred from an active build/review goes through `/claude-tweaks:tidy`'s Defer action instead — the existing record gains the `parked` label (`github-issues`) or `stage: parked` frontmatter (`local-files`) plus a trigger. `/claude-tweaks:wrap-up`'s leftover routing is the other producer of `parked` records: it stages a *new* record for each unfinished spec section, which the Review Console creates on approval. Either way a deferred record carries origin context, file references, and a timing trigger that a fresh backlog record doesn't have. See `_shared/work-record.md` for the full stage vocabulary (backlog / parked / ready).
+> **Backlog vs parked:** Use `/claude-tweaks:capture` for new ideas and half-formed features — a person's capture lands `parked` (an owner capture, below), a producer's lands as a fresh backlog record: no stage label under `work-backend: github-issues`, no `stage:` frontmatter under `work-backend: local-files`. Work deferred from an active build/review goes through `/claude-tweaks:tidy`'s Defer action instead — the existing record gains the `parked` label (`github-issues`) or `stage: parked` frontmatter (`local-files`) plus a trigger. `/claude-tweaks:wrap-up`'s leftover routing is the other producer of `parked` records: it stages a *new* record for each unfinished spec section, which the Review Console creates on approval. Either way a deferred record carries origin context, file references, and a timing trigger that a fresh backlog record doesn't have. See `_shared/work-record.md` for the full stage vocabulary (backlog / parked / ready).
 
 ## Input
 
@@ -61,7 +61,9 @@ Read the `work-backend` field from the project's CLAUDE.md (under a `## Work rec
 
 `$TITLE`/`$BODY`/`$TYPE` below are the same fields Entry Format and Adding an Entry (further down) have always asked for: `$BODY` is the `**Related:**`/`Context:`/`Scope:` block assembled per Entry Format; `$TYPE` is the guessed-then-confirmed Type from Adding an Entry.
 
-Apply `by:capture`, the Type expression, and `needs:definition` (only when `$NEEDS_DEFINITION` is `true` — see Judging Definition below) and nothing else — that is the whole of this skill's permission-matrix row in `_shared/work-record.md`. Never stamp a scoring, `parked`, `auto:*`, or `bot:*` label on a fresh **stub** capture; a new record carries no stage label at all (the stage vocabulary is backlog / parked / ready, and `/claude-tweaks:tidy` and `/claude-tweaks:specify` are what move a record along it) — with three exceptions below: the ceiling-gated chained shaping, the Shaped-body branch's scored, born-`ready` filing (its own section below), and absorb's raise-only `size:` on the target record.
+Apply `by:capture`, the Type expression, `needs:definition` (only when `$NEEDS_DEFINITION` is `true` — see Judging Definition below), and `parked` (an owner capture only, below) and nothing else — that is the whole of this skill's permission-matrix row in `_shared/work-record.md`. Never stamp a scoring, `auto:*`, or `bot:*` label on a fresh **stub** capture, nor `parked` unless it is an owner capture; any other stub carries no stage label at all (the stage vocabulary is backlog / parked / ready, and `/claude-tweaks:tidy` and `/claude-tweaks:specify` are what move a record along it) — with three exceptions below: the ceiling-gated chained shaping, the Shaped-body branch's scored, born-`ready` filing (its own section below), and absorb's raise-only `size:` on the target record.
+
+**Owner capture (born `parked`).** A **stub** filing with no producer signal — no `--source` other than `intake`, no `--origin=`, no `Origin:` line, no `--defer-reason=` and no `Defer-reason:` line — is an owner capture: a person's idea, kept until they submit it. It is filed `parked` with no trigger, which every headless shaping path skips, and leaves that state when a person runs `/claude-tweaks:specify #N`. Any producer signal leaves the filing unstaged, as before (an agent's deferral still enters the drain); the Shaped-body branch is unchanged.
 
 **One exception, off by default.** Under `autonomy: trusted` or higher, and only when the
 `producer:capture` class carries a `clean` trust verdict, a fresh capture is chained straight into
@@ -73,7 +75,7 @@ and `ready` under specify's own authority — able to pass `/claude-tweaks:backl
 opted in, this never fires and the paragraph above holds unchanged. A filing that took the
 Shaped-body branch (below) never chains either — there is nothing left to shape.
 
-**Skip entirely when this filing carries `needs:definition`** (`$NEEDS_DEFINITION` is `true` —
+**Skip entirely for an owner capture** (it is born `parked`; nothing to chain) **and when this filing carries `needs:definition`** (`$NEEDS_DEFINITION` is `true` —
 see Judging Definition below). A record naming a genuine open choice cannot be born-ready by
 construction: `ready` means agent-sized and unambiguous, and an undecided record is neither. Skip
 before the `gh issue list`/git-log round-trip below, not just its conclusion — spending that
@@ -189,6 +191,8 @@ toward the grant.
 
    When the project's `work-types` key reads `labels`, also bootstrap the guessed `type:{t}` label the same way — its triple lives in `record.js`'s `TYPE_LABELS` (e.g. `['type:bug', 'Type: a defect in existing behavior', 'D73A4A']` when the guess is `bug`).
 
+   For an owner capture, also bootstrap `parked` the same way — `["parked", "Stage: deliberately on hold until its trigger fires (milestone due or watched path change)", "2EA44F"]` (`_shared/label-bootstrap.md`).
+
    When `$NEEDS_DEFINITION` is `true`, also bootstrap `needs:definition` the same way — its triple
    lives in `_shared/label-bootstrap.md`'s `LABELS_JSON` (`["needs:definition", "Undecided idea —
    must go through /specify's brainstorm redirect before reaching ready", "7057FF"]`).
@@ -281,7 +285,7 @@ toward the grant.
    ```
 
    Append `--label needs:definition` to whichever `gh issue create` call above ran, when
-   `$NEEDS_DEFINITION` is `true`.
+   `$NEEDS_DEFINITION` is `true`. Append `--label parked` for an owner capture — the stub payload is unchanged.
 
    **Recent-commit overlap check.** Immediately after the `gh issue create` call above succeeds, run `_shared/health-recent-commit-check.md` and apply it in full (`title: "$TITLE"`) — it screens the just-filed record against recently-merged commits and, on a strong match, posts a triage comment rather than blocking or reopening anything.
 
@@ -326,7 +330,7 @@ node -e "const fs=require('fs');
 
 Add `needsDefinition: true` to the `facets` object literal above, parallel to `type`/`origin`, when
 `$NEEDS_DEFINITION` is `true` — the local-files mirror of the `github-issues` branch's
-`--label needs:definition`.
+`--label needs:definition`. Add `stage: 'parked'` there for an owner capture; a gh-failure fallback local `createRecord` (`unsynced: true`) carries it too.
 
 `{slug}` is derived from the title by `local-store.js`'s `deriveSlug(title, existingSlugs)` — lowercase, collapse runs of non-alphanumeric characters to a single `-`, trim leading/trailing `-`, truncate to 60 characters, dedupe against `existingSlugs` with a numeric suffix (`-2`, `-3`, ...). One deterministic implementation, not a hand-executed algorithm — see `bin/lib/issues/local-store.js` and its tests in `tests/bin-lib/issues/local-store.test.js`. `createRecord('specs', { slug, ... })` allocates the numeric `{id}` prefix atomically as part of the same call — do not call `allocateId` separately when creating a brand-new record.
 

@@ -527,7 +527,7 @@ dispatch/auto-merge/fetch/staleness/promise-register thresholds the Consumers be
 | Skill | Role against the record |
 |---|---|
 | `/code-health`, `/harness-health`, `/journey-health`, `/docs-health`, `/ci-health` | File born-`ready` records with origin + scoring + fingerprint |
-| `/capture` | Files raw backlog records (`by:capture`, Type only) |
+| `/capture` | Files raw backlog records (`by:capture`, Type only; an owner capture also `parked`) |
 | `/specify` | Shapes records to spec shape; decomposes designs into `ready` sub-issue records (plus a parent when Step 2.6 keeps one); seeds `## Cross-Spec Promises` on the parent for decompositions of 4 or more sub-issues |
 | `/backlog` | `refine` mode is the human gate — grants `auto:build`/`auto:merge` over the `ready` queue, and suggests `priority:*`/`**Related:**` (human-confirmed); its headless posture (`--source routine\|sweep`, or the deprecated `grant` alias) is the one machine-grant path — see Grant semantics above and `backlog/refine-headless.md`. `overview` mode is read-only — distribution views plus a "what to build next" recommendation. |
 | `/dispatch` | Queue consumer — selects authorized records, mints the run directory, hands off to `/flow` (which claims its own named targets at Step 2.8), settles (release / revoke / report); also files `by:dispatch`-labeled backlog records when its own headless `next` firing hits a Preflight failure with nobody present to see it (`skills/dispatch/SKILL.md`'s Preflight, "Headless self-report") |
