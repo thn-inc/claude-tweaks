@@ -24,6 +24,6 @@ test('matchesJobTemplate never matches a template with no literal text', () => {
   assert.strictEqual(matchesJobTemplate(' ${{ a }}', ' x'), true);
 });
 
-test('AC7.2: ci-source.js no longer exports matchesJobTemplate; ci-source-jobs and classify import the shared one', () => {
+test('AC7.2: ci-source.js no longer exports matchesJobTemplate', () => {
   assert.equal('matchesJobTemplate' in require('../../plugin/bin/lib/verify/ci-source'), false);
 });
