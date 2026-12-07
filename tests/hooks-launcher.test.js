@@ -472,7 +472,7 @@ test('AC1.4: turning one per-call registration back to shell form fails the form
   assert.throws(() => assertRegistrationForm(json), assert.AssertionError);
 });
 
-test('Review Focus 5: an unknown event is classified as exec form', () => {
+test('AC1: an event outside the three session events is held to exec form', () => {
   assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', 'permission-denied'] }] }] } });
   assert.throws(() => assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" permission-denied' }] }] } }), assert.AssertionError);
 });
@@ -630,5 +630,5 @@ test('hooks.sh AC11.1 move-out control: the Windows sentence counts only inside 
 test('hooks.sh AC3.2: README\'s Dependencies table states the minimum Claude Code version', () => {
   const rows = readText(path.join(ROOT, 'README.md')).split('\n').filter((l) => /^\|\s*Claude Code\b/.test(l));
   assert.ok(rows.length > 0, 'README Dependencies table has no Claude Code row');
-  assert.ok(rows.some((r) => r.includes('2.1.139')), 'Claude Code row lacks 2.1.139');
+  assert.ok(rows.some((r) => /^\|\s*Claude Code 2\.1\.139\+\s*\|/.test(r)), 'Claude Code row\'s first cell does not state 2.1.139+ as the minimum');
 });

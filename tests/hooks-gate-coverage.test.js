@@ -315,7 +315,7 @@ test('PostToolUse carries an EnterWorktree matcher group for the post-tool-use E
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', 'hooks', 'hooks.json'), 'utf8'));
   const group = hooks.hooks.PostToolUse.find((e) => e.matcher === 'EnterWorktree');
   assert.ok(group, 'PostToolUse has no EnterWorktree matcher group — stampAdHocRunDir (#500) and the staleness backstop (#307) never run');
-  assert.ok(group.hooks.some((h) => h.command === 'node' && Array.isArray(h.args) && h.args[1] === 'post-tool-use'),
+  assert.ok(group.hooks.some((h) => h.command === 'node' && Array.isArray(h.args) && h.args[0] === '${CLAUDE_PLUGIN_ROOT}/bin/hooks.js' && h.args[1] === 'post-tool-use'),
     'the EnterWorktree PostToolUse group must invoke hooks.js post-tool-use');
 });
 
@@ -328,7 +328,7 @@ test('PostToolUse carries an ExitWorktree matcher group for the post-teardown re
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', 'hooks', 'hooks.json'), 'utf8'));
   const group = hooks.hooks.PostToolUse.find((e) => e.matcher === 'ExitWorktree');
   assert.ok(group, 'PostToolUse has no ExitWorktree matcher group — the post-teardown re-anchor backstop (#703) never runs for ExitWorktree');
-  assert.ok(group.hooks.some((h) => h.command === 'node' && Array.isArray(h.args) && h.args[1] === 'post-tool-use'),
+  assert.ok(group.hooks.some((h) => h.command === 'node' && Array.isArray(h.args) && h.args[0] === '${CLAUDE_PLUGIN_ROOT}/bin/hooks.js' && h.args[1] === 'post-tool-use'),
     'the ExitWorktree PostToolUse group must invoke hooks.js post-tool-use');
 });
 
