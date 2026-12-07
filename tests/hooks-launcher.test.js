@@ -10,14 +10,13 @@ isolateTmpdir('ct-iso-hooks-launcher-');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { gitRepo, linkedWorktreeOf, harnessWorktreeOf } = require('./helpers/git-fixtures');
+const { gitRepo } = require('./helpers/git-fixtures');
 const { fixtureHomeEnv } = require('./helpers/fixture-home');
 const { pathWithOnly, findOnPath } = require('./helpers/path-stub');
 const { readText } = require('./helpers/read-skill');
 const { chmodDenialSkip } = require('./helpers/root');
 const { INTERACTION_STYLE_DIRECTIVE } = require('../plugin/bin/lib/hooks/interaction-style');
-const { mainCheckoutRoot } = require('../plugin/bin/lib/hooks/worktree-detect');
-const { resolveWorktreeAlways } = require('../plugin/bin/lib/policy');
+const { NODE_OFF_PATH_WARNING } = require('../plugin/bin/lib/hooks/session-start');
 
 const ROOT = path.resolve(__dirname, '..');
 const LAUNCHER_ARG = path.join(ROOT, 'plugin') + '/bin/hooks.sh';
@@ -56,13 +55,10 @@ function bareEnv(home) {
   return env;
 }
 
-// `awkDir`, when given, goes first on PATH so its `awk` is the one the
-// launcher runs (the awk axis below).
-function noNodeEnv(home, extra = {}, { awkDir } = {}) {
-  const base = pathWithOnly(['sh', 'cat', 'awk'], { exclude: ['node'] });
+function noNodeEnv(home, extra = {}) {
   const env = {
     ...bareEnv(home),
-    PATH: awkDir ? awkDir + path.delimiter + base : base,
+    PATH: pathWithOnly(['sh', 'cat'], { exclude: ['node'] }),
     CLAUDE_TWEAKS_NODE_CANDIDATES: '',
     ...extra,
   };
@@ -151,7 +147,8 @@ perShell('hooks.sh AC3.1: a saved node-path is used when PATH has no node', (sh)
   assert.equal(r.status, 0, r.stderr);
   const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   assert.ok(ctx.includes(INTERACTION_STYLE_DIRECTIVE));
-  assert.ok(!ctx.includes('restart Claude Code'));
+  assert.ok(!ctx.includes('hooks cannot run in this session'));
+  assert.ok(ctx.includes(NODE_OFF_PATH_WARNING));
 });
 
 // The well-known-list rung (hooks.sh's candidate loop) must exec the node it
@@ -163,7 +160,7 @@ perShell('hooks.sh: a well-known-list hit runs hooks.js with the event and stdin
   const env = {
     ...noNodeEnv(tmp('hl-list-home-'), {
       CLAUDE_TWEAKS_NODE_CANDIDATES: process.execPath,
-      PATH: pathWithOnly(['sh', 'cat', 'awk', 'git'], { exclude: ['node'] }),
+      PATH: pathWithOnly(['sh', 'cat', 'git'], { exclude: ['node'] }),
     }),
     PIPELINE_RUN_DIR: '',
     CT_HOOKS_TEST_MODE: '1',
@@ -308,71 +305,11 @@ test('hooks.sh AC11.1: hooks.sh is checked out LF', () => {
   assert.ok(readText(path.join(ROOT, 'plugin', 'bin', 'hooks.sh')).startsWith('#!/bin/sh\n'));
 });
 
-// #5392 Task 2: the no-node branch warns on session-start and
-// user-prompt-submit, and under a policy-on main checkout denies the four
-// write tools on pre-tool-use. Its policy check is pinned to
-// resolveWorktreeAlways and its root walk to mainCheckoutRoot.
-const AVAILABLE_SHELLS = SHELLS.filter((s) => s.file);
-const WRITE_TOOLS = ['Bash', 'Edit', 'Write', 'NotebookEdit'];
-const SILENT_TOOLS = ['AskUserQuestion', 'Agent', 'Task', 'ExitWorktree'];
-
+// #5392 Task 2 / #6700: the no-node branch warns on session-start only; every
+// other event is silent (the per-call events run node in exec form).
 function writePolicy(root, content) {
   fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
   fs.writeFileSync(path.join(root, '.claude-tweaks', 'policy.yml'), content);
-}
-
-function policyDir(content) {
-  const dir = tmp('hl-policy-');
-  if (content !== null) writePolicy(dir, content);
-  return dir;
-}
-
-function toolPayload(tool_name, tool_input = {}, cwd) {
-  return JSON.stringify({ tool_name, tool_input, cwd });
-}
-
-let sharedEnv = null;
-function sharedNoNodeEnv() {
-  if (!sharedEnv) sharedEnv = noNodeEnv(tmp('hl-vhome-'));
-  return sharedEnv;
-}
-
-function verdictOf(shell, cwd, launcher = LAUNCHER_ARG, env = sharedNoNodeEnv()) {
-  const r = runLauncher(shell, ['pre-tool-use'], { input: toolPayload('Bash', { command: 'echo hi' }, cwd), cwd, env, launcher });
-  if (r.error || r.status !== 0) throw new Error(`verdictOf: status=${r.status} error=${r.error && r.error.message} stderr=${r.stderr}`);
-  if (r.stdout === '') return 'off';
-  let out;
-  try {
-    out = JSON.parse(r.stdout);
-  } catch {
-    throw new Error(`verdictOf: stdout is not JSON: ${JSON.stringify(r.stdout)}`);
-  }
-  if (out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision === 'deny') return 'on';
-  throw new Error(`verdictOf: stdout is not a deny: ${JSON.stringify(r.stdout)}`);
-}
-
-function assertPolicyParity(fixtures, launcher = LAUNCHER_ARG, shells = AVAILABLE_SHELLS, env = undefined) {
-  for (const [id, content, expected] of fixtures) {
-    const dir = policyDir(content);
-    // A tmpdir inside a git checkout would read that checkout's policy instead.
-    assert.equal(mainCheckoutRoot(dir), null, `${id}: precondition: the fixture dir sits outside any repository`);
-    const o = resolveWorktreeAlways(dir).on ? 'on' : 'off';
-    if (o !== expected) throw new Error(`oracle drift: ${id}`);
-    for (const sh of shells) {
-      const v = verdictOf(sh, dir, launcher, env);
-      if (v !== o) throw new Error(`policy parity: ${id} [${sh.name}] shell=${v} resolveWorktreeAlways=${o}`);
-    }
-  }
-}
-
-let onFixture = null;
-function policyOnMain() {
-  if (!onFixture) {
-    const main = gitRepo();
-    writePolicy(main, 'worktree-always: true\n');
-    onFixture = { main, wt: linkedWorktreeOf(main) };
-  }
-  return onFixture;
 }
 
 function launcherCopy(from, to) {
@@ -385,409 +322,159 @@ function launcherCopy(from, to) {
   return file;
 }
 
-perShell('hooks.sh AC4.1: no node: session-start and user-prompt-submit print one warning object', (sh) => {
-  const env = noNodeEnv(tmp('hl-home-'));
-  const contexts = [];
-  for (const [event, name] of [['session-start', 'SessionStart'], ['user-prompt-submit', 'UserPromptSubmit']]) {
-    const r = runLauncher(sh, [event], { input: 'not json', env });
-    assert.equal(r.status, 0, `${event}: ${r.stderr}`);
-    assert.equal(r.stdout.trim().split('\n').length, 1, `${event}: one line`);
-    const out = JSON.parse(r.stdout);
-    assert.deepEqual(Object.keys(out), ['hookSpecificOutput']);
-    assert.equal(out.hookSpecificOutput.hookEventName, name);
-    const ctx = out.hookSpecificOutput.additionalContext;
-    for (const phrase of ['restart Claude Code', 'no `node` was found', 'Every claude-tweaks guard is off', 'stop making repository edits']) {
-      assert.ok(ctx.includes(phrase), `${event}: additionalContext lacks ${JSON.stringify(phrase)}`);
-    }
-    // The launcher's own deny still fires in a worktree-always project.
-    assert.ok(ctx.includes('in a worktree-always project the launcher instead denies Bash, Edit, Write and NotebookEdit'), `${event}: names the launcher deny`);
-    assert.ok(!ctx.includes('the worktree-always deny'), `${event}: does not list the worktree-always deny as off`);
-    contexts.push(ctx);
-  }
-  // hooks.sh spells the warning out once per event: the two copies must not drift.
-  assert.equal(contexts[1], contexts[0], 'session-start and user-prompt-submit carry the same warning');
-});
-
-perShell('hooks.sh AC5.1: no node + worktree-always: pre-tool-use denies Bash, Edit, Write, NotebookEdit from main and from a linked worktree', (sh) => {
-  const { main, wt } = policyOnMain();
-  assert.ok(!fs.existsSync(path.join(wt, '.claude-tweaks', 'policy.yml')), 'precondition: the worktree has no policy.yml of its own');
-  const env = noNodeEnv(tmp('hl-home-'));
-  for (const cwd of [main, wt]) {
-    for (const name of WRITE_TOOLS) {
-      const label = `${name} from ${cwd === main ? 'main' : 'worktree'}`;
-      const r = runLauncher(sh, ['pre-tool-use'], { input: toolPayload(name, {}, cwd), cwd, env });
-      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
-      const out = JSON.parse(r.stdout).hookSpecificOutput;
-      assert.equal(out.permissionDecision, 'deny', label);
-      assert.equal(out.hookEventName, 'PreToolUse', label);
-      assert.ok(out.permissionDecisionReason.includes('restart Claude Code'), label);
-    }
-  }
-});
-
-perShell('hooks.sh AC6.1: no node + worktree-always: pre-tool-use is silent for AskUserQuestion, Agent, Task, ExitWorktree', (sh) => {
-  const { main, wt } = policyOnMain();
-  const env = noNodeEnv(tmp('hl-home-'));
-  for (const cwd of [main, wt]) {
-    for (const name of SILENT_TOOLS) {
-      const r = runLauncher(sh, ['pre-tool-use'], { input: toolPayload(name, {}, cwd), cwd, env });
-      assert.equal(r.status, 0, `${name}: ${r.stderr}`);
-      assert.equal(r.stdout, '', name);
-    }
-  }
-});
-
-function assertToolNameMatching(sh, env) {
-  const { main } = policyOnMain();
-  const rows = [
-    ['pretty', JSON.stringify({ tool_name: 'Bash', tool_input: {} }, null, 2), 'deny'],
-    ['nested-string', toolPayload('AskUserQuestion', { q: '{"tool_name":"Bash"}' }, main), 'silent'],
-    ['lowercase', toolPayload('bash', {}, main), 'silent'],
-    ['prefix', toolPayload('BashX', {}, main), 'silent'],
-    ['not-json', 'not json', 'silent'],
-    ['empty', '', 'silent'],
-    ['big', toolPayload('Write', { content: 'x'.repeat(2 * 1024 * 1024) }, main), 'deny'],
-  ];
-  for (const [id, input, expected] of rows) {
-    const r = runLauncher(sh, ['pre-tool-use'], { input, cwd: main, env });
-    assert.equal(r.error, undefined, `${id}: spawn error`);
-    assert.equal(r.status, 0, `${id}: ${r.stderr}`);
-    if (expected === 'deny') assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny', id);
-    else assert.equal(r.stdout, '', id);
-  }
+function fakeEnvNode(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, 'node');
+  fs.writeFileSync(f, '#!/bin/sh\nprintf \'%s\\n\' "off=\${CLAUDE_TWEAKS_NODE_OFF_PATH-unset}"\ncat >/dev/null\n');
+  fs.chmodSync(f, 0o755); // root-safe
+  return f;
 }
 
-perShell('hooks.sh: tool_name matching', (sh) => assertToolNameMatching(sh, noNodeEnv(tmp('hl-home-'))));
+perShell('hooks.sh AC4.1: the saved-path rung runs hooks.js with CLAUDE_TWEAKS_NODE_OFF_PATH=1', (sh) => {
+  const base = tmp('hl-offpath-saved-');
+  const home = path.join(base, 'home');
+  fs.mkdirSync(path.join(home, '.claude-tweaks'), { recursive: true });
+  const fake = fakeEnvNode(path.join(base, 'saved'));
+  fs.writeFileSync(path.join(home, '.claude-tweaks', 'node-path'), fake + '\n');
+  const r = runLauncher(sh, ['session-start'], { env: noNodeEnv(home) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'off=1\n');
+});
 
-perShell('hooks.sh AC7.1: no node: pre-tool-use is silent when the policy is absent or false', (sh) => {
-  const absent = gitRepo();
-  const off = gitRepo();
-  writePolicy(off, 'worktree-always: false\n');
-  const env = noNodeEnv(tmp('hl-home-'));
-  for (const cwd of [absent, off]) {
-    const r = runLauncher(sh, ['pre-tool-use'], { input: toolPayload('Bash', { command: 'echo hi' }, cwd), cwd, env });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout, '', cwd === absent ? 'policy absent' : 'policy false');
+perShell('hooks.sh AC4.1: the well-known-list rung runs hooks.js with CLAUDE_TWEAKS_NODE_OFF_PATH=1', (sh) => {
+  const base = tmp('hl-offpath-list-');
+  const fake = fakeEnvNode(path.join(base, 'listed'));
+  const r = runLauncher(sh, ['session-start'], { env: noNodeEnv(base, { CLAUDE_TWEAKS_NODE_CANDIDATES: fake }) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'off=1\n');
+});
+
+function pathRungEnv(base, extra = {}) {
+  const home = path.join(base, 'home');
+  fs.mkdirSync(path.join(home, '.claude-tweaks'), { recursive: true });
+  const saved = fakeEnvNode(path.join(base, 'saved'));
+  fs.writeFileSync(path.join(home, '.claude-tweaks', 'node-path'), saved + '\n');
+  const onPath = path.join(base, 'onpath');
+  fakeEnvNode(onPath);
+  const env = noNodeEnv(home, extra);
+  env.PATH = onPath + path.delimiter + env.PATH;
+  return env;
+}
+
+perShell('hooks.sh AC4.2: an inherited CLAUDE_TWEAKS_NODE_OFF_PATH=1 does not reach the PATH rung', (sh) => {
+  const r = runLauncher(sh, ['session-start'], { env: pathRungEnv(tmp('hl-offpath-inh-'), { CLAUDE_TWEAKS_NODE_OFF_PATH: '1' }) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'off=unset\n');
+});
+
+perShell('hooks.sh AC4.2 AC4.3: the PATH rung leaves CLAUDE_TWEAKS_NODE_OFF_PATH unset', (sh) => {
+  const r = runLauncher(sh, ['session-start'], { env: pathRungEnv(tmp('hl-offpath-path-')) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'off=unset\n');
+});
+
+test('hooks.sh AC6.1: hooks.sh defines no policy_verdict, main_root or tool_class', () => {
+  const text = readText(path.join(ROOT, 'plugin', 'bin', 'hooks.sh'));
+  for (const fn of ['policy_verdict', 'main_root', 'tool_class']) {
+    assert.ok(!new RegExp('\\b' + fn + '\\s*\\(\\)').test(text), 'hooks.sh still defines ' + fn + '()');
+    assert.ok(!new RegExp('\\bfunction\\s+' + fn + '\\b').test(text), 'hooks.sh still defines function ' + fn);
   }
 });
 
-// Q2 ruling: the policy root comes from the process cwd, never the payload's
-// `cwd`. Each row points the two at checkouts with opposite policies.
-perShell('hooks.sh: no node: the policy is read from the process cwd, not the payload cwd', (sh) => {
-  const { main } = policyOnMain();
-  const off = policyDir(null);
-  assert.equal(mainCheckoutRoot(off), null, 'precondition: the policy-off dir sits outside any repository');
-  const env = sharedNoNodeEnv();
-  for (const [id, cwd, payloadCwd, want] of [['process on, payload off', main, off, 'deny'], ['process off, payload on', off, main, 'silent']]) {
-    const r = runLauncher(sh, ['pre-tool-use'], { input: toolPayload('Bash', { command: 'echo hi' }, payloadCwd), cwd, env });
-    assert.equal(r.status, 0, `${id}: ${r.stderr}`);
-    if (want === 'deny') assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny', id);
-    else assert.equal(r.stdout, '', id);
+perShell('hooks.sh AC6.1 AC6.2: no node: user-prompt-submit and pre-tool-use are silent and exit 0', (sh) => {
+  const main = gitRepo();
+  writePolicy(main, 'worktree-always: true\n');
+  const env = noNodeEnv(tmp('hl-home-'));
+  const runs = [['user-prompt-submit', 'not json']];
+  for (const name of ['Bash', 'Edit', 'Write', 'NotebookEdit']) {
+    runs.push(['pre-tool-use', JSON.stringify({ tool_name: name, tool_input: {}, cwd: main })]);
+  }
+  for (const [event, input] of runs) {
+    const r = runLauncher(sh, [event], { input, cwd: main, env });
+    assert.equal(r.status, 0, event + ': ' + r.stderr);
+    assert.equal(r.stdout, '', event);
+    assert.equal(r.stderr, '', event);
   }
 });
 
-perShell('hooks.sh AC8.1: no node: the five other events are silent', (sh) => {
-  const { main } = policyOnMain();
+perShell('hooks.sh AC4.1: no node: session-start prints one warning object', (sh) => {
   const env = noNodeEnv(tmp('hl-home-'));
-  for (const event of ['session-end', 'pre-compact', 'post-tool-use', 'post-tool-use-failure', 'subagent-stop']) {
-    const r = runLauncher(sh, [event], { input: toolPayload('Bash', {}, main), cwd: main, env });
-    assert.equal(r.status, 0, `${event}: ${r.stderr}`);
+  const r = runLauncher(sh, ['session-start'], { input: 'not json', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim().split('\n').length, 1, 'one line');
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual(Object.keys(out), ['hookSpecificOutput']);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'SessionStart');
+  const ctx = out.hookSpecificOutput.additionalContext;
+  for (const phrase of ['restart Claude Code', 'no \x60node\x60 was found', 'Every claude-tweaks guard is off', 'the worktree-always guard', 'stop making repository edits']) {
+    assert.ok(ctx.includes(phrase), 'additionalContext lacks ' + JSON.stringify(phrase));
+  }
+  assert.ok(!ctx.includes('the launcher instead denies'), 'the launcher no longer denies');
+});
+
+perShell('hooks.sh AC8.1: no node: every event but session-start is silent', (sh) => {
+  const main = gitRepo();
+  const env = noNodeEnv(tmp('hl-home-'));
+  for (const event of ['user-prompt-submit', 'pre-tool-use', 'session-end', 'pre-compact', 'post-tool-use', 'post-tool-use-failure', 'subagent-stop']) {
+    const r = runLauncher(sh, [event], { input: JSON.stringify({ tool_name: 'Bash', tool_input: {}, cwd: main }), cwd: main, env });
+    assert.equal(r.status, 0, event + ': ' + r.stderr);
     assert.equal(r.stdout, '', event);
   }
 });
 
-const AC9_FIXTURES = [
-  ['AC9.1', 'worktree-always: true\n', 'on'],
-  ['AC9.2', 'worktree-always: true  # comment\n', 'on'],
-  ['AC9.3', 'worktree-always: false\n', 'off'],
-  ['AC9.4', 'worktree-always: true garbage\n', 'off'],
-  ['AC9.5', 'worktree-always: "true"\n', 'off'],
-  ['AC9.6', '  worktree-always: true\n', 'off'],
-  ['AC9.7', '# policy\r\nworktree-always: true\r\n', 'on'],
-  ['AC9.8', 'worktree-always: true\nworktree-always: false\n', 'off'],
-  ['AC9.9', 'worktree.always: true\n', 'on'],
-  ['AC9.10', 'worktree.always: true\nworktree-always: false\n', 'off'],
-  ['AC9.11', '', 'off'],
-  ['AC9.12', null, 'off'],
-];
-
-perShell('hooks.sh AC9: the shell policy check agrees with resolveWorktreeAlways', (sh) => {
-  assertPolicyParity(AC9_FIXTURES, LAUNCHER_ARG, [sh]);
-});
-
-// win32: the mutant leaves AC9.7 green there on every shell (measured in
-// windows-regression run 43647466952), so the CR never reaches the awk program
-// and the \r member cannot be discriminated. AC9.7's parity row itself still
-// runs and passes on win32.
-const WIN32_CR_GO_RED_SKIP = 'win32: dropping \\r leaves AC9.7 green (measured in windows-regression run 43647466952): the CR never reaches the awk program there; AC9.7 parity itself passes on win32';
-
-perShell('hooks.sh AC9 go-red: deleting \\r from the whitespace class flips AC9.7', (sh) => {
-  const copy = launcherCopy('ws = "([ \\t\\r\\f\\v]|', 'ws = "([ \\t\\f\\v]|');
-  assert.throws(() => assertPolicyParity(AC9_FIXTURES, copy, [sh]), /policy parity: AC9\.7 /);
-}, { skip: process.platform === 'win32' && WIN32_CR_GO_RED_SKIP });
-
-const EDGE_FIXTURES = [
-  ['E1', 'worktree-always: true\nworktree-always:\n', 'on'],
-  ['E2', 'worktree-always:\ttrue\n', 'on'],
-  ['E3', 'worktree-always:true\n', 'on'],
-  ['E4', 'worktree-always:\nworktree.always: true\n', 'on'],
-  ['E5', 'worktree-always-x: true\n', 'off'],
-  ['E6', 'worktree-always: true#x\n', 'on'],
-];
-
-perShell('hooks.sh: policy edge cases agree with resolveWorktreeAlways', (sh) => {
-  assertPolicyParity(EDGE_FIXTURES, LAUNCHER_ARG, [sh]);
-});
-
-const UNICODE_FIXTURES = [
-  ['U1', 'worktree-always:\u00a0true\n', 'on'],
-  ['U2', 'worktree-always: true\u00a0\n', 'on'],
-  ['U3', '\u00a0worktree-always: true\n', 'off'],
-  ['U4', '\ufeffworktree-always: true\n', 'off'],
-  ['U5', 'worktree-always: true\u3000\n', 'on'],
-  ['U6', 'worktree-always:\u2003true\n', 'on'],
-  ['U7', 'worktree-always: true\u2028\n', 'on'],
-  ['U8', 'worktree-always: true\u202f# c\n', 'on'],
-  ['U9', 'worktree-always: true\u205f\n', 'on'],
-  ['U10', 'worktree-always: true\u1680\n', 'on'],
-  ['U11', 'worktree-always: true\u200a\n', 'on'],
-  ['U12', 'worktree-always: true\u200b\n', 'off'],
-  ['U13', 'worktree-always: tru\u00e9\n', 'off'],
-  ['U14', 'worktree-always: true\u0085\n', 'off'],
-];
-
-perShell('hooks.sh: Unicode whitespace in policy.yml agrees with resolveWorktreeAlways', (sh) => {
-  assertPolicyParity(UNICODE_FIXTURES, LAUNCHER_ARG, [sh]);
-});
-
-// The fixtures must stay escapes: a raw invisible character normalized to an
-// ASCII space by an editor turns a Unicode row into a passing ASCII duplicate.
-function nonAsciiFixtureLines(text) {
-  const start = text.indexOf('const UNICODE_FIXTURES = [');
-  const end = text.indexOf('];', start);
-  if (start === -1 || end === -1) throw new Error('UNICODE_FIXTURES block not found');
-  const lines = text.slice(start, end).split('\n');
-  if (lines.length !== UNICODE_FIXTURES.length + 2) throw new Error(`UNICODE_FIXTURES block has ${lines.length} lines`);
-  return lines.filter((line) => [...line].some((c) => c.codePointAt(0) > 0x7e));
-}
-
-test('hooks.sh: the UNICODE_FIXTURES source lines are pure ASCII', () => {
-  assert.deepEqual(nonAsciiFixtureLines(readText(__filename)), []);
-});
-
-perShell('hooks.sh go-red: dropping NBSP from the whitespace class flips U1', (sh) => {
-  const copy = launcherCopy('\\302\\240|', '');
-  assert.throws(() => assertPolicyParity(UNICODE_FIXTURES, copy, [sh]), /policy parity: U1 /);
-});
-
-// The no-node policy and tool_name decisions run on whichever awk PATH
-// resolves: BWK awk on macOS, mawk on Debian and Ubuntu, gawk on Fedora and
-// Arch, and gawk shipped as `awk` in Git Bash. Each variant found on PATH gets
-// a temp dir holding only an `awk` link to it, first on noNodeEnv's PATH, and
-// runs under the default shell; a variant missing from PATH skips by name.
-const AWKS = ['awk', 'mawk', 'gawk'].map((name) => ({ name, file: findOnPath(name) }));
-const awkEnvs = new Map();
-function awkEnv(awk) {
-  if (awkEnvs.has(awk.name)) return awkEnvs.get(awk.name);
-  const dir = tmp(`hl-awk-${awk.name}-`);
-  const link = path.join(dir, path.extname(awk.file) === '.exe' ? 'awk.exe' : 'awk');
-  try {
-    fs.symlinkSync(awk.file, link);
-  } catch (err) {
-    if (err.code !== 'EPERM') throw err;
-    fs.copyFileSync(awk.file, link); // win32 without the symlink privilege
-  }
-  const env = noNodeEnv(tmp('hl-awk-home-'), {}, { awkDir: dir });
-  const probe = spawnSync(SHELLS[0].file, ['-c', 'command -v awk'], { env, encoding: 'utf8', windowsHide: true });
-  assert.equal(probe.status, 0, `awkEnv(${awk.name}): command -v awk failed: ${probe.stderr}`);
-  // MSYS prints a POSIX spelling of the Windows path, so only POSIX compares it.
-  if (process.platform !== 'win32') assert.equal(probe.stdout.trim(), link, `awkEnv(${awk.name}): the linked awk is first on PATH`);
-  awkEnvs.set(awk.name, env);
-  return env;
-}
-
-function perAwk(title, fn) {
-  for (const awk of AWKS) {
-    test(`${title} [sh, awk=${awk.name}]`, { skip: !awk.file && `${awk.name} not on PATH` }, () => fn(SHELLS[0], awkEnv(awk)));
-  }
-}
-
-perAwk('hooks.sh AC9: the shell policy check agrees with resolveWorktreeAlways', (sh, env) => {
-  assertPolicyParity(AC9_FIXTURES, LAUNCHER_ARG, [sh], env);
-});
-
-perAwk('hooks.sh: policy edge cases agree with resolveWorktreeAlways', (sh, env) => {
-  assertPolicyParity(EDGE_FIXTURES, LAUNCHER_ARG, [sh], env);
-});
-
-perAwk('hooks.sh: Unicode whitespace in policy.yml agrees with resolveWorktreeAlways', (sh, env) => {
-  assertPolicyParity(UNICODE_FIXTURES, LAUNCHER_ARG, [sh], env);
-});
-
-perAwk('hooks.sh: tool_name matching', assertToolNameMatching);
-
-function rootVerdict(dir) {
-  return resolveWorktreeAlways(mainCheckoutRoot(dir) || dir).on ? 'on' : 'off';
-}
-
-function gitdirOf(wt) {
-  return /^gitdir:\s*(.+?)\s*$/m.exec(readText(path.join(wt, '.git')))[1];
-}
-
-function rewriteInPlace(file, text) {
-  const fd = fs.openSync(file, 'r+');
-  try {
-    fs.ftruncateSync(fd, 0);
-    fs.writeSync(fd, text, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-let rootFixtures = null;
-function rootParityFixtures() {
-  if (rootFixtures) return rootFixtures;
-  const main = gitRepo();
-  writePolicy(main, 'worktree-always: true\n');
-  const mainSub = path.join(main, 'a', 'b');
-  fs.mkdirSync(mainSub, { recursive: true });
-  const wt = linkedWorktreeOf(main);
-  const wtSub = path.join(wt, 'x', 'y');
-  fs.mkdirSync(wtSub, { recursive: true });
-  const harness = harnessWorktreeOf(main);
-  const plain = policyDir('worktree-always: true\n');
-  assert.equal(mainCheckoutRoot(plain), null, 'precondition: R6 sits outside any repository');
-  const plainSub = path.join(plain, 'sub');
-  fs.mkdirSync(plainSub);
-  const offMain = gitRepo();
-  writePolicy(offMain, 'worktree-always: false\n');
-  const offWt = linkedWorktreeOf(offMain);
-  writePolicy(offWt, 'worktree-always: true\n');
-  const rel = linkedWorktreeOf(main);
-  rewriteInPlace(path.join(rel, '.git'), `gitdir: ${path.relative(rel, gitdirOf(rel)).split(path.sep).join('/')}\n`);
-  const crlf = linkedWorktreeOf(main);
-  rewriteInPlace(path.join(crlf, '.git'), `gitdir: ${gitdirOf(crlf)}\r\n`);
-  const second = linkedWorktreeOf(main);
-  rewriteInPlace(path.join(second, '.git'), `# note\ngitdir: ${gitdirOf(second)}\n`);
-  const link = path.join(tmp('hl-link-'), 'link');
-  fs.symlinkSync(wtSub, link, 'junction');
-  rootFixtures = {
-    main,
-    rows: [
-      ['R1', main, 'on'],
-      ['R2', mainSub, 'on'],
-      ['R3', wt, 'on'],
-      ['R4', wtSub, 'on'],
-      ['R5', harness, 'on'],
-      ['R6', plain, 'on'],
-      ['R7', plainSub, 'off'],
-      ['R8', offWt, 'off'],
-      ['R9', rel, 'on'],
-      ['R10', crlf, 'on'],
-      ['R11', second, 'on'],
-      ['R13', link, 'on', fs.realpathSync(link)],
-    ],
-  };
-  return rootFixtures;
-}
-
-perShell('hooks.sh: the policy is read from mainCheckoutRoot(cwd) || cwd', (sh) => {
-  for (const [id, cwd, expected, oracleDir = cwd] of rootParityFixtures().rows) {
-    const oracle = rootVerdict(oracleDir);
-    assert.equal(oracle, expected, `${id}: oracle`);
-    assert.equal(verdictOf(sh, cwd), oracle, `${id}: shell`);
-  }
-});
-
-// R12b is a harness worktree inside the policy-on main: only there does a
-// walk that steps past the unreadable .git reach a repo (main), so only R12b
-// tells "unresolved" from "keep walking".
-perShell('hooks.sh: an unreadable worktree .git falls back to the worktree (R12)', (sh) => {
-  const { main } = rootParityFixtures();
-  for (const [id, wt] of [['R12', linkedWorktreeOf(main)], ['R12b', harnessWorktreeOf(main)]]) {
-    const gitFile = path.join(wt, '.git');
-    fs.chmodSync(gitFile, 0o000);
-    try {
-      const oracle = rootVerdict(wt);
-      assert.equal(oracle, 'off', `${id}: oracle`);
-      assert.equal(verdictOf(sh, wt), oracle, `${id}: shell`);
-    } finally {
-      fs.chmodSync(gitFile, 0o644);
-    }
-  }
-}, chmodDenialSkip('root reads a mode-000 file'));
-
-// main_root stops at a directory it cannot search: walking past A would reach
-// the policy-on main above it and deny. Two rows: the cwd B under A, and the
-// cwd A itself. The cd and chmod run inside sh -c, since spawnSync's own chdir
-// into B fails once A is unsearchable. The walk is reached only where a fresh
-// shell's `pwd -P` still answers under the unsearchable A: Linux (getcwd is a
-// syscall) answers for both rows; macOS getcwd fails for both, so there the
-// test still checks the verdict and then skips by name.
-perShell('hooks.sh: an unsearchable directory above the cwd falls back to the cwd', (sh, t) => {
-  const main = gitRepo();
-  writePolicy(main, 'worktree-always: true\n');
-  const a = path.join(main, 'locked');
-  const b = path.join(a, 'b');
-  fs.mkdirSync(b, { recursive: true });
-  const env = noNodeEnv(tmp('hl-home-'), { PATH: pathWithOnly(['sh', 'cat', 'awk', 'chmod'], { exclude: ['node'] }) });
-  const pwdAnswers = (cwd) => {
-    try {
-      // A fresh process, as the launcher is: a shell that did the cd itself can
-      // answer pwd -P from its own record of the path where getcwd fails.
-      const p = spawnSync(sh.file, ['-c', 'cd "$1" || exit 9; chmod 0600 "$2"; exec "$3" -c "pwd -P"', 'hooks-sh-test', cwd, a, sh.file], {
-        cwd: os.tmpdir(), env, encoding: 'utf8', windowsHide: true,
-      });
-      return p.status === 0 && p.stdout.trim() !== '';
-    } finally {
-      fs.chmodSync(a, 0o755);
-    }
-  };
-  let reached = 0;
-  for (const [id, cwd] of [['cwd under A', b], ['cwd is A', a]]) {
-    if (pwdAnswers(cwd)) reached += 1;
-    let r;
-    let oracle;
-    try {
-      r = spawnSync(sh.file, ['-c', 'cd "$1" || exit 9; chmod 0600 "$2"; exec "$3" "$4" pre-tool-use', 'hooks-sh-test', cwd, a, sh.file, LAUNCHER_ARG], {
-        input: toolPayload('Bash', { command: 'echo hi' }, cwd), cwd: os.tmpdir(), env, encoding: 'utf8', windowsHide: true,
-      });
-      assert.equal(mainCheckoutRoot(cwd), null, `${id}: oracle: mainCheckoutRoot is unresolved while A is unsearchable`);
-      oracle = resolveWorktreeAlways(cwd).on ? 'on' : 'off';
-    } finally {
-      fs.chmodSync(a, 0o755);
-    }
-    assert.equal(r.status, 0, `${id}: status=${r.status} stderr=${r.stderr}`);
-    assert.equal(oracle, 'off', `${id}: oracle: the cwd fallback has no policy`);
-    assert.equal(r.stdout, '', `${id}: shell: off (silent)`);
-  }
-  if (reached === 0) t.skip(`${sh.name}: pwd -P fails under an unsearchable directory here (macOS getcwd), so the root walk is never reached`);
-}, chmodDenialSkip('root searches a mode-0600 directory'));
-
-const HOOKS_JSON_ROWS = [
-  ['SessionStart', null, 'session-start'],
-  ['UserPromptSubmit', null, 'user-prompt-submit'],
-  ['SessionEnd', null, 'session-end'],
-  ['PreCompact', null, 'pre-compact'],
+// Event/matcher pairs, in file order: pinned before and after the exec-form flip
+// so a dropped or reordered matcher still fails.
+const HOOKS_JSON_MATCHERS = [
+  ['SessionStart', null],
+  ['UserPromptSubmit', null],
+  ['SessionEnd', null],
+  ['PreCompact', null],
   ...['Bash', 'Edit', 'Write', 'NotebookEdit', 'ExitWorktree', 'AskUserQuestion', 'Agent', 'Task']
-    .map((m) => ['PreToolUse', m, 'pre-tool-use']),
+    .map((m) => ['PreToolUse', m]),
   ...['Bash', 'Write', 'Skill', 'AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
-    .map((m) => ['PostToolUse', m, 'post-tool-use']),
-  ['PostToolUseFailure', 'Bash', 'post-tool-use-failure'],
-  ['SubagentStop', null, 'subagent-stop'],
-].map(([event, matcher, verb]) => [event, matcher, `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verb}`, ['command', 'type']]);
+    .map((m) => ['PostToolUse', m]),
+  ['PostToolUseFailure', 'Bash'],
+  ['SubagentStop', null],
+];
 
-test('hooks.sh AC1.1: every hooks.json registration is the launcher form with its old event verb', () => {
-  const json = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin', 'hooks', 'hooks.json'), 'utf8'));
-  const rows = [];
+// Only these events keep the sh launcher; every other event, future ones included, is exec form.
+const SESSION_EVENTS = ['SessionStart', 'SessionEnd', 'PreCompact'];
+const verbOf = (event) => event.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+
+const expectedHook = (event) => (SESSION_EVENTS.includes(event)
+  ? { type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verbOf(event)}` }
+  : { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', verbOf(event)] });
+
+function assertRegistrationForm(json) {
   for (const [event, groups] of Object.entries(json.hooks)) {
     for (const group of groups) {
       assert.equal(group.hooks.length, 1, `${event}/${group.matcher}: one hook per group`);
-      const [hook] = group.hooks;
-      rows.push([event, group.matcher === undefined ? null : group.matcher, hook.command, Object.keys(hook).sort()]);
+      assert.deepEqual(group.hooks[0], expectedHook(event), `${event}/${group.matcher}`);
     }
   }
-  assert.deepEqual(rows, HOOKS_JSON_ROWS);
+}
+
+const readHooksJson = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin', 'hooks', 'hooks.json'), 'utf8'));
+
+test('AC1.1 AC1.2 AC1.3: hooks.json registration form is keyed by event', () => {
+  const json = readHooksJson();
+  const pairs = [];
+  for (const [event, groups] of Object.entries(json.hooks)) {
+    for (const group of groups) pairs.push([event, group.matcher === undefined ? null : group.matcher]);
+  }
+  assert.deepEqual(pairs, HOOKS_JSON_MATCHERS);
+  assertRegistrationForm(json);
+});
+
+test('AC1.4: turning one per-call registration back to shell form fails the form check', () => {
+  const json = readHooksJson();
+  json.hooks.PreToolUse[0].hooks[0] = { type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" pre-tool-use' };
+  assert.throws(() => assertRegistrationForm(json), assert.AssertionError);
+});
+
+test('AC1: an event outside the three session events is held to exec form', () => {
+  assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', 'permission-denied'] }] }] } });
+  assert.throws(() => assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" permission-denied' }] }] } }), assert.AssertionError);
 });
 
 // AC10.1: session-start saves process.execPath where the launcher's second
@@ -879,31 +566,33 @@ perShell('hooks.sh AC3.1 round trip: the path session-start saves is the one the
   assert.equal(r.status, 0, r.stderr);
   const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   assert.ok(ctx.includes(INTERACTION_STYLE_DIRECTIVE));
-  assert.ok(!ctx.includes('restart Claude Code'));
+  assert.ok(!ctx.includes('hooks cannot run in this session'));
+  assert.ok(ctx.includes(NODE_OFF_PATH_WARNING));
 });
 
-// #5392 Task 5: docs/hooks.md's Node launcher bullet and its sub-bullets.
+// #5392 Task 5 / #6700 Task 5: docs/hooks.md's Node launcher bullet and its sub-bullets.
 const { missingFactsOf, assertEachPatternGoesRed } = require('./helpers/conformance-asserts');
 
 const LAUNCHER_DOC_PATTERNS = [
-  [/`sh "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.sh" <event>`/, 'registration form'],
+  [/`sh "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.sh" <event>` for `session-start`, `session-end` and `pre-compact` only/, 'launcher registration scope'],
+  [/`"command": "node"` with `"args": \["\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.js", "<event>"\]` \(exec form\)/, 'exec-form registration'],
   [/`exec`s it on `hooks\.js <event>` with stdin passed through/, 'exec pass-through'],
   [/`command -v node`; the path saved in `~\/\.claude-tweaks\/node-path`/, 'resolution order'],
   [/`lts\/\*`, `node` or a partial version such as `22` is skipped/, 'nvm literal only'],
   [/replaced by `CLAUDE_TWEAKS_NODE_CANDIDATES`/, 'test seam'],
   [/writes `process\.execPath` to `~\/\.claude-tweaks\/node-path`/, 'saved path'],
-  [/reads stdin to EOF, always exits 0, and prints only fixed JSON literals/, 'no-node invariant'],
-  [/`session-start` and `user-prompt-submit` print one `hookSpecificOutput\.additionalContext`/, 'warn events'],
-  [/`pre-tool-use` prints a `permissionDecision: "deny"`/, 'deny event'],
-  [/The deny covers Bash, Edit, Write and NotebookEdit only, matched on the payload's `tool_name`/, 'deny tool scope'],
-  [/AskUserQuestion, Agent, Task and ExitWorktree get nothing/, 'silent tools'],
-  [/never parses `cwd` out of the stdin JSON/, 'process cwd'],
-  [/The accepted risk: after a `cd` into a different repository/, 'accepted cwd risk'],
+  [/exports `CLAUDE_TWEAKS_NODE_OFF_PATH=1` into that exec only/, 'off-PATH export'],
+  [/`session-start` adds one `additionalContext` warning/, 'off-PATH warning'],
+  [/reads stdin to EOF, always exits 0, and prints only a fixed JSON literal/, 'no-node invariant'],
+  [/`session-start` prints one `hookSpecificOutput\.additionalContext`/, 'warn event'],
   [/A hit that cannot run `hooks\.js`/, 'unrunnable hit'],
-  [/`session-end`, `pre-compact`, `post-tool-use`, `post-tool-use-failure` and `subagent-stop` print nothing/, 'silent events'],
+  [/Every other event prints nothing/, 'silent events'],
+  [/Git Bash is needed only for the three session events/, 'Windows session-only'],
   [/"`sh -c` on macOS and Linux, Git Bash on Windows, or PowerShell when Git Bash isn't installed"/, 'Windows shells'],
   [/code\.claude\.com\/docs\/en\/hooks\.md, "Exec form and shell form"/, 'Windows source'],
-  [/Under the PowerShell fallback there is no `sh`/, 'PowerShell consequence'],
+  [/Claude Code 2\.1\.139 is the minimum/, 'minimum version'],
+  [/On 2\.1\.138 the `args` field is ignored/, 'pre-args behavior'],
+  [/Source: `docs\/reference\/exec-form-hooks-probe\.md`/, 'probe source'],
 ];
 
 function launcherBulletOf(text) {
@@ -921,7 +610,7 @@ const assertLauncherFacts = (slice) => {
   assert.deepEqual(missing, [], `missing facts: ${missing.join(', ')}`);
 };
 
-test('hooks.sh AC11.1 + AC12.1: docs/hooks.md documents the launcher, the saved path, the no-node behavior per event and Windows', () => {
+test('hooks.sh AC3.1 AC11.1: docs/hooks.md documents the launcher, the exec-form events, the off-PATH warning and Windows', () => {
   const slice = launcherBulletOf(readText(HOOKS_DOC));
   assertLauncherFacts(slice);
   assertEachPatternGoesRed(slice, LAUNCHER_DOC_PATTERNS, missingFactsOf(LAUNCHER_DOC_PATTERNS));
@@ -936,4 +625,10 @@ test('hooks.sh AC11.1 move-out control: the Windows sentence counts only inside 
   const moved = lines.join('\n') + '\n' + windowsLine;
   assert.notEqual(moved, text);
   assert.throws(() => assertLauncherFacts(launcherBulletOf(moved)), /Windows shells/);
+});
+
+test('hooks.sh AC3.2: README\'s Dependencies table states the minimum Claude Code version', () => {
+  const rows = readText(path.join(ROOT, 'README.md')).split('\n').filter((l) => /^\|\s*Claude Code\b/.test(l));
+  assert.ok(rows.length > 0, 'README Dependencies table has no Claude Code row');
+  assert.ok(rows.some((r) => /^\|\s*Claude Code 2\.1\.139\+\s*\|/.test(r)), 'Claude Code row\'s first cell does not state 2.1.139+ as the minimum');
 });
