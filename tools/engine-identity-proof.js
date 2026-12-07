@@ -15,7 +15,9 @@
 // branches (`engine-identity-proof/{stamp}-red`, with the fail file the scratch workflow fails on, and `-green`) with a pull request
 // each, the scratch workflow's run and job and the failing job's output, the permission of the engine's own account and of a
 // person, the rules of the default branch, and a squash merge whose pull request closes the proof's issue; the last group makes
-// every other call of the table. The `engine-settings` label the proof creates stays on the repository (creation is idempotent and no call deletes a label). Each group prints `{ok}/{made} ok`, or the call that failed and what GitHub said it needs.
+// every other call of the table. The `engine-settings` label the proof creates stays on the repository (creation is
+// idempotent and no call deletes a label). Each group prints `{ok}/{made} ok`, or the call that failed and what GitHub
+// said it needs.
 // The calls are observed through the client's `onCall`, so a call of the table the proof did not make is a failure of the proof.
 // The scratch repository carries one workflow, `.github/workflows/engine-scratch.yml`: a job `scratch` that fails when the file
 // `engine-scratch-fail` exists, so the red branch's run gives the failing job whose output the proof reads.
