@@ -10,9 +10,10 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { MAX_AGE_MS } = require(path.join(LIB, 'engine', 'allowance'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked } = require('./accept-fixture');
+const { accepted, watchCp, turned, PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked } = require('./accept-fixture');
 
 // ---- take-out <note> ----
 
@@ -236,7 +237,7 @@ test('a kill at the revert push redoes the revert and pushes once; a branch some
     return w.exec(file, args, o);
   };
   await runOut(w, { deps: { exec } });
-  assert.strictEqual(kills, 1);
+  assert.strictEqual(kills, 1, 'the kill happened');
   assert.strictEqual(w.cp().takeOut.step, 'pushing', 'the intent is recorded before the push');
   assert.strictEqual(w.remoteBranch('revert/7-1'), null);
   // someone else's commit on revert/7-1: never opened or merged
@@ -379,7 +380,7 @@ test('a kill between the second question\'s post and its move posts no second qu
   const first = await runOut(w, { ctx: { github: { ...w.github, api } } });
   // the kill is a throw the step machine does not know: the run ends faulted, before the move
   assert.deepStrictEqual([first.end, first.reason], ['faulted', 'error'], JSON.stringify(first));
-  assert.strictEqual(kills, 1);
+  assert.strictEqual(kills, 1, 'the kill happened');
   assert.strictEqual(againQuestions(w).length, 1);
   assert.strictEqual(w.cp().asked, 1, 'killed before the move');
   w.pid = 5252;
@@ -745,4 +746,156 @@ test('AC14.3: at count 2 the next Accept question offers accept and take-out wit
   await run(w);
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]),
     ['This item was changed once after its merge. A further change is a new item. This question takes: /answer accept, /answer take-out <note>.']);
+});
+
+// ---- a take-out in the window after an acceptance (#6810) ----
+
+const pushingGate = (step) => (s, cp) => (cp.takeOut && cp.takeOut.step === step ? { end: 'stopped-here' } : null);
+const isApprovedOff = (x) => x.method === 'DELETE' && x.path.endsWith(`/labels/${encodeURIComponent(LABELS.ACCEPT_APPROVED)}`);
+const isQuestionPost = (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && String(x.fields.body || '').includes('q2 -->');
+const WINDOW_TAKE_OUT = '/answer take-out it broke the empty list';
+
+test('AC7.1: a window take-out takes accept:approved off before the write that records takeOut, and that write clears verdict and afterAccept', async (t) => {
+  const { w } = await accepted(t);
+  const snaps = watchCp(t, w);
+  answer(w, WINDOW_TAKE_OUT);
+  assert.strictEqual((await runOut(w, { deps: { beforeStep: pushingGate('pushing') } })).end, 'stopped-here');
+  assert.ok(snaps[0].labels.includes(LABELS.ACCEPT_APPROVED), 'the label was on before');
+  const recorded = turned(snaps, (cp) => cp.takeOut && cp.takeOut.step === 'pushing');
+  assert.strictEqual(recorded.length, 1);
+  assert.ok(!recorded[0].labels.includes(LABELS.ACCEPT_APPROVED), 'the label is off when takeOut is recorded');
+  assert.ok(w.writes.some(isApprovedOff));
+  assert.deepStrictEqual([recorded[0].cp.verdict, recorded[0].cp.afterAccept], [null, null]);
+});
+
+test('AC7.2: later passes go on from takeOut.step: a revert pull request of its own, its CI run, its merge', async (t) => {
+  const { w } = await accepted(t);
+  answer(w, WINDOW_TAKE_OUT);
+  const steps = [];
+  for (const step of ['pushing', 'opened', 'ci-green']) {
+    assert.strictEqual((await runOut(w, { deps: { beforeStep: pushingGate(step) } })).end, 'stopped-here', step);
+    steps.push(w.cp().takeOut.step);
+  }
+  assert.deepStrictEqual(steps, ['pushing', 'opened', 'ci-green']);
+  assert.strictEqual((await runOut(w)).end, 'stopped');
+  assert.deepStrictEqual(takeOutCounts(w), ONCE);
+  assert.strictEqual(w.pulls.get([...w.pulls.values()].find((p) => p.head === 'revert/7-1').number).merged, true);
+});
+
+test('AC7.3: a window take-out starts no worker and ends as today\'s take-out ends', async (t) => {
+  const { w, sha7 } = await accepted(t);
+  answer(w, WINDOW_TAKE_OUT);
+  const launches = w.launches.length;
+  const r = await runOut(w);
+  const revertPr = [...w.pulls.values()].find((p) => p.head === 'revert/7-1');
+  assert.strictEqual(w.launches.length, launches, 'the launcher is never called');
+  assert.deepStrictEqual(r, { end: 'stopped', reason: 'take-out', text: `taken out: the revert of ${sha7} merged as ${revertPr.mergeCommit.slice(0, 7)}`, taken: true });
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.deepStrictEqual(stoppeds(w).map((e) => [e.station, e.step, e.reason]), [['accept', 'ask', 'take-out']]);
+});
+
+test('AC16.3: a window take-out gives the same writes, replies and end for either acceptance', async (t) => {
+  const seen = [];
+  for (const by of ['maintainer', 'clean-accepts']) {
+    const { w } = await accepted(t, { by });
+    answer(w, WINDOW_TAKE_OUT);
+    const r = await runOut(w);
+    seen.push({ end: [r.end, r.reason, r.taken], counts: takeOutCounts(w), writes: w.writes.map((x) => [x.method, x.path]), closing: closings(w).map((c) => c.body.split('\n').slice(1)) });
+  }
+  assert.deepStrictEqual(seen[1], seen[0]);
+  assert.deepStrictEqual(seen[0].counts, ONCE);
+});
+
+test('AC19.1: a kill before the write that records takeOut leaves the window open, with accept:approved already off', async (t) => {
+  const { w } = await accepted(t);
+  answer(w, WINDOW_TAKE_OUT);
+  const real = checkpoint.writeCheckpoint;
+  let kills = 0;
+  t.mock.method(checkpoint, 'writeCheckpoint', (item, cp, now) => {
+    if (cp.takeOut && cp.takeOut.step === 'pushing' && kills++ === 0) throw new Error('killed before the takeOut write');
+    return real(item, cp, now);
+  });
+  await runOut(w).catch(() => null);
+  assert.strictEqual(kills, 1, 'the kill happened');
+  assert.strictEqual(w.cp().verdict, 'accept');
+  assert.ok(w.cp().afterAccept);
+  assert.strictEqual(w.cp().takeOut ?? null, null);
+  assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_APPROVED));
+});
+
+test('AC19.2: nothing was pushed or opened by the killed pass', async (t) => {
+  const { w } = await accepted(t);
+  answer(w, WINDOW_TAKE_OUT);
+  const real = checkpoint.writeCheckpoint;
+  let kills = 0;
+  t.mock.method(checkpoint, 'writeCheckpoint', (item, cp, now) => {
+    if (cp.takeOut && cp.takeOut.step === 'pushing' && kills++ === 0) throw new Error('killed before the takeOut write');
+    return real(item, cp, now);
+  });
+  await runOut(w).catch(() => null);
+  assert.strictEqual(kills, 1, 'the kill happened');
+  assert.deepStrictEqual([revertPushes(w).length, w.writes.filter(isPullOpen).length, closings(w).length], [0, 0, 0]);
+});
+
+test('AC19.3: the next pass reads the same comment again and cuts the revert once; verdict and afterAccept are cleared only by the write that records takeOut', async (t) => {
+  const { w } = await accepted(t);
+  answer(w, WINDOW_TAKE_OUT);
+  const real = checkpoint.writeCheckpoint;
+  let kills = 0;
+  const kill = t.mock.method(checkpoint, 'writeCheckpoint', (item, cp, now) => {
+    if (cp.takeOut && cp.takeOut.step === 'pushing' && kills++ === 0) throw new Error('killed before the takeOut write');
+    return real(item, cp, now);
+  });
+  await runOut(w).catch(() => null);
+  assert.strictEqual(kills, 1, 'the kill happened');
+  kill.mock.restore();
+  const snaps = watchCp(t, w);
+  assert.strictEqual((await runOut(w)).end, 'stopped');
+  assert.deepStrictEqual(takeOutCounts(w), ONCE);
+  const recorded = turned(snaps, (cp) => cp.takeOut && cp.takeOut.step === 'pushing');
+  assert.strictEqual(recorded.length, 1);
+  assert.deepStrictEqual([recorded[0].cp.verdict, recorded[0].cp.afterAccept], [null, null]);
+  assert.strictEqual(snaps[0].cp.verdict, 'accept', 'untouched until that write');
+  assert.strictEqual(turned(snaps, (cp) => cp.verdict === null)[0].cp.takeOut.step, 'pushing');
+});
+
+test('AC20.1: a window take-out whose revert conflicts asks once more, and the same move clears verdict and afterAccept', async (t) => {
+  const { w } = await accepted(t);
+  trunkMovesOn(w);
+  const c = answer(w, WINDOW_TAKE_OUT);
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  const [q, ...extra] = againQuestions(w);
+  assert.strictEqual(extra.length, 0);
+  assert.strictEqual(q.body.split('\n')[0], 'The merge of #7 can no longer be taken out cleanly: #19 changed the same lines since.');
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.question.offers, ['change', 'accept']);
+  assert.deepStrictEqual([cp.verdict, cp.afterAccept, cp.takeOut], [null, null, null]);
+  assert.strictEqual(cp.lastAnswer, c.id);
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false);
+});
+
+test('AC20.2: accept:approved is already off before the second question is posted', async (t) => {
+  const { w } = await accepted(t);
+  trunkMovesOn(w);
+  answer(w, WINDOW_TAKE_OUT);
+  await runOut(w);
+  const off = w.writes.findIndex(isApprovedOff);
+  const post = w.writes.findIndex(isQuestionPost);
+  assert.ok(off >= 0 && post > off, `label off (${off}) before the question (${post})`);
+  assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_APPROVED));
+});
+
+test('AC20.3: a window take-out of a change main no longer carries asks once more the same way', async (t) => {
+  const { w, mergeCommit } = await accepted(t);
+  w.sh(w.seed, 'revert', '--no-edit', mergeCommit);
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  answer(w, WINDOW_TAKE_OUT);
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  assert.strictEqual(againQuestions(w)[0].body.split('\n')[0], 'The merge of #7 cannot be taken out: main no longer carries this change, so a revert would change nothing.');
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.verdict, cp.afterAccept, cp.takeOut], [null, null, null]);
+  assert.deepStrictEqual(cp.question.offers, ['change', 'accept']);
+  assert.ok(w.writes.findIndex(isApprovedOff) < w.writes.findIndex(isQuestionPost));
 });

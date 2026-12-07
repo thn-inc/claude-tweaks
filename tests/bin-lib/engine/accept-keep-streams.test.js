@@ -9,7 +9,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { run, asked } = require('./accept-fixture');
+const { run, asked, accepted, untilOf } = require('./accept-fixture');
 
 const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
 const streamsIn = (dir) => new Map(fs.readdirSync(dir).filter((n) => BUILD_STREAM.test(n)).map((n) => [n, fs.readFileSync(path.join(dir, n))]));
@@ -81,4 +81,20 @@ test('AC3.1: a copy that fails at Accept prints one line, still removes the fold
   assert.deepStrictEqual(await run(w), ENDED);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.strictEqual(w.lines.filter((l) => l.includes('could not be kept')).length, 1, w.lines.join('\n'));
+});
+
+test('AC10.8: the closing pass of an accepted item with nothing carried out keeps the Build streams byte for byte and removes the folder', async (t) => {
+  const { w } = await accepted(t);
+  const source = streamsIn(path.join(w.itemDir, 'workers'));
+  assert.ok(source.size > 0, 'the fake world\'s Build wrote at least one stream');
+  const folder = keptFolder(w);
+  const END = { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' };
+  assert.deepStrictEqual(await run(w), END);
+  assert.ok(fs.existsSync(w.itemDir), 'a window pass keeps the folder');
+  w.now = untilOf(w);
+  assert.deepStrictEqual(await run(w), END);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  const kept = streamsIn(folder);
+  assert.deepStrictEqual([...kept.keys()].sort(), [...source.keys()].sort());
+  for (const [name, bytes] of source) assert.ok(kept.get(name).equals(bytes), name);
 });

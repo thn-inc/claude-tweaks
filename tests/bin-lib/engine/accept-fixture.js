@@ -93,7 +93,45 @@ async function takeOutAt(t, step, opts = {}) {
   return { w, pr: [...w.pulls.values()].find((p) => p.head === 'revert/7-1'), takeOut: w.cp().takeOut };
 }
 
+// The window after an acceptance (#6810): the question asked, `/answer accept` carried out, the writes so far forgotten.
+// `changed` is the item's count of changes after its merge, `by` who the acceptance's decided event says gave it.
+async function accepted(t, { changed = 0, by = 'maintainer' } = {}) {
+  const got = await asked(t);
+  if (changed) writeCp(got.w, { changedAfterMerge: changed });
+  answer(got.w, '/answer accept');
+  await run(got.w);
+  assert.strictEqual(got.w.cp().verdict, 'accept');
+  if (by !== 'maintainer') {
+    const file = path.join(got.w.dir, 'events.jsonl');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    for (const e of lines) if (e.kind === 'decided' && e.decision === 'accept') e.by = by;
+    fs.writeFileSync(file, `${lines.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  }
+  got.w.writes.length = 0;
+  got.w.pushes.length = 0;
+  return got;
+}
+const untilOf = (w) => Date.parse(w.cp().afterAccept.until);
+// Every checkpoint write after this call, as the checkpoint on disk and the issue's labels at that moment, oldest first
+// (the first entry is the state now).
+function watchCp(t, w) {
+  const snaps = [{ cp: w.cp(), labels: [...w.issues.get(7).labels] }];
+  for (const name of ['move', 'writeCheckpoint']) {
+    const real = checkpoint[name];
+    t.mock.method(checkpoint, name, (...args) => {
+      const labels = [...w.issues.get(7).labels];
+      const out = real(...args);
+      snaps.push({ cp: w.cp(), labels });
+      return out;
+    });
+  }
+  return snaps;
+}
+// The snapshots where `pred(cp)` turned true: the writes that made it so.
+const turned = (snaps, pred) => snaps.filter((x, i) => pred(x.cp) && (i === 0 || !pred(snaps[i - 1].cp)));
+
 module.exports = {
+  accepted, untilOf, watchCp, turned,
   edit, atAccept, writeCp, run, answer, toAccept, asked,
   PR, MARK, helds, decideds, replies, SUPERSEDED, toBuild, runOn, isClaimWrite, isReopen, isRevertDelete,
   runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt,
