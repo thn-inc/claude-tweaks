@@ -448,7 +448,7 @@ test('AC8.1 and AC8.2: two open issues with the label: the lower is used, nothin
   w.issues.push(setIssue(12));
   s.run();
   assert.strictEqual(s.lines.length, 2, 'a changed text is said again');
-  assert.ok(s.lines[1].includes('#9, #12 also carry'));
+  assert.ok(s.lines[1].endsWith('#9, #12 also carry engine-settings and are not read'), s.lines[1]);
 });
 
 test('AC23.1: an issue not opened by the engine says so, once, and is still the lowest one used', (t) => {
@@ -631,8 +631,9 @@ test('AC11.3: a kill after the append and before the pending is cleared repeats 
   const { key, at, account, order, v, ...bare } = event;
   done.repos[SLUG] = { issue: 7, taken: {}, pending: [{ key, event: bare }] };
   fs.writeFileSync(file, JSON.stringify(done));
-  s.run();
+  const again = s.run();
   assert.strictEqual(s.decided().length, 1);
+  assert.strictEqual(again.published, 0, 'a duplicate the log already holds is not counted');
 });
 
 test('AC11.4: a changed issue number appends the old issue\'s pending events first, then starts taken empty', (t) => {
@@ -689,4 +690,36 @@ test('a commenter whose permission cannot be read stops the upkeep with nothing 
   const r = s.run();
   assert.ok(r.failure);
   assert.deepStrictEqual(w.writes, []);
+});
+
+test('M5: a change back to an earlier in-force line is published again: A, then B, then B deleted, makes three events', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy points 1'), comment(2, '/set deputy points 2')]);
+  w.comments[7] = [w.comments[7][0]];
+  const s = setup(t, w);
+  s.run();
+  w.comments[7].push(comment(2, '/set deputy points 2'));
+  s.run();
+  w.comments[7].pop(); // B deleted: A is in force again
+  const r = s.run();
+  assert.strictEqual(r.published, 1);
+  assert.deepStrictEqual(s.decided().map((e) => [e.value, e.settingsComment]), [['1', 1], ['2', 2], ['1', 1]]);
+  assert.strictEqual(s.takenFile().repos[SLUG].taken['deputy-points'].n, 3);
+  s.run();
+  assert.strictEqual(s.decided().length, 3);
+});
+
+test('M5: a kill after the pending write of a change back, then a repeat, still appends it once', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy points 1')]);
+  const s = setup(t, w);
+  s.run();
+  w.comments[7].push(comment(2, '/set deputy points 2'));
+  s.run();
+  w.comments[7].pop();
+  const real = eventsModule.appendEvent;
+  eventsModule.appendEvent = () => { eventsModule.appendEvent = real; throw new Error('killed'); };
+  t.after(() => { eventsModule.appendEvent = real; });
+  assert.throws(() => s.run(), /killed/);
+  s.run();
+  s.run();
+  assert.strictEqual(s.decided().length, 3);
 });

@@ -455,9 +455,12 @@ async function runLoop(args, deps, engine) {
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
       // the Engine settings issue of each repository the loop may take: opened, kept current, its lines answered and published
       for (const repo of list.repos || []) {
-        if (list.notes.has(repo) || !mayTake(repo)) continue; // a repository with a note (card off, missing or invalid, backlog unreadable) gets no upkeep
+        // a note means the repository's card or backlog does not let the engine act there this pass (the rule sweepLoopWaits applies too): no upkeep
+        if (list.notes.has(repo) || !mayTake(repo)) continue;
+        const saidNow = new Set();
         const say = (kind, text) => {
           const k = `${repo}:${kind}`;
+          saidNow.add(kind);
           if (settingsNoted.get(k) === text) return;
           settingsNoted.set(k, text);
           out(collapse(sayScrub(text), 300));
@@ -466,9 +469,15 @@ async function runLoop(args, deps, engine) {
         try {
           const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say });
           if (r && r.failure) failed(r.failure.write, r.failure.detail);
-          else settingsNoted.delete(`${repo}:failure`); // a later failure of the same text is news again
+          else { // a condition or failure that is gone is news again when it comes back
+            settingsNoted.delete(`${repo}:failure`);
+            for (const kind of ['twin', 'author']) if (!saidNow.has(kind)) settingsNoted.delete(`${repo}:${kind}`);
+          }
         } catch (err) {
-          if (!(err instanceof claim.GithubError)) throw err;
+          // by name, as listCandidates asks it: a credential fault goes to the token gate, which writes the wait and leaves the repository out of the pass
+          const credential = err && err.name === 'NoCredentialError';
+          if (!credential && !(err instanceof claim.GithubError)) throw err;
+          if (credential && tokenGate.refused(repo, err)) { skip.add(repo); continue; }
           failed('a read', err.message);
         }
       }

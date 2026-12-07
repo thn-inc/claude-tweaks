@@ -236,7 +236,8 @@ function readTaken(dir) {
   return { v: 1, repos: {} };
 }
 
-const eventKey = (slug, issue, setting, comment, voided) => crypto.createHash('sha256').update(JSON.stringify([slug, issue, setting, comment, voided])).digest('hex').slice(0, 16);
+// n counts the setting's publications on this issue, so a change back to an earlier in-force state is a new key, not a duplicate of the old one
+const eventKey = (slug, issue, setting, comment, voided, n) => crypto.createHash('sha256').update(JSON.stringify([slug, issue, setting, comment, voided, n])).digest('hex').slice(0, 16);
 
 // One repository's upkeep of its Engine settings issue, in the contract's order: publish what a kill left pending, find the issue
 // (none: create the label and file it), rewrite its body when an older engine wrote it, read its comments once, reply to the lines
@@ -251,7 +252,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
   taken.repos[slug] = mine;
   const save = () => files.writeJsonAtomic(takenFile(dir), taken);
   const appendPending = () => {
-    for (const { key, event } of mine.pending) { events.appendEvent({ dir, event: { ...event, key }, now, account }); out.published += 1; }
+    for (const { key, event } of mine.pending) { if (events.appendEvent({ dir, event: { ...event, key }, now, account }).written) out.published += 1; }
     mine.pending = [];
   };
   if (mine.pending.length) { appendPending(); save(); } // a kill between the write and the append: the same keys, so none repeats
@@ -275,7 +276,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
     out.issue = used;
     if (numbers.length > 1) {
       const others = numbers.slice(1).map((n) => `#${n}`);
-      say('twin', `${slug}: the Engine settings issue is #${used}; ${others.join(', ')} also ${others.length === 1 ? 'carries' : 'carry'} ${SETTINGS_LABEL} and is not read`);
+      say('twin', `${slug}: the Engine settings issue is #${used}; ${others.join(', ')} also ${others.length === 1 ? 'carries' : 'carry'} ${SETTINGS_LABEL} and ${others.length === 1 ? 'is' : 'are'} not read`);
     }
     const issue = github.issue(slug, used);
     if (!(issue.author && pulls.engineMatcher(github, slug)(issue.author))) say('author', `${slug}: the Engine settings issue #${used} was not opened by the engine`);
@@ -310,14 +311,15 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
 
     if (mine.issue !== used) { mine.issue = used; mine.taken = {}; }
     const { from, voided, text } = fold(judged);
+    const countOf = (setting) => (mine.taken[setting] && mine.taken[setting].n) || 0;
     const fresh = SETTING_NAMES.filter((s) => from[s] !== null && !(mine.taken[s] && mine.taken[s].comment === from[s] && mine.taken[s].voided === voided[s]));
     mine.pending = fresh.map((setting) => ({
-      key: eventKey(slug, used, setting, from[setting], voided[setting]),
+      key: eventKey(slug, used, setting, from[setting], voided[setting], countOf(setting) + 1),
       event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], settingsIssue: used, settingsComment: from[setting] },
     }));
     save(); // the pending events, with their keys, before any is appended
     appendPending();
-    for (const setting of fresh) mine.taken[setting] = { comment: from[setting], voided: voided[setting] };
+    for (const setting of fresh) mine.taken[setting] = { comment: from[setting], voided: voided[setting], n: countOf(setting) + 1 };
     save();
     return out;
   } catch (err) {

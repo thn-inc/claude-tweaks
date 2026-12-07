@@ -2783,8 +2783,8 @@ test('Review Focus 4: a new loop process admits nothing while an earlier one\'s 
 
 // ---- the Engine settings upkeep (#6811) ----
 
-const upkeepWorld = (t, opts = {}) => {
-  const w = loopWorld(t, opts);
+const upkeepWorld = (t, opts = {}, repos = [W.SLUG]) => {
+  const w = loopWorld(t, opts, repos);
   w.upkeepCalls = [];
   return w;
 };
@@ -2856,4 +2856,38 @@ test('AC8.2 and AC23: the lines an upkeep says are printed once per text, kept a
   const c = loopCli(w, { upkeep: ({ say }) => { say('twin', `${W.SLUG}: twin ${texts[Math.min(n++, 3)]}`); return {}; }, onSleep: (_c, k) => (k > 3 ? 'stop' : null) });
   await engineCli.run(['run'], c.deps);
   assert.deepStrictEqual(c.out.filter((l) => l.includes(': twin ')), [`${W.SLUG}: twin A\n`, `${W.SLUG}: twin B\n`]);
+});
+
+test('a NoCredentialError from the upkeep goes to the token gate: its wait is written, the repository is left out of the pass and the loop goes on', async (t) => {
+  const w = upkeepWorld(t);
+  w.queue.push(edit());
+  const calls = [];
+  const c = loopCli(w, {
+    upkeep: ({ slug }) => { calls.push(slug); throw Object.assign(new Error(`the GitHub token for ${W.SLUG} was refused`), { name: 'NoCredentialError', refused: true }); },
+    onSleep: (_c, n) => (n > 1 ? 'stop' : null),
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(calls, [W.SLUG], 'asked once: the token gate left the repository out of every later pass');
+  assert.strictEqual(credentialWaits(w, W.SLUG).length, 1, textOf(c.out));
+  assert.ok(CREDENTIAL_SCOPE(W.SLUG) in eventsModule.readWaiting(w.dir));
+  assert.ok(c.state.slept.length >= 2, 'the cycles went on');
+  assert.strictEqual(planned(w).length, 0, 'nothing is taken in a repository the token gate left out');
+  assert.ok(!c.out.some((l) => l.includes('the Engine settings upkeep stopped')), textOf(c.out));
+});
+
+test('a NoCredentialError the token gate does not take prints the repository\'s failure line and the loop goes on', async (t) => {
+  const w = upkeepWorld(t);
+  const c = loopCli(w, { upkeep: () => { throw Object.assign(new Error('no GitHub credential'), { name: 'NoCredentialError' }); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l.startsWith(W.SLUG + ': the Engine settings upkeep stopped')).length, 1, textOf(c.out));
+  assert.strictEqual(planned(w).length, 1, 'the turn ran');
+});
+
+test('M2: a twin or author line that stops being true is said again when it comes back', async (t) => {
+  const w = upkeepWorld(t, { granted: false });
+  const plan = [['twin'], ['twin'], [], ['twin'], ['twin']];
+  let n = 0;
+  const c = loopCli(w, { upkeep: ({ say }) => { for (const kind of plan[Math.min(n++, 4)]) say(kind, `${W.SLUG}: ${kind} line`); return {}; }, onSleep: (_c, k) => (k > 4 ? 'stop' : null) });
+  await engineCli.run(['run'], c.deps);
+  assert.strictEqual(c.out.filter((l) => l === `${W.SLUG}: twin line\n`).length, 2, textOf(c.out));
 });
