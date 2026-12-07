@@ -13,6 +13,7 @@ const ENGINE_JS = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engin
 const engine = require(ENGINE_JS);
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
+const { accepted } = require('./accept-fixture');
 
 const edit = (text = 'x') => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card: cardText('done') });
 const text = (out) => out.join('');
@@ -999,4 +1000,38 @@ test('AC10.1: engine once #N runs where the start try would fail', async (t) => 
   w.queue.push(edit());
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, text(c.out));
   assert.ok(w.events().some((e) => e.kind === 'planned' && e.item === 7), text(c.out));
+});
+
+// An item in its window after an acceptance (#6810): the checkpoint is what the real acceptance path wrote.
+test('AC21.1: engine once hands out an item in its window: the turn runs the window pass for it and reads its comments once', async (t) => {
+  const { w } = await accepted(t);
+  const calls0 = w.calls.length;
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0, text(c.out));
+  const reads = w.calls.slice(calls0).filter((x) => x.args.some((a) => a === 'repos/acme/widgets/issues/7/comments'));
+  assert.strictEqual(reads.length, 1, 'one comment read: the window pass');
+});
+
+test('AC21.2: the checkpoint the turn is handed is the verdict move\'s own write, and a window pass that reads no answer writes nothing', async (t) => {
+  const { w } = await accepted(t);
+  const cp = w.cp();
+  assert.strictEqual(cp.verdict, 'accept');
+  assert.strictEqual(cp.question, null);
+  assert.strictEqual(cp.reviewed, true);
+  assert.deepStrictEqual(cp.afterAccept.offers, ['change', 'take-out']);
+  assert.ok(Date.parse(cp.afterAccept.until) > w.now, 'the window is in the future');
+  assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+  assert.deepStrictEqual(w.cp(), cp);
+});
+
+test('AC21.3: an item in its window is not handed to the picker as a new candidate: no launch, no claim, the folder kept', async (t) => {
+  const { w } = await accepted(t);
+  const launches0 = w.launches.length;
+  const calls0 = w.calls.length;
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0, text(c.out));
+  assert.strictEqual(w.launches.length, launches0, 'no worker launched');
+  assert.ok(!w.calls.slice(calls0).some((x) => x.args.some((a) => /claims\/issue-7\.json/.test(String(a)))), 'no claim written');
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the folder is kept');
+  assert.ok(!c.out.some((l) => /^refused|held \(/.test(l)), text(c.out));
 });

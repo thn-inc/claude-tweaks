@@ -6,7 +6,7 @@
 //                                  `held` event
 //   a question        -> wait      read the answers on the issue, then v6's verdict labels; `accept` (or an admin's
 //                                  `accept:approved`) and an admin's `accept:changes-requested` are carried out: one move
-//                                  with `verdict` and a `decided` event, then the folder removed. `change <note>` claims
+//                                  with `verdict` and a `decided` event, then (a changes-requested) the folder removed or (an accept) only the working copy, the folder kept for the window (#6810). `change <note>` claims
 //                                  the item, opens the issue again and sends it back to Build on a fresh branch from
 //                                  main (carryChange). `take-out <note>` reverts the merge through a pull request
 //                                  of its own, one recorded step per pass (take-out.js, takeOutStep). With none of these, an
@@ -252,8 +252,8 @@ function labelVerdict(github, slug, number, cp, all, mine) {
   return { labels, verdict };
 }
 
-// The item's end at Accept, once its verdict is recorded: its waits ended and its folder removed. A pass that finds the
-// verdict recorded (a kill after the move) does only this: no event, no reply.
+// The item's end at Accept: its waits ended and its folder removed. Reached by a changes-requested verdict and by the closing
+// pass of an accept's window (#6810); a pass that finds a changes-requested verdict recorded (a kill after the move) does only this: no event, no reply.
 function finish(s, verdict) {
   const text = ENDED[verdict];
   endWaits(s, 'setup', 'item');
@@ -273,7 +273,7 @@ function finish(s, verdict) {
 // then only the working copy is removed, the checkpoint stays. `lastAnswer` is past everything this read saw, so a later
 // window pass reads nothing from before the acceptance. `newest` is the newest comment id of the read.
 function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) {
-  // either verdict ends the item, and an end leaves no pull request of its own open: the folder holds its only record
+  // either verdict leaves no pull request of its own open: the folder holds its only record
   closeRevert(s, cp);
   if (verdict === 'accept') {
     if (!byLabel) {
