@@ -28,8 +28,8 @@
 // returns each final stop once: it appends a `delivered` record per reported id,
 // and a later call skips stops at or below that index.
 //
-// Exit codes: 0 the target changed; 3 a bound was hit (`bound` is "call" or
-// "deadline"); 2 a malformed invocation, a missing or invalid session id, a marker
+// Exit codes: 0 the target changed; 3 a bound was hit (`bound` is "call", "deadline" or
+// "budget", the last for a ci read the machine's GitHub budget refused); 2 a malformed invocation, a missing or invalid session id, a marker
 // file refused (a symlink, a non-file), or any unexpected error.
 //
 // Targets are a seam: TARGETS maps a target name to { key(opts), poll(ctx) }, and
@@ -37,12 +37,15 @@
 
 const { randomBytes } = require('crypto');
 const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE, deadlineClosedWindows } = require('./marker');
-const { NO_CHECKS_SECONDS, prVerdict, nextPollMs, ciLine } = require('./ci-endings');
+const { NO_CHECKS_SECONDS, STUCK_WINDOWS, prVerdict, nextPollMs, ciLine, headOf, stuckCount } = require('./ci-endings');
 const { REFUSED_CODE } = require('../gh-cache/conditional-get');
 
 const DEFAULT_MAX_SECONDS = 100;
 const MAX_SECONDS_CAP = 150;
 const DEFAULT_WINDOW_SECONDS = 1200;
+// A ci window is longer: a CI run on a busy repo outlasts 20 minutes, and a window that closes
+// early only makes the agent wait twice.
+const CI_DEFAULT_WINDOW_SECONDS = 1800;
 const WINDOW_SECONDS_CAP = 3600;
 const POLL_MS = { agents: 1000, pid: 1000, ci: 30000 };
 // A ci poll starts before the nearer bound and is killed by its own timeout, so a call
@@ -52,7 +55,7 @@ const POLL_MS = { agents: 1000, pid: 1000, ci: 30000 };
 const POLL_GRACE_MS = 20000;
 
 const USAGE = `usage: wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-         [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1200 (<=3600)] [--session <id>] [--help]
+         [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--session <id>] [--help]
 
 Blocks in the foreground until the target changes or a bound is hit, then prints
 one JSON line. Call it with no Bash timeout: the longest agents or pid call,
@@ -62,8 +65,13 @@ past the bound), both under the measured 180-second foreground ceiling
   agents --ids <a,b>   returns when a listed subagent id has a final stop (not
                        blocked, pending 0) not returned to an earlier call
   ci --pr <n>          returns when the PR's checks leave pending, classified as
-                       pr-checks.js --pr does (green, red, inherited-red, no-ci)
-  ci --run <id>        returns when the workflow run's status is completed
+                       pr-checks.js --pr does, and prints an ending and a line:
+                       failed, finished, no-checks (exit 0); deadline, stuck (exit 3,
+                       bound deadline: stuck is the third deadline on one commit, so
+                       report it and do not wait again); budget-low (exit 3, bound
+                       budget: the GitHub budget is low, so wait for resetAt). It reads
+                       every 10 s from the hub, every 60 s from GitHub
+  ci --run <id>        returns when the workflow run's status is completed (reads every 30 s)
   pid --pid <n>        returns when the process is gone
 A verify run and a suite slot are not targets: verify.js waits on both itself.
 
@@ -72,8 +80,9 @@ a call never runs past its window's deadline (a ci read may, by at most 20 s). S
 CLAUDE_CODE_SESSION_ID ([A-Za-z0-9_-]).
 
 Output keys: target, state, changed, elapsedSeconds, deadlineEpoch, window,
-bound (exit 3 only: "call" or "deadline"), plus the target's own keys
+bound (exit 3 only: "call", "deadline" or "budget"), plus the target's own keys
 (agents: reported, pending, stops; ci: readFailures, and conclusion for --run;
+ci --pr also ending, line and source, and resetAt on budget-low;
 a ci read that fails after a good one counts as pending and adds to readFailures,
 a first read that fails exits 2 after opening the window, so a retry joins it; each
 ci read is killed 20 s after the nearer of the call bound and the window deadline, so
@@ -108,7 +117,7 @@ function parseArgs(argv) {
     raw[flags[a]] = v;
     i++;
   }
-  const opts = { target, maxSeconds: DEFAULT_MAX_SECONDS, windowSeconds: DEFAULT_WINDOW_SECONDS };
+  const opts = { target, maxSeconds: DEFAULT_MAX_SECONDS, windowSeconds: target === 'ci' ? CI_DEFAULT_WINDOW_SECONDS : DEFAULT_WINDOW_SECONDS };
   for (const [name, flag] of [['maxSeconds', '--max-seconds'], ['windowSeconds', '--window-seconds'], ['pr', '--pr'], ['run', '--run'], ['pid', '--pid']]) {
     if (!Object.hasOwn(raw, name)) continue;
     if (!POSITIVE_INT.test(raw[name])) return { error: `${flag} must be a positive integer: ${raw[name]}` };
@@ -352,7 +361,15 @@ async function run(argv, deps) {
       const t = deps.now();
       const m = deps.monotonicNow();
       if (t >= deadlineMs) {
-        appendWait(sessionId, { kind: 'close', window: win.window, reason: 'deadline', at: Math.floor(t / 1000) }, { tmpDir });
+        // A --pr close carries the commit the last good read saw, so a later window on that commit can count it.
+        const byPr = opts.pr !== undefined;
+        const head = byPr ? headOf(ctx.scratch.good) : null;
+        const earlier = head ? stuckCount(readWaits(sessionId, { tmpDir }), { key, head, window: win.window }) : 0;
+        appendWait(sessionId, { kind: 'close', window: win.window, reason: 'deadline', at: Math.floor(t / 1000), ...(head ? { head } : {}) }, { tmpDir });
+        if (byPr) {
+          const ending = earlier >= STUCK_WINDOWS - 1 ? 'stuck' : 'deadline';
+          res.extra = { ...res.extra, ending, line: ciLine(ending, { envelope: ctx.scratch.good, nowMs: t }) };
+        }
         print(res, 'deadline');
         return 3;
       }
@@ -376,6 +393,7 @@ module.exports = {
   DEFAULT_MAX_SECONDS,
   MAX_SECONDS_CAP,
   DEFAULT_WINDOW_SECONDS,
+  CI_DEFAULT_WINDOW_SECONDS,
   WINDOW_SECONDS_CAP,
   POLL_MS,
 };

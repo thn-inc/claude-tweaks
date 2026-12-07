@@ -32,8 +32,8 @@ files:
 
 ### 3. Wait on CI or a process — `ci --pr <n>`, `ci --run <id>`, `pid --pid <n>`
 - **URL:** `wait-for.js ci --pr 5615`, `wait-for.js ci --run 123456789`, `wait-for.js pid --pid 4242`
-- **Action:** `ci --pr` returns when the PR's checks leave `pending`, classified the way `pr-checks.js --pr` classifies them (`green`, `red`, `inherited-red`, `no-ci`). `ci --run` returns when the run's status is `completed`, with its `conclusion`. `pid` returns when the process is gone.
-- **Should feel:** The same contract as `agents`: one line, exit 0, 3 or 2. CI polls every 30 s, and agents and pids every second.
+- **Action:** `ci --pr` returns on an `ending` when the PR's checks leave `pending` (`finished`, `failed`), when nothing ran for the commit after 360 s (`no-checks`), or at the window's close (`deadline`, then `stuck` on the third one for a commit, or `budget-low` with `bound: budget` when GitHub's budget is low), with a `line` to act on. `ci --run` returns when the run's status is `completed`, with its `conclusion`. `pid` returns when the process is gone.
+- **Should feel:** The same contract as `agents`: one line, exit 0, 3 or 2. `ci --pr` reads every 10 s from the hub and every 60 s from GitHub, `ci --run` every 30 s, and agents and pids every second.
 - **Should understand:** Each CI read is a child process killed 20 s after the nearer bound, so a `ci` call lasts at most `--max-seconds` + 20 s (170 s at the cap). A read that fails on the first poll exits 2. A failed read after a good one counts as `pending` and increments `readFailures`. A verify run and a suite slot are not targets: `verify.js` waits on both itself.
 - **Red flags:** `readFailures` climbing on every call (gh is failing; check `pr-checks.js --pr` directly). A `ci` call that runs past 170 s.
 

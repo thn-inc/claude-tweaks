@@ -6,7 +6,7 @@
 //       {"agentId":"…","at":<epoch seconds>,"blocked":<bool>,"pending":<int|null>}
 //   ct-agent-waits-{sessionId}.jsonl   one line per wait-record event:
 //       {"kind":"open","window","target","key","openedAt","deadline","n"[,"ids"]}
-//       {"kind":"close","window","reason":"deadline"|"done"}
+//       {"kind":"close","window","reason":"deadline"|"done"[,"head"]}   head: a ci --pr deadline close's last read commit
 //       {"kind":"delivered","agentId","stop","claim"}   claim: the appending call's random token
 //       {"kind":"first-read","window","at"}   at: epoch seconds of a ci --pr window's first good read
 //

@@ -1123,3 +1123,82 @@ test('pre-existing output keys keep their values', async (t) => {
   assert.equal(ag.code, 0, ag.stderr);
   assert.deepStrictEqual(ag.out, { target: 'agents', state: 'reported', changed: true, elapsedSeconds: 0, deadlineEpoch: T / 1000 + 1200, window: 1, reported: ['a'], pending: [], stops: 1 });
 });
+
+// ---- #6729: the 30-minute CI window, the deadline line and stuck ----
+
+const seedWindow = (dir, n, head) => {
+  appendWait(SID, { kind: 'open', window: `ci:pr:7:${n}`, target: 'ci', key: 'pr:7', openedAt: T / 1000 - 10000 + n, deadline: T / 1000 - 9000 + n, n }, { tmpDir: dir });
+  appendWait(SID, { kind: 'close', window: `ci:pr:7:${n}`, reason: 'deadline', at: T / 1000 - 9000 + n, ...(head ? { head } : {}) }, { tmpDir: dir });
+};
+
+test('AC11.1 AC11.2: ci --pr defaults to an 1800 s window, agents to 1200 s', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const { runner } = scripted([{ state: 'green' }]);
+  const r = await callWith(['ci', '--pr', '7'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.out.deadlineEpoch, T / 1000 + 1800);
+  const dir2 = tmp(t);
+  const run = await callWith(['ci', '--run', '9'], { c: clock(T), dir: dir2, deps: { runner: scripted([{ status: 'completed', conclusion: 'success' }]).runner, cwd: () => dir2 } });
+  assert.equal(run.out.deadlineEpoch, T / 1000 + 1800);
+  const dir3 = tmp(t);
+  appendStop(SID, final('a'), { tmpDir: dir3 });
+  const ag = await call(['agents', '--ids', 'a'], { c: clock(T), dir: dir3 });
+  assert.equal(ag.out.deadlineEpoch, T / 1000 + 1200);
+  const dir4 = tmp(t);
+  const explicit = await callWith(['ci', '--pr', '7', '--window-seconds', '60'], { c: clock(T), dir: dir4, deps: { runner: scripted([{ state: 'green' }]).runner, cwd: () => dir4 } });
+  assert.equal(explicit.out.deadlineEpoch, T / 1000 + 60);
+});
+
+test('AC6.1 AC6.2: deadline on the first and second window of one head, stuck on the third, deadline again after the head changes', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const argv = ['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'];
+  const run = (over) => callWith(argv, { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH, ...over }))).runner, cwd: () => dir } });
+  const r1 = await run();
+  const r2 = await run();
+  const r3 = await run();
+  const r4 = await run({ headRefOid: 'f'.repeat(40) });
+  for (const r of [r1, r2, r3, r4]) { assert.equal(r.code, 3, r.stderr); assert.equal(r.out.bound, 'deadline'); }
+  assert.deepEqual([r1, r2, r3, r4].map((r) => r.out.window), [1, 2, 3, 4]);
+  assert.deepEqual([r1, r2, r3, r4].map((r) => r.out.ending), ['deadline', 'deadline', 'stuck', 'deadline']);
+  assert.ok(r1.out.line.includes('checks finished when the window closed'), r1.out.line);
+  assert.ok(r3.out.line.includes('report it and do not wait again'), r3.out.line);
+  const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close');
+  assert.deepEqual(closes.map((w) => w.head), [H, H, H, 'f'.repeat(40)]);
+});
+
+test('AC6.3: a close record with no head is not counted', async (t) => {
+  const seeded = async (head) => {
+    const dir = tmp(t);
+    seedWindow(dir, 1, head);
+    seedWindow(dir, 2, head);
+    const c = clock(T);
+    const env = envOf(c);
+    return callWith(['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'], { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH }))).runner, cwd: () => dir } });
+  };
+  const without = await seeded(null);
+  assert.equal(without.out.bound, 'deadline');
+  assert.equal(without.out.ending, 'deadline');
+  const withHead = await seeded(H);
+  assert.equal(withHead.out.ending, 'stuck');
+});
+
+test('AC8.3: after budget-low the window stays open and a later deadline on that commit counts as the first', async (t) => {
+  const refused = wireFixture().readAnswerRefused;
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const argv = ['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'];
+  const a = await callWith(argv, { c, dir, deps: { runner: scripted([env({ source: GH }), { state: 'read-refused', reason: refused.text, resetAt: refused.resetAt, source: GH }]).runner, cwd: () => dir } });
+  assert.equal(a.out.bound, 'budget');
+  assert.equal(readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close').length, 0, 'budget-low does not close the window');
+  const b = await callWith(argv, { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH }))).runner, cwd: () => dir } });
+  assert.equal(b.out.window, 1);
+  assert.equal(b.out.deadlineEpoch, a.out.deadlineEpoch);
+  assert.equal(b.out.bound, 'deadline');
+  assert.equal(b.out.ending, 'deadline');
+  const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close');
+  assert.equal(closes.length, 1);
+  assert.equal(closes[0].head, H);
+});
