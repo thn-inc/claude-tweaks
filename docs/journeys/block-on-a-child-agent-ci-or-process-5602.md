@@ -36,7 +36,7 @@ files:
 - **Action:** `ci --pr` returns on an `ending` when the PR's checks leave `pending` (`finished`, `failed`), when nothing ran for the commit after 360 s (`no-checks`), or at the window's close (`deadline`, then `stuck` on the third one for a commit), with a `line` to act on. It also returns `budget-low` with `bound: budget` when GitHub's budget is low; that leaves the window open, so the call run again after `resetAt` joins it. `ci --run` returns when the run's status is `completed`, with its `conclusion`. A window closes on `failed`, `finished` and `no-checks`, and the first read of a new `ci --pr` window is fresh. `pid` returns when the process is gone.
 - **Should feel:** The same contract as `agents`: one line, exit 0, 3 or 2. `ci --pr` reads every 10 s from the hub and every 60 s from GitHub, `ci --run` every 30 s, and agents and pids every second.
 - **Should understand:** Each CI read is a child process killed 20 s after the nearer bound, so a `ci` call lasts at most `--max-seconds` + 20 s (170 s at the cap). The exception is `ci --until-deadline`, started as a background Bash call: it has no call bound and runs until an ending (`deadline`, `stuck` and the other endings). A read that fails on the first poll exits 2. A failed read after a good one counts as `pending` and increments `readFailures`. A verify run and a suite slot are not targets: `verify.js` waits on both itself.
-- **Red flags:** `readFailures` climbing on every call (gh is failing; check `pr-checks.js --pr` directly). A `ci` call that runs past 170 s.
+- **Red flags:** `readFailures` climbing on every call (gh is failing; check `pr-checks.js --pr` directly). A `ci` call without `--until-deadline` that runs past 170 s.
 
 ## Outcome
 
