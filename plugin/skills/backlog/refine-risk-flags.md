@@ -24,7 +24,7 @@ Resolve its two files with `node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.
 2. **Compare** with `cmp -s "{tmp-risk-snapshot}" "{tmp-risk-body}"`: any non-zero exit is a changed body.
 3. **Confirm** with `node "${CLAUDE_PLUGIN_ROOT}/bin/risk-flags.js" confirm --body-file "{tmp-risk-body}" --answers-file "{tmp-risk-answers}"`. It rewrites the body file, prints `flags`, `removed`, `unconfirmed`, `status` and `refused`, and logs nothing (step 6 does, after the write). A non-zero exit writes nothing for this record, reported with stderr verbatim.
 4. **Write**, only when `refused` is `null`: under `github-issues`, `gh issue edit {n} --body-file "{tmp-risk-body}"`; under `local-files`, and for an unsynced record, when no run dir resolved first append each `removed` slug's `## Gotchas` bullet (step 6) to `{tmp-risk-body}`, then `writeRecord` on the record's file with its title and `facets` unchanged and the body file less the trailing newline step 1 added, `node -e "const s=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/local-store.js');const r=s.readRecord(process.argv[1]);s.writeRecord(process.argv[1],{title:r.title,body:require('fs').readFileSync(process.argv[2],'utf8').replace(/\n$/,''),facets:r.facets})" -- "{path}" "{tmp-risk-body}"`, then `git add "{path}"` and `git commit -m "Backlog Refine: confirm risk flags on {id}"`.
-5. **Refresh Step 1's snapshot** once the write succeeded, so Step 5's body reverify for this record compares against the body now on it rather than the one this step replaced. `{ref}` is the line's `number`, or for a local record its `path`; the block re-reads the stored body (`gh issue view`, or `readRecord`) into that record's row of `session-scoped backlog-refine-faceted.json`:
+5. **Refresh Step 1's snapshot** once the write succeeded, so Step 5's body reverify for this record compares against the body now on it rather than the one this step replaced. `{ref}` is the line's `number`, or for a local record its `path`; the block re-reads the stored body (`gh-read.js`, or `readRecord`) into that record's row of `session-scoped backlog-refine-faceted.json`:
 
 ```bash
 ST_BACKLOG_REFINE_FACETED="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value backlog-refine-faceted.json)"
@@ -37,7 +37,7 @@ node -e "
   const row = rows.find((r) => String(r.number ?? r.path) === ref);
   if (row === undefined) throw new Error('no Step 1 snapshot row for ' + ref);
   const local = row.number === undefined || row.number === null;
-  row.body = local ? readRecord(row.path).body : JSON.parse(execFileSync('gh', ['issue', 'view', ref, '--json', 'body'], { encoding: 'utf8', windowsHide: true })).body;
+  row.body = local ? readRecord(row.path).body : JSON.parse(execFileSync(process.execPath, ['${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh'], { encoding: 'utf8', windowsHide: true })).body;
   fs.writeFileSync(faceted + '.next', JSON.stringify(rows));
   fs.renameSync(faceted + '.next', faceted);
 " -- "$ST_BACKLOG_REFINE_FACETED" "{ref}"

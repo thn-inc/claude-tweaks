@@ -138,7 +138,7 @@ const ALLOWLIST = [
   ratchet('backlog/overview-mode.md', 'git-text-redirect-var', 'ST_BACKLOG_OVERVIEW_UNSYNCED_DATED="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.'),
   ratchet('backlog/refine-headless.md', 'git-text-redirect-var', 'ST_BACKLOG_GRANT_WATCHED="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --valu'),
   ratchet('backlog/refine-headless.md', 'git-text-redirect-var', 'git log "{integration-branch}" --format=\'%H%x1f%B%x1e\' > "$ST_BACKLOG_GRANT_COMMITLOG"'),
-  ratchet('backlog/refine-headless.md', 'gh-computed-input', 'if node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels | grep -qx bot:blocked; then'),
+  ratchet('backlog/refine-headless.md', 'gh-computed-input', 'LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; LABELS=; }; if printf \'%s\\n\' "$LABELS" | grep -qx bot:blocked; then'),
   ratchet('backlog/refine-headless.md', 'gh-computed-input', 'TODAY=$(date -u +%Y-%m-%d)'),
   ratchet('backlog/refine-lanes.md', 'gh-computed-input', '── Dependency repair ──'),
   ratchet('backlog/refine-mode.md', 'git-text-redirect-var', 'ST_BACKLOG_REFINE_UNSYNCED_DATED="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js'),

@@ -474,14 +474,16 @@ test('Step 3.7 snippets: the refresh replaces the written record\'s Step 1 body,
     assert.ok(!localRow.body.includes('Risk-flags-unconfirmed'));
     assert.equal(rows.find((r) => r.number === 7).body, GITHUB_BODY, 'refreshing the local record leaves GitHub #7 alone');
 
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-refine-gh-'));
+    // The refresh reads #7 through gh-read.js: a plugin root whose bin/gh-read.js is a fake, the rest of bin/ the real one.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-refine-root-'));
     try {
-      const fakeGh = path.join(bin, 'gh');
-      fs.writeFileSync(fakeGh, `#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "issue view 7 --json body" ] || exit 9\nprintf '%s\\n' '{"body":"Risk-flags: auth\\n\\n## Current State\\n\\nWritten."}'\n`);
-      fs.chmodSync(fakeGh, 0o755); // root-safe: makes the fake gh executable, not a permission-denial simulation
-      sh(LIVE_SNIPPETS.refresh.split('"{ref}"').join('"7"'), { ...fx.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      fs.mkdirSync(path.join(root, 'bin'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'lib'), path.join(root, 'bin', 'lib'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'session-tmp-resolve.js'), path.join(root, 'bin', 'session-tmp-resolve.js'));
+      fs.writeFileSync(path.join(root, 'bin', 'gh-read.js'), `if (process.argv.slice(2).join(' ') !== 'issue 7 --json body --fresh') process.exit(9);\nprocess.stdout.write(JSON.stringify({ body: 'Risk-flags: auth\\n\\n## Current State\\n\\nWritten.' }) + '\\n');\n`);
+      sh(LIVE_SNIPPETS.refresh.split('"{ref}"').join('"7"'), { ...fx.env, CLAUDE_PLUGIN_ROOT: root.split(path.sep).join('/') });
     } finally {
-      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     }
     rows = JSON.parse(fs.readFileSync(fx.faceted, 'utf8'));
     assert.equal(rows.find((r) => r.number === 7).body, 'Risk-flags: auth\n\n## Current State\n\nWritten.');

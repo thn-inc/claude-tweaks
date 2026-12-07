@@ -336,6 +336,27 @@ test('a wrapped join does not absorb a separate command that starts on the joine
   assert.deepEqual(findOccurrences(single), [{ line: 2, text: first }]);
 });
 
+test('a wrapped line whose continuation holds a separate command is not an occurrence unless its own command is one', () => {
+  const original = 'x\nrun `gh pr\nlist --json number`; then `gh pr view {n} --json state`\n';
+  assert.deepEqual(findOccurrences(original).map((o) => o.line), [3]);
+  const twin = original.replace('list --json number', 'view {n} --json number');
+  assert.notEqual(twin, original);
+  assert.deepEqual(findOccurrences(twin).map((o) => o.line), [2, 3]);
+  // An indented continuation (a list item's wrap) still completes the wrapped command.
+  const indented = 'x\n1. Read via `gh pr\n   checks {n}` (or `gh pr view {n} --json statusCheckRollup`)\n';
+  assert.deepEqual(findOccurrences(indented).map((o) => o.line), [2, 3]);
+});
+
+test('--fresh is read as a quoted argv element', () => {
+  const line = "JSON.parse(execFileSync(process.execPath, ['${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh']))";
+  const original = doc(line);
+  assert.deepEqual(check({ 'a.md': original }, inv(row('a.md', line, 1, 'swapped, fresh'))), []);
+  const mutatedLine = line.replace(", '--fresh'", '');
+  const mutated = original.replace(line, mutatedLine);
+  assert.notEqual(mutated, original);
+  assert.deepEqual(check({ 'a.md': mutated }, inv(row('a.md', mutatedLine, 1, 'swapped, fresh'))), ['a.md:3: swapped, fresh row lacks --fresh']);
+});
+
 test('a relative root resolves the corpus, the inventory and gh-read.js from that root', () => {
   const rel = path.relative(process.cwd(), REPO_ROOT) || '.';
   assert.ok(!path.isAbsolute(rel));

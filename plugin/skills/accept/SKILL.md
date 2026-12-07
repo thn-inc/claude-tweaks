@@ -91,7 +91,7 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" RECORD=accept-record-{n}
 
 ### The packet's state (`#N` only)
 
-The `#N` branch writes the record's `gh issue view` result to `"{RECORD}"`. The packet is always
+The `#N` branch writes the record's `gh-read.js` result to `"{RECORD}"`. The packet is always
 read with this call, as its own Bash call — never by fetching comments and matching the marker by
 hand:
 

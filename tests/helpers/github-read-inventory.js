@@ -47,8 +47,10 @@ function logicalLines(text) {
     while (i + 1 < lines.length) {
       if (/\\\s*$/.test(lines[i])) joined = joined.replace(/\\\s*$/, ' ') + lines[++i];
       else if (WRAPPED_RE.test(lines[i])) {
-        joined = joined.replace(/[\s`]*$/, ' ') + lines[i + 1];
-        if (OCCURRENCE_RE.test(lines[i + 1])) break;
+        const own = lines[i + 1].search(OCCURRENCE_RE);
+        // A continuation holding its own command lends the wrapped command only its text before that command.
+        joined = joined.replace(/[\s`]*$/, ' ') + (own === -1 ? lines[i + 1] : lines[i + 1].slice(0, own)).trimStart();
+        if (own !== -1) break;
         i++;
       } else break;
     }
@@ -203,7 +205,7 @@ function violations(opts = {}) {
     if (!namesGhRead && !namesPrChecks) { out.push(at + "swapped row's line names neither gh-read.js nor pr-checks.js"); continue; }
     if (r.outcome === 'swapped, fresh') {
       if (!namesGhRead) out.push(at + 'swapped, fresh applies to gh-read.js lines only');
-      else if (!/(?:^|\s)--fresh\b/.test(lineText)) out.push(at + 'swapped, fresh row lacks --fresh');
+      else if (!/(?:^|[\s'"])--fresh\b/.test(lineText)) out.push(at + 'swapped, fresh row lacks --fresh');
     } else if (namesPrChecks) {
       for (const s of missingReadStates(lineText)) out.push(at + 'rewritten pr checks step does not name ' + s);
     }

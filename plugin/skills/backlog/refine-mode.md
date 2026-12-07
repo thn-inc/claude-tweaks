@@ -430,7 +430,7 @@ For every row still marked for granting after Step 3.5:
 # — add the matching risk:low|medium|high / size:low|medium|high pair too, only for a row where
 # the human supplied scoring inline during the override step (Step 4).
 
-if node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels | grep -qx bot:blocked; then
+LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels --fresh) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; LABELS=; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
   gh issue edit "$ISSUE" --remove-label bot:blocked --add-label auto:build
 else
   gh issue edit "$ISSUE" --add-label auto:build

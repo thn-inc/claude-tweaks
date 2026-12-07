@@ -171,7 +171,7 @@ An empty `{}` means nothing to sweep — skip straight to Step 1. Otherwise, for
      const { classifyWatchedRecord } = require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/merge-lane-breaker.js');
      const { parseGitLog } = require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/trust.js');
      const watched = require('$ST_BACKLOG_GRANT_WATCHED');
-     const fresh = require('$ST_BACKLOG_GRANT_FRESH_STATE');   // bullet 1's gh issue view result for this {number}
+     const fresh = require('$ST_BACKLOG_GRANT_FRESH_STATE');   // bullet 1's gh-read.js result for this {number}
      const entry = {
        number: {number},
        grantedAt: watched['{number}'].grantedAt,
@@ -396,7 +396,7 @@ posture has no human in the loop for this decision, so the conservative floor is
 merge trust on a re-authorization headlessly, full stop):
 
 ```bash
-if node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels | grep -qx bot:blocked; then
+LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; LABELS=; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
   gh issue edit "$ISSUE" --remove-label bot:blocked --add-label auto:build
 else
   gh issue edit "$ISSUE" --add-label auto:build
