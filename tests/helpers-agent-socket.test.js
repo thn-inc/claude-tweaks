@@ -27,6 +27,7 @@ test('a short temp dir is used when it can be made; a refused one falls back', (
   const made = (prefix) => `${prefix}abc123`;
   const opts = { tmpdir: '/short', fallback: '/refused', mkdtemp: made, platform: 'darwin' };
   assert.equal(tempDir(opts), '/short/gg-abc123');
+  assert.equal(socketDirReason(opts), false, 'false, not null: node:test skips a test whose skip option is null');
   const tried = [];
   const fallsBack = (prefix) => (prefix.startsWith('/short') ? refuse(tried)(prefix) : made(prefix));
   assert.equal(tempDir({ ...opts, mkdtemp: fallsBack }), '/refused/gg-abc123');
