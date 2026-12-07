@@ -247,6 +247,22 @@ function classifyRollup({ rollup, headRefOid, localHead, hasPrCi, headRuns, read
   return result('green', headRefOid);
 }
 
+// How many distinct checks the head carries and how many of them still run, over the rollup and
+// the head's workflow runs. A red verdict returns before pending is computed, so the counts are
+// their own read. Null when the rollup is not a list.
+function checkCounts({ rollup, headRuns } = {}) {
+  if (!Array.isArray(rollup)) return null;
+  const checks = [...rollup.map(normalizeEntry), ...(Array.isArray(headRuns) ? headRuns : []).map(normalizeHeadRun)];
+  const running = new Set();
+  const all = new Set();
+  for (const e of checks) {
+    if (e.name == null) continue;
+    all.add(e.name);
+    if (e.status !== 'COMPLETED') running.add(e.name);
+  }
+  return { total: all.size, finished: all.size - running.size, running: running.size };
+}
+
 // Only the newest run of a workflow counts at the base tip: `gh run list --commit`
 // returns every run for the sha, so a failure a later run of the same workflow
 // superseded would otherwise mark a real PR failure inherited (check-runs and
@@ -288,4 +304,4 @@ function applyBaseComparison(verdict, base) {
   return { ...verdict, state, failing, baseSha: base.sha };
 }
 
-module.exports = { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, heldChecks, PR_EVENTS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, normalizeEntry, normalizeHeadRun, readyRunVerdict, classifyRollup, failingNamesAt, applyBaseComparison };
+module.exports = { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, heldChecks, PR_EVENTS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, normalizeEntry, normalizeHeadRun, readyRunVerdict, classifyRollup, checkCounts, failingNamesAt, applyBaseComparison };

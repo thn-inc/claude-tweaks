@@ -797,12 +797,12 @@ const STATE_OVERRIDES = {
 };
 const RED_FAILING = [{ name: 'test', url: 'https://ci.example/test' }];
 const RUN_LINES = {
-  green: { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'green', headRunCount: 0 },
-  pending: { failing: [], pending: ['test'], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'pending', headRunCount: 0 },
-  stale: { failing: [], pending: [], headRefOid: 'd'.repeat(40), localHead: HEAD, pr: 7, state: 'stale' },
-  red: { failing: RED_FAILING, pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'red', baseSha: null, baseReason: 'integration branch unresolvable', baseBranch: null, headRunCount: 0 },
-  'inherited-red': { failing: [{ ...RED_FAILING[0], inherited: true }], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'inherited-red', baseSha: BASE_SHA, baseBranch: 'main', headRunCount: 0 },
-  'no-ci': { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'no-ci', headRunCount: 0 },
+  green: { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'green', headRunCount: 0, checkCounts: { total: 1, finished: 1, running: 0 } },
+  pending: { failing: [], pending: ['test'], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'pending', headRunCount: 0, checkCounts: { total: 1, finished: 0, running: 1 } },
+  stale: { failing: [], pending: [], headRefOid: 'd'.repeat(40), localHead: HEAD, pr: 7, state: 'stale', checkCounts: { total: 1, finished: 1, running: 0 } },
+  red: { failing: RED_FAILING, pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'red', baseSha: null, baseReason: 'integration branch unresolvable', baseBranch: null, headRunCount: 0, checkCounts: { total: 1, finished: 1, running: 0 } },
+  'inherited-red': { failing: [{ ...RED_FAILING[0], inherited: true }], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'inherited-red', baseSha: BASE_SHA, baseBranch: 'main', headRunCount: 0, checkCounts: { total: 1, finished: 1, running: 0 } },
+  'no-ci': { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'no-ci', headRunCount: 0, checkCounts: { total: 0, finished: 0, running: 0 } },
   'read-failed': { failing: [], pending: [], headRefOid: null, localHead: HEAD, pr: 7, state: 'read-failed', reason: 'PR read failed: HTTP 502' },
   'gh-absent': { failing: [], pending: [], headRefOid: null, localHead: null, pr: 7, state: 'gh-absent' },
   'no-pr': { failing: [], pending: [], headRefOid: null, localHead: null, pr: null, state: 'no-pr' },
@@ -979,21 +979,21 @@ test('AC2.3: the statuses read answered by GitHub changes neither verdict', () =
 });
 
 test('AC2.4: every key the envelope had before keeps its value and order, in both modes', () => {
-  const ADDED = ['source'];
+  const ADDED = ['source', 'checkCounts'];
   const strip = (j) => Object.fromEntries(Object.entries(j).filter(([k]) => !ADDED.includes(k)));
   for (const [state, body] of Object.entries(PR_LINES)) {
     const { main } = fixture(null);
     const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
     assert.equal(run(['--pr', '7'], h.deps), 0, state);
     const rest = strip(h.json());
-    assert.deepStrictEqual(rest, body, state);
-    assert.deepStrictEqual(Object.keys(rest), Object.keys(body), state);
+    assert.deepStrictEqual(rest, strip(body), state);
+    assert.deepStrictEqual(Object.keys(rest), Object.keys(strip(body)), state);
   }
   for (const [state, body] of Object.entries(RUN_LINES)) {
     const { main, runDir } = fixture(state === 'no-pr' ? { status: 'active' } : { pr: { number: 7 } });
     const h = makeDeps(main, { integrationBranch: () => null, ...(STATE_OVERRIDES[state] || (() => ({})))() });
     assert.equal(run(['--run', runDir], h.deps), 0, state);
-    const expected = { ...body, logged: state !== 'green' && state !== 'red' };
+    const expected = { ...strip(body), logged: state !== 'green' && state !== 'red' };
     const rest = strip(h.json());
     assert.deepStrictEqual(rest, expected, state);
     assert.deepStrictEqual(Object.keys(rest), Object.keys(expected), state);

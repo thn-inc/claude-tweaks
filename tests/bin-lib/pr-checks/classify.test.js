@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, heldChecks, normalizeEntry, normalizeHeadRun, classifyRollup, failingNamesAt, applyBaseComparison } = require('../../../plugin/bin/lib/pr-checks/classify');
+const { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, heldChecks, normalizeEntry, normalizeHeadRun, classifyRollup, checkCounts, failingNamesAt, applyBaseComparison } = require('../../../plugin/bin/lib/pr-checks/classify');
 
 const HEAD = 'a'.repeat(40);
 const run = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion, detailsUrl: `https://ci.example/${name}` });
@@ -795,4 +795,22 @@ test('an anchor whose window end overflows the Date range fails closed instead o
 test('headCommittedAtArgs builds the head commit\'s committer-date read', () => {
   assert.deepEqual(headCommittedAtArgs('o/r', HEAD), ['api', `repos/o/r/commits/${HEAD}`, '--jq', '.commit.committer.date']);
   assert.deepEqual(headCommittedAtArgs('{owner}/{repo}', HEAD), ['api', `repos/{owner}/{repo}/commits/${HEAD}`, '--jq', '.commit.committer.date']);
+});
+
+test('checkCounts: distinct names over the rollup and the head runs; running = names with any entry not COMPLETED', () => {
+  const rollup = [run('a', 'COMPLETED', 'FAILURE'), run('b', 'COMPLETED', 'FAILURE'), run('c', 'IN_PROGRESS', '')];
+  assert.deepEqual(checkCounts({ rollup, headRuns: [] }), { total: 3, finished: 2, running: 1 });
+  assert.deepEqual(checkCounts({ rollup: [], headRuns: undefined }), { total: 0, finished: 0, running: 0 });
+  assert.equal(checkCounts({ rollup: undefined }), null);
+});
+
+test('checkCounts: a name in both sources counts once, and counts running when either entry is not COMPLETED', () => {
+  const rollup = [run('ci', 'COMPLETED', 'SUCCESS'), run('lint', 'COMPLETED', 'SUCCESS')];
+  const headRuns = [{ name: 'ci', status: 'in_progress', conclusion: '', url: 'u', databaseId: 1 }, { name: 'e2e', status: 'queued', conclusion: '', url: 'u', databaseId: 2 }];
+  assert.deepEqual(checkCounts({ rollup, headRuns }), { total: 3, finished: 1, running: 2 });
+});
+
+test('checkCounts: an entry without a name is not counted, and a pending StatusContext runs', () => {
+  const rollup = [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }, { __typename: 'StatusContext', context: 'ext', state: 'PENDING' }];
+  assert.deepEqual(checkCounts({ rollup }), { total: 1, finished: 0, running: 1 });
 });
