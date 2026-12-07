@@ -34,9 +34,9 @@
 const { REFUSED_CODE } = require('./conditional-get');
 
 const SHA = /^[0-9a-f]{40}$/;
+const GO_ZERO_TIME = '0001-01-01T00:00:00Z';
 
 const READ_KINDS = Object.freeze({ PULL: 'pull', CHECK_RUNS: 'check-runs', STATUSES: 'statuses', WORKFLOW_RUNS: 'workflow-runs' });
-const GO_ZERO_TIME = '0001-01-01T00:00:00Z';
 
 const REPO_PART = /^[A-Za-z0-9_.-]+$/;
 const REPO_HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;

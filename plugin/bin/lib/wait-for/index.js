@@ -281,7 +281,7 @@ const ci = {
     // sees a head other than the one the clock started on (a push inside the window) restarts it, and the
     // next read is fresh. A clock started without a known head adopts the first head it sees.
     const head = problem ? null : headOf(read);
-    const headChanged = !problem && win.firstReadAt !== null && head !== null && win.firstReadHead !== null && head !== win.firstReadHead;
+    const headChanged = win.firstReadAt !== null && head !== null && win.firstReadHead !== null && head !== win.firstReadHead;
     if (!problem && (win.firstReadAt === null || headChanged)) {
       win.firstReadAt = Math.floor(nowMs / 1000);
       win.firstReadHead = head;
