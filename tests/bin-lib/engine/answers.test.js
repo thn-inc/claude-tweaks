@@ -9,6 +9,7 @@ const shapes = require(path.join(LIB, 'engine', 'shapes'));
 
 const { parseAnswer, takesLine, whoseWord, WORDS, NOTE_MAX } = answers;
 const ALL = ['merge', 'change', 'stop'];
+const RAN = ['run-again', 'change', 'stop'];
 const SLUG = 'acme/widgets';
 const good = (out) => ({ stdout: JSON.stringify(out), failure: null, status: null });
 
@@ -134,8 +135,14 @@ test('a real note is unchanged, including one that holds a description inside lo
   assert.deepStrictEqual(parseAnswer(`/answer change ${long}`, ALL), { kind: 'answer', word: 'change', note: long });
 });
 
-test('WORDS is deeply frozen, in the order merge, change, stop, accept, take-out', () => {
-  assert.deepStrictEqual(Object.keys(WORDS), [...ALL, 'accept', 'take-out']);
+test('AC2.1 AC2.2 AC2.3: run-again is a word that takes no note and only where it is offered', () => {
+  assert.deepStrictEqual(parseAnswer('/answer run-again', RAN), { kind: 'answer', word: 'run-again', note: '' });
+  assert.deepStrictEqual(parseAnswer('/answer run-again now please', RAN), { kind: 'unusable', why: '`run-again` takes no note' });
+  assert.deepStrictEqual(parseAnswer('/answer run-again', ['change', 'stop']), { kind: 'unusable', why: 'this question does not take run-again' });
+});
+
+test('AC3.1: WORDS is deeply frozen, in the order run-again, merge, change, stop, accept, take-out', () => {
+  assert.deepStrictEqual(Object.keys(WORDS), ['run-again', ...ALL, 'accept', 'take-out']);
   assert.ok(Object.isFrozen(WORDS));
   for (const row of Object.values(WORDS)) assert.ok(Object.isFrozen(row));
   assert.strictEqual(WORDS.merge.withoutPr, undefined);

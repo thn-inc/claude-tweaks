@@ -13,6 +13,11 @@ const freezeAll = (table) => {
 
 // One table; every reader below looks words up here. A word's usage ends in `<note>` when it takes a note.
 const WORDS = freezeAll({
+  'run-again': { // no note; the effect names the step it runs again (#6809): Test or CI
+    usage: '/answer run-again',
+    test: 'runs Test again on the branch brought up to date with main: no worker, no trip. If it fails again, this question comes back',
+    ci: 'closes the pull request and opens a new one from the branch brought up to date with main, whose CI run is read: no worker, no trip. If it fails again, this question comes back',
+  },
   merge: {
     usage: '/answer merge',
     withPr: 'merge it. If main has moved since CI ran, the branch is brought up to date and CI runs once more first.',

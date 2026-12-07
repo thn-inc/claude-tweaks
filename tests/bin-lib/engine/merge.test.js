@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
-const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
+const { HOLDS, RAN_RULE } = require(path.join(LIB, 'engine', 'holds'));
+const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
@@ -212,7 +213,7 @@ test('no run ten minutes after the pull request opened holds no-ci-run and write
   assert.match(waits[0].text, /started no run for pull request #50/);
   assert.strictEqual(questions(w).length, 1);
   assert.ok(questions(w)[0].body.includes(`The rule for this kind of hold: ${HOLDS['no-ci-run'].rule}`));
-  assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
+  assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
   assert.strictEqual(w.pulls.get(PR).state, 'open');
 });
 
@@ -1069,7 +1070,11 @@ test('a change answer to a third-trip-back hold reaches Build with the trip coun
   ciRun(w, { conclusion: 'failure' });
   const held = await go(w);
   assert.deepStrictEqual([held.end, held.reason], ['held', 'third-trip-back']);
-  assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
+  assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
+  // #6809: the held event carries the run rule and the CI effect on its run-again row
+  const ev = kinds(w, 'held').pop();
+  assert.strictEqual(ev.question.rule, RAN_RULE);
+  assert.deepStrictEqual(ev.question.answers[0], { word: 'run-again', usage: '/answer run-again', effect: WORDS['run-again'].ci });
   comment(w, '/answer change split the change in two');
   w.queue.push(edit('src/a.js', 'split'));
   const r = await go(w);

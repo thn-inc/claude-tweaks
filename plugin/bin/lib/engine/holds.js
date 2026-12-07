@@ -10,6 +10,10 @@ const { neutralize } = require('../driver/events');
 
 const ALL = ['merge', 'change', 'stop'];
 const UNMERGED = ['change', 'stop'];
+const RUN_AGAIN = ['run-again', ...UNMERGED];
+// What a run, not the change, can cause: a third trip back for failing tests or red CI (the cause tripBack passes), and a CI run that never started.
+const RAN_CAUSES = ['tests-failed', 'ci-red'];
+const RAN_RULE = 'stop, unless the failures are not the change\'s own; then run again once their cause is gone.'; // no @: quiet() escapes it in the comment only
 
 const HOLDS = Object.freeze(Object.fromEntries(Object.entries({
   'guarded-file': ['a granted item changed a guarded file', 'merge, if the diff is what you asked for. Nobody has judged that for you.', ALL],
@@ -32,8 +36,16 @@ function rowOf(reason) {
   return HOLDS[reason];
 }
 
-function offersFor(reason, { atFacts = false } = {}) {
+const ranBy = (reason, cause) => reason === 'no-ci-run' || (reason === 'third-trip-back' && RAN_CAUSES.includes(cause));
+
+// The rule text of a hold: the row's, or RAN_RULE for a third trip back caused by a run.
+function ruleFor(reason, cause = null) {
+  return reason === 'third-trip-back' && RAN_CAUSES.includes(cause) ? RAN_RULE : rowOf(reason).rule;
+}
+
+function offersFor(reason, { atFacts = false, cause = null } = {}) {
   rowOf(reason);
+  if (ranBy(reason, cause)) return [...RUN_AGAIN];
   return atFacts && AT_FACTS.includes(reason) ? [...ALL] : [...UNMERGED];
 }
 
@@ -82,24 +94,28 @@ const readingLine = (reading) => {
 };
 
 // What an answer does, as the comment prints it (its newline kept); the block's rows hold the same text with spaces.
-const effectFor = (pr) => (w) => ((pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr);
+// run-again names the step it runs again: Test's text at Test, else CI's.
+const effectFor = (pr, station) => (w) => {
+  if (w === 'run-again') return WORDS[w][station === 'test' ? 'test' : 'ci'];
+  return (pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
+};
 
 // A caller may pass the hold's own rule text (the third-trip-back hold's run rule, #6809): the comment's rule line and
 // `question.rule` both come from this one value (AC6).
-const ruleOf = (reason, rule) => (rule === undefined ? rowOf(reason).rule : rule);
+const ruleOf = (reason, rule, cause = null) => (rule === undefined ? ruleFor(reason, cause) : rule);
 
 // The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path.
-function holdBlock({ rule, offers, pr, mark }) {
+function holdBlock({ rule, offers, pr, mark, station }) {
   return question.block({
-    rule, rows: question.answerRows(offers, effectFor(pr)), mark, ...question.heldVerdict(), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
+    rule, rows: question.answerRows(offers, effectFor(pr, station)), mark, ...question.heldVerdict(), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
   });
 }
 
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, mark = question.notAcceptanceMark([reason]), block = null }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null }) {
   const { title } = rowOf(reason);
-  const rule = ruleOf(reason, ruleOver);
-  const effectOf = effectFor(pr);
-  const b = block || holdBlock({ rule, offers, pr, mark });
+  const rule = ruleOf(reason, ruleOver, cause);
+  const effectOf = effectFor(pr, station);
+  const b = block || holdBlock({ rule, offers, pr, mark, station });
   const answerLines = b.answers.map((r) => `  ${r.usage.padEnd(USAGE_WIDTH)} ${effectOf(r.word)}`);
   const body = [
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
@@ -119,16 +135,16 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule } = desc;
+  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null } = desc;
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
-  const offers = offersFor(reason, { atFacts });
+  const offers = offersFor(reason, { atFacts, cause });
   // Merge's facts step passes every failed fact as extra.reasons; any other hold falls back to its own reason (AC5).
   const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
-  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule), offers, pr, mark });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, mark, block }));
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station });
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, cause, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -153,4 +169,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };

@@ -123,6 +123,10 @@ test('an old checkpoint without the merge keys loads', () => {
   const old = { id: 12, kind: 'gap', offers: ['change', 'stop'] };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: old }), NOW);
   assert.deepStrictEqual(cp.readCheckpoint(i).question, old);
+  // #6809: a question may offer run-again
+  const ran = { id: 12, kind: 'third-trip-back', offers: ['run-again', 'change', 'stop'] };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: ran }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).question, ran);
 });
 
 test('updating, asking, a question\'s where and an ending\'s eventDue and superseded round trip; a wrong one is refused with the key named', () => {
