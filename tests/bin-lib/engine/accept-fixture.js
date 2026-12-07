@@ -93,7 +93,19 @@ async function takeOutAt(t, step, opts = {}) {
   return { w, pr: [...w.pulls.values()].find((p) => p.head === 'revert/7-1'), takeOut: w.cp().takeOut };
 }
 
+// The four notes the note limit (#6808) is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and
+// the same two with astral characters (a smile is two units) so a count of characters instead of units would fail.
+const { NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
+const LIMIT_NOTES = {
+  atLimit: 'a'.repeat(NOTE_MAX),
+  astralAtLimit: '\u{1F600}'.repeat(NOTE_MAX / 2),
+  overLimit: 'a'.repeat(NOTE_MAX + 1),
+  astralOverLimit: 'a'.repeat(NOTE_MAX - 1) + '\u{1F600}',
+};
+const NOTE_REFUSAL = `Your note is ${(NOTE_MAX + 1).toLocaleString('en-US')} characters; a worker is handed at most ${NOTE_MAX.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`;
+
 module.exports = {
+  LIMIT_NOTES, NOTE_REFUSAL,
   edit, atAccept, writeCp, run, answer, toAccept, asked,
   PR, MARK, helds, decideds, replies, SUPERSEDED, toBuild, runOn, isClaimWrite, isReopen, isRevertDelete,
   runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt,
