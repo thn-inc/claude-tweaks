@@ -20,6 +20,10 @@
 // job CI skipped in a successful run on a non-draft PR, in a pull request run
 // created at or after its last ready-for-review event, is CI's verdict
 // (`used: true`, exit 0, `ci.notNeeded`) (#6607).
+// Under the declaration's top-level `draftPr: "mark-ready"`, and only then, it
+// changes PR state: it marks a draft PR ready (`gh pr ready`) and re-runs a
+// cancelled ready run (`gh run rerun`), each at most once per `once` guard —
+// one verify.js invocation (#5173).
 'use strict';
 
 const fs = require('fs');
@@ -107,6 +111,13 @@ const RATE_LIMIT_MAX_RETRIES = 3;
 // A run that has not appeared by `waitSeconds` gets one more window (#6656).
 const NO_RUN_GRACE_MAX_SECONDS = 300;
 const NO_RUN_GRACE_MIN_POLL_SECONDS = 30;
+// A mark's read-back must hold a ready event at or after the mark's start,
+// less this allowance for clock skew between this machine and GitHub (#5173).
+const READY_EVENT_SKEW_MS = 60000;
+// The timeline API can lag the mark: the read-back is re-read up to this many
+// times in all, this far apart, while the wait budget has room (#5173).
+const READY_READBACK_ATTEMPTS = 3;
+const READY_READBACK_INTERVAL_MS = 2000;
 
 function isTimeout(err) {
   return !!err && (err.code === 'ETIMEDOUT' || err.signal != null);
@@ -184,21 +195,35 @@ function matchesJobTemplate(templateName, declared) {
   return declared.length - last.length >= next;
 }
 
+function readyStamps(timeline) {
+  return String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+}
+
 // The ready-event bound of a not-needed verdict (#6607 Deliverable 4).
 // `timeline` is the timeline read's --jq output, one ready_for_review
 // created_at per line. No such event means the PR was never a draft, so any
 // run counts. Otherwise the run must be created at or after the latest event;
 // an unparseable stamp on either side is never a verdict.
 function createdAfterLastReady(timeline, runCreatedAt) {
-  const stamps = String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+  const stamps = readyStamps(timeline);
   if (stamps.length === 0) return true;
   if (stamps.some(Number.isNaN)) return false;
   const created = Date.parse(runCreatedAt);
   return !Number.isNaN(created) && created >= Math.max(...stamps);
 }
 
+// The once-per-invocation guard for the two state-changing calls (#5173):
+// `markReady` keyed by PR number, `rerun` by run id. Each entry is the first
+// call's outcome, which every later suite reads instead of calling again.
+// Suites are assumed sequential (verify.js awaits each); a concurrent caller
+// between a mark and its read-back sees no timeline and fails closed.
+function createCiOnce() {
+  return { markReady: new Map(), rerun: new Map() };
+}
+
 async function fetchCiVerdict({
   suite, source, headSha, logDir, localRoot, cwd = null, localRuns = null, ciSkipped = null,
+  draftPr = null, once = createCiOnce(), onNotice = () => {},
   runner = defaultRunner, sleep = defaultSleep, now = Date.now, ghCache = null,
 }) {
   const startedMs = now();
@@ -305,34 +330,216 @@ async function fetchCiVerdict({
       if (err instanceof CiFallback && err.reason === 'gh-unavailable') throw err;
     }
 
+    // The ready-event read (#6607), made at most once per verdict; null when it failed.
+    let timelineRead;
+    const timelineArgs = ['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at'];
+    // Under draftPr a draft PR is marked ready once per guard, then read back:
+    // its new ready event bounds which runs may decide, and the PR counts as
+    // not a draft from here on (#5173). The mark changes state, so it is never
+    // retried; the read-back is a plain read through gh()'s retries, re-read a
+    // bounded number of times while it shows no new ready event. A PR this
+    // guard already marked counts as that draft even when it now reads ready,
+    // and one whose read-back failed gets the same fallback, never a verdict.
+    let isDraft = pr.draft;
+    let markedTimeline = null;
+    const priorMark = once.markReady.get(pr.number);
+    if (draftPr === 'mark-ready' && (pr.draft === true || (priorMark && (priorMark.ok || priorMark.marked)))) {
+      let marked = priorMark;
+      if (!marked) {
+        const markStartedMs = now();
+        try {
+          runner(['pr', 'ready', String(pr.number)], { cwd, timeout: GH_TIMEOUT_MS });
+          marked = { ok: true };
+        } catch (err) {
+          marked = { ok: false, marked: false, error: `ci-mark-ready-failed: ${errText(err)}` };
+        }
+        once.markReady.set(pr.number, marked);
+        if (marked.ok) {
+          onNotice(`CI: PR #${pr.number} was a draft — marked it ready for a CI verdict (undo: gh pr ready ${pr.number} --undo)`);
+          try {
+            for (let read = 1; ; read++) {
+              const timeline = String(await gh(timelineArgs, GH_BATCH_TIMEOUT_MS));
+              // No ready event after a successful mark would let every run decide,
+              // and a lagging read holding only an earlier event would let a
+              // draft-time run created after that event decide.
+              const stamps = readyStamps(timeline);
+              if (stamps.some(Number.isNaN)) throw new Error('no ready_for_review event at or after the mark');
+              let missing = null;
+              if (stamps.length === 0) missing = 'no ready_for_review event';
+              else if (Math.max(...stamps) < markStartedMs - READY_EVENT_SKEW_MS) missing = 'no ready_for_review event at or after the mark';
+              if (missing === null) {
+                marked.timeline = timeline;
+                break;
+              }
+              if (read >= READY_READBACK_ATTEMPTS || READY_READBACK_INTERVAL_MS > deadline - now()) throw new Error(missing);
+              await sleep(READY_READBACK_INTERVAL_MS);
+            }
+          } catch (err) {
+            Object.assign(marked, { ok: false, marked: true, error: `ci-mark-ready-failed: ready event unreadable: ${errText(err)}` });
+          }
+        }
+      }
+      ci.draft = true;
+      if (marked.ok || marked.marked) ci.markedReady = true;
+      if (!marked.ok) return fallback(marked.error);
+      isDraft = false;
+      markedTimeline = marked.timeline;
+      timelineRead = marked.timeline;
+    }
+
     let inGrace = false;
     const workflowSeg = encodeURIComponent(source.workflow);
     let job = null;
     let run = null;
+    let list = [];
+    // Set when the newest run did not run the declared job (#5173).
+    let skipping = null;
+    let cancelledNewest = null;
+    const setRun = (r) => {
+      ci.runId = r.id;
+      ci.runUrl = r.html_url || null;
+    };
+    // The run's job of the declared name; CI lists a skipped matrix job under
+    // its unexpanded template name.
+    const declaredJob = async (r) => {
+      const jobs = await ghJson(['api', `repos/{owner}/{repo}/actions/runs/${Number(r.id)}/jobs?per_page=100`]);
+      const listed = jobs && Array.isArray(jobs.jobs) ? jobs.jobs : [];
+      const exact = listed.find((j) => j && j.name === source.job) || null;
+      if (exact || r.status !== 'completed') return exact;
+      return listed.find((j) => j && j.status === 'completed' && j.conclusion === 'skipped' && matchesJobTemplate(j.name, source.job)) || null;
+    };
+    const readTimeline = async () => {
+      if (timelineRead === undefined) {
+        try {
+          timelineRead = await gh(timelineArgs, GH_BATCH_TIMEOUT_MS);
+        } catch {
+          timelineRead = null;
+        }
+      }
+      return timelineRead;
+    };
     // A draft proves nothing: only an explicit `draft: false` allows a verdict.
     // The skip is a fact about the PR only in a run a pull request triggered.
-    const verdictPossible = (r) => ciSkipped === 'not-needed' && pr.draft === false
-      && (r.event === 'pull_request' || r.event === 'pull_request_target');
+    const isPrRun = (r) => r.event === 'pull_request' || r.event === 'pull_request_target';
+    const verdictPossible = (r) => ciSkipped === 'not-needed' && isDraft === false && isPrRun(r);
+    // A pull request run cancelled after the PR last became ready, while
+    // another run skipped the job, is the ready run that never finished:
+    // never inferred from id or creation order (#5173). A push run's
+    // cancellation says nothing about the PR; a failed ready-event read
+    // skips this rule, and so does a PR with no ready event: never a draft, it
+    // had no draft-time run.
+    const cancelledReadyRun = async () => {
+      const cancelled = list.filter((r) => r.id !== run.id && isPrRun(r)
+        && ((cancelledNewest && r.id === cancelledNewest.id) || (r.status === 'completed' && r.conclusion === 'cancelled')));
+      if (cancelled.length === 0) return null;
+      const timeline = await readTimeline();
+      if (timeline === null || readyStamps(timeline).length === 0) return null;
+      return cancelled.find((r) => createdAfterLastReady(timeline, r.created_at)) || null;
+    };
+    // Under draftPr the cancelled ready run is re-run once per guard; only its
+    // new attempt (run_attempt above the one read before the rerun) decides.
+    let rerunTarget = null;
+    const rerunOnce = (target) => {
+      let entry = once.rerun.get(target.id);
+      if (!entry) {
+        const attemptBefore = Number(target.run_attempt) || 1;
+        try {
+          runner(['run', 'rerun', String(target.id)], { cwd, timeout: GH_TIMEOUT_MS });
+          entry = { ok: true, attemptBefore, error: null };
+        } catch (err) {
+          entry = { ok: false, attemptBefore, error: `ci-rerun-failed: ${errText(err)}` };
+        }
+        once.rerun.set(target.id, entry);
+      }
+      return entry;
+    };
+    const followRerun = (target, entry) => {
+      rerunTarget = { run: target, attemptBefore: entry.attemptBefore };
+      ci.draft = pr.draft ?? null;
+      ci.rerunOf = target.id;
+      run = target;
+      setRun(run);
+    };
     for (;;) {
       const runs = await ghJson(['api', `repos/{owner}/{repo}/actions/workflows/${workflowSeg}/runs?head_sha=${headSha}&per_page=20`]);
-      const list = runs && Array.isArray(runs.workflow_runs)
+      list = runs && Array.isArray(runs.workflow_runs)
         ? runs.workflow_runs.filter((r) => r && r.head_sha === headSha)
         : [];
-      run = list.sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
-      if (run) {
-        ci.runId = run.id;
-        ci.runUrl = run.html_url || null;
-        const jobs = await ghJson(['api', `repos/{owner}/{repo}/actions/runs/${Number(run.id)}/jobs?per_page=100`]);
-        const listed = jobs && Array.isArray(jobs.jobs) ? jobs.jobs : [];
-        job = listed.find((j) => j && j.name === source.job) || null;
-        // CI lists a skipped matrix job under its unexpanded template name.
-        if (!job && run.status === 'completed') {
-          job = listed.find((j) => j && j.status === 'completed' && j.conclusion === 'skipped' && matchesJobTemplate(j.name, source.job)) || null;
+      // After a mark, only pull request runs created at or after its ready event count.
+      if (markedTimeline !== null) list = list.filter((r) => isPrRun(r) && createdAfterLastReady(markedTimeline, r.created_at));
+      list.sort((a, b) => Number(b.id) - Number(a.id));
+      run = list[0] || null;
+      // A run an earlier suite re-ran under this guard is followed the same way.
+      if (!rerunTarget && draftPr === 'mark-ready') {
+        const rerun = list.find((r) => once.rerun.has(r.id) && once.rerun.get(r.id).ok);
+        if (rerun) followRerun(rerun, once.rerun.get(rerun.id));
+      }
+      if (rerunTarget) {
+        run = list.find((r) => r.id === rerunTarget.run.id) || rerunTarget.run;
+        setRun(run);
+        if ((Number(run.run_attempt) || 1) > rerunTarget.attemptBefore) {
+          job = await declaredJob(run);
+          if (job && job.status === 'completed'
+            && (job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible(run))) break;
+          if (!job && run.status === 'completed') return fallback('ci-job-not-found');
         }
+      } else if (run) {
+        setRun(run);
+        job = await declaredJob(run);
         if (job && job.status === 'completed') {
           // A skip in a run still in progress is final only when no verdict can
           // follow; otherwise wait for the run to conclude.
-          if (job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible(run)) break;
+          const settled = job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible(run);
+          if (settled && job.conclusion !== 'skipped' && job.conclusion !== 'cancelled') break;
+          if (settled) {
+            // The newest run did not run the job: an older run at HEAD that ran
+            // it decides (#5173), and one whose job is still pending keeps the
+            // wait going. Else the skip is classified below; a cancelled newest
+            // run is a cancelled candidate beside another run's skip.
+            let pending = null;
+            let decided = false;
+            skipping = job.conclusion === 'skipped' ? { run, job } : null;
+            cancelledNewest = job.conclusion === 'cancelled' ? run : null;
+            for (const older of list.slice(1)) {
+              const j = await declaredJob(older);
+              // A run not yet listing the declared job (queued) is pending too.
+              if (!j) {
+                if (older.status !== 'completed') pending = pending || older;
+                continue;
+              }
+              if (j.name === source.job && j.status === 'completed' && (j.conclusion === 'success' || j.conclusion === 'failure')) {
+                run = older;
+                job = j;
+                setRun(run);
+                decided = true;
+                break;
+              }
+              if (j.status !== 'completed') pending = pending || older;
+              else if (j.conclusion === 'skipped' && !skipping) skipping = { run: older, job: j };
+            }
+            if (decided) break;
+            if (!pending) {
+              if (skipping) {
+                run = skipping.run;
+                job = skipping.job;
+                setRun(run);
+              }
+              if (job.conclusion !== 'skipped' || draftPr !== 'mark-ready' || isDraft === true) break;
+              const ready = await cancelledReadyRun();
+              if (!ready) break;
+              const entry = rerunOnce(ready);
+              if (!entry.ok) {
+                ci.draft = pr.draft ?? null;
+                ci.cancelledRunId = ready.id;
+                return fallback(entry.error);
+              }
+              followRerun(ready, entry);
+            } else {
+              // The wait goes on for the older run still pending: name it.
+              run = pending;
+              setRun(run);
+            }
+          }
         } else if (!job && run.status === 'completed') return fallback('ci-job-not-found');
       }
       if (now() >= deadline) {
@@ -353,20 +560,24 @@ async function fetchCiVerdict({
     ci.conclusion = job.conclusion;
     const logPath = path.join(logDir, `${suite}.log`);
     if (job.conclusion === 'skipped') {
-      if (pr.draft === true) return fallback('ci-job-skipped-on-draft');
+      if (isDraft === true) {
+        ci.draft = true;
+        return fallback('ci-job-skipped-on-draft');
+      }
+      const ready = await cancelledReadyRun();
+      if (ready) {
+        ci.draft = pr.draft ?? null;
+        ci.cancelledRunId = ready.id;
+        return fallback('ci-ready-run-cancelled');
+      }
       // `run.status !== 'completed'` is unreachable today (the polling loop only
       // leaves a verdict-capable skip once the run completed); kept fail-closed so
       // a later loop change cannot turn an unfinished run's skip into a verdict.
       if (!verdictPossible(run) || run.status !== 'completed' || run.conclusion !== 'success') return fallback('ci-job-skipped');
       // The skip counts only if the run was created after the PR last became
       // ready: a draft-time run skips jobs for the draft, not for being unneeded.
-      let timeline;
-      try {
-        timeline = await gh(['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at'], GH_BATCH_TIMEOUT_MS);
-      } catch {
-        return fallback('ci-job-skipped-before-ready');
-      }
-      if (!createdAfterLastReady(timeline, run.created_at)) return fallback('ci-job-skipped-before-ready');
+      const timeline = await readTimeline();
+      if (timeline === null || !createdAfterLastReady(timeline, run.created_at)) return fallback('ci-job-skipped-before-ready');
       fs.writeFileSync(logPath, `CI run ${run.html_url || run.id} skipped job "${job.name}" as not needed.\n`);
       ci.used = true;
       ci.notNeeded = true;
@@ -440,6 +651,20 @@ async function fetchCiVerdict({
   }
 }
 
+// The remedy a draft-skip fallback names (#5173).
+const DRAFT_REMEDY = (n) => `PR #${n} is a draft and CI skips drafts — mark it ready (gh pr ready ${n}) for a CI verdict, or declare "draftPr": "mark-ready"`;
+
+// The human text for a verdict's `ci.fallback`: the two reasons a person can
+// act on carry the PR and the command; every other reason reads as itself.
+function describeFallback(ci) {
+  const reason = ci.fallback;
+  if (reason === 'ci-job-skipped-on-draft') return ci.prNumber == null ? reason : `${reason} — ${DRAFT_REMEDY(ci.prNumber)}`;
+  if (reason === 'ci-ready-run-cancelled') {
+    return `${reason} — run ${ci.cancelledRunId} was cancelled after PR #${ci.prNumber} became ready; re-run it: gh run rerun ${ci.cancelledRunId}`;
+  }
+  return reason;
+}
+
 // One CI job can answer several checks (#6656): the second and later checks
 // naming it reuse the first read's verdict — same run, same log — under their
 // own name, so no gh call repeats. Returns a copy; the original is untouched.
@@ -452,6 +677,6 @@ function reuseCiVerdict(verdict, suite, logDir) {
 }
 
 module.exports = {
-  fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
-  GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
+  fetchCiVerdict, createCiOnce, reuseCiVerdict, describeFallback, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
+  READY_EVENT_SKEW_MS, READY_READBACK_ATTEMPTS, READY_READBACK_INTERVAL_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 };

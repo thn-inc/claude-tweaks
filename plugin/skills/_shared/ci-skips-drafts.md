@@ -43,12 +43,13 @@ A workflow-level `paths:` filter leaves a docs-only PR with no checks reported w
 
 ## Coexistence with the `ci` verification source
 
-A project picks one of two shapes (`test/ci-source.md`):
+A project picks one of three shapes (`test/ci-source.md`):
 
 - **CI on drafts plus a `ci` declaration:** full-suite verdicts come from draft-PR CI, there are no local full-suite runs, and every phase push costs Actions minutes.
 - **CI skips drafts and no `ci` declaration:** verification runs locally during the pipeline, and CI runs once at ready, which the gate waits for.
+- **CI skips drafts plus a `ci` declaration with `"draftPr": "mark-ready"`:** the first verify on a draft PR marks it ready (`gh pr ready`, undo `gh pr ready {n} --undo`), re-runs a cancelled ready run once, and takes CI's verdict from the post-ready run (`test/ci-source.md`'s Marking a draft PR ready). The key is the project's opt-in to that outward-facing change; every phase push after it costs Actions minutes.
 
-Declaring both is a misconfiguration. With a job-level skip every verify on a draft PR falls back on `ci-job-skipped-on-draft` after one poll and runs the suite on this machine, and `ciSkipped` (`test/ci-source.md`) never reads a draft-time skip as a verdict. With a workflow-level gate it costs a `waitSeconds` stall per verify. Init's CI-workflow review (`init/bootstrap/step-22-ci-workflow-review.md`, #5162) reports it as `draft-skip-with-ci-source`, and a declared job the workflow does not contain as `ci-source-job-not-in-workflow`. Under `localRuns: "on-request"` (`test/ci-source.md`) neither shape degrades quietly: each of those verifies exits 3, and a pipeline site then re-runs once with `--local`, logging one `AUTO` line (`test/verification.md`'s Push first paragraph). <!-- local-run: ci-no-answer -->
+Declaring both is a misconfiguration only without that key. With a job-level skip every verify on a draft PR falls back on `ci-job-skipped-on-draft` after one poll and runs the suite on this machine, and `ciSkipped` (`test/ci-source.md`) never reads a draft-time skip as a verdict. With a workflow-level gate it costs a `waitSeconds` stall per verify. Init's CI-workflow review (`init/bootstrap/step-22-ci-workflow-review.md`, #5162) reports it as `draft-skip-with-ci-source` (not reported once the declaration carries `draftPr`), and a declared job the workflow does not contain as `ci-source-job-not-in-workflow`. Under `localRuns: "on-request"` (`test/ci-source.md`) neither shape degrades quietly: each of those verifies exits 3, and a pipeline site then re-runs once with `--local`, logging one `AUTO` line (`test/verification.md`'s Push first paragraph). <!-- local-run: ci-no-answer -->
 
 Two further shapes a `ci` declaration can meet, both reported by the same review (#6452):
 
