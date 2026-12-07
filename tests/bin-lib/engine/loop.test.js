@@ -2810,7 +2810,7 @@ test('AC9.1: four passes 30 s apart leave two words 60 s apart and four sayWord 
   assert.strictEqual(Date.parse(words[1].at) - Date.parse(words[0].at), 60000);
 });
 
-test('AC9.2: the same holds for a paused loop and for the token-read idle loop', async (t) => {
+test('AC9.2: the same holds for a paused loop', async (t) => {
   const paused = loopWorld(t);
   pauseModule.createPause(paused.dir, { by: 'maintainer', now: false, at: new Date(paused.now).toISOString() });
   const firstsA = wordCalls(t);
@@ -2818,13 +2818,14 @@ test('AC9.2: the same holds for a paused loop and for the token-read idle loop',
   assert.strictEqual(await engineCli.run(['run'], a.deps), 130, textOf(a.out));
   assert.strictEqual(a.state.slept.length, 4);
   assert.deepStrictEqual(firstsA, [true, false, false, false]);
-  assert.strictEqual(wordsOf(paused).length, 2);
+  const pw = wordsOf(paused);
+  assert.strictEqual(pw.length, 2);
+  assert.strictEqual(Date.parse(pw[1].at) - Date.parse(pw[0].at), 60000);
+});
 
+test('AC9.2: the same holds for the token-read idle loop', async (t) => {
   const idle = loopWorld(t);
-  const firstsB = [];
-  const real = wordModule.sayWord;
-  wordModule.sayWord = (args) => { firstsB.push(args.first); return real(args); };
-  t.after(() => { wordModule.sayWord = real; });
+  const firstsB = wordCalls(t);
   const b = loopCli(idle, { runTestCommand: async () => ({ outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null }), onSleep: fourPasses(idle) });
   assert.strictEqual(await engineCli.run(['run'], b.deps), 130, textOf(b.out));
   assert.strictEqual(b.state.slept.length, 4);

@@ -1,6 +1,6 @@
 'use strict';
 // The engine's word (#6807): a `word` event that says the engine's version and what it knows. The loop writes it at
-// most once a minute when it has written nothing else, so a reader of events.jsonl always sees a recent line from a
+// most once a minute when it has written nothing else, and once at the first pass of each `engine run` process, so a reader of events.jsonl always sees a recent line from a
 // live engine. What the hub can rely on:
 // - The time of a machine's last word is the `at` of its newest event of any kind; its version and its list are those of its newest `word` event.
 // - A `word` event is written at the first pass of every `engine run` process, and the version and the list change only when the process is restarted onto other code, so the newest `word` event holds the running engine's version and list whatever was written after it.
