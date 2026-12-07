@@ -40,6 +40,9 @@ const ANSWERS = ['merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
 // the labels come off while the issue is still closed.
 const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened', 'red']);
+// The window an accept verdict opened: {until, offers}.
+const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
+  && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -77,8 +80,7 @@ const ADDITIVE = Object.freeze({
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
   changedAfterMerge: [isCount, 'a non-negative integer'],
-  afterAccept: [orNull((v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
-    && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out')),
+  afterAccept: [orNull(isWindow),
   'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
 });
 

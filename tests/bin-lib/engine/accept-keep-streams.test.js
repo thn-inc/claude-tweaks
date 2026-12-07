@@ -1,7 +1,8 @@
 'use strict';
 // An item that ends at Accept keeps its Build streams (#6544; an accept now keeps its folder for its window, #6810, so these
-// end through the changes-requested verdict, which still removes it in the turn), over the engine world (real git, fake GitHub). A sibling of
-// accept.test.js, which sits at the duration ceiling (tests/run-tests-shard.test.js); the world set-up is accept-fixture.js.
+// end through the changes-requested verdict, which still removes it in the turn), over the engine world (real git, fake
+// GitHub). A sibling of accept.test.js, which sits at the duration ceiling (tests/run-tests-shard.test.js); the world
+// set-up is accept-fixture.js.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

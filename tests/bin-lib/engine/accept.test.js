@@ -18,6 +18,8 @@ const { runWith, cardText } = require('./engine-world');
 
 const { accepted, untilOf, watchCp, turned, PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked } = require('./accept-fixture');
 const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
+// what a pass that ends with the item accepted returns
+const ACCEPTED_END = Object.freeze({ end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
 
 const ANSWER_BLOCK = [
   'Your verdict, as the first line of a comment on this issue:',
@@ -252,7 +254,7 @@ test('AC2.1: accept sets accept:approved, replies one line and writes decided ac
   answer(w, '/answer accept');
   w.lines.length = 0;
   const r = await run(w);
-  assert.deepStrictEqual(r, { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(r, ACCEPTED_END);
   assert.deepStrictEqual(labelWrites(w, from), [['POST', LABELS.ACCEPT_APPROVED], ['DELETE', LABELS.ACCEPT_PENDING]]);
   assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
@@ -262,7 +264,7 @@ test('AC2.1: accept sets accept:approved, replies one line and writes decided ac
   assert.strictEqual(fs.existsSync(w.workDir), false, 'the working copy is gone');
   assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the checkpoint stays for the window');
   assert.ok(w.lines.includes('#7  accept               accepted: the item is done'), w.lines.join('\n'));
-  // a later run: no item on the machine, and nothing of Accept is done again
+  // a later run: the checkpoint stays for the window, and nothing of Accept is done again
   const comments = w.comments.length;
   const labels = w.labels.length;
   await runWith(w, runItem, {});
@@ -347,7 +349,7 @@ test('AC7.1: accept:approved put on by an admin is taken as accept', async (t) =
   const { w } = await asked(t);
   const from = w.labels.length;
   labelled(w, LABELS.ACCEPT_APPROVED);
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(labelWrites(w, from), [['DELETE', LABELS.ACCEPT_PENDING]], 'no accept:approved put on by the engine');
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['accept:approved was put on by an account with admin rights: taken as /answer accept. #7 is done.']);
   assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision, e.by]), [['accept', 'ask', 'accept', 'maintainer']]);
@@ -475,7 +477,7 @@ test('AC5.4: the working copy is gone, the checkpoint stays, the reply is the ac
   const r = await run(w);
   assert.strictEqual(fs.existsSync(w.workDir), false);
   assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')));
-  assert.deepStrictEqual(r, { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(r, ACCEPTED_END);
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
 });
 
@@ -507,7 +509,7 @@ test('AC17.3: a kill at the working copy\'s removal leaves the window open and t
   assert.ok(fs.existsSync(w.workDir));
   assert.strictEqual(decideds(w).length, 1);
   assert.strictEqual(replies(w).length, 1);
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(fs.existsSync(w.workDir), false);
   assert.strictEqual(decideds(w).length, 1);
   assert.strictEqual(replies(w).length, 1);
@@ -530,7 +532,7 @@ test('AC17.5: a kill before the move posts no second reply on the next pass and 
 test('AC11.1: a checkpoint with verdict accept and no window has its folder removed on the next pass with no event and no reply', async (t) => {
   const { w } = await asked(t);
   writeCp(w, { verdict: 'accept', question: null });
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.strictEqual(decideds(w).length, 0);
   assert.strictEqual(replies(w).length, 0);
@@ -1054,7 +1056,7 @@ test('T6: after a 403 on taking off accept:pending, the healthy next pass carrie
   answer(w, '/answer accept');
   const refused = { ...w.github, api: (args, call) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) };
   await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.where && err.where.station === 'accept');
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
   assert.strictEqual(replies(w).length, 1);
   assert.strictEqual(decideds(w).length, 1);
@@ -1161,10 +1163,16 @@ async function askedAfterChange(t) {
 test('AC1.1: a change at the question of an item with no key writes changedAfterMerge: 1 with the trip back', async (t) => {
   const { w } = await asked(t);
   assert.strictEqual(w.cp().changedAfterMerge, undefined);
+  const snaps = watchCp(t, w);
   answer(w, '/answer change fix it');
   assert.strictEqual((await runOn(w)).end, 'at-build');
   const cp = w.cp();
   assert.strictEqual(cp.changedAfterMerge, 1);
+  // one write: the count first appears in the write that carries the trip back, and no write has the count with the old position
+  const counted = turned(snaps, (c) => c.changedAfterMerge === 1);
+  assert.strictEqual(counted.length, 1);
+  assert.deepStrictEqual(counted[0].cp.last, { station: 'build', step: 'implement', try: 0 });
+  assert.ok(snaps.every((x) => x.cp.changedAfterMerge !== 1 || x.cp.last.station === 'build'));
   assert.deepStrictEqual(cp.last, { station: 'build', step: 'implement', try: 0 }, 'the trip back is in the same checkpoint');
 });
 
@@ -1298,7 +1306,7 @@ test('AC6.2: a window change writes one sent-back (reason change) and one decide
 test('AC8.1: at count 1 an admin\'s unedited window change gets the changed-once reply naming take-out', async (t) => {
   const { w } = await accepted(t, { changed: 1 });
   answer(w, '/answer change fix it');
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(windowReplies(w), [CHANGED_ONCE_WINDOW]);
   await run(w);
   assert.strictEqual(windowReplies(w).length, 1, 'replied once');
@@ -1356,7 +1364,7 @@ test('AC9.1: a non-admin\'s window take-out gets notAdmin and is not carried out
 test('AC9.2: a window pass that reads no answer writes nothing, posts nothing and ends accepted', async (t) => {
   const { w } = await accepted(t);
   const before = { cp: w.cp(), comments: w.comments.length, events: w.events().length };
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(w.cp(), before.cp);
   assert.strictEqual(w.comments.length, before.comments);
   assert.strictEqual(w.events().length, before.events);
@@ -1371,7 +1379,7 @@ test('AC10.1: the closing pass runs with the clock at and after until, the windo
   for (const [ms, closes] of [[-1, false], [0, true], [1, true]]) {
     const { w } = await accepted(t);
     tickTo(w, ms);
-    assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' }, String(ms));
+    assert.deepStrictEqual(await run(w), ACCEPTED_END, String(ms));
     assert.strictEqual(fs.existsSync(w.itemDir), !closes, `folder at ${ms}`);
   }
 });
@@ -1404,7 +1412,7 @@ test('AC10.4: a comment created at or after until is late', async (t) => {
   const { w } = await accepted(t);
   const c = answer(w, '/answer change too late', { createdAt: isoAt(w, 0) });
   tickTo(w, 10);
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(closedReplies(w).filter(isReplyTo(c)).length, 1);
   assert.strictEqual(sentBacks(w).length, 0);
 });
@@ -1471,6 +1479,11 @@ test('AC10.7: late answers are never carried out, and each gets the reply even w
   assert.strictEqual(sentBacks(w).length, 1);
   assert.strictEqual(checkpoint.readMaterial(w.itemDir).note, 'on time');
   assert.strictEqual(w.cp().takeOut ?? null, null);
+  // one more pass adds no reply to any of the three comments
+  const total = replies(w).length;
+  await runOn(w);
+  assert.strictEqual(replies(w).length, total);
+  for (const c of [ok, lateTakeOut, lateChange]) assert.strictEqual(replies(w).filter(isReplyTo(c)).length, 1, String(c.id));
 });
 
 test('AC10.8: with nothing carried out lastAnswer moves past the newest comment read, and the item\'s folder is removed', async (t) => {
@@ -1479,7 +1492,7 @@ test('AC10.8: with nothing carried out lastAnswer moves past the newest comment 
   const chatter = answer(w, 'thanks', { createdAt: isoAt(w, 2000) });
   const snaps = watchCp(t, w);
   tickTo(w, 10000);
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(snaps[snaps.length - 1].cp.lastAnswer, chatter.id);
   assert.ok(chatter.id > late.id);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
@@ -1524,7 +1537,7 @@ test('AC10.12: a kill between the windowClosed reply and the folder\'s removal p
   await assert.rejects(run(w), /could not be moved aside/);
   assert.strictEqual(closedReplies(w).filter(isReplyTo(c)).length, 1);
   assert.ok(fs.existsSync(w.itemDir));
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(closedReplies(w).filter(isReplyTo(c)).length, 1);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });
@@ -1557,7 +1570,7 @@ test('AC16.1: a checkpoint whose last decided event has by clean-accepts has the
 
 test('AC16.2: a window pass reads the same on that checkpoint: nothing without an answer, a change with one', async (t) => {
   const { w } = await accepted(t, { by: 'clean-accepts' });
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(w.writes, []);
   answer(w, '/answer change fix it');
   assert.strictEqual((await runOn(w)).end, 'at-build');
@@ -1585,7 +1598,7 @@ test('AC17.4: after a kill at the working copy\'s removal the next pass is a win
   await assert.rejects(run(w), /could not be moved aside/);
   const before = { events: w.events().length, replies: replies(w).length, questions: questions(w).length, cp: w.cp() };
   assert.ok(fs.existsSync(w.workDir));
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(fs.existsSync(w.workDir), false);
   assert.strictEqual(w.events().length, before.events);
   assert.strictEqual(replies(w).length, before.replies);
@@ -1598,7 +1611,7 @@ test('AC17.6: the closing pass removes a leftover work folder with the rest of t
   const { w } = await accepted(t);
   fs.mkdirSync(path.join(w.workDir, 'src'), { recursive: true });
   tickTo(w, 0);
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(fs.existsSync(w.workDir), false);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });

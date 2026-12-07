@@ -358,7 +358,8 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
     patch: {
       branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null, squashedByEngine: null,
       lastAnswer: id, takeOut: null, changedAfterMerge: (cp.changedAfterMerge || 0) + 1,
-      ...(inWindow ? { verdict: null, afterAccept: null } : {}),
+      // in the window `question` is null: a stand-in is the marker drive reads to write the lost `decided` after a kill (answers.finishDecided)
+      ...(inWindow ? { verdict: null, afterAccept: null, question: { id: self, kind: 'accept', offers, where: { station: ASK.station, step: ASK.step } } } : {}),
     },
   });
   mv(s, { question: null }, decidedEvent(ASK, 'change'));
@@ -382,6 +383,7 @@ function readAnswers(s, cp, batch, offers, reply) {
     if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
+    // the pass's own `cp` is current here: nothing writes `changedAfterMerge` between the pass's read and this gate
     else if (parsed.kind === 'unusable' && changeNotOffered(c, offers) && (cp.changedAfterMerge || 0) >= 1) reply(`c${c.id}`, REPLY_ACCEPT.changedOnce(takesLine(offers)));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') { found.push({ c, parsed }); continue; }

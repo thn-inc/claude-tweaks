@@ -171,7 +171,7 @@ async function cutRevert(s, cp, { answer, note, others }) {
   // the other answers of the read are replied to here, before `openRevert`'s later move puts `lastAnswer` at the take-out
   // answer and no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
   if (typeof others === 'function') others();
-  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) }, verdict: null, afterAccept: null });
+  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) }, lastAnswer: answer, verdict: null, afterAccept: null });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
   if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });
   sayTakeOut(s, `the revert of ${sha7(cp.mergeCommit)} pushed on ${cut.branch}`);

@@ -724,10 +724,24 @@ test('AC14.1: a red take-out\'s question on an item at count 1 still records cha
 
 test('AC14.2: a change carried out from a red take-out closes the revert, deletes its branch before the trip back, and raises the count to 2', async (t) => {
   const { w, pr } = await redRevert(t, { changedAfterMerge: 1 });
+  // how many GitHub writes had gone through when the trip back (the count's write) reached the checkpoint
+  let writesAtTripBack = null;
+  for (const name of ['move', 'writeCheckpoint']) {
+    const real = checkpoint[name];
+    t.mock.method(checkpoint, name, (...args) => {
+      const out = real(...args);
+      if (writesAtTripBack === null && w.cp().changedAfterMerge === 2) writesAtTripBack = w.writes.length;
+      return out;
+    });
+  }
   answer(w, '/answer change handle the empty list too');
   assert.strictEqual((await runOn(w)).end, 'at-build');
   assert.strictEqual(pr.state, 'closed');
   assert.ok(w.writes.some(isRevertDelete), 'the revert branch deleted');
+  assert.ok(Number.isInteger(writesAtTripBack), 'the trip back was written');
+  assert.ok(w.writes.findIndex(isRevertDelete) < writesAtTripBack, 'the revert branch is deleted before the trip back');
+  const closeAt = w.writes.findIndex((x) => x.method === 'PATCH' && x.path === `repos/acme/widgets/pulls/${pr.number}`);
+  assert.ok(closeAt >= 0 && closeAt < w.writes.findIndex(isRevertDelete), 'the revert pull request is closed before its branch is deleted');
   assert.strictEqual(w.remoteBranch('revert/7-1'), null);
   assert.strictEqual(w.cp().takeOut, null);
   assert.strictEqual(w.cp().changedAfterMerge, 2);
@@ -784,6 +798,7 @@ test('AC7.2: later passes go on from takeOut.step: a revert pull request of its 
 
 test('AC7.3: a window take-out starts no worker and ends as today\'s take-out ends', async (t) => {
   const { w, sha7 } = await accepted(t);
+  const earlier = replies(w).length;
   answer(w, WINDOW_TAKE_OUT);
   const launches = w.launches.length;
   const r = await runOut(w);
@@ -792,6 +807,11 @@ test('AC7.3: a window take-out starts no worker and ends as today\'s take-out en
   assert.deepStrictEqual(r, { end: 'stopped', reason: 'take-out', text: `taken out: the revert of ${sha7} merged as ${revertPr.mergeCommit.slice(0, 7)}`, taken: true });
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.deepStrictEqual(stoppeds(w).map((e) => [e.station, e.step, e.reason]), [['accept', 'ask', 'take-out']]);
+  // the take-out answer is used up in the move that opens the revert: no reply but the closing comment, now or on a later pass
+  const others = () => replies(w).slice(earlier).filter((c) => !closings(w).includes(c));
+  assert.deepStrictEqual(others().map((c) => c.body.split('\n')[0]), []);
+  await runOut(w);
+  assert.deepStrictEqual(others().map((c) => c.body.split('\n')[0]), []);
 });
 
 test('AC16.3: a window take-out gives the same writes, replies and end for either acceptance', async (t) => {
