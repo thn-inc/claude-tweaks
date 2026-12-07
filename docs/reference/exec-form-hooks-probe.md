@@ -2,7 +2,7 @@
 
 Local paths are replaced with placeholders; nothing else in the quoted output is edited.
 
-Record #6700 moves the per-tool-call hook registrations in `plugin/hooks/hooks.json` from shell form (`sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>`) to exec form (`"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "<event>"]`). This file holds the measured premises that change rests on: (a) `${CLAUDE_PLUGIN_ROOT}` is expanded inside `args`, (b) the first Claude Code version that honours `args` and what an older one does with it, (c) the Windows evidence.
+Record #6700 moves the per-tool-call hook registrations in `plugin/hooks/hooks.json` from shell form (`sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>`) to exec form (`"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "<event>"]`). This file holds the measured premises that change rests on: (a) `${CLAUDE_PLUGIN_ROOT}` is expanded inside `args`, (b) the first Claude Code version that honours `args` and what an older one does with it, (c) the Windows evidence, (d) whether a SessionStart hook can see the Claude Code version, so `session-start` can warn on a client older than 2.1.139.
 
 - **Date measured:** 2026-12-06
 - **Host:** macOS (Darwin 27.2.0), `node` v26.13.1 from `~/.nvm/versions/node/v26.13.1/bin/node`
@@ -264,3 +264,120 @@ Record #6700's `## Original request`, verbatim (the reporter's verification on C
 The same section on substitution, verbatim:
 
 > **Exec form** runs when `args` is present. Claude Code resolves `command` as an executable on `PATH` and spawns it directly with `args` as the argument vector. There is no shell, so each `args` element is one argument exactly as written, and path placeholders like `${CLAUDE_PLUGIN_ROOT}` are substituted into `command` and into each `args` element as plain strings. Special characters such as apostrophes, `$`, and backticks pass through verbatim because there is no shell to interpret them. No shell tokenization happens on any platform.
+
+## (d) Claude Code version visible to a SessionStart hook
+
+**Result: visible and parseable.** On 2.1.138 a SessionStart hook process gets `AI_AGENT=claude-code_2-1-138_harness`; on 2.1.325 it gets `AI_AGENT=claude-code_2-1-325_harness`. 2.1.138 overwrites an `AI_AGENT` inherited from its parent. No other env var and no stdin payload field carries the version. `session-start` reads `AI_AGENT` and warns below 2.1.139 (`docs/hooks.md`, "Claude Code older than 2.1.139").
+
+- **Date measured:** 2026-12-07, same host and surface as above.
+- **Placeholders,** in addition to those in Setup: `<version probe plugin>` is the probe plugin below, `<config dir>` the Claude Code config directory (`CLAUDE_CONFIG_DIR`), and `<projects dir>` its project directory for the scratchpad cwd.
+
+### Setup
+
+The probe plugin is `<scratchpad>/version probe plugin`. Its `SessionStart` hook is shell form, since 2.1.138 ignores `args`; claude-tweaks' own `session-start` also runs in shell form, through `hooks.sh`.
+
+`.claude-plugin/plugin.json`:
+
+```json
+{"name":"version-probe","version":"0.0.1"}
+```
+
+`hooks/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dump.js\" shell-form" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`dump.js` writes its env, its stdin payload and its argv beside itself:
+
+```js
+const fs = require('fs');
+const path = require('path');
+let input = '';
+process.stdin.on('data', (d) => { input += d; });
+process.stdin.on('end', () => {
+  fs.writeFileSync(path.join(__dirname, 'env.json'), JSON.stringify(process.env, null, 2) + '\n');
+  fs.writeFileSync(path.join(__dirname, 'stdin.txt'), input);
+  fs.writeFileSync(path.join(__dirname, 'argv.json'), JSON.stringify(process.argv.slice(1)) + '\n');
+  process.exit(0);
+});
+```
+
+A scratch runner, `probe-version-env.js <version> sonnet [inherit]`, deletes the three dump files, removes from the spawn env every variable the probing session (itself a Claude Code 2.1.325 session) exports, so the child cannot inherit them, then runs `--version` and the probe under `npx -y @anthropic-ai/claude-code@<version>` from `<scratchpad>`. It prints the hook env keys naming claude, anthropic, agent, version or entrypoint, every hook env value containing the version in dotted, dashed or underscored form, and the stdin payload. With `inherit` it sets `AI_AGENT=claude-code_2-1-325_agent` in the spawn env first.
+
+### 2.1.138 — probe
+
+```
+$ node probe-version-env.js 2.1.138 sonnet
+```
+
+The runner's stdout, verbatim:
+
+```
+stripped from the spawn env: AI_AGENT CC_PARENT CC_POSTURE CLAUDECODE CLAUDE_AUTOCOMPACT_PCT_OVERRIDE CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_EXPERIMENTAL_CODE_MODE CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID CLAUDE_EFFORT CLAUDE_PID
+$ npx -y @anthropic-ai/claude-code@2.1.138 --version
+2.1.138 (Claude Code)
+$ npx -y @anthropic-ai/claude-code@2.1.138 -p "reply with the word ok" --plugin-dir "<version probe plugin>" --output-format stream-json --verbose --include-hook-events --model sonnet
+exit=0 signal=null
+init claude_code_version=2.1.138
+--- hook env: keys naming claude/anthropic/agent/version/entrypoint ---
+AI_AGENT=claude-code_2-1-138_harness
+CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=60
+CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1
+CLAUDE_CODE_ENTRYPOINT=sdk-cli
+CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1
+CLAUDE_CONFIG_DIR=<config dir>
+CLAUDE_ENV_FILE=<config dir>/session-env/<session>/sessionstart-hook-1.sh
+CLAUDE_PLUGIN_DATA=<config dir>/plugins/data/version-probe-inline
+CLAUDE_PLUGIN_ROOT=<version probe plugin>
+CLAUDE_PROJECT_DIR=<scratchpad>
+TERM_PROGRAM_VERSION=1.4.1-main+69023b816
+npm_config_npm_version=11.20.0
+npm_config_user_agent=npm/11.20.0 node/v26.13.1 darwin arm64 workspaces/false
+--- hook env: any value containing 2.1.138 / 2-1-138 / 2_1_138 ---
+AI_AGENT=claude-code_2-1-138_harness
+--- hook stdin payload ---
+{"session_id":"<session>","transcript_path":"<projects dir>/<session>.jsonl","cwd":"<scratchpad>","hook_event_name":"SessionStart","source":"startup"}
+
+payload keys: session_id transcript_path cwd hook_event_name source
+payload contains 2.1.138: false
+```
+
+The `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` and `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` lines reappear after being stripped because the config directory's settings set them.
+
+### 2.1.138 with an inherited `AI_AGENT`, and 2.1.325
+
+The version lines of the two other runs, printed with `grep -n "AI_AGENT\|(Claude Code)\|init claude\|exit="` over each runner output (the stripped-variables line, also matched, is identical to the one above and left out).
+
+`node probe-version-env.js 2.1.138 sonnet inherit`:
+
+```
+2:spawn env AI_AGENT=claude-code_2-1-325_agent
+4:2.1.138 (Claude Code)
+6:exit=0 signal=null
+7:init claude_code_version=2.1.138
+9:AI_AGENT=claude-code_2-1-138_harness
+23:AI_AGENT=claude-code_2-1-138_harness
+```
+
+`node probe-version-env.js 2.1.325 sonnet`:
+
+```
+3:2.1.325 (Claude Code)
+5:exit=0 signal=null
+6:init claude_code_version=2.1.325
+8:AI_AGENT=claude-code_2-1-325_harness
+29:AI_AGENT=claude-code_2-1-325_harness
+```
+
+The suffix differs by process: a Bash tool call in a 2.1.325 session sees `claude-code_2-1-325_agent`, a hook sees `_harness`. The parse in `session-start.js` reads only the `claude-code_<major>-<minor>-<patch>` prefix. Not measured: the versions before 2.1.138 that would also need the warning, and whether every one of them sets `AI_AGENT`. A client that does not set it gets no warning, the same as before this probe.

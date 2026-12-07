@@ -463,6 +463,40 @@ test('AC5.1: a worktree-always project adds the stop-editing sentence', async ()
   assert.ok(!ctxOff.includes(sessionStart.NODE_OFF_PATH_STOP_EDITS));
 });
 
+// --- #6700: Claude Code older than 2.1.139 (no exec form), read from AI_AGENT ---
+
+const agentRun = (value) => {
+  const env = { ...process.env };
+  if (value === undefined) delete env.AI_AGENT;
+  else env.AI_AGENT = value;
+  return runSessionStart({ input: {}, runDir: null, runState: null, cwd: tmpProject(), env });
+};
+const tooOld = (out) => out.json.hookSpecificOutput.additionalContext.includes(sessionStart.CLAUDE_CODE_TOO_OLD_WARNING);
+
+test('Claude Code below 2.1.139 adds the too-old warning', async () => {
+  assert.ok(typeof sessionStart.CLAUDE_CODE_TOO_OLD_WARNING === 'string' && sessionStart.CLAUDE_CODE_TOO_OLD_WARNING.length > 0);
+  // The value 2.1.138 exported to a SessionStart hook (exec-form-hooks-probe.md section (d)).
+  for (const value of ['claude-code_2-1-138_harness', 'claude-code_2-1-138_agent', 'claude-code_2-0-999_harness', 'claude-code_1-9-200', 'claude-code_2-1-99_harness']) {
+    assert.ok(tooOld(await agentRun(value)), `no warning for ${value}`);
+  }
+  const ctx = (await agentRun('claude-code_2-1-138_harness')).json.hookSpecificOutput.additionalContext;
+  assert.match(ctx, /older than 2\.1\.139/);
+  assert.match(ctx, /per-tool-call/);
+  assert.match(ctx, /upgrade Claude Code/);
+});
+
+test('Claude Code at or above 2.1.139 adds no too-old warning', async () => {
+  for (const value of ['claude-code_2-1-139_harness', 'claude-code_2-1-140_agent', 'claude-code_2-1-325_harness', 'claude-code_2-2-0_harness', 'claude-code_3-0-0', 'claude-code_2-1-1000_harness']) {
+    assert.ok(!tooOld(await agentRun(value)), `warning for ${value}`);
+  }
+});
+
+test('a missing or unparseable AI_AGENT adds no too-old warning', async () => {
+  for (const value of [undefined, '', 'garbage', 'cursor_2-1-100_agent', 'claude-code_2-1_harness', 'claude-code_2-1-x_harness', 'claude-code_2.1.100_harness', 'xclaude-code_2-1-100_harness', 'claude-code_2-1-100x']) {
+    assert.ok(!tooOld(await agentRun(value)), `warning for ${JSON.stringify(value)}`);
+  }
+});
+
 // --- #137: resolved-build line, complementing (not replacing) the routine preamble ---
 
 function tmpPluginRoot(version) {
