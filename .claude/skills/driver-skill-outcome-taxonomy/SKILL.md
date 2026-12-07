@@ -37,7 +37,13 @@ Three rules follow from the table, and each cost a fix round on #2256:
   re-reads state, so a second invocation of a `PARTIAL` run finds an empty set and stops at
   nothing-to-do. Name the idempotent per-item writes instead (`gh issue comment`/`close`, a
   `markShipped`, `git tag … && git push`), and for a `HELD` name the command that clears the gate
-  (row 107: "tag the commit that last set the manifest to `{base}`" — never the tip).
+  (row 107: "tag the commit that last set the manifest to `{base}`" — never the tip). A recovery command names every target it acts on, the
+  repository included (`--repo {owner}/{repo}`), since whoever pastes it may sit in a fork layout or
+  another checkout;
+  one that runs only inside a Claude session (a `${CLAUDE_PLUGIN_ROOT}` path, a CLI that needs a
+  session id) gets a plain operator line beside it. `release/execute.md`'s still-running-hook
+  recovery prints `wait-for.js ci --run {databaseId} --repo {owner}/{repo}` and
+  `gh run view {databaseId} --repo {owner}/{repo}` (#6786).
 
 ## Gating value vs shipped value
 
