@@ -33,4 +33,20 @@ function isolateGhCacheForFile() {
   after(() => restore());
 }
 
-module.exports = { isolateGhCache, isolateGhCacheForFile };
+// The verbatim wire fixture copied from thn-inc/dispatch (tests/fixtures/github-read-wire.json),
+// parsed, with every `$comment` key removed at any depth so a deepEqual compares only wire fields.
+function wireFixture() {
+  const strip = (v) => {
+    if (Array.isArray(v)) return v.map(strip);
+    if (v && typeof v === 'object') {
+      const out = {};
+      for (const [k, x] of Object.entries(v)) if (k !== '$comment') out[k] = strip(x);
+      return out;
+    }
+    return v;
+  };
+  const fixturePath = require('path').join(__dirname, '..', 'fixtures', 'github-read-wire.json');
+  return strip(JSON.parse(require('fs').readFileSync(fixturePath, 'utf8')));
+}
+
+module.exports = { isolateGhCache, isolateGhCacheForFile, wireFixture };

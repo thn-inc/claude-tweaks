@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
-const { splitRepo, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { splitRepo, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { mapIssue, readIssueRest } = require('../../../plugin/bin/lib/gh-cache/issue-state');
 const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
 
 // No reader here may reach the machine cache, whoever launches the file.
@@ -226,7 +227,7 @@ test('a malformed answer throws; a non-sha never reaches gh', () => {
 // from the cache: same pull fields, same rollup, same rows.
 test('with the cache on, a second read sends If-None-Match on every REST read and a 304 returns the same result', () => {
   for (const f of Object.values(FIXTURES)) {
-    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-') });
+    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-'), agent: false });
     const plain = restRunner(f);
     const calls = [];
     const run = (args) => {
@@ -290,9 +291,38 @@ test('a rejected repo string throws before any call', () => {
   }
 });
 
+// A caller that already holds an answer body (gh-read.js, after the agent's getDetailed) maps it without a fetch.
+test('parseObject, mapPull and mapIssue map a held body exactly as the readers do', () => {
+  const pull = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', draft: false, head: { sha: 'a'.repeat(40) }, base: { ref: 'main' }, created_at: '2026-12-05T10:00:00Z' };
+  const body = JSON.stringify(pull);
+  assert.deepEqual(mapPull(parseObject(body, 'repos/o/n/pulls/7'), 7), readPullRest({ getter: plainGetter(), run: () => body, pr: 7 }));
+  const issueBody = JSON.stringify(require('../../fixtures/gh-cache/issue-6727-rest.json'));
+  const gh = require('../../fixtures/gh-cache/issue-6727-gh.json');
+  assert.deepEqual(mapIssue(parseObject(issueBody, 'repos/o/n/issues/6727'), 6727), pick(gh, Object.keys(gh)));
+  assert.deepEqual(mapIssue(parseObject(issueBody, 'x'), 6727), readIssueRest({ getter: plainGetter(), run: () => issueBody, issue: 6727 }));
+  for (const bad of ['null', '[]', '7', '"s"']) assert.throws(() => parseObject(bad, 'repos/o/n/pulls/7'), /^Error: gh api repos\/o\/n\/pulls\/7: not a JSON object$/, bad);
+  assert.throws(() => parseObject('not json', 'p'), SyntaxError);
+  assert.throws(() => mapPull({ head: {} }, 7), /^Error: pulls\/7: no state$/);
+  assert.throws(() => mapIssue({ title: 't' }, 9), /^Error: issues\/9: no state$/);
+});
+
 test('a pull answer with no state string throws, never reads as a state', () => {
   const f = FIXTURES.finished;
   for (const body of [{ head: { sha: f.head } }, { state: null, head: { sha: f.head } }, { state: 3 }]) {
     assert.throws(() => readPullRest({ getter: plainGetter(), run: () => JSON.stringify(body), pr: f.pr }), /no state/);
   }
+});
+
+// #6727: `fresh` rides on the pull read only; the rollup and runs reads pass no third argument.
+test('readPullRest forwards fresh (false by default) to the getter, and the other readers pass none', () => {
+  const f = FIXTURES.finished;
+  const seen = [];
+  const getter = { get: (apiPath, run, ...rest) => { seen.push({ apiPath, rest }); return run(['api', apiPath]); } };
+  const run = restRunner(f);
+  readPullRest({ getter, run, pr: f.pr });
+  readPullRest({ getter, run, pr: f.pr, fresh: true });
+  readRollupRest({ getter, run, sha: f.head });
+  readHeadRunsRest({ getter, run, sha: f.head });
+  assert.deepEqual(seen.slice(0, 2).map((s) => s.rest), [[{ fresh: false }], [{ fresh: true }]]);
+  assert.ok(seen.slice(2).every((s) => s.rest.length === 0), 'rollup and runs reads pass no options');
 });

@@ -71,7 +71,7 @@ const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
 const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification');
 const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
 const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
-const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
+const { conditionalGetter, REFUSED_CODE } = require('./lib/gh-cache/conditional-get');
 const { readPullRest, readRollupRest, readHeadRunsRest } = require('./lib/gh-cache/pr-state');
 
 const USAGE = 'usage: pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]\n'
@@ -212,8 +212,8 @@ function report(deps, body, audit = null) {
 // statuses), in gh pr view's shape. A missing or malformed head sha leaves the
 // rollup undefined, which classify reads as a malformed rollup; a rollup that
 // cannot be read whole throws, since a partial rollup could hide a failing check.
-function readView(deps, n) {
-  const pull = readPullRest({ getter: deps.ghCache, run: deps.gh, pr: n });
+function readView(deps, n, { fresh = false } = {}) {
+  const pull = readPullRest({ getter: deps.ghCache, run: deps.gh, pr: n, fresh });
   if (typeof pull.headRefOid !== 'string' || !/^[0-9a-f]{40}$/.test(pull.headRefOid)) return { ...pull, statusCheckRollup: undefined };
   const statusCheckRollup = readRollupRest({ getter: deps.ghCache, run: deps.gh, sha: pull.headRefOid });
   if (statusCheckRollup === null) throw new Error('check rollup incomplete: a later page failed or came back short, or it holds more than 1000 check runs or commit statuses');
@@ -224,10 +224,12 @@ function readView(deps, n) {
 // base read -> report. `localHead` is the local checkout's HEAD (--run), or null
 // (--pr, #3469): the PR's own headRefOid then stands in for it, so `stale` cannot
 // occur and the reported localHead stays null.
-function classifyPr(deps, n, localHead, audit) {
+function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
   let view;
-  try { view = readView(deps, n); } catch (e) {
-    return report(deps, { state: 'read-failed', pr: n, localHead, reason: `PR read failed: ${errText(e)}` }, audit);
+  try { view = readView(deps, n, { fresh }); } catch (e) {
+    // A refused read (the machine's read gate said no) carries the gate's own text as the reason, unprefixed.
+    const reason = e && e.code === REFUSED_CODE ? errText(e) : `PR read failed: ${errText(e)}`;
+    return report(deps, { state: 'read-failed', pr: n, localHead, reason }, audit);
   }
   // The full 40-char sha: an abbreviated head_sha lists no runs (#3405).
   const headRefOid = view && view.headRefOid;
@@ -307,7 +309,7 @@ function run(argv, overrides = {}) {
   // Built on first read (its key spawns git), so --help and a bad invocation never pay for it.
   if (!deps.ghCache) {
     let getter = null;
-    deps.ghCache = { get: (apiPath, runCall) => (getter || (getter = conditionalGetter({ cwd: deps.cwd() }))).get(apiPath, runCall) };
+    deps.ghCache = { get: (apiPath, runCall, opts) => (getter || (getter = conditionalGetter({ cwd: deps.cwd() }))).get(apiPath, runCall, opts) };
   }
   const o = parseArgs(argv);
   if (o.error) { deps.stderr(`pr-checks.js: ${o.error}\n${USAGE}`); return 2; }
@@ -333,7 +335,7 @@ function run(argv, overrides = {}) {
   try { localHead = String(deps.git(['rev-parse', 'HEAD'])).trim(); } catch (e) {
     return report(deps, { state: 'read-failed', pr: n, reason: `local HEAD unreadable: ${errText(e)}` }, audit);
   }
-  return classifyPr(deps, n, localHead, audit);
+  return classifyPr(deps, n, localHead, audit, { fresh: true });
 }
 
 module.exports = { run, parseArgs };

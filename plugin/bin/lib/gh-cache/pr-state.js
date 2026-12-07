@@ -55,10 +55,15 @@ function requireSha(sha) {
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`not a 40-hex commit sha: ${String(sha).slice(0, 80)}`);
 }
 
-function readObject(getter, run, apiPath) {
-  const body = JSON.parse(String(getter.get(apiPath, run)));
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(`gh api ${apiPath}: not a JSON object`);
-  return body;
+// A REST answer's body as a JSON object; throws on unparseable text or any other JSON value.
+function parseObject(body, apiPath) {
+  const parsed = JSON.parse(String(body));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`gh api ${apiPath}: not a JSON object`);
+  return parsed;
+}
+
+function readObject(getter, run, apiPath, opts) {
+  return parseObject(opts ? getter.get(apiPath, run, opts) : getter.get(apiPath, run), apiPath);
 }
 
 const upper = (v) => String(v || '').toUpperCase();
@@ -69,9 +74,8 @@ function mergeableStatus(mergeable) {
   return 'UNKNOWN';
 }
 
-function readPullRest({ getter, run, pr, repo }) {
-  if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
-  const p = readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`);
+// The seven `gh pr view --json` fields from a REST pull object; throws when it carries no state.
+function mapPull(p, pr) {
   if (typeof p.state !== 'string') throw new Error(`pulls/${pr}: no state`);
   return {
     state: p.merged === true ? 'MERGED' : upper(p.state),
@@ -82,6 +86,11 @@ function readPullRest({ getter, run, pr, repo }) {
     createdAt: p.created_at ?? null,
     isDraft: p.draft === true,
   };
+}
+
+function readPullRest({ getter, run, pr, repo, fresh = false }) {
+  if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
+  return mapPull(readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`, { fresh }), pr);
 }
 
 function checkRunEntry(c) {
@@ -170,4 +179,4 @@ function readHeadRunsRest({ getter, run, sha, repo }) {
   });
 }
 
-module.exports = { splitRepo, readPullRest, readRollupRest, readHeadRunsRest };
+module.exports = { splitRepo, repoBase, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest };

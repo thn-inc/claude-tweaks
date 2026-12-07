@@ -53,6 +53,18 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.191.0](https://github.com/thn-inc/claude-tweaks/compare/v6.190.0...v6.191.0) (2026-12-06)
+
+
+### Features
+
+* design-wrapper review: the decisions layer has no scope… ([#6749](https://github.com/thn-inc/claude-tweaks/issues/6749)) ([e71f848](https://github.com/thn-inc/claude-tweaks/commit/e71f8485fc0baad02ff968b9bd4818253b7c6b91)), closes [#6397](https://github.com/thn-inc/claude-tweaks/issues/6397) [#5895](https://github.com/thn-inc/claude-tweaks/issues/5895)
+* Read path and hook ask the agent ([#6727](https://github.com/thn-inc/claude-tweaks/issues/6727)) ([3aceb36](https://github.com/thn-inc/claude-tweaks/commit/3aceb365b21441feefa55aac09c16a6f3b940960))
+
+### Highlights
+* Added a gate on GitHub reads: scripted reads and `gh` reads typed by hand now ask the machine's agent first, and read GitHub directly when no agent answers.
+* Let design review read a large or split design-decisions layer: scoped decision files, read-budget excerpts for critics, a project-chosen remedy route, and a "no record needed" resolution.
+
 ## [6.190.0](https://github.com/thn-inc/claude-tweaks/compare/v6.189.0...v6.190.0) (2026-12-06)
 
 

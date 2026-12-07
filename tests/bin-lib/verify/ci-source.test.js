@@ -4,7 +4,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const os = require('os');
 const path = require('path');
 
@@ -803,7 +803,7 @@ function pollingRunner() {
 
 test('AC1.1: a repeated CI-source poll whose answer did not change is served by a 304 and the cache', async () => {
   const { runner, argvs } = pollingRunner();
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: tmpDir() });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: tmpDir(), agent: false });
   const sleeps = [];
   const clk = clock();
   const { v } = await call({ ghCache }, { runner, clk: { now: clk.now, sleep: async (ms) => { sleeps.push(ms); await clk.sleep(ms); } } });
@@ -830,7 +830,7 @@ test('AC1.1: with the cache off the recorded argv is the plain read, no -i', asy
 
 test('AC1.2: with the cache enabled a missing-commit 422 on the pulls read is head-not-pushed, never cached', async () => {
   const dir = tmpDir();
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir, agent: false });
   const missing = Object.assign(new Error('gh: No commit found for SHA (HTTP 422)'), {
     stderr: 'gh: No commit found for SHA: ' + SHA + ' (HTTP 422)', stdout: 'HTTP/2.0 422 Unprocessable Entity\r\n\r\n{}',
   });
@@ -1188,4 +1188,19 @@ test('draftPr on a ready PR with nothing cancelled changes nothing', async () =>
     assert.deepStrictEqual(keyed.calls, plain.calls);
     assert.deepStrictEqual(withKey.v.ci, without.v.ci);
   }
+});
+
+// #6727: a refused read (the machine's read gate said no) is a failed read: the CI source falls back with
+// the gate's text in its reason, and no gh call is made or retried.
+test('AC9.3 (AC9.4, ci-source): a refused read falls back with the refusal text and sends no gh call', async () => {
+  const refused = wireFixture().readAnswerRefused;
+  const refusal = Object.assign(new Error(refused.text), { code: 'GITHUB_READ_REFUSED', api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+  let asked = 0;
+  const ghCache = { getAsync: async () => { asked++; throw refusal; } };
+  const calls = [];
+  const { v } = await call({ ghCache }, { runner: (args) => { calls.push(args); throw new Error('unexpected gh'); } });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, `gh-error: ${refused.text}`);
+  assert.strictEqual(asked, 1, 'a refusal is not retried');
+  assert.strictEqual(calls.length, 0);
 });
