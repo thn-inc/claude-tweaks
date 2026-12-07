@@ -909,9 +909,9 @@ test('AC1.2: a malformed word event is rejected, each error naming its field', (
     ['knows[1].name', wordEvent({ knows: [{ name: 'a' }, { name: 'a' }] })],
     ['knows[0].rule', wordEvent({ knows: [{ name: 'a', rule: 0 }] })],
     ['knows[0].rule', wordEvent({ knows: [{ name: 'a', rule: 1.5 }] })],
-    ['repo', wordEvent({ repo: 'a/b', item: null })],
-    ['item', wordEvent({ repo: 'a/b', item: 1 })],
-    ['item', wordEvent({ repo: null, item: 1 })],
+    ['word event requires a null repo and item', wordEvent({ repo: 'a/b', item: null })],
+    ['word event requires a null repo and item', wordEvent({ repo: 'a/b', item: 1 })],
+    ['word event requires a null repo and item', wordEvent({ repo: null, item: 1 })],
   ];
   for (const [field, e] of cases) {
     const r = validateEvent(e);
