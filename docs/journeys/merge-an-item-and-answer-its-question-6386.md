@@ -52,7 +52,7 @@ files:
 
 ### 3. Answer the question on the issue
 - **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold and the answers it takes.
-- **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`. The engine reads it the next time it runs on the machine, and once a minute while it stays up for a waiting item.
+- **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`. The engine reads it the next time it runs on the machine, and every half minute while it stays up, also while a worker builds or tests another item (#6806).
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
@@ -106,4 +106,5 @@ files:
 - Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 3 says a refused re-run of such an answer is posted as a second reply on it.
 - Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
 - Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.
+- Updated during the build of #6806 (run `2026-12-07T150639-spec-6806`): step 3 says answers are read every half minute, also while a worker runs.
 - Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 3 says a `merge` answer's update also moves the item's base to the merged main, so later Test failures are compared with the main the item now contains.
