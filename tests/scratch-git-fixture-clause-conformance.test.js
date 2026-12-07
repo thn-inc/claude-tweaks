@@ -1,12 +1,12 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
+const { readText } = require('./helpers/read-skill');
 
 const CLAUSE = 'A probe that needs a git repository creates it under the session scratchpad directory (`_shared/session-tmp-root.md`) instead of `{ctx-dir}/agent-scratch/`, because `git init` at the run-dir path is refused from a worktree session.';
 const dir = path.join(__dirname, '..', 'plugin', 'skills', 'review');
-const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const read = (f) => readText(path.join(dir, f));
 
 // file -> expected number of SCRATCH: instructions carrying the clause
 const FILES = {
