@@ -538,11 +538,86 @@ test('AC5.3: ci --run exits 0 when the run completes and prints its conclusion',
   const dir = tmp(t);
   const c = clock(T);
   const { runner, queries } = scripted([{ status: 'in_progress', conclusion: '' }, { status: 'completed', conclusion: 'success' }]);
-  const r = await callWith(['ci', '--run', '99'], { c, dir, deps: { runner, cwd: () => dir } });
+  const pins = [];
+  const r = await callWith(['ci', '--run', '99'], { c, dir, deps: { runner, cwd: () => dir, pinGhHost: (...args) => { pins.push(args); } } });
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.out.state, 'completed');
   assert.equal(r.out.conclusion, 'success');
   assert.deepEqual(queries, [{ run: '99' }, { run: '99' }]);
+  assert.deepEqual(pins, []);
+});
+
+test('ci --run --repo: the runner query carries the repo', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const { runner, queries } = scripted([{ status: 'completed', conclusion: 'success' }]);
+  const pins = [];
+  const r = await callWith(['ci', '--run', '99', '--repo', 'acme/widgets'], { c, dir, deps: { runner, cwd: () => dir, pinGhHost: (...args) => { pins.push(args); } } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(queries, [{ run: '99', repo: 'acme/widgets' }]);
+  assert.equal(pins.length, 1);
+  assert.deepEqual(pins[0][0], { host: null, owner: 'acme', name: 'widgets' });
+  assert.equal(pins[0][1].cwd, dir);
+});
+
+test('realDeps.pinGhHost is a function', () => {
+  assert.equal(typeof require('../../../plugin/bin/wait-for.js').realDeps.pinGhHost, 'function');
+});
+
+test('ci --run --repo: a malformed or misplaced --repo exits 2', async (t) => {
+  const bad = [
+    ['ci', '--run', '9', '--repo', 'widgets'], ['ci', '--run', '9', '--repo', 'a/b/c'], ['ci', '--run', '9', '--repo', 'acme/'],
+    ['ci', '--run', '9', '--repo', '../..'], ['ci', '--run', '9', '--repo', 'acme/..'], ['ci', '--run', '9', '--repo', './x'],
+    ['ci', '--pr', '9', '--repo', 'acme/widgets'], ['pid', '--pid', '9', '--repo', 'acme/widgets'], ['agents', '--ids', 'x', '--repo', 'acme/widgets'],
+  ];
+  for (const argv of bad) {
+    const dir = tmp(t);
+    const { runner, queries } = scripted([]);
+    const r = await callWith(argv, { c: clock(T), dir, deps: { runner, cwd: () => dir } });
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.equal(queries.length, 0, argv.join(' '));
+    if (argv[1] === '--pr') assert.match(r.stderr, /--repo is only for ci --run/);
+    if (argv[0] !== 'ci') assert.match(r.stderr, /unknown flag: --repo/, argv.join(' '));
+  }
+});
+
+test('realDeps.runner with a repo and no injected getter builds a cache-enabled getter from the explicit repo', () => {
+  // CT_GH_CACHE_DIR (an absolute path) is the store (gh-cache/store.js); XDG_CONFIG_HOME roots the agent socket
+  // path (agent-transport.js), so a scratch dir there holds no github-gate.sock and no agent is asked.
+  const env = { CT_GH_CACHE_DIR: scratchDir('ct-waitfor-store-'), XDG_CONFIG_HOME: scratchDir('ct-waitfor-xdg-') };
+  const r = runRealRunner({ run: 5, repo: 'acme/widgets' }, { cwd: os.tmpdir(), env, timeoutMs: 600000 }, 'HTTP/2.0 200 OK\r\nEtag: W/"x"\r\n\r\n{"status":"completed","conclusion":"success","id":5}');
+  assert.deepEqual(r.out, { status: 'completed', conclusion: 'success' });
+  assert.deepEqual(r.args, ['api', '-i', 'repos/acme/widgets/actions/runs/5']);
+});
+
+test('realDeps.runner keys its getter on the repo: a repo call then a no-repo call in one module load', () => {
+  const cp = require('child_process');
+  const real = cp.execFileSync;
+  const seen = [];
+  const key = require.resolve('../../../plugin/bin/wait-for.js');
+  const saved = require.cache[key];
+  const env = { CT_GH_CACHE_DIR: scratchDir('ct-waitfor-store-'), XDG_CONFIG_HOME: scratchDir('ct-waitfor-xdg-'), GH_REPO: 'other/elsewhere' };
+  const answer = 'HTTP/2.0 200 OK\r\nEtag: W/"x"\r\n\r\n{"status":"completed","conclusion":"success","id":5}';
+  try {
+    cp.execFileSync = (file, args) => { seen.push(args); return args.includes('-i') ? answer : '{"status":"completed","conclusion":"success","id":5}'; };
+    delete require.cache[key];
+    const { runner } = require(key).realDeps;
+    runner({ run: 5, repo: 'acme/widgets' }, { cwd: os.tmpdir(), env, timeoutMs: 600000 });
+    runner({ run: 5 }, { cwd: os.tmpdir(), env, timeoutMs: 600000 });
+  } finally {
+    cp.execFileSync = real;
+    if (saved) require.cache[key] = saved; else delete require.cache[key];
+  }
+  assert.deepEqual(seen[0], ['api', '-i', 'repos/acme/widgets/actions/runs/5']);
+  assert.deepEqual(seen[1], ['api', 'repos/{owner}/{repo}/actions/runs/5']);
+});
+
+test('realDeps.runner with a repo reads that repository\'s run, not gh\'s base repo', () => {
+  const getter = conditionalGetter({ repo: 'acme/widgets', env: {}, dir: scratchDir('ct-waitfor-repo-'), agent: false });
+  const seen = [];
+  const answers = ['HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify({ status: 'completed', conclusion: 'success', id: 7 })];
+  assert.deepEqual(pollRun(getter, answers, seen, { run: 7, repo: 'acme/widgets' }), { status: 'completed', conclusion: 'success' });
+  assert.deepEqual(seen[0], ['api', '-i', 'repos/acme/widgets/actions/runs/7']);
 });
 
 test('AC5.4: a runner that throws on the first read exits 2', async (t) => {
@@ -704,7 +779,7 @@ test('a --run read bounds the sync agent ask by the read\'s remaining time', () 
 
 // Calls realDeps.runner with a cache-enabled getter and a scripted gh: each answer is a string (a 2xx -i
 // response) or an Error (a 304 arrives as a thrown error carrying stdout).
-function pollRun(getter, answers, seen) {
+function pollRun(getter, answers, seen, query = { run: 7 }) {
   const cp = require('child_process');
   const real = cp.execFileSync;
   const key = require.resolve('../../../plugin/bin/wait-for.js');
@@ -717,7 +792,7 @@ function pollRun(getter, answers, seen) {
       return next;
     };
     delete require.cache[key];
-    return require(key).realDeps.runner({ run: 7 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 5000, ghCache: getter });
+    return require(key).realDeps.runner(query, { cwd: os.tmpdir(), env: {}, timeoutMs: 5000, ghCache: getter });
   } finally {
     cp.execFileSync = real;
     if (saved) require.cache[key] = saved; else delete require.cache[key];

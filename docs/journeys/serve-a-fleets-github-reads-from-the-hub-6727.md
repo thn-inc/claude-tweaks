@@ -52,7 +52,7 @@ files:
   - `hub`, `go_ahead` with no delay, no gate, or no answer let the command run silently.
   - A delay holds the command, then lets it run with the agent's notice shown in the session.
   - `refused` with `reason: "budget"` denies the command, and the agent's text is the reason the model sees.
-  - A `gh pr checks … --watch` (any true spelling) or `gh run watch` is asked as a watch. If the agent refuses it as a watch, the command is denied with `use the wait: node "{plugin root}/bin/wait-for.js" ci --pr {n} waits for CI without polling GitHub`. The session's third typed `gh pr checks {n}` within 300 s runs, and the same line reaches the model as context. A watch or check that names another repository is neither denied with that line nor counted.
+  - A `gh pr checks … --watch` (any true spelling) or `gh run watch` is asked as a watch. If the agent refuses it as a watch, the command is denied with `use the wait: node "{plugin root}/bin/wait-for.js" ci --pr {n} waits for CI without polling GitHub`. The session's third typed `gh pr checks {n}` within 300 s runs, and the same line reaches the model as context. A `gh pr checks` watch or check that names another repository is neither denied with that line nor counted; a `gh run watch` that names a github.com repository is denied with `ci --run {id} --repo {owner}/{name}`.
 - **Should feel:** Nothing, until the budget is low. Then a clear, agent-worded reason why the read was held or refused, instead of a rate-limit error deep in some output.
 - **Should understand:**
   - The repository is the `-R`/`--repo` value, else `GH_REPO`, else the cwd's origin at that segment. A `cd other-repo && gh …` is counted against the other repository.

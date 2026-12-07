@@ -44,7 +44,7 @@ files:
 - **URL:** a typed `gh pr checks {n} --watch` (any true spelling) or `gh run watch {id}` in a Bash call
 - **Action:** The PreToolUse hook asks the machine's agent about the command as a watch. When the agent refuses it as a watch, the hook denies the command and shows one line: `use the wait: node "{plugin root}/bin/wait-for.js" ci --pr {n} waits for CI without polling GitHub` (`ci --run {id}` for `gh run watch {id}`; `<number>` when the command names none). The session runs that call instead.
 - **Should feel:** A clear redirect, not a wall. The denial names the exact command that does the job.
-- **Should understand:** Any other answer from the agent, an answer the hook does not know, no agent, or any error lets the watch run as before. A watch that names another repository (`-R`/`--repo`, or its own `GH_REPO=` prefix) is never denied with the wait line, because the wait reads the cwd's repository. The denial is from the agent's policy, not the hook's own.
+- **Should understand:** Any other answer from the agent, an answer the hook does not know, no agent, or any error lets the watch run as before. A `gh pr checks` watch that names another repository (`-R`/`--repo`, or its own `GH_REPO=` prefix) is never denied with the wait line, because `ci --pr` reads the cwd's repository; a `gh run watch` that names a github.com repository is, with `--repo` on the wait line. The denial is from the agent's policy, not the hook's own.
 - **Red flags:** A watch denied with no agent policy behind it. A denial line with the wrong plugin root.
 
 ### 4. Type `gh pr checks` again and again — the hint
@@ -56,7 +56,7 @@ files:
 
 ### 5. The text sends sessions here — close-out step 6 and the release recovery line
 - **URL:** `plugin/skills/dispatch/close-out-update.md` step 6; `plugin/skills/release/execute.md`'s recovery line
-- **Action:** Close-out step 6 waits with one background `wait-for.js ci --pr {number} --until-deadline` and reads its `ending` in place of a watch's exit. The release recovery line names `wait-for.js ci --run {databaseId}`.
+- **Action:** Close-out step 6 waits with one background `wait-for.js ci --pr {number} --until-deadline` and reads its `ending` in place of a watch's exit. The release recovery line names `wait-for.js ci --run {databaseId} --repo {owner}/{repo}`, with `gh run view {databaseId} --repo {owner}/{repo}` for an operator outside a session.
 - **Should feel:** The same wait everywhere, with no skill telling a session to watch.
 - **Should understand:** `pr-checks.js` reports a read the agent refused as `read-refused`, which every other reader treats as `read-failed`.
 - **Red flags:** Skill text that still names `gh pr checks --watch` or `gh run watch` as the way to wait.
@@ -68,4 +68,5 @@ A session that waits on CI makes a handful of reads at 10 s or 60 s spacing, mos
 ## Origin
 - Created during build of #6729 (Wait for CI without polling), the second part of the order "Serve the fleet's GitHub reads from the hub".
 - Updated after #6729's review fixes: the no-checks clock runs per head commit, a watch or check of another repository is left alone, and the hint counts a PR once per command.
+- Updated by #6786 (Recovery line names the repository for the release hook wait): the release recovery line names `wait-for.js ci --run {databaseId} --repo {owner}/{repo}`, with `gh run view {databaseId} --repo {owner}/{repo}` for an operator outside a session.
 - Related: `block-on-a-child-agent-ci-or-process-5602.md` (the `wait-for.js` contract this extends), `serve-a-fleets-github-reads-from-the-hub-6727.md` (the read path and hook this builds on), `run-many-sessions-under-one-github-rate-limit-6658.md` (the cache under the hub).

@@ -22,7 +22,7 @@ files:
 - **URL:** the `/claude-tweaks:capture` output in the session
 - **Action:** Run the capture. In step 3 of the Shaped-body branch, capture judges ceremony through `_shared/ceremony-check-invocation.md` as a bare `ceremony-check` (the record has no number yet) and passes the verdict to `recordPayload` as `ceremony`.
 - **Should feel:** Like one filing. The judgment is part of the same step that scores risk and size, with no extra prompt.
-- **Should understand:** `/capture` co-owns `ceremony:*` on this branch only (`_shared/work-record-permission-matrix.md`). A stub capture or a `needs:definition` record stays label-free.
+- **Should understand:** `/capture` co-owns `ceremony:*` on this branch only (`_shared/work-record-permission-matrix.md`). A stub capture or a `needs:definition` record stays free of scoring and ceremony labels (a person's stub also carries `parked`, per `capture/SKILL.md`'s Owner capture).
 - **Red flags:** A `ready` record filed through `--source` with `risk:*`/`size:*` labels but no `ceremony:*` label and no failure note in capture's output.
 
 ### 2. Read the stamped label

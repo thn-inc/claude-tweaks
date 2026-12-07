@@ -272,17 +272,21 @@ test('AC16.3: the win32 reach line accepts reached, refused (…) and not measur
   }
 });
 
-test('a gh pr checks or gh run watch whose repository -R, --repo or a GH_REPO= prefix names is marked otherRepo; the session env\'s GH_REPO is not', () => {
+test('a gh pr checks, or a gh run watch off github.com, whose repository -R, --repo or a GH_REPO= prefix names is marked otherRepo; a github.com gh run watch carries waitRepo; the session env\'s GH_REPO marks neither', () => {
   const O = 'https://api.github.com/repos/other/thing';
   for (const [command, url, detail, watch] of [
     ['gh pr checks 5 -R other/thing --watch', `${O}/pulls/5`, 'pr checks', true],
     ['gh pr checks 5 --repo other/thing', `${O}/pulls/5`, 'pr checks'],
     ['gh pr checks 5 --repo=other/thing --watch', `${O}/pulls/5`, 'pr checks', true],
-    ['gh run watch 77 -R other/thing', `${O}/actions/runs/77`, 'run watch', true],
     ['GH_REPO=other/thing gh pr checks 5 --watch', `${O}/pulls/5`, 'pr checks', true],
+    ['gh run watch 77 -R ghe.example.com/other/thing', 'https://ghe.example.com/api/v3/repos/other/thing/actions/runs/77', 'run watch', true],
   ]) {
     const api = detail === 'run watch' ? 'rest' : 'graphql';
     assert.deepEqual(reads(command), [{ url, api, detail, ...(watch ? { watch: true } : {}), otherRepo: true }], command);
+  }
+  // wait-for.js's ci --run takes --repo <owner>/<name>, so a github.com run watch names its repository instead.
+  for (const command of ['gh run watch 77 -R other/thing', 'gh run watch 77 --repo=other/thing', 'GH_REPO=other/thing gh run watch 77']) {
+    assert.deepEqual(reads(command), [{ url: `${O}/actions/runs/77`, api: 'rest', detail: 'run watch', watch: true, waitRepo: 'other/thing' }], command);
   }
   // Only the reads the wait stands in for are marked.
   assert.deepEqual(reads('gh pr view 5 -R other/thing'), [{ url: 'https://api.github.com/repos/other/thing/pulls/5', api: 'graphql', detail: 'pr view' }]);
@@ -418,12 +422,27 @@ test('the deny line uses deps.pluginRoot', () => {
   assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), deps), { deny: LINE('ci --pr 5', '/p/root') });
 });
 
-test('a watch of another repository (-R, --repo, a GH_REPO= prefix) is asked as a plain read and never denied with the wait line', () => {
-  for (const command of ['gh pr checks 5 -R other/thing --watch', 'gh pr checks 5 --repo other/thing --watch', 'gh run watch 77 --repo=other/thing', 'GH_REPO=other/thing gh pr checks 5 --watch']) {
+test('a gh pr checks watch of another repository (-R, --repo, a GH_REPO= prefix), or a run watch off github.com, is asked as a plain read and never denied with the wait line', () => {
+  for (const command of ['gh pr checks 5 -R other/thing --watch', 'gh pr checks 5 --repo other/thing --watch', 'gh pr checks 7 --watch -R acme/widgets', 'GH_REPO=other/thing gh pr checks 5 --watch', 'gh run watch 5 -R ghe.example.com/acme/widgets']) {
     const agent = fakeAgent([wire.readAnswerWatchRefused]);
     assert.deepEqual(checkGhReadGate(gateCtx(command), gateDeps(agent).deps), {}, command);
     assert.equal(agent.asks.length, 1, command);
     assert.equal('watch' in agent.asks[0], false, command);
+  }
+});
+
+test('a gh run watch whose repository -R or a GH_REPO= prefix names on github.com is denied with a wait line carrying --repo', () => {
+  for (const [command, target] of [
+    ['gh run watch 5 -R acme/widgets', 'ci --run 5 --repo acme/widgets'],
+    ['GH_REPO=acme/widgets gh run watch 5', 'ci --run 5 --repo acme/widgets'],
+    ['gh run watch -R acme/widgets', 'ci --run <number> --repo acme/widgets'],
+  ]) {
+    const agent = fakeAgent([wire.readAnswerWatchRefused]);
+    const res = checkGhReadGate(gateCtx(command, { env: baseEnv() }), gateDeps(agent).deps);
+    assert.deepEqual(res, { deny: LINE(target) }, command);
+    assert.ok(res.deny.endsWith(`${target} waits for CI without polling GitHub`), command);
+    assert.equal(agent.asks.length, 1, command);
+    assert.equal(agent.asks[0].watch, true, command);
   }
 });
 
