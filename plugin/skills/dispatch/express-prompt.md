@@ -6,7 +6,7 @@ Referenced by `skills/dispatch/SKILL.md` Step 5 (the express call) and Step 3's 
 
 Dispatched for a singleton group whose `express-lane.js gate` verdict is `eligible: true` (`SKILL.md` Step 5, which also routes its return); any other verdict, or any non-zero gate exit, keeps `task-prompt.md`'s two calls. It is the group's first call: dispatch Step 4's minted directory is `{minted-run-dir}`, the session has already entered the group's worktree and bound it without `--dispatch`, `drain-pr-overlap.md`'s Step 5 list write runs once it returns, and `task-prompt.md`'s per-group model log line (#3212) is written after it returns, as for a first call. Render it with one call, `node "${CLAUDE_PLUGIN_ROOT}/bin/dispatch-prompt.js" --call express --run "{minted-run-dir}" --issues {n}`, which fills `{issue}`, `{minted-run-dir}`, `{plugin-root}` and `{context-pack}` and is read and passed on as SKILL.md Step 5 directs; a non-zero exit takes `two-call-gate.md`'s terminal path (§2), never a hand-filled prompt.
 
-**Before rendering this template**, the dispatching session decides whether to pass `--headless`, which adds the line `DISPATCH_HEADLESS=1` as the template's first line, above `Task scope:` — a decision made once, here, never left in the text for the dispatched agent to reason about. Pass it when this firing came from a scheduled Routine (a bare drain, or its deprecated `next` alias) with nobody present; omit it entirely when a human typed the command directly, in any form — the same discriminator `task-prompt.md` uses for its first-call marker. Settle's claim-contest special case reads it, so a contested claim in a headless firing self-reports instead of failing unseen.
+**Before rendering this template**, the dispatching session decides whether to pass `--headless`, which adds the line `DISPATCH_HEADLESS=1` just below the `[dispatch-prompt: …]` marker line, above `Task scope:` — a decision made once, here, never left in the text for the dispatched agent to reason about. Pass it when this firing came from a scheduled Routine (a bare drain, or its deprecated `next` alias) with nobody present; omit it entirely when a human typed the command directly, in any form — the same discriminator `task-prompt.md` uses for its first-call marker. Settle's claim-contest special case reads it, so a contested claim in a headless firing self-reports instead of failing unseen.
 
 ```
 Task scope: Run the claude-tweaks express lane for GitHub record #{issue}. Read
@@ -24,7 +24,7 @@ you reference this issue number in a commit message, write "refs #N" -- never "c
 On outcome `blocked`, before reporting, run Step 6's Settle in
 `{plugin-root}/skills/dispatch/settle-and-merge.md` for this record, with `$ISSUE` = {issue} and
 `$PIPELINE_RUN_DIR` = `{minted-run-dir}`: after a step-1 claim failure, only its Claim-contest
-special case (a `DISPATCH_HEADLESS=1` first line on this prompt is the marker it reads);
+special case (a `DISPATCH_HEADLESS=1` line above `Task scope:` is the marker it reads);
 otherwise its numbered steps 1-7, with `--reason "failed: express-{step}"`, where `{step}` is the
 bold name of the Procedure step that stopped, lowercased and hyphenated (e.g. `check`, `pr`).
 
