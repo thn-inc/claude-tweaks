@@ -160,6 +160,85 @@ test("AC4.2: with the gate holding B's repository back, B's comments are not rea
   assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
 });
 
+// AC4.2, literally: under runLoop, B is held in a second repository the gate holds back (the engine's login has admin there), while A's
+// repository is let through. `looked`: whether the gate lets the second repository through too (the control run).
+async function gatedRun(t, looked) {
+  const w = await twoItems(t);
+  const OTHER = 'acme/gadgets';
+  w.permissions['engine-bot'] = 'write';
+  w.issues.get(B).state = 'CLOSED';
+  const from = w.itemDir;
+  const to = path.join(w.dir, 'items', 'gadgets-7');
+  fs.renameSync(from, to);
+  checkpoint.writeCheckpoint(to, { ...checkpoint.readCheckpoint(to), item: `${OTHER}#${B}` }, new Date(w.now));
+  paths.addRepository(w.dir, SLUG);
+  paths.addRepository(w.dir, OTHER);
+  // the engine's own login has write in SLUG; in OTHER, write (the control) or admin (the gate refuses a repository it has admin in)
+  wrapExec(w, (file, args) => (file === 'gh' && args.includes(`repos/${OTHER}/collaborators/engine-bot/permission`)
+    ? { code: 0, signal: null, stdout: JSON.stringify({ permission: looked ? 'write' : 'admin', role_name: looked ? 'write' : 'admin' }), stderr: '', error: null }
+    : undefined));
+  const a = holdA(w);
+  const readsToken = (o) => /head -c 1|find-generic-password/.test(o.command);
+  let slept = 0;
+  const c = cliDeps(w, {
+    answerReadMs: 20,
+    installedVersion: () => '6.182.0',
+    every: () => () => {},
+    runTestCommand: async (o) => (readsToken(o) ? { outcome: 'failed', reason: null, code: 44, signal: null, output: 'Operation not permitted', cut: false, detail: null } : w.testRunner(o)),
+    sleep: async () => { if (++slept > 1) throw new Error('slept too often'); c.state.handler('SIGINT'); },
+  });
+  const run = engine.run(['run'], c.deps);
+  await within(a.started);
+  const otherReads = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((s) => new RegExp(`^repos/${OTHER}/issues/${B}/comments`).test(s))).length;
+  await sleep(150);
+  const seen = otherReads();
+  const writes = w.writes.filter((x) => x.path.includes(OTHER)).length;
+  a.release();
+  await within(run);
+  return { seen, writes, w, out: c.out.join('') };
+}
+
+test("AC4.2: under runLoop, with B in a repository the gate holds back while A's repository is let through, B's comments are not read and nothing is carried out for B", async (t) => {
+  const control = await gatedRun(t, true);
+  assert.ok(control.seen > 0, `control: the read looks at B when its repository is let through: ${control.out}`);
+  const held = await gatedRun(t, false);
+  assert.strictEqual(held.seen, 0, "B's comments are not read");
+  assert.strictEqual(held.writes, 0, 'nothing is written for B');
+  assert.strictEqual(eventsOf(held.w, B, 'decided').length, 0);
+});
+
+test("a pause that comes while B's read turn is in flight: the main flow's return on it settles that turn and books its fault, so the run fails", async (t) => {
+  const { w } = await asked(t);
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  // B's folder is put aside (a hidden name) until A's worker runs: the main flow's own first pass never meets B, so its fault is
+  // booked only by the read's result being given to the main flow
+  const aside = path.join(w.dir, 'items', '.aside');
+  fs.renameSync(w.itemDir, aside);
+  const a = holdA(w);
+  let armed = false;
+  let reads = 0;
+  // B's turn meets a GitHub fault on its first read; at that moment the pause file is written and A's worker is released, so
+  // the main flow returns on the pause (its `paused` end) while the read still holds B's result
+  wrapExec(w, (file, args) => {
+    if (armed && isCommentRead(file, args) && ++reads === 2) {
+      pauseModule.createPause(w.dir, { by: 'maintainer', now: false, at: new Date(w.now).toISOString() });
+      a.release();
+      return { code: 1, signal: null, stdout: '', stderr: 'gh: Server Error (HTTP 502)', error: 'exited with 1' };
+    }
+    return undefined;
+  });
+  const e = startEngine(w);
+  await within(a.started);
+  fs.renameSync(aside, w.itemDir);
+  armed = true;
+  comment(w, '/answer accept');
+  const code = await ended(e);
+  const text = e.out.join('');
+  assert.ok(text.includes('#7 GitHub could not be read'), text);
+  assert.ok(text.includes('paused by you'), `the main flow returned on the pause: ${text}`);
+  assert.strictEqual(code, 1, "B's faulted result was booked by the return: failed is true");
+});
+
 // The intervals of `ms` that workLoop starts (the read's), each with whether it was unref'd and whether it was cleared.
 function trackIntervals(t, ms) {
   const made = [];
