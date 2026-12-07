@@ -1,7 +1,7 @@
 'use strict';
 // Release compatibility (#6382): a copy from an older release still validates against a newer validator. The frozen
-// release-1 examples still validate, no required list gained a field, no known field changed type, and the event kinds
-// are unchanged. The other direction is not checked: a validator copied from an older release rejects a newer file
+// release-1 examples still validate, no required list gained a field, no known field changed type, and no event kind
+// is removed. The other direction is not checked: a validator copied from an older release rejects a newer file
 // that uses a new set value or drops a field it requires, so a release that does either says so in its release note.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -124,6 +124,10 @@ function assertTypesUnchanged(current, snapshot) {
 }
 
 // Every release-1 value is still in the current set: a closed set may grow, never shrink.
+function assertKindsKept(kinds, kinds1) {
+  for (const kind of kinds1) assert.ok(kinds.includes(kind), `a release-1 event kind was removed: ${kind}`);
+}
+
 function assertValueSetsKept(current, snapshot) {
   for (const [name, old] of Object.entries(snapshot)) {
     assert.ok(Array.isArray(current[name]), `${name} is still exported`);
@@ -162,7 +166,10 @@ test('no required list gained a field since release 1', () => {
   assertListsOnlyShrink(S, REQUIRED_1);
   assertListsOnlyShrink(S.EVENT_KIND_REQUIRED, EVENT_KIND_REQUIRED_1);
   assertListsOnlyShrink(S.PROJECT_CARD_SECTIONS, PROJECT_CARD_SECTIONS_1);
-  assert.deepStrictEqual([...S.EVENT_KINDS].sort(), [...EVENT_KINDS_1].sort(), 'the closed set of kinds is unchanged');
+});
+
+test('AC4.1: every release-1 kind is still in EVENT_KINDS', () => {
+  assertKindsKept(S.EVENT_KINDS, EVENT_KINDS_1);
 });
 
 test('no known field changed type since release 1', () => {
@@ -183,6 +190,7 @@ test('the compatibility pins go red on a gained field, a changed type and a remo
   assert.throws(() => assertTypesUnchanged({ ...S.FIELD_TYPES, worker: undefined }, FIELD_TYPES_1), /worker still exists/);
   assert.throws(() => assertValueSetsKept({ ...S, PAUSE_BY: ['maintainer'] }, VALUE_SETS_1), /PAUSE_BY lost value engine/);
   assert.throws(() => assertValueSetsKept({ ...S, TOKEN_KINDS: undefined }, VALUE_SETS_1), /TOKEN_KINDS is still exported/);
+  assert.throws(() => assertKindsKept(S.EVENT_KINDS.filter((k) => k !== 'resumed'), EVENT_KINDS_1), /a release-1 event kind was removed/);
   const rel = ['a.json', 'b.json'];
   assert.throws(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json', 'c.json'], []), /example c\.json has no frozen copy/);
   assert.throws(() => assertReleaseFilesCovered(rel, ['a.json'], []), /release-1 file b\.json has no validator/);
