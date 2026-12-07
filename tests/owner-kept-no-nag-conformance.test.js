@@ -37,6 +37,11 @@ test('attention prose says why', () => {
   assert.ok(attention.includes('a record carrying `parked` is left out of the `needs:*` set'));
 });
 
+test('backlog overview lists kept tasks by number', () => {
+  const overview = read('plugin/skills/backlog/overview-mode.md');
+  assert.ok(overview.includes('`kept: #{a} {title} · #{b} {title} → /claude-tweaks:specify #N to submit one`'));
+});
+
 test('tidy Defer on github-issues writes a Trigger line so a deferral never reads as a kept task', () => {
   const actions = read('plugin/skills/tidy/actions-github-issues.md');
   const defer = actions.slice(actions.indexOf('## Defer'), actions.indexOf('## Absorb'));

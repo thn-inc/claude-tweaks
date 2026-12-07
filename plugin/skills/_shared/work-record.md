@@ -28,7 +28,7 @@ BACKLOG ──/specify shapes──► READY ──human grants──► AUTHORI
 - **parked** — deliberately on hold; carries the `parked` label. With a trigger (milestone due
   date, watched paths, or a `Trigger:` line) it is a deferral that wakes on the trigger; with
   none it is a kept task — a person's capture (`capture/SKILL.md`'s Owner capture paragraph)
-  waiting for them to run `/claude-tweaks:specify #N`, the only way it leaves `parked`.
+  waiting for them to pursue it: `/claude-tweaks:specify #N`, or `/capture`'s Brainstorm route.
 - **ready** — spec-shaped and agent-sized; eligible for the authorization gate's worklist.
 - **authorized** — carries a human-granted `auto:build` (optionally + `auto:merge`).
 - **building** — an agent holds the claim (`bot:in-progress` mirrors the claim blob).
