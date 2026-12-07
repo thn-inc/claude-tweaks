@@ -36,7 +36,8 @@ const JQ_FLAG_RE = /(?:^|\s)(?:-q|--jq)(?=\s|=|$)/;
 const splitLines = (text) => text.split(/\r?\n/);
 
 // Logical lines: a line ending in "\", or wrapped mid-command (WRAPPED_RE), is joined with the lines it
-// continues onto, keyed by its first line.
+// continues onto, keyed by its first line. A wrapped line's continuation that starts a command of its own
+// completes the wrapped command's text but is not absorbed: it is also its own logical line.
 function logicalLines(text) {
   const lines = splitLines(text);
   const out = [];
@@ -45,8 +46,11 @@ function logicalLines(text) {
     let joined = lines[i];
     while (i + 1 < lines.length) {
       if (/\\\s*$/.test(lines[i])) joined = joined.replace(/\\\s*$/, ' ') + lines[++i];
-      else if (WRAPPED_RE.test(lines[i])) joined = joined.replace(/[\s`]*$/, ' ') + lines[++i];
-      else break;
+      else if (WRAPPED_RE.test(lines[i])) {
+        joined = joined.replace(/[\s`]*$/, ' ') + lines[i + 1];
+        if (OCCURRENCE_RE.test(lines[i + 1])) break;
+        i++;
+      } else break;
     }
     out.push({ line: first + 1, first: lines[first], joined });
   }

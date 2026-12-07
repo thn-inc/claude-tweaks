@@ -121,7 +121,7 @@ const REFINE_PINS = [
   ['sub-file Write', 'sub', writeSec, 'readRecord'],
   ['sub-file Write', 'sub', writeSec, "Step 5's Body pre-write reverify"],
   ['sub-file Write', 'sub', writeSec, 'logged, tallied and reported exactly as that rule states for a body'],
-  ['sub-file Write', 'sub', writeSec, 'gh issue view {n} --json body -q .body > "{tmp-risk-body}"'],
+  ['sub-file Write', 'sub', writeSec, 'node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw body --fresh > "{tmp-risk-body}"'],
   ['sub-file Write', 'sub', writeSec, 'cmp -s "{tmp-risk-snapshot}" "{tmp-risk-body}"'],
   ['sub-file Write', 'sub', writeSec, 'gh issue edit {n} --body-file "{tmp-risk-body}"'],
   ['sub-file Write', 'sub', writeSec, '`facets.unsynced === true`'],
@@ -142,7 +142,7 @@ const REFINE_PINS = [
 ];
 // Re-read, compare, confirm, write, refresh, log, in that order: the reverify precedes the
 // write, the snapshot is refreshed only after it, and a removal is logged last (finding 3).
-const ORDER = ['gh issue view {n} --json body -q .body', 'cmp -s "{tmp-risk-snapshot}"', CONFIRM_CALL, 'gh issue edit {n} --body-file', "Refresh Step 1's snapshot", LOG_CALL];
+const ORDER = ['node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw body --fresh', 'cmp -s "{tmp-risk-snapshot}"', CONFIRM_CALL, 'gh issue edit {n} --body-file', "Refresh Step 1's snapshot", LOG_CALL];
 function refineFailures(texts) {
   const out = missing(REFINE_PINS, texts);
   const s36 = texts.refine.indexOf('\n## Step 3.6');

@@ -50,7 +50,7 @@ never carry the `risk:*`/`size:*` data a pre-fill would need.
 **`work-backend: github-issues`:**
 
 ```bash
-gh issue view {n} --json number,title,body,labels,url,state > "{RECORD}"
+node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json number,title,body,labels,url,state > "{RECORD}"
 ```
 
 A non-zero exit — no such record, the wrong repo, a failed read — means this `#N` does not resolve:

@@ -140,7 +140,7 @@ An empty `{}` means nothing to sweep — skip straight to Step 1. Otherwise, for
 
 1. Fetch its current state fresh and store it for bullet 3 to read:
    ```bash
-   gh issue view {number} --json state,closedAt,labels > "$ST_BACKLOG_GRANT_FRESH_STATE"
+   node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {number} --json state,closedAt,labels --fresh > "$ST_BACKLOG_GRANT_FRESH_STATE"
    ```
 2. Fetch the integration-branch git log via `_shared/trust-table.md`'s Fetch section (its own
    session-scoped cache applies here as it does for every other consumer of that section) and
@@ -396,7 +396,7 @@ posture has no human in the loop for this decision, so the conservative floor is
 merge trust on a re-authorization headlessly, full stop):
 
 ```bash
-if gh issue view "$ISSUE" --json labels -q '.labels[].name' | grep -qx bot:blocked; then
+if node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels | grep -qx bot:blocked; then
   gh issue edit "$ISSUE" --remove-label bot:blocked --add-label auto:build
 else
   gh issue edit "$ISSUE" --add-label auto:build

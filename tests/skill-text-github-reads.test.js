@@ -320,6 +320,22 @@ test('a wrapped command — a line ending mid-command with no \\ — is one occu
   assert.deepEqual(findOccurrences('x\nthe sigh\nissue view of it\n'), []);
 });
 
+test('a wrapped join does not absorb a separate command that starts on the joined line — that command is its own occurrence', () => {
+  const first = 'Read fresh via `gh pr';
+  const second = 'checks {n}` (or `gh pr view {n} --json statusCheckRollup`), summarized';
+  const original = 'x\n' + first + '\n' + second + '\n';
+  assert.deepEqual(findOccurrences(original), [{ line: 2, text: first }, { line: 3, text: second }]);
+  const rows = inv(row('a.md', first, 1, 'kept: unserved'), row('a.md', second, 1, 'kept: unserved'));
+  assert.deepEqual(check({ 'a.md': original }, rows), []);
+  const lessRows = inv(row('a.md', first, 1, 'kept: unserved'));
+  assert.notEqual(lessRows, rows);
+  assert.deepEqual(check({ 'a.md': original }, lessRows), ['a.md:3: types `gh pr view` with no inventory row']);
+  // Its twin: the joined line holds no command of its own, so the wrap stays one occurrence.
+  const single = original.replace('`gh pr view', '`pr view');
+  assert.notEqual(single, original);
+  assert.deepEqual(findOccurrences(single), [{ line: 2, text: first }]);
+});
+
 test('a relative root resolves the corpus, the inventory and gh-read.js from that root', () => {
   const rel = path.relative(process.cwd(), REPO_ROOT) || '.';
   assert.ok(!path.isAbsolute(rel));

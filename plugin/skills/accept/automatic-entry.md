@@ -25,7 +25,7 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" LABELS=accept-labels-{n}
 1. **Fetch the labels**, as its own Bash call:
 
    ```bash
-   gh issue view {n} --json labels > "{LABELS}"
+   node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels > "{LABELS}"
    ```
 
    `work-backend: local-files`: read the record's `acceptance:` facet instead (`readRecord`,

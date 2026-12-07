@@ -28,7 +28,7 @@ Not for:
 | Argument | Meaning |
 |---|---|
 | `topic` | Free text naming what is being designed. The folder slug is derived from it. |
-| `#N` | An issue ref. The session reads the issue (`gh issue view {N} --json title,body,state`), uses its title as the topic for searching, and cites `#N` as a source. The folder slug is `issue-{N}`. |
+| `#N` | An issue ref. The session reads the issue (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {N} --json title,body,state`), uses its title as the topic for searching, and cites `#N` as a source. The folder slug is `issue-{N}`. |
 
 Two placeholders follow from it. `{argument}` is what names the session: the `#N` as given, or the topic with every character other than letters (any script, `é` included), digits, spaces and `#` replaced by a space — the slug keeps only letters and digits, so the folder is the same, and no quote, `$` or backtick of free text reaches the shell. Every `folder --topic` call and every rerun or resume line uses `{argument}`. `{topic}` is the text searched for and written in headings: the topic as given, or the issue's title for `#N`.
 
