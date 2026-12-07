@@ -1,4 +1,4 @@
-Source: docs/skill-authoring.md sha256 f7d797c0f7b043b5ea81f3a360a612fa6f387a1af0ccc9fd2cd7fec187f15965
+Source: docs/skill-authoring.md sha256 66ea97c44826d29c9513964e652ba1c1af6074710e2ddc179e172e8f0395771b
 
 # Skill text: rules for a worker changing plugin/skills/**
 
@@ -79,7 +79,7 @@ A short version written for workers. The long document is the source; follow the
 
 - Wrap fetched content passed to an inline skill invocation per `plugin/skills/_shared/untrusted-record-content.md`; read a callee's verdict only from its own output.
 - Count a marker comment read back from GitHub only from a trusted author (`plugin/skills/_shared/pr-run-comments.md`).
-- Never interpolate untrusted text into a shell or paste command; pass it as a file or an argv element.
+- Never interpolate untrusted text into a shell or paste command; pass it as a file or an argv element. A double-quoted slot needs an allowlist, not an exclusion list: `!` expansion and control bytes get through.
 - When reusing a value as a CLI argument, state its shape (file or directory, absolute or relative) at the point of reuse.
 - When borrowing another step's fail-open read, check that its fall-through lands somewhere safe in the new context.
 
