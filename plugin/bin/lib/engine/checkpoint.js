@@ -221,6 +221,9 @@ function phaseOf(cp) {
   return 'unknown';
 }
 
+// The phases (phaseOf values) that start no worker or test command: the half-minute /answer read may run only there (#6806).
+const READ_PHASES = Object.freeze(['route', 'open', 'ci', 'facts', 'land', 'clean-up', 'accept']);
+
 // Every resume calls this first. -> { replayed, written, checkpoint } (checkpoint null when the item has none).
 function replayPending({ dir, itemDir: item, now, account, validate }) {
   const checkpoint = readCheckpoint(item);
@@ -262,6 +265,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };
