@@ -2,7 +2,7 @@
 // bin/wait-for.js — a bounded foreground wait an agent calls instead of polling
 // with `sleep` (#5602).
 //   node bin/wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-//     [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
+//     [--repo <owner>/<name> (ci --run only)] [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
 // Call it with no Bash timeout: an agents or pid call ends within 150 s and a ci call
 // within 170 s (a slow read may run 20 s past the bound; --until-deadline, below, excepted), under the measured
 // 180-second foreground ceiling (docs/reference/blocking-wait-probe.md). Prints one JSON
@@ -23,9 +23,10 @@ const { execFileSync } = require('child_process');
 const { performance } = require('perf_hooks');
 const lib = require('./lib/wait-for');
 const { isPidAlive } = require('./lib/suite-slot');
-const { ghOptions, injectedGhDeps } = require('./lib/repo-resolve');
+const { ghOptions, injectedGhDeps, pinExplicitRepoHost } = require('./lib/repo-resolve');
 const { GH_TIMEOUT_MS } = require('./lib/shared-primitives');
 const { conditionalGetter, defaultSleepSync } = require('./lib/gh-cache/conditional-get');
+const { repoBase } = require('./lib/gh-cache/pr-state');
 
 // The current --run read's clock (#6727): `runner` sets the deadline before each read from its timeoutMs. A slowed
 // agent answer's wait (up to 120 s per process) is cut to the time that read has left, and the gh call after it gets
@@ -44,11 +45,12 @@ function ciGetter(options) {
 }
 
 // One conditional getter per working directory: its repository key spawns git, and every poll of a
-// wait shares the cwd, so the key is resolved once per process, not once per poll.
+// wait shares the cwd, so the key is resolved once per process, not once per poll. GH_REPO and an explicit
+// repo are in the key: each names a different repository's cache.
 const getters = new Map();
-function getterFor(cwd, env) {
-  const key = `${cwd}\0${env && env.CT_GH_CACHE_DIR}\0${env && env.GH_REPO}`;
-  if (!getters.has(key)) getters.set(key, ciGetter({ cwd, env }));
+function getterFor(cwd, env, repo) {
+  const key = `${cwd}\0${env && env.CT_GH_CACHE_DIR}\0${env && env.GH_REPO}\0${repo || ''}`;
+  if (!getters.has(key)) getters.set(key, ciGetter(repo ? { cwd, env, repo } : { cwd, env }));
   return getters.get(key);
 }
 
@@ -71,7 +73,9 @@ function runner(query, { cwd, env, timeoutMs, ghCache, now = () => performance.n
     if (left <= 0) throw new Error(`ci read: no time left of its ${timeoutMs} ms bound after a slowed wait`);
     return execFileSync('gh', args, ghOptions(args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(left, GH_TIMEOUT_MS), windowsHide: true }, injectedGhDeps({ env })));
   };
-  const { status, conclusion } = JSON.parse((ghCache || getterFor(cwd, env)).get(`repos/{owner}/{repo}/actions/runs/${encodeURIComponent(String(query.run))}`, run));
+  // An explicit --repo goes into the path itself (#6786): the getter's `repo` keys the cache but never rewrites
+  // the path, and gh expands a `{owner}/{repo}` placeholder from its own base repository, not the named one.
+  const { status, conclusion } = JSON.parse((ghCache || getterFor(cwd, env, query.repo)).get(`${repoBase(query.repo)}/actions/runs/${encodeURIComponent(String(query.run))}`, run));
   return { status, conclusion };
 }
 
@@ -79,6 +83,7 @@ const realDeps = {
   isPidAlive,
   cwd: () => process.cwd(),
   runner,
+  pinGhHost: (repoSpec, { env, cwd } = {}) => pinExplicitRepoHost(repoSpec, { env, cwd }),
   now: () => Date.now(),
   monotonicNow: () => performance.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

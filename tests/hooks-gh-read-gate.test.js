@@ -71,6 +71,7 @@ test('AC12.1 AC12.2 AC12.5: readAnswerWatchRefused denies gh pr checks 5 --watch
     ['gh pr checks 5 --watch', 'ci --pr 5', { url: PR_5, api: 'graphql', detail: 'pr checks' }],
     ['gh pr checks 5 --watch=true', 'ci --pr 5', { url: PR_5, api: 'graphql', detail: 'pr checks' }],
     ['gh run watch 77', 'ci --run 77', { url: 'https://api.github.com/repos/acme/widgets/actions/runs/77', api: 'rest', detail: 'run watch' }],
+    ['gh run watch 5 -R acme/widgets', 'ci --run 5 --repo acme/widgets', { url: 'https://api.github.com/repos/acme/widgets/actions/runs/5', api: 'rest', detail: 'run watch' }],
   ]) {
     const agent = await startAgentProcess({ dir: tempDir(), verdict: { ack: true, answer: wire.readAnswerWatchRefused } });
     t.after(() => agent.close());
