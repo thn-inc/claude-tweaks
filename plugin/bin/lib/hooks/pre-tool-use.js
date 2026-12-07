@@ -2650,8 +2650,9 @@ function runInner(ctx, indeterminateTargets, warnings, deps) {
 // `loadTaskPrompt` (#4589, that module's header comment), and
 // checkInflightPrGate's `readPrBody`, `mainCheckoutRoot`, `readRunState`,
 // `readDecisions` and `fsImpl` (#6143, inflight-pr-gate.js's header comment), and
-// checkGhReadGate's `agent`, `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`, `now` and
-// `platform` (#6727, gh-read-gate.js's comment above checkGhReadGate). The production
+// checkGhReadGate's `agent`, `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`, `now`,
+// `platform` and `pluginRoot` (#6727, gh-read-gate.js's comment above checkGhReadGate; run() sets
+// `pluginRoot` from the event env, and a test's own value wins). The production
 // call site (bin/hooks.js's `main()`) calls `mod.run({...})` with a single argument, so
 // `deps` is always `{}` there; only a test passes a second argument. Adding
 // this parameter is what lets a test exercise checkBookkeepingStampsGate's
@@ -2670,7 +2671,7 @@ function run(ctx, deps = {}) {
   const decided = out.json && out.json.hookSpecificOutput && out.json.hookSpecificOutput.permissionDecision;
   if (!decided && ctx.input && ctx.input.tool_name === 'Bash') {
     let readGate = {};
-    try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, deps) || {}; } catch { /* costs only this gate: readGate stays {} */ }
+    try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, { pluginRoot: pluginRoot(ctx.env), ...deps }) || {}; } catch { /* costs only this gate: readGate stays {} */ }
     if (typeof readGate.deny === 'string') {
       const deny = denyResult(readGate.deny);
       // Merged, not replaced: no gate decided (permissionDecision is unset), but out.json may still carry other

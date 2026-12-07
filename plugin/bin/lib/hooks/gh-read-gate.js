@@ -1,9 +1,10 @@
 // bin/lib/hooks/gh-read-gate.js — the PreToolUse hook's list of typed `gh` reads (#6727).
 //
 // typedReads(command, { cwd, env, platform, homeDir }) returns one { url, api, detail } per typed gh
-// read in a Bash command, in command order. The list is closed: TYPED_READS below, plus `gh api <path>`
-// with no write method and no body field, and `gh api graphql` whose `query=` value is readable from
-// the text and holds no `mutation`. Any other gh command, a `gh api` call with a write method or a body
+// read in a Bash command, in command order, with `watch: true` added for a watch command (`gh run watch`,
+// and `gh pr checks` holding `--watch` or `--watch=true` before `--` and not as a flag's value). The list
+// is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body field, and
+// `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`. Any other gh command, a `gh api` call with a write method or a body
 // field, and a graphql call whose query is unreadable or holds `mutation` return nothing and run
 // untouched. `gh search …` stays off the list: it spends GitHub's separate search budget, which the
 // wire's `api` cannot name (docs/hooks.md lists it as knowingly uncounted).
@@ -151,7 +152,21 @@ function apiRead(words, literal, hostFor, key) {
   return { url: `${restBase(hostFor())}/${expanded.replace(/^\//, '')}`, api: 'rest', detail: 'api' };
 }
 
-// A listed group read: { url, api, detail } or null.
+// Whether a listed read watches: every `gh run watch`, and `gh pr checks` whose words before `--` hold
+// `--watch` or `--watch=true` as a word no value flag took (readArgs's `at`).
+function isWatch(row, words, flags) {
+  if (row.group === 'run' && row.verb === 'watch') return true;
+  if (row.group !== 'pr' || row.verb !== 'checks') return false;
+  const values = new Set(flags.map((f) => f.at));
+  for (let i = 0; i < words.length; i += 1) {
+    if (values.has(i)) continue;
+    if (words[i] === '--') return false;
+    if (words[i] === '--watch' || words[i] === '--watch=true') return true;
+  }
+  return false;
+}
+
+// A listed group read: { url, api, detail } (plus watch: true for a watch command) or null.
 function groupRead(row, words, hostFor, keyOf, ownRepo) {
   const { flags, positionals } = readArgs(words, row.flags);
   const first = positionals[0];
@@ -165,7 +180,9 @@ function groupRead(row, words, hostFor, keyOf, ownRepo) {
   } else if (row.arg === 'tag') {
     tail += first === undefined ? '/latest' : `/tags/${encodeURIComponent(first)}`;
   }
-  return { url: `${restBase(hostFor(key))}/repos/${key.owner}/${key.name}${tail}`, api: row.api, detail: row.detail };
+  const read = { url: `${restBase(hostFor(key))}/repos/${key.owner}/${key.name}${tail}`, api: row.api, detail: row.detail };
+  if (isWatch(row, words, flags)) read.watch = true;
+  return read;
 }
 
 function typedReads(command, { cwd, env, platform = process.platform, homeDir } = {}) {
@@ -259,13 +276,29 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
   return reads;
 }
 
+// The wait a refused watch is pointed at: the run id or PR number from the read's URL, a placeholder
+// when the command named none. waitLine is the deny reason, rooted at the plugin root.
+function waitTarget(read) {
+  const run = /\/actions\/runs(?:\/(\d+))?$/.exec(read.url);
+  if (run) return `ci --run ${run[1] || '<number>'}`;
+  const pr = /\/pulls\/(\d+)$/.exec(read.url);
+  return `ci --pr ${pr ? pr[1] : '<number>'}`;
+}
+
+function waitLine(root, target) {
+  return 'use the wait: node "' + root + '/bin/wait-for.js" ' + target + ' waits for CI without polling GitHub';
+}
+
 // checkGhReadGate(ctx, deps) -> { deny: string } | { notice: string } | {} — pre-tool-use.js's run()
 // calls it for a Bash call no other gate decided, and turns `deny` into denyResult and `notice` into
 // a systemMessage note. Each typed read asks the agent once, in order (origin 'typed', fresh false,
 // session the payload's session_id or '' without one, detail the read's command words):
-//   - NO_GATE, NO_ANSWER, `hub`, `go_ahead` with delayMs 0, `refused` with reason `watch`, another
-//     reason or none: the command runs, with no output. After NO_ANSWER a directReadReport goes to the
-//     agent through a detached child the hook does not wait for.
+//   - `refused` with reason `watch` for a watch read (`watch: true`, sent on its ask): the command is denied
+//     with waitLine (the hook's own line naming bin/wait-for.js, the agent's text ignored).
+//   - NO_GATE, NO_ANSWER, `hub`, `go_ahead` with delayMs 0, `refused` with reason `watch` for a read that
+//     is not a watch, another reason or none, an answer isAnswer rejects: the command runs, with no
+//     output. After NO_ANSWER a directReadReport goes to the agent through a detached child the hook
+//     does not wait for.
 //   - `refused` with reason `budget`: asking stops and the command is denied with the answer's text.
 //   - `go_ahead` with a delay: after the last ask the hook holds once, for the largest delay but never
 //     past `maxHoldMs` counted from the first ask, then runs the command with the answers' notices.
@@ -281,7 +314,8 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
 // Bash call; the client is built only once the command holds a typed read.
 // `deps` seams (pre-tool-use.js's run() deps bag, forwarded verbatim): `agent` (the client, default
 // agentClient({ env: ctx.env, platform, homedir: ctx.homeDir }); its `askBoundMs`, else agent-ask.js's ASK_BOUND_MS), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
-// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now) and `platform`. The socket path's home, when
+// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now), `platform` and `pluginRoot` (the deny
+// line's root, default the literal `${CLAUDE_PLUGIN_ROOT}`). The socket path's home, when
 // neither XDG_CONFIG_HOME nor HOME is in ctx.env, is the context's homeDir (docs/hooks.md), never os.homedir().
 function checkGhReadGate(ctx, deps = {}) {
   try {
@@ -313,7 +347,10 @@ function checkGhReadGate(ctx, deps = {}) {
       // and it and the reads after it run unasked and uncounted. The first read is always asked.
       if (i > 0 && now() - startedAt + askBoundMs > maxHoldMs) break;
       const read = reads[i];
-      const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail }));
+      const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail, watch: read.watch === true }));
+      if (read.watch === true && agentAsk.isAnswer(answer) && answer.answer === 'refused' && answer.reason === 'watch') {
+        return { deny: waitLine(deps.pluginRoot || '${CLAUDE_PLUGIN_ROOT}', waitTarget(read)) };
+      }
       if (answer === agentAsk.NO_ANSWER) {
         agent.reportDetached({ url: read.url, api: read.api, reason: 'agent_no_answer', session });
       } else if (answer && answer.answer === 'refused' && answer.reason === 'budget') {
@@ -332,4 +369,4 @@ function checkGhReadGate(ctx, deps = {}) {
   }
 }
 
-module.exports = { typedReads, checkGhReadGate, MAX_HOOK_HOLD_MS, TYPED_READS };
+module.exports = { typedReads, checkGhReadGate, waitTarget, waitLine, MAX_HOOK_HOLD_MS, TYPED_READS };

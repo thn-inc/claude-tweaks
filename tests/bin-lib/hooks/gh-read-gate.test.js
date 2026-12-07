@@ -59,7 +59,7 @@ const AC13_ROWS = [
   ['gh pr list', `${B}/pulls`, 'graphql', 'pr list'],
   ['gh run list', `${B}/actions/runs`, 'rest', 'run list'],
   ['gh run view 123', `${B}/actions/runs/123`, 'rest', 'run view'],
-  ['gh run watch 123', `${B}/actions/runs/123`, 'rest', 'run watch'],
+  ['gh run watch 123', `${B}/actions/runs/123`, 'rest', 'run watch', true],
   ['gh repo view', B, 'graphql', 'repo view'],
   ['gh repo view other/thing', 'https://api.github.com/repos/other/thing', 'graphql', 'repo view'],
   ['gh label list', `${B}/labels`, 'graphql', 'label list'],
@@ -76,7 +76,12 @@ const AC13_ROWS = [
   ['gh pr view --json title,body 5', `${B}/pulls/5`, 'graphql', 'pr view'],
   ["gh issue view -q '.title' '#7'", `${B}/issues/7`, 'graphql', 'issue view'],
   ['gh run view -j 99 123 --log', `${B}/actions/runs/123`, 'rest', 'run view'],
-  ['gh pr checks -i 10 5 --watch', `${B}/pulls/5`, 'graphql', 'pr checks'],
+  ['gh pr checks -i 10 5 --watch', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  // A watch is `--watch` or `--watch=true` before `--`, never a flag's value.
+  ['gh pr checks 5 --watch=true', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  ['gh pr checks 5 --watch=false', `${B}/pulls/5`, 'graphql', 'pr checks'],
+  ['gh pr checks 5 -- --watch', `${B}/pulls/5`, 'graphql', 'pr checks'],
+  ['gh pr checks 5 -i --watch', `${B}/pulls/5`, 'graphql', 'pr checks'],
   // -R/--repo names the repository, in every spelling pflag reads.
   ['gh pr view 7 -R other/thing', 'https://api.github.com/repos/other/thing/pulls/7', 'graphql', 'pr view'],
   ['gh pr view --repo=other/thing 7', 'https://api.github.com/repos/other/thing/pulls/7', 'graphql', 'pr view'],
@@ -99,9 +104,9 @@ const AC13_ROWS = [
   ['env gh pr view 5 > out.json 2>&1', `${B}/pulls/5`, 'graphql', 'pr view'],
 ];
 
-for (const [command, url, api, detail] of AC13_ROWS) {
+for (const [command, url, api, detail, watch] of AC13_ROWS) {
   test(`AC13.1: typedReads returns the expected { url, api, detail } for: ${command}`, () => {
-    assert.deepEqual(reads(command), [{ url, api, detail }]);
+    assert.deepEqual(reads(command), [{ url, api, detail, ...(watch ? { watch: true } : {}) }]);
   });
 }
 
@@ -318,15 +323,56 @@ test('checkGhReadGate: NO_GATE, a hub answer and go_ahead with delayMs 0 run wit
   assert.deepEqual(agent.reports, [{ ...wire.directReadReport, url: ISSUE_5, api: 'graphql', session: SESSION }]);
 });
 
-test('checkGhReadGate: refused for the budget denies with its text; for a watch, another reason or none, it runs', () => {
-  const { deps } = gateDeps(fakeAgent([wire.readAnswerRefused]));
-  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), deps), { deny: wire.readAnswerRefused.text });
-  const noReason = { ...wire.readAnswerRefused };
-  delete noReason.reason;
-  for (const answer of [wire.readAnswerWatchRefused, { ...wire.readAnswerRefused, reason: 'other' }, noReason]) {
-    const other = gateDeps(fakeAgent([answer]));
-    assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), other.deps), {}, JSON.stringify(answer));
+const LINE = (target, root = '${CLAUDE_PLUGIN_ROOT}') => 'use the wait: node "' + root + '/bin/wait-for.js" ' + target + ' waits for CI without polling GitHub';
+test('AC12.1 AC12.2 AC12.3 (in-process): a watch refusal denies watch commands with the composed line; a plain gh pr checks runs', () => {
+  for (const [command, target, ask] of [
+    ['gh pr checks 5 --watch', 'ci --pr 5', { url: `${B}/pulls/5`, api: 'graphql', detail: 'pr checks' }],
+    ['gh pr checks --watch', 'ci --pr <number>', { url: `${B}/pulls`, api: 'graphql', detail: 'pr checks' }],
+    ['gh run watch 77', 'ci --run 77', { url: `${B}/actions/runs/77`, api: 'rest', detail: 'run watch' }],
+    ['gh run watch', 'ci --run <number>', { url: `${B}/actions/runs`, api: 'rest', detail: 'run watch' }],
+  ]) {
+    const agent = fakeAgent([wire.readAnswerWatchRefused]);
+    const { deps } = gateDeps(agent);
+    // The agent's text is not the reason: the hook writes its own line naming the wait.
+    assert.deepEqual(checkGhReadGate(gateCtx(command), deps), { deny: LINE(target) }, command);
+    assert.deepEqual(agent.asks, [{ ...wire.readAskWatch, ...ask }], command);
   }
+  const plain = fakeAgent([wire.readAnswerWatchRefused]);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5'), gateDeps(plain).deps), {});
+  assert.equal(plain.asks.length, 1);
+  assert.equal('watch' in plain.asks[0], false, 'a read that is not a watch sends no watch key');
+  const budget = fakeAgent([wire.readAnswerRefused]);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh issue view 5'), gateDeps(budget).deps), { deny: wire.readAnswerRefused.text });
+});
+
+test('AC12.4 (in-process): another reason, no reason, a shape isAnswer rejects ({ answer: "refused", reason: "watch" } without text) and a throwing askSync let the watch run', () => {
+  const noReason = { ...wire.readAnswerWatchRefused };
+  delete noReason.reason;
+  const answers = [
+    { ...wire.readAnswerWatchRefused, reason: 'other' },
+    noReason,
+    { answer: 'refused', reason: 'watch' },
+    () => { throw new Error('transport broke'); },
+    NO_GATE,
+    NO_ANSWER,
+    wire.readAnswerGoAhead,
+  ];
+  for (const answer of answers) {
+    for (const command of ['gh pr checks 5 --watch', 'gh run watch 77']) {
+      const agent = fakeAgent([answer]);
+      assert.deepEqual(checkGhReadGate(gateCtx(command), gateDeps(agent).deps), {}, `${command}: ${String(answer.answer || answer)}`);
+      assert.equal(agent.asks.length, 1);
+      assert.equal(agent.asks[0].watch, true);
+    }
+  }
+  // A budget refusal of a watch read still denies with its own text.
+  const budget = fakeAgent([wire.readAnswerRefused]);
+  assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), gateDeps(budget).deps), { deny: wire.readAnswerRefused.text });
+});
+
+test('the deny line uses deps.pluginRoot', () => {
+  const { deps } = gateDeps(fakeAgent([wire.readAnswerWatchRefused]), { pluginRoot: '/p/root' });
+  assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), deps), { deny: LINE('ci --pr 5', '/p/root') });
 });
 
 test('AC15.3: an agent whose askSync throws allows the command', () => {
