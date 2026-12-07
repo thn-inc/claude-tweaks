@@ -1637,6 +1637,7 @@ for (const phase of ['open', 'ci', 'facts', 'land']) {
     ciRun(w);
     const r = await go(w);
     assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+    assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.station, e.step, e.reason]), [[...{ open: ['review', 'read'], ci: ['merge', 'open'], facts: ['merge', 'ci'], land: ['merge', 'facts'] }[phase], 'grant-removed']]); // the event names the step last done
     assert.strictEqual(merges(w).length, 0);
   });
 }
