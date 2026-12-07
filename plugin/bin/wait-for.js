@@ -2,13 +2,16 @@
 // bin/wait-for.js — a bounded foreground wait an agent calls instead of polling
 // with `sleep` (#5602).
 //   node bin/wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-//     [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--session <id>] [--help]
+//     [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
 // Call it with no Bash timeout: an agents or pid call ends within 150 s and a ci call
 // within 170 s (a slow read may run 20 s past the bound), under the measured
 // 180-second foreground ceiling (docs/reference/blocking-wait-probe.md). Prints one JSON
 // line. Exit codes: 0 the target changed; 3 a bound was hit (`bound`: "call",
 // "deadline" or "budget"); 2 a malformed invocation, a missing or invalid session id, a
-// refused marker file, or an unexpected error. The contract, the per-session
+// refused marker file, or an unexpected error. `ci --until-deadline` has no call bound: it runs
+// until an ending and is started as a background Bash call (measured safe in a top-level
+// session and in a Task-dispatched subagent); a caller that cannot omits it and re-issues on
+// bound "call". The contract, the per-session
 // window and the targets live in bin/lib/wait-for/index.js; its USAGE is the
 // full statement.
 'use strict';

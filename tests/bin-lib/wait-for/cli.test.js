@@ -9,6 +9,7 @@ const { spawn } = require('child_process');
 const { runCli } = require('../../helpers/run-cli');
 const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { readText } = require('../../helpers/read-skill');
 const { conditionalGetter, REFUSED_CODE, _resetWaitTotal } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { appendStop, appendWait, stopsPath, waitsPath } = require('../../../plugin/bin/lib/wait-for/marker');
 
@@ -1201,4 +1202,70 @@ test('AC8.3: after budget-low the window stays open and a later deadline on that
   const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close');
   assert.equal(closes.length, 1);
   assert.equal(closes[0].head, H);
+});
+
+// ---- #6729: --until-deadline ----
+
+const FORM = [
+  '                       Measured safe as a background Bash call in a top-level session and in a',
+  '                       Task-dispatched subagent: it runs past 180 s and wakes the caller once when it',
+  '                       exits (docs/reference/blocking-wait-probe.md). A caller that cannot start a',
+  '                       background call omits the flag and re-issues on bound "call".',
+].join('\n');
+
+function pendingThenGreen(c) {
+  const env = envOf(c);
+  return scripted([...new Array(5).fill(env({ source: GH })), env({ state: 'green', pending: [], source: GH })]);
+}
+
+test('AC10.1 AC10.2: --until-deadline reads past the call bound and ends only on an ending; without it the call ends at bound call', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const withFlag = await callWith(['ci', '--pr', '5', '--until-deadline'], { c, dir, deps: { runner: pendingThenGreen(c).runner, cwd: () => dir } });
+  assert.equal(withFlag.code, 0, withFlag.stderr);
+  assert.equal(withFlag.out.ending, 'finished');
+  assert.equal(withFlag.out.bound, undefined);
+  assert.ok(c.now() - T > 100000, 'the call outlasted the default 100 s bound');
+
+  const dir2 = tmp(t);
+  const c2 = clock(T);
+  const without = await callWith(['ci', '--pr', '5'], { c: c2, dir: dir2, deps: { runner: pendingThenGreen(c2).runner, cwd: () => dir2 } });
+  assert.equal(without.code, 3, without.stderr);
+  assert.equal(without.out.bound, 'call');
+});
+
+test('AC10.1: --until-deadline still ends at the window deadline with bound deadline', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const { runner } = scripted(new Array(40).fill(env({ source: GH })));
+  const r = await callWith(['ci', '--pr', '5', '--until-deadline', '--window-seconds', '300'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.out.bound, 'deadline');
+  assert.ok(c.now() - T >= 300000);
+});
+
+test('AC10.3: --until-deadline with agents or pid, or with --max-seconds, is exit 2 with the usage', async (t) => {
+  const dir = tmp(t);
+  for (const argv of [
+    ['agents', '--ids', 'a', '--until-deadline'],
+    ['pid', '--pid', '42', '--until-deadline'],
+    ['ci', '--pr', '5', '--until-deadline', '--max-seconds', '50'],
+    ['ci', '--pr', '5', '--max-seconds', '50', '--until-deadline'],
+    ['ci', '--pr', '5', '--until-deadline', '--until-deadline'],
+  ]) {
+    const r = await call(argv, { c: clock(T), dir });
+    assert.equal(r.code, 2, JSON.stringify(argv));
+    assert.equal(r.stdout, '', JSON.stringify(argv));
+    assert.ok(r.stderr.includes(USAGE), JSON.stringify(argv));
+  }
+});
+
+test('AC16.1: the probe doc holds Task 0 for both initiators and USAGE names the form it allows', () => {
+  const doc = readText(path.resolve(__dirname, '../../../docs/reference/blocking-wait-probe.md'));
+  for (const part of ['## Background-call probe (#6729)', 'Top-level session', 'Task-dispatched subagent']) {
+    assert.ok(doc.includes(part), part);
+  }
+  assert.ok(USAGE.includes(FORM), 'USAGE carries the recorded form sentence');
+  assert.ok(USAGE.includes('--until-deadline'));
 });

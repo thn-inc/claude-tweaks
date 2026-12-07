@@ -55,7 +55,7 @@ const POLL_MS = { agents: 1000, pid: 1000, ci: 30000 };
 const POLL_GRACE_MS = 20000;
 
 const USAGE = `usage: wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-         [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--session <id>] [--help]
+         [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
 
 Blocks in the foreground until the target changes or a bound is hit, then prints
 one JSON line. Call it with no Bash timeout: the longest agents or pid call,
@@ -73,6 +73,13 @@ past the bound), both under the measured 180-second foreground ceiling
                        every 10 s from the hub, every 60 s from GitHub
   ci --run <id>        returns when the workflow run's status is completed (reads every 30 s)
   pid --pid <n>        returns when the process is gone
+  --until-deadline     ci only: no call bound; the call runs until an ending (deadline, stuck and
+                       budget-low included) and prints one line. Start it as a background Bash call.
+                       Measured safe as a background Bash call in a top-level session and in a
+                       Task-dispatched subagent: it runs past 180 s and wakes the caller once when it
+                       exits (docs/reference/blocking-wait-probe.md). A caller that cannot start a
+                       background call omits the flag and re-issues on bound "call".
+                       Not with --max-seconds.
 A verify run and a suite slot are not targets: verify.js waits on both itself.
 
 Calls with the same target and ids (or key) share one window of --window-seconds;
@@ -108,8 +115,15 @@ function parseArgs(argv) {
   if (!Object.hasOwn(TARGET_FLAGS, target)) return { error: `unknown target: ${target}` };
   const flags = { ...COMMON_FLAGS, ...TARGET_FLAGS[target] };
   const raw = {};
+  let untilDeadline = false;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--until-deadline') {
+      if (untilDeadline) return { error: '--until-deadline given more than once' };
+      if (target !== 'ci') return { error: '--until-deadline is only for ci' };
+      untilDeadline = true;
+      continue;
+    }
     if (!Object.hasOwn(flags, a)) return { error: `unknown flag: ${a}` };
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('-')) return { error: `${a} needs a value` };
@@ -122,6 +136,10 @@ function parseArgs(argv) {
     if (!Object.hasOwn(raw, name)) continue;
     if (!POSITIVE_INT.test(raw[name])) return { error: `${flag} must be a positive integer: ${raw[name]}` };
     opts[name] = name === 'run' ? raw[name] : Number(raw[name]);
+  }
+  if (untilDeadline) {
+    if (Object.hasOwn(raw, 'maxSeconds')) return { error: '--until-deadline and --max-seconds cannot be combined' };
+    opts.untilDeadline = true;
   }
   if (opts.maxSeconds > MAX_SECONDS_CAP) return { error: `--max-seconds must be at most ${MAX_SECONDS_CAP}` };
   if (opts.windowSeconds > WINDOW_SECONDS_CAP) return { error: `--window-seconds must be at most ${WINDOW_SECONDS_CAP}` };
@@ -328,7 +346,8 @@ async function run(argv, deps) {
     // The call bound runs on the monotonic clock, so a wall-clock step cannot hold a
     // call past --max-seconds; the window deadline is an epoch shared across calls.
     const monoStart = deps.monotonicNow();
-    const callEnd = monoStart + opts.maxSeconds * 1000;
+    // --until-deadline has no call bound: only the window deadline and the endings end the call.
+    const callEnd = opts.untilDeadline ? Infinity : monoStart + opts.maxSeconds * 1000;
     const deadlineMs = win.deadline * 1000;
     const ctx = { opts, sessionId, tmpDir, window: win.window, win, deps, scratch: { good: null, readFailures: 0, reads: 0 } };
     const print = (res, bound) => {
