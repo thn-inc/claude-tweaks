@@ -580,6 +580,28 @@ test('realDeps.runner with a repo and no injected getter builds a cache-enabled 
   assert.deepEqual(r.args, ['api', '-i', 'repos/acme/widgets/actions/runs/5']);
 });
 
+test('realDeps.runner keys its getter on the repo: a repo call then a no-repo call in one module load', () => {
+  const cp = require('child_process');
+  const real = cp.execFileSync;
+  const seen = [];
+  const key = require.resolve('../../../plugin/bin/wait-for.js');
+  const saved = require.cache[key];
+  const env = { CT_GH_CACHE_DIR: scratchDir('ct-waitfor-store-'), XDG_CONFIG_HOME: scratchDir('ct-waitfor-xdg-') };
+  const answer = 'HTTP/2.0 200 OK\r\nEtag: W/"x"\r\n\r\n{"status":"completed","conclusion":"success","id":5}';
+  try {
+    cp.execFileSync = (file, args) => { seen.push(args); return args.includes('-i') ? answer : '{"status":"completed","conclusion":"success","id":5}'; };
+    delete require.cache[key];
+    const { runner } = require(key).realDeps;
+    runner({ run: 5, repo: 'acme/widgets' }, { cwd: os.tmpdir(), env, timeoutMs: 600000 });
+    runner({ run: 5 }, { cwd: os.tmpdir(), env, timeoutMs: 600000 });
+  } finally {
+    cp.execFileSync = real;
+    if (saved) require.cache[key] = saved; else delete require.cache[key];
+  }
+  assert.deepEqual(seen[0], ['api', '-i', 'repos/acme/widgets/actions/runs/5']);
+  assert.deepEqual(seen[1], ['api', 'repos/{owner}/{repo}/actions/runs/5']);
+});
+
 test('realDeps.runner with a repo reads that repository\'s run, not gh\'s base repo', () => {
   const getter = conditionalGetter({ repo: 'acme/widgets', env: {}, dir: scratchDir('ct-waitfor-repo-'), agent: false });
   const seen = [];
