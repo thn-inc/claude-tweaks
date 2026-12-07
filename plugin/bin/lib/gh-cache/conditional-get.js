@@ -31,8 +31,8 @@
 // sit in front of the direct GET later, `source.get(url) -> { status: 'hit',
 // body, etag } | { status: 'miss' } | { status: 'unavailable' }`, where `url`
 // is the REST URL with {owner}/{repo} expanded. Only a `hit` answers; anything
-// else, and a thrown get, falls through to the direct conditional GET. `get`
-// (the sync path) cannot wait, so a promise from source.get reads as a miss
+// else, and a thrown get, falls through to the direct conditional GET. `get` and
+// `getDetailedSync` (the sync paths) cannot wait, so a promise from source.get reads as a miss
 // there. No source is wired today. The `url` is derived from the repository
 // key (the origin remote through gateOriginRepo, or the explicit `repo`), not
 // from gh's own base-repo resolution (`gh repo set-default`, an `upstream`
@@ -312,15 +312,16 @@ function conditionalGetter({
     return { body, from: hub ? 'hub' : 'github', commit: field('commit'), checkedAt: field('checkedAt'), changedAt: field('changedAt') };
   }
 
-  function get(apiPath, run, { fresh = false } = {}) {
-    if (plain(apiPath)) return run(['api', apiPath]);
+  // The sync read behind get and getDetailedSync: { body, from, commit, checkedAt, changedAt }.
+  function readSync(apiPath, run, fresh) {
+    if (plain(apiPath)) return detailOf(run(['api', apiPath]), null);
     const req = prepare(apiPath);
     let next = null;
     if (source) {
       try {
         const answer = source.get(req.url);
         if (answer && typeof answer.then === 'function') answer.then(null, () => {});
-        else if (hitBody(answer) !== null) return answer.body;
+        else if (hitBody(answer) !== null) return detailOf(answer.body, null);
       } catch { /* fall through */ }
     } else if (askable) {
       let result;
@@ -330,7 +331,7 @@ function conditionalGetter({
         result = typeof left === 'number' ? gate.askSync(askFor(req, fresh), { timeoutMs: left }) : gate.askSync(askFor(req, fresh));
       } catch { result = undefined; }
       next = decide(result);
-      if (next.hub) return hubBody(next.hub, apiPath);
+      if (next.hub) return detailOf(hubBody(next.hub, apiPath), next.hub);
       if (next.refuse) throw refusedError(next.refuse);
       if (next.delayMs !== undefined) {
         const ms = slowedWait(next);
@@ -344,10 +345,18 @@ function conditionalGetter({
       } catch (err) {
         throw bodyOnlyError(err);
       }
-      return settle(req, apiPath, stdout);
+      return detailOf(settle(req, apiPath, stdout), null);
     } finally {
       if (next && next.report) report(req);
     }
+  }
+
+  function get(apiPath, run, { fresh = false } = {}) {
+    return readSync(apiPath, run, fresh).body;
+  }
+
+  function getDetailedSync(apiPath, run, { fresh = false } = {}) {
+    return readSync(apiPath, run, fresh);
   }
 
   // The async read behind getAsync and getDetailed: resolves { body, from, commit, checkedAt, changedAt }.
@@ -393,7 +402,7 @@ function conditionalGetter({
     return readDetailed(apiPath, run, fresh);
   }
 
-  return { enabled, get, getAsync, getDetailed };
+  return { enabled, get, getDetailedSync, getAsync, getDetailed };
 }
 
 module.exports = {

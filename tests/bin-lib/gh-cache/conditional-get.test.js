@@ -805,3 +805,43 @@ test('an explicit repo is still asked in a clone with an upstream remote', async
   assert.equal(r.asks, 2);
   assert.equal(r.runs, 0);
 });
+
+// getDetailedSync (#6729): the sync twin of getDetailed, which get is now the body of.
+const SYNC_SHA = '2dad666bbee3b9d86aceff21cc3ab970f41bf432';
+
+test('getDetailedSync: a hub answer carries from hub and the answer\'s commit, checkedAt, changedAt', () => {
+  const hubAnswer = { ...W.readAnswerHub, commit: SYNC_SHA, checkedAt: '2026-12-06T09:14:00Z', changedAt: '2026-12-06T09:10:00Z' };
+  const { g } = agentGetter(syncAgent(hubAnswer).agent);
+  const { run, calls } = fakeRun([]);
+  assert.deepEqual(g.getDetailedSync(ISSUE, run),
+    { body: hubAnswer.body, from: 'hub', commit: SYNC_SHA, checkedAt: '2026-12-06T09:14:00Z', changedAt: '2026-12-06T09:10:00Z' });
+  assert.equal(calls.length, 0);
+});
+
+test('getDetailedSync: a GitHub answer and a plain path carry from github and nulls', () => {
+  const { g } = agentGetter(syncAgent(W.readAnswerGoAhead).agent);
+  assert.deepEqual(g.getDetailedSync(ISSUE, fakeRun([issueOk]).run),
+    { body: '{"n":1}', from: 'github', commit: null, checkedAt: null, changedAt: null });
+  assert.deepEqual(g.getDetailedSync('rate_limit', () => 'raw'),
+    { body: 'raw', from: 'github', commit: null, checkedAt: null, changedAt: null });
+});
+
+test('get returns exactly the body getDetailedSync returns, for a hub and a GitHub answer', () => {
+  const hubAnswer = { ...W.readAnswerHub, commit: SYNC_SHA };
+  const hub = agentGetter(syncAgent(hubAnswer).agent).g;
+  assert.equal(hub.get(ISSUE, fakeRun([]).run), hubAnswer.body);
+  assert.equal(hub.get(ISSUE, fakeRun([]).run), hub.getDetailedSync(ISSUE, fakeRun([]).run).body);
+  const gh = agentGetter(syncAgent(W.readAnswerGoAhead).agent).g;
+  assert.equal(gh.get(ISSUE, fakeRun([issueOk]).run), '{"n":1}');
+  const other = agentGetter(syncAgent(W.readAnswerGoAhead).agent).g;
+  assert.equal(other.getDetailedSync(ISSUE, fakeRun([issueOk]).run).body, '{"n":1}');
+});
+
+test('getDetailedSync passes fresh to the ask', () => {
+  const fresh = syncAgent(W.readAnswerHub);
+  agentGetter(fresh.agent).g.getDetailedSync(ISSUE, fakeRun([]).run, { fresh: true });
+  assert.equal(fresh.asks[0].fresh, true);
+  const stale = syncAgent(W.readAnswerHub);
+  agentGetter(stale.agent).g.getDetailedSync(ISSUE, fakeRun([]).run);
+  assert.equal(stale.asks[0].fresh, false);
+});
