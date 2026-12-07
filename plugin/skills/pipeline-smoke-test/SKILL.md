@@ -66,7 +66,7 @@ Spawn **two** `claude` processes concurrently (background, not sequential — th
 2. Exactly one of the two processes' run identities holds the live claim; the other's attempt is reflected as `contested` in that process's own log, but the *proof* is the single live claim, not the log.
 3. `bot:in-progress` is present exactly once (GitHub labels are set-valued — this also catches a double-apply bug, not only a double-claim bug).
 
-`bin/lib/smoke-test/verify-claim-race.js`'s `verifyClaimRaceOutcome(attemptRunIds, liveClaim, inProgressLabelCount)` is this verdict's mechanical reference implementation — pass only when exactly one of the two known attempt run ids holds the live claim and `bot:in-progress` is present exactly once. A run where both processes report success, or where neither holds a live claim afterward, is a **failing** smoke test — the claim-race protection this run exists to verify has a hole. Report it as a failure, not a shrug; this is the scenario the whole skill was built to catch.
+`bin/lib/smoke-test/verify-claim-race.js`'s `verifyClaimRaceOutcome(attemptRunIds, liveClaim, inProgressLabelCount)` is this verdict's mechanical reference implementation — pass only when exactly one of the two known attempt run ids holds the live claim and `bot:in-progress` is present exactly once. A run where both processes report success, or where neither holds a live claim afterward, is a **failing** smoke test — the claim-race protection this run exists to verify has a hole. Report it as a failure, not a shrug.
 
 ### Step 5: Cleanup
 
