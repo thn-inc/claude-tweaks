@@ -8,13 +8,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { runHookCli, hookEnv, HOOKS } = require('./helpers/hook-event');
 const { spawnCli } = require('./helpers/run-cli');
-const { startAgentProcess, tempDir, WIN32_SOCKET_REACH } = require('./helpers/agent-socket');
+const { startAgentProcess, tempDir, socketDirReason, WIN32_SOCKET_REACH } = require('./helpers/agent-socket');
 const { wireFixture } = require('./helpers/gh-cache');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { initRepo, fixtureGit, cleanGitEnv } = require('./helpers/git-fixtures');
 
 const wire = wireFixture();
-const SKIP = process.platform === 'win32' && !WIN32_SOCKET_REACH;
+const SKIP = (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason();
 const SESSION = wire.readAsk.session;
 
 const WIDGETS = scratchDir('ct-ghgate-hook-', { realpath: true });
