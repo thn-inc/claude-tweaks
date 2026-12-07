@@ -186,7 +186,7 @@ above), not necessarily every phase this run actually completed.
    needs one (`_shared/auto-decision-log.md`'s Degrade-trace rule).
 <!-- /when -->
 3. Read the record's current title (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw title` for the
-   lowest-numbered record). If it no longer matches the PR's own title (the record was retitled
+   lowest-numbered record). If it no longer matches the PR's own title (retitled
    after PR creation), refresh it: `gh pr edit {pr-number} --repo {host}/{owner}/{repo} --title "{current record title} (#{n})"`.
 4. Log: `AUTO {time} — PR-early run lifecycle: refreshed PR #{number} title/checklist before merge. Reversibility: high (gh pr edit).`
 
