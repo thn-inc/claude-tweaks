@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { readText } = require('./helpers/read-skill');
 
-const CLAUSE = 'A probe that needs a git repository creates it under the session scratchpad directory (`_shared/session-tmp-root.md`) instead of `{ctx-dir}/agent-scratch/`, because `git init` at the run-dir path is refused from a worktree session.';
+const CLAUSE = 'A probe that needs a git repository creates it in the directory `git-fixture-` plus the last component of your SCRATCH: path, directly under the session scratchpad directory (`_shared/session-tmp-root.md`), instead of under `{ctx-dir}/agent-scratch/`, because `git init` at the run-dir path is refused from a worktree session; that one directory is the sole exception to the never-delete sentence above, and you delete exactly it, and nothing above it, before your status word.';
 const dir = path.join(__dirname, '..', 'plugin', 'skills', 'review');
 const read = (f) => readText(path.join(dir, f));
 
