@@ -1603,7 +1603,7 @@ test('a red verdict with one failing check while another still runs counts that 
 
 // The default getter run() builds (no ghCache injected) must reach getDetailedSync, or every answer would read
 // as GitHub. A fake agent in a child process answers every ask from the hub for the head commit.
-test('with no ghCache injected, hub answers for the pull, check-runs and workflow runs make source from hub', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+test('with no ghCache injected, hub answers for the pull, check-runs and workflow runs make source from hub', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 30000 }, async (t) => {
   const { startAgentProcess } = require('../../helpers/agent-socket');
   const checkedAt = '2026-11-26T11:59:50Z';
   // One body every read can parse: a pull (state, head), an empty check-runs and statuses page, no workflow runs.
