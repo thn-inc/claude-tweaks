@@ -28,12 +28,16 @@ test('github-issues filing appends --label parked and bootstraps it for an owner
   const bootstrap = read('plugin/skills/_shared/label-bootstrap.md');
   const m = bootstrap.match(/\["parked",\s+"[^"]+",\s+"[0-9A-F]{6}"\]/);
   assert.ok(m, 'parked triple in label-bootstrap');
-  const triple = collapse(m[0]).replace('["parked", ', '["parked", ');
+  const triple = collapse(m[0]);
   assert.ok(c.includes(triple), 'SKILL.md carries the parked triple');
 });
 
 test('local-files filing sets stage parked for an owner capture', () => {
-  assert.ok(read('plugin/skills/capture/SKILL.md').includes("stage: 'parked'"));
+  const c = collapse(read('plugin/skills/capture/SKILL.md'));
+  const key = 'Add `needsDefinition: true` to the `facets` object literal';
+  const at = c.indexOf(key);
+  assert.ok(at >= 0, 'local-files facets paragraph present');
+  assert.ok(c.slice(at, at + key.length + 400).includes("stage: 'parked'"), "stage: 'parked' within 400 chars");
 });
 
 test('the born-ready chain never fires on an owner capture', () => {
