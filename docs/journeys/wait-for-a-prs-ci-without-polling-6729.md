@@ -68,4 +68,5 @@ A session that waits on CI makes a handful of reads at 10 s or 60 s spacing, mos
 ## Origin
 - Created during build of #6729 (Wait for CI without polling), the second part of the order "Serve the fleet's GitHub reads from the hub".
 - Updated after #6729's review fixes: the no-checks clock runs per head commit, a watch or check of another repository is left alone, and the hint counts a PR once per command.
+- Updated by #6786 (Recovery line names the repository for the release hook wait): the release recovery line names `wait-for.js ci --run {databaseId} --repo {owner}/{repo}`, with `gh run view {databaseId} --repo {owner}/{repo}` for an operator outside a session.
 - Related: `block-on-a-child-agent-ci-or-process-5602.md` (the `wait-for.js` contract this extends), `serve-a-fleets-github-reads-from-the-hub-6727.md` (the read path and hook this builds on), `run-many-sessions-under-one-github-rate-limit-6658.md` (the cache under the hub).
