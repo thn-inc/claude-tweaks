@@ -27,6 +27,16 @@ Scope keywords: wait-for.js" ci --run, still running; recover
 4. Two calls in one process with different `--repo` values must not share one getter (its cache key is the repository). Covered by keying `getterFor` on the repo; asserted in Task 1.
 5. The release text keeps exactly one still-running PARTIAL line, and the operator line sits directly under it. Test in Task 2.
 
+## Spec coverage
+
+| AC clause | Task | Test |
+|---|---|---|
+| AC1.1 | 2 | `assertRecoverWait` pins `--repo {owner}/{repo}` on both still-running recover commands |
+| AC2.1 | 2 | `!t.includes('gh run watch')` |
+| AC3.1 | 2 | `assertRecoverWait` pins the wait-for line and the operator `gh run view` line |
+| AC4.1 | 1 | `realDeps.runner with a repo reads that repository's run` asserts `['api', 'repos/acme/widgets/actions/runs/5']` |
+| AC5.1 | 2 | the replaced release-block conformance test pins both lines |
+
 ---
 
 ### Task 1: `wait-for.js ci --run --repo`
