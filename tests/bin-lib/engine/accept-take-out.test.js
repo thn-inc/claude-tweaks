@@ -13,7 +13,7 @@ const accept = require(path.join(LIB, 'engine', 'accept'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { MAX_AGE_MS } = require(path.join(LIB, 'engine', 'allowance'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { accepted, watchCp, turned, PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked } = require('./accept-fixture');
+const { accepted, untilOf, watchCp, turned, PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked } = require('./accept-fixture');
 
 // ---- take-out <note> ----
 
@@ -26,9 +26,11 @@ function takeOutCounts(w) {
   return {
     pushes: revertPushes(w).length, opens: w.writes.filter(isPullOpen).length, merges: w.writes.filter(isMergeCall).length,
     reopens: w.writes.filter(isReopen).length, readyOff: w.writes.filter(isReadyOff).length, closings: closings(w).length,
+    // the engine's replies besides the closing comment and the acceptance's own: a take-out posts no stray one
+    strays: replies(w).filter((c) => !closings(w).includes(c) && !c.body.startsWith('Accepted. #7')).length,
   };
 }
-const ONCE = { pushes: 1, opens: 1, merges: 1, reopens: 1, readyOff: 1, closings: 1 };
+const ONCE = { pushes: 1, opens: 1, merges: 1, reopens: 1, readyOff: 1, closings: 1, strays: 0 };
 
 test('AC14: a take-out whose revert push GitHub refuses is a setup wait that ends with the suffix', async (t) => {
   const { w } = await askedTakeOut(t);
@@ -807,10 +809,8 @@ test('AC7.3: a window take-out starts no worker and ends as today\'s take-out en
   assert.deepStrictEqual(r, { end: 'stopped', reason: 'take-out', text: `taken out: the revert of ${sha7} merged as ${revertPr.mergeCommit.slice(0, 7)}`, taken: true });
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.deepStrictEqual(stoppeds(w).map((e) => [e.station, e.step, e.reason]), [['accept', 'ask', 'take-out']]);
-  // the take-out answer is used up in the move that opens the revert: no reply but the closing comment, now or on a later pass
+  // the take-out answer is used up in the move that opens the revert: no reply but the closing comment
   const others = () => replies(w).slice(earlier).filter((c) => !closings(w).includes(c));
-  assert.deepStrictEqual(others().map((c) => c.body.split('\n')[0]), []);
-  await runOut(w);
   assert.deepStrictEqual(others().map((c) => c.body.split('\n')[0]), []);
 });
 
@@ -824,6 +824,17 @@ test('AC16.3: a window take-out gives the same writes, replies and end for eithe
   }
   assert.deepStrictEqual(seen[1], seen[0]);
   assert.deepStrictEqual(seen[0].counts, ONCE);
+});
+
+test('AC7.4: an on-time take-out read by the closing pass is carried out as a take-out and gets no reply but the closing comment', async (t) => {
+  const { w, sha7 } = await accepted(t);
+  const on = answer(w, WINDOW_TAKE_OUT, { createdAt: new Date(untilOf(w) - 1000).toISOString() });
+  w.now = untilOf(w) + 10000;
+  const r = await runOut(w);
+  const revertPr = [...w.pulls.values()].find((p) => p.head === 'revert/7-1');
+  assert.deepStrictEqual(r, { end: 'stopped', reason: 'take-out', text: `taken out: the revert of ${sha7} merged as ${revertPr.mergeCommit.slice(0, 7)}`, taken: true });
+  assert.deepStrictEqual(takeOutCounts(w), ONCE);
+  assert.strictEqual(replies(w).filter((c) => c.body.includes(`c${on.id} -->`)).length, 0, 'no reply to the take-out comment itself');
 });
 
 test('AC19.1: a kill before the write that records takeOut leaves the window open, with accept:approved already off', async (t) => {

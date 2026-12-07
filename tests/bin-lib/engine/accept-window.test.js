@@ -34,6 +34,7 @@ for (const where of ['window', 'question']) {
     assert.strictEqual(changeDecideds(w).length, 0);
     assert.strictEqual((await runOn(w)).end, 'at-build');
     assert.strictEqual(changeDecideds(w).length, 1);
+    assert.deepStrictEqual(changeDecideds(w).map((e) => [e.station, e.step]), [['accept', 'ask']], 'recorded where the question was asked, not where the trip back left the item');
     assert.strictEqual(w.cp().question ?? null, null, 'the stand-in question is cleared with the event');
     assert.strictEqual(w.cp().changedAfterMerge, 1);
   });
