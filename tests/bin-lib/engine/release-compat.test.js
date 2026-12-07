@@ -123,11 +123,12 @@ function assertTypesUnchanged(current, snapshot) {
   }
 }
 
-// Every release-1 value is still in the current set: a closed set may grow, never shrink.
+// Every release-1 event kind is still in the current list.
 function assertKindsKept(kinds, kinds1) {
   for (const kind of kinds1) assert.ok(kinds.includes(kind), `a release-1 event kind was removed: ${kind}`);
 }
 
+// Every release-1 value is still in the current set: a closed set may grow, never shrink.
 function assertValueSetsKept(current, snapshot) {
   for (const [name, old] of Object.entries(snapshot)) {
     assert.ok(Array.isArray(current[name]), `${name} is still exported`);

@@ -38,7 +38,7 @@ files:
   - `{LIST} gained required field {field}`: a field was made required.
   - `FIELD_TYPES.{shape}.{field} changed`: a known field's type changed.
   - `{SET} lost value {value}`: a value was removed from a closed set.
-  - `the closed set of kinds is unchanged`: an event kind was added or removed.
+  - `a release-1 event kind was removed: {kind}`: an event kind that release 1 had is no longer in the closed set. Adding a kind is allowed.
   - A release-1 file name with a `{ ok: false, errors: [...] }` diff: an old example no longer validates.
   - `example {file} has no frozen copy: list it in AFTER_RELEASE_1 until a release freezes it`: a new example's table row has no matching entry in `AFTER_RELEASE_1`.
   - `AFTER_RELEASE_1 lists {file}, which is not in the example table`: a stale name was left behind after an example was renamed or removed.
