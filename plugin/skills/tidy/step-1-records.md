@@ -114,9 +114,12 @@ A `resume` or `stalled` verdict `Keep`s `{old}`, the printed `replacement` and e
 | Milestone attached, `milestoneDueOn` is in the past | Promote (re-run `/claude-tweaks:specify`) |
 | A `**Watched paths:**` line in the body names a path with a matching commit since the record was parked (per `git log`), and that commit's own diff/message does not already resolve the record's described problem | Promote |
 | A `**Watched paths:**` line in the body names a path with a matching commit since the record was parked (per `git log`), **and that commit's own diff/message already resolves the record's described problem** | Delete — already implemented (cite the resolving commit SHA in the closing comment) |
+| No trigger at all (no milestone, no `**Watched paths:**` line, no `Trigger:` line) — a kept task | Keep, at every age |
 | Neither trigger met, not yet `Stale` (per the staleness clock above) | Keep |
 | Neither trigger met, `Stale` (per the staleness clock above) | Re-evaluate or delete |
 | Prose-only trigger, no clear date/path condition | Judge live each sweep — Keep, or move back to backlog state. When the trigger states a blocker as settled fact rather than naming an event to wait for, re-verify that fact directly against live evidence (grep the codebase/API/config for the asserted absence) — don't only search for an announcement that it was resolved |
+
+A kept task is the record `capture/SKILL.md`'s Owner capture paragraph describes: it waits for a person to submit it, is never re-evaluated on a timer, and a drop is proposed only on evidence (already shipped, a duplicate) and taken by a person. Neither staleness row applies to it. The no-trigger row applies only when none of the three trigger markers is present; a record carrying a `Trigger:` or `**Trigger:**` line, however vague, takes the prose-only row.
 
 A watched-path match is a signal to look again, not proof the record still needs work — read the matching commit's diff and message before recommending Promote. A commit that merely touches the watched path is not evidence the underlying problem is solved; only a commit whose content demonstrably addresses what the record describes counts as resolved. Conflating the two risks recommending `/claude-tweaks:specify` on a record whose work is already done, producing a redundant decomposition.
 

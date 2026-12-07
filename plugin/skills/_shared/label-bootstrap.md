@@ -119,7 +119,7 @@ rows, per the note below the array):
   ["size:high",         "Scoring: large change — consider decomposition before building", "5319E7"],
   ["ceremony:fast-lane", "Ceremony: small/clean record — proportionately fewer review & wrap-up steps", "FEF2C0"],
   ["ceremony:standard",  "Ceremony: default depth — full review & wrap-up ceremony applies", "FEF2C0"],
-  ["parked",            "Stage: deliberately on hold until its trigger fires (milestone due or watched path change)", "2EA44F"],
+  ["parked",            "Stage: deliberately on hold — wakes on its trigger, or with none waits for /specify #N", "2EA44F"],
   ["ready",             "Stage: spec-shaped and agent-sized — in the authorization gate's worklist", "2EA44F"],
   ["auto:build",        "Grant: agents may build this record autonomously (human-granted; machinery only removes)", "1D76DB"],
   ["auto:merge",        "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)", "1D76DB"],
