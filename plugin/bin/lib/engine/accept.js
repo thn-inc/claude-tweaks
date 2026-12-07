@@ -29,6 +29,7 @@ const issues = require('./issues');
 const files = require('./files');
 const findings = require('./findings');
 const holds = require('./holds');
+const question = require('./question');
 const workspace = require('./workspace');
 const claim = require('./claim');
 const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey } = require('./answers');
@@ -40,6 +41,8 @@ const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againT
 const { ASK } = shapes.STEPS;
 const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
+const ACCEPT_RULE = 'accept, when the change on main is what you asked for; change or take out, with a note, when it is not.';
+const NO_TEXT = 'a note whose text cannot be shown';
 const counted = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 
@@ -91,8 +94,8 @@ function cardFields(text) {
 
 // The question, pure: every input is already scrubbed and, where a model wrote it, neutralized by the caller.
 // card: { did, changed, decided } | null; notes: the texts left as is; filed: the outside defects' issue numbers;
-// guarded: { touched: [paths], allowed } | { why }.
-function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
+// guarded: { touched: [paths], allowed } | { why }; block: the event's `question` block (its lines go after the guarded line).
+function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded, block = null }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -122,6 +125,7 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, rout
     `Review: ${notePart}. ${filedPart}.`,
     ...readingLine,
     guardedLine,
+    ...(block === null ? [] : question.lines(block, { accepting: true })),
     '',
     'Your verdict, as the first line of a comment on this issue:',
     ...answerLines,
@@ -153,16 +157,39 @@ function gather(s, cp, ask) {
   }
   const doc = findings.readFindings(s.itemDir);
   const all = (doc && doc.findings) || [];
-  const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text)).filter((t) => t !== null);
+  // every listed inside finding is a note, one whose text cannot be shown included: the mark fails closed on the count
+  const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text) ?? NO_TEXT);
   const filed = [...new Set(all.filter((f) => !f.inside && findings.isFiled(f.state)).map((f) => Number(f.state.slice('filed #'.length))))];
   const touched = cp.guardedTouched;
   const guarded = Array.isArray(touched)
     ? { touched: touched.map((p) => files.collapse(s.scrub(p), 200)), allowed: Boolean(cp.allowed && Array.isArray(cp.allowed.reasons) && cp.allowed.reasons.includes('guarded-file')) }
     : { why: 'not recorded at Merge' };
+  const repoName = s.slug.split('/')[1];
+  const readings = said ? { instruction: isYes(said.instruction), sensitive: isYes(said.sensitive) } : null;
+  const allowedReasons = cp.allowed && Array.isArray(cp.allowed.reasons) ? cp.allowed.reasons : [];
+  const listed = (v) => Array.isArray(v) && v.length > 0;
+  const guardedAllowed = listed(cp.guardedTouched) && allowedReasons.includes('guarded-file');
+  const screenAllowed = listed(cp.screenTouched) && allowedReasons.includes('screen-path');
+  // a known change (the checkpoint's count, #6810, or a `change` he answered at Accept) wins; no history to read is unknown
+  const changeCount = Number.isInteger(cp.changedAfterMerge) ? cp.changedAfterMerge : 0;
+  const answeredChange = events.some((e) => e.kind === 'decided' && e.station === 'accept' && e.step === 'ask' && e.decision === 'change');
+  let changedAfterMerge = false;
+  if (changeCount > 0 || answeredChange) changedAfterMerge = true;
+  else if (!events.some((e) => e.kind === 'planned')) changedAfterMerge = null;
+  const mark = question.markOf({
+    accepting: true, heldReasons: [], notes: notes.length, readings,
+    guardedTouched: cp.guardedTouched === undefined ? null : cp.guardedTouched,
+    screenTouched: cp.screenTouched === undefined ? null : cp.screenTouched,
+    allowedReasons, changedAfterMerge, deputyAnswered: cp.deputyAnswered != null,
+  });
+  const verdict = question.acceptVerdict(mark, repoName);
+  const block = question.block({
+    rule: ACCEPT_RULE, rows: ACCEPT_OFFERS.flatMap((w) => question.answerRows([w], (x) => WORDS[x].accepting)), mark, ...verdict,
+    noteMax: NOTE_MAX, markText: question.markText(mark, { guardedAllowed, screenAllowed }),
+  });
   return {
-    repoName: s.slug.split('/')[1], number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
-    routeLine: routeLine(events), yes, readings: said ? { instruction: isYes(said.instruction), sensitive: isYes(said.sensitive) } : null,
-    card, notes, filed, guarded,
+    repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
+    routeLine: routeLine(events), yes, readings, card, notes, filed, guarded, mark, guardedAllowed, screenAllowed, block,
   };
 }
 
@@ -173,7 +200,8 @@ function gather(s, cp, ask) {
 function askAccept(s, cp) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
-  const text = s.scrub(questionText(gather(s, cp, n)));
+  const facts = gather(s, cp, n);
+  const text = s.scrub(questionText(facts));
   const marker = markerLine(repoName, s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -190,7 +218,7 @@ function askAccept(s, cp) {
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
   mv(s, { question: { id, kind: 'accept', offers: [...ACCEPT_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n },
-    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
+    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block });
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }
@@ -454,5 +482,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept,
 };

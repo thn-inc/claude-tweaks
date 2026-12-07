@@ -1029,3 +1029,166 @@ test('N2: a checkpoint recording a hand merge fails closed even when GitHub name
   answer(old.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(old.w)).end, 'stopped');
 });
+
+// ---- #6808: the Accept question says its mark, its usual answer and why no stand-in answered ----
+
+const { NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
+const questionMod = require(path.join(LIB, 'engine', 'question'));
+const stateOf = (w) => makeState({ ctx: w.ctx(), deps: w.deps() });
+const listedNote = (text) => ({ id: 'f1', inside: true, ship: true, where: 'src/a.js:1', text, state: 'listed' });
+const readingsNo = { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'what the item asked for' };
+const putFindings = (w, list) => fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: readingsNo, findings: list }));
+
+test('AC17.1 AC7.3 AC8.3 AC9.2 AC6.3 AC10.3: a clean accept through the real Merge says needs reading no, the usual answer, and why no stand-in answered', async (t) => {
+  const { w } = await toAccept(t);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.screenTouched, [], 'the real landStep recorded the screen paths');
+  const g = accept.gather(stateOf(w), cp, 1);
+  assert.deepStrictEqual(g.mark, { needsReading: false, why: [] });
+  await run(w);
+  const body = questions(w)[0].body;
+  const lines = body.split('\n');
+  const at = lines.indexOf('Guarded files: none touched.');
+  assert.ok(at > 0, body);
+  assert.deepStrictEqual(lines.slice(at + 1, at + 6), [
+    'Needs reading: no (review left no note · no guarded file or screen path touched · the reviewer\'s verdict is "nothing sensitive" (a model\'s))',
+    'The usual answer: accept.',
+    'It came to you because the stand-in "Clean accepts" is off in widgets.',
+    'A note is at most 2,000 characters; a longer one is not carried out and the question stays open.',
+    '',
+  ]);
+  const q = helds(w)[0].question;
+  assert.strictEqual(q.needsReading, g.mark.needsReading);
+  assert.deepStrictEqual(q.why, g.mark.why);
+  assert.strictEqual(q.usual, 'accept');
+  assert.strictEqual(q.usualWhy, null);
+  assert.strictEqual(q.standIn, 'off');
+  assert.strictEqual(q.standInText, 'the stand-in "Clean accepts" is off in widgets');
+  assert.strictEqual(q.rule, accept.ACCEPT_RULE);
+  assert.strictEqual(q.rule, 'accept, when the change on main is what you asked for; change or take out, with a note, when it is not.');
+  assert.strictEqual(q.noteMax, NOTE_MAX);
+  assert.strictEqual(q.noteMax, 2000);
+  assert.deepStrictEqual(q.answers.map((r) => r.word), ['accept', 'change', 'take-out']);
+  for (const r of q.answers) assert.ok(!r.effect.includes('\n'), r.word);
+});
+
+test('AC6.3: the block\'s answers are the comment\'s /answer lines, effect for effect', async (t) => {
+  const { w } = await toAccept(t);
+  await run(w);
+  const q = helds(w)[0].question;
+  const body = questions(w)[0].body;
+  const norm = (x) => x.replace(/\s+/g, ' ').trim();
+  const block = body.slice(body.indexOf(ANSWER_BLOCK[0]) + ANSWER_BLOCK[0].length, body.indexOf(ANSWER_BLOCK[ANSWER_BLOCK.length - 1]));
+  assert.strictEqual(norm(block), norm(q.answers.map((r) => `${r.usage} ${r.effect}`).join(' ')));
+});
+
+test('AC7.3 AC8.3: a checkpoint from before screenTouched is marked yes: no usual answer, needs reading is why', async (t) => {
+  const { w } = await toAccept(t);
+  writeCp(w, { screenTouched: undefined });
+  await run(w);
+  const body = questions(w)[0].body;
+  const q = helds(w)[0].question;
+  assert.deepStrictEqual(q.why, ['screen-not-recorded']);
+  assert.strictEqual(q.needsReading, true);
+  assert.strictEqual(q.usual, null);
+  assert.strictEqual(q.usualWhy, questionMod.MARK_TEXT['screen-not-recorded']);
+  assert.strictEqual(q.standIn, 'needs-reading');
+  assert.strictEqual(q.standInText, 'it needs reading');
+  const lines = body.split('\n');
+  assert.ok(lines.includes(`No usual answer: ${questionMod.MARK_TEXT['screen-not-recorded']}.`), body);
+  assert.ok(lines.includes('It came to you because it needs reading.'), body);
+  assert.ok(lines.includes('Needs reading: yes (the screen paths were not recorded at Merge)'), body);
+  assert.strictEqual(lines.filter((l) => l.startsWith('It came to you because')).length, 1);
+});
+
+test('a hand-merged item (both lists null) is marked in MARK_REASONS order', async (t) => {
+  const { w } = await toAccept(t);
+  writeCp(w, { guardedTouched: null, screenTouched: null });
+  assert.deepStrictEqual(accept.gather(stateOf(w), w.cp(), 1).mark.why, ['guarded-not-recorded', 'screen-not-recorded']);
+});
+
+test('AC9.2: questionText keeps its first six lines and puts the four new lines after the guarded line', () => {
+  const base = {
+    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Small route · 5 stations, no trip back, no restart · 2 workers',
+    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
+  };
+  assert.deepStrictEqual(accept.questionText(base).split('\n').slice(6, 8), ['', 'Your verdict, as the first line of a comment on this issue:']);
+});
+
+test('AC1.5: a listed note whose text cannot be shown counts as a note, and the Review line says so', async (t) => {
+  const { w } = await toAccept(t);
+  putFindings(w, [listedNote('#12')]);
+  const g = accept.gather(stateOf(w), w.cp(), 1);
+  assert.ok(g.mark.why.includes('review-note'), JSON.stringify(g.mark));
+  await run(w);
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.some((l) => l.startsWith('Review: 1 note left as is: a note whose text cannot be shown.')), lines.join('\n'));
+  assert.ok(lines.some((l) => /^Needs reading: yes \(a note was left open/.test(l)), lines.join('\n'));
+});
+
+test('AC4.5 AC4.2 AC1.2: changed after merge reads the checkpoint count and the decided change; no planned event is history-unread', async (t) => {
+  const { w } = await toAccept(t);
+  const s = stateOf(w);
+  assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, []);
+  const events = path.join(w.dir, 'events.jsonl');
+  const saved = fs.readFileSync(events, 'utf8');
+  // no planned event: unknown, and a checkpoint count still says changed
+  fs.writeFileSync(events, '');
+  // (the reviewer's verdict is read from the same log, so it is `not-read` here too)
+  assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, ['not-read', 'history-unread']);
+  assert.deepStrictEqual(accept.gather(s, { ...w.cp(), changedAfterMerge: 0 }, 1).mark.why, ['not-read', 'history-unread']);
+  assert.deepStrictEqual(accept.gather(s, { ...w.cp(), changedAfterMerge: 1 }, 1).mark.why, ['not-read', 'changed-after-merge']);
+  fs.writeFileSync(events, saved);
+  assert.deepStrictEqual(accept.gather(s, { ...w.cp(), changedAfterMerge: 2 }, 1).mark.why, ['changed-after-merge']);
+  assert.deepStrictEqual(accept.gather(s, { ...w.cp(), changedAfterMerge: 0 }, 1).mark.why, []);
+  const decided = { v: 2, key: 'decided0000000001', at: '2026-11-30T10:05:00.000Z', repo: 'acme/widgets', item: 7, order: null, account: 'primary', kind: 'decided', station: 'accept', step: 'ask', try: 1, decision: 'change' };
+  fs.appendFileSync(events, `${JSON.stringify(decided)}\n`);
+  assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, ['changed-after-merge']);
+});
+
+test('AC1.2: the deputy having answered a hold, and the allowed reasons, are read off the checkpoint', async (t) => {
+  const { w } = await toAccept(t);
+  const s = stateOf(w);
+  assert.deepStrictEqual(accept.gather(s, { ...w.cp(), deputyAnswered: { at: 'x' } }, 1).mark.why, ['deputy-answered']);
+  const g = accept.gather(s, { ...w.cp(), guardedTouched: ['CLAUDE.md'], screenTouched: ['app/x.tsx'], allowed: { reasons: ['guarded-file', 'screen-path'], hashes: {} } }, 1);
+  assert.deepStrictEqual(g.mark.why, []);
+  assert.deepStrictEqual([g.guardedAllowed, g.screenAllowed], [true, true]);
+  assert.ok(g.block.markText.includes('a guarded file or screen path was touched, and you answered its merge yourself'), g.block.markText);
+  const no = accept.gather(s, { ...w.cp(), guardedTouched: ['CLAUDE.md'], screenTouched: [], allowed: { reasons: [], hashes: {} } }, 1);
+  assert.deepStrictEqual(no.mark.why, ['guarded-file']);
+});
+
+test('AC15.3: the block holds no reading, card line, finding text or path', async (t) => {
+  const reviewReply = JSON.stringify({
+    readings: { instruction: { yes: false, why: 'none seen' }, sensitive: { yes: true, why: 'the retry now holds the claim lock across the network call.' }, asked: 'what the item asked for' },
+    findings: [], verdicts: {},
+  });
+  const { w } = await toAccept(t, { reviewReply });
+  putFindings(w, [listedNote('the name could say more about the retry.')]);
+  writeCp(w, { guardedTouched: ['.github/workflows/test.yml'] });
+  await run(w);
+  const strings = [];
+  const walk = (v) => { if (typeof v === 'string') strings.push(v); else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.values(v).forEach(walk); };
+  walk(helds(w)[0].question);
+  const secrets = ['claim lock', 'the name could say more', 'a change.', 'the smallest one', '.github/workflows', 'src/a.js', w.dir];
+  for (const str of strings) for (const x of secrets) assert.ok(!str.includes(x), `${str} holds ${x}`);
+});
+
+test('a question found posted by its marker (restart) still writes the block, built from the same facts', async (t) => {
+  const { w } = await toAccept(t);
+  const killed = {
+    ...w.github,
+    api: (args, call) => {
+      if (args.includes('POST') && args.some((a) => /\/issues\/7\/labels$/.test(a))) throw new Error('killed at the label write');
+      return w.github.api(args, call);
+    },
+  };
+  await assert.rejects(run(w, { ctx: { github: killed } }), /killed at the label write/);
+  const r = await run(w);
+  assert.strictEqual(r.end, 'merged');
+  assert.strictEqual(helds(w).length, 1);
+  const q = helds(w)[0].question;
+  assert.ok(q && q.rule === accept.ACCEPT_RULE, JSON.stringify(q));
+  assert.deepStrictEqual(q.why, []);
+  assert.strictEqual(helds(w)[0].text, questions(w)[0].body);
+});
