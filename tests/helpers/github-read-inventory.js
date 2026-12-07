@@ -215,14 +215,16 @@ function violations(opts = {}) {
   // swapped line edited away from its row fails at its own file and line. Every gh-read.js call: served
   // fields, no -q/--jq.
   for (const [file, text] of files) {
-    for (const o of findOccurrences(text)) {
-      const lline = logicalLines(text).find((l) => l.line === o.line);
-      const name = '`gh ' + lline.joined.match(OCCURRENCE_RE)[1] + '`';
-      const r = rowAt.get(file + ':' + o.line);
-      if (!r) out.push(file + ':' + o.line + ': types ' + name + ' with no inventory row');
-      else if (r.outcome !== 'kept') out.push(file + ':' + o.line + ': types ' + name + ' but its row is not kept');
+    const logical = logicalLines(text);
+    for (const l of logical) {
+      const command = l.joined.match(OCCURRENCE_RE);
+      if (!command) continue;
+      const name = '`gh ' + command[1] + '`';
+      const r = rowAt.get(file + ':' + l.line);
+      if (!r) out.push(file + ':' + l.line + ': types ' + name + ' with no inventory row');
+      else if (r.outcome !== 'kept') out.push(file + ':' + l.line + ': types ' + name + ' but its row is not kept');
     }
-    for (const l of logicalLines(text)) {
+    for (const l of logical) {
       if (/gh-read\.js/.test(l.joined) && !OCCURRENCE_RE.test(l.joined) && !rowAt.has(file + ':' + l.line)) {
         out.push(file + ':' + l.line + ': names gh-read.js with no inventory row');
       }
