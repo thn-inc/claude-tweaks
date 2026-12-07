@@ -44,11 +44,11 @@ function invalid(event, errors) {
 
 const eventsFile = (dir) => path.join(dir, 'events.jsonl');
 
-// The keys of the last DEDUP_LINES lines, read backwards from the end until DEDUP_LINES + 1 newlines or the start of the
+// The text of the last DEDUP_LINES lines, read backwards from the end until DEDUP_LINES + 1 newlines or the start of the
 // file, plus whether the file ends in a newline (a cut-off last line does not).
-function recentKeys(file) {
+function tailText(file) {
   const type = files.refuseLink(file);
-  if (type !== 'file') return { keys: new Set(), size: 0, endsInNewline: true };
+  if (type !== 'file') return { lines: [], size: 0, endsInNewline: true };
   const fd = fs.openSync(file, 'r');
   let text;
   let size;
@@ -79,11 +79,26 @@ function recentKeys(file) {
   } finally {
     fs.closeSync(fd);
   }
+  return { lines: text.split(/\r?\n/).filter(Boolean).slice(-DEDUP_LINES), size, endsInNewline };
+}
+
+// The keys of the last DEDUP_LINES lines.
+function recentKeys(file) {
+  const { lines, size, endsInNewline } = tailText(file);
   const keys = new Set();
-  for (const line of text.split(/\r?\n/).filter(Boolean).slice(-DEDUP_LINES)) {
+  for (const line of lines) {
     try { const o = JSON.parse(line); if (o && typeof o.key === 'string') keys.add(o.key); } catch { /* a cut or foreign line */ }
   }
   return { keys, size, endsInNewline };
+}
+
+// The parsed events of the last DEDUP_LINES lines, oldest first; a line that does not parse to an object is skipped.
+function newestEvents(dir) {
+  const out = [];
+  for (const line of tailText(eventsFile(dir)).lines) {
+    try { const o = JSON.parse(line); if (o && typeof o === 'object' && !Array.isArray(o)) out.push(o); } catch { /* a cut or foreign line */ }
+  }
+  return out;
 }
 
 // A last line cut short (a short write) or missing only its newline gets the new event on a line of its own.
@@ -158,4 +173,4 @@ function endWait({ dir, scope, now, account, validate = validateEvent }) {
   return true;
 }
 
-module.exports = { accountName, newKey, completeEvent, appendEvent, startWait, endWait, readWaiting, EVENT_VERSION, DEDUP_LINES };
+module.exports = { accountName, newKey, completeEvent, appendEvent, newestEvents, startWait, endWait, readWaiting, EVENT_VERSION, DEDUP_LINES };

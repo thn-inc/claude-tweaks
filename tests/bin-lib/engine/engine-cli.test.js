@@ -1051,3 +1051,21 @@ test('AC21.3: the loop\'s picker is offered no slot for an item in its window: i
   assert.strictEqual(picks, 1, 'the picker was reached');
   assert.deepStrictEqual(offered, [false, true], 'the windowed item is not free to pick; an item with no folder is');
 });
+
+test('AC11.1: engine once writes no word, whether it ends at once or stays up for room', async (t) => {
+  const done = world(t);
+  done.queue.push(edit());
+  const first = cli(done);
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 0, text(first.out));
+  assert.ok(done.events().length > 0);
+  assert.deepStrictEqual(done.events().filter((e) => e.kind === 'word'), []);
+
+  const waiting = world(t);
+  waiting.allowance({ weeklyLeft: 1 });
+  waiting.queue.push(edit());
+  let minutes = 0;
+  const second = cli(waiting, { sleep: async () => { minutes++; waiting.tick(60000); if (minutes === 3) waiting.allowance(); } });
+  assert.strictEqual(await engine.run(['once', '#7'], second.deps), 0, text(second.out));
+  assert.ok(minutes >= 3, 'it stayed up across minutes');
+  assert.deepStrictEqual(waiting.events().filter((e) => e.kind === 'word'), []);
+});
