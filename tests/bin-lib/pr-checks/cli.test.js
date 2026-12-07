@@ -141,7 +141,7 @@ const ROLLUP_READS = [['api', `repos/{owner}/{repo}/commits/${HEAD}/check-runs?p
 const HEAD_RUNS_READ = ['api', `repos/{owner}/{repo}/actions/runs?head_sha=${HEAD}&per_page=100`];
 
 test('parseArgs: --run required, unknown flag rejected', () => {
-  assert.deepEqual(parseArgs(['--run', 'x']), { run: 'x', pr: null, section: null, help: false });
+  assert.deepEqual(parseArgs(['--run', 'x']), { run: 'x', pr: null, section: null, fresh: false, help: false });
   assert.ok(parseArgs(['--bogus']).error);
 });
 
@@ -874,6 +874,12 @@ test('pending and stale log their caveat lines', () => {
   }
 });
 
+// The refusal the machine's read gate raises, from the wire fixture the hub contract pins.
+function refusal() {
+  const refused = wireFixture().readAnswerRefused;
+  return Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+}
+
 test('each degrade state logs the SKIP line', () => {
   const skipLine = (stateText) => `— PR-check gate: condition: pr-checks.js ${stateText} → fallback: local verification only. Reversibility: n/a.`;
   const cases = [
@@ -881,6 +887,7 @@ test('each degrade state logs the SKIP line', () => {
     ['gh-absent', { pr: { number: 7 } }, STATE_OVERRIDES['gh-absent'](), 'gh-absent'],
     ['no-ci', { pr: { number: 7 } }, STATE_OVERRIDES['no-ci'](), 'no-ci'],
     ['read-failed', { pr: { number: 7 } }, STATE_OVERRIDES['read-failed'](), 'read-failed: PR read failed: HTTP 502'],
+    ['read-refused', { pr: { number: 7 } }, { ghCache: { get: () => { throw refusal(); } } }, `read-refused: ${wireFixture().readAnswerRefused.text}`],
     // A multi-line reason (gh stderr) is collapsed so the entry stays one decisions.md line.
     ['read-failed', { pr: { number: 7 } }, { gh: () => { const e = new Error('HTTP 502'); e.stderr = 'line one\nline two\n'; throw e; } }, 'read-failed: PR read failed: HTTP 502 line one line two'],
   ];
@@ -1472,20 +1479,77 @@ test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false o
   assert.equal(pullAsks()[before].fresh, false);
 });
 
-test('AC9.1 (AC9.4, pr-checks): --pr 5 with a refusing read prints read-failed, reason = the refusal text, exit 0', () => {
+test('AC15.1: --pr 5 with a refusing read prints read-refused with the refusal resetAt and text, exit 0', () => {
   const refused = wireFixture().readAnswerRefused;
   const { main } = fixture(null);
   const h = prDeps(main);
-  h.deps.ghCache = {
-    get: () => { throw Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt }); },
-  };
+  h.deps.ghCache = { get: () => { throw refusal(); } };
   assert.equal(run(['--pr', '5'], h.deps), 0);
   const j = h.json();
-  assert.equal(j.state, 'read-failed');
+  assert.equal(j.state, 'read-refused');
   assert.equal(j.pr, 5);
   assert.equal(j.reason, refused.text);
+  assert.equal(j.resetAt, refused.resetAt);
+  assert.equal(j.localHead, null);
   // Any other failure keeps its prefix.
   const other = prDeps(main, { gh: () => { throw new Error('HTTP 502'); } });
   assert.equal(run(['--pr', '5'], other.deps), 0);
   assert.match(other.json().reason, /^PR read failed: .*HTTP 502/);
+});
+
+// A refusal that only the head-runs read raises: every other path goes to the fake gh.
+function refuseRunsOnly(h) {
+  h.deps.ghCache = {
+    get: (apiPath, runCall) => { if (/actions\/runs/.test(apiPath)) throw refusal(); return runCall(['api', apiPath]); },
+  };
+}
+
+test('a refused head-runs read is read-refused on a non-red verdict and stays red on a red one', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const green = prDeps(main, STATE_OVERRIDES.green());
+  refuseRunsOnly(green);
+  assert.equal(run(['--pr', '7'], green.deps), 0);
+  assert.equal(green.json().state, 'read-refused');
+  assert.equal(green.json().reason, refused.text);
+  assert.equal(green.json().resetAt, refused.resetAt);
+  assert.equal(green.json().pr, 7);
+  const red = prDeps(main, STATE_OVERRIDES.red());
+  refuseRunsOnly(red);
+  assert.equal(run(['--pr', '7'], red.deps), 0);
+  assert.equal(red.json().state, 'red');
+  // A runs read that fails for another reason still reads read-failed, never read-refused.
+  const other = prDeps(main, STATE_OVERRIDES.green());
+  other.deps.ghCache = { get: (apiPath, runCall) => { if (/actions\/runs/.test(apiPath)) throw new Error('HTTP 502'); return runCall(['api', apiPath]); } };
+  assert.equal(run(['--pr', '7'], other.deps), 0);
+  assert.equal(other.json().state, 'read-failed');
+});
+
+test('--pr 7 --fresh reads the pull with fresh true and no other read carries fresh', () => {
+  const PULL = 'repos/{owner}/{repo}/pulls/7';
+  const { main } = fixture(null);
+  const h = prDeps(main); const reads = [];
+  recordingGhCache(h, reads);
+  assert.equal(run(['--pr', '7', '--fresh'], h.deps), 0);
+  assert.deepEqual(reads.find((r) => r.apiPath === PULL).opts, { fresh: true });
+  for (const r of reads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+});
+
+test('--fresh with --run is exit 2 naming "--fresh is valid only with --pr"', () => {
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  const h = makeDeps(main);
+  assert.equal(run(['--run', runDir, '--fresh'], h.deps), 2);
+  assert.match(h.err.join(''), /--fresh is valid only with --pr/);
+  assert.equal(h.out.join(''), '');
+});
+
+test('USAGE names --fresh, resetAt? and read-refused', () => {
+  const { main } = fixture(null);
+  const h = makeDeps(main);
+  assert.equal(run(['--help'], h.deps), 0);
+  const usage = h.out.join('');
+  assert.match(usage, /--pr <n> \[--fresh\]/);
+  assert.match(usage, /prints \{[^}]*reason\?, resetAt\?[^}]*\}/);
+  assert.match(usage, /state: [^\n]*read-failed \| read-refused \| no-pr/);
+  assert.match(usage, /SKIP on [^\n]*read-refused/);
 });
