@@ -65,6 +65,10 @@ Three conventions follow from how this repo works, and all are visible below:
 
 * pr-checks.js: reports pending from a cancelled draft-PR… ([#6659](https://github.com/thn-inc/claude-tweaks/issues/6659)) ([4edcc26](https://github.com/thn-inc/claude-tweaks/commit/4edcc26590b5541a063cb663d7085db431b90697))
 
+### Highlights
+* Stop reporting a pull request's checks as pending when a cancelled draft-time matrix job, listed under its unexpanded name, was superseded by the ready run's passing jobs.
+* Take a CI verdict for a pull request that sat in draft: a skipped job no longer hides a finished run at the same commit, the reason names the draft or the cancelled run, and the opt-in `"draftPr": "mark-ready"` marks the pull request ready, or re-runs its cancelled ready run, to get that verdict.
+
 ## [6.191.0](https://github.com/thn-inc/claude-tweaks/compare/v6.190.0...v6.191.0) (2026-12-06)
 
 
