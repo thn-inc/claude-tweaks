@@ -263,6 +263,8 @@ const HELD_REASONS = Object.freeze([
   'no-valid-card', 'diff-too-large', 'no-ci-run', 'accept',
 ]);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
+// The five settings the engine's settings issue carries; a `decided` set event names one.
+const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
 const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
@@ -270,6 +272,7 @@ const EVENT_VOCABULARY = Object.freeze({
   waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
+  decided: { setting: SETTING_NAMES },
 });
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
@@ -290,6 +293,7 @@ const FIELD_TYPES = Object.freeze({
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
     mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
+    setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -901,7 +905,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

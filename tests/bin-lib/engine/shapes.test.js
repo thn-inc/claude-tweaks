@@ -13,7 +13,7 @@ const {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
-  validateGithubTokenReport,
+  validateGithubTokenReport, SETTING_NAMES,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 16);
+  assert.strictEqual(parsed.length, 17);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -127,6 +127,31 @@ test('AC4.1: every example event and the checkpoint carry their version, and a m
     assert.strictEqual(validateCheckpoint(c).ok, false, String(v));
   }
   assert.strictEqual(validateCheckpoint({ ...copy(CHECKPOINT), v: 3 }).ok, true);
+});
+
+const setLine = () => ({
+  v: 2, key: 'e5a1…', at: '2026-12-09T13:30:00.000Z', repo: 'thn-inc/claude-tweaks', item: null, order: null, account: 'a1',
+  kind: 'decided', decision: 'set', by: 'maintainer', setting: 'deputy-points', value: '0.10', settingsIssue: 7001,
+  settingsComment: 123456789,
+});
+
+test('AC15.1: validateEvent accepts the set decided event', () => {
+  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
+  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on']]) {
+    assert.deepStrictEqual(validateEvent({ ...setLine(), setting, value }), { ok: true, errors: [] }, setting);
+  }
+  assert.strictEqual(validateEvent(setLine()).ok, true);
+  assert.strictEqual(validateEvent(EVENTS.find((e) => e.decision === 'set')).ok, true, 'the example set event');
+});
+
+test('AC15.2: refuses a setting outside the five names', () => {
+  assert.deepStrictEqual(validateEvent({ ...setLine(), setting: 'sleep' }).errors, [notOneOf('setting', 'sleep', SETTING_NAMES)]);
+});
+
+test('AC15.3: refuses a non-integer settingsIssue, settingsComment, setting or value', () => {
+  for (const [field, bad] of [['settingsIssue', '7001'], ['settingsIssue', 1.5], ['settingsComment', '1'], ['setting', 5], ['value', 20]]) {
+    assert.strictEqual(validateEvent({ ...setLine(), [field]: bad }).ok, false, field);
+  }
 });
 
 test('an unknown event kind fails', () => {

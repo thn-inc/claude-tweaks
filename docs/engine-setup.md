@@ -47,7 +47,9 @@ When a repository has no token it says why, in the engine's own words first and 
 |---|---|
 | the maintainer (an admin), with an `/answer` comment, a pull request merged or closed by hand, or a grant label | an answer, a grant |
 | the app's login: the engine itself, the hub (its report issue, its labels, an issue it closes when an inbox item is withdrawn), a run the hub started, or another machine's engine | nothing |
+| the maintainer (an admin), with a `/set` comment on the Engine settings issue | a setting |
 | any other account without admin rights, with an `/answer` comment | refused in one reply |
+| any other account, with a `/set` comment on the Engine settings issue | refused in one reply |
 
 So whatever is done under the app's login, whoever did it, is never an answer or a grant. To answer or stop an item, the maintainer acts under their own login. The permission GitHub reports for the bot may be `admin`, and nothing rests on it: the test is the login. A pull request a hub job closes is no `stop`, and an issue the hub closes for a withdrawn inbox item is a close under the engine's own login, which the engine never reads as one.
 
