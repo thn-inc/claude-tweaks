@@ -13,8 +13,9 @@
 //     `conclusion` is null where gh prints ""; `name` is the workflow's name, which gh run list prints
 //     as both `name` and `workflowName`.
 // Not reproduced: a CheckRun's `workflowName` (GraphQL's checkSuite.workflowRun.workflow.name). A check
-// run carries only `check_suite.id`, so the name needs another read; no classify.js rule reads it on a
-// rollup entry, so the entry leaves the key out rather than invent a value.
+// run carries only `check_suite.id`, so the name needs another read; the entry leaves the key out rather
+// than invent a value. With no workflowName on a REST rollup entry, classify.js's supersededTemplateRows
+// treats the workflow as unnamed, so its same-workflow restriction does not apply on pr-checks.js's REST path.
 //
 // Each reader takes the caller's getter (conditional-get.js's `{ get(apiPath, run) }`) and its gh runner
 // `run`; it spawns nothing itself. A failed call or an unparseable answer throws.
