@@ -11,7 +11,8 @@
 //                                  main (carryChange). `take-out <note>` reverts the merge through a pull request
 //                                  of its own, one recorded step per pass (take-out.js, takeOutStep). With none of these, an
 //                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
-//   a verdict         -> finish    a kill after the verdict's move: the folder removed, no second event or reply
+//   a verdict         -> finish    a kill after a changes-requested move: the folder removed, no second event or reply; an accept
+//                                  keeps its checkpoint for the window (afterAccept) and removes only the working copy (#6810)
 //
 // The question is the engine's own comment, found again by its own marker line (`engine-accept`), never through `asking`:
 // a kill between the post and the move finds the comment on the next pass and posts no second one. The marker has its own
@@ -209,6 +210,8 @@ const REPLY_ACCEPT = Object.freeze({
   changedOnce: (takes) => `This item was changed once after its merge. A further change is a new item. ${takes}`,
   noteTooLong: (len, max) => `Your note is ${len.toLocaleString('en-US')} characters; a worker is handed at most ${max.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`,
 });
+// How long Change and Take out stay open after an acceptance (#6810).
+const OPEN_MS = 7 * 24 * 60 * 60 * 1000;
 const ENDED = Object.freeze({ accept: 'accepted: the item is done', 'changes-requested': `ended as it stands: ${ACCEPT_CHANGES_REQUESTED}` });
 
 // v6's own verdict, from the issue's timeline, pure. For each of the two labels, the latest `labeled` row (the highest id) is
@@ -263,7 +266,10 @@ function finish(s, verdict) {
 // then one move. A failed write is a fault of the setup at `accept · ask` before the move: no reply, the question kept and
 // `lastAnswer` where it was, so the next pass carries the same verdict again (each write is safe to repeat, the reply is
 // found by its marker).
-function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
+// An accept opens the window instead of ending the item: one move records `verdict` and `afterAccept` (until, offers),
+// then only the working copy is removed, the checkpoint stays. `lastAnswer` is past everything this read saw, so a later
+// window pass reads nothing from before the acceptance. `newest` is the newest comment id of the read.
+function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) {
   // either verdict ends the item, and an end leaves no pull request of its own open: the folder holds its only record
   closeRevert(s, cp);
   if (verdict === 'accept') {
@@ -275,6 +281,15 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
     if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
   }
   replied();
+  if (verdict === 'accept') {
+    const offers = (cp.changedAfterMerge || 0) >= 1 ? ['take-out'] : ['change', 'take-out'];
+    const until = new Date(s.now() + OPEN_MS).toISOString();
+    const past = Math.max(cp.lastAnswer || 0, cp.question.id, lastAnswer || 0, newest || 0);
+    mv(s, { question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past }, { ...decidedEvent(ASK, verdict), openUntil: until, openTo: offers });
+    workspace.removeCopy(s.itemDir);
+    sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
+    return { end: 'accepted', reason: 'accept', text: ENDED.accept };
+  }
   mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict));
   return finish(s, verdict);
 }
@@ -363,6 +378,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   const all = pulls.comments(s.github, s.slug, s.number);
   const batch = answerBatch(all, cp, mine);
   const reply = replier(s, all, mine, ASK);
+  const newest = Math.max(0, ...all.map((c) => c.id));
   const { offers } = cp.question;
   let seen = null;
   const found = []; // the read's answers, oldest first: the newest is carried out
@@ -402,14 +418,14 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
       // count and any take-out record all come from it, and the trip back rewrites the item from it
       return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, offers: cp.question.offers, inWindow: false });
     }
-    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
+    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id, newest });
   }
   if (seen !== null) put(s, { lastAnswer: seen });
   const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, mine);
   if (verdict !== null) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
-    return carryVerdict(s, cp, { verdict, byLabel: true, replied: () => reply(`q${cp.question.id}-${key}`, text) });
+    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: () => reply(`q${cp.question.id}-${key}`, text) });
   }
   if (!labels.includes(ACCEPT_PENDING)) {
     const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
@@ -423,15 +439,28 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
 
 // The third argument, { tripBack, materialOf } (run-item's, handed on by runMerge), is for the answers.
 // -> null to go on, else the run's result.
+// The window after an acceptance: its two passes are filled by the next task; both only remove the working copy for now.
+function windowPass(s) {
+  workspace.removeCopy(s.itemDir);
+  return { end: 'accepted', reason: 'accept', text: ENDED.accept };
+}
+function closingPass(s) {
+  workspace.removeCopy(s.itemDir);
+  return { end: 'accepted', reason: 'accept', text: ENDED.accept };
+}
+
 async function runAccept(s, cp, opts = {}) {
   if (await stopped(s.signal)) return interruptedEnd(s);
-  if (cp.verdict) return finish(s, cp.verdict);
   // a take-out under way goes on from its recorded step; a red one is a question, read as any other, once its revert pull
   // request is read: one merged by hand since goes on from `merged` (take-out.js, redRevertMerged), before any answer
   if (cp.takeOut && cp.takeOut.step === 'red' && redRevertMerged(s, cp)) return null;
   if (cp.takeOut && cp.takeOut.step !== 'red') return takeOutStep(s, cp);
-  if (!cp.question) return askAccept(s, cp);
-  return waitingPass(s, cp, opts);
+  if (cp.question) return waitingPass(s, cp, opts);
+  if (cp.verdict === 'accept' && cp.afterAccept) {
+    return s.now() < Date.parse(cp.afterAccept.until) ? windowPass(s, cp, opts) : closingPass(s, cp, opts);
+  }
+  if (cp.verdict) return finish(s, cp.verdict);
+  return askAccept(s, cp);
 }
 
 // ---- what waits for the maintainer ----
@@ -470,5 +499,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept,
 };
