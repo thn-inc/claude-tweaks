@@ -1,0 +1,474 @@
+'use strict';
+// The half-minute read, wired into workLoop (#6806): while the main flow waits on a worker, a test command or a sleep, a held
+// item's /answer is carried out. Item B is held (or at Accept) in the engine's folder; the engine works item A, whose Build
+// worker the test holds open. Through engine.run, over the engine world (real git, fake GitHub, a fake worker).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
+const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
+const paths = require(path.join(LIB, 'engine', 'paths'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const pauseModule = require(path.join(LIB, 'engine', 'pause'));
+const { world, runWith, cliDeps, cardText, goodIssue, SLUG } = require('./engine-world');
+const { asked } = require('./accept-fixture');
+
+const GH_CAP = 4000;
+const WHEN = '2026-12-16T10:00:00Z';
+const B = 7;
+const A = 8;
+const KEY_A = `${SLUG}#${A}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const edit = (text = 'the change') => ({
+  act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`); },
+  card: cardText('done'),
+});
+async function until(what, fn, ms = 6000) {
+  const began = Date.now();
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() - began > ms) assert.fail(`timed out waiting for: ${what}`);
+    await sleep(5);
+  }
+}
+const eventsOf = (w, item, kind) => w.events().filter((e) => e.item === item && (!kind || e.kind === kind));
+const commentReads = (w, n) => w.calls.filter((c) => c.file === 'gh' && !c.args.includes('--method') && c.args.some((a) => new RegExp(`^repos/acme/widgets/issues/${n}/comments`).test(a))).length;
+const comment = (w, body, number = B) => { const id = ++w.commentIds; w.comments.push({ number, id, login: 'boss', type: 'User', body, createdAt: WHEN }); return id; };
+
+// B (#7): taken through Build, Test and Review and held at Merge (`no-merge-grant`) with its question asked and no answer yet.
+// A (#8): an open issue the engine is asked to work. The world's pull requests all get a green CI run.
+async function twoItems(t, opts = {}) {
+  const w = world(t, { ghCap: GH_CAP, autoCi: true, granted: false, untilMerge: false, labelsTrack: true, ...opts });
+  w.queue.push(edit());
+  const r = await runWith(w, runItem);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-merge-grant'], JSON.stringify(r));
+  w.permissions.boss = 'admin';
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  w.lines.length = 0;
+  return w;
+}
+// A's Build worker, held open until `release()`: `started` resolves when the worker is running.
+function holdA(w, { then = () => {} } = {}) {
+  let release;
+  let started;
+  const gate = new Promise((r) => { release = r; });
+  const begun = new Promise((r) => { started = r; });
+  w.queue.push({ act: async ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// A\n'); started(); await gate; then(); }, card: cardText('done') });
+  return { release, started: begun };
+}
+// The exit code of a started engine; an engine that does not end (a read that never ran leaves A's worker held) fails the test
+// instead of hanging the suite.
+const within = (p, ms = 20000) => Promise.race([p, sleep(ms).then(() => { throw new Error('timed out: the engine did not get there'); })]);
+const ended = (e) => within(e.run);
+// `engine once #A` over the world; `run` is the promise of its exit code, `state` says whether it has ended.
+function startEngine(w, extra = {}) {
+  const c = cliDeps(w, { answerReadMs: 20, ...extra });
+  const state = { ended: false, code: null };
+  const run = engine.run(['once', `#${A}`], c.deps).then((code) => { state.ended = true; state.code = code; return code; });
+  return { ...c, run, state };
+}
+
+test("AC2: B's decided merge and land are written while A's worker still runs, and launchWorker was called once (A's)", async (t) => {
+  const w = await twoItems(t);
+  const base = w.launchCount;
+  const a = holdA(w);
+  const e = startEngine(w);
+  await within(a.started);
+  // AC2.1: A's worker stays running until the test releases it
+  await sleep(80);
+  assert.strictEqual(e.state.ended, false, "AC2.1: A's worker is still running, so the engine has not ended");
+  // AC2.2: B is held at Merge (no-merge-grant) with an admin's /answer merge on its issue
+  assert.strictEqual(w.cp().held.reason, 'no-merge-grant');
+  comment(w, '/answer merge');
+  // AC2.3: decided merge and the land (mergeCommit) before A's worker is released
+  await until("B's decided merge", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'merge'));
+  await until("B's land", () => w.cp().mergeCommit);
+  assert.strictEqual(e.state.ended, false);
+  assert.strictEqual(w.launchCount - base, 1, "launchWorker was called once: A's");
+  a.release();
+  await ended(e);
+  assert.strictEqual(w.launchCount - base, 1, "B needed no worker");
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1);
+});
+
+test("AC3.1: with A's launchWorker awaiting a real child process, B's decided event is written before the child exits", async (t) => {
+  const w = await twoItems(t);
+  let child = null;
+  let exited = false;
+  t.after(() => { if (child) child.kill(); });
+  const launchWorker = async (o) => {
+    child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], { stdio: 'ignore', windowsHide: true });
+    await new Promise((resolve) => child.on('exit', () => { exited = true; resolve(); }));
+    return w.launch(o);
+  };
+  w.queue.push(edit('A'));
+  const e = startEngine(w, { launchWorker });
+  await until("A's child", () => child);
+  comment(w, '/answer merge');
+  try {
+    await until("B's decided event", () => eventsOf(w, B, 'decided').length === 1);
+    assert.strictEqual(exited, false, 'the child is still running');
+  } finally { child.kill(); }
+  await ended(e);
+});
+
+test("AC4.1: under runLoop, an /answer merge on held B is carried out before A's Build worker ends", async (t) => {
+  const w = await twoItems(t);
+  w.permissions['engine-bot'] = 'write';
+  paths.addRepository(w.dir, SLUG);
+  const a = holdA(w);
+  const readsToken = (o) => /head -c 1|find-generic-password/.test(o.command);
+  let slept = 0;
+  const c = cliDeps(w, {
+    answerReadMs: 20,
+    installedVersion: () => '6.182.0',
+    every: () => () => {},
+    runTestCommand: async (o) => (readsToken(o) ? { outcome: 'failed', reason: null, code: 44, signal: null, output: 'Operation not permitted', cut: false, detail: null } : w.testRunner(o)),
+    sleep: async () => { if (++slept > 1) throw new Error('slept too often'); c.state.handler('SIGINT'); },
+  });
+  let over = false;
+  const run = engine.run(['run'], c.deps).then((code) => { over = true; return code; });
+  await within(a.started);
+  comment(w, '/answer merge');
+  await until("B's decided merge", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'merge'));
+  assert.strictEqual(over, false, "A's worker has not ended");
+  a.release();
+  assert.strictEqual(await within(run), 130, c.out.join(''));
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1);
+});
+
+test("AC4.2: with the gate holding B's repository back, B's comments are not read and nothing is carried out for B", async (t) => {
+  const w = await twoItems(t);
+  const a = holdA(w);
+  const c = cliDeps(w, { answerReadMs: 20 });
+  const loop = { may: () => false, cooling: () => false, quiet: () => false, halt: () => false, ended() {}, pick: () => null };
+  const main = engine.engineMain({ deps: c.deps, out: (l) => c.out.push(l), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [A], boot: null, said: true, loop });
+  await within(a.started);
+  comment(w, '/answer merge');
+  const reads = commentReads(w, B);
+  const writes = w.writes.length;
+  await sleep(150);
+  assert.strictEqual(commentReads(w, B), reads, "B's comments are not read");
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
+  assert.strictEqual(w.writes.length, writes, 'nothing is written');
+  a.release();
+  await within(main);
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
+});
+
+// The intervals of `ms` that workLoop starts (the read's), each with whether it was unref'd and whether it was cleared.
+function trackIntervals(t, ms) {
+  const made = [];
+  const { setInterval: setIt, clearInterval: clearIt } = globalThis;
+  globalThis.setInterval = (fn, delay, ...rest) => {
+    const h = setIt(fn, delay, ...rest);
+    if (delay !== ms) return h;
+    const rec = { unref: false, cleared: false };
+    const unref = h.unref.bind(h);
+    h.unref = () => { rec.unref = true; return unref(); };
+    made.push({ h, rec });
+    return h;
+  };
+  globalThis.clearInterval = (h) => { for (const m of made) if (m.h === h) m.rec.cleared = true; return clearIt(h); };
+  const restore = () => { globalThis.setInterval = setIt; globalThis.clearInterval = clearIt; };
+  t.after(restore);
+  return { made, restore };
+}
+
+// A's Build worker is held open while `during` runs; then A is released and the engine runs to its end.
+async function whileA(w, during, extra = {}) {
+  const base = { launches: w.launchCount, tests: w.testRuns.length };
+  const a = holdA(w);
+  const e = startEngine(w, extra);
+  try {
+    await within(a.started);
+    await during({ a, e, base });
+  } finally { a.release(); }
+  await ended(e);
+  return { a, e, base };
+}
+const noBWork = (w, base, what) => {
+  assert.strictEqual(w.launchCount - base.launches, 1, `${what}: launchWorker was called once (A's)`);
+  assert.strictEqual(w.testRuns.length, base.tests, `${what}: no test command ran`);
+};
+
+test('AC5.1: B held with /answer stop writes decided (stop) and stopped before A is released, with no worker and no test command', async (t) => {
+  const w = await twoItems(t);
+  await whileA(w, async ({ base }) => {
+    comment(w, '/answer stop');
+    await until("B's decided stop", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'stop'));
+    await until("B's stopped", () => eventsOf(w, B, 'stopped').length === 1);
+    noBWork(w, base, 'AC5.4 (stop)');
+  });
+});
+
+test('AC5.2: B at Accept with /answer accept writes decided (accept) and its folder is removed, with no worker and no test command', async (t) => {
+  const { w } = await asked(t);
+  assert.ok(w.cp().question, 'the Accept question is asked');
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  await whileA(w, async ({ base }) => {
+    comment(w, '/answer accept');
+    await until("B's decided accept", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'accept'));
+    await until("B's folder gone", () => !fs.existsSync(w.itemDir));
+    noBWork(w, base, 'AC5.4 (accept)');
+  });
+});
+
+test('AC5.3: B at Accept with /answer take-out <note> opens the revert pull request and writes decided (take-out), with no worker and no test command', async (t) => {
+  const { w } = await asked(t);
+  assert.ok(w.cp().question, 'the Accept question is asked');
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  await whileA(w, async ({ base }) => {
+    comment(w, '/answer take-out it broke the empty list');
+    await until("B's decided take-out", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'take-out'));
+    assert.ok([...w.pulls.values()].some((p) => p.head === 'revert/7-1'), 'the revert pull request is open');
+    noBWork(w, base, 'AC5.4 (take-out)');
+  });
+});
+
+test("AC6: B held with /answer change <note> writes decided (change) behind A before A is released; B's Build starts after A's runItem returned", async (t) => {
+  const w = await twoItems(t);
+  // the queue is A's worker (held), then B's Build worker after the answer
+  const base = { launches: w.launchCount };
+  const a = holdA(w);
+  w.queue.push(edit('redone'));
+  const e = startEngine(w);
+  await within(a.started);
+  comment(w, '/answer change redo it');
+  await until("B's decided change", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'change'));
+  const [decided] = eventsOf(w, B, 'decided');
+  assert.strictEqual(decided.behind, KEY_A, "AC6.1: decided carries behind '{owner}/{repo}#{A}'");
+  assert.strictEqual(w.launchCount - base.launches, 1, "AC6.2: no worker for B while A's worker runs");
+  await sleep(100);
+  assert.strictEqual(w.launchCount - base.launches, 1, 'AC6.2: still none');
+  a.release();
+  await ended(e);
+  assert.strictEqual(w.launchCount - base.launches, 2, "AC6.3: B's Build worker started in the same engine once run");
+  const waits = e.out.join('').split('\n').filter((l) => l.includes('waits for Build behind'));
+  assert.strictEqual(waits.length, 1, `AC6.4: one line: ${e.out.join('')}`);
+  assert.ok(waits[0].includes(KEY_A) && waits[0].includes(`${SLUG}#${B}`), waits[0]);
+});
+
+test('AC7: B held with /answer merge, main moved and a conflicting branch: decided (merge, mainMoved) and sent-back (conflict); the turn stops at Build', async (t) => {
+  const w = await twoItems(t);
+  fs.writeFileSync(path.join(w.seed, 'src', 'a.js'), 'module.exports = 2;\n// elsewhere\n');
+  w.sh(w.seed, 'commit', '-am', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  const base = { launches: w.launchCount };
+  const a = holdA(w);
+  w.queue.push(edit('redone'));
+  const e = startEngine(w);
+  await within(a.started);
+  comment(w, '/answer merge');
+  await until("B's sent-back", () => eventsOf(w, B, 'sent-back').length === 1);
+  const [decided] = eventsOf(w, B, 'decided');
+  assert.deepStrictEqual([decided.decision, decided.mainMoved, 'behind' in decided], ['merge', true, false], 'AC7.1');
+  assert.strictEqual(eventsOf(w, B, 'sent-back')[0].reason, 'conflict');
+  assert.strictEqual(checkpoint.phaseOf(w.cp()), 'implement', 'AC7.2: the read stopped at Build');
+  await sleep(100);
+  assert.strictEqual(w.launchCount - base.launches, 1, "AC7.3: no worker for B while A's runItem runs");
+  a.release();
+  await ended(e);
+  assert.strictEqual(w.launchCount - base.launches, 2, "AC7.3: B's Build runs after A's runItem returned");
+});
+
+// `hook(file, args)` sees every process the world runs; a result it returns replaces the world's.
+function wrapExec(w, hook) {
+  const orig = w.exec;
+  w.exec = (file, args, o) => { const r = hook(file, args, o); return r === undefined ? orig(file, args, o) : r; };
+  w.github = w.makeGithub();
+}
+const ghPath = (file, args) => (file === 'gh' ? args.find((a) => a.startsWith('repos/')) || '' : '');
+const isCommentRead = (file, args, n = B) => file === 'gh' && !args.includes('--method') && new RegExp(`^repos/acme/widgets/issues/${n}/comments`).test(ghPath(file, args));
+const greenCiFor = (w, prefix) => {
+  const pr = [...w.pulls.values()].find((p) => p.head && p.head.startsWith(prefix));
+  assert.ok(pr, `a pull request from ${prefix}`);
+  w.runs.push({ id: 9100, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.remoteBranch(pr.head), workflow: 'test.yml' });
+  w.jobs.set(9100, [{ id: 9101, name: 'test', status: 'completed', conclusion: 'success' }]);
+};
+
+test('AC13.1: with the pause file present while A\'s worker runs, no comment of B is read and nothing is carried out for B until the pause ends', async (t) => {
+  const w = await twoItems(t);
+  const tracked = trackIntervals(t, 20);
+  await whileA(w, async () => {
+    pauseModule.createPause(w.dir, { by: 'maintainer', now: false, at: new Date(w.now).toISOString() });
+    comment(w, '/answer merge');
+    const reads = commentReads(w, B);
+    const writes = w.writes.length;
+    await sleep(150);
+    assert.strictEqual(commentReads(w, B), reads, "no comment read for B");
+    assert.strictEqual(w.writes.length, writes, 'nothing written');
+    assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
+  });
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 0, 'nothing carried out while paused');
+  tracked.restore();
+  assert.deepStrictEqual(tracked.made.map((m) => m.rec), [{ unref: true, cleared: true }], "the read's interval is unref'd and cleared on the pause's return");
+  pauseModule.clearPause(w.dir);
+  const again = cliDeps(w, { answerReadMs: 20 });
+  await engine.run(['once', `#${A}`], again.deps);
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1, 'once the pause has ended the answer is carried out');
+});
+
+test("AC14.1/14.2: A's runItem returning in the middle of B's carry leads to no main-flow turn on B until the read's turn has returned", async (t) => {
+  const w = await twoItems(t);
+  const base = { launches: w.launchCount };
+  const a = holdA(w);
+  w.queue.push(edit('redone'));
+  let released = false;
+  // B's change closes its pull request: there A's worker is released, in the middle of the read's turn on B
+  wrapExec(w, (file, args) => {
+    if (!released && file === 'gh' && args.includes('PATCH') && ghPath(file, args) === 'repos/acme/widgets/pulls/50') { released = true; a.release(); }
+    return undefined;
+  });
+  const seen = [];
+  const launchWorker = async (o) => { seen.push({ name: o.name, forB: String(o.workingCopy).includes('widgets-7'), decided: eventsOf(w, B, 'decided').length }); return w.launch(o); };
+  const e = startEngine(w, { launchWorker });
+  await within(a.started);
+  comment(w, '/answer change redo it');
+  await ended(e);
+  assert.strictEqual(released, true, "A was released in the middle of B's carry");
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1, 'one decided event for B');
+  const forB = seen.filter((s) => s.forB);
+  assert.ok(forB.length >= 1, `B's Build worker started in the same engine: ${JSON.stringify(seen)}`);
+  for (const s of forB) assert.strictEqual(s.decided, 1, `the worker ${s.name} started after B's decided event was written`);
+});
+
+// A waits for its pull request's CI run, so the engine sleeps its minute (the fake sleep is `during`, then A's CI run is there).
+async function sleepingEngine(t, during, { setup = () => {}, extra = {} } = {}) {
+  const w = await twoItems(t);
+  w.autoCi = false;
+  setup(w);
+  w.queue.push(edit('A'));
+  let slept = 0;
+  const e = startEngine(w, {
+    sleep: async () => {
+      if (++slept > 2) throw new Error('slept too often');
+      if (slept === 1) await during(w);
+      greenCiFor(w, 'item/8-');
+    },
+    ...extra,
+  });
+  const code = await ended(e);
+  return { w, e, code, slept };
+}
+
+test("AC14.3/14.4: with A waiting for CI and B held with /answer merge, a tick reads B during the sleep, and B is run once in the whole run", async (t) => {
+  let carriedInSleep = false;
+  const { w, slept } = await sleepingEngine(t, async (w) => {
+    comment(w, '/answer merge');
+    await until("B's decided merge during the sleep", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'merge'));
+    carriedInSleep = true;
+  });
+  assert.strictEqual(carriedInSleep, true, 'AC14.3');
+  assert.strictEqual(slept >= 1, true);
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1, 'AC14.4: exactly one decided event for B');
+  assert.strictEqual(w.writes.filter((x) => x.method === 'PUT' && x.path === 'repos/acme/widgets/pulls/50/merge').length, 1, 'AC14.4: B was merged once');
+});
+
+test("AC16.5: after the read is turned off by a throw that is no GithubError, the main flow goes on and reads B's answer between jobs", async (t) => {
+  let armed = false;
+  let thrown = 0;
+  const { w, e } = await sleepingEngine(t, async (w) => {
+    armed = true;
+    comment(w, '/answer merge');
+    await until('the read threw', () => thrown === 1);
+    await sleep(100); // more ticks: the read is off
+    assert.strictEqual(eventsOf(w, B, 'decided').length, 0, 'nothing carried out by the read');
+  }, {
+    setup: (w) => wrapExec(w, (file, args) => {
+      if (armed && thrown === 0 && isCommentRead(file, args)) { thrown++; throw new Error('boom'); }
+      return undefined;
+    }),
+  });
+  assert.strictEqual(e.out.join('').split('the half-minute read of answers stopped (boom').length, 2, `said once: ${e.out.join('')}`);
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1, "the main flow's own pass carried it out");
+});
+
+test("a read turn that faults: B's turn ends faulted, B goes to settled, workLoop's failed is true, and the main flow goes on with A", async (t) => {
+  const w = await twoItems(t);
+  let armed = false;
+  let reads = 0;
+  // the read's own look at B's comments passes; the turn's first read of them is a GitHub fault
+  wrapExec(w, (file, args) => {
+    if (armed && isCommentRead(file, args) && ++reads === 2) return { code: 1, signal: null, stdout: '', stderr: 'gh: Server Error (HTTP 502)', error: 'exited with 1' };
+    return undefined;
+  });
+  let readsAfter;
+  const { e } = await whileA(w, async () => {
+    armed = true;
+    comment(w, '/answer merge');
+    await until("B's turn fault", () => reads >= 2);
+    await sleep(100);
+    readsAfter = commentReads(w, B);
+  });
+  const text = e.out.join('');
+  assert.ok(text.includes('#7') && text.includes('GitHub could not be read'), text);
+  assert.strictEqual(e.state.code, 1, 'failed is true: the exit code is 1');
+  assert.strictEqual(commentReads(w, B), readsAfter, 'B is settled: not read again by the read or the main flow');
+  assert.strictEqual(eventsOf(w, A, 'held').length, 1, 'the main flow went on with A, through to its hold');
+});
+
+test('AC15.1: with no answer on any held item, a worker run of five read periods leads to at least two comment reads of B and to no write for B', async (t) => {
+  const w = await twoItems(t);
+  await whileA(w, async () => {
+    const reads = commentReads(w, B);
+    const writes = w.writes.length;
+    const events = w.events().length;
+    const cpText = fs.readFileSync(path.join(w.itemDir, 'checkpoint.json'), 'utf8');
+    const comments = w.comments.length;
+    await sleep(5 * 20);
+    await until('two reads of B', () => commentReads(w, B) - reads >= 2);
+    assert.strictEqual(w.writes.length, writes, 'no write');
+    assert.strictEqual(w.comments.length, comments, 'no new comment');
+    assert.strictEqual(w.events().length, events, 'no new event');
+    assert.strictEqual(fs.readFileSync(path.join(w.itemDir, 'checkpoint.json'), 'utf8'), cpText, 'the checkpoint is untouched');
+  });
+});
+
+test('an item the host rule refuses is not worked by the read: its line is said once, B is settled and the run fails', async (t) => {
+  const w = await twoItems(t);
+  const { e } = await whileA(w, async ({ e }) => {
+    // B was fine for the main flow's first pass; it is now named on another host than the one this engine works
+    paths.addNamed(w.dir, [{ repo: SLUG, number: B, host: 'ghe.example.test' }]);
+    const before = w.writes.filter((x) => /issues\/7|pulls\/50/.test(x.path)).length;
+    comment(w, '/answer merge');
+    await until('the refusal line', () => e.out.join('').includes('named on ghe.example.test'));
+    await sleep(100);
+    assert.strictEqual(eventsOf(w, B, 'decided').length, 0, 'no turn ran on B');
+    assert.strictEqual(w.writes.filter((x) => /issues\/7|pulls\/50/.test(x.path)).length, before, 'nothing written for B');
+  });
+  assert.strictEqual(e.out.join('').split('named on ghe.example.test').length, 2, 'said once');
+  assert.strictEqual(e.state.code, 1, 'refused: the run fails');
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
+});
+
+test("the read's interval is unref'd and cleared when the run ends", async (t) => {
+  const w = await twoItems(t);
+  w.queue.push(edit('A'));
+  const tracked = trackIntervals(t, 20);
+  await ended(startEngine(w));
+  tracked.restore();
+  assert.deepStrictEqual(tracked.made.map((m) => m.rec), [{ unref: true, cleared: true }]);
+});
+
+test("the main flow's own gate rules the read's turn too: with the loop's halt up, no answer is carried out for B", async (t) => {
+  const w = await twoItems(t);
+  const a = holdA(w);
+  const c = cliDeps(w, { answerReadMs: 20 });
+  let halted = false;
+  const loop = { may: () => true, cooling: () => false, quiet: () => false, halt: () => halted, ended() {}, pick: () => null };
+  const main = engine.engineMain({ deps: c.deps, out: (l) => c.out.push(l), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [A], boot: null, said: true, loop });
+  try {
+    await within(a.started);
+    halted = true;
+    comment(w, '/answer merge');
+    await sleep(150);
+    assert.strictEqual(eventsOf(w, B, 'decided').length, 0, 'the halt ended the read\'s turn at its first step');
+  } finally { a.release(); }
+  await within(main);
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
+});
