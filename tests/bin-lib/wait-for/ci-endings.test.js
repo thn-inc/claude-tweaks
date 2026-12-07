@@ -48,7 +48,7 @@ test('the finished line without checkCounts or a head, and a bare { state } enve
   assert.equal(ciLine('finished', { envelope: { state: 'green' }, nowMs: NOW }),
     `CI finished for the PR head: all checks passed · read from GitHub · ${MERGE_TAIL}`);
   assert.equal(ciLine('failed', { envelope: { state: 'red' }, nowMs: NOW }),
-    `CI failed for the PR head:  failed, 0 still running · read from GitHub · ${MERGE_TAIL}`);
+    `CI failed for the PR head: no failing names, 0 still running · read from GitHub · ${MERGE_TAIL}`);
   assert.equal(ciLine('deadline', { envelope: { state: 'pending' }, nowMs: NOW }),
     'CI still running for the PR head: 0 checks still running when the window closed · read from GitHub · decide whether to wait again');
   assert.equal(prVerdict({ state: 'green' }).ending, 'finished');
@@ -65,6 +65,11 @@ test('AC4.1 (unit): the failed line names every failing check and how many still
   assert.ok(line.endsWith(MERGE_TAIL), line);
   const noCounts = ciLine('failed', { envelope: { ...e, checkCounts: undefined, pending: ['c', 'd'] }, nowMs: NOW });
   assert.ok(noCounts.includes('a, b failed, 2 still running'), noCounts);
+  // pr-checks.js's own shape: { name, url, inherited? }; a nameless entry falls back to its url, then '?'.
+  const objects = ciLine('failed', { envelope: { ...e, failing: [{ name: 'lint', url: 'https://ci.example/1' }, { name: 'unit', url: 'https://ci.example/2', inherited: true }] }, nowMs: NOW });
+  assert.ok(objects.includes(': lint, unit failed, 1 still running'), objects);
+  const nameless = ciLine('failed', { envelope: { ...e, failing: [{ url: 'https://ci.example/3' }, {}] }, nowMs: NOW });
+  assert.ok(nameless.includes(': https://ci.example/3, ? failed, 1 still running'), nameless);
 });
 
 test('a GitHub source, a future checkedAt and an unparseable checkedAt', () => {
@@ -74,6 +79,10 @@ test('a GitHub source, a future checkedAt and an unparseable checkedAt', () => {
   assert.ok(line({ from: 'hub', commit: H, checkedAt: '2026-12-07T10:05:00Z' }).includes('from the hub, checked 0 s ago'));
   assert.ok(line({ from: 'hub', commit: H, checkedAt: 'nonsense' }).includes(' · read from GitHub · '));
   assert.ok(line(undefined).includes(' · read from GitHub · '));
+  // No clock: the hub's own checkedAt is named, never NaN.
+  const noClock = ciLine('finished', { envelope: { ...base, source: hub } });
+  assert.ok(noClock.includes(' · from the hub, checked at 2026-12-07T10:00:00Z · '), noClock);
+  assert.ok(!noClock.includes('NaN'), noClock);
 });
 
 test('no-checks, deadline and stuck lines', () => {
@@ -94,6 +103,9 @@ test('AC8.1 (unit): the budget-low line holds the reset time and the refusal tex
     'GitHub budget low until 2026-12-07T11:00:00Z: rate limit low · then run the wait again');
   assert.equal(ciLine('budget-low', { resetAt: null, reason: 'rate limit low' }),
     'GitHub budget low until the reset: rate limit low · then run the wait again');
+  // No refusal text: the line drops the colon and never prints undefined.
+  assert.equal(ciLine('budget-low', { resetAt: '2026-12-07T11:00:00Z' }), 'GitHub budget low until 2026-12-07T11:00:00Z · then run the wait again');
+  assert.equal(ciLine('budget-low', { resetAt: null, reason: '' }), 'GitHub budget low until the reset · then run the wait again');
 });
 
 test('isNoChecks: no-ci, and pending with no entry and headRunCount 0; never with a pending name, headRunCount above 0 or no headRunCount', () => {

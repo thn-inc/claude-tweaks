@@ -25,6 +25,8 @@
 // Without `repo` the paths keep gh's {owner}/{repo} placeholders, which gh expands from the cwd.
 'use strict';
 
+const { REFUSED_CODE } = require('./conditional-get');
+
 const SHA = /^[0-9a-f]{40}$/;
 const GO_ZERO_TIME = '0001-01-01T00:00:00Z';
 
@@ -125,6 +127,7 @@ const MAX_PAGES = 10;
 // through the getter and so its own cache key. A first page that cannot be read throws, as any read
 // does; after it, a page that fails, is malformed or comes back short before total_count is reached
 // returns null, and so does a list longer than MAX_PAGES pages (1,000 entries): never a partial list.
+// A refused page (REFUSED_CODE, the machine's read gate) is rethrown: a refusal is not a failed read.
 function readAllPages(getter, run, path, key) {
   const first = readObject(getter, run, path);
   if (!Array.isArray(first[key])) throw new Error(`${path}: ${key} is not an array`);
@@ -137,7 +140,8 @@ function readAllPages(getter, run, path, key) {
       const body = readObject(getter, run, `${path}&page=${n}`);
       if (!Array.isArray(body[key])) return null;
       page = body[key];
-    } catch {
+    } catch (err) {
+      if (err && err.code === REFUSED_CODE) throw err;
       return null;
     }
     items.push(...page);

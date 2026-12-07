@@ -31,14 +31,14 @@
 // sit in front of the direct GET later, `source.get(url) -> { status: 'hit',
 // body, etag } | { status: 'miss' } | { status: 'unavailable' }`, where `url`
 // is the REST URL with {owner}/{repo} expanded. Only a `hit` answers; anything
-// else, and a thrown get, falls through to the direct conditional GET. `get` and
-// `getDetailedSync` (the sync paths) cannot wait, so a promise from source.get reads as a miss
-// there. No source is wired today. The `url` is derived from the repository
-// key (the origin remote through gateOriginRepo, or the explicit `repo`), not
-// from gh's own base-repo resolution (`gh repo set-default`, an `upstream`
-// remote), so it can name another repository than the one gh would call (which
-// is why the agent below is asked for a cwd read only when gh's base repository
-// is provably the origin). An
+// else, and a thrown get, falls through to the direct conditional GET. `get`
+// and `getDetailedSync` (the sync paths) cannot wait, so a promise from
+// source.get reads as a miss there. No source is wired today. The `url` is
+// derived from the repository key (the origin remote through gateOriginRepo,
+// or the explicit `repo`), not from gh's own base-repo resolution
+// (`gh repo set-default`, an `upstream` remote), so it can name another
+// repository than the one gh would call (which is why the agent below is asked
+// for a cwd read only when gh's base repository is provably the origin). An
 // explicit `repo` without a host keys on an exported GH_HOST's host, else
 // github.com (store.js repoKey), which is where gh sends it.
 //

@@ -61,9 +61,8 @@ function walkOptions(cwd) {
   return { overflowCwd: () => (cwd ? wtDetect.mainCheckoutRoot(cwd) || cwd : null) };
 }
 
-function pluginRoot(env) {
-  return env.CLAUDE_PLUGIN_ROOT || '${CLAUDE_PLUGIN_ROOT}';
-}
+// context.js's, the one fallback gh-read-gate.js's lines share.
+const { pluginRoot } = ctxLib;
 
 // The helpers only a hook event calls take the event's env and have no process.env default: a call
 // that leaves it out is a programming error (ctxLib.assertEnvObject), never a silent read of the real environment.

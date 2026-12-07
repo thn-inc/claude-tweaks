@@ -826,15 +826,12 @@ test('getDetailedSync: a GitHub answer and a plain path carry from github and nu
     { body: 'raw', from: 'github', commit: null, checkedAt: null, changedAt: null });
 });
 
-test('get returns exactly the body getDetailedSync returns, for a hub and a GitHub answer', () => {
+test('get returns the bare body string, never the detail object, for a hub and a GitHub answer', () => {
   const hubAnswer = { ...W.readAnswerHub, commit: SYNC_SHA };
-  const hub = agentGetter(syncAgent(hubAnswer).agent).g;
-  assert.equal(hub.get(ISSUE, fakeRun([]).run), hubAnswer.body);
-  assert.equal(hub.get(ISSUE, fakeRun([]).run), hub.getDetailedSync(ISSUE, fakeRun([]).run).body);
-  const gh = agentGetter(syncAgent(W.readAnswerGoAhead).agent).g;
-  assert.equal(gh.get(ISSUE, fakeRun([issueOk]).run), '{"n":1}');
-  const other = agentGetter(syncAgent(W.readAnswerGoAhead).agent).g;
-  assert.equal(other.getDetailedSync(ISSUE, fakeRun([issueOk]).run).body, '{"n":1}');
+  const noRun = fakeRun([]);
+  assert.equal(agentGetter(syncAgent(hubAnswer).agent).g.get(ISSUE, noRun.run), hubAnswer.body);
+  assert.equal(noRun.calls.length, 0, 'a hub answer never calls gh');
+  assert.equal(agentGetter(syncAgent(W.readAnswerGoAhead).agent).g.get(ISSUE, fakeRun([issueOk]).run), '{"n":1}');
 });
 
 test('getDetailedSync passes fresh to the ask', () => {

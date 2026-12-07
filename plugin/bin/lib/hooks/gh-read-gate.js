@@ -2,11 +2,11 @@
 //
 // typedReads(command, { cwd, env, platform, homeDir }) returns one { url, api, detail } per typed gh
 // read in a Bash command, in command order, with `watch: true` added for a watch command (`gh run watch`,
-// and `gh pr checks` holding `--watch` or `--watch=true` before `--` and not as a flag's value). The list
-// is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body field, and
-// `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`. Any other gh command, a `gh api` call with a write method or a body
-// field, and a graphql call whose query is unreadable or holds `mutation` return nothing and run
-// untouched. `gh search …` stays off the list: it spends GitHub's separate search budget, which the
+// and `gh pr checks` holding `--watch` or `--watch=<a true value>` before `--` and not as a flag's
+// value). The list is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body
+// field, and `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`.
+// Any other gh command, a `gh api` call with a write method or a body field, and a graphql call whose
+// query is unreadable or holds `mutation` return nothing and run untouched. `gh search …` stays off the list: it spends GitHub's separate search budget, which the
 // wire's `api` cannot name (docs/hooks.md lists it as knowingly uncounted).
 //
 // Each segment is read with git-command.js's own walk (forEachCommandSegment, commandWord,
@@ -152,8 +152,11 @@ function apiRead(words, literal, hostFor, key) {
   return { url: `${restBase(hostFor())}/${expanded.replace(/^\//, '')}`, api: 'rest', detail: 'api' };
 }
 
+// The values gh's flag parser (strconv.ParseBool) reads as true, compared case-folded.
+const TRUE_WORDS = new Set(['1', 't', 'true']);
+
 // Whether a listed read watches: every `gh run watch`, and `gh pr checks` whose words before `--` hold
-// `--watch` or `--watch=true` as a word no value flag took (readArgs's `at`).
+// `--watch` or `--watch=<a true value>` as a word no value flag took (readArgs's `at`).
 function isWatch(row, words, flags) {
   if (row.group === 'run' && row.verb === 'watch') return true;
   if (row.group !== 'pr' || row.verb !== 'checks') return false;
@@ -161,7 +164,8 @@ function isWatch(row, words, flags) {
   for (let i = 0; i < words.length; i += 1) {
     if (values.has(i)) continue;
     if (words[i] === '--') return false;
-    if (words[i] === '--watch' || words[i] === '--watch=true') return true;
+    if (words[i] === '--watch') return true;
+    if (words[i].startsWith('--watch=') && TRUE_WORDS.has(words[i].slice('--watch='.length).toLowerCase())) return true;
   }
   return false;
 }
@@ -291,9 +295,9 @@ function waitLine(root, target) {
 
 // The hint: each read that is a `gh pr checks` counts once under its PR number (`_` for none) in
 // checks-count.js's per-session file; the first read to reach its third inside 300 s returns the wait line
-// for it, or null (no count: any file fault, and a count under three). A watch the agent let run is a typed
-// `gh pr checks` too and counts.
-function checksHint(reads, session, ctx, deps, now) {
+// for it (rooted at `root`, the deny line's root), or null (no count: any file fault, and a count under
+// three). A watch the agent let run is a typed `gh pr checks` too and counts.
+function checksHint(reads, session, ctx, root, now) {
   const { countCheck } = require('./checks-count');
   const nowSec = Math.floor(now() / 1000);
   let line = null;
@@ -301,7 +305,7 @@ function checksHint(reads, session, ctx, deps, now) {
     if (read.detail !== 'pr checks') continue;
     const pr = /\/pulls\/(\d+)$/.exec(read.url);
     const count = countCheck(session, pr ? pr[1] : '_', { env: ctx.env, nowSec });
-    if (line === null && count !== null && count >= 3) line = waitLine(deps.pluginRoot || '${CLAUDE_PLUGIN_ROOT}', waitTarget(read));
+    if (line === null && count !== null && count >= 3) line = waitLine(root, waitTarget(read));
   }
   return line;
 }
@@ -331,8 +335,8 @@ function checksHint(reads, session, ctx, deps, now) {
 // Bash call; the client is built only once the command holds a typed read.
 // `deps` seams (pre-tool-use.js's run() deps bag, forwarded verbatim): `agent` (the client, default
 // agentClient({ env: ctx.env, platform, homedir: ctx.homeDir }); its `askBoundMs`, else agent-ask.js's ASK_BOUND_MS), `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`
-// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now), `platform` and `pluginRoot` (the deny
-// line's root, default the literal `${CLAUDE_PLUGIN_ROOT}`). The socket path's home, when
+// (default MAX_HOOK_HOLD_MS), `now` (ms clock, default Date.now), `platform` and `pluginRoot` (the deny and
+// hint line's root, default context.js's pluginRoot(ctx.env), the one fallback pre-tool-use.js shares). The socket path's home, when
 // neither XDG_CONFIG_HOME nor HOME is in ctx.env, is the context's homeDir (docs/hooks.md), never os.homedir().
 function checkGhReadGate(ctx, deps = {}) {
   try {
@@ -357,7 +361,8 @@ function checkGhReadGate(ctx, deps = {}) {
     if (absent && !countsChecks) return {};
     const reads = (deps.typedReads || typedReads)(command, { cwd: ctx.cwd, env, platform, homeDir: ctx.homeDir });
     if (!reads.length) return {};
-    const hint = () => (countsChecks ? checksHint(reads, session, ctx, deps, now) : null);
+    const root = deps.pluginRoot || ctxLib.pluginRoot(env);
+    const hint = () => (countsChecks ? checksHint(reads, session, ctx, root, now) : null);
     if (absent) {
       const context = hint();
       return context ? { context } : {};
@@ -375,7 +380,7 @@ function checkGhReadGate(ctx, deps = {}) {
       const read = reads[i];
       const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail, watch: read.watch === true }));
       if (read.watch === true && agentAsk.isAnswer(answer) && answer.answer === 'refused' && answer.reason === 'watch') {
-        return { deny: waitLine(deps.pluginRoot || '${CLAUDE_PLUGIN_ROOT}', waitTarget(read)) };
+        return { deny: waitLine(root, waitTarget(read)) };
       }
       if (answer === agentAsk.NO_ANSWER) {
         agent.reportDetached({ url: read.url, api: read.api, reason: 'agent_no_answer', session });

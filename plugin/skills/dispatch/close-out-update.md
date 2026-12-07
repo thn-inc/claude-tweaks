@@ -142,7 +142,7 @@ A restore posts that saved `{prior-body-path}` file as the comment body, unchang
    (`gh run list --commit {verified-sha}`) until it lists a run — up to 3 reads; still empty adds nothing (Step 2.5's empty-runs rule, e.g. no or path-filtered workflows),
    so continue to the wait and step 1's read, which decide.
    Then wait with `node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --pr {number} --until-deadline`, started as one background Bash call — the one place close-out waits,
-   since the update itself created the pending state — and read the `ending` of the one JSON line it prints: `finished`, `failed` or `no-checks` continue below; `deadline`, `stuck` or `budget-low` stop the candidate (`stopped: CI pending after update`, with the output's `line`).
+   since the update itself created the pending state — and read the `ending` of the one JSON line it prints: `finished`, `failed` or `no-checks` continue below; `deadline`, `stuck` or `budget-low` stop the candidate (`stopped: CI pending after update`, with the output's `line`); exit 2 (a failed first read) prints no ending and stops it as a failed command.
    Then re-run `close-out.md` step 1's read: only `passing` continues (otherwise `stopped: CI {status} after update`),
    and re-check `headRefOid` against `{verified-sha}` as above, since a push may have landed during the wait.
    Last, re-run step 2's mergeability read. The post-update stop set is `DIRTY`, `mergeable: CONFLICTING`, `BEHIND` (the base moved during the wait), a string result, or `null` —

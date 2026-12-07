@@ -80,9 +80,17 @@ const AC13_ROWS = [
   ["gh issue view -q '.title' '#7'", `${B}/issues/7`, 'graphql', 'issue view'],
   ['gh run view -j 99 123 --log', `${B}/actions/runs/123`, 'rest', 'run view'],
   ['gh pr checks -i 10 5 --watch', `${B}/pulls/5`, 'graphql', 'pr checks', true],
-  // A watch is `--watch` or `--watch=true` before `--`, never a flag's value.
+  // A watch is `--watch` or `--watch=<a true value>` before `--`, never a flag's value.
   ['gh pr checks 5 --watch=true', `${B}/pulls/5`, 'graphql', 'pr checks', true],
   ['gh pr checks 5 --watch=false', `${B}/pulls/5`, 'graphql', 'pr checks'],
+  // gh's flag parser (strconv.ParseBool) reads 1, t, T, TRUE and True as true too; 0 and f are false.
+  ['gh pr checks 5 --watch=1', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  ['gh pr checks 5 --watch=t', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  ['gh pr checks 5 --watch=T', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  ['gh pr checks 5 --watch=TRUE', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  ['gh pr checks 5 --watch=True', `${B}/pulls/5`, 'graphql', 'pr checks', true],
+  ['gh pr checks 5 --watch=0', `${B}/pulls/5`, 'graphql', 'pr checks'],
+  ['gh pr checks 5 --watch=f', `${B}/pulls/5`, 'graphql', 'pr checks'],
   ['gh pr checks 5 -- --watch', `${B}/pulls/5`, 'graphql', 'pr checks'],
   ['gh pr checks 5 -i --watch', `${B}/pulls/5`, 'graphql', 'pr checks'],
   // -R/--repo names the repository, in every spelling pflag reads.
@@ -376,6 +384,14 @@ test('AC12.4 (in-process): another reason, no reason, a shape isAnswer rejects (
   assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), gateDeps(budget).deps), { deny: wire.readAnswerRefused.text });
 });
 
+test('the deny and hint lines fall back to the env\'s CLAUDE_PLUGIN_ROOT when deps.pluginRoot is unset', () => {
+  const { deps } = gateDeps(fakeAgent([wire.readAnswerWatchRefused]));
+  const env = { ...baseEnv(), CLAUDE_PLUGIN_ROOT: '/p/env' };
+  assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch', { env }), deps), { deny: LINE('ci --pr 5', '/p/env') });
+  const { env: hint } = hintEnv();
+  assert.deepEqual(hintRun({ ...hint, CLAUDE_PLUGIN_ROOT: '/p/env' }, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5']), [{}, {}, { context: LINE('ci --pr 5', '/p/env') }]);
+});
+
 test('the deny line uses deps.pluginRoot', () => {
   const { deps } = gateDeps(fakeAgent([wire.readAnswerWatchRefused]), { pluginRoot: '/p/root' });
   assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), deps), { deny: LINE('ci --pr 5', '/p/root') });
@@ -590,7 +606,8 @@ test('AC13.1 AC13.2: the third gh pr checks 5 within 300 s runs with the hint li
   assert.deepEqual(hintRun(env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5']), [{}, {}, { context: LINE('ci --pr 5') }]);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))), ['5']);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['5'].length, 3);
-  assert.equal((fs.statSync(file).mode & 0o777).toString(8), process.platform === 'win32' ? (fs.statSync(file).mode & 0o777).toString(8) : '600');
+  // POSIX only: win32 has no owner-only mode bits to read back.
+  if (process.platform !== 'win32') assert.equal((fs.statSync(file).mode & 0o777).toString(8), '600');
 });
 
 test('AC13.1: a slowed read keeps its notice as systemMessage text beside the hint context, and a plain read of another command never counts', () => {
@@ -680,7 +697,7 @@ test('AC13.4: a count file replaced by a symlink gives no hint, blocks nothing a
   assert.equal(fs.readFileSync(target, 'utf8'), 'keep me');
 });
 
-test('no session id gives no hint, writes no file and does not even read the command', () => {
+test('no session id gives no hint and writes no file; with no gate on the machine the list is not read', () => {
   const { dir, env } = hintEnv();
   const seen = { typedReads: 0 };
   for (const gateAbsent of [() => true, () => false]) {
@@ -719,6 +736,19 @@ test('a gh pr checks naming no number counts under one shared key and hints with
 });
 
 // ---- countCheck ----
+
+test('countCheck refuses a file another user owns before emptying it', { skip: typeof process.getuid !== 'function' && 'no uid on this platform' }, (t) => {
+  const { countCheck } = require('../../../plugin/bin/lib/hooks/checks-count');
+  const { env, file } = hintEnv();
+  const before = JSON.stringify({ 5: [999] });
+  fs.writeFileSync(file, before, { mode: 0o600 });
+  // The read's owner check sees this user; the write's sees another, as a file swapped in between would.
+  const uid = process.getuid();
+  let calls = 0;
+  t.mock.method(process, 'getuid', () => { calls += 1; return calls === 1 ? uid : uid + 1; });
+  assert.equal(countCheck(SESSION, '5', { env, nowSec: 1000 }), null);
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'the foreign file is left whole');
+});
 
 test('countCheck drops entries older than 300 s and keeps keys apart', () => {
   const { env, file } = hintEnv();

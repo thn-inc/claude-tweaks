@@ -6,13 +6,15 @@
 //
 // Bounds. The call bound is --max-seconds (default 100, at most 150): an agents or pid
 // call ends within 150 s, a ci call within 170 s (a slow read may run 20 s past the
-// bound), both under the measured 180-second foreground ceiling
+// bound; a ci --until-deadline call has no call bound and runs in the background),
+// both under the measured 180-second foreground ceiling
 // (docs/reference/blocking-wait-probe.md), so the caller passes no Bash `timeout`. The window bound is
 // --window-seconds (default 1200, at most 3600), shared across calls: calls with
 // the same target and ids/key join one window in the session's waits file, so a
 // re-issued call cannot extend the wait past the window's deadline. A window is
 // closed `deadline` by the call that hits its deadline, and `done` by an `agents`
-// call whose every listed id was reported; the next call opens a new one, numbered
+// call whose every listed id was reported or a `ci --pr` call that ends failed, finished
+// or no-checks (budget-low leaves it open); the next call opens a new one, numbered
 // 1 + the session's earlier windows of the same target and key whose first close
 // was `deadline`. The call bound and `elapsedSeconds` are measured on
 // deps.monotonicNow(); the window's openedAt/deadline and the deadline check use
@@ -61,7 +63,8 @@ Blocks in the foreground until the target changes or a bound is hit, then prints
 one JSON line. Call it with no Bash timeout: the longest agents or pid call,
 --max-seconds 150, takes 150 s, and a ci call up to 170 s (a slow read may run 20 s
 past the bound), both under the measured 180-second foreground ceiling
-(docs/reference/blocking-wait-probe.md).
+(docs/reference/blocking-wait-probe.md). The exception is ci --until-deadline,
+below: it has no call bound and runs as a background call.
   agents --ids <a,b>   returns when a listed subagent id has a final stop (not
                        blocked, pending 0) not returned to an earlier call
   ci --pr <n>          returns when the PR's checks leave pending, classified as
@@ -83,7 +86,8 @@ past the bound), both under the measured 180-second foreground ceiling
 A verify run and a suite slot are not targets: verify.js waits on both itself.
 
 Calls with the same target and ids (or key) share one window of --window-seconds;
-a call never runs past its window's deadline (a ci read may, by at most 20 s). Session: --session, else
+a call never runs past its window's deadline (a ci read may, by at most 20 s), and
+without --until-deadline not past --max-seconds either. Session: --session, else
 CLAUDE_CODE_SESSION_ID ([A-Za-z0-9_-]).
 
 Output keys: target, state, changed, elapsedSeconds, deadlineEpoch, window,
@@ -93,7 +97,8 @@ ci --pr also ending, line and source, and resetAt on budget-low;
 a ci read that fails after a good one counts as pending and adds to readFailures,
 a first read that fails exits 2 after opening the window, so a retry joins it; each
 ci read is killed 20 s after the nearer of the call bound and the window deadline, so
-a ci call lasts at most --max-seconds + 20 s).
+a ci call lasts at most --max-seconds + 20 s, or under --until-deadline until the
+window deadline + 20 s).
 
 Exit codes: 0 the target changed; 3 a bound was hit; 2 a malformed invocation,
 a missing or invalid session id, a refused marker file, or an unexpected error.
@@ -274,6 +279,9 @@ const ci = {
     if (v.kind === 'end') ending = v.ending;
     else if (v.noChecks && Math.floor(nowMs / 1000) >= win.firstReadAt + NO_CHECKS_SECONDS) ending = 'no-checks';
     if (ending) {
+      // An ending finishes the window: a later call on this PR opens its own (a fresh first read, its own
+      // deadline and no-checks clock) rather than joining this one. A done close counts toward neither n nor stuck.
+      appendWait(sessionId, { kind: 'close', window: win.window, reason: 'done', at: Math.floor(nowMs / 1000) }, { tmpDir });
       return { changed: true, state: last.state, extra: { ...extra, ending, line: ciLine(ending, { envelope: last, nowMs }) }, end: { exit: 0 } };
     }
     // A failed read is paced as a GitHub read: 60 s.

@@ -1525,6 +1525,110 @@ test('a refused head-runs read is read-refused on a non-red verdict and stays re
   assert.equal(other.json().state, 'read-failed');
 });
 
+// Final review Important 2: a refusal on the ready-run read (its own getter) or on a later rollup page is
+// read-refused with the refusal's resetAt, never read-failed.
+const READY_YAML = 'name: ci\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  test:\n    if: github.event.pull_request.draft == false\n    runs-on: ubuntu-latest\n';
+// A real readReadyRun whose REST reads go to a getter: the workflows through the contents API (the head is not
+// local), and `refuse` names the read that is refused.
+function refusingReady(refuse) {
+  const { readReadyRun } = require('../../../plugin/bin/lib/pr-checks/ready-run');
+  const ghCache = {
+    get: (apiPath) => {
+      if (refuse.test(apiPath)) throw refusal();
+      if (/\/contents\/\.github\/workflows\?/.test(apiPath)) return JSON.stringify([{ type: 'file', path: CI_FILE }]);
+      if (/\/contents\/\.github\/workflows\/ci\.yml\?/.test(apiPath)) return JSON.stringify({ encoding: 'base64', content: Buffer.from(READY_YAML).toString('base64') });
+      throw new Error('unexpected ' + apiPath);
+    },
+  };
+  const rdeps = {
+    ghAvailable: () => true,
+    repoTarget: () => ({ host: 'github.com', owner: 'o', repo: 'r' }),
+    gh: (args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: [{ createdAt: READY_AT }] } } } } });
+      throw new Error('unexpected gh ' + args.join(' '));
+    },
+    git: () => { const e = new Error('fatal: not a tree object'); e.status = 128; throw e; },
+    ghCache,
+  };
+  return (a) => readReadyRun(rdeps, a);
+}
+
+test('a refused ready-run read (contents or runs) is read-refused with resetAt on a non-red verdict, and stays red on a red one', () => {
+  const refused = wireFixture().readAnswerRefused;
+  for (const refuse of [/\/actions\/runs\?/, /\/contents\//]) {
+    const { main } = fixture(null);
+    const h = prDeps(main, { gh: greenView, readyRun: refusingReady(refuse) });
+    assert.equal(run(['--pr', '7'], h.deps), 0);
+    const j = h.json();
+    assert.equal(j.state, 'read-refused', String(refuse));
+    assert.equal(j.reason, refused.text, String(refuse));
+    assert.equal(j.resetAt, refused.resetAt, String(refuse));
+    assert.equal(j.pr, 7);
+  }
+  const { main } = fixture(null);
+  const red = prDeps(main, { ...STATE_OVERRIDES.red(), integrationBranch: () => null, readyRun: refusingReady(/\/actions\/runs\?/) });
+  assert.equal(run(['--pr', '7'], red.deps), 0);
+  assert.equal(red.json().state, 'red');
+});
+
+test('a refused later check-runs page is read-refused with resetAt, never read-failed', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const h = prDeps(main, STATE_OVERRIDES.green());
+  const firstPage = JSON.stringify({ total_count: 101, check_runs: Array.from({ length: 100 }, (_, i) => ({ name: `job ${i}`, status: 'completed', conclusion: 'success', details_url: 'https://ci.example/x' })) });
+  h.deps.ghCache = {
+    get: (apiPath, runCall) => {
+      if (/\/check-runs\?per_page=100&page=2$/.test(apiPath)) throw refusal();
+      if (/\/check-runs\?per_page=100$/.test(apiPath)) return firstPage;
+      return runCall(['api', apiPath]);
+    },
+  };
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'read-refused');
+  assert.equal(j.reason, refused.text);
+  assert.equal(j.resetAt, refused.resetAt);
+});
+
+test('a red verdict with one failing check while another still runs counts that one as running', () => {
+  const { main } = fixture(null);
+  const FAIL = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/lint' };
+  const h = prDeps(main, { gh: viewGh({ headRefOid: HEAD, statusCheckRollup: [FAIL, RUNNING] }), integrationBranch: () => null });
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'red');
+  assert.deepEqual(j.failing.map((f) => f.name), ['lint']);
+  assert.deepEqual(j.checkCounts, { total: 2, finished: 1, running: 1 });
+});
+
+// The default getter run() builds (no ghCache injected) must reach getDetailedSync, or every answer would read
+// as GitHub. A fake agent in a child process answers every ask from the hub for the head commit.
+test('with no ghCache injected, hub answers for the pull, check-runs and workflow runs make source from hub', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+  const { startAgentProcess } = require('../../helpers/agent-socket');
+  const checkedAt = '2026-11-26T11:59:50Z';
+  // One body every read can parse: a pull (state, head), an empty check-runs and statuses page, no workflow runs.
+  const body = JSON.stringify({ state: 'open', head: { sha: HEAD }, base: { ref: 'main' }, created_at: OLD_ISO, total_count: 0, check_runs: [], statuses: [], workflow_runs: [] });
+  const agent = await startAgentProcess({ dir: agentTempDir(), verdict: { answer: { ...wireFixture().readAnswerHub, body, commit: HEAD, checkedAt } } });
+  t.after(() => agent.close());
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-hub-'));
+  created.push(cacheDir);
+  const GIT_LOCATION = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+  const saved = Object.fromEntries(['CT_GH_CACHE_DIR', 'CT_GITHUB_GATE', 'XDG_CONFIG_HOME', ...GIT_LOCATION].map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CT_GH_CACHE_DIR = cacheDir;
+  process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
+  delete process.env.CT_GITHUB_GATE;
+  for (const k of GIT_LOCATION) delete process.env[k];
+  const { main } = fixture(null);
+  fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
+  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  const h = prDeps(main, { gh: (args) => { throw new Error('unexpected gh ' + args.join(' ')); } });
+  assert.equal(h.deps.ghCache, undefined, 'no getter injected');
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  assert.deepEqual(h.json().source, { from: 'hub', commit: HEAD, checkedAt });
+});
+
 test('--pr 7 --fresh reads the pull with fresh true and no other read carries fresh', () => {
   const PULL = 'repos/{owner}/{repo}/pulls/7';
   const { main } = fixture(null);

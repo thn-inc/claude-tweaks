@@ -4,7 +4,7 @@ const { before, after } = test;
 const assert = require('node:assert/strict');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { splitRepo, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
 const { mapIssue, readIssueRest } = require('../../../plugin/bin/lib/gh-cache/issue-state');
 const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
@@ -196,6 +196,12 @@ test('a later page that comes back short, fails or is malformed returns null, ne
     assert.equal(readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), null, label);
     assert.deepEqual(p.calls.map((a) => a[1].replace(/^.*\/commits\/d{40}\//, '')), paths, label);
   }
+});
+
+test('a refused later page rethrows the refusal (REFUSED_CODE), never a null that reads as a failed read', () => {
+  const refusal = Object.assign(new Error('budget low'), { code: REFUSED_CODE, resetAt: '2026-12-07T03:00:00Z' });
+  const p = pagedRollupRunner({ checkRuns: 150, statuses: 2, bend: (n, kind, body) => { if (n === 2 && kind === 'check-runs') throw refusal; return body; } });
+  assert.throws(() => readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), (e) => e === refusal);
 });
 
 test('more than 10 pages (1,000 entries) returns null after reading 10 pages', () => {

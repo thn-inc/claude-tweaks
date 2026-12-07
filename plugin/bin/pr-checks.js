@@ -257,6 +257,7 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
   let runsError = null;
   let ready = null;
   let readyFailure = null;
+  let readyError = null;
   // A stale head skips the runs read: the classifier concludes nothing from it,
   // so a transient runs-read failure must not turn `stale` into `read-failed`.
   if (typeof headRefOid === 'string' && headRefOid && headRefOid === compareHead) {
@@ -272,10 +273,13 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
       try {
         const r = deps.readyRun({ pr: n, sha: headRefOid, root: repoRoot });
         if (!r || typeof r !== 'object') readyFailure = 'ready-run read failed: no result';
-        else if (r.reason) readyFailure = `ready-run read failed: ${r.reason}`;
-        else ready = r;
+        else if (r.reason) {
+          readyFailure = `ready-run read failed: ${r.reason}`;
+          readyError = r.refusal ?? null;
+        } else ready = r;
       } catch (e) {
         readyFailure = `ready-run read failed: ${errText(e)}`;
+        readyError = e;
       }
     }
   }
@@ -316,6 +320,7 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
   // "no workflow run on this sha" from "the runs could not be read" without listing them again.
   const runCount = Array.isArray(headRuns) ? { headRefOid, headRunCount: headRuns.length } : {};
   // Same for the ready-run read: a green or pending verdict could hide a ready-run failure.
+  if (readyFailure && final.state !== 'red' && isRefusal(readyError)) return report(deps, { ...refusedBody(n, localHead, readyError), ...runCount }, audit);
   if (readyFailure && final.state !== 'red') return report(deps, { state: 'read-failed', pr: n, localHead, reason: readyFailure, ...runCount }, audit);
   const counts = checkCounts({ rollup: view && view.statusCheckRollup, headRuns });
   return report(deps, { ...final, localHead, pr: n, ...runCount, ...(counts ? { checkCounts: counts } : {}) }, audit);

@@ -33,6 +33,8 @@ test('AC2.2 (unit): GitHub for any one kind, a missing kind, a check-runs commit
     'GitHub page 2 of check-runs': [p, r, gh(RUNS2), w],
     'unparseable checkedAt': [p, hub(RUNS1, 'not a time', H), w],
     'missing checkedAt': [p, hub(RUNS1, null, H), w],
+    // from alone decides it: a GitHub record carrying a valid checkedAt and the right commit is still GitHub.
+    'GitHub check-runs with a checkedAt': [p, { apiPath: RUNS1, from: 'github', commit: H, checkedAt: '2026-12-06T09:14:05Z' }, w],
   };
   for (const [name, records] of Object.entries(cases)) {
     assert.deepEqual(answerSource(records, ARGS), GITHUB_SOURCE, name);
@@ -42,6 +44,9 @@ test('AC2.2 (unit): GitHub for any one kind, a missing kind, a check-runs commit
   }
   const fresh = answerSource([], ARGS);
   assert.notEqual(fresh, GITHUB_SOURCE, 'a fresh copy, so a caller cannot mutate the frozen constant');
+  const freshNoPr = answerSource(GOOD(), { pr: null, headRefOid: H });
+  assert.notEqual(freshNoPr, GITHUB_SOURCE, 'the no-PR return is a fresh copy too');
+  assert.ok(!Object.isFrozen(freshNoPr));
   assert.ok(Object.isFrozen(GITHUB_SOURCE));
 });
 

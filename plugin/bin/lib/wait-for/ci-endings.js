@@ -20,9 +20,10 @@ function list(v) {
   return Array.isArray(v) ? v : [];
 }
 
-// pr-checks.js names a failing check as { name, url, inherited? }; a bare string is its name too.
+// pr-checks.js names a failing check as { name, url, inherited? }; a bare string is its name too. A nameless
+// entry falls back to its url, then '?'.
 function checkName(f) {
-  return f && typeof f === 'object' ? f.name : f;
+  return f && typeof f === 'object' ? (f.name ?? f.url ?? '?') : f;
 }
 
 function isNoChecks(e) {
@@ -70,6 +71,8 @@ function sourcePhrase(e, nowMs) {
   const s = e && e.source;
   if (s && s.from === 'hub') {
     const at = Date.parse(s.checkedAt);
+    // No clock to count from: name the time itself rather than print NaN.
+    if (Number.isFinite(at) && !Number.isFinite(nowMs)) return `from the hub, checked at ${s.checkedAt}`;
     if (Number.isFinite(at)) return `from the hub, checked ${Math.max(0, Math.round((nowMs - at) / 1000))} s ago`;
   }
   return 'read from GitHub';
@@ -88,12 +91,14 @@ function ciLine(ending, { envelope, nowMs, resetAt, reason } = {}) {
   switch (ending) {
     case 'finished':
       return `CI finished for ${sha}: all ${c && Number.isFinite(c.total) ? `${c.total} ` : ''}checks passed · ${src} · ${MERGE_TAIL}`;
-    case 'failed':
-      return `CI failed for ${sha}: ${list(e.failing).map(checkName).join(', ')} failed, ${runningCount(e)} still running · ${src} · ${MERGE_TAIL}`;
+    case 'failed': {
+      const names = list(e.failing).map(checkName);
+      return `CI failed for ${sha}: ${names.length ? `${names.join(', ')} failed` : 'no failing names'}, ${runningCount(e)} still running · ${src} · ${MERGE_TAIL}`;
+    }
     case 'no-checks':
       return `No checks for ${sha}: nothing ran for this commit within ${NO_CHECKS_SECONDS} s · ${src} · stop waiting`;
     case 'budget-low':
-      return `GitHub budget low until ${resetAt || 'the reset'}: ${reason} · then run the wait again`;
+      return `GitHub budget low until ${resetAt || 'the reset'}${reason ? `: ${reason}` : ''} · then run the wait again`;
     case 'deadline':
       return c && Number.isFinite(c.finished) && Number.isFinite(c.total)
         ? `CI still running for ${sha}: ${c.finished} of ${c.total} checks finished when the window closed · ${src} · decide whether to wait again`

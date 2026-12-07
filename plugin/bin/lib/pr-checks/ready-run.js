@@ -17,7 +17,9 @@
 // readyRunState then classifies with classify.js's readyRunVerdict.
 //
 // Fail closed: a read failure is `read-failed` with a named reason, never
-// `not-applicable`. The one exception is a failed or malformed timeline read
+// `not-applicable`. A REST read the machine's read gate refused (REFUSED_CODE) also
+// carries the error as `refusal` beside the reason, so bin/pr-checks.js can report
+// read-refused; resolveReadyRun reads only the reason. The one exception is a failed or malformed timeline read
 // whose local workflows show no requirement (no draft reference, no
 // ready_for_review, nothing unparsed): no ready-run rule could apply there, so
 // a GraphQL blip does not park merges on a repo that never skips drafts. That
@@ -31,7 +33,9 @@ const { parseLsTreeZ } = require('../git-z');
 const { repoTargetOf } = require('../hooks/git-exec');
 const { ghOptions, ghAvailable } = require('../repo-resolve');
 const sharedPrimitives = require('../shared-primitives');
-const { conditionalGetter } = require('../gh-cache/conditional-get');
+const { conditionalGetter, REFUSED_CODE } = require('../gh-cache/conditional-get');
+
+const isRefusal = (e) => Boolean(e) && e.code === REFUSED_CODE;
 
 const STATES = Object.freeze(['not-applicable', 'met', 'awaiting', 'red', 'draft-skip-without-ready-trigger', 'read-failed']);
 
@@ -103,6 +107,7 @@ function confirmCommit(get, target, sha) {
   try {
     body = JSON.parse(get(`repos/${target.owner}/${target.repo}/git/commits/${sha}`));
   } catch (e) {
+    if (isRefusal(e)) throw e; // a refusal keeps its code, so the caller can name it
     throw new Error(`.github/workflows Not Found and commit ${sha} unconfirmed (${errText(e)})`);
   }
   if (!body || body.sha !== sha) throw new Error(`.github/workflows Not Found and commit ${sha} unconfirmed (commit read returned no matching sha)`);
@@ -205,7 +210,7 @@ function readReadyRun(deps, { pr, sha } = {}) {
       workflows = readContentsWorkflows(get, target, sha);
     } catch (apiErr) {
       // both sources failed: fail closed with both causes and the fetch that fixes the local one
-      return { reason: `workflows unreadable at ${sha}: local objects (${errText(localErr)}); contents API (${errText(apiErr)}) — run: git fetch origin pull/${pr}/head` };
+      return { reason: `workflows unreadable at ${sha}: local objects (${errText(localErr)}); contents API (${errText(apiErr)}) — run: git fetch origin pull/${pr}/head`, ...(isRefusal(apiErr) ? { refusal: apiErr } : {}) };
     }
   }
 
@@ -222,7 +227,7 @@ function readReadyRun(deps, { pr, sha } = {}) {
       const pageArg = page === 1 ? '' : `&page=${page}`;
       body = JSON.parse(get(`repos/${target.owner}/${target.repo}/actions/runs?head_sha=${sha}&per_page=${RUNS_PER_PAGE}${pageArg}`));
     } catch (e) {
-      return { reason: `runs read failed: ${errText(e)}` }; // no runs, no verdict: fail closed
+      return { reason: `runs read failed: ${errText(e)}`, ...(isRefusal(e) ? { refusal: e } : {}) }; // no runs, no verdict: fail closed
     }
     const pageRows = body && body.workflow_runs;
     if (!Array.isArray(pageRows)) return { reason: 'runs read failed: not a list' };

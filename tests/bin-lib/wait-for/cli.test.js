@@ -1188,20 +1188,66 @@ test('AC6.3: a close record with no head is not counted', async (t) => {
 test('AC8.3: after budget-low the window stays open and a later deadline on that commit counts as the first', async (t) => {
   const refused = wireFixture().readAnswerRefused;
   const dir = tmp(t);
+  // One earlier deadline window on this head: the deadline below is then the second, so `deadline`; had the
+  // budget-low call counted as a deadline window too, it would be the third, so `stuck`.
+  seedWindow(dir, 1, H);
   const c = clock(T);
   const env = envOf(c);
   const argv = ['ci', '--pr', '7', '--window-seconds', '60', '--max-seconds', '150'];
   const a = await callWith(argv, { c, dir, deps: { runner: scripted([env({ source: GH }), { state: 'read-refused', reason: refused.text, resetAt: refused.resetAt, source: GH }]).runner, cwd: () => dir } });
   assert.equal(a.out.bound, 'budget');
-  assert.equal(readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close').length, 0, 'budget-low does not close the window');
+  assert.equal(readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close' && w.window !== 'ci:pr:7:1').length, 0, 'budget-low does not close the window');
   const b = await callWith(argv, { c, dir, deps: { runner: scripted(new Array(30).fill(env({ source: GH }))).runner, cwd: () => dir } });
-  assert.equal(b.out.window, 1);
+  assert.equal(b.out.window, 2);
   assert.equal(b.out.deadlineEpoch, a.out.deadlineEpoch);
   assert.equal(b.out.bound, 'deadline');
   assert.equal(b.out.ending, 'deadline');
-  const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close');
+  const closes = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'close' && w.window !== 'ci:pr:7:1');
   assert.equal(closes.length, 1);
   assert.equal(closes[0].head, H);
+});
+
+// Final review Critical 1: an ending closes the window `done`, so a later call on the PR opens its own window — a
+// fresh first read, its own deadline and its own no-checks clock — instead of joining the finished one.
+test('a failed, finished or no-checks ending closes its window done; the next call opens a new window and reads fresh', async (t) => {
+  const B = 'b'.repeat(40);
+  const noChecks = { state: 'pending', failing: [], pending: [], headRunCount: 0, checkCounts: { total: 0, finished: 0, running: 0 } };
+  for (const [ending, first] of [
+    ['failed', { state: 'red', failing: [{ name: 'lint', url: 'u' }], pending: [], checkCounts: { total: 1, finished: 1, running: 0 } }],
+    ['finished', { state: 'green', pending: [], checkCounts: { total: 1, finished: 1, running: 0 } }],
+    ['no-checks', noChecks],
+  ]) {
+    const dir = tmp(t);
+    const c = clock(T);
+    const env = envOf(c);
+    const r1 = await callWith(['ci', '--pr', '7', '--until-deadline'], { c, dir, deps: { runner: scripted(new Array(20).fill(env({ source: GH, ...first }))).runner, cwd: () => dir } });
+    assert.equal(r1.code, 0, r1.stderr);
+    assert.equal(r1.out.ending, ending);
+    const open1 = readWaits(SID, { tmpDir: dir }).find((w) => w.kind === 'open');
+    assert.ok(readWaits(SID, { tmpDir: dir }).some((w) => w.kind === 'close' && w.window === open1.window && w.reason === 'done'), `${ending}: the window is closed done`);
+    c.advance(7 * 60 * 1000);
+    const start2 = c.now();
+    const two = scripted(new Array(10).fill(env({ source: GH, headRefOid: B, ...noChecks })));
+    const r2 = await callWith(['ci', '--pr', '7', '--max-seconds', '30'], { c, dir, deps: { runner: two.runner, cwd: () => dir } });
+    assert.equal(r2.code, 3, `${ending}: ${r2.stderr}`);
+    assert.equal(r2.out.bound, 'call', ending);
+    assert.equal(r2.out.ending, undefined, `${ending}: a new commit with no checks yet does not end no-checks at once`);
+    assert.equal(r2.out.deadlineEpoch, Math.floor(start2 / 1000) + 1800, `${ending}: a new window`);
+    assert.equal(r2.out.window, 1, `${ending}: a done close does not count toward window`);
+    assert.deepEqual(two.queries[0], { pr: 7, fresh: true }, ending);
+  }
+});
+
+test('a call joins only a window of its own target: a pid window under the same key is not joined', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  // A hand-made open window whose key matches ci --pr 7's but whose target is pid.
+  appendWait(SID, { kind: 'open', window: 'pid:pr:7:1', target: 'pid', key: 'pr:7', openedAt: T / 1000 - 100, deadline: T / 1000 + 50, n: 1 }, { tmpDir: dir });
+  const { runner, queries } = scripted(new Array(10).fill({ state: 'pending', pending: ['test'], headRunCount: 1 }));
+  const r = await callWith(['ci', '--pr', '7', '--max-seconds', '30'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 3, r.stderr);
+  assert.equal(r.out.deadlineEpoch, T / 1000 + 1800, 'a new ci window, not the pid one');
+  assert.deepEqual(queries[0], { pr: 7, fresh: true });
 });
 
 // ---- #6729: --until-deadline ----

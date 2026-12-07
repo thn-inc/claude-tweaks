@@ -65,9 +65,11 @@ function countCheck(sessionId, key, { env, nowSec, windowSec = WINDOW_SEC, const
       if (times.length) kept[k] = times;
     }
     kept[key] = [...(kept[key] || []), nowSec];
-    const fd = fs.openSync(p, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0), 0o600);
+    // No O_TRUNC: a file someone else owns is refused before it is emptied, then truncated through the fd.
+    const fd = fs.openSync(p, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0), 0o600);
     try {
       if (foreignOwner(fs.fstatSync(fd))) return null;
+      fs.ftruncateSync(fd, 0);
       fs.writeSync(fd, JSON.stringify(kept));
     } finally {
       fs.closeSync(fd);
