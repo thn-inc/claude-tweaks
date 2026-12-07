@@ -27,6 +27,8 @@ const FLIPS = [
   ['guarded null', { guardedTouched: null }, 'guarded-not-recorded'],
   ['screen touched', { screenTouched: ['b'] }, 'screen-path'],
   ['screen null', { screenTouched: null }, 'screen-not-recorded'],
+  ['guarded null though allowed', { guardedTouched: null, allowedReasons: ['guarded-file'] }, 'guarded-not-recorded'],
+  ['screen null though allowed', { screenTouched: null, allowedReasons: ['screen-path'] }, 'screen-not-recorded'],
   ['changed after merge', { changedAfterMerge: true }, 'changed-after-merge'],
   ['history unread', { changedAfterMerge: null }, 'history-unread'],
   ['deputy answered', { deputyAnswered: true }, 'deputy-answered'],

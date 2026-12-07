@@ -99,11 +99,11 @@ function holdBlock({ rule, offers, pr, mark }) {
   });
 }
 
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, mark = holdMark([reason]) }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, mark = holdMark([reason]), block = null }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver);
   const effectOf = effectFor(pr);
-  const b = holdBlock({ rule, offers, pr, mark });
+  const b = block || holdBlock({ rule, offers, pr, mark });
   const answerLines = b.answers.map((r) => `  ${r.usage.padEnd(USAGE_WIDTH)} ${effectOf(r.word)}`);
   const body = [
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
@@ -129,7 +129,7 @@ function ask(s, cp, desc) {
   const offers = offersFor(reason, { atFacts });
   const mark = holdMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
   const block = holdBlock({ rule: ruleOf(reason, rule), offers, pr, mark });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule, mark }));
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));

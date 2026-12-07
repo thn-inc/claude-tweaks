@@ -114,7 +114,8 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, rout
   else if (guarded.touched.length === 0) guardedLine = 'Guarded files: none touched.';
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
-  const answerLines = ACCEPT_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
+  const answerWords = block === null ? ACCEPT_OFFERS : block.answers.map((r) => r.word);
+  const answerLines = answerWords.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
   const body = [
     ...yesLines,
     ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : []),
@@ -161,15 +162,15 @@ function gather(s, cp, ask) {
   const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text) ?? NO_TEXT);
   const filed = [...new Set(all.filter((f) => !f.inside && findings.isFiled(f.state)).map((f) => Number(f.state.slice('filed #'.length))))];
   const touched = cp.guardedTouched;
-  const guarded = Array.isArray(touched)
-    ? { touched: touched.map((p) => files.collapse(s.scrub(p), 200)), allowed: Boolean(cp.allowed && Array.isArray(cp.allowed.reasons) && cp.allowed.reasons.includes('guarded-file')) }
-    : { why: 'not recorded at Merge' };
   const repoName = s.slug.split('/')[1];
   const readings = said ? { instruction: isYes(said.instruction), sensitive: isYes(said.sensitive) } : null;
   const allowedReasons = cp.allowed && Array.isArray(cp.allowed.reasons) ? cp.allowed.reasons : [];
   const listed = (v) => Array.isArray(v) && v.length > 0;
   const guardedAllowed = listed(cp.guardedTouched) && allowedReasons.includes('guarded-file');
   const screenAllowed = listed(cp.screenTouched) && allowedReasons.includes('screen-path');
+  const guarded = Array.isArray(touched)
+    ? { touched: touched.map((p) => files.collapse(s.scrub(p), 200)), allowed: allowedReasons.includes('guarded-file') }
+    : { why: 'not recorded at Merge' };
   // a known change (the checkpoint's count, #6810, or a `change` he answered at Accept) wins; no history to read is unknown
   const changeCount = Number.isInteger(cp.changedAfterMerge) ? cp.changedAfterMerge : 0;
   const answeredChange = events.some((e) => e.kind === 'decided' && e.station === 'accept' && e.step === 'ask' && e.decision === 'change');

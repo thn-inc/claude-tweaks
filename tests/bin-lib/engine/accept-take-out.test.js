@@ -777,14 +777,14 @@ test('AC11.3: a change note over the limit on the question asked again is refuse
   };
   for (const name of ['overLimit', 'astralOverLimit']) {
     const w = await redWorld();
-    const question = w.cp().question;
+    const openQuestion = w.cp().question;
     const events = w.events().length;
     const takeOut = w.cp().takeOut;
     w.writes.length = 0;
     answer(w, `/answer change ${LIMIT_NOTES[name]}`);
     assert.strictEqual((await runOut(w)).end, 'held', name);
     assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), [NOTE_REFUSAL], name);
-    assert.deepStrictEqual(w.cp().question, question, `${name}: the question is unchanged`);
+    assert.deepStrictEqual(w.cp().question, openQuestion, `${name}: the question is unchanged`);
     assert.deepStrictEqual(w.cp().takeOut, takeOut, `${name}: the take-out is unchanged`);
     assert.strictEqual(decideds(w).length, 1, `${name}: no decided event beyond the take-out answer`);
     assert.strictEqual(w.events().length, events, `${name}: no event`);

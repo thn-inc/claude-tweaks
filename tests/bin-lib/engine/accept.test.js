@@ -1077,9 +1077,16 @@ test('AC6.3: the block\'s answers are the comment\'s /answer lines, effect for e
   await run(w);
   const q = helds(w)[0].question;
   const body = questions(w)[0].body;
-  const norm = (x) => x.replace(/\s+/g, ' ').trim();
-  const block = body.slice(body.indexOf(ANSWER_BLOCK[0]) + ANSWER_BLOCK[0].length, body.indexOf(ANSWER_BLOCK[ANSWER_BLOCK.length - 1]));
-  assert.strictEqual(norm(block), norm(q.answers.map((r) => `${r.usage} ${r.effect}`).join(' ')));
+  const all = body.split('\n');
+  const rows = [];
+  for (const line of all.slice(all.indexOf(ANSWER_BLOCK[0]) + 1)) {
+    if (line === ANSWER_BLOCK[ANSWER_BLOCK.length - 1]) break;
+    const m = /^  (\/answer \S+(?: <note>)?)\s+(.*)$/.exec(line);
+    if (m) rows.push({ word: m[1].replace('/answer ', '').replace(' <note>', ''), usage: m[1], effect: m[2] });
+    else rows[rows.length - 1].effect += ` ${line.trim()}`;
+  }
+  assert.strictEqual(q.answers.length, 3);
+  assert.deepStrictEqual(rows, q.answers);
 });
 
 test('AC7.3 AC8.3: a checkpoint from before screenTouched is marked yes: no usual answer, needs reading is why', async (t) => {

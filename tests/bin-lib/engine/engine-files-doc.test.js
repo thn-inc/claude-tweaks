@@ -90,6 +90,9 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
   const kindsText = section(text, 'Event kinds').join('\n');
+  assert.ok(kindsText.includes("counted in UTF-16 code units (JavaScript's `note.length`)"), 'the document states how noteMax is counted');
+  assert.ok(kindsText.includes('Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note.'), 'the document states the add-only rule');
+  assert.ok(section(text, 'Required fields').join('\n').includes('`screenTouched` is `null` or the pull request\'s files that matched the card\'s screen paths'), 'the checkpoint paragraph names screenTouched');
   assert.ok(kindsText.includes('`agent` is allowed only beside `cause`'), 'the document states the waiting agent rule');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
   assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
@@ -207,6 +210,9 @@ test('the pin goes red when a kind or field drifts', () => {
     'a mark reason dropped': text.replace(', `not-the-acceptance`\n', '\n'),
     'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
     'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'the noteMax counting sentence removed': text.replace('counted in UTF-16 code units', 'counted in characters'),
+    'the add-only sentence removed': text.replace('are add-only: a new code is a contract change that needs a release note.', 'may change freely.'),
+    'screenTouched removed from the checkpoint paragraph': text.replace('`screenTouched` is `null` or the pull request', '`screenOnly` is `null` or the pull request'),
     'noteMax removed from the question row': text.split('\n')
       .map((l) => (l.startsWith('| `question` |') ? l.replace(', `noteMax`', '') : l)).join('\n'),
     'effect removed from the question answer row': text.split('\n')

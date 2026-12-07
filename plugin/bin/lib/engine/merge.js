@@ -331,7 +331,7 @@ async function landStep(s, cp) {
   // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
   // (after it, a change that edits the card's guarded or screens list would be judged by its own edit), and recorded before it, so a
   // kill between the merge and its move keeps the lists. Merged by hand since the facts step: main holds the change already,
-  // so nothing is read, and Accept says the lists were not recorded unless this land recorded it before a call of its own.
+  // so nothing is read, and Accept says the lists were not recorded unless this land recorded them before a call of its own.
   let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
   let screenTouched = Array.isArray(cp.screenTouched) ? cp.screenTouched : null;
   // who made the squash, for a take-out at Accept: a pull request found merged already is not counted as the engine's, even
