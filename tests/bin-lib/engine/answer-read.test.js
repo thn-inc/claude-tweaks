@@ -214,6 +214,31 @@ test('AC16.4: a throw that is not GithubError or NoCredentialError is printed on
   assert.strictEqual(w.lines.length, 1);
 });
 
+test('a failed read and a stopped read print the home as ~, never the raw path, for a GithubError and for any other error', async (t) => {
+  const home = os.homedir();
+  const shown = `${path.join(home, 'secret-folder', 'token.json')}`;
+  const hidden = path.join('~', 'secret-folder', 'token.json');
+  const failed = setup(t);
+  failed.seed(1);
+  failed.waits = () => { throw err(500, `cannot open ${shown}`); };
+  const r1 = failed.read();
+  r1.tick();
+  await r1.settle();
+  assert.strictEqual(failed.lines.length, 1);
+  assert.ok(failed.lines[0].includes(hidden), failed.lines[0]);
+  assert.ok(!failed.lines[0].includes(home), failed.lines[0]);
+  const stopped = setup(t);
+  stopped.seed(1);
+  stopped.waits = () => { throw new TypeError(`cannot open ${shown}`); };
+  const r2 = stopped.read();
+  r2.tick();
+  await r2.settle();
+  assert.strictEqual(stopped.lines.length, 1);
+  assert.ok(stopped.lines[0].startsWith('the half-minute read of answers stopped'), stopped.lines[0]);
+  assert.ok(stopped.lines[0].includes(hidden), stopped.lines[0]);
+  assert.ok(!stopped.lines[0].includes(home), stopped.lines[0]);
+});
+
 test('a NoCredentialError from the read is a failed read of that item, not a fault of the code', async (t) => {
   const w = setup(t);
   w.seed(1);

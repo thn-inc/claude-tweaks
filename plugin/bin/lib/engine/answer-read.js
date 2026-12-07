@@ -12,6 +12,7 @@ const answers = require('./answers');
 const checkpoint = require('./checkpoint');
 const pause = require('./pause');
 const { collapse } = require('./files');
+const { pathScrubber } = require('./item-state');
 
 const ANSWER_READ_MS = 30 * 1000;
 // The read's gh and git calls are synchronous and block the event loop while they run; a tick starts no further item once
@@ -34,6 +35,7 @@ const limited = (err) => err.status === 403 || err.status === 429;
 //   beforeStep(s, cp): the main flow's own gate (pause, version halt, grant), asked first
 //   getCurrent(): the key of the item the main flow runs, or null; settled: the main flow's set of finished items
 function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, getCurrent, settled, beforeStep }) {
+  const sayScrub = pathScrubber(dir, { engineFolder: false }); // these lines have no event beside them, but a home still reads ~
   let inflight = null;
   let results = [];
   let off = false; // a fault of the code: no more reads for this workLoop
@@ -56,7 +58,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
   };
 
   const fail = (item, err) => {
-    const text = `${collapse(item.key, 100)}: its answers could not be read (${collapse(err.message, 160)}); tried again in half a minute`;
+    const text = `${collapse(item.key, 100)}: its answers could not be read (${collapse(sayScrub(err.message), 160)}); tried again in half a minute`;
     if (said.get(item.key) === text) return;
     said.set(item.key, text);
     out(text);
@@ -126,7 +128,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
       }
     } catch (err) {
       off = true;
-      out(`the half-minute read of answers stopped (${collapse(err && err.message, 200)}); answers are read between jobs as before`);
+      out(`the half-minute read of answers stopped (${collapse(sayScrub(err && err.message), 200)}); answers are read between jobs as before`);
       return;
     }
     if (limit) { skip = Math.min(2 ** level, MAX_SKIP); level += 1; } else if (clean && readAny) { level = 0; skip = 0; }
