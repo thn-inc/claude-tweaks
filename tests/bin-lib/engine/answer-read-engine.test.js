@@ -445,6 +445,35 @@ test("AC14.1/14.2: A's runItem returning in the middle of B's carry leads to no 
   for (const s of forB) assert.strictEqual(s.decided, 1, `the worker ${s.name} started after B's decided event was written`);
 });
 
+// The exclusion rule's ordering, observed itself: a sequence counter stamps A's release (in the middle of the read's turn on B), the
+// last line the read's turn on B prints, and the start of B's Build worker, which only the main flow's turn on B launches.
+test("AC14.2: every main-flow step of B comes after the read's turn on B has returned", async (t) => {
+  const w = await twoItems(t);
+  const a = holdA(w);
+  w.queue.push(edit('redone'));
+  let seq = 0;
+  const line = [];
+  let released = false;
+  wrapExec(w, (file, args) => {
+    if (!released && file === 'gh' && args.includes('PATCH') && ghPath(file, args) === 'repos/acme/widgets/pulls/50') { released = true; line.push({ at: ++seq, what: 'release' }); a.release(); }
+    return undefined;
+  });
+  const launchWorker = async (o) => { if (String(o.workingCopy).includes('widgets-7')) line.push({ at: ++seq, what: 'launch-B' }); return w.launch(o); };
+  const c = cliDeps(w, { answerReadMs: 20, launchWorker });
+  const push = c.out.push.bind(c.out);
+  c.out.push = (...l) => { for (const s of l) if (String(s).includes('waits for Build behind')) line.push({ at: ++seq, what: 'read-returned' }); return push(...l); };
+  const run = engine.run(['once', `#${A}`], c.deps);
+  await within(a.started);
+  comment(w, '/answer change redo it');
+  await within(run);
+  const at = (what) => line.filter((x) => x.what === what).map((x) => x.at);
+  assert.strictEqual(at('release').length, 1, "A was released in the middle of B's carry");
+  assert.strictEqual(at('read-returned').length, 1, "the read's turn on B returned once");
+  assert.ok(at('launch-B').length >= 1, "the main flow's turn on B launched a worker");
+  for (const l of at('launch-B')) assert.ok(at('read-returned')[0] < l && at('release')[0] < l, `every worker of B started after the read's turn returned: ${JSON.stringify(line)}`);
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1, "the main flow's turn did not decide again");
+});
+
 // A waits for its pull request's CI run, so the engine sleeps its minute (the fake sleep is `during`, then A's CI run is there).
 async function sleepingEngine(t, during, { setup = () => {}, extra = {} } = {}) {
   const w = await twoItems(t);
