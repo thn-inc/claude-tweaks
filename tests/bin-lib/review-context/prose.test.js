@@ -115,7 +115,7 @@ test('3744 AC: review-effort-derivation.md pipes the record labels on stdin and 
   assert.ok(!EFFORT_DERIVATION.includes('record-{n}.json'), 'no record-{n}.json file may be written or read');
   assert.match(
     EFFORT_DERIVATION,
-    /gh issue view \{n\} --json labels \| node -e "[^\n]*readFileSync\(0\)[^\n]*parseRecordFacets/,
+    /node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/gh-read\.js" issue \{n\} --json labels \| node -e "[^\n]*readFileSync\(0\)[^\n]*parseRecordFacets/,
     'the github-issues label read must pipe into a node -e that reads stdin and calls parseRecordFacets',
   );
 });
