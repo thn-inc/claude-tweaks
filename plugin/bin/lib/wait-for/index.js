@@ -35,7 +35,9 @@
 // file refused (a symlink, a non-file), or any unexpected error.
 //
 // Targets are a seam: TARGETS maps a target name to { key(opts), poll(ctx) }, and
-// poll returns { changed, state, extra } where `extra` is merged into the output.
+// poll returns { changed, state, extra[, end][, nextMs] }: `extra` is merged into the output,
+// `end: { exit, bound }` ends the call at once with that exit code and bound (bound
+// may be undefined), and `nextMs` replaces the target's POLL_MS interval before the next read.
 
 const { randomBytes } = require('crypto');
 const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE, deadlineClosedWindows } = require('./marker');
@@ -79,9 +81,11 @@ below: it has no call bound and runs as a background call.
   --until-deadline     ci only: no call bound; the call runs until an ending (deadline, stuck and
                        budget-low included) and prints one line. Start it as a background Bash call.
                        Measured safe as a background Bash call in a top-level session and in a
-                       Task-dispatched subagent: it runs past 180 s and wakes the caller once when it
-                       exits (docs/reference/blocking-wait-probe.md). A caller that cannot start a
-                       background call omits the flag and re-issues on bound "call".
+                       subagent of an interactive session: it runs past 180 s and wakes the caller
+                       once when it exits (docs/reference/blocking-wait-probe.md). A dispatched agent
+                       follows the Subagent Contract's foreground rule instead
+                       (plugin/skills/_shared/subagent-dispatch-core.md) and omits the flag. A caller
+                       that cannot start a background call omits the flag and re-issues on bound "call".
                        Not with --max-seconds.
 A verify run and a suite slot are not targets: verify.js waits on both itself.
 
@@ -239,8 +243,10 @@ const ci = {
   poll(ctx) {
     const { opts, sessionId, tmpDir, win, deps, scratch } = ctx;
     const byPr = opts.pr !== undefined;
-    // Only the first read of a call that opened its window asks pr-checks.js to skip its caches.
-    const fresh = byPr && win.opened && scratch.reads === 0;
+    // pr-checks.js skips its caches for the first read of a call that opened its window, and for
+    // the read after one that saw the head commit change.
+    const fresh = byPr && ((win.opened && scratch.reads === 0) || scratch.freshNext);
+    scratch.freshNext = false;
     scratch.reads += 1;
     let query = { run: opts.run };
     if (byPr) query = fresh ? { pr: opts.pr, fresh: true } : { pr: opts.pr };
@@ -271,9 +277,20 @@ const ci = {
       return { changed: last.status === 'completed', state: last.status, extra: { readFailures: scratch.readFailures, conclusion: last.conclusion ?? null } };
     }
     const nowMs = deps.now();
-    if (!problem && win.firstReadAt === null) {
+    // The no-checks clock runs from the first good read of the head commit being waited on. A read that
+    // sees a head other than the one the clock started on (a push inside the window) restarts it, and the
+    // next read is fresh. A clock started without a known head adopts the first head it sees.
+    const head = problem ? null : headOf(read);
+    const headChanged = !problem && win.firstReadAt !== null && head !== null && win.firstReadHead !== null && head !== win.firstReadHead;
+    if (!problem && (win.firstReadAt === null || headChanged)) {
       win.firstReadAt = Math.floor(nowMs / 1000);
-      appendWait(sessionId, { kind: 'first-read', window: win.window, at: win.firstReadAt }, { tmpDir });
+      win.firstReadHead = head;
+      scratch.freshNext = headChanged;
+      // Persisted rather than kept in memory: a call that joins this window reads the latest record back
+      // in resolveWindow, so the no-checks clock and its head survive across calls.
+      appendWait(sessionId, { kind: 'first-read', window: win.window, at: win.firstReadAt, ...(head ? { head } : {}) }, { tmpDir });
+    } else if (!problem && win.firstReadHead === null) {
+      win.firstReadHead = head;
     }
     const v = problem ? prVerdict(last) : verdict;
     const extra = { readFailures: scratch.readFailures, source: last.source ?? null };
@@ -294,7 +311,8 @@ const ci = {
 const TARGETS = { agents, pid, ci };
 
 // The open window this call joins, or a new one it appends.
-// -> { ...the open record, opened: this call appended it, firstReadAt: the window's first-read `at` or null }.
+// -> { ...the open record, opened: this call appended it, firstReadAt and firstReadHead: the `at` and
+// `head` of the window's latest first-read record (the no-checks clock and its commit), or null }.
 function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
   const waits = readWaits(sessionId, { tmpDir });
   const opens = new Map();
@@ -303,14 +321,15 @@ function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
   for (const w of waits) {
     if (w.kind === 'open') opens.set(w.window, w);
     else if (w.kind === 'close') closed.add(w.window);
-    else if (w.kind === 'first-read' && !firstReads.has(w.window)) firstReads.set(w.window, w.at);
+    else if (w.kind === 'first-read') firstReads.set(w.window, w);
   }
   const joinable = [...opens.values()]
     .filter((w) => !closed.has(w.window) && w.target === opts.target)
     .filter((w) => (opts.target === 'agents' ? opts.ids.every((id) => w.ids.includes(id)) : w.key === key));
   if (joinable.length) {
     const open = joinable[joinable.length - 1];
-    return { ...open, opened: false, firstReadAt: firstReads.get(open.window) ?? null };
+    const first = firstReads.get(open.window);
+    return { ...open, opened: false, firstReadAt: first ? first.at : null, firstReadHead: first && typeof first.head === 'string' ? first.head : null };
   }
 
   const deadlineClosed = deadlineClosedWindows(waits, { target: opts.target, key });
@@ -326,7 +345,7 @@ function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
     n: 1 + deadlineClosed.length,
   };
   appendWait(sessionId, record, { tmpDir });
-  return { ...record, opened: true, firstReadAt: null };
+  return { ...record, opened: true, firstReadAt: null, firstReadHead: null };
 }
 
 function usageError(deps, reason) {
@@ -359,7 +378,7 @@ async function run(argv, deps) {
     // --until-deadline has no call bound: only the window deadline and the endings end the call.
     const callEnd = opts.untilDeadline ? Infinity : monoStart + opts.maxSeconds * 1000;
     const deadlineMs = win.deadline * 1000;
-    const ctx = { opts, sessionId, tmpDir, window: win.window, win, deps, scratch: { good: null, readFailures: 0, reads: 0 } };
+    const ctx = { opts, sessionId, tmpDir, window: win.window, win, deps, scratch: { good: null, readFailures: 0, reads: 0, freshNext: false } };
     const print = (res, bound) => {
       const out = {
         target: opts.target,
@@ -396,6 +415,8 @@ async function run(argv, deps) {
         const earlier = head ? stuckCount(readWaits(sessionId, { tmpDir }), { key, head, window: win.window }) : 0;
         appendWait(sessionId, { kind: 'close', window: win.window, reason: 'deadline', at: Math.floor(t / 1000), ...(head ? { head } : {}) }, { tmpDir });
         if (byPr) {
+          // `earlier` excludes the current window, so STUCK_WINDOWS - 1 earlier deadline closes on this head
+          // make this one the third: stuck.
           const ending = earlier >= STUCK_WINDOWS - 1 ? 'stuck' : 'deadline';
           res.extra = { ...res.extra, ending, line: ciLine(ending, { envelope: ctx.scratch.good, nowMs: t }) };
         }

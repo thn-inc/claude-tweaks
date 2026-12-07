@@ -4,17 +4,16 @@
 // that session's reads inside the window. countCheck drops entries older than the window, appends the
 // call and returns how many the key now holds.
 //
-// The file is read and written the way wait-for/marker.js reads and writes its per-session files: a
-// final-component symlink, a non-file, an unreadable, replaced or foreign-owned file is refused (null), and
-// the open never follows a symlink or blocks on a FIFO. Every failure returns null: the hint is a courtesy
-// and never blocks a command. A lost update between two hooks is accepted.
+// The file is read and written through session-file/index.js, the safe open wait-for/marker.js's
+// per-session files share: a final-component symlink, a non-file, an unreadable, replaced or foreign-owned
+// file is refused (null), and the open never follows a symlink or blocks on a FIFO. Every failure returns
+// null: the hint is a courtesy and never blocks a command. A lost update between two hooks is accepted.
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const ctxLib = require('./context');
 const { envTmpdir } = require('../session-tmp');
-const { SESSION_ID_RE } = require('../wait-for/marker');
-const { lstatType } = require('../path-guard');
+const { SESSION_ID_RE, readOwnedText, openOwned } = require('../session-file');
 
 const WINDOW_SEC = 300;
 
@@ -24,25 +23,11 @@ function checksCountPath(sessionId, { env } = {}) {
   return path.join(envTmpdir(env), 'ct-gh-checks-' + sessionId + '.json');
 }
 
-const foreignOwner = (st) => typeof process.getuid === 'function' && BigInt(st.uid) !== BigInt(process.getuid());
-
-// The parsed state object at `p`: {} for a missing file or text that is not a JSON object, null when the
-// file may not be trusted.
+// The parsed state object at `p`: {} for a missing file or text that is not a JSON object. A file that may
+// not be trusted throws readOwnedText's refusal, which countCheck turns into null.
 function readState(p, constants) {
-  const leaf = lstatType(p);
-  if (leaf.type === 'missing') return {};
-  if (leaf.type !== 'file') return null;
-  const fd = fs.openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
-  let text;
-  try {
-    const opened = fs.fstatSync(fd, { bigint: true });
-    const current = fs.lstatSync(p, { bigint: true });
-    if (!opened.isFile() || opened.dev !== current.dev || opened.ino !== current.ino) return null;
-    if (foreignOwner(opened)) return null;
-    text = fs.readFileSync(fd, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
+  const text = readOwnedText(p, { constants });
+  if (text === null) return {};
   try {
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -58,17 +43,15 @@ function countCheck(sessionId, key, { env, nowSec, windowSec = WINDOW_SEC, const
   if (p === null) return null;
   try {
     const state = readState(p, constants);
-    if (state === null) return null;
     const kept = {};
     for (const [k, v] of Object.entries(state)) {
       const times = Array.isArray(v) ? v.filter((t) => Number.isFinite(t) && t >= nowSec - windowSec) : [];
       if (times.length) kept[k] = times;
     }
     kept[key] = [...(kept[key] || []), nowSec];
-    // No O_TRUNC: a file someone else owns is refused before it is emptied, then truncated through the fd.
-    const fd = fs.openSync(p, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0), 0o600);
+    // No O_TRUNC: openOwned refuses a file someone else owns before it is emptied, then it is truncated through the fd.
+    const fd = openOwned(p, constants.O_WRONLY | constants.O_CREAT, { constants });
     try {
-      if (foreignOwner(fs.fstatSync(fd))) return null;
       fs.ftruncateSync(fd, 0);
       fs.writeSync(fd, JSON.stringify(kept));
     } finally {

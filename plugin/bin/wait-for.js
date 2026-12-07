@@ -10,8 +10,9 @@
 // "deadline" or "budget"); 2 a malformed invocation, a missing or invalid session id, a
 // refused marker file, or an unexpected error. `ci --until-deadline` has no call bound: it runs
 // until an ending and is started as a background Bash call (measured safe in a top-level
-// session and in a Task-dispatched subagent); a caller that cannot omits it and re-issues on
-// bound "call". The contract, the per-session
+// session and in a subagent of an interactive session only; a dispatched agent follows the
+// Subagent Contract's foreground rule, plugin/skills/_shared/subagent-dispatch-core.md, and omits
+// it); a caller that cannot start a background call omits it and re-issues on bound "call". The contract, the per-session
 // window and the targets live in bin/lib/wait-for/index.js; its USAGE is the
 // full statement.
 'use strict';

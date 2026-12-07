@@ -1109,7 +1109,7 @@ test('ready-run: no ready event and a head absent from the local object store le
   assert.equal(run(['--run', runDir2], h.deps), 0);
   assert.deepEqual(h.json(), base.json());
   assert.equal(h.json().state, 'green');
-  assert.equal(gitCalls.length, 0);
+  assert.equal(gitCalls.length, 1, 'requirementFirst: one local workflows read, which fails and leaves the timeline to decide');
   assert.equal(ghCalls.length, 1, 'only the timeline read');
 });
 
@@ -1178,7 +1178,7 @@ test('ready-run: --pr mode passes the PR head sha and the git toplevel as root',
   // cwd differs from the git toplevel, so passing cwd as root would be caught
   const h = prDeps(main, { cwd: () => path.join(main, 'sub'), gh: greenView, readyRun: readyStub({ readySince: null, workflows: [], headRuns: [] }, calls) });
   assert.equal(run(['--pr', '7'], h.deps), 0);
-  assert.deepEqual(calls, [{ pr: 7, sha: HEAD, root: main }]);
+  assert.deepEqual(calls, [{ pr: 7, sha: HEAD, root: main, requirementFirst: true }]);
 });
 
 test('ready-run: the pending gate line names "no run since ready: {files}" when only awaitingReadyRun holds it', () => {

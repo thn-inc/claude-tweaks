@@ -3,7 +3,9 @@
 // typedReads(command, { cwd, env, platform, homeDir }) returns one { url, api, detail } per typed gh
 // read in a Bash command, in command order, with `watch: true` added for a watch command (`gh run watch`,
 // and `gh pr checks` holding `--watch` or `--watch=<a true value>` before `--` and not as a flag's
-// value). The list is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body
+// value), and `otherRepo: true` added for a `gh pr checks` or `gh run watch` whose repository a -R/--repo
+// or the call's own GH_REPO= prefix names (bin/wait-for.js reads the session's repository and cannot
+// target it). The list is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body
 // field, and `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`.
 // Any other gh command, a `gh api` call with a write method or a body field, and a graphql call whose
 // query is unreadable or holds `mutation` return nothing and run untouched. `gh search …` stays
@@ -170,12 +172,18 @@ function isWatch(row, words, flags) {
   return false;
 }
 
-// A listed group read: { url, api, detail } (plus watch: true for a watch command) or null.
-function groupRead(row, words, hostFor, keyOf, ownRepo) {
+// The reads a refusal or the hint can point at bin/wait-for.js.
+const waitable = (row) => (row.group === 'pr' && row.verb === 'checks') || (row.group === 'run' && row.verb === 'watch');
+
+// A listed group read: { url, api, detail } (plus watch: true for a watch command, otherRepo: true for a
+// waitable read whose repository the command names) or null. `prefixRepo` says the call's own GH_REPO=
+// prefix set the repository.
+function groupRead(row, words, hostFor, keyOf, ownRepo, prefixRepo) {
   const { flags, positionals } = readArgs(words, row.flags);
   const first = positionals[0];
   const explicit = row.arg === 'repo' ? (first !== undefined ? first : null) : lastValue(flags, REPO_FLAGS);
-  const key = keyOf(explicit !== null && explicit.trim() ? explicit : ownRepo);
+  const named = explicit !== null && Boolean(explicit.trim());
+  const key = keyOf(named ? explicit : ownRepo);
   if (!key) return null;
   let tail = row.path ? `/${row.path}` : '';
   if (row.arg === 'number') {
@@ -186,6 +194,7 @@ function groupRead(row, words, hostFor, keyOf, ownRepo) {
   }
   const read = { url: `${restBase(hostFor(key))}/repos/${key.owner}/${key.name}${tail}`, api: row.api, detail: row.detail };
   if (isWatch(row, words, flags)) read.watch = true;
+  if (waitable(row) && (named || prefixRepo)) read.otherRepo = true;
   return read;
 }
 
@@ -265,9 +274,11 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
       return { host, owner, name, qualified: Boolean(spec) && String(spec).trim().split('/').length === 3 };
     };
     const ownRepo = String(segEnv.GH_REPO || '').trim() || null;
+    // The hook env's GH_REPO is the session's, which bin/wait-for.js reads too; a prefix that changes it is not.
+    const prefixRepo = ownRepo !== (String(env.GH_REPO || '').trim() || null);
     let read;
     if (row) {
-      read = groupRead(row, words.slice(3), (key) => (key.qualified ? key.host : repoLib.ghHostIn(segEnv) || key.host), keyOf, ownRepo);
+      read = groupRead(row, words.slice(3), (key) => (key.qualified ? key.host : repoLib.ghHostIn(segEnv) || key.host), keyOf, ownRepo, prefixRepo);
     } else {
       const key = keyOf(ownRepo);
       const apiWords = words.slice(2);
@@ -293,21 +304,34 @@ function waitLine(root, target) {
   return 'use the wait: node "' + root + '/bin/wait-for.js" ' + target + ' waits for CI without polling GitHub';
 }
 
-// The hint: each read that is a `gh pr checks` counts once under its PR number (`_` for none) in
-// checks-count.js's per-session file; the first read to reach its third inside 300 s returns the wait line
-// for it (rooted at `root`, the deny line's root), or null (no count: any file fault, and a count under
-// three). A watch the agent let run is a typed `gh pr checks` too and counts.
+// The hint: each pull request a command reads with `gh pr checks` counts once per command under its PR
+// number (`_` for none) in checks-count.js's per-session file, so a loop that reads one PR twice in one
+// Bash call scores 1; the first to reach its third inside 300 s returns the wait line for it (rooted at
+// `root`, the deny line's root), or null (no count: any file fault, and a count under three). A watch the
+// agent let run is a typed `gh pr checks` too and counts. A read of another repository (`otherRepo`)
+// neither counts nor hints: the wait cannot target it.
 function checksHint(reads, session, ctx, root, now) {
   const { countCheck } = require('./checks-count');
   const nowSec = Math.floor(now() / 1000);
+  const counted = new Set();
   let line = null;
   for (const read of reads) {
-    if (read.detail !== 'pr checks') continue;
+    if (read.detail !== 'pr checks' || read.otherRepo) continue;
     const pr = /\/pulls\/(\d+)$/.exec(read.url);
-    const count = countCheck(session, pr ? pr[1] : '_', { env: ctx.env, nowSec });
+    const key = pr ? pr[1] : '_';
+    if (counted.has(key)) continue;
+    counted.add(key);
+    const count = countCheck(session, key, { env: ctx.env, nowSec });
     if (line === null && count !== null && count >= 3) line = waitLine(root, waitTarget(read));
   }
   return line;
+}
+
+// Whether a `pr` word comes before a `checks` word in `text`, in linear time: the first `pr` is found,
+// then `checks` is searched for after it (one regex spanning both rescans to the end from every `pr`).
+function prThenChecks(text) {
+  const at = text.search(/\bpr\b/i);
+  return at !== -1 && /\bchecks\b/i.test(text.slice(at + 2));
 }
 
 // checkGhReadGate(ctx, deps) -> { deny: string } | { notice?: string, context?: string } — pre-tool-use.js's run()
@@ -315,7 +339,9 @@ function checksHint(reads, session, ctx, root, now) {
 // a systemMessage note and `context` (the hint, above) into the allowed call's additionalContext. Each typed read asks the agent once, in order (origin 'typed', fresh false,
 // session the payload's session_id or '' without one, detail the read's command words):
 //   - `refused` with reason `watch` for a watch read (`watch: true`, sent on its ask): the command is denied
-//     with waitLine (the hook's own line naming bin/wait-for.js, the agent's text ignored).
+//     with waitLine (the hook's own line naming bin/wait-for.js, the agent's text ignored). A watch of another
+//     repository (`otherRepo`) is asked as a plain read: the wait cannot target it, so it is never refused
+//     for a watch.
 //   - NO_GATE, NO_ANSWER, `hub`, `go_ahead` with delayMs 0, `refused` with reason `watch` for a read that
 //     is not a watch, another reason or none, an answer isAnswer rejects: the command runs, with no
 //     output. After NO_ANSWER a directReadReport goes to the agent through a detached child the hook
@@ -356,7 +382,7 @@ function checkGhReadGate(ctx, deps = {}) {
     const session = typeof ctx.input.session_id === 'string' ? ctx.input.session_id : '';
     // The hint needs a session and a `pr … checks` in the text; it is given with or without the gate, so a
     // machine with none still hints, and spends nothing extra on any other Bash call.
-    const countsChecks = session !== '' && /\bpr\b[\s\S]*\bchecks\b/i.test(command);
+    const countsChecks = session !== '' && prThenChecks(command);
     const absent = gateAbsent();
     if (absent && !countsChecks) return {};
     const reads = (deps.typedReads || typedReads)(command, { cwd: ctx.cwd, env, platform, homeDir: ctx.homeDir });
@@ -378,8 +404,9 @@ function checkGhReadGate(ctx, deps = {}) {
       // and it and the reads after it run unasked and uncounted. The first read is always asked.
       if (i > 0 && now() - startedAt + askBoundMs > maxHoldMs) break;
       const read = reads[i];
-      const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail, watch: read.watch === true }));
-      if (read.watch === true && agentAsk.isAnswer(answer) && answer.answer === 'refused' && answer.reason === 'watch') {
+      const watch = read.watch === true && !read.otherRepo;
+      const answer = agent.askSync(agentAsk.buildAsk({ url: read.url, api: read.api, origin: 'typed', fresh: false, session, detail: read.detail, watch }));
+      if (watch && agentAsk.isAnswer(answer) && answer.answer === 'refused' && answer.reason === 'watch') {
         return { deny: waitLine(root, waitTarget(read)) };
       }
       if (answer === agentAsk.NO_ANSWER) {

@@ -145,7 +145,7 @@ Both `wait-for.js` calls in each log printed `{"target":"pid","state":"alive","c
 
 The orchestrating session ran in a harness whose shell refuses `run_in_background`, so the interactive row was measured in a separate interactive session started without that harness and typed into through a pseudo-terminal. An earlier interactive attempt is not counted: its watched process exited on its own timer after 89 s, before the 180 s mark.
 
-**What this allows.** `wait-for.js ci --pr <n> --until-deadline` (and `ci --run <id> --until-deadline`) is started as one background Bash call in a top-level session and in a Task-dispatched subagent. A caller that cannot start a background call omits the flag, calls in the foreground, and re-issues while the call exits 3 with `"bound":"call"`.
+**What this allows.** `wait-for.js ci --pr <n> --until-deadline` (and `ci --run <id> --until-deadline`) is started as one background Bash call in a top-level session and in a subagent of an interactive session, the two seats measured above. A dispatched agent follows the Subagent Contract's foreground rule (`plugin/skills/_shared/subagent-dispatch-core.md`) and does not start one. A caller that cannot start a background call omits the flag, calls in the foreground, and re-issues while the call exits 3 with `"bound":"call"`.
 
 ## Depended on by
 

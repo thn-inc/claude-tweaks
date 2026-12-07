@@ -272,6 +272,27 @@ test('AC16.3: the win32 reach line accepts reached, refused (…) and not measur
   }
 });
 
+test('a gh pr checks or gh run watch whose repository -R, --repo or a GH_REPO= prefix names is marked otherRepo; the session env\'s GH_REPO is not', () => {
+  const O = 'https://api.github.com/repos/other/thing';
+  for (const [command, url, detail, watch] of [
+    ['gh pr checks 5 -R other/thing --watch', `${O}/pulls/5`, 'pr checks', true],
+    ['gh pr checks 5 --repo other/thing', `${O}/pulls/5`, 'pr checks'],
+    ['gh pr checks 5 --repo=other/thing --watch', `${O}/pulls/5`, 'pr checks', true],
+    ['gh run watch 77 -R other/thing', `${O}/actions/runs/77`, 'run watch', true],
+    ['GH_REPO=other/thing gh pr checks 5 --watch', `${O}/pulls/5`, 'pr checks', true],
+  ]) {
+    const api = detail === 'run watch' ? 'rest' : 'graphql';
+    assert.deepEqual(reads(command), [{ url, api, detail, ...(watch ? { watch: true } : {}), otherRepo: true }], command);
+  }
+  // Only the reads the wait stands in for are marked.
+  assert.deepEqual(reads('gh pr view 5 -R other/thing'), [{ url: 'https://api.github.com/repos/other/thing/pulls/5', api: 'graphql', detail: 'pr view' }]);
+  // GH_REPO in the hook env is the session's, which bin/wait-for.js reads too; a prefix repeating it changes nothing.
+  const env = baseEnv({ GH_REPO: 'other/thing' });
+  for (const command of ['gh pr checks 5 --watch', 'GH_REPO=other/thing gh pr checks 5 --watch']) {
+    assert.deepEqual(reads(command, { env }), [{ url: 'https://api.github.com/repos/other/thing/pulls/5', api: 'graphql', detail: 'pr checks', watch: true }], command);
+  }
+});
+
 // ---- checkGhReadGate ----
 
 const wire = wireFixture();
@@ -395,6 +416,15 @@ test('the deny and hint lines fall back to the env\'s CLAUDE_PLUGIN_ROOT when de
 test('the deny line uses deps.pluginRoot', () => {
   const { deps } = gateDeps(fakeAgent([wire.readAnswerWatchRefused]), { pluginRoot: '/p/root' });
   assert.deepEqual(checkGhReadGate(gateCtx('gh pr checks 5 --watch'), deps), { deny: LINE('ci --pr 5', '/p/root') });
+});
+
+test('a watch of another repository (-R, --repo, a GH_REPO= prefix) is asked as a plain read and never denied with the wait line', () => {
+  for (const command of ['gh pr checks 5 -R other/thing --watch', 'gh pr checks 5 --repo other/thing --watch', 'gh run watch 77 --repo=other/thing', 'GH_REPO=other/thing gh pr checks 5 --watch']) {
+    const agent = fakeAgent([wire.readAnswerWatchRefused]);
+    assert.deepEqual(checkGhReadGate(gateCtx(command), gateDeps(agent).deps), {}, command);
+    assert.equal(agent.asks.length, 1, command);
+    assert.equal('watch' in agent.asks[0], false, command);
+  }
 });
 
 test('AC15.3: an agent whose askSync throws allows the command', () => {
@@ -719,14 +749,40 @@ test('AC13.1 with no gate on the machine: the third gh pr checks still hints, an
   assert.equal(seen.typedReads, 3);
 });
 
-test('two gh pr checks 5 in one command count twice', () => {
-  const { env } = hintEnv();
-  const out = hintRun(env, ['gh pr checks 5 && gh pr checks 5', 'gh pr checks 5']);
-  assert.deepEqual(out, [{}, { context: LINE('ci --pr 5') }]);
-  // Three in one command reach the hint on that call, and the count includes all three.
-  const { env: env2, file } = hintEnv();
-  assert.deepEqual(hintRun(env2, ['gh pr checks 5 && gh pr checks 5 && gh pr checks 5']), [{ context: LINE('ci --pr 5') }]);
+test('one command reading a PR with gh pr checks more than once counts once for it', () => {
+  const { env, file } = hintEnv();
+  // A merge-gate loop that reads PR 5 twice per call scores 1 a call, so one earlier read does not hint it.
+  const out = hintRun(env, ['gh pr checks 5', 'gh pr checks 5 && gh pr checks 5 --json state', 'gh pr checks 5 || gh pr checks 5 && gh pr checks 5']);
+  assert.deepEqual(out, [{}, {}, { context: LINE('ci --pr 5') }]);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['5'].length, 3);
+  // Two PRs in one command each count once.
+  const { env: env2, file: file2 } = hintEnv();
+  hintRun(env2, ['gh pr checks 5 && gh pr checks 6 && gh pr checks 5']);
+  // hintRun's clock moves 10 s before its first call: nowSec is 1010.
+  assert.deepEqual(JSON.parse(fs.readFileSync(file2, 'utf8')), { 5: [1010], 6: [1010] });
+});
+
+test('gh pr checks of another repository (-R, --repo, a GH_REPO= prefix) neither counts nor hints', () => {
+  for (const command of ['gh pr checks 5 -R other/thing', 'gh pr checks 5 --repo other/thing', 'gh pr checks 5 --repo=other/thing', 'GH_REPO=other/thing gh pr checks 5']) {
+    for (const gateAbsent of [() => true, () => false]) {
+      const { dir, env } = hintEnv();
+      assert.deepEqual(hintRun(env, [command, command, command], { gateAbsent }), [{}, {}, {}], command);
+      assert.deepEqual(fs.readdirSync(dir), [], command);
+    }
+  }
+});
+
+test('the hint\'s text test is linear: a long run of pr words with no checks skips the list, and order still decides', () => {
+  const { env } = hintEnv();
+  const seen = { typedReads: 0 };
+  const counting = { gateAbsent: () => true, typedReads: (...a) => { seen.typedReads += 1; return typedReads(...a); } };
+  // About 2 s on the spanning regex this replaced; with no gate and no checks word after a pr word, the list is never read.
+  assert.deepEqual(hintRun(env, ['echo ' + 'pr '.repeat(40000), 'echo checks; gh pr view 5', 'echo prchecks pr-x'], counting), [{}, {}, {}]);
+  assert.equal(seen.typedReads, 0);
+  // A checks after the first pr, in any case and past other words, still reads the list (each holds a gh
+  // word, which the earlier gh prefilter needs).
+  hintRun(env, ['gh --version; echo PR; echo Checks', 'gh --version; echo pr ' + 'pr '.repeat(1000) + 'checks'], counting);
+  assert.equal(seen.typedReads, 2);
 });
 
 test('a gh pr checks naming no number counts under one shared key and hints with the placeholder', () => {

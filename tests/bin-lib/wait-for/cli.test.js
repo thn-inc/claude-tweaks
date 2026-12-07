@@ -463,7 +463,7 @@ test('AC3.1: pid with no change exits 3 at the call bound', async (t) => {
   assert.equal(calls, 101);
 });
 
-test('AC3.1: ci with no change sleeps ceil(100/30) times, the last cut to the time left', async (t) => {
+test('AC3.1: ci --pr with no change reads three times at the 60 s GitHub cadence, the last sleep cut to the time left', async (t) => {
   const dir = tmp(t);
   const c = clock(T);
   const { runner, queries } = scripted(new Array(10).fill({ state: 'pending' }));
@@ -1036,6 +1036,38 @@ test('AC7.2: pending with one check entry never ends no-checks', async (t) => {
   }
 });
 
+// A push inside an open window: the no-checks clock restarts on the first read of the new head, so a call that
+// joins the window more than 360 s after its first read does not end no-checks on the new commit at once.
+test('a new head inside a window restarts the no-checks clock and makes the next read fresh', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const env = envOf(c);
+  const B = 'b'.repeat(40);
+  const noChecks = { state: 'pending', failing: [], pending: [], headRunCount: 0, checkCounts: { total: 0, finished: 0, running: 0 }, headRefOid: B, source: GH };
+  const r1 = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner: scripted(new Array(10).fill(env({ source: GH }))).runner, cwd: () => dir } });
+  assert.equal(r1.code, 3, r1.stderr);
+  assert.equal(r1.out.bound, 'call');
+  c.advance(320 * 1000);
+  const seenB = c.now();
+  const two = scripted(new Array(10).fill(env(noChecks)));
+  const r2 = await callWith(['ci', '--pr', '7', '--max-seconds', '100'], { c, dir, deps: { runner: two.runner, cwd: () => dir } });
+  assert.equal(r2.code, 3, r2.stderr);
+  assert.equal(r2.out.window, 1, 'call 2 joined the open window');
+  assert.equal(r2.out.bound, 'call');
+  assert.equal(r2.out.ending, undefined, 'the first read of a new head does not end no-checks');
+  assert.deepEqual(two.queries, [{ pr: 7 }, { pr: 7, fresh: true }, { pr: 7 }]);
+  const firsts = readWaits(SID, { tmpDir: dir }).filter((w) => w.kind === 'first-read');
+  assert.deepEqual(firsts.map((w) => [w.at, w.head]), [[T / 1000, H], [seenB / 1000, B]]);
+
+  const three = scripted(new Array(20).fill(env(noChecks)));
+  const r3 = await callWith(['ci', '--pr', '7', '--until-deadline'], { c, dir, deps: { runner: three.runner, cwd: () => dir } });
+  assert.equal(r3.code, 0, r3.stderr);
+  assert.equal(r3.out.ending, 'no-checks');
+  const since = c.now() - seenB;
+  assert.ok(since >= 360000 && since < 420000, `ended ${since / 1000}s after head B was first read`);
+  for (const q of three.queries) assert.deepEqual(q, { pr: 7 }, 'an unchanged head reads without fresh');
+});
+
 test('AC8.1: a read-refused envelope ends budget-low: exit 3, bound budget, resetAt and the line', async (t) => {
   const refused = wireFixture().readAnswerRefused;
   const dir = tmp(t);
@@ -1254,9 +1286,11 @@ test('a call joins only a window of its own target: a pid window under the same 
 
 const FORM = [
   '                       Measured safe as a background Bash call in a top-level session and in a',
-  '                       Task-dispatched subagent: it runs past 180 s and wakes the caller once when it',
-  '                       exits (docs/reference/blocking-wait-probe.md). A caller that cannot start a',
-  '                       background call omits the flag and re-issues on bound "call".',
+  '                       subagent of an interactive session: it runs past 180 s and wakes the caller',
+  '                       once when it exits (docs/reference/blocking-wait-probe.md). A dispatched agent',
+  '                       follows the Subagent Contract\'s foreground rule instead',
+  '                       (plugin/skills/_shared/subagent-dispatch-core.md) and omits the flag. A caller',
+  '                       that cannot start a background call omits the flag and re-issues on bound "call".',
 ].join('\n');
 
 function pendingThenGreen(c) {

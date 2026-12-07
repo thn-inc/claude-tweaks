@@ -72,9 +72,9 @@ const { resolveTarget, formatEntry, appendEntry } = require('./lib/log-decision/
 const { readRunStateWithParent } = require('./lib/hooks/context');
 const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
 const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification');
-const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
+const { readReadyRun, readyWaitSet, isRefusal, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
 const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
-const { conditionalGetter, REFUSED_CODE } = require('./lib/gh-cache/conditional-get');
+const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
 const { recordingGetter, answerSource, GITHUB_SOURCE } = require('./lib/pr-checks/source');
 const { readPullRest, readRollupRest, readHeadRunsRest } = require('./lib/gh-cache/pr-state');
 
@@ -221,8 +221,7 @@ function report(deps, body, audit = null) {
   return 0;
 }
 
-// A refusal (the machine's read gate said no) is its own state, carrying the gate's text and reset time.
-const isRefusal = (e) => Boolean(e) && e.code === REFUSED_CODE;
+// A refusal (isRefusal: the machine's read gate said no) is its own state, carrying the gate's text and reset time.
 const refusedBody = (pr, localHead, e) => ({ state: 'read-refused', pr, localHead, reason: errText(e), resetAt: (e && e.resetAt) ?? null });
 
 // The PR read: pulls/{n}, then the check rollup at its head (check-runs + commit
@@ -269,9 +268,11 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
     }
     // The ready-run read (#5153) is a corroborating read like the runs read: a
     // failure of it can only demote a non-red verdict, never soften a red one.
+    // requirementFirst: local workflows with nothing to wait on skip its uncached
+    // GraphQL timeline read, which would otherwise run on every poll (#6729).
     if (!runsFailure) {
       try {
-        const r = deps.readyRun({ pr: n, sha: headRefOid, root: repoRoot });
+        const r = deps.readyRun({ pr: n, sha: headRefOid, root: repoRoot, requirementFirst: true });
         if (!r || typeof r !== 'object') readyFailure = 'ready-run read failed: no result';
         else if (r.reason) {
           readyFailure = `ready-run read failed: ${r.reason}`;

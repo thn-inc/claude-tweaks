@@ -16,6 +16,14 @@
 //      readyRequirement (merge-verification.js) names a workflow to wait on.
 // readyRunState then classifies with classify.js's readyRunVerdict.
 //
+// `requirementFirst` (bin/pr-checks.js, polled every 10 s by the CI wait) reads the local workflow
+// files before the timeline: when they are readable and show no requirement, it returns no requirement
+// without the GraphQL read, which the conditional cache cannot answer and so costs rate limit on every
+// poll. pr-checks.js uses the read only when a readySince and a workflow to wait on are both present,
+// so its verdict is the same either way. Local files that are unreadable, or that name a workflow to
+// wait on, leave the order above unchanged. The merge gate (bin/ready-run.js) does not pass it: its
+// envelope reports readySince even when nothing is awaited.
+//
 // Fail closed: a read failure is `read-failed` with a named reason, never
 // `not-applicable`. A REST read the machine's read gate refused (REFUSED_CODE) also
 // carries the error as `refusal` beside the reason, so bin/pr-checks.js can report
@@ -35,6 +43,7 @@ const { ghOptions, ghAvailable } = require('../repo-resolve');
 const sharedPrimitives = require('../shared-primitives');
 const { conditionalGetter, REFUSED_CODE } = require('../gh-cache/conditional-get');
 
+// A refusal (the machine's read gate said no), never a failed read. bin/pr-checks.js shares it.
 const isRefusal = (e) => Boolean(e) && e.code === REFUSED_CODE;
 
 const STATES = Object.freeze(['not-applicable', 'met', 'awaiting', 'red', 'draft-skip-without-ready-trigger', 'read-failed']);
@@ -167,7 +176,7 @@ function readReadyEvent(deps, target, pr) {
   return at;
 }
 
-function readReadyRun(deps, { pr, sha } = {}) {
+function readReadyRun(deps, { pr, sha, requirementFirst = false } = {}) {
   if (!Number.isInteger(pr) || pr <= 0 || typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) {
     return { reason: `invalid arguments: pr must be a positive integer and sha a 40-hex commit (got pr ${JSON.stringify(pr)}, sha ${JSON.stringify(sha)})` };
   }
@@ -187,12 +196,30 @@ function readReadyRun(deps, { pr, sha } = {}) {
   const cache = deps.ghCache || conditionalGetter({ repo: `${target.host}/${target.owner}/${target.repo}`, agent: deps.agent });
   const get = (apiPath) => cache.get(apiPath, deps.gh);
 
+  // The local read is made once: a requirementFirst read's answer, or its error, is reused below.
+  let local = null;
+  const localWorkflows = () => {
+    if (local === null) {
+      try { local = { workflows: readLocalWorkflows(deps, sha) }; } catch (e) { local = { error: e }; }
+    }
+    if (local.error) throw local.error;
+    return local.workflows;
+  };
+  if (requirementFirst) {
+    try {
+      const workflows = localWorkflows();
+      if (noRequirement(readyRequirement(workflows))) return { readySince: null, workflows, headRuns: [] };
+    } catch {
+      // local objects unreadable: the timeline read decides, as without requirementFirst
+    }
+  }
+
   const event = readReadyEvent(deps, target, pr);
   if (event === null) return { readySince: null, workflows: [], headRuns: [] };
   if (typeof event === 'object') {
     // A failed timeline read: local objects alone may show no rule can apply.
     try {
-      const workflows = readLocalWorkflows(deps, sha);
+      const workflows = localWorkflows();
       if (noRequirement(readyRequirement(workflows))) return { readySince: null, workflows, headRuns: [] };
     } catch {
       // local objects unreadable too: nothing shows the rule cannot apply — falls to read-failed
@@ -203,7 +230,7 @@ function readReadyRun(deps, { pr, sha } = {}) {
 
   let workflows;
   try {
-    workflows = readLocalWorkflows(deps, sha);
+    workflows = localWorkflows();
   } catch (localErr) {
     // Typically `ls-tree` exit 128: the head is not in the local object store. Ask GitHub at the ref.
     try {
@@ -272,4 +299,4 @@ function resolveReadyRun(deps, { pr, sha } = {}) {
   return read.reason ? readFailed(read.reason) : readyRunState(read);
 }
 
-module.exports = { STATES, READY_EVENT_QUERY, defaultDeps, readReadyRun, readyRunState, resolveReadyRun, readFailed, readyWaitSet };
+module.exports = { STATES, READY_EVENT_QUERY, defaultDeps, isRefusal, readReadyRun, readyRunState, resolveReadyRun, readFailed, readyWaitSet };

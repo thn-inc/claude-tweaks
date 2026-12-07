@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
-const { splitRepo, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { READ_KINDS, splitRepo, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
 const { mapIssue, readIssueRest } = require('../../../plugin/bin/lib/gh-cache/issue-state');
 const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
 
@@ -166,8 +166,12 @@ function pagedRollupRunner({ checkRuns = 0, statuses = 0, bend = (page, kind, bo
 
 test('a two-page check-runs answer yields the full rollup, each page read through the getter as its own path', () => {
   const p = pagedRollupRunner({ checkRuns: 150, statuses: 2 });
-  const rollup = readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha });
+  const tags = [];
+  const tagging = { get: (apiPath, run, opts) => { tags.push(opts && opts.read); return run(['api', apiPath]); } };
+  const rollup = readRollupRest({ getter: tagging, run: p.run, sha: p.sha });
   assert.equal(rollup.length, 152);
+  // #6729: page 2 carries page 1's tag, so a recorded page 2 counts as a check-runs read.
+  assert.deepEqual(tags, [{ kind: READ_KINDS.CHECK_RUNS, sha: p.sha }, { kind: READ_KINDS.CHECK_RUNS, sha: p.sha }, { kind: READ_KINDS.STATUSES, sha: p.sha }]);
   assert.deepEqual(rollup.filter((e) => e.__typename === 'CheckRun').map((e) => e.name), Array.from({ length: 150 }, (_, i) => `job ${i}`));
   assert.deepEqual(p.calls.map((a) => a[1].replace(/^.*\/commits\/d{40}\//, '')), ['check-runs?per_page=100', 'check-runs?per_page=100&page=2', 'status?per_page=100']);
 });
@@ -319,8 +323,8 @@ test('a pull answer with no state string throws, never reads as a state', () => 
   }
 });
 
-// #6727: `fresh` rides on the pull read only; the rollup and runs reads pass no third argument.
-test('readPullRest forwards fresh (false by default) to the getter, and the other readers pass none', () => {
+// #6727: `fresh` rides on the pull read only. #6729: every read carries its `read` tag (kind, and pr or sha).
+test('readPullRest forwards fresh (false by default) to the getter, and every reader tags its read with its kind', () => {
   const f = FIXTURES.finished;
   const seen = [];
   const getter = { get: (apiPath, run, ...rest) => { seen.push({ apiPath, rest }); return run(['api', apiPath]); } };
@@ -329,6 +333,12 @@ test('readPullRest forwards fresh (false by default) to the getter, and the othe
   readPullRest({ getter, run, pr: f.pr, fresh: true });
   readRollupRest({ getter, run, sha: f.head });
   readHeadRunsRest({ getter, run, sha: f.head });
-  assert.deepEqual(seen.slice(0, 2).map((s) => s.rest), [[{ fresh: false }], [{ fresh: true }]]);
-  assert.ok(seen.slice(2).every((s) => s.rest.length === 0), 'rollup and runs reads pass no options');
+  const pull = { kind: READ_KINDS.PULL, pr: f.pr };
+  assert.deepEqual(seen.slice(0, 2).map((s) => s.rest), [[{ fresh: false, read: pull }], [{ fresh: true, read: pull }]]);
+  const byKind = (kind) => seen.slice(2).filter((s) => s.rest[0] && s.rest[0].read.kind === kind);
+  for (const kind of [READ_KINDS.CHECK_RUNS, READ_KINDS.STATUSES, READ_KINDS.WORKFLOW_RUNS]) {
+    assert.ok(byKind(kind).length >= 1, kind);
+    assert.ok(byKind(kind).every((s) => s.rest.length === 1 && s.rest[0].read.sha === f.head && !('fresh' in s.rest[0])), kind);
+  }
+  assert.equal(byKind(READ_KINDS.CHECK_RUNS).length + byKind(READ_KINDS.STATUSES).length + byKind(READ_KINDS.WORKFLOW_RUNS).length, seen.length - 2, 'no untagged read');
 });
