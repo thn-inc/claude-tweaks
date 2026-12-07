@@ -43,6 +43,7 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { isSmallRoute } = require('./small-route');
 const oldCheck = require('./old-check');
 const check = require('./check');
+const word = require('./word');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { pathScrubber } = require('./item-state');
@@ -396,6 +397,13 @@ async function runLoop(args, deps, engine) {
     // Whether a test command can read the engine's token, tried once for this process. Unless the sandbox denies it, the loop
     // takes nothing: one setup wait, then it idles as the paused loop does (a signal, a new plugin version).
     // A signal during the try is noted and answered once the try has settled, so the folder it made is cleaned up first.
+    // The engine's word (#6807), said at the top of every pass: the first of this process is `first`, the rest wait for a quiet minute.
+    let saidFirst = false;
+    const say = () => {
+      const first = !saidFirst;
+      saidFirst = true;
+      word.sayWord({ dir, now: deps.now, account, first });
+    };
     let triedBy = null;
     const offTry = deps.onSignal ? deps.onSignal((name) => { triedBy = name; }) : () => {};
     let tried;
@@ -414,6 +422,7 @@ async function runLoop(args, deps, engine) {
       });
       out(`waiting (setup): ${TOKEN_READ_WAIT_TEXT}`);
       for (;;) {
+        say();
         if (halt()) return exit();
         const by = await nap();
         if (by) return engine.SIGNAL_CODES[by] || 130;
@@ -422,6 +431,7 @@ async function runLoop(args, deps, engine) {
     // closes a token-read wait an earlier engine start left open, now that the read is denied
     events.endWait({ dir, scope: TOKEN_READ_SCOPE, now: deps.now, account });
     for (;;) {
+      say();
       const paused = pause.readPause(dir);
       if (paused) {
         if (pauseKey(paused) !== pauseSaid) {
