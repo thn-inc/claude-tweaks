@@ -1192,3 +1192,37 @@ test('a question found posted by its marker (restart) still writes the block, bu
   assert.deepStrictEqual(q.why, []);
   assert.strictEqual(helds(w)[0].text, questions(w)[0].body);
 });
+
+// ---- the note limit, on the Accept question (#6808) ----
+
+// The four notes the limit is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and the same two
+// with astral characters (a smile is two units) so a count of characters instead of units would fail.
+const LIMIT_NOTES = {
+  atLimit: 'a'.repeat(NOTE_MAX),
+  astralAtLimit: '\u{1F600}'.repeat(NOTE_MAX / 2),
+  overLimit: 'a'.repeat(NOTE_MAX + 1),
+  astralOverLimit: 'a'.repeat(NOTE_MAX - 1) + '\u{1F600}',
+};
+const NOTE_REFUSAL = `Your note is ${(NOTE_MAX + 1).toLocaleString('en-US')} characters; a worker is handed at most ${NOTE_MAX.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`;
+
+test('AC11.2: a change note over the limit on the Accept question is refused in one reply and changes nothing; at the limit it is carried out', async (t) => {
+  for (const name of ['overLimit', 'astralOverLimit']) {
+    const { w } = await askedChange(t);
+    const question = w.cp().question;
+    const events = w.events().length;
+    answer(w, `/answer change ${LIMIT_NOTES[name]}`);
+    assert.strictEqual((await runOn(w)).end, 'held', name);
+    assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), [NOTE_REFUSAL], name);
+    assert.deepStrictEqual(w.cp().question, question, `${name}: the question is unchanged`);
+    assert.strictEqual(decideds(w).length, 0, `${name}: no decided event`);
+    assert.strictEqual(w.events().length, events, `${name}: no event`);
+    assert.ok(!w.writes.some(isReopen), `${name}: no reopen`);
+  }
+  for (const name of ['atLimit', 'astralAtLimit']) {
+    const { w } = await askedChange(t);
+    answer(w, `/answer change ${LIMIT_NOTES[name]}`);
+    assert.strictEqual((await runOn(w)).end, 'at-build', name);
+    assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['change'], name);
+    assert.strictEqual(checkpoint.readMaterial(w.itemDir).note, LIMIT_NOTES[name], name);
+  }
+});

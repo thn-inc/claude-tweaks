@@ -521,3 +521,41 @@ test('a late /answer accept or take-out on a hold question that was answered is 
   assert.deepStrictEqual(replies(w), [ALREADY, ALREADY]);
   assert.strictEqual(w.cp().lastAnswer, last);
 });
+
+// ---- the note limit, on a held question (#6808) ----
+
+// The four notes the limit is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and the same two
+// with astral characters (a smile is two units) so a count of characters instead of units would fail.
+const NOTES = {
+  atLimit: 'a'.repeat(NOTE_MAX),
+  overLimit: 'a'.repeat(NOTE_MAX + 1),
+  astralAtLimit: '\u{1F600}'.repeat(NOTE_MAX / 2),
+  astralOverLimit: 'a'.repeat(NOTE_MAX - 1) + '\u{1F600}',
+};
+const REFUSED_NOTE = (n) => `That answer cannot be used: the note is ${n} characters; the limit is ${NOTE_MAX}. This question takes: /answer merge, /answer change <note>, /answer stop.`;
+const toBuild = (s, cp) => (require(path.join(LIB, 'engine', 'checkpoint')).phaseOf(cp) === 'implement' && !cp.question ? { end: 'at-build' } : null);
+
+test('AC11.1: a change note over the limit on a held question is refused in one reply and changes nothing; at the limit it is carried out', async (t) => {
+  for (const [name, n] of [['overLimit', NOTE_MAX + 1], ['astralOverLimit', NOTE_MAX + 1]]) {
+    const w = await held(t);
+    const { question } = w.cp();
+    comment(w, `/answer change ${NOTES[name]}`);
+    const events = w.events().length;
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], name);
+    assert.deepStrictEqual(replies(w), [REFUSED_NOTE(n)], name);
+    assert.strictEqual(w.events().length, events, `${name}: no event`);
+    unchanged(w, question.id);
+    await go(w);
+    assert.strictEqual(replies(w).length, 1, `${name}: no second reply`);
+  }
+  for (const name of ['atLimit', 'astralAtLimit']) {
+    const w = await held(t);
+    comment(w, `/answer change ${NOTES[name]}`);
+    const r = await go(w, { deps: { beforeStep: toBuild } });
+    assert.strictEqual(r.end, 'at-build', `${name}: ${JSON.stringify(r)}`);
+    assert.deepStrictEqual(kinds(w, 'decided').map((e) => e.decision), ['change'], name);
+    assert.deepStrictEqual(replies(w), ['Carried out: /answer change.'], name);
+    assert.strictEqual(require(path.join(LIB, 'engine', 'checkpoint')).readMaterial(w.itemDir).note, NOTES[name], name);
+  }
+});
