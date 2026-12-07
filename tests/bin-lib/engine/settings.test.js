@@ -175,8 +175,9 @@ test('a failed read of the issue list is { ok: false, why }', () => {
 
 test('AC6.2: newest means the highest comment id, whatever order the list is in', () => {
   const w = world({ comments: [c(5, '/set priority-first on'), c(2, '/set priority-first off')] });
-  assert.strictEqual(readSettings(w, SLUG).values['priority-first'], true);
-  assert.strictEqual(readSettings(w, SLUG).from['priority-first'], 5); // ordering comes from pulls.comments
+  const r = readSettings(w, SLUG); // ordering comes from pulls.comments
+  assert.strictEqual(r.values['priority-first'], true);
+  assert.strictEqual(r.from['priority-first'], 5);
 });
 
 test('AC6.3: each comment is judged in the contract\'s order', () => {
