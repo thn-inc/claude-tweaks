@@ -307,6 +307,7 @@ const FIELD_TYPES = Object.freeze({
     mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
     setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
     version: ['string'], knows: ['array'], question: ['object'],
+    openUntil: ['string'], openTo: ['array'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],

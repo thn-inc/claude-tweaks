@@ -93,6 +93,43 @@ async function takeOutAt(t, step, opts = {}) {
   return { w, pr: [...w.pulls.values()].find((p) => p.head === 'revert/7-1'), takeOut: w.cp().takeOut };
 }
 
+// The window after an acceptance (#6810): the question asked, `/answer accept` carried out, the writes so far forgotten.
+// `changed` is the item's count of changes after its merge, `by` who the acceptance's decided event says gave it.
+async function accepted(t, { changed = 0, by = 'maintainer' } = {}) {
+  const got = await asked(t);
+  if (changed) writeCp(got.w, { changedAfterMerge: changed });
+  answer(got.w, '/answer accept');
+  await run(got.w);
+  assert.strictEqual(got.w.cp().verdict, 'accept');
+  if (by !== 'maintainer') {
+    const file = path.join(got.w.dir, 'events.jsonl');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    for (const e of lines) if (e.kind === 'decided' && e.decision === 'accept') e.by = by;
+    fs.writeFileSync(file, `${lines.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  }
+  got.w.writes.length = 0;
+  got.w.pushes.length = 0;
+  return got;
+}
+const untilOf = (w) => Date.parse(w.cp().afterAccept.until);
+// Every checkpoint write after this call, as the checkpoint on disk and the issue's labels at that moment, oldest first
+// (the first entry is the state now).
+function watchCp(t, w) {
+  const snaps = [{ cp: w.cp(), labels: [...w.issues.get(7).labels] }];
+  for (const name of ['move', 'writeCheckpoint']) {
+    const real = checkpoint[name];
+    t.mock.method(checkpoint, name, (...args) => {
+      const labels = [...w.issues.get(7).labels];
+      const out = real(...args);
+      snaps.push({ cp: w.cp(), labels });
+      return out;
+    });
+  }
+  return snaps;
+}
+// The snapshots where `pred(cp)` turned true: the writes that made it so.
+const turned = (snaps, pred) => snaps.filter((x, i) => pred(x.cp) && (i === 0 || !pred(snaps[i - 1].cp)));
+
 // The four notes the note limit (#6808) is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and
 // the same two with astral characters (a smile is two units) so a count of characters instead of units would fail.
 const { NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
@@ -104,8 +141,28 @@ const LIMIT_NOTES = {
 };
 const NOTE_REFUSAL = `Your note is ${(NOTE_MAX + 1).toLocaleString('en-US')} characters; a worker is handed at most ${NOTE_MAX.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`;
 
+// Shared by accept.test.js and accept-window.test.js.
+const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
+// what a pass that ends with the item accepted returns
+const ACCEPTED_END = Object.freeze({ end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+const AFTER = '2026-12-17T10:00:00Z';
+const sentBacks = (w) => w.events().filter((e) => e.kind === 'sent-back');
+// A GitHub whose api throws once, right after the first write `when` matches has gone through: a kill there.
+function killedAfter(w, when) {
+  const state = { kills: 0 };
+  const api = (args, call) => {
+    const before = w.writes.length;
+    const r = w.github.api(args, call);
+    if (state.kills === 0 && w.writes.slice(before).some(when)) { state.kills++; throw new Error('killed here'); }
+    return r;
+  };
+  return { github: { ...w.github, api }, state };
+}
+const isReplyPost = (text) => (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && String(x.fields.body || '').startsWith(text);
+
 module.exports = {
-  LIMIT_NOTES, NOTE_REFUSAL,
+  questions, ACCEPTED_END, AFTER, sentBacks, killedAfter, isReplyPost,
+  accepted, untilOf, watchCp, turned, LIMIT_NOTES, NOTE_REFUSAL,
   edit, atAccept, writeCp, run, answer, toAccept, asked,
   PR, MARK, helds, decideds, replies, SUPERSEDED, toBuild, runOn, isClaimWrite, isReopen, isRevertDelete,
   runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt,

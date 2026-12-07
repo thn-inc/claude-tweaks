@@ -12,11 +12,11 @@ const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
+const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { runWith, cardText } = require('./engine-world');
 
-const { PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked, LIMIT_NOTES, NOTE_REFUSAL } = require('./accept-fixture');
-const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
+const { questions, ACCEPTED_END, AFTER, sentBacks, killedAfter, isReplyPost, accepted, untilOf, watchCp, turned, PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked, LIMIT_NOTES, NOTE_REFUSAL } = require('./accept-fixture');
 
 const ANSWER_BLOCK = [
   'Your verdict, as the first line of a comment on this issue:',
@@ -235,7 +235,6 @@ test('a waiting pass writes nothing; a removed accept:pending is put back once',
 // ---- the verdict: accept, and v6's own labels ----
 
 const ASKED_AT = '2026-12-17T09:00:00Z'; // the world's createdAt of a comment it was given none for, the question's too
-const AFTER = '2026-12-17T10:00:00Z';
 const BEFORE = '2026-12-16T10:00:00Z';
 // A label put on by someone: on the issue, and its `labeled` row on the issue's timeline.
 const labelled = (w, name, { login = 'boss', type = 'User', at = AFTER } = {}) => {
@@ -251,16 +250,17 @@ test('AC2.1: accept sets accept:approved, replies one line and writes decided ac
   answer(w, '/answer accept');
   w.lines.length = 0;
   const r = await run(w);
-  assert.deepStrictEqual(r, { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(r, ACCEPTED_END);
   assert.deepStrictEqual(labelWrites(w, from), [['POST', LABELS.ACCEPT_APPROVED], ['DELETE', LABELS.ACCEPT_PENDING]]);
   assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
   const d = decideds(w);
   assert.strictEqual(d.length, 1);
   assert.deepStrictEqual([d[0].station, d[0].step, d[0].decision, d[0].by], ['accept', 'ask', 'accept', 'maintainer']);
-  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the item folder is gone');
+  assert.strictEqual(fs.existsSync(w.workDir), false, 'the working copy is gone');
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the checkpoint stays for the window');
   assert.ok(w.lines.includes('#7  accept               accepted: the item is done'), w.lines.join('\n'));
-  // a later run: no item on the machine, and nothing of Accept is done again
+  // a later run: the checkpoint stays for the window, and nothing of Accept is done again
   const comments = w.comments.length;
   const labels = w.labels.length;
   await runWith(w, runItem, {});
@@ -345,11 +345,12 @@ test('AC7.1: accept:approved put on by an admin is taken as accept', async (t) =
   const { w } = await asked(t);
   const from = w.labels.length;
   labelled(w, LABELS.ACCEPT_APPROVED);
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(labelWrites(w, from), [['DELETE', LABELS.ACCEPT_PENDING]], 'no accept:approved put on by the engine');
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['accept:approved was put on by an account with admin rights: taken as /answer accept. #7 is done.']);
   assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision, e.by]), [['accept', 'ask', 'accept', 'maintainer']]);
-  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(fs.existsSync(w.workDir), false);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')));
 });
 
 test('accept:approved swapped in for accept:pending by an admin is read before accept:pending would be put back', async (t) => {
@@ -426,26 +427,137 @@ test('an /answer is read before the labels', async (t) => {
   assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['accept']);
 });
 
-test('a kill after the verdict\'s move removes the folder on the next run with no second event or reply', async (t) => {
+const DAY = 24 * 60 * 60 * 1000;
+const windowOf = (w) => ({ until: new Date(w.now + 7 * DAY).toISOString() });
+const withSpy = (t, fn) => t.mock.method(workspace, 'removeCopy', fn);
+
+test('AC5.1: /answer accept writes verdict accept and the window, seven days from now, offering Change and Take out', async (t) => {
   const { w } = await asked(t);
+  answer(w, '/answer accept');
+  await run(w);
+  const cp = w.cp();
+  assert.strictEqual(cp.verdict, 'accept');
+  assert.deepStrictEqual(cp.afterAccept, { until: windowOf(w).until, offers: ['change', 'take-out'] });
+  assert.strictEqual(cp.question, null);
+});
+
+test('AC5.2: an item changed once offers only Take out in the window', async (t) => {
+  const { w } = await asked(t);
+  writeCp(w, { changedAfterMerge: 1 });
+  answer(w, '/answer accept');
+  await run(w);
+  assert.deepStrictEqual(w.cp().afterAccept.offers, ['take-out']);
+});
+
+test('AC14.3: at changedAfterMerge 2 an accept opens a window offering only Take out', async (t) => {
+  const { w } = await asked(t);
+  writeCp(w, { changedAfterMerge: 2 });
+  answer(w, '/answer accept');
+  await run(w);
+  assert.deepStrictEqual(w.cp().afterAccept.offers, ['take-out']);
+});
+
+test('AC5.3: the decided event carries openUntil and openTo equal to the window', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  await run(w);
+  const [d] = decideds(w);
+  assert.strictEqual(d.openUntil, w.cp().afterAccept.until);
+  assert.deepStrictEqual(d.openTo, w.cp().afterAccept.offers);
+});
+
+test('AC5.4: the working copy is gone, the checkpoint stays, the reply is the accepted line and the turn ends accepted', async (t) => {
+  const { w } = await asked(t);
+  fs.mkdirSync(w.workDir, { recursive: true });
+  answer(w, '/answer accept');
+  const r = await run(w);
+  assert.strictEqual(fs.existsSync(w.workDir), false);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')));
+  assert.deepStrictEqual(r, ACCEPTED_END);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
+});
+
+test('AC17.2: the window is recorded before the working copy is removed', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  const seen = [];
+  const real = workspace.removeCopy;
+  withSpy(t, (dir) => { seen.push(w.cp()); return real(dir); });
+  await run(w);
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].verdict, 'accept');
+  assert.ok(seen[0].afterAccept && seen[0].afterAccept.offers.length > 0);
+});
+
+test('AC17.3: a kill at the working copy\'s removal leaves the window open and the folder; the next pass removes it with no second event or reply', async (t) => {
+  const { w } = await asked(t);
+  fs.mkdirSync(w.workDir, { recursive: true });
   answer(w, '/answer accept');
   const rename = fs.renameSync;
   let kills = 0;
   t.mock.method(fs, 'renameSync', (from, to) => {
-    if (from === w.itemDir && kills++ === 0) throw Object.assign(new Error('killed at the folder\'s removal'), { code: 'EKILL' });
+    if (from === w.workDir && kills++ === 0) throw Object.assign(new Error('killed at the working copy\'s removal'), { code: 'EKILL' });
     return rename(from, to);
   });
   await assert.rejects(run(w), /could not be moved aside/);
   assert.strictEqual(w.cp().verdict, 'accept');
-  assert.strictEqual(w.cp().question, null);
+  assert.ok(w.cp().afterAccept);
+  assert.ok(fs.existsSync(w.workDir));
   assert.strictEqual(decideds(w).length, 1);
   assert.strictEqual(replies(w).length, 1);
-  const labels = w.labels.length;
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(fs.existsSync(w.workDir), false);
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(replies(w).length, 1);
+});
+
+test('AC17.5: a kill before the move posts no second reply on the next pass and carries the same accept once', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  const kill = t.mock.method(checkpoint, 'move', () => { throw new Error('killed before the move'); }, { times: 1 });
+  await assert.rejects(run(w), /killed before the move/);
+  kill.mock.restore();
+  assert.strictEqual(w.cp().verdict, undefined);
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(w.cp().verdict, 'accept');
+});
+
+test('AC11.1: a checkpoint with verdict accept and no window has its folder removed on the next pass with no event and no reply', async (t) => {
+  const { w } = await asked(t);
+  writeCp(w, { verdict: 'accept', question: null });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
-  assert.strictEqual(decideds(w).length, 1);
-  assert.strictEqual(replies(w).length, 1);
-  assert.strictEqual(w.labels.length, labels);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.strictEqual(replies(w).length, 0);
+});
+
+test('AC11.2: a changes-requested verdict by label removes the folder in the same turn', async (t) => {
+  const { w } = await asked(t);
+  labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED);
+  const r = await run(w);
+  assert.strictEqual(r.reason, 'changes-requested');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('a label-carried accept moves lastAnswer past the newest comment of the read, so a window pass reads nothing from before it', async (t) => {
+  const { w } = await toAccept(t);
+  const older = answer(w, '/answer frobnicate'); // an answer from before the question: a pass reading from 0 would reply to it
+  await run(w);
+  const q = w.cp().question.id;
+  assert.ok(older.id < q);
+  const skipped = answer(w, 'a comment between');
+  labelled(w, LABELS.ACCEPT_APPROVED);
+  const newest = Math.max(...w.comments.map((c) => c.id));
+  assert.ok(skipped.id > q);
+  assert.strictEqual((await run(w)).reason, 'accept');
+  assert.strictEqual(w.cp().lastAnswer, newest);
+  const before = { replies: replies(w).length, cp: w.cp() };
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(replies(w).length, before.replies);
+  assert.deepStrictEqual(w.cp(), before.cp);
 });
 
 test('a kill between the label writes and the reply carries the same answer once on the next pass', async (t) => {
@@ -508,7 +620,6 @@ test('verdictFromLabels: the latest labeled row per label, an admin\'s and not t
 
 // ---- change ----
 
-const sentBacks = (w) => w.events().filter((e) => e.kind === 'sent-back');
 const NOT_CARRIED = 'This /answer could not be carried out:';
 // The question asked, and the writes so far (the admit's claim among them) forgotten.
 async function askedChange(t) {
@@ -833,19 +944,7 @@ test('T7: a change answer on a checkpoint whose branch names no run is a fault o
 
 // ---- crash points of a verdict and of a take-out's last steps ----
 
-// A GitHub whose api throws once, right after the first write `when` matches has gone through: a kill there.
-function killedAfter(w, when) {
-  const state = { kills: 0 };
-  const api = (args, call) => {
-    const before = w.writes.length;
-    const r = w.github.api(args, call);
-    if (state.kills === 0 && w.writes.slice(before).some(when)) { state.kills++; throw new Error('killed here'); }
-    return r;
-  };
-  return { github: { ...w.github, api }, state };
-}
 const isLabelWrite = (method, label) => (x) => x.method === method && (method === 'POST' ? x.fields['labels[]'] === label : x.path.endsWith(`/labels/${encodeURIComponent(label)}`));
-const isReplyPost = (text) => (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && String(x.fields.body || '').startsWith(text);
 
 test('an accept then a take-out whose revert is clean: the accept is superseded once the revert is cut', async (t) => {
   const { w } = await askedTakeOut(t);
@@ -930,7 +1029,8 @@ for (const [name, when, act] of [
     assert.strictEqual((await run(w)).end, 'accepted');
     assert.strictEqual(decideds(w).length, 1);
     assert.strictEqual(replies(w).length, 1, 'one reply');
-    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    // an accept keeps the checkpoint for its window; a changes-requested verdict ends the item and removes the folder
+    assert.strictEqual(fs.existsSync(w.itemDir), name.includes('changes-requested') ? false : true);
     if (name.includes('approved')) assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
   });
 }
@@ -940,7 +1040,7 @@ test('T6: after a 403 on taking off accept:pending, the healthy next pass carrie
   answer(w, '/answer accept');
   const refused = { ...w.github, api: (args, call) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) };
   await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.where && err.where.station === 'accept');
-  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
   assert.strictEqual(replies(w).length, 1);
   assert.strictEqual(decideds(w).length, 1);
@@ -1028,6 +1128,112 @@ test('N2: a checkpoint recording a hand merge fails closed even when GitHub name
   Object.assign(old.w.pulls.get(PR), { commits: 2 });
   answer(old.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(old.w)).end, 'stopped');
+});
+
+// ---- the one change after the merge (#6810) ----
+
+const CHANGED_ONCE_LINE = 'Changed once after its merge. A further change is a new item.';
+const CHANGED_ONCE_TAKES = 'This question takes: /answer accept, /answer take-out <note>.';
+const changedOnceReply = `This item was changed once after its merge. A further change is a new item. ${CHANGED_ONCE_TAKES}`;
+// The question asked again after one change: the count on disk is 1, so its offers are accept and take-out.
+async function askedAfterChange(t) {
+  const got = await toAccept(t);
+  writeCp(got.w, { changedAfterMerge: 1 });
+  await run(got.w);
+  assert.ok(got.w.cp().question, 'the question is asked');
+  return got;
+}
+
+test('AC1.1: a change at the question of an item with no key writes changedAfterMerge: 1 with the trip back', async (t) => {
+  const { w } = await asked(t);
+  assert.strictEqual(w.cp().changedAfterMerge, undefined);
+  const snaps = watchCp(t, w);
+  answer(w, '/answer change fix it');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  const cp = w.cp();
+  assert.strictEqual(cp.changedAfterMerge, 1);
+  // one write: the count first appears in the write that carries the trip back, and no write has the count with the old position
+  const counted = turned(snaps, (c) => c.changedAfterMerge === 1);
+  assert.strictEqual(counted.length, 1);
+  assert.deepStrictEqual(counted[0].cp.last, { station: 'build', step: 'implement', try: 0 });
+  assert.ok(snaps.every((x) => x.cp.changedAfterMerge !== 1 || x.cp.last.station === 'build'));
+  assert.deepStrictEqual(cp.last, { station: 'build', step: 'implement', try: 0 }, 'the trip back is in the same checkpoint');
+});
+
+test('AC1.2: that change writes one sent-back (reason change) and one decided (decision change)', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer change fix it');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.deepStrictEqual(sentBacks(w).map((e) => e.reason), ['change']);
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['change']);
+});
+
+test('AC2.1: the next question records offers accept and take-out', async (t) => {
+  const { w } = await askedAfterChange(t);
+  assert.deepStrictEqual(w.cp().question.offers, ['accept', 'take-out']);
+});
+
+test('AC2.2: its text holds accept and take-out, no change, and the changed-once line above the verdict line', async (t) => {
+  const { w } = await askedAfterChange(t);
+  const lines = questions(w)[0].body.split('\n');
+  const verdict = lines.indexOf('Your verdict, as the first line of a comment on this issue:');
+  assert.ok(verdict > 1, lines.join('\n'));
+  assert.strictEqual(lines[verdict - 1], CHANGED_ONCE_LINE);
+  const block = lines.slice(verdict);
+  assert.ok(block.some((l) => l.startsWith('  /answer accept')));
+  assert.ok(block.some((l) => l.startsWith('  /answer take-out <note>')));
+  assert.ok(!block.some((l) => l.includes('/answer change')), block.join('\n'));
+});
+
+test('AC3.1: at count 0 the question has no changed-once line and keeps all three offers', async (t) => {
+  const { w } = await asked(t);
+  assert.ok(!questions(w)[0].body.includes('Changed once'));
+  assert.deepStrictEqual(w.cp().question.offers, ['accept', 'change', 'take-out']);
+});
+
+test('AC4.1: an admin\'s change at the count-1 question gets exactly one changed-once reply', async (t) => {
+  const { w } = await askedAfterChange(t);
+  answer(w, '/answer change fix it');
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), [changedOnceReply]);
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.strictEqual(replies(w).length, 1, 'replied once');
+});
+
+test('AC4.2: that comment writes no sent-back and no decided, leaves the question and moves lastAnswer', async (t) => {
+  const { w } = await askedAfterChange(t);
+  const question = w.cp().question;
+  const c = answer(w, '/answer change fix it');
+  await run(w);
+  assert.strictEqual(sentBacks(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.deepStrictEqual(w.cp().question, question);
+  assert.strictEqual(w.cp().lastAnswer, c.id);
+  assert.strictEqual(w.cp().changedAfterMerge, 1);
+});
+
+test('AC8.3: at count 1 a non-admin\'s change gets notAdmin and an admin\'s edited one gets edited', async (t) => {
+  const { w } = await askedAfterChange(t);
+  w.permissions.dev = 'write';
+  answer(w, '/answer change fix it', { login: 'dev' });
+  answer(w, '/answer change fix it', { createdAt: ASKED_AT, updatedAt: AFTER });
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), [
+    'Only an account with admin rights on this repository can answer; this /answer was not carried out.',
+    `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${CHANGED_ONCE_TAKES}`,
+  ]);
+});
+
+test('AC8.4: only an admin\'s unedited change gets the changed-once reply', async (t) => {
+  const { w } = await askedAfterChange(t);
+  w.permissions.dev = 'write';
+  answer(w, '/answer change fix it', { login: 'dev' });
+  answer(w, '/answer change fix it', { createdAt: ASKED_AT, updatedAt: AFTER });
+  await run(w);
+  assert.ok(replies(w).every((c) => !c.body.includes('changed once')), 'the two refusals carry no changed-once text');
+  answer(w, '/answer change fix it');
+  await run(w);
+  assert.strictEqual(replies(w).filter((c) => c.body.includes('changed once')).length, 1);
 });
 
 // ---- #6808: the Accept question says its mark, its usual answer and why no stand-in answered ----

@@ -54,13 +54,21 @@ const DESCRIPTIONS = new Set(Object.values(WORDS).flatMap((row) => Object.entrie
 const takesNote = (word) => WORDS[word].usage.includes('<note>');
 const isWord = (word) => Object.prototype.hasOwnProperty.call(WORDS, word);
 
-function parseAnswer(body, offers) {
+// The `/answer` first line of a comment -> { lines, rest, word } (word '' when none follows), or null when it is no answer.
+// The one reading of the grammar: parseAnswer and accept.js's window both go through it.
+function answerHead(body) {
   const lines = String(body ?? '').split(/\r?\n/);
   const first = lines[0].replace(/^\s+/, ''); // \s includes U+FEFF: a BOM is not text the maintainer typed
   const m = /^\/answer(?:\s+(.*))?$/.exec(first);
-  if (!m) return { kind: 'none' };
+  if (!m) return null;
   const rest = (m[1] ?? '').trim();
-  const word = rest.split(/\s+/)[0];
+  return { lines, rest, word: rest.split(/\s+/)[0] };
+}
+
+function parseAnswer(body, offers) {
+  const head = answerHead(body);
+  if (!head) return { kind: 'none' };
+  const { lines, rest, word } = head;
   if (!word) return { kind: 'unusable', why: '/answer needs a word' };
   // the reply never repeats what the comment says: an @word there would notify an account and name it in the engine's text
   if (!isWord(word)) return { kind: 'unusable', why: 'the word after /answer is not an answer word' };
@@ -441,4 +449,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, edited, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
+module.exports = { WORDS, NOTE_MAX, REPLY, answerHead, parseAnswer, takesLine, whoseWord, edited, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
