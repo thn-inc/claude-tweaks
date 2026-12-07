@@ -34,8 +34,11 @@ function gateEnv(agent) {
 
 const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, session_id: SESSION, cwd: WIDGETS });
 
+// Each call gets its own temp dir: a gh pr checks writes the hint's count file there (#6729), so the run leaves
+// nothing in the runner's TMPDIR and no call counts toward another's hint.
 async function hook(agent, command, extraEnv = {}) {
-  const res = await runHookCli(['pre-tool-use'], { input: payload(command), cwd: WIDGETS, env: { ...gateEnv(agent), ...extraEnv } });
+  const tmp = scratchDir('ct-ghgate-hook-tmp-', { realpath: true });
+  const res = await runHookCli(['pre-tool-use'], { input: payload(command), cwd: WIDGETS, env: { ...gateEnv(agent), TMPDIR: tmp, TEMP: tmp, TMP: tmp, ...extraEnv } });
   return { code: res.code, json: res.stdout.trim() ? JSON.parse(res.stdout) : {} };
 }
 
@@ -87,6 +90,7 @@ test('AC12.3 AC12.5: gh pr checks 5 runs under readAnswerWatchRefused and its as
   const { code, json } = await hook(agent, 'gh pr checks 5', { CLAUDE_PLUGIN_ROOT: '/p/root' });
   assert.equal(code, 0);
   assert.notEqual(decision(json), 'deny');
+  assert.equal(json.hookSpecificOutput, undefined, 'the first gh pr checks carries no hint');
   await settle(agent, 'asks', 1);
   assert.deepEqual(agent.asks, [{ ...wire.readAsk, url: PR_5, api: 'graphql', origin: 'typed', fresh: false, session: SESSION, detail: 'pr checks' }]);
 });

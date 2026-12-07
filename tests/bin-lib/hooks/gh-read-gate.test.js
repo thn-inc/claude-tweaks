@@ -18,6 +18,9 @@ const { readText } = require('../../helpers/read-skill');
 const { GH_READ_GROUPS } = require('../../../plugin/bin/lib/hooks/git-command');
 const { shouldRunFull } = require('../../../plugin/bin/lib/hooks/bash-prefilter');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { chmodDenialSkip } = require('../../helpers/root');
+const { countCheck, checksCountPath } = require('../../../plugin/bin/lib/hooks/checks-count');
+const preToolUse = require('../../../plugin/bin/lib/hooks/pre-tool-use');
 const { initRepo, fixtureGit, cleanGitEnv } = require('../../helpers/git-fixtures');
 const { startAgentProcess, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 
@@ -284,7 +287,10 @@ function fakeAgent(answers) {
   return rec;
 }
 
-const gateCtx = (command, { session = SESSION, env = ENV } = {}) => ({
+// The count file lives in the temp dir the env names: each default ctx gets a fresh one, so no case counts
+// toward another's hint and none touches the machine's real temp dir.
+const freshTmpEnv = () => { const d = scratchDir('ct-ghread-tmp-', { realpath: true }); return baseEnv({ TMPDIR: d, TEMP: d, TMP: d }); };
+const gateCtx = (command, { session = SESSION, env = freshTmpEnv() } = {}) => ({
   input: { tool_name: 'Bash', tool_input: { command }, ...(session === null ? {} : { session_id: session }) },
   cwd: WIDGETS,
   env,
@@ -560,4 +566,197 @@ test('AC14.2: gh --version, gh config list and ls are skip, and the prefilter lo
   ]);
   // The probe sees the prefilter itself, so a false "not loaded" cannot come from a blind cache read.
   assert.deepEqual(out[3], { gate: false, ask: false, prefilter: true });
+});
+
+// ---- the hint (#6729): the third gh pr checks in a session inside 300 s ----
+
+// A fresh temp dir and env for the count file, and a clock the case advances by hand.
+function hintEnv() {
+  const dir = scratchDir('ct-ghchecks-', { realpath: true });
+  return { dir, env: baseEnv({ TMPDIR: dir, TEMP: dir, TMP: dir }), file: path.join(dir, 'ct-gh-checks-' + SESSION + '.json') };
+}
+function hintRun(env, commands, extra = {}) {
+  let clock = 1000000;
+  const agent = fakeAgent(commands.map(() => wire.readAnswerGoAhead));
+  return commands.map((command) => {
+    const { deps } = gateDeps(agent, { now: () => clock, ...extra });
+    clock += 10000;
+    return checkGhReadGate(gateCtx(command, { env, ...(extra.session === undefined ? {} : { session: extra.session }) }), deps);
+  });
+}
+
+test('AC13.1 AC13.2: the third gh pr checks 5 within 300 s runs with the hint line; the first two carry none', () => {
+  const { env, file } = hintEnv();
+  assert.deepEqual(hintRun(env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5']), [{}, {}, { context: LINE('ci --pr 5') }]);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))), ['5']);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['5'].length, 3);
+  assert.equal((fs.statSync(file).mode & 0o777).toString(8), process.platform === 'win32' ? (fs.statSync(file).mode & 0o777).toString(8) : '600');
+});
+
+test('AC13.1: a slowed read keeps its notice as systemMessage text beside the hint context, and a plain read of another command never counts', () => {
+  const { env } = hintEnv();
+  let clock = 1000000;
+  const out = [];
+  for (const command of ['gh pr checks 5', 'gh pr checks 5', 'gh issue view 5', 'gh pr checks 5']) {
+    const agent = fakeAgent([command === 'gh pr checks 5' ? SLOWED : wire.readAnswerGoAhead]);
+    const { deps } = gateDeps(agent, { now: () => clock });
+    clock += 10000;
+    out.push(checkGhReadGate(gateCtx(command, { env }), deps));
+  }
+  assert.deepEqual(out[0], { notice: SLOWED.notice });
+  assert.deepEqual(out[1], { notice: SLOWED.notice });
+  assert.deepEqual(out[2], {});
+  assert.deepEqual(out[3], { notice: SLOWED.notice, context: LINE('ci --pr 5') });
+});
+
+test('AC13.1 through the hook: the third call returns hookSpecificOutput.additionalContext with the line, and a call the guard normalizer rewrites keeps its updatedInput beside it', { skip: process.platform === 'win32' && 'guard-rewrite spellings are posix' }, () => {
+  const { env } = hintEnv();
+  const wait = /^use the wait: node ".+\/bin\/wait-for\.js" ci --pr 5 waits for CI without polling GitHub$/;
+  // The normalizer rewrites only in a linked worktree: make one off an origin-bearing repo.
+  const main = repoWithOrigin('ct-ghread-linkmain-', 'https://github.com/acme/widgets.git');
+  const linked = path.join(scratchDir('ct-ghread-linked-', { realpath: true }), 'wt');
+  fixtureGit(['-C', main, 'worktree', 'add', '--quiet', '-b', 'hint-wt', linked], { env: cleanGitEnv() });
+  const through = (command, runEnv = env) => {
+    let clock = 1000000;
+    const agent = fakeAgent([1, 2, 3].map(() => wire.readAnswerGoAhead));
+    return [1, 2, 3].map(() => {
+      const base = gateCtx(command, { env: runEnv });
+      const ctx = { ...base, input: { ...base.input, cwd: linked }, cwd: linked };
+      const { deps } = gateDeps(agent, { now: () => clock });
+      clock += 10000;
+      return preToolUse.run(ctx, deps);
+    });
+  };
+  const plain = through('gh pr checks 5');
+  assert.equal(plain[0].json, undefined);
+  assert.equal(plain[1].json, undefined);
+  const hso = plain[2].json.hookSpecificOutput;
+  assert.deepEqual(Object.keys(hso).sort(), ['additionalContext', 'hookEventName']);
+  assert.equal(hso.hookEventName, 'PreToolUse');
+  assert.match(hso.additionalContext, wait);
+  assert.equal(hso.permissionDecision, undefined);
+
+  // A second session's calls (a new count file), the command respelled by drop-redundant-cd.
+  const rewritten = through(`cd "${linked}" && gh pr checks 5`, hintEnv().env);
+  assert.equal(rewritten[0].json.hookSpecificOutput.additionalContext, undefined);
+  assert.deepEqual(rewritten[0].json.hookSpecificOutput, { hookEventName: 'PreToolUse', updatedInput: { command: 'gh pr checks 5' } });
+  const both = rewritten[2].json.hookSpecificOutput;
+  assert.deepEqual(both.updatedInput, { command: 'gh pr checks 5' });
+  assert.match(both.additionalContext, wait);
+  assert.equal(both.permissionDecision, undefined);
+});
+
+test('AC13.3: a third gh pr checks 6 in the same window carries none', () => {
+  const { env } = hintEnv();
+  assert.deepEqual(hintRun(env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 6']), [{}, {}, {}]);
+});
+
+test('AC13.1: a count 300 s apart stops counting: the third read after a pause starts over', () => {
+  const { env } = hintEnv();
+  let clock = 1000000;
+  const agent = fakeAgent([1, 2, 3, 4].map(() => wire.readAnswerGoAhead));
+  const out = [0, 10000, 20000, 400000].map((at) => {
+    clock = 1000000 + at;
+    const { deps } = gateDeps(agent, { now: () => clock });
+    return checkGhReadGate(gateCtx('gh pr checks 5', { env }), deps);
+  });
+  assert.deepEqual(out, [{}, {}, { context: LINE('ci --pr 5') }, {}]);
+});
+
+test('AC13.4: an unwritable count-file dir gives no hint and blocks nothing', chmodDenialSkip('root ignores mode bits'), (t) => {
+  const locked = hintEnv();
+  fs.chmodSync(locked.dir, 0o500);
+  t.after(() => fs.chmodSync(locked.dir, 0o700));
+  assert.deepEqual(hintRun(locked.env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5']), [{}, {}, {}]);
+  assert.equal(fs.existsSync(locked.file), false);
+});
+
+test('AC13.4: a count file replaced by a symlink gives no hint, blocks nothing and leaves its target alone', { skip: process.platform === 'win32' && 'symlink' }, () => {
+  const linked = hintEnv();
+  const target = path.join(scratchDir('ct-ghchecks-target-', { realpath: true }), 'other.json');
+  fs.writeFileSync(target, 'keep me');
+  fs.symlinkSync(target, linked.file);
+  assert.deepEqual(hintRun(linked.env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5']), [{}, {}, {}]);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'keep me');
+});
+
+test('no session id gives no hint, writes no file and does not even read the command', () => {
+  const { dir, env } = hintEnv();
+  const seen = { typedReads: 0 };
+  for (const gateAbsent of [() => true, () => false]) {
+    const out = hintRun(env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5'], { session: null, gateAbsent, typedReads: (...a) => { seen.typedReads += 1; return typedReads(...a); } });
+    assert.deepEqual(out, [{}, {}, {}]);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+  // With the gate present the asks still read the list (3 calls); with it absent nothing does.
+  assert.equal(seen.typedReads, 3);
+});
+
+test('AC13.1 with no gate on the machine: the third gh pr checks still hints, and another command never reads the list', () => {
+  const { env } = hintEnv();
+  const seen = { typedReads: 0 };
+  const counting = { gateAbsent: () => true, typedReads: (...a) => { seen.typedReads += 1; return typedReads(...a); } };
+  assert.deepEqual(hintRun(env, ['gh pr checks 5', 'gh pr checks 5', 'gh pr checks 5'], counting), [{}, {}, { context: LINE('ci --pr 5') }]);
+  assert.equal(seen.typedReads, 3);
+  assert.deepEqual(hintRun(env, ['gh issue view 5', 'gh pr view 5', 'echo pr; gh --version'], counting), [{}, {}, {}]);
+  assert.equal(seen.typedReads, 3);
+});
+
+test('two gh pr checks 5 in one command count twice', () => {
+  const { env } = hintEnv();
+  const out = hintRun(env, ['gh pr checks 5 && gh pr checks 5', 'gh pr checks 5']);
+  assert.deepEqual(out, [{}, { context: LINE('ci --pr 5') }]);
+  // Three in one command reach the hint on that call, and the count includes all three.
+  const { env: env2, file } = hintEnv();
+  assert.deepEqual(hintRun(env2, ['gh pr checks 5 && gh pr checks 5 && gh pr checks 5']), [{ context: LINE('ci --pr 5') }]);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['5'].length, 3);
+});
+
+test('a gh pr checks naming no number counts under one shared key and hints with the placeholder', () => {
+  const { env, file } = hintEnv();
+  assert.deepEqual(hintRun(env, ['gh pr checks', 'gh pr checks', 'gh pr checks']), [{}, {}, { context: LINE('ci --pr <number>') }]);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))), ['_']);
+});
+
+// ---- countCheck ----
+
+test('countCheck drops entries older than 300 s and keeps keys apart', () => {
+  const { env, file } = hintEnv();
+  const at = (key, nowSec) => countCheck(SESSION, key, { env, nowSec });
+  assert.equal(at('5', 1000), 1);
+  assert.equal(at('5', 1100), 2);
+  assert.equal(at('6', 1100), 1);
+  // 1000 is 400 s old and goes; 1100 is exactly 300 s old and stays.
+  assert.equal(at('5', 1400), 2);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { 5: [1100, 1400], 6: [1100] });
+  // Every key is trimmed, not just the one counted: at 1401 key 5's 1100 and all of key 6 (nothing left) go.
+  assert.equal(at('5', 1401), 2);
+  assert.equal(at('7', 1401), 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { 5: [1400, 1401], 7: [1401] });
+  assert.equal(at('7', 1500), 2);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { 5: [1400, 1401], 7: [1401, 1500] });
+  assert.equal(fs.readFileSync(file, 'utf8').includes('\n'), false);
+});
+
+test('countCheck treats unparseable or non-object JSON as empty and rewrites it', () => {
+  for (const bytes of ['{not json', '[1,2,3]', '"text"', 'null', '', '{"5":"x"}']) {
+    const { env, file } = hintEnv();
+    fs.writeFileSync(file, bytes);
+    assert.equal(countCheck(SESSION, '5', { env, nowSec: 2000 }), 1, JSON.stringify(bytes));
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { 5: [2000] }, JSON.stringify(bytes));
+  }
+});
+
+test('countCheck and checksCountPath: an id outside the session pattern, a directory at the path and a missing env give null or throw', () => {
+  const { dir, env, file } = hintEnv();
+  assert.equal(checksCountPath(SESSION, { env }), file);
+  for (const id of ['', '../x', 'a/b', 'a b', null, undefined, 5]) {
+    assert.equal(checksCountPath(id, { env }), null, String(id));
+    assert.equal(countCheck(id, '5', { env, nowSec: 1 }), null, String(id));
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+  fs.mkdirSync(file);
+  assert.equal(countCheck(SESSION, '5', { env, nowSec: 1 }), null);
+  assert.throws(() => checksCountPath(SESSION, {}), /env/i);
+  assert.throws(() => countCheck(SESSION, '5', { nowSec: 1 }), /env/i);
 });

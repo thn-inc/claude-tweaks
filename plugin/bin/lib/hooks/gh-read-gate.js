@@ -289,9 +289,26 @@ function waitLine(root, target) {
   return 'use the wait: node "' + root + '/bin/wait-for.js" ' + target + ' waits for CI without polling GitHub';
 }
 
-// checkGhReadGate(ctx, deps) -> { deny: string } | { notice: string } | {} — pre-tool-use.js's run()
-// calls it for a Bash call no other gate decided, and turns `deny` into denyResult and `notice` into
-// a systemMessage note. Each typed read asks the agent once, in order (origin 'typed', fresh false,
+// The hint: each read that is a `gh pr checks` counts once under its PR number (`_` for none) in
+// checks-count.js's per-session file; the first read to reach its third inside 300 s returns the wait line
+// for it, or null (no count: any file fault, and a count under three). A watch the agent let run is a typed
+// `gh pr checks` too and counts.
+function checksHint(reads, session, ctx, deps, now) {
+  const { countCheck } = require('./checks-count');
+  const nowSec = Math.floor(now() / 1000);
+  let line = null;
+  for (const read of reads) {
+    if (read.detail !== 'pr checks') continue;
+    const pr = /\/pulls\/(\d+)$/.exec(read.url);
+    const count = countCheck(session, pr ? pr[1] : '_', { env: ctx.env, nowSec });
+    if (line === null && count !== null && count >= 3) line = waitLine(deps.pluginRoot || '${CLAUDE_PLUGIN_ROOT}', waitTarget(read));
+  }
+  return line;
+}
+
+// checkGhReadGate(ctx, deps) -> { deny: string } | { notice?: string, context?: string } — pre-tool-use.js's run()
+// calls it for a Bash call no other gate decided, and turns `deny` into denyResult, `notice` into
+// a systemMessage note and `context` (the hint, above) into the allowed call's additionalContext. Each typed read asks the agent once, in order (origin 'typed', fresh false,
 // session the payload's session_id or '' without one, detail the read's command words):
 //   - `refused` with reason `watch` for a watch read (`watch: true`, sent on its ask): the command is denied
 //     with waitLine (the hook's own line naming bin/wait-for.js, the agent's text ignored).
@@ -332,11 +349,20 @@ function checkGhReadGate(ctx, deps = {}) {
     const homedir = typeof ctx.homeDir === 'function' ? ctx.homeDir : undefined;
     const agentAsk = require('../gh-cache/agent-ask');
     const gateAbsent = deps.gateAbsent || (() => agentAsk.gateAbsent({ env, platform, homedir }));
-    if (gateAbsent()) return {};
+    const session = typeof ctx.input.session_id === 'string' ? ctx.input.session_id : '';
+    // The hint needs a session and a `pr … checks` in the text; it is given with or without the gate, so a
+    // machine with none still hints, and spends nothing extra on any other Bash call.
+    const countsChecks = session !== '' && /\bpr\b[\s\S]*\bchecks\b/i.test(command);
+    const absent = gateAbsent();
+    if (absent && !countsChecks) return {};
     const reads = (deps.typedReads || typedReads)(command, { cwd: ctx.cwd, env, platform, homeDir: ctx.homeDir });
     if (!reads.length) return {};
+    const hint = () => (countsChecks ? checksHint(reads, session, ctx, deps, now) : null);
+    if (absent) {
+      const context = hint();
+      return context ? { context } : {};
+    }
     const agent = deps.agent || agentAsk.agentClient({ env, platform, homedir });
-    const session = typeof ctx.input.session_id === 'string' ? ctx.input.session_id : '';
     const maxHoldMs = typeof deps.maxHoldMs === 'number' ? deps.maxHoldMs : MAX_HOOK_HOLD_MS;
     let delayMs = 0;
     const notices = [];
@@ -360,10 +386,13 @@ function checkGhReadGate(ctx, deps = {}) {
         if (typeof answer.notice === 'string' && answer.notice && !notices.includes(answer.notice)) notices.push(answer.notice);
       }
     }
-    if (!delayMs) return {};
+    const context = hint();
+    if (!delayMs) return context ? { context } : {};
     const holdMs = Math.max(0, Math.min(delayMs, maxHoldMs - (now() - startedAt)));
     if (holdMs > 0) (deps.sleepSync || require('../gh-cache/conditional-get').defaultSleepSync)(holdMs);
-    return notices.length ? { notice: notices.join(' ') } : {};
+    const out = notices.length ? { notice: notices.join(' ') } : {};
+    if (context) out.context = context;
+    return out;
   } catch {
     return {};
   }

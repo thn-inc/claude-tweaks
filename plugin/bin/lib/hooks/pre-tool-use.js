@@ -2677,8 +2677,13 @@ function run(ctx, deps = {}) {
       // Merged, not replaced: no gate decided (permissionDecision is unset), but out.json may still carry other
       // top-level fields an earlier warn-tier check put there; the deny adds its own beside them.
       out = { ...out, ...deny, json: { ...(out.json || {}), ...deny.json } };
-    } else if (typeof readGate.notice === 'string' && readGate.notice) {
-      notes.push(readGate.notice);
+    } else {
+      if (typeof readGate.notice === 'string' && readGate.notice) notes.push(readGate.notice);
+      // The hint goes to the model with the allowed call (#6729); withGuardRewrite merges its rewrite in beside it.
+      if (typeof readGate.context === 'string' && readGate.context) {
+        const json = out.json || {};
+        out = { ...out, exit: 0, json: { ...json, hookSpecificOutput: { ...json.hookSpecificOutput, hookEventName: 'PreToolUse', additionalContext: readGate.context } } };
+      }
     }
   }
   if (indeterminateTargets.length) {
@@ -2706,7 +2711,7 @@ function run(ctx, deps = {}) {
   return withGuardRewrite(ctx, { ...out, exit: 0, json });
 }
 
-// #4028: an outcome with no hookSpecificOutput (no deny, no other decision)
+// #4028: an outcome with no decision in its hookSpecificOutput (no deny, no other decision)
 // carries the guard normalizer's updatedInput, any systemMessage kept. Never a
 // permissionDecision: the harness guard re-checks the rewritten command, and an
 // `allow` here would skip the permission prompt for it. A full-path Bash call
@@ -2714,14 +2719,17 @@ function run(ctx, deps = {}) {
 // Required lazily inside the try: a load-time fault in guard-rewrite.js must
 // cost only the rewrite, never this module's load (every deny gate above).
 function withGuardRewrite(ctx, out) {
-  if (out.json && out.json.hookSpecificOutput) return out;
+  const existing = out.json && out.json.hookSpecificOutput;
+  // A decision, or an input rewrite another gate already made, stands alone; an output carrying only
+  // context (the read gate's hint, #6729) takes the rewrite beside it.
+  if (existing && (existing.permissionDecision || existing.updatedInput)) return out;
   let hookSpecificOutput = null;
   try {
     const guardRewrite = require('./guard-rewrite');
     hookSpecificOutput = guardRewrite.guardRewriteOutput(ctx && ctx.input, guardRewrite.rewriteForGuard);
   } catch { hookSpecificOutput = null; }
   if (!hookSpecificOutput) return out;
-  return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput } };
+  return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput: { ...existing, ...hookSpecificOutput } } };
 }
 
 module.exports = {
