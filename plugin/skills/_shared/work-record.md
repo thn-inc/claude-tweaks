@@ -25,8 +25,10 @@ BACKLOG ──/specify shapes──► READY ──human grants──► AUTHORI
 ```
 
 - **backlog** — the default state: an open record carrying no stage labels. Nothing asserts it.
-- **parked** — deliberately on hold; carries the `parked` label and a trigger (milestone due
-  date or watched paths) that wakes it.
+- **parked** — deliberately on hold; carries the `parked` label. With a trigger (milestone due
+  date, watched paths, or a `Trigger:` line) it is a deferral that wakes on the trigger; with
+  none it is a kept task — a person's capture (`capture/SKILL.md`'s Owner capture paragraph)
+  waiting for them to run `/claude-tweaks:specify #N`.
 - **ready** — spec-shaped and agent-sized; eligible for the authorization gate's worklist.
 - **authorized** — carries a human-granted `auto:build` (optionally + `auto:merge`).
 - **building** — an agent holds the claim (`bot:in-progress` mirrors the claim blob).

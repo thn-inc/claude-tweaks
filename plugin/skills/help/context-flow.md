@@ -144,6 +144,6 @@ Every artifact that a skill produces must be consumed by a downstream skill or e
 - Plans are kept by default (`superpowers-plans-retention: keep-forever`) — deleted by `/wrap-up` only under `prune-after-wrapup`, and bulk-pruned by `/tidy` once enough accumulate
 - `/wrap-up` removes the ledger from the branch: a resolved one is deleted, one with open rows moves to the run directory, where those rows stay open (a multi-spec `auto`/`hybrid` run's shared ledger: by `/flow`'s Shared teardown, #3420)
 - Backlog work records are promoted, absorbed, or explicitly kept by `/tidy`
-- Parked records have triggers that re-activate (wake) them when conditions are met
+- Parked records with a trigger re-activate (wake) when conditions are met; a kept task (no trigger) waits for /claude-tweaks:specify #N
 
 Nothing silently accumulates. If an artifact exists, a skill is responsible for it.
