@@ -7,7 +7,7 @@
 //
 // check(inputs) -> [{ name, ok, detail }] (+ `unknown: true` on the conflict row when GitHub has not decided), in this order:
 //   inputs = {
-//     grant:    { events, labels, mergeGrantsFrom, permissionOf },   // pulls.issueEvents rows; the issue's labels now
+//     grant:    { events, labels, mergeGrantsFrom, permissionOf },   // pulls.issueEvents rows, the source of the decision; labels is kept, unused
 //     ci:       { run, jobs, job, headSha },                          // pulls.runsFor row, pulls.jobsOf rows, the job's name
 //     conflict: { mergeable, mergeableState },                        // from pulls.pull()
 //     files,                                                          // pulls.pullFiles rows { path, patch, sha }
