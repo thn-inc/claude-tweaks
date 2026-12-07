@@ -847,6 +847,7 @@ test('AC5.1: a newer expanded FAILURE row is red', () => {
   const r = rollupGate([atT(run(TPL, 'COMPLETED', 'CANCELLED'), T1), atT(run(EXP[0], 'COMPLETED', 'FAILURE'), T2)]);
   assert.equal(r.state, 'red');
   assert.deepEqual(r.failing.map((f) => f.name), [EXP[0]]);
+  control();
 });
 
 test('zero-time template row is superseded by a dated expansion', () => {

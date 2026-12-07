@@ -188,7 +188,7 @@ function heldChecks(rollup, headRuns) {
   const superseded = supersededTemplateRows(flat);
   for (const [name, entries] of groups) {
     if (superseded.has(name)) continue;
-    const max = entries.reduce((m, e) => (e.key[0] > m[0] || (e.key[0] === m[0] && e.key[1] > m[1]) ? e.key : m), [-Infinity, -Infinity]);
+    const max = entries.reduce((m, e) => (keyAfter(e.key, m) ? e.key : m), [-Infinity, -Infinity]);
     const top = entries.filter((e) => e.key[0] === max[0] && e.key[1] === max[1]);
     const hit = top.find((e) => isHeldRow(e.row));
     if (hit) held.push({ name: hit.row.name, url: hit.row.url, conclusion: hit.row.conclusion });
