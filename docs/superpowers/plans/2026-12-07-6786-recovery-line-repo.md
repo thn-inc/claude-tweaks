@@ -90,4 +90,4 @@ PARTIAL: v{version} is tagged and released but the release: published hook is st
 - [ ] **Step 4: Run** `node --test tests/release-block-prose-conformance.test.js` — Expected: PASS; and `wc -c plugin/skills/release/execute.md` — Expected: below 52500.
 - [ ] **Step 5: Commit** `git add plugin/skills/release/execute.md docs/journeys/wait-for-a-prs-ci-without-polling-6729.md tests/release-block-prose-conformance.test.js`; message `Name the repository in the release hook recovery lines — wait-for --repo plus an operator gh run view, refs #6786`.
 
-Out of scope (noted for wrap-up, not built here): `plugin/bin/lib/hooks/gh-read-gate.js`'s "use the wait" hint for a `gh run watch -R x` command still does not suggest `--repo` (`docs/hooks.md:178` says `wait-for.js` reads the cwd's repository, which stays true for `ci --pr`).
+Noted out of scope here, then built in review's fix wave (commit c865a96): `plugin/bin/lib/hooks/gh-read-gate.js` now points a repo-named `gh run watch` on github.com at `ci --run N --repo <owner>/<name>`; `docs/hooks.md:178` keeps the cwd-repository reason for `ci --pr` only.
