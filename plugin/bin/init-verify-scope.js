@@ -32,7 +32,7 @@
 // CI sources (#6452): the workflows are read once through readWorkflowSet and
 // proposeCiSources judges which declared suite an always-reporting PR job runs.
 // A `CI sources:` block follows the written/exists line when it has anything to
-// say; `--json` adds `ci` ({proposed, notProposed, localRuns, ciSkipped,
+// say; `--json` adds `ci` ({proposed, notProposed, localRuns, ciSkipped, draftPr,
 // unreadable, prWorkflows}; null when the existing declaration is invalid).
 // The proposal is computed against the existing declaration, or the composed
 // starter when there is none. Plain proposal mode (no --write, --apply or
@@ -40,7 +40,7 @@
 // verify-scope.json symlink, or .claude-tweaks, resolving outside): it prints
 // `warning: ci proposal skipped — {why}` and no proposal, exit 0, as for an
 // invalid existing declaration.
-// `--apply <ci,localRuns,ciSkipped>` writes the named proposals: with --write
+// `--apply <ci,localRuns,ciSkipped,draftPr>` writes the named proposals: with --write
 // and no file, into the created starter; without --write, into an existing file
 // (adding a source for each suite that has none and each named key that is
 // absent, never changing or removing a value; an invalid existing declaration
@@ -71,7 +71,7 @@ const {
   detectWorkspace, composeStarter, diffAgainstWorkspace,
 } = require('./lib/init/verify-scope-starter');
 const { readDeclaration } = require('./lib/verify/declaration');
-const { readWorkflowSet, resolveDeclarationTarget } = require('./lib/init/ci-workflow-review');
+const { readWorkflowSet, resolveDeclarationTarget, reviewWorkflows } = require('./lib/init/ci-workflow-review');
 const { listCiJobs } = require('./lib/init/ci-source-jobs');
 const { proposeCiSources } = require('./lib/init/ci-source-proposal');
 const { mergeIntoExisting, starterApply, serializeLike } = require('./lib/init/declaration-apply');
@@ -81,8 +81,8 @@ const { oneLine } = require('./lib/init/one-line');
 
 class UsageError extends Error {}
 
-const USAGE = 'usage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]';
-const APPLY_KEYS = ['ci', 'localRuns', 'ciSkipped'];
+const USAGE = 'usage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped,draftPr>] [--json]';
+const APPLY_KEYS = ['ci', 'localRuns', 'ciSkipped', 'draftPr'];
 
 function parseApply(value) {
   if (value === undefined || value.startsWith('--')) throw new UsageError(`--apply requires a comma list of ${APPLY_KEYS.join(', ')}`);
@@ -150,16 +150,28 @@ function computeCi(decl, workspace, root) {
   const set = readWorkflowSet(root);
   const rows = set.ok ? listCiJobs(set.workflows) : [];
   const extraUnreadable = set.ok ? [] : [{ workflow: '.github/workflows', reason: set.error }];
-  return proposeCiSources({
+  const input = {
     tests: decl.checks.tests,
     toolScoped: decl.toolScoped,
     ci: decl.ci,
     localRuns: decl.localRuns,
     ciSkipped: decl.ciSkipped,
+    draftPr: decl.draftPr,
     rows,
     rootScripts: workspace.rootScripts,
     extraUnreadable,
-  });
+  };
+  // draftPr is offered only when a workflow a ci source names (declared or proposed) skips drafts.
+  let draftSkipWithCiSource = false;
+  if (set.ok) {
+    const declared = Object.entries(decl.ci || {}).map(([suite, s]) => ({ suite, workflow: s.workflow, job: s.job }));
+    const proposed = proposeCiSources(input).proposed.map((p) => ({ suite: p.suite, workflow: p.workflow, job: p.job }));
+    const { findings } = reviewWorkflows({
+      workflows: set.workflows, ciSources: [...declared, ...proposed], ciSkipped: decl.ciSkipped, draftPr: decl.draftPr,
+    });
+    draftSkipWithCiSource = findings.some((f) => f.check === 'draft-skip-with-ci-source');
+  }
+  return proposeCiSources({ ...input, draftSkipWithCiSource });
 }
 
 // The declaration file's text, read once with read-and-catch: absent (no file or
@@ -194,6 +206,7 @@ function ciBlock(ci) {
   }
   if (ci.localRuns) lines.push('  localRuns: "on-request" is not declared — apply with --apply localRuns');
   if (ci.ciSkipped.length > 0) lines.push(`  ciSkipped: CI can skip the job behind ${ci.ciSkipped.map(oneLine).join(', ')} — apply with --apply ciSkipped`);
+  if (ci.draftPr) lines.push('  draftPr: CI skips draft PRs in a workflow a ci source names — apply with --apply draftPr');
   for (const u of ci.unreadable) lines.push(`  not read: ${oneLine(u.workflow)} — ${oneLine(u.reason)}`);
   return lines.length ? `CI sources:\n${lines.join('\n')}\n` : '';
 }
@@ -379,7 +392,7 @@ function run(argv, deps = {}) {
       const plan = starterApply({ named, proposed: ci.proposed });
       if (plan.needsCi.length) { reportNeedsCi(plan.needsCi, d); return 1; }
       decl = composeStarter({
-        workspace, apply: { ci: plan.sources, localRuns: named.has('localRuns'), ciSkipped: named.has('ciSkipped') },
+        workspace, apply: { ci: plan.sources, localRuns: named.has('localRuns'), ciSkipped: named.has('ciSkipped'), draftPr: named.has('draftPr') },
       });
       applied = plan.applied;
     }
