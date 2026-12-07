@@ -19,6 +19,8 @@ const SHAPE_ROWS = {
   'worker block': { list: S.WORKER_REQUIRED, version: '—' },
   'finished worker block': { list: S.FINISHED_WORKER_REQUIRED, version: '—' },
   readings: { list: S.READINGS_REQUIRED, version: '—' },
+  question: { list: S.QUESTION_REQUIRED, version: '—' },
+  'question answer': { list: S.QUESTION_ANSWER_REQUIRED, version: '—' },
   'handoff card': { list: S.CARD_LABELS, version: 'CARD {n}' },
   findings: { list: S.FINDINGS_REQUIRED, version: 'v' },
   finding: { list: S.FINDING_REQUIRED, version: '—' },
@@ -85,6 +87,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes('`agent` is allowed only beside `cause`'), 'the document states the waiting agent rule');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
@@ -200,6 +204,13 @@ test('the pin goes red when a kind or field drifts', () => {
     'the refused rule removed': text.replace('A `refused` event is about one item', 'A `refused` event is about an item'),
     'the supersedes sentence removed': text.replace('This supersedes', 'This replaces'),
     'the null-repo rule removed': text.replace('A null `repo` with an `item` fails.', ''),
+    'a mark reason dropped': text.replace(', `not-the-acceptance`\n', '\n'),
+    'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
+    'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'noteMax removed from the question row': text.split('\n')
+      .map((l) => (l.startsWith('| `question` |') ? l.replace(', `noteMax`', '') : l)).join('\n'),
+    'effect removed from the question answer row': text.split('\n')
+      .map((l) => (l.startsWith('| `question answer` |') ? l.replace(', `effect`', '') : l)).join('\n'),
     'the kind count changed': text.replace('are a closed set of twelve kinds', 'are a closed set of nine kinds'),
     'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
