@@ -4,6 +4,7 @@ files:
   - plugin/bin/lib/engine/merge.js
   - plugin/bin/lib/engine/facts.js
   - plugin/bin/lib/engine/holds.js
+  - plugin/bin/lib/engine/question.js
   - plugin/bin/lib/engine/answers.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/workspace.js
@@ -51,7 +52,7 @@ files:
   - A merge of a commit other than the one the facts saw.
 
 ### 3. Answer the question on the issue
-- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold and the answers it takes.
+- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold, `Needs reading: yes (…)` with the reason no stand-in may answer it (`a guarded file`, `a screen path`, or `not the acceptance question`), the line `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.`, and the answers it takes.
 - **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`. The engine reads it the next time it runs on the machine, and once a minute while it stays up for a waiting item.
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
@@ -59,9 +60,11 @@ files:
   - When that update merges main in, the item's base moves with it. The checkpoint's `base` and the working copy's `refs/engine/base` become the merge's second parent, the main the branch now holds, in the same move that records the merged commit. If a later trip back fails Test again, the engine compares the failure with that main and not with the older one. A failure the merged main shows too waits on the setup. A failure it does not show trips back.
   - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
+  - The hold's `held` event carries the same rule, answers, mark and note limit as a `question` block, so the hub can draw the answers without reading the comment. A note over 2,000 characters (counted in UTF-16 code units) draws one refusal reply and changes nothing.
   - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. Two answers waiting in one read carry out the newer and tell the older `A later /answer to this question replaced this one; this /answer was not carried out.` An answer after the question was answered draws `This question was already answered; this /answer was not carried out.` The one exception to newest-wins: an answer whose `Carried out` reply was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told it was already answered. If that re-run is refused, the refusal is posted as a second reply on the same answer.
 - **Red flags:**
   - An answer from a non-admin carried out.
+  - A hold's question that says `Needs reading: no`, or whose `/answer` lines differ from the answers its `held` event carries.
   - Two `Carried out` replies, or one carried out twice after a restart.
   - An older `/answer` carried out ahead of a newer one that waited in the same read.
   - An answer whose re-run after a restart was refused, with `Carried out` still its last reply.
@@ -107,3 +110,4 @@ files:
 - Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
 - Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.
 - Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 3 says a `merge` answer's update also moves the item's base to the merged main, so later Test failures are compared with the main the item now contains.
+- Updated during the build of #6808 (run `2026-12-07T153958-spec-6808`): step 3 says a hold's question carries `Needs reading: yes (…)` and the note limit, and its `held` event carries the same as a `question` block.
