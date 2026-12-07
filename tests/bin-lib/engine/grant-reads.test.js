@@ -17,6 +17,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
 
 const ENGINE_DIR = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
@@ -70,7 +71,7 @@ function offendersOf(name, raw) {
 }
 
 const engineFiles = () => fs.readdirSync(ENGINE_DIR).filter((f) => f.endsWith('.js')).sort();
-const read = (f) => fs.readFileSync(path.join(ENGINE_DIR, f), 'utf8');
+const read = (f) => readText(path.join(ENGINE_DIR, f));
 
 test('no engine file but the three reads a grant label from a list, or reads a .guarded member', () => {
   const files = engineFiles();
