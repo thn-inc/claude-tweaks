@@ -1580,3 +1580,47 @@ test('one item goes through Build, Test, Review and Merge with the real findings
   assert.strictEqual(cp.mergeCommit, w.pulls.get(cp.pr).mergeCommit);
   assert.deepStrictEqual(cp.last, { station: 'merge', step: 'clean-up', try: 1 });
 });
+
+// #6812: auto:build counts only from an account that holds admin rights. The world's default grant is an admin's; these tests give
+// the issue a history of its own and take the label off the way the history says.
+function takenOff(w, by, permission) {
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  w.events_.push(
+    { id: 3, number: 7, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
+    { id: 4, number: 7, event: 'unlabeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: by, type: 'User' }, created_at: '2026-12-02T09:00:00Z' },
+  );
+  if (permission !== undefined) w.permissions[by] = permission;
+}
+
+test('AC10.3: a non-admin taking auto:build off does not stop the item at a merge step, and the engine says so once', async (t) => {
+  const w = await opened(t);
+  takenOff(w, 'drive-by', 'read');
+  ciRun(w);
+  w.lines.length = 0;
+  await go(w);
+  assert.deepStrictEqual(kinds(w, 'stopped'), []);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('not counted')), ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
+  assert.strictEqual(w.pulls.get(PR).state === 'closed' && merges(w).length === 0, false, 'the item went on');
+});
+
+test('AC10.3: an admin taking auto:build off ends the item at the next merge step with grant-removed', async (t) => {
+  const w = await opened(t);
+  takenOff(w, 'build-admin');
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+  assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.station, e.step, e.reason]), [['merge', 'open', 'grant-removed']]);
+});
+
+test('AC12.1: a labeler whose permission cannot be read stops the run at a merge step with nothing changed', async (t) => {
+  const w = await opened(t);
+  takenOff(w, 'ghost');
+  ciRun(w);
+  const writes = w.writes.length;
+  const r = await go(w);
+  assert.strictEqual(r.end, 'faulted', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'stopped'), []);
+  assert.strictEqual(w.writes.length, writes);
+  assert.ok(fs.existsSync(w.itemDir), 'the item stays at its checkpoint');
+});

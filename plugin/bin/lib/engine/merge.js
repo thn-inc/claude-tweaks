@@ -35,12 +35,9 @@ const { releaseClaim } = require('./claim');
 const { MAX_AGE_MS } = require('./allowance');
 const { FINDINGS_FILE } = require('./findings');
 const { ensureCopy } = require('./step-start');
-const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
-
-const { LABELS } = require('../issues/record-vocabulary');
+const { buildGrantOf, at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
 
 const { OPEN, CI, FACTS, LAND, CLEAN_UP } = shapes.STEPS;
-const AUTO_BUILD = LABELS.AUTO_BUILD;
 // The holds the facts step raises, in the order the first failing one names the question.
 const HOLD_FACTS = [['no guarded file', 'guarded-file'], ['no screen path', 'screen-path'], ['granted to merge', 'no-merge-grant']];
 // The facts that are not a question: failing, they are a fault of the setup (CI was green at the ci step; Review passed).
@@ -396,7 +393,7 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   const merged = phase === 'land' && pulls.pull(s.github, s.slug, cp.pr).merged;
   if (phase !== 'clean-up' && !merged) {
     labels = s.github.issue(s.slug, s.number).labels || [];
-    if (!labels.includes(AUTO_BUILD)) return end.endFor(s, 'grant-removed');
+    if (!buildGrantOf(s).on) return end.endFor(s, 'grant-removed');
   }
   if (phase === 'open') return openStep(s, cp);
   if (phase === 'ci') return ciStep(s, cp, { tripBack, materialOf });

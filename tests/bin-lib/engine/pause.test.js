@@ -701,8 +701,10 @@ test('a label read that fails stops nothing: the run ends with GitHub could not 
   const w = world(t);
   w.queue.push(doneBuild());
   let failedReads = 0;
+  let eventReads = 0;
   wrapExec(w, (base, file, args, o) => {
-    if (file === 'gh' && args.includes('GET') && args.some((a) => /\/issues\/7\/labels$/.test(a))) { failedReads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
+    // the first events read is admit's, the second the grant check before the first step
+    if (file === 'gh' && args.some((a) => /\/issues\/7\/events$/.test(a)) && ++eventReads === 2) { failedReads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
     return base(file, args, o);
   });
   const { deps, out } = cli(w);
@@ -798,7 +800,7 @@ test('a ready-less issue that still has its grant keeps its not-ready refusal an
   assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
 });
 
-test('a failed label read on a not-ready refusal of an own claim keeps the refusal as it was; with no own claim the labels are not read', async (t) => {
+test('a failed grant read on a not-ready refusal of an own claim keeps the refusal as it was; with no own claim the labels are not read', async (t) => {
   const w = world(t);
   ownClaim(w, lockLib.machineId(w.dir));
   ungrant(w);
@@ -806,7 +808,7 @@ test('a failed label read on a not-ready refusal of an own claim keeps the refus
   issue.labels = issue.labels.filter((l) => l !== LABELS.READY);
   let reads = 0;
   wrapExec(w, (base, file, args, o) => {
-    if (file === 'gh' && args.includes('GET') && args.some((a) => /\/issues\/7\/labels$/.test(a))) { reads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
+    if (file === 'gh' && args.some((a) => /\/issues\/7\/events$/.test(a))) { reads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
     return base(file, args, o);
   });
   const { deps, out } = cli(w);
@@ -819,7 +821,7 @@ test('a failed label read on a not-ready refusal of an own claim keeps the refus
   const w2 = world(t);
   w2.issues.get(7).labels = w2.issues.get(7).labels.filter((l) => l !== LABELS.READY);
   let reads2 = 0;
-  wrapExec(w2, (base, file, args, o) => { if (file === 'gh' && args.some((a) => /\/issues\/7\/labels$/.test(a))) reads2++; return base(file, args, o); });
+  wrapExec(w2, (base, file, args, o) => { if (file === 'gh' && args.some((a) => /\/issues\/7\/events$/.test(a))) reads2++; return base(file, args, o); });
   assert.strictEqual(await engine.run(['once', '#7'], cli(w2).deps), 1);
   assert.strictEqual(reads2, 0);
 });
@@ -1152,4 +1154,25 @@ test('the engine could not pause itself: one line, exit 1, the item stays at its
   assert.ok(lines[0].includes('the item stays at its checkpoint'), lines[0]);
   assert.strictEqual(code, 1);
   assert.ok(!fs.existsSync(pauseFile(w)));
+});
+
+// #6812: a grant an admin put on and a non-admin took off still stands, so a refusal for another reason leaves the claim alone
+test('AC10.4: a not-ready refusal of an own claim whose auto:build a non-admin took off keeps the claim, and says the change was not counted', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.READY);
+  w.permissions.intruder = 'read';
+  w.events_.push(
+    { id: 3, number: 7, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
+    { id: 4, number: 7, event: 'unlabeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'intruder', type: 'User' }, created_at: '2026-12-02T09:00:00Z' },
+  );
+  const before = w.blobs.get(CLAIM_BLOB).content;
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-ready']);
+  assert.deepStrictEqual(stops(w), []);
+  assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
+  assert.ok(text(out).includes('#7  auto:build was taken off by intruder, who has no admin rights: not counted'), text(out));
 });

@@ -21,6 +21,7 @@ const { allowanceWait } = require('./allowance');
 const { askPicker } = require('./account-pick');
 const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
+const { buildGrant, noticeNotCounted } = require('./admin-labels');
 
 const { IMPLEMENT } = shapes.STEPS;
 const MACHINE = 'machine';
@@ -80,10 +81,23 @@ function makeState({ ctx, deps, signal }) {
     buildPackages: null,
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
+  // a line that already names its item, spacing and all (admin-labels' notice, whose parts are cut one by one); `permissions` and
+  // `noticed` live as long as this run's turn
+  s.sayLine = (text) => { if (deps.print) deps.print(text); };
+  s.permissions = new Map();
+  s.noticed = new Set();
   s.now = () => msOf(ctx.now);
   s.installed = `${ctx.process.process}@${ctx.process.version}`;
   s.step = shapes.workerSteps(ctx.process).get(`${IMPLEMENT.station}.${IMPLEMENT.step}`);
   return s;
+}
+
+// The state of `auto:build` on the item (admin-labels.buildGrant), its not-counted change printed once; throws GithubError when
+// a labeler's permission cannot be read. Every build-grant read of a run goes through here.
+function buildGrantOf(s) {
+  const state = buildGrant({ github: s.github, slug: s.slug, number: s.number, permissions: s.permissions });
+  noticeNotCounted(s.sayLine, s.number, 'auto:build', state, s.noticed);
+  return state;
 }
 
 const at = (s) => ({ exec: s.exec, github: s.github, workDir: s.workDir });
@@ -292,7 +306,7 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, allowanceGate, pickGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
   pathScrubber,
 };

@@ -32,7 +32,7 @@ const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
 const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey } = require('./answers');
-const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
+const { buildGrantOf, stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
 const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againText, askAgain, closeRevert, cutRevert, takeOutStep, redRevertMerged } = require('./take-out');
@@ -287,7 +287,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const takes = takesLine(cp.question.offers);
-  if (!issues.issueLabels(s.github, s.slug, s.number).includes(AUTO_BUILD)) {
+  if (!buildGrantOf(s).on) {
     refuse(REPLY.notCarried(`the issue has no ${AUTO_BUILD} grant, so the engine does not build it again`, takes));
     put(s, { lastAnswer: self });
     s.say(`the change answer is not carried out: the issue has no ${AUTO_BUILD} grant`);

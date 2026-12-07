@@ -1034,3 +1034,43 @@ test('N2: a checkpoint recording a hand merge fails closed even when GitHub name
   answer(old.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(old.w)).end, 'stopped');
 });
+
+// #6812: the grant counts only from an account that holds admin rights
+function grantHistory(w, by, permission) {
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  w.events_.push(
+    { id: 3, number: 7, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
+    { id: 4, number: 7, event: 'unlabeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: by, type: 'User' }, created_at: '2026-12-02T09:00:00Z' },
+  );
+  if (permission !== undefined) w.permissions[by] = permission;
+}
+
+test('AC11.1: a change answer is carried out when an admin put auto:build on and a non-admin took it off', async (t) => {
+  const { w } = await askedChange(t);
+  grantHistory(w, 'drive-by', 'read');
+  answer(w, '/answer change handle the empty list too');
+  w.lines.length = 0;
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), ['Carried out: /answer change.']);
+  assert.strictEqual(w.cp().branch, 'item/7-2');
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('not counted')), ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
+});
+
+test('AC11.2: a change answer is refused as before when an admin took auto:build off', async (t) => {
+  const { w } = await askedChange(t);
+  grantHistory(w, 'build-admin');
+  answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), [`${NOT_CARRIED} the issue has no ${LABELS.AUTO_BUILD} grant, so the engine does not build it again. The question is still open. This question takes: /answer accept, /answer change <note>, /answer take-out <note>.`]);
+  assert.ok(!w.writes.some(isClaimWrite), 'no claim');
+});
+
+test('AC12.1: a change answer whose labeler\'s permission cannot be read throws before any write', async (t) => {
+  const { w } = await askedChange(t);
+  grantHistory(w, 'ghost');
+  answer(w, '/answer change handle the empty list too');
+  const r = await runOn(w);
+  assert.strictEqual(r.end, 'faulted', JSON.stringify(r));
+  assert.deepStrictEqual(w.writes.filter((x) => isClaimWrite(x) || isReopen(x)), []);
+  assert.deepStrictEqual(replies(w), []);
+});

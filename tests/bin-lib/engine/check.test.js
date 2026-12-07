@@ -362,7 +362,7 @@ test('engine check #N: refused · medium (no route yet), and large', async (t) =
 test('engine check #N: another refusal names its reason and the admit text; a gone issue its own text', async (t) => {
   const { w, f } = fixture(t, { issues: [goodIssue({ number: 9, labels: ['ready', 'size:low'] }), goodIssue({ number: 5, state: 'CLOSED' })], bodyless: false });
   const refused = await runCli(w, f, ['check', '#9']);
-  assert.deepStrictEqual(refused.lines, [`${SLUG} #9: refused · not-granted: ${SLUG}#9 has no auto:build grant`]);
+  assert.deepStrictEqual(refused.lines, [`${SLUG} #9: refused · not-granted: ${SLUG}#9 has no auto:build grant from an account with admin rights`]);
   assert.strictEqual(refused.code, 1);
   const gone = await runCli(w, f, ['check', '#5']);
   assert.deepStrictEqual(gone.lines, [`${SLUG} #5: ${SLUG}#5 is closed`]);
