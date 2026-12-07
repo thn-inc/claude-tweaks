@@ -56,7 +56,7 @@ else
   gh issue list --state open --json "$FIELDS" --limit "$LIMIT" > "$ST_BACKLOG_ATTENTION_SNAPSHOT_RAW"
 fi
 node -e "
-  const records = require('$ST_BACKLOG_ATTENTION_SNAPSHOT_RAW').filter((r) => !r.state || r.state === 'OPEN');
+  const records = require('$ST_BACKLOG_ATTENTION_SNAPSHOT_RAW').filter((r) => (!r.state || r.state === 'OPEN') && !r.labels.some((l) => l.name === 'engine-settings'));
   const needsRecords = records.filter((r) => r.labels.some((l) => l.name.startsWith('needs:')) && !r.labels.some((l) => l.name === 'parked'));
   const botBlockedRecords = records.filter((r) => r.labels.some((l) => l.name === 'bot:blocked'));
   const botParkedRecords = records.filter((r) => r.labels.some((l) => l.name === 'bot:parked'));

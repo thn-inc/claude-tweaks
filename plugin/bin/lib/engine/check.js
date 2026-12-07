@@ -95,7 +95,7 @@ function readSingles({ github, slug, dir }) {
   const damaged = new Set();
   const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
-  const singles = all.issues.slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const singles = all.issues.slice(0, limit).filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0);
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
   return { flat, limit, all, singles, isHeld };
 }

@@ -175,6 +175,13 @@ test('each open single issue lands in one count row', async (t) => {
   ]);
 });
 
+test('AC13.2: engine check\'s rows count an engine-settings issue in no row and the singles count excludes it', async (t) => {
+  const { w, f } = fixture(t, { issues: [...ISSUES, issue(30, [...SHAPED, 'auto:build', 'engine-settings'])] });
+  const { lines } = direct(w, f);
+  assert.deepStrictEqual(lines, direct(fixture(t).w, fixture(t).f).lines);
+  assert.strictEqual(lines[0], `${SLUG}: 8 open single issues`);
+});
+
 test('a bot:in-progress issue the engine holds a checkpoint for is no claimed-by-a-session row', async (t) => {
   const { w, f } = fixture(t);
   const item = path.join(w.dir, 'items', 'widgets-17');

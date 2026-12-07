@@ -232,6 +232,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
   if (issue.state !== 'OPEN') return { ok: false, gone: true, text: `${where} is closed` };
 
+  if (hasLabel(issue, LABELS.ENGINE_SETTINGS)) return { ok: false, gone: true, text: `${where} is the Engine settings issue, never an item` };
   if (!hasLabel(issue, SMALL)) return refusal(ctx, 'not-small', `${where} is not labelled ${SMALL}`);
   if (!hasLabel(issue, LABELS.READY)) return refusal(ctx, 'not-ready', `${where} is not labelled ${LABELS.READY}`);
   if (!hasLabel(issue, LABELS.AUTO_BUILD)) return refusal(ctx, 'not-granted', `${where} has no ${LABELS.AUTO_BUILD} grant`);

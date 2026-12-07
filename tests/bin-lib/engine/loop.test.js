@@ -278,6 +278,14 @@ test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) 
   assert.deepStrictEqual(items, [{ repo: A, number: 1, merge: false, grantedAt: null }]);
 });
 
+test('AC13.1: candidatesOf never lists an engine-settings issue that also carries auto:build, ready and small', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(1, [...SHAPED, 'engine-settings']), iss(2, SHAPED)] } });
+  const { items } = loop.listCandidates({ github, dir });
+  assert.deepStrictEqual(items, [{ repo: A, number: 2, merge: false, grantedAt: null }]);
+});
+
 test('the issue list is bounded by backlog-fetch-limit\'s default, read from no repository\'s policy', (t) => {
   const A = 'acme/widgets';
   const dir = engineDir(t, [A]);

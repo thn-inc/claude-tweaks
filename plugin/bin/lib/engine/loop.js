@@ -114,7 +114,7 @@ function candidatesOf(github, repo, grants = new Map()) {
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
   const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues;
-  const open = listed.filter((i) => isSmallRoute(i) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
+  const open = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && isSmallRoute(i) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
   const grantKey = (n, label) => `${repo}#${n} ${label}`;
   const live = new Set(listed.flatMap((i) => [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE].filter((l) => i.labels.includes(l)).map((l) => grantKey(i.number, l))));
   for (const k of [...grants.keys()]) if (k.startsWith(`${repo}#`) && !live.has(k)) grants.delete(k);

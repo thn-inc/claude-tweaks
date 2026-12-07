@@ -137,7 +137,7 @@ label predicate; the additional exclusion happens after the fetch returns.
 Per `_shared/record-queue-fetch.md`'s `work-backend: github-issues` fetch:
 open records carrying none of `ready`, any `needs:*`-prefixed label
 (`_shared/work-record.md`'s worklist rule), `parked`, `parent-issue`,
-`digest`, `shaped:headless`, and `bot:in-progress`. The last is a cheap label-based
+`digest`, `engine-settings`, `shaped:headless`, and `bot:in-progress`. The last is a cheap label-based
 pre-filter, the identical posture `dispatch/SKILL.md` Step 2 already takes
 for its own `bot:*` exclusion ("labels are projection, not truth... the
 authoritative unclaimed check is `/flow`'s Step 2.8 atomic claim
@@ -196,7 +196,7 @@ if [ "$RAW_COUNT" -ge 500 ]; then
 fi
 node -e "
   const records = require('$RAW');
-  const EXCLUDE = new Set(['ready', 'parked', 'parent-issue', 'bot:in-progress', 'digest', 'shaped:headless']);
+  const EXCLUDE = new Set(['ready', 'parked', 'parent-issue', 'bot:in-progress', 'digest', 'engine-settings', 'shaped:headless']);
   const MARKER = /^<!-- digest-rollover-of: (\d+) -->\s*$/m;
   const namedBy = new Map();
   for (const r of records) {
@@ -332,7 +332,7 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw labels --fresh
 ```
 
 If the re-read shows the record no longer eligible (now carries `ready`,
-any `needs:*`-prefixed label, `parked`, `parent-issue`, `digest`, `shaped:headless`, or `bot:in-progress`),
+any `needs:*`-prefixed label, `parked`, `parent-issue`, `digest`, `engine-settings`, `shaped:headless`, or `bot:in-progress`),
 or the claim write below is contested — either is a **lost claim race**: it
 consumes no `--budget` unit, and the loop normally retries immediately,
 exactly as if the record had never appeared, against a fresh Eligibility
