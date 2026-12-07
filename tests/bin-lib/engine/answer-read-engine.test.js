@@ -458,7 +458,7 @@ test("AC14.2: every main-flow step of B comes after the read's turn on B has ret
     if (!released && file === 'gh' && args.includes('PATCH') && ghPath(file, args) === 'repos/acme/widgets/pulls/50') { released = true; line.push({ at: ++seq, what: 'release' }); a.release(); }
     return undefined;
   });
-  const launchWorker = async (o) => { if (String(o.workingCopy).includes('widgets-7')) line.push({ at: ++seq, what: 'launch-B' }); return w.launch(o); };
+  const launchWorker = async (o) => { if (String(o.workingCopy).includes('widgets-7')) line.push({ at: ++seq, what: 'launch-B', name: o.name }); return w.launch(o); };
   const c = cliDeps(w, { answerReadMs: 20, launchWorker });
   const push = c.out.push.bind(c.out);
   c.out.push = (...l) => { for (const s of l) if (String(s).includes('waits for Build behind')) line.push({ at: ++seq, what: 'read-returned' }); return push(...l); };
@@ -470,6 +470,7 @@ test("AC14.2: every main-flow step of B comes after the read's turn on B has ret
   assert.strictEqual(at('release').length, 1, "A was released in the middle of B's carry");
   assert.strictEqual(at('read-returned').length, 1, "the read's turn on B returned once");
   assert.ok(at('launch-B').length >= 1, "the main flow's turn on B launched a worker");
+  assert.strictEqual(line.filter((x) => x.what === 'launch-B' && /^build/.test(x.name)).length, 1, `B's Build worker was launched exactly once: ${JSON.stringify(line)}`);
   for (const l of at('launch-B')) assert.ok(at('read-returned')[0] < l && at('release')[0] < l, `every worker of B started after the read's turn returned: ${JSON.stringify(line)}`);
   assert.strictEqual(eventsOf(w, B, 'decided').length, 1, "the main flow's turn did not decide again");
 });
