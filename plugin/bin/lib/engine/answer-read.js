@@ -58,8 +58,8 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
   // -> the items of this tick in order: after the last one read, then round again
   const candidates = () => {
     const names = checkpoint.itemFolders(dir);
-    const after = cursor === null ? names : [...names.filter((n) => n > cursor), ...names.filter((n) => n <= cursor)];
-    return after;
+    if (cursor === null) return names;
+    return [...names.filter((n) => n > cursor), ...names.filter((n) => n <= cursor)];
   };
 
   const eligible = (name) => {
