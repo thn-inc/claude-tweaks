@@ -57,11 +57,11 @@
   },
   "skill:gh-api-module-pattern": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796501647780
+    "lastAuditedMs": 1796620209288
   },
   "skill:skill-prose-conformance-tests": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796320334466
+    "lastAuditedMs": 1796614936894
   },
   "skill:shared-contract-extraction": {
     "lastAuditedSha": null,
@@ -109,7 +109,7 @@
   },
   "skill:pre-tool-use-gate-exemptions": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796408934518
+    "lastAuditedMs": 1796620203141
   },
   "skill:parse-signal-discipline": {
     "lastAuditedSha": null,
@@ -153,7 +153,7 @@
   },
   "skill:prose-code-twin-pin": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796313279323
+    "lastAuditedMs": 1796614939617
   },
   "skill:code-health-focus-vertical": {
     "lastAuditedSha": null,
@@ -201,7 +201,7 @@
   },
   "skill:mcp-agent-fetch-node-compute": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1795416764245
+    "lastAuditedMs": 1796614941162
   },
   "skill:post-merge-workflow-live-probe": {
     "lastAuditedSha": null,
@@ -225,7 +225,7 @@
   },
   "skill:lib-module-split": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796410516092
+    "lastAuditedMs": 1796620210396
   },
   "skill:.claude/skills/skill-prose-conformance-tests/SKILL.md": {
     "lastAuditedSha": null,
@@ -241,7 +241,7 @@
   },
   "skill:pretooluse-updatedinput-normalizer": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1794819450129
+    "lastAuditedMs": 1796620206832
   },
   "skill:test-impact-tracer-read-shape": {
     "lastAuditedSha": null,
@@ -253,7 +253,7 @@
   },
   "skill:regex-scan-linearity": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796426166189
+    "lastAuditedMs": 1796620205663
   },
   "skill:claim-targets-stop-addition": {
     "lastAuditedSha": null,
@@ -297,7 +297,7 @@
   },
   "skill:hook-event-in-process-tests": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796490425175
+    "lastAuditedMs": 1796620208080
   },
   "skill:station-event-producer-addition": {
     "lastAuditedSha": null,
@@ -329,7 +329,7 @@
   },
   "skill:engine-replay-harness": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796415720198
+    "lastAuditedMs": 1796620204428
   },
   "skill:engine-github-call-naming": {
     "lastAuditedSha": null,
