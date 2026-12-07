@@ -319,7 +319,7 @@ function touchedOf(s, cp) {
     return { guarded: pathGlobs.matching(paths, got.card.guarded || []), screens: pathGlobs.matching(paths, got.card.screens || []) };
   } catch (err) {
     if (!(err && err.name === 'GithubError')) throw err;
-    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files were not recorded`);
+    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files and screen paths were not recorded`);
     return NOT_RECORDED;
   }
 }
@@ -329,9 +329,9 @@ async function landStep(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   let mergeCommit = null;
   // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
-  // (after it, a change that edits the card's guarded list would be judged by its own edit), and recorded before it, so a
-  // kill between the merge and its move keeps the list. Merged by hand since the facts step: main holds the change already,
-  // so nothing is read, and Accept says the list was not recorded unless this land recorded it before a call of its own.
+  // (after it, a change that edits the card's guarded or screens list would be judged by its own edit), and recorded before it, so a
+  // kill between the merge and its move keeps the lists. Merged by hand since the facts step: main holds the change already,
+  // so nothing is read, and Accept says the lists were not recorded unless this land recorded it before a call of its own.
   let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
   let screenTouched = Array.isArray(cp.screenTouched) ? cp.screenTouched : null;
   // who made the squash, for a take-out at Accept: a pull request found merged already is not counted as the engine's, even

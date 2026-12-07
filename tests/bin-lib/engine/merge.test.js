@@ -511,6 +511,22 @@ test('land pins the head sha: a moved head is not merged', async (t) => {
   assert.deepStrictEqual([w.cp().guardedTouched, w.cp().screenTouched], [null, null], 'a moved head clears both lists');
 });
 
+test('AC16.3: a 409 whose head reads as moved afterwards clears both lists and checks the facts again', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  w.pulls.get(PR).headAtMerge = 'c'.repeat(40);
+  // the head really moved during the call: it reads as moved once the 409 is back
+  const api = (args, call) => {
+    const r = w.github.api(args, call);
+    if (args.includes('PUT') && args.some((a) => /\/pulls\/50\/merge$/.test(a))) w.pulls.get(PR).headSha = 'c'.repeat(40);
+    return r;
+  };
+  await go(w, { ctx: { github: { ...w.github, api } } });
+  assert.strictEqual(merges(w).length, 1);
+  assert.deepStrictEqual([w.cp().guardedTouched, w.cp().screenTouched], [null, null], 'a moved head clears both lists');
+  assert.notStrictEqual(last(w), 'merge · land');
+});
+
 test('a head that moves during the merge call (409) is not merged and does not loop', async (t) => {
   const w = await opened(t);
   ciRun(w);
