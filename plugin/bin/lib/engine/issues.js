@@ -28,6 +28,21 @@ function postComment(github, slug, number, body) {
   return failed(r) ? { ok: false, detail: `the comment on #${number}: ${why(r)}` } : { ok: true };
 }
 
+// A label of the repository (idempotent: GitHub's 422 naming `already_exists` is a label that is there, so ok).
+// -> { ok: true } | { ok: false, detail }
+function createLabel(github, slug, name) {
+  const r = github.api(['--method', 'POST', `repos/${slug}/labels`, '-f', `name=${name}`], 'create a label');
+  if (!failed(r)) return { ok: true };
+  if (r.status === 422 && /already_exists/.test(String(r.error || ''))) return { ok: true };
+  return { ok: false, detail: `creating the label ${name}: ${why(r)}` };
+}
+
+// -> { ok: true } | { ok: false, detail }
+function editIssueBody(github, slug, number, body) {
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', `body=${body}`], 'edit the body of an issue');
+  return failed(r) ? { ok: false, detail: `editing the body of #${number}: ${why(r)}` } : { ok: true };
+}
+
 // -> { ok: true } | { ok: false, detail }
 function closePull(github, slug, pr) {
   const r = github.api(['--method', 'PATCH', `repos/${slug}/pulls/${pr}`, '-f', 'state=closed'], 'close a pull request');
@@ -105,4 +120,4 @@ function grantHistory(github, slug, numbers, label) {
   return map;
 }
 
-module.exports = { issueLabels, postComment, closePull, listOpenIssues, grantHistory };
+module.exports = { issueLabels, createLabel, editIssueBody, postComment, closePull, listOpenIssues, grantHistory };

@@ -281,6 +281,8 @@ Run it from a checkout on a machine where the hub is the chosen identity, with t
 node tools/engine-identity-proof.js {owner}/{scratch-repo} [--person {login}]
 ```
 
+The label group also creates the `engine-settings` label twice (the second answer is GitHub's 422 naming `already_exists`, read as ok) and edits the proof's issue body, so `create a label` and `edit the body of an issue` are proved under the app's token. The `engine-settings` label stays on the scratch repository: no call deletes a label, and creating it is idempotent.
+
 `--person` names the account whose permission the proof reads beside the bot's, as a person's `/answer` is judged; it defaults to the repository's owner. The proof checks before it writes anything. If a check fails it prints one line, `identity proof: cannot start: {reason}`, writes nothing and exits 2. Among the reasons: `github-identity.json` cannot be read or does not validate (both print as `does not validate`, with the cause); the hub is not the chosen identity; `repositories.json` cannot be read, or the repository is not on it; the token file cannot be read, or holds no token; `.engine-scratch` cannot be read on the default branch, or is not there; the project card cannot be read, does not parse, or does not say `engine: off`. A bad command line prints the usage line on its own and also exits 2.
 
 It then prints the token's source and one line per group of calls, and ends (the output of a run against the test suite's fake GitHub, whose app is named `example-app`):
@@ -288,7 +290,7 @@ It then prints the token's source and one line per group of calls, and ends (the
 ```
 github: example-app[bot] · token from the hub · good for 60 min
   read the card, an issue and its history     6/6 ok
-  label, comment and ask a question           4/4 ok
+  label, comment and ask a question           7/7 ok
   write and release a claim                   3/3 ok
   clone, push a branch and open a pull request  6/6 ok
   find its CI run, read a named job and a failing job's output  4/4 ok
@@ -298,7 +300,7 @@ github: example-app[bot] · token from the hub · good for 60 min
   squash merge one and close its issue        4/4 ok
   the remaining calls of the client           20/20 ok
   the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)
-  every call of the client                    48/48 made
+  every call of the client                    50/50 made
 identity proof: green
 ```
 
