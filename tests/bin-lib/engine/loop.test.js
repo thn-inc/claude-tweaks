@@ -697,7 +697,8 @@ test('AC4.1: the loop touches the liveness file every 30 seconds', async (t) => 
   w.tick(30000);
   c.every[0].fn();
   assert.strictEqual(mtime(w.dir), W.START + 30000);
-  assert.deepStrictEqual(w.events(), [], 'a touch writes no event');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind !== 'word'), [], 'a touch writes no event');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'word').length, 1, 'one word: the clock stands still');
 });
 
 test('AC5.1: a watched loop exits at a step\'s end when the installed version changed, and not in the middle of a step', async (t) => {
@@ -2284,7 +2285,7 @@ test('a held item in a repository the token gate leaves out is not resumed', asy
   const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(issueReads(w), base, 'not resumed');
-  assert.strictEqual(w.events().length, events, 'no event within the 90 s');
+  assert.strictEqual(w.events().filter((e) => e.kind !== 'word').length, events, 'no event within the 90 s');
 });
 
 test('one github.com token file run out: the loop leaves the repository out, and the item is resumed only once a token with another expiry comes', async (t) => {
@@ -2908,4 +2909,74 @@ test('M2: the author line (AC23) that stops being true is printed again when it 
   const c = loopCli(w, { upkeep: ({ say }) => { if (plan[Math.min(n++, 4)]) say('author', text); return {}; }, onSleep: (_c, k) => (k > 4 ? 'stop' : null) });
   await engineCli.run(['run'], c.deps);
   assert.strictEqual(c.out.filter((l) => l === `${text}\n`).length, 2, textOf(c.out));
+});
+
+// ---- the engine's word (#6807): one sayWord call per pass ----
+
+const wordModule = require(path.join(LIB, 'engine', 'word'));
+// Wraps the word module's sayWord with a spy that records `first`, and restores it when the test ends.
+function wordCalls(t) {
+  const real = wordModule.sayWord;
+  const firsts = [];
+  wordModule.sayWord = (args) => { firsts.push(args.first); return real(args); };
+  t.after(() => { wordModule.sayWord = real; });
+  return firsts;
+}
+const wordsOf = (w) => w.events().filter((e) => e.kind === 'word');
+// Four passes, 30 s apart (the say() call runs at the top of each pass, before its nap), so passes run at t = 0, 30, 60, 90 s.
+const fourPasses = (w) => (_c, n) => { w.tick(30000); return n > 3 ? 'stop' : null; };
+
+test('AC9.1: four passes 30 s apart leave two words 60 s apart and four sayWord calls', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  const firsts = wordCalls(t);
+  const c = loopCli(w, { onSleep: fourPasses(w) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 4);
+  assert.deepStrictEqual(firsts, [true, false, false, false]);
+  const words = wordsOf(w);
+  assert.strictEqual(words.length, 2, JSON.stringify(w.events()));
+  assert.strictEqual(Date.parse(words[1].at) - Date.parse(words[0].at), 60000);
+});
+
+test('AC9.2: the same holds for a paused loop', async (t) => {
+  const paused = loopWorld(t);
+  pauseModule.createPause(paused.dir, { by: 'maintainer', now: false, at: new Date(paused.now).toISOString() });
+  const firstsA = wordCalls(t);
+  const a = loopCli(paused, { onSleep: fourPasses(paused) });
+  assert.strictEqual(await engineCli.run(['run'], a.deps), 130, textOf(a.out));
+  assert.strictEqual(a.state.slept.length, 4);
+  assert.deepStrictEqual(firstsA, [true, false, false, false]);
+  const pw = wordsOf(paused);
+  assert.strictEqual(pw.length, 2);
+  assert.strictEqual(Date.parse(pw[1].at) - Date.parse(pw[0].at), 60000);
+});
+
+test('AC9.2: the same holds for the token-read idle loop', async (t) => {
+  const idle = loopWorld(t);
+  const firstsB = wordCalls(t);
+  const b = loopCli(idle, { runTestCommand: async () => ({ outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null }), onSleep: fourPasses(idle) });
+  assert.strictEqual(await engineCli.run(['run'], b.deps), 130, textOf(b.out));
+  assert.strictEqual(b.state.slept.length, 4);
+  assert.deepStrictEqual(firstsB, [true, false, false, false]);
+  const words = wordsOf(idle);
+  assert.strictEqual(words.length, 2);
+  assert.strictEqual(Date.parse(words[1].at) - Date.parse(words[0].at), 60000);
+});
+
+test('AC10.1: an event the engine wrote itself counts', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n === 1) {
+        w.tick(55000);
+        eventsModule.appendEvent({ dir: w.dir, event: { kind: 'waiting', repo: null, item: null, reason: 'no-allowance' }, now: () => new Date(w.now), account: 'primary' });
+      } else w.tick(10000);
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3);
+  assert.strictEqual(wordsOf(w).length, 1, 'the pass at 65 s writes no word: the turn\'s own event, 10 s old, explains the silence');
 });

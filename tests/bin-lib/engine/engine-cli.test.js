@@ -1000,3 +1000,21 @@ test('AC10.1: engine once #N runs where the start try would fail', async (t) => 
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, text(c.out));
   assert.ok(w.events().some((e) => e.kind === 'planned' && e.item === 7), text(c.out));
 });
+
+test('AC11.1: engine once writes no word, whether it ends at once or stays up for room', async (t) => {
+  const done = world(t);
+  done.queue.push(edit());
+  const first = cli(done);
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 0, text(first.out));
+  assert.ok(done.events().length > 0);
+  assert.deepStrictEqual(done.events().filter((e) => e.kind === 'word'), []);
+
+  const waiting = world(t);
+  waiting.allowance({ weeklyLeft: 1 });
+  waiting.queue.push(edit());
+  let minutes = 0;
+  const second = cli(waiting, { sleep: async () => { minutes++; waiting.tick(60000); if (minutes === 3) waiting.allowance(); } });
+  assert.strictEqual(await engine.run(['once', '#7'], second.deps), 0, text(second.out));
+  assert.ok(minutes >= 3, 'it stayed up across minutes');
+  assert.deepStrictEqual(waiting.events().filter((e) => e.kind === 'word'), []);
+});

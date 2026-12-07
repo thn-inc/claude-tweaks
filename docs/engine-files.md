@@ -8,7 +8,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 |---|---|---|---|
 | `.claude-tweaks/project-card.yml` | In a repository, on main | the maintainer | the engine |
 | `~/.claude-tweaks/engine/` | The engine's folder on a machine | the engine | the engine |
-| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it; `engine report` |
+| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it; `engine report`. The agent sends the file's raw complete lines without reading a line's `kind`, and the hub checks each line on its own and keeps one whose kind it does not know, so a `word` line reaches the hub and costs no other line |
 | `allowance.json` | In the engine's folder | cc-router's agent | the engine, only when it runs without cc-router; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
 | `weights.json` | In the engine's folder | the maintainer | `engine report`, the one place points are worked out from events; and `tools/engine-baseline.js` once at setup, which weighs the baseline with the same weights through `baseline.js`'s `pointsOf` (a test pins that no other module reads it, #6394) |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
@@ -56,7 +56,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of twelve kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of thirteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -72,6 +72,32 @@ The closed set of twelve kinds. A line of `events.jsonl` is one JSON object with
 | `refused` | `reason` |
 | `paused` | `by`, `text` |
 | `resumed` | `by`, `text` |
+| `word` | `version`, `knows` |
+
+A `word` event is the engine's own word: it says which engine version runs and what that engine knows, and is not a move.
+
+- `repo` and `item` are both null: the word is about the machine. A `word` event with either non-null fails.
+- `version` is a non-empty string, the engine's version as `plugin.json` gives it, or `unknown`. No format is checked: it is shown and never compared.
+- `knows` is an array of entries `{name, rule?}`. `name` is a string matching `^[a-z][a-z0-9-]*$`; `rule`, when present, is an integer of at least 1, the rule number of a stand-in. No name appears twice. The list is open: a reader accepts a name it does not know.
+
+Names a part adds to `knows`, fixed so the hub can draw them:
+
+- `answers-while-working`, added by Read answers every half minute while a worker runs (#6806); the hub draws "reads answers while working"; absent, "reads answers between jobs"
+- `questions-carry-answers`, added by Questions carry their answers and the mark (#6808); the hub draws "its questions carry their answers"; absent, "its questions are answered on the issue"
+- `run-again`, added by The answer Run again (#6809); the hub draws the answer Run again
+- `settings-issue`, added by The Engine settings issue and its typed lines (#6811); the hub draws the typed setting lines
+- `clean-accepts` with `rule`, added by The stand-in Clean accepts (#6813); the hub draws "reads stand-ins (rule 1)"
+- `deputy` with `rule`, added by The deputy (#6815); the hub draws the deputy and its rule number
+- `set-aside`, added by The engine's line: set aside and priority first (#6816); the hub draws "knows set aside"
+- `priority-first`, added by The engine's line: set aside and priority first (#6816); the hub draws the order switch
+
+What the hub can rely on:
+
+- The time of a machine's last word is the `at` of its newest event of any kind; its version and its list are those of its newest `word` event.
+- A `word` event is written at the first pass of every `engine run` process unless a word under a minute old already carries the same version and list (a restart onto the same code within the minute adds no second word; a restart onto other code says its version at once), and the version and the list change only when the process is restarted onto other code, so the newest `word` event holds the running engine's version and list whatever was written after it.
+- Between turns, a running loop writes some event at least every 90 s.
+- During a worker turn of an engine whose list does not hold `answers-while-working`, there is no word until the turn returns; that engine reads answers between jobs.
+- One engine writes a folder's `events.jsonl` at a time, so the event needs no engine id.
 
 When cc-router picked the account for a worker step, the step's `started` event, the `waiting` events written inside the step, and its closing `finished` or `interrupted` event carry that account in `account`. Every worker that was started ends in one event, the one the launcher's own outcome names: `finished` with `outcome` `ended` or `ceiling`, else `interrupted` with the launcher's reason. A check after it that cannot be made is a `waiting` event of its own.
 
@@ -232,7 +258,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of twelve kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies.
+- The event kinds are a closed set of thirteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word` that checks `kind` rejects a `word` event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

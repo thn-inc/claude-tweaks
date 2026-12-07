@@ -8,6 +8,7 @@ files:
   - plugin/bin/lib/engine/liveness-worker.js
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/identity.js
+  - plugin/bin/lib/engine/word.js
   - tests/bin-lib/engine/loop.test.js
 ---
 
@@ -83,8 +84,9 @@ files:
 - **Should feel:** in control, without the loop having to be restarted.
 - **Should understand:**
   - Every engine process (the loop and `engine once` alike) touches `liveness` in the engine's folder every 30 seconds from a thread of its own; it is not an event. `engine status` says `running since {HH:MM}, silent since {HH:MM}` when an engine holds the lock but has not touched it for two minutes, and `no engine is running on this machine, silent since {HH:MM}` once it is gone. If that thread cannot run, the process says once `the liveness timer runs on the main thread: a long step can look silent` and touches from its main thread.
+  - The loop also says its word in `events.jsonl`: a `word` event with its version and the list of what it knows (`repo` and `item` null), at its first pass (even while busy, unless a word under a minute old with the same version and list is already there) and then at most once a minute when it has written nothing else; paused, idle and token-read waiting passes say it too. That is what the hub reads to tell an idle engine from a stopped one. `engine once` never writes one, and `engine report` keeps words out of its figures.
   - A fault of the setup pauses the engine as it does for `engine once`; the loop then waits on the pause. The engine's own pause comment that did not land is posted when the loop starts or first sees the pause, as `engine once` does at its start. If even that pause could not be written, the loop stops with `the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see \`engine status\`` and a non-zero exit, instead of retrying the fault every 30 seconds.
-- **Red flags:** a paused loop admitting an item; the pause printed every poll; a loop that exits on a pause it was told to wait on.
+- **Red flags:** a paused loop admitting an item; the pause printed every poll; a loop that exits on a pause it was told to wait on; more than one `word` event in a minute from a quiet loop, or a quiet loop that writes none for over a minute.
 
 ### 6. Let a new plugin version take over
 - **URL:** the line `the installed plugin version changed ({old} → {new}): the loop exits at this step's end so the machine agent starts the new one`
@@ -111,3 +113,4 @@ files:
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`): step 1 says the loop tries a test command's read of the engine's token once at its start, and takes nothing while that read is not denied.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 2 says the old merge check waits for an account, not the allowance, when `cc-router` is on the engine's `PATH`.
 - Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 2 says a worker that cannot log in makes its item wait on the account with no try used, the loop admits nothing new meanwhile, and the item is tried again on the next cycle, then backing off to at most every 30 minutes.
+- Updated during the build of #6807 (run `2026-12-07T150709-spec-6807`): step 5 says the loop writes a `word` event (version and what it knows) at its first pass and at most once a minute when quiet, and `engine once` writes none. `files:` adds `plugin/bin/lib/engine/word.js`.

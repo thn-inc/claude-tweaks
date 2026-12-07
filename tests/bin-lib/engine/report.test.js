@@ -120,6 +120,41 @@ test('real writer: events written by appendEvent read back valid', () => {
   assert.strictEqual(report.itemFacts(out.events).now, iso(T0 + MIN));
 });
 
+const wordEv = (minutes, fields = {}) => ev('word', { repo: null, item: null, version: '6.200.0', knows: [], at: at(minutes), ...fields });
+const wordApart = () => [
+  ev('waiting', { repo: null, item: null, reason: 'no-allowance', at: at(0) }),
+  ev('started', { station: 'build', step: 'implement', try: 1, due: at(20), at: at(10) }),
+];
+
+test('AC12.1: word events stay out of readEvents events', () => {
+  const base = wordApart();
+  const plain = read(base);
+  const withWords = read([...base, wordEv(1), wordEv(2), wordEv(3)]);
+  assert.deepStrictEqual(withWords.events, plain.events);
+  assert.strictEqual(withWords.words, 3);
+  assert.strictEqual(plain.words, 0);
+  assert.deepStrictEqual(withWords.unknown, []);
+  assert.deepStrictEqual(withWords.malformed, []);
+  assert.strictEqual(withWords.read, 5);
+});
+
+test('AC12.1: a word with no version is malformed, not counted as a word', () => {
+  const out = read([wordEv(1, { version: undefined })]);
+  assert.strictEqual(out.words, 0);
+  assert.strictEqual(out.malformed.length, 1);
+  assert.deepStrictEqual(out.events, []);
+});
+
+test('AC12.2: the time split, now and the unknown-kind line are unchanged by words', async () => {
+  const lines = (list) => runOnce(exampleFolder({ 'events.jsonl': text(list) })).then((r) => r.text.split('\n'));
+  const plain = await lines(wordApart());
+  const withWords = await lines([...wordApart(), wordEv(1), wordEv(2), wordEv(3)]);
+  const readLine = (l) => l.startsWith('events read ');
+  assert.deepStrictEqual(withWords.filter((l) => !readLine(l)), plain.filter((l) => !readLine(l)));
+  assert.ok(withWords.some((l) => l.includes('of an unknown kind 0')), withWords.join('\n'));
+  assert.ok(withWords.includes('events read 5 · malformed 0 · of an unknown kind 0'));
+});
+
 test('CRLF reads as LF', () => {
   const lf = fs.readFileSync(path.join(ROOT, 'plugin', 'engine', 'examples', 'events.jsonl'), 'utf8');
   const a = report.readEvents(lf, { process: proc });

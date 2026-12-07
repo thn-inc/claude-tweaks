@@ -201,7 +201,7 @@ test('the pin goes red when a kind or field drifts', () => {
     'the refused rule removed': text.replace('A `refused` event is about one item', 'A `refused` event is about an item'),
     'the supersedes sentence removed': text.replace('This supersedes', 'This replaces'),
     'the null-repo rule removed': text.replace('A null `repo` with an `item` fails.', ''),
-    'the kind count changed': text.replace('are a closed set of twelve kinds', 'are a closed set of nine kinds'),
+    'the kind count changed': text.replace('are a closed set of thirteen kinds', 'are a closed set of nine kinds'),
     'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),
