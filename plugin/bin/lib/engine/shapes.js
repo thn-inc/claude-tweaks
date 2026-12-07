@@ -229,7 +229,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed',
+  'refused', 'paused', 'resumed', 'word',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -245,6 +245,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   refused: Object.freeze(['reason']),
   paused: Object.freeze(['by', 'text']),
   resumed: Object.freeze(['by', 'text']),
+  word: Object.freeze(['version', 'knows']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
@@ -301,7 +302,7 @@ const FIELD_TYPES = Object.freeze({
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
     mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
-    question: ['object'],
+    version: ['string'], knows: ['array'], question: ['object'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -488,6 +489,23 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   // A refusal is about one item, so a refused event names both.
   if (event.kind === 'refused' && 'repo' in event && 'item' in event && (event.repo === null || event.item === null)) {
     errors.push('refused event requires a non-null repo and item');
+  }
+  if (event.kind === 'word') {
+    // A word is about the machine: no repository, no item. `knows` is an open list of named rules.
+    if ((event.repo !== undefined && event.repo !== null) || (event.item !== undefined && event.item !== null)) {
+      errors.push('word event requires a null repo and item');
+    }
+    if (event.version === '') errors.push('version must not be empty');
+    if (Array.isArray(event.knows)) {
+      const seen = new Set();
+      event.knows.forEach((k, i) => {
+        if (!isObject(k)) { errors.push(`knows[${i}] must be an object`); return; }
+        if (typeof k.name !== 'string' || !/^[a-z][a-z0-9-]*$/.test(k.name)) errors.push(`knows[${i}].name must match ^[a-z][a-z0-9-]*$`);
+        else if (seen.has(k.name)) errors.push(`knows[${i}].name ${k.name} appears twice`);
+        else seen.add(k.name);
+        if ('rule' in k && !(Number.isInteger(k.rule) && k.rule >= 1)) errors.push(`knows[${i}].rule must be an integer of at least 1`);
+      });
+    }
   }
   for (const [field, list] of Object.entries(EVENT_VOCABULARY[event.kind] || {})) {
     if (typeof event[field] === 'string' && !list.includes(event[field])) {
