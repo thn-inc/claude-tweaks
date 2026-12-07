@@ -170,10 +170,8 @@ function move({ dir, itemDir: item, checkpoint, patch = {}, event, now, account,
 // folder whose checkpoint cannot be read is not in the list, its name goes into `damaged` for a caller that must say it. A
 // folder with no checkpoint is skipped. Reads only.
 function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
-  let names;
-  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
   const out = [];
-  for (const name of names) {
+  for (const name of itemFolders(dir)) {
     try { const cp = readCheckpoint(path.join(dir, 'items', name)); if (cp && accept(cp)) out.push(cp); } catch { damaged.add(name); }
   }
   return out;

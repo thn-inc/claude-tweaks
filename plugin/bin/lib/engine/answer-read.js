@@ -80,7 +80,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
   async function read() {
     let limit = false;
     let clean = true;
-    let read = false; // at least one item's comments were read this tick
+    let readAny = false; // at least one item's comments were read this tick
     try {
       const began = deps.now().getTime();
       for (const name of candidates()) {
@@ -100,7 +100,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
           continue;
         }
         cursor = name;
-        read = true;
+        readAny = true;
         said.delete(item.key);
         if (!waits) continue;
         const behind = getCurrent();
@@ -122,7 +122,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
       out(`the half-minute read of answers stopped (${collapse(err && err.message, 200)}); answers are read between jobs as before`);
       return;
     }
-    if (limit) { skip = Math.min(2 ** level, MAX_SKIP); level += 1; } else if (clean && read) { level = 0; skip = 0; }
+    if (limit) { skip = Math.min(2 ** level, MAX_SKIP); level += 1; } else if (clean && readAny) { level = 0; skip = 0; }
   }
 
   return {
