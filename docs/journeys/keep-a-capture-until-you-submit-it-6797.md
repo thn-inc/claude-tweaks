@@ -22,7 +22,7 @@ files:
 
 ### 1. Capture an idea — the record is born `parked`
 - **URL:** `/claude-tweaks:capture "let the hub show which org a launch ran under"`
-- **Action:** Type the idea and accept the routing prompt's default, or pass `--route=keep`.
+- **Action:** Type the idea and choose "Keep as filed" at the routing prompt, or pass `--route=keep`.
 - **Should feel:** Free. Saying "remember this" costs nothing and commits the owner to nothing.
 - **Should understand:** The new issue carries `by:capture`, its Type and `parked`, and no milestone, `**Watched paths:**` line or `Trigger:` line. Under `autonomy: trusted`/`unattended` capture does not chain into `/claude-tweaks:specify --chained` for it. That chain still runs for an agent's stub that carries a producer signal.
 - **Red flags:** The record lands with no stage label, or gets scored, shaped, or marked `ready` in the same turn. A batch of intake fragments lands unstaged.

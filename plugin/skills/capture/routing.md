@@ -2,7 +2,7 @@
 
 Loaded by `/claude-tweaks:capture`'s `SKILL.md` after a record is filed (Workflow Step 2) — the
 full procedure for what happens to a captured idea next: absorb it into an existing record,
-brainstorm it, or leave it in the backlog. **Filing-time pre-emption:** an agent-driven filing
+brainstorm it, or keep it as filed. **Filing-time pre-emption:** an agent-driven filing
 may absorb before any record is created at all — see Headless bar below, which runs before
 `SKILL.md`'s Workflow Step 1 ever creates a record and short-circuits it entirely when it fires;
 the sections below (route execution, absorb mechanics) all describe what happens *after* a
@@ -16,8 +16,8 @@ Absorb never targets: (1) a closed record, (2) a `parent-issue` carrier, (3) a `
 
 | `--route` value | Action |
 |---|---|
-| `brainstorm` | Open `/superpowers:brainstorming` with the new backlog record as input — composed per `brainstorming-ceremony.md` in the `/claude-tweaks:specify` skill's directory (see Route execution below) |
-| `keep` | Record stays in backlog state — explicitly, no label asserts this; no further routing |
+| `brainstorm` | Open `/superpowers:brainstorming` with the new record as input — composed per `brainstorming-ceremony.md` in the `/claude-tweaks:specify` skill's directory (see Route execution below) |
+| `keep` | Record stays as filed (`parked` for an owner capture, unstaged for a producer's); no further routing |
 | `absorb:42` | Absorb the record into record `#42`; close the new record as not-planned |
 
 Legacy route values `inbox` and `merge:N` are accepted as aliases for `keep` and `absorb:N`.
@@ -53,7 +53,7 @@ The call has 3 options only when absorb is visible, in either ordering; otherwis
 
 | Route | `local-files` | `github-issues` |
 |---|---|---|
-| `brainstorm` | Opens the child skill with the record's text as input | Opens the child skill with the issue title + body as input (reference `#{issue-number}`) |
+| `brainstorm` | On an owner capture, first clears the `parked` stage via `writeRecord` (choosing brainstorm is the person pursuing it now; the design-doc path never unparks it), then opens the child skill with the record's text as input | On an owner capture, first `gh issue edit {n} --remove-label parked` (same reason), then opens the child skill with the issue title + body as input (reference `#{issue-number}`) |
 | `keep` | No further action — the record stays as-is at `specs/{id}-{slug}.md`, with the `stage:` frontmatter it was filed with (`parked` for an owner capture, none otherwise) | No further action — the issue is already open, `by:capture`-labeled, with the stage label it was filed with (`parked` for an owner capture, none otherwise — `SKILL.md`'s Owner capture paragraph); there is nothing to add. |
 | `absorb:N` | Appends `## Absorbed: {YYYY-MM-DD} — {captured title}` under N's existing sections (never rewriting content above), delete the absorbed record's file | Per the Absorb mechanics below, then comment `Absorbed into #N.`, then `gh issue close {n} --reason "not planned"` |
 
@@ -63,7 +63,7 @@ The call has 3 options only when absorb is visible, in either ordering; otherwis
 
 **Unknown or invalid `N`** — when `--route=absorb:N` names a record that doesn't resolve (nonexistent, already closed/absorbed, excluded per the absorb exclusions above, or a number that doesn't exist under the active backend's numbering), stop before writing or closing anything and report the invalid `N` to the user instead of guessing a fallback route — the same rule `/claude-tweaks:tidy` applies to an unknown scope name. Do not silently fall back to `keep`.
 
-This ensures every captured idea has an explicit next step — either immediate action or a conscious decision to keep it in backlog state.
+This ensures every captured idea has an explicit next step — either immediate action or a conscious decision to keep it as filed.
 
 **Good entries:**
 
