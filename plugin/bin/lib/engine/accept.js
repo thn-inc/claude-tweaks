@@ -45,6 +45,7 @@ const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD } 
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
 // After one change a further change is a new item (#6810): the question no longer offers it.
 const CHANGED_ONCE_LINE = 'Changed once after its merge. A further change is a new item.';
+const hasChangedOnce = (cp) => (cp.changedAfterMerge || 0) >= 1;
 const counted = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 
@@ -179,7 +180,7 @@ function gather(s, cp, ask) {
 function askAccept(s, cp) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
-  const changedOnce = (cp.changedAfterMerge || 0) >= 1;
+  const changedOnce = hasChangedOnce(cp);
   const offers = changedOnce ? ['accept', 'take-out'] : [...ACCEPT_OFFERS];
   const text = s.scrub(questionText({ ...gather(s, cp, n), offers, changedOnce }));
   const marker = markerLine(repoName, s.number, n);
@@ -287,7 +288,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) 
   }
   replied();
   if (verdict === 'accept') {
-    const offers = (cp.changedAfterMerge || 0) >= 1 ? ['take-out'] : ['change', 'take-out'];
+    const offers = hasChangedOnce(cp) ?['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
     const past = Math.max(cp.lastAnswer || 0, cp.question.id, lastAnswer || 0, newest || 0);
     mv(s, { question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past }, { ...decidedEvent(ASK, verdict), openUntil: until, openTo: offers });
@@ -384,7 +385,7 @@ function readAnswers(s, cp, batch, offers, reply) {
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
     // the pass's own `cp` is current here: nothing writes `changedAfterMerge` between the pass's read and this gate
-    else if (parsed.kind === 'unusable' && changeNotOffered(c, offers) && (cp.changedAfterMerge || 0) >= 1) reply(`c${c.id}`, REPLY_ACCEPT.changedOnce(takesLine(offers)));
+    else if (parsed.kind === 'unusable' && changeNotOffered(c, offers) && hasChangedOnce(cp)) reply(`c${c.id}`, REPLY_ACCEPT.changedOnce(takesLine(offers)));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') { found.push({ c, parsed }); continue; }
     seen = c.id;
