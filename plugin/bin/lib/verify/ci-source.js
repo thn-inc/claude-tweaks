@@ -195,14 +195,15 @@ function matchesJobTemplate(templateName, declared) {
   return declared.length - last.length >= next;
 }
 
+function readyStamps(timeline) {
+  return String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+}
+
 // The ready-event bound of a not-needed verdict (#6607 Deliverable 4).
 // `timeline` is the timeline read's --jq output, one ready_for_review
 // created_at per line. No such event means the PR was never a draft, so any
 // run counts. Otherwise the run must be created at or after the latest event;
 // an unparseable stamp on either side is never a verdict.
-function readyStamps(timeline) {
-  return String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
-}
 function createdAfterLastReady(timeline, runCreatedAt) {
   const stamps = readyStamps(timeline);
   if (stamps.length === 0) return true;
