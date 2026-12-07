@@ -38,7 +38,7 @@ files:
 ### 2. Let it take items by itself
 - **URL:** the lines `#{N}  admitted · claimed · branch item/{N}-{run}` and the `planned` events in `events.jsonl`
 - **Action:** grant items (`auto:build`, and `auto:merge` for those that may merge) and wait. When nothing is admissible the loop polls every 30 seconds.
-- **Should feel:** orderly. Items granted to merge go first, oldest grant first, then items granted only to build; ties go by issue number; the order is one order across repositories.
+- **Should feel:** orderly. Items granted to merge go first, oldest counted grant first, then items granted only to build; ties go by issue number; the order is one order across repositories.
 - **Should understand:**
   - One item at a time per repository; different repositories take turns in the same loop.
   - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.

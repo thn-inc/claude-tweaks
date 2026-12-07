@@ -361,12 +361,12 @@ test('AC13.5: an issue in a failed batch, or with a full window and no counted c
   assert.deepStrictEqual(items.map((i) => i.number).sort((a, b) => a - b), Array.from({ length: 50 }, (_, i) => i + 1));
   const f = fakeGithub({
     cards: { [A]: CARD },
-    issues: { [A]: [iss(5, SHAPED), iss(6, SHAPED)] },
-    history: { [A]: { 5: [{ at: at('09:00'), name: 'auto:build', by: 'drive-by' }], 6: [{ at: at('09:00'), name: 'auto:build' }, { at: at('09:30'), name: 'auto:merge' }] } },
+    issues: { [A]: [iss(5, SHAPED), iss(6, SHAPED), iss(7, SHAPED)] },
+    history: { [A]: { 7: [{ at: at('09:00'), name: 'auto:build', by: 'drive-by' }, { at: at('09:30'), name: 'auto:merge' }], 5: [{ at: at('09:00'), name: 'auto:build', by: 'drive-by' }], 6: [{ at: at('09:00'), name: 'auto:build' }, { at: at('09:30'), name: 'auto:merge' }] } },
     permissions: { maintainer: 'admin', 'drive-by': 'read' },
-    full: { [A]: [5, 6] },
+    full: { [A]: [5, 6, 7] },
   });
-  assert.deepStrictEqual(keys(loop.listCandidates({ github: f.github, dir }).items), [`${A}#6 merge ${at('09:30')}`], 'a full window with a counted change of each label is listed');
+  assert.deepStrictEqual(keys(loop.listCandidates({ github: f.github, dir }).items), [`${A}#6 merge ${at('09:30')}`], 'a full window with a counted change of each label is listed; #7 has a counted auto:merge and a full auto:build window with no counted change, so it is not');
 });
 
 test('AC13.6-13.8: the auto:merge state picks the lane, and a state that cannot be read lists nothing', (t) => {
