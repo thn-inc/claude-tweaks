@@ -242,7 +242,9 @@ const ci = {
     // Only the first read of a call that opened its window asks pr-checks.js to skip its caches.
     const fresh = byPr && win.opened && scratch.reads === 0;
     scratch.reads += 1;
-    const { read, problem, refusal, verdict } = readCi(ctx, !byPr ? { run: opts.run } : fresh ? { pr: opts.pr, fresh: true } : { pr: opts.pr });
+    let query = { run: opts.run };
+    if (byPr) query = fresh ? { pr: opts.pr, fresh: true } : { pr: opts.pr };
+    const { read, problem, refusal, verdict } = readCi(ctx, query);
     if (refusal) {
       return {
         changed: false,
