@@ -37,7 +37,7 @@ files:
   - `deadline` (exit 3, `bound: "deadline"`): the window ran out. `line` says how many checks have finished; judge whether to wait again.
   - `stuck` (exit 3, `bound: "deadline"`): the third deadline on one head commit. `line` says to report it and not wait again.
 - **Should feel:** Mechanical. The ending says what to do, and the line says it in words, with the commit and where the answer came from.
-- **Should understand:** The line names the commit by its first seven characters and says `from the hub, checked {n} s ago` or `read from GitHub`. A window closes on `failed`, `finished` and `no-checks`, so the next wait starts a new one. `budget-low` counts toward neither `stuck` nor the 360 s clock. A `pr-checks.js` state outside the six endings' table is a failed read, `unknown pr-checks state {state}`.
+- **Should understand:** The line names the commit by its first seven characters and says `from the hub, checked {n} s ago` or `read from GitHub`. A window closes on `failed`, `finished` and `no-checks`, so the next wait starts a new one. `budget-low` does not count toward `stuck`, and it leaves the window's first-read time (the start of the 360 s clock) as it was. A `pr-checks.js` state outside the six endings' table is a failed read, `unknown pr-checks state {state}`.
 - **Red flags:** A `finished` line followed by a hand-run `gh pr checks` (the merge step re-reads GitHub itself). A wait re-issued past `stuck`. `budget-low` retried at once instead of after `resetAt`.
 
 ### 3. Try to watch by hand — the read gate refuses it
