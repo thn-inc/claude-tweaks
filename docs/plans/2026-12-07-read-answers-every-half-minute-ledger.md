@@ -18,3 +18,4 @@
 | 14 | review | [low] Test quality — accept-keep-streams.test.js:31 bare drops answer/answeredAt from the with/without-copy comparison | accepted | intentional: the pickup fields name the answering comment, which the copy does not affect; decided-pickup.test.js pins them (comment at line 30) |
 | 15 | review | [low] Test quality — decided-pickup.test.js:174 behindOf test stubs checkpoint.readCheckpoint | accepted | intentional: the stub only skips reader validation of a real file the test writes; no behaviour risk |
 | 16 | review | [low] Test quality — answer-read.test.js:28 unit tests replace answers.answerWaits | accepted | intentional: restored in t.after; keeps the unit tests on selection, budget and back-off; the engine-world tests drive the real answerWaits |
+| 17 | build | SDD ruling — a read's behind result goes through loop.ended under engine run: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
