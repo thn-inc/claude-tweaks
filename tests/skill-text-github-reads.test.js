@@ -17,6 +17,7 @@ const {
   findOccurrences, parseInventory, resolveRow, loadCorpus, violations,
 } = require('./helpers/github-read-inventory.js');
 
+const { sectionOf, missingFactsOf, assertEachPatternGoesRed } = require('./helpers/conformance-asserts.js');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SERVED = { issue: ['number', 'body', 'labels'], pr: ['headRefOid', 'state'] };
 const GH_READ = 'node "$' + '{CLAUDE_PLUGIN_ROOT}/bin/gh-read.js"';
@@ -428,4 +429,25 @@ test('live corpus: every occurrence decided, every row resolves', () => {
   assert.deepEqual(v, [], v.join('\n'));
   const rows = parseInventory(readText(path.join(REPO_ROOT, INVENTORY_PATH)));
   assert.equal(rows.filter((r) => r.outcome === 'kept' && r.reason === 'merge step').length, mergeOccurrences);
+});
+
+// AC9.1: docs/skill-authoring.md states the read-path rule.
+const AUTHORING_PATH = 'docs/skill-authoring.md';
+const AUTHORING_HEADING = '## Reading GitHub state in skill text';
+const RULE_FACTS = [
+  [/gh-read\.js" issue\|pr/, 'gh-read.js'],
+  [/pr-checks\.js" --pr/, 'pr-checks.js --pr'],
+  [/Add `--fresh`/, '--fresh'],
+  ...MERGE_PATH_FILES.map((f) => [new RegExp('`' + path.basename(f).replace(/\./g, '\\.') + '`'), path.basename(f)]),
+  [/\*\*exit 1\*\*/, 'exit 1'],
+  [/\*\*exit 4\*\*/, 'exit 4'],
+  ...CLOSED_REASONS.map((r) => [new RegExp('`' + r + '`'), 'reason ' + r]),
+  [/github-read-text-inventory\.md/, 'github-read-text-inventory.md'],
+];
+
+test('AC9.1: skill-authoring states the read-path rule', () => {
+  const section = sectionOf(readText(path.join(REPO_ROOT, AUTHORING_PATH)), AUTHORING_HEADING);
+  const missingOf = missingFactsOf(RULE_FACTS);
+  assert.deepEqual(missingOf(section), []);
+  assertEachPatternGoesRed(section, RULE_FACTS, missingOf);
 });
