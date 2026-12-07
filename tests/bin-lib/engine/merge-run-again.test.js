@@ -185,6 +185,8 @@ test('AC14.1 AC14.2 AC14.3: run-again at CI whose push is refused waits on setup
   const r = await go(w, { deps: { exec } });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
   assert.ok(r.text.includes('refused'), r.text);
+  const wait = kinds(w, 'waiting').pop();
+  assert.deepStrictEqual([wait.station, wait.step], ['merge', 'ci'], JSON.stringify(wait));
   const cp = w.cp();
   assert.deepStrictEqual([last(w), Boolean(cp.held), cp.question], ['merge · open', true, before.question]);
   assert.strictEqual(w.pulls.get(PR).state, 'closed');

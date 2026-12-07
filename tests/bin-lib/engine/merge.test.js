@@ -1579,11 +1579,9 @@ test('AC17.2: a green run ciSeen does not name is read, and the step goes on to 
   ciRun(w, { conclusion: 'success' });
   secondRun(w, 'failure');
   seenRuns(w, w.cp().commit, [RUN + 1]);
-  // stopped before facts, which reads the newest run of the commit itself
-  const r = await go(w, { deps: { beforeStep: (s, cp) => (merge.phaseOfMerge(cp) === 'facts' ? { end: 'at-facts', reason: null } : null) } });
-  assert.strictEqual(r.end, 'at-facts', JSON.stringify(r));
+  await go(w);
   assert.strictEqual(kinds(w, 'sent-back').length, 0);
-  assert.strictEqual(last(w), 'merge · ci');
+  assert.strictEqual(last(w), 'merge · clean-up');
   assert.ok(w.lines.some((l) => l.includes(`run ${RUN} green`)), w.lines.join(' | '));
 });
 
@@ -1605,4 +1603,3 @@ test('AC17.4: ciSeen for a different commit leaves nothing out: the red run take
   await go(w);
   assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['ci-red']);
 });
-

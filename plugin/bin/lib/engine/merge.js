@@ -113,6 +113,12 @@ function closedByOther(s, cp, pr) {
   return `pull request #${cp.pr} was closed, not by the engine and not by an account with admin rights; the engine does not go on from it`;
 }
 
+// After a run-again at CI the checkpoint names the runs of this commit already read: both steps leave them out (never a time comparison).
+const unseenRuns = (cp, runs) => {
+  const seen = cp.ciSeen && cp.ciSeen.commit === cp.commit ? cp.ciSeen.runs : [];
+  return runs.filter((r) => !seen.includes(r.id));
+};
+
 async function ciStep(s, cp, { tripBack, materialOf }) {
   const began = s.now();
   const pr = pulls.pull(s.github, s.slug, cp.pr);
@@ -127,10 +133,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     return waitFor(s, 'setup', PUSH_WAIT, { scope: 'repo' });
   }
-  // After a run-again at CI the checkpoint names the runs of this commit already read: they are left out here (never a time comparison).
-  const seen = cp.ciSeen && cp.ciSeen.commit === cp.commit ? cp.ciSeen.runs : [];
-  const fresh = runs.filter((r) => !seen.includes(r.id));
-  const run = latest(fresh.filter((r) => r.event === 'pull_request'));
+  const run = latest(unseenRuns(cp, runs).filter((r) => r.event === 'pull_request'));
   if (!run) {
     // GitHub starts no pull_request run for a pull request that conflicts with its base: a conflict is the conflict trip
     // facts takes, not a missing run (a mergeability GitHub has not worked out yet waits as before). A closed pull request
@@ -236,7 +239,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   }
   const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
   const events = pulls.issueEvents(s.github, s.slug, s.number);
-  const run = latest(pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit }).filter((r) => r.event === 'pull_request'));
+  const run = latest(unseenRuns(cp, pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit })).filter((r) => r.event === 'pull_request'));
   const jobs = run && run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
   const rows = facts.check({
     grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => pulls.permissionOf(s.github, s.slug, login) },
