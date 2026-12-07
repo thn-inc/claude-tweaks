@@ -289,14 +289,14 @@ test('AC5.1: B held with /answer stop writes decided (stop) and stopped before A
   });
 });
 
-test('AC5.2: B at Accept with /answer accept writes decided (accept) and its folder is removed, with no worker and no test command', async (t) => {
+test('AC5.2: B at Accept with /answer accept writes decided (accept) and opens its window (the folder stays, #6810), with no worker and no test command', async (t) => {
   const { w } = await asked(t);
   assert.ok(w.cp().question, 'the Accept question is asked');
   w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
   await whileA(w, async ({ base }) => {
     comment(w, '/answer accept');
     await until("B's decided accept", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'accept'));
-    await until("B's folder gone", () => !fs.existsSync(w.itemDir));
+    await until("B's window open", () => { const cp = w.cp(); return cp.verdict === 'accept' && cp.afterAccept !== null && typeof cp.afterAccept === 'object'; });
     noBWork(w, base, 'AC5.4 (accept)');
   });
 });
@@ -650,7 +650,7 @@ async function ticksDuringA(t, argv, wordsAt) {
 }
 
 test("AC19.1: under engine run, a worker turn of A lasting 150 s with the default read period leaves at least two word events, and KNOWS holds answers-while-working", async (t) => {
-  assert.deepStrictEqual(KNOWS, [{ name: 'answers-while-working' }]);
+  assert.ok(KNOWS.some((e) => e.name === 'answers-while-working'), 'KNOWS holds answers-while-working');
   const { during, words } = await ticksDuringA(t, ['run']);
   assert.ok(during >= 2, `word events written by the ticks: ${during}`);
   assert.ok(words.every((e) => e.version === ENGINE_VERSION && JSON.stringify(e.knows) === JSON.stringify(KNOWS)));

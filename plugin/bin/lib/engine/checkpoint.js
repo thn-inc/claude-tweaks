@@ -16,7 +16,8 @@
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
-// lastAnswer, mergeCommit, allowed, asked, updating, asking; and restarts as a map of "station.step" (plus "silences") to a
+// lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
+// afterAccept (null or {until, offers}: the window an accept verdict opened); and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
@@ -39,6 +40,9 @@ const ANSWERS = ['merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
 // the labels come off while the issue is still closed.
 const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened', 'red']);
+// The window an accept verdict opened: {until, offers}.
+const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
+  && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -73,9 +77,12 @@ const ADDITIVE = Object.freeze({
   pickup: [orNull((v) => isObject(v) && Number.isInteger(v.answer) && v.answer >= 1 && (v.answeredAt === undefined || isStr(v.answeredAt))), 'null or {answer, answeredAt?} with an integer answer of 1 or more and a string answeredAt'],
   verdict: [orNull((v) => v === 'accept' || v === 'changes-requested'), 'null, accept or changes-requested'],
   guardedTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
+  screenTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
   squashedByEngine: [orNull((v) => typeof v === 'boolean'), 'null or a boolean'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
+  changedAfterMerge: [isCount, 'a non-negative integer'],
+  afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
 });
 
 function checkpointErrors(checkpoint) {

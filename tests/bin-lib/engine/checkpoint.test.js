@@ -77,6 +77,22 @@ test('the additive keys round trip and a wrong type is refused with the key name
   }
 });
 
+const WINDOW_UNTIL = '2026-12-14T10:00:00.000Z';
+const refuses = (key, value) => { const { i } = item(); assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: value }), NOW), new RegExp(`${key} must be`)); };
+
+test('AC13.1: round-trips changedAfterMerge 2 and afterAccept', () => {
+  const { i } = item();
+  const extra = { changedAfterMerge: 2, afterAccept: { until: WINDOW_UNTIL, offers: ['take-out'] } };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+});
+test('AC13.2: refuses changedAfterMerge: -1', () => refuses('changedAfterMerge', -1));
+test('AC13.3: refuses afterAccept with until: 5', () => refuses('afterAccept', { until: 5, offers: ['take-out'] }));
+test('AC13.4: refuses afterAccept with until: \'not a time\'', () => refuses('afterAccept', { until: 'not a time', offers: ['take-out'] }));
+test('AC13.5: refuses afterAccept with offers: []', () => refuses('afterAccept', { until: WINDOW_UNTIL, offers: [] }));
+test('AC13.6: refuses afterAccept with offers: [\'accept\']', () => refuses('afterAccept', { until: WINDOW_UNTIL, offers: ['accept'] }));
+test('AC13.7: refuses afterAccept with offers: [\'take-out\', \'take-out\']', () => refuses('afterAccept', { until: WINDOW_UNTIL, offers: ['take-out', 'take-out'] }));
+
 test('the merge keys round trip: ciOnMain, question, lastAnswer, mergeCommit, allowed, asked', () => {
   const { i } = item();
   const extra = {
@@ -334,9 +350,11 @@ test('the Accept keys round trip; a wrong one is refused with the key named', ()
   assert.strictEqual(ok({ verdict: 'changes-requested' }).verdict, 'changes-requested');
   assert.deepStrictEqual(ok({ guardedTouched: ['a.js'] }).guardedTouched, ['a.js']);
   assert.strictEqual(ok({ guardedTouched: null }).guardedTouched, null);
+  assert.deepStrictEqual(ok({ screenTouched: ['a.js'] }).screenTouched, ['a.js']);
+  assert.strictEqual(ok({ screenTouched: null }).screenTouched, null);
   for (const v of [true, false, null]) assert.strictEqual(ok({ squashedByEngine: v }).squashedByEngine, v);
   const { answer, ...noAnswer } = takeOut;
-  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['takeOut', { ...takeOut, pr: '9' }], ['verdict', 'yes'], ['guardedTouched', 'a.js'], ['squashedByEngine', 'yes']]) {
+  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['takeOut', { ...takeOut, pr: '9' }], ['verdict', 'yes'], ['guardedTouched', 'a.js'], ['screenTouched', 'a.js'], ['squashedByEngine', 'yes']]) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
   }
 });
