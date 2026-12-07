@@ -43,6 +43,7 @@ const { randomBytes } = require('crypto');
 const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE, deadlineClosedWindows } = require('./marker');
 const { NO_CHECKS_SECONDS, STUCK_WINDOWS, prVerdict, nextPollMs, ciLine, headOf, stuckCount } = require('./ci-endings');
 const { REFUSED_CODE } = require('../gh-cache/conditional-get');
+const { splitRepo } = require('../gh-cache/pr-state');
 
 const DEFAULT_MAX_SECONDS = 100;
 const MAX_SECONDS_CAP = 150;
@@ -163,8 +164,9 @@ function parseArgs(argv) {
     if (Object.hasOwn(opts, 'pr') === Object.hasOwn(opts, 'run')) return { error: 'ci needs exactly one of --pr and --run' };
     if (Object.hasOwn(raw, 'repo')) {
       if (Object.hasOwn(opts, 'pr')) return { error: '--repo is only for ci --run' };
-      const segs = String(raw.repo).split('/');
-      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo) || segs.some((s) => s === '.' || s === '..')) return { error: `--repo must be <owner>/<name>: ${raw.repo}` };
+      let parts = null;
+      try { parts = splitRepo(raw.repo); } catch { /* malformed: refused below */ }
+      if (!parts || parts.host !== null) return { error: `--repo must be <owner>/<name>: ${raw.repo}` };
       opts.repo = raw.repo;
     }
   } else if (!Object.hasOwn(opts, 'pid')) {

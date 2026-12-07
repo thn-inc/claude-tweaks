@@ -26,6 +26,7 @@ const { isPidAlive } = require('./lib/suite-slot');
 const { ghOptions, injectedGhDeps } = require('./lib/repo-resolve');
 const { GH_TIMEOUT_MS } = require('./lib/shared-primitives');
 const { conditionalGetter, defaultSleepSync } = require('./lib/gh-cache/conditional-get');
+const { repoBase } = require('./lib/gh-cache/pr-state');
 
 // The current --run read's clock (#6727): `runner` sets the deadline before each read from its timeoutMs. A slowed
 // agent answer's wait (up to 120 s per process) is cut to the time that read has left, and the gh call after it gets
@@ -71,7 +72,7 @@ function runner(query, { cwd, env, timeoutMs, ghCache, now = () => performance.n
     if (left <= 0) throw new Error(`ci read: no time left of its ${timeoutMs} ms bound after a slowed wait`);
     return execFileSync('gh', args, ghOptions(args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(left, GH_TIMEOUT_MS), windowsHide: true }, injectedGhDeps({ env })));
   };
-  const { status, conclusion } = JSON.parse((ghCache || getterFor(cwd, env, query.repo)).get(`repos/${query.repo || '{owner}/{repo}'}/actions/runs/${encodeURIComponent(String(query.run))}`, run));
+  const { status, conclusion } = JSON.parse((ghCache || getterFor(cwd, env, query.repo)).get(`${repoBase(query.repo)}/actions/runs/${encodeURIComponent(String(query.run))}`, run));
   return { status, conclusion };
 }
 
