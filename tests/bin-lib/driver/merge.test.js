@@ -28,7 +28,8 @@ const { MODEL_POLICY_KEYS, roleModel } = require(path.join(LIB, 'driver', 'launc
 const { DRIVER_ROLE_PROFILES } = require(path.join(LIB, 'driver', 'roles.js'));
 const { PROFILES } = require(path.join(LIB, 'model-profiles', 'profiles.js'));
 const { conditionalGetter } = require(path.join(LIB, 'gh-cache', 'conditional-get'));
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
+const { startAgent, startAgentProcess, tempDir: agentTempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { resolvePolicyKeys } = require(path.join(LIB, 'policy-schema.js'));
 
 const MAIN_NOW = new Date(2026, 10, 13, 9, 0, 0);
@@ -1051,7 +1052,7 @@ test('AC4.2: the gate reads state, the head runs and ready-run, each as specifie
     [['api', PULL_PATH], ['api', CHECK_RUNS_PATH], ['api', STATUS_PATH], ['api', RUNS_PATH]]);
   const rr = h.calls[g + 4];
   assert.equal(base(rr.args[0]), 'ready-run.js');
-  assert.deepEqual(rr.args.slice(1), ['--pr', '9', '--sha', CTX.head]);
+  assert.deepEqual(rr.args.slice(1), ['--pr', '9', '--sha', CTX.head, '--direct']);
   assert.equal(rr.cwd, CTX.mainCheckout);
   assert.equal(rr.timeout, 120000);
   assert.deepEqual(rr.env, { HARNESS: '1' });
@@ -3855,7 +3856,7 @@ test('#6658: a watch whose PR and checks do not change sends If-None-Match on ev
   const h = watchHarness({
     verification: WAIT,
     prState: seq(PENDING, PENDING, PENDING, { statusCheckRollup: [FAILING_CHECK] }),
-    deps: { ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir }) },
+    deps: { ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir, agent: false }) },
   });
   const reads = conditionalServer(h);
   const r = await merge(CTX, h.deps);
@@ -3912,6 +3913,106 @@ test('M2: a bare ctx.repo keys the cache on github.com under a GHE cwd origin, a
   assert.ok(named('github.com') && !named('acme.ghe.com'), 'the --hostname github.com reads are keyed on github.com');
   const exported = await keyed({ GH_HOST: 'acme.ghe.com' });
   assert.ok(exported('acme.ghe.com') && !exported('github.com'), 'the GH_HOST reads are keyed on GH_HOST');
+});
+
+// #6727: the merge step's own reads go direct (agent false): a gate that would hold a poll must not hold
+// the step that decides a merge. Run in a real cache dir with the machine's agent socket in env (a run
+// under tools/run-tests.js switches both off, which would make "no asks" vacuous); the control is the
+// default getter, which does ask that socket.
+test('AC8.1 (merge half): the merge step\'s getter is built with agent false', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 20000 }, async (t) => {
+  const agent = await startAgent({ dir: agentTempDir(), onAsk: () => ({ ack: true, answer: wireFixture().readAnswerHub }) });
+  t.after(() => agent.close());
+  const dir = cacheTmp();
+  const env = { HARNESS: '1', CT_GH_CACHE_DIR: dir, ...agent.env };
+  const control = conditionalGetter({ repo: 'o/r', env, dir });
+  // The control read's own outcome is irrelevant (the fake run is not a `gh api -i` reply); the ask is the point.
+  // The default client's 200 ms ack bound can pass on a loaded machine and the ask is then never delivered,
+  // so the control reads again until the server has recorded one. An acknowledged ask is recorded before
+  // getAsync resolves, so no settle wait follows a read.
+  for (let i = 0; i < 10 && agent.asks.length < 1; i += 1) {
+    await control.getAsync('repos/o/r/issues/1', () => '{"n":1}').catch(() => {});
+  }
+  assert.ok(agent.asks.length >= 1, 'control: the default getter in this env asks the agent');
+  const before = agent.asks.length;
+  const h = watchHarness({ verification: WAIT, prState: seq(PENDING, { statusCheckRollup: [FAILING_CHECK] }), deps: { ghCache: undefined, env } });
+  const reads = conditionalServer(h);
+  await merge(CTX, h.deps);
+  assert.ok(reads.length >= 4, 'the step read through the cache path');
+  // The merge reads ask through askSync, which blocks this process while the in-process fake agent cannot
+  // answer, so a wrongly delivered ask is recorded only once the loop turns. A sentinel ask on the control
+  // getter flushes them: the server takes connections in arrival order, so once the sentinel is recorded
+  // every earlier ask is too, and the count must have grown by the sentinel alone.
+  for (let i = 0; i < 10 && agent.asks.length === before; i += 1) {
+    await control.getAsync('repos/o/r/issues/2', () => '{"n":2}').catch(() => {});
+  }
+  assert.equal(agent.asks.length, before + 1, 'the merge step asked the agent nothing: only the sentinel was asked');
+});
+
+// #6727 (Important 1): the merge step spawns bin/ready-run.js, whose own reads went through a default getter
+// that asks the agent. The pair runs the ready-run CLI in-process with the argv merge.js really passes: the
+// control drops --direct and does ask; merge's own argv asks nothing. The lib's getter reads process.env, so
+// the cache dir and the agent socket are set there (and CT_GITHUB_GATE, which tools/run-tests.js sets to off,
+// deleted, or "no asks" would be vacuous). Its get asks through askSync's spawnSync, which blocks this process,
+// so the agent runs in a child process.
+test('AC8.1 (merge half): the merge step\'s ready-run read passes --direct and asks the agent nothing; without it, it asks', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 30000 }, async (t) => {
+  const agent = await startAgentProcess({ dir: agentTempDir(), verdict: { ack: true, answer: wireFixture().readAnswerHub } });
+  t.after(() => agent.close());
+  const dir = cacheTmp();
+  const saved = { cache: process.env.CT_GH_CACHE_DIR, xdg: process.env.XDG_CONFIG_HOME, gate: process.env.CT_GITHUB_GATE };
+  t.after(() => {
+    for (const [k, v] of [['CT_GH_CACHE_DIR', saved.cache], ['XDG_CONFIG_HOME', saved.xdg], ['CT_GITHUB_GATE', saved.gate]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  process.env.CT_GH_CACHE_DIR = dir;
+  process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
+  delete process.env.CT_GITHUB_GATE;
+
+  const h = mergeHarness();
+  await merge(CTX, h.deps);
+  const mergeArgv = h.calls.find(isNode('ready-run.js')).args.slice(1);
+  const readyRun = require(path.join(LIB, '..', 'ready-run.js'));
+  const timeline = JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: [{ createdAt: '2026-11-11T00:45:28Z' }] } } } } });
+  const readerDeps = {
+    gh: (args) => { if (args[1] === 'graphql') return timeline; throw new Error('offline'); },
+    git: () => { throw new Error('no local objects'); }, // the workflows then come from the contents API, a getter read
+    repoTarget: () => ({ host: 'github.com', owner: 'o', repo: 'r' }),
+    ghAvailable: () => true,
+  };
+  const runReadyRun = (argv) => {
+    const out = [];
+    const code = readyRun.run(argv, { cwd: () => dir, stdout: (x) => out.push(x), stderr: () => {}, readerDeps: () => readerDeps });
+    assert.equal(code, 0);
+    return JSON.parse(out.join(''));
+  };
+  const readyAsks = () => agent.asks.filter((a) => a.url.includes('/contents/')).length;
+  const until = async (cond) => { for (let i = 0; i < 500 && !cond(); i += 1) await new Promise((r) => setTimeout(r, 10)); };
+  // The agent's asks arrive over its stdout pipe: a sentinel ask, waited for by its own url, flushes every earlier one.
+  const sentinel = conditionalGetter({ repo: 'o/r', env: { CT_GH_CACHE_DIR: dir, ...agent.env }, dir });
+  let n = 0;
+  const flush = async () => {
+    n += 1;
+    const url = `repos/o/r/issues/${9000 + n}`;
+    for (let i = 0; i < 5 && !agent.asks.some((a) => a.url.endsWith(url)); i += 1) {
+      await sentinel.getAsync(url, () => '{}').catch(() => {});
+      await until(() => agent.asks.some((a) => a.url.endsWith(url)));
+    }
+    assert.ok(agent.asks.some((a) => a.url.endsWith(url)), 'the sentinel ask reached the agent');
+  };
+
+  assert.ok(mergeArgv.includes('--direct'), `merge.js passes --direct: ${JSON.stringify(mergeArgv)}`);
+  const controlArgv = mergeArgv.filter((a) => a !== '--direct');
+  for (let i = 0; i < 5 && readyAsks() === 0; i += 1) {
+    runReadyRun(controlArgv);
+    await flush();
+  }
+  assert.ok(readyAsks() >= 1, 'control: the ready-run read without --direct asks the agent');
+  const before = readyAsks();
+  const direct = runReadyRun(mergeArgv);
+  await flush();
+  assert.equal(readyAsks(), before, 'the merge step\'s ready-run read asked the agent nothing');
+  assert.equal(direct.state, 'read-failed', 'the direct read went to gh, which is offline here');
+  assert.match(direct.reason, /offline/);
 });
 
 test('#6658: a repo string the readers refuse is a state-read stop, not a call', async () => {

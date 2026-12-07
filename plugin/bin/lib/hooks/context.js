@@ -802,6 +802,13 @@ function assertEnvObject(env, who, message) {
   return env;
 }
 
+// The plugin root a hook names in a command line it prints: the event env's CLAUDE_PLUGIN_ROOT, else the
+// literal `${CLAUDE_PLUGIN_ROOT}` for the reader to expand. The one fallback pre-tool-use.js and
+// gh-read-gate.js share.
+function pluginRoot(env) {
+  return assertEnvObject(env, 'pluginRoot').CLAUDE_PLUGIN_ROOT || '${CLAUDE_PLUGIN_ROOT}';
+}
+
 // The environment a hook event runs under: hooks.js builds it into every event's
 // context. A missing one is a programming error, never a reason to read process.env.
 function requireEnv(ctx) {
@@ -1137,5 +1144,5 @@ module.exports = {
   readStdin, parseInput, resolveRun, resolveRunDir, classifyOwnership, listRunDirs, listRunDirsWithState, iterRunDirsWithState, isTrackedShellDir,
   readRunState, priorWorktree, readRunStateWithParent, writeRunState, appendEvent, scanWrapupEvents, readEventLines, findRunByWorktreePath, findRunsByWorktreePath, worktreeMatches, findAdHocRunsBySessionId, RUN_ID_RE, findNonCanonicalRunDirs,
   rollbackMint, isStaleClaim, stampAdHocRunDirForDenial, listedWorktreeForCwd, isTrustedOwnedRun, isAdHocRunDir, isSessionOwnedAdHocRun, resolveDenialRunDir,
-  claudePid, requireEnv, assertEnvObject, resolveLockWaitMs, ownerPidPatch, isPidAlive, isNestedSession, ownerBlock, ownerStampPatch, patchWithOwnerBlock, refreshOwnerBlock,
+  claudePid, requireEnv, assertEnvObject, pluginRoot, resolveLockWaitMs, ownerPidPatch, isPidAlive, isNestedSession, ownerBlock, ownerStampPatch, patchWithOwnerBlock, refreshOwnerBlock,
 };

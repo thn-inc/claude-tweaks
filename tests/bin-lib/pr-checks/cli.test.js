@@ -5,11 +5,14 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { run, parseArgs } = require('../../../plugin/bin/pr-checks');
 const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { cleanGitEnv } = require('../../helpers/git-fixtures');
+const { startAgent, tempDir: agentTempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 
 // The default getter must never read the machine cache, whoever launches the file.
 let restoreGhCache = null;
@@ -17,6 +20,8 @@ before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
 after(() => { if (restoreGhCache) restoreGhCache(); });
 
 const HEAD = 'c'.repeat(40);
+// #6729: every envelope carries source; a read no hub answered is GitHub's, with no commit or time.
+const GITHUB_SOURCE = { from: 'github', commit: null, checkedAt: null };
 // #3468: the settle window reads the clock and the PR's createdAt. Ordinary fixtures model a PR created
 // long before the injected clock, so the window is closed and each keeps testing what it tested.
 const OLD_ISO = '2026-11-26T09:00:00Z';
@@ -136,7 +141,7 @@ const ROLLUP_READS = [['api', `repos/{owner}/{repo}/commits/${HEAD}/check-runs?p
 const HEAD_RUNS_READ = ['api', `repos/{owner}/{repo}/actions/runs?head_sha=${HEAD}&per_page=100`];
 
 test('parseArgs: --run required, unknown flag rejected', () => {
-  assert.deepEqual(parseArgs(['--run', 'x']), { run: 'x', pr: null, section: null, help: false });
+  assert.deepEqual(parseArgs(['--run', 'x']), { run: 'x', pr: null, section: null, fresh: false, help: false });
   assert.ok(parseArgs(['--bogus']).error);
 });
 
@@ -563,7 +568,7 @@ test('#6658: the base tip read is a plain git/ref/heads/{ref} GET (no --jq) whos
 });
 
 test('#6658: with the cache on, the PR, rollup, head-run and base reads share one getter and the second run sends If-None-Match on each', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-'), agent: false });
   const seen = [];
   for (const pass of [1, 2]) {
     const { main, runDir } = fixture({ pr: { number: 7 } });
@@ -792,12 +797,12 @@ const STATE_OVERRIDES = {
 };
 const RED_FAILING = [{ name: 'test', url: 'https://ci.example/test' }];
 const RUN_LINES = {
-  green: { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'green', headRunCount: 0 },
-  pending: { failing: [], pending: ['test'], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'pending', headRunCount: 0 },
-  stale: { failing: [], pending: [], headRefOid: 'd'.repeat(40), localHead: HEAD, pr: 7, state: 'stale' },
-  red: { failing: RED_FAILING, pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'red', baseSha: null, baseReason: 'integration branch unresolvable', baseBranch: null, headRunCount: 0 },
-  'inherited-red': { failing: [{ ...RED_FAILING[0], inherited: true }], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'inherited-red', baseSha: BASE_SHA, baseBranch: 'main', headRunCount: 0 },
-  'no-ci': { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'no-ci', headRunCount: 0 },
+  green: { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'green', headRunCount: 0, checkCounts: { total: 1, finished: 1, running: 0 } },
+  pending: { failing: [], pending: ['test'], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'pending', headRunCount: 0, checkCounts: { total: 1, finished: 0, running: 1 } },
+  stale: { failing: [], pending: [], headRefOid: 'd'.repeat(40), localHead: HEAD, pr: 7, state: 'stale', checkCounts: { total: 1, finished: 1, running: 0 } },
+  red: { failing: RED_FAILING, pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'red', baseSha: null, baseReason: 'integration branch unresolvable', baseBranch: null, headRunCount: 0, checkCounts: { total: 1, finished: 1, running: 0 } },
+  'inherited-red': { failing: [{ ...RED_FAILING[0], inherited: true }], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'inherited-red', baseSha: BASE_SHA, baseBranch: 'main', headRunCount: 0, checkCounts: { total: 1, finished: 1, running: 0 } },
+  'no-ci': { failing: [], pending: [], headRefOid: HEAD, localHead: HEAD, pr: 7, state: 'no-ci', headRunCount: 0, checkCounts: { total: 0, finished: 0, running: 0 } },
   'read-failed': { failing: [], pending: [], headRefOid: null, localHead: HEAD, pr: 7, state: 'read-failed', reason: 'PR read failed: HTTP 502' },
   'gh-absent': { failing: [], pending: [], headRefOid: null, localHead: null, pr: 7, state: 'gh-absent' },
   'no-pr': { failing: [], pending: [], headRefOid: null, localHead: null, pr: null, state: 'no-pr' },
@@ -812,7 +817,7 @@ test('characterization: --pr prints each state\'s envelope byte for byte', () =>
     const { main } = fixture(null);
     const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
     assert.equal(run(['--pr', '7'], h.deps), 0, state);
-    assert.equal(h.out.join(''), `${JSON.stringify(body)}\n`, state);
+    assert.equal(h.out.join(''), `${JSON.stringify({ ...body, source: GITHUB_SOURCE })}\n`, state);
   }
 });
 
@@ -823,7 +828,7 @@ test('characterization: --run prints each state\'s envelope byte for byte, plus 
     const { main, runDir } = fixture(state === 'no-pr' ? { status: 'active' } : { pr: { number: 7 } });
     const h = makeDeps(main, { integrationBranch: () => null, ...(STATE_OVERRIDES[state] || (() => ({})))() });
     assert.equal(run(['--run', runDir], h.deps), 0, state);
-    assert.equal(h.out.join(''), `${JSON.stringify({ ...body, logged: state !== 'green' && state !== 'red' })}\n`, state);
+    assert.equal(h.out.join(''), `${JSON.stringify({ ...body, source: GITHUB_SOURCE, logged: state !== 'green' && state !== 'red' })}\n`, state);
   }
 });
 
@@ -869,6 +874,12 @@ test('pending and stale log their caveat lines', () => {
   }
 });
 
+// The refusal the machine's read gate raises, from the wire fixture the hub contract pins.
+function refusal() {
+  const refused = wireFixture().readAnswerRefused;
+  return Object.assign(new Error(refused.text), { code: REFUSED_CODE, api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+}
+
 test('each degrade state logs the SKIP line', () => {
   const skipLine = (stateText) => `— PR-check gate: condition: pr-checks.js ${stateText} → fallback: local verification only. Reversibility: n/a.`;
   const cases = [
@@ -876,6 +887,7 @@ test('each degrade state logs the SKIP line', () => {
     ['gh-absent', { pr: { number: 7 } }, STATE_OVERRIDES['gh-absent'](), 'gh-absent'],
     ['no-ci', { pr: { number: 7 } }, STATE_OVERRIDES['no-ci'](), 'no-ci'],
     ['read-failed', { pr: { number: 7 } }, STATE_OVERRIDES['read-failed'](), 'read-failed: PR read failed: HTTP 502'],
+    ['read-refused', { pr: { number: 7 } }, { ghCache: { get: () => { throw refusal(); } } }, `read-refused: ${wireFixture().readAnswerRefused.text}`],
     // A multi-line reason (gh stderr) is collapsed so the entry stays one decisions.md line.
     ['read-failed', { pr: { number: 7 } }, { gh: () => { const e = new Error('HTTP 502'); e.stderr = 'line one\nline two\n'; throw e; } }, 'read-failed: PR read failed: HTTP 502 line one line two'],
   ];
@@ -918,7 +930,81 @@ test('--pr without --run keeps the envelope byte-identical (no logged key)', () 
     const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
     assert.equal(run(['--pr', '7'], h.deps), 0, state);
     assert.equal(Object.prototype.hasOwnProperty.call(h.json(), 'logged'), false, state);
-    assert.equal(h.out.join(''), `${JSON.stringify(PR_LINES[state])}\n`, state);
+    assert.equal(h.out.join(''), `${JSON.stringify({ ...PR_LINES[state], source: GITHUB_SOURCE })}\n`, state);
+  }
+});
+
+// #6729: the envelope's `source` says whether the hub answered the pull, the check-runs and the workflow
+// runs. hubFor names the reads (by kind) the fake getter reports as hub-answered, at the given checkedAt.
+const PULL_KIND = (p) => /\/pulls\/\d+$/.test(p);
+const RUNS_KIND = (p) => p.includes('/check-runs?');
+const WF_KIND = (p) => p.includes('/actions/runs?');
+function detailedCache(kinds) {
+  return {
+    get() { throw new Error('not used'); },
+    getDetailedSync(apiPath, runCall) {
+      const body = runCall(['api', apiPath]);
+      const kind = Object.keys(kinds).find((k) => ({ pull: PULL_KIND, runs: RUNS_KIND, wf: WF_KIND })[k](apiPath));
+      if (!kind) return { body, from: 'github', commit: null, checkedAt: null, changedAt: null };
+      return { body, from: 'hub', commit: kind === 'runs' ? HEAD : null, checkedAt: kinds[kind], changedAt: null };
+    },
+  };
+}
+const ALL_HUB = { pull: '2026-12-06T09:14:10Z', runs: '2026-12-06T09:14:05Z', wf: '2026-12-06T09:14:08Z' };
+function greenPrLine(cache) {
+  const { main } = fixture(null);
+  const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES.green() });
+  if (cache) h.deps.ghCache = cache;
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  return h.json();
+}
+
+test('AC2.1: --pr with hub answers for the pull, check-runs and workflow-runs prints source.from hub and the oldest checkedAt', () => {
+  const j = greenPrLine(detailedCache(ALL_HUB));
+  assert.equal(j.state, 'green');
+  assert.deepEqual(j.source, { from: 'hub', commit: HEAD, checkedAt: '2026-12-06T09:14:05Z' });
+  assert.equal(Object.keys(j).at(-1), 'source');
+});
+
+test('AC2.2: any one of the three answered by GitHub prints source github with null commit and checkedAt', () => {
+  for (const missing of Object.keys(ALL_HUB)) {
+    const kinds = { ...ALL_HUB };
+    delete kinds[missing];
+    assert.deepEqual(greenPrLine(detailedCache(kinds)).source, GITHUB_SOURCE, `${missing} from GitHub`);
+  }
+});
+
+test('AC2.3: the statuses read answered by GitHub changes neither verdict', () => {
+  const viaHub = greenPrLine(detailedCache(ALL_HUB));
+  const viaGithub = greenPrLine(null);
+  const { source: s1, ...rest1 } = viaHub;
+  const { source: s2, ...rest2 } = viaGithub;
+  assert.equal(s1.from, 'hub');
+  assert.equal(s2.from, 'github');
+  assert.deepEqual(rest1, rest2);
+  assert.equal(rest1.state, 'green');
+});
+
+test('AC2.4: every key the envelope had before keeps its value and order, in both modes', () => {
+  const ADDED = ['source', 'checkCounts'];
+  const strip = (j) => Object.fromEntries(Object.entries(j).filter(([k]) => !ADDED.includes(k)));
+  for (const [state, body] of Object.entries(PR_LINES)) {
+    const { main } = fixture(null);
+    const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
+    assert.equal(run(['--pr', '7'], h.deps), 0, state);
+    const rest = strip(h.json());
+    assert.deepStrictEqual(rest, strip(body), state);
+    assert.deepStrictEqual(Object.keys(rest), Object.keys(strip(body)), state);
+  }
+  for (const [state, body] of Object.entries(RUN_LINES)) {
+    const { main, runDir } = fixture(state === 'no-pr' ? { status: 'active' } : { pr: { number: 7 } });
+    const h = makeDeps(main, { integrationBranch: () => null, ...(STATE_OVERRIDES[state] || (() => ({})))() });
+    assert.equal(run(['--run', runDir], h.deps), 0, state);
+    const expected = { ...strip(body), logged: state !== 'green' && state !== 'red' };
+    const rest = strip(h.json());
+    assert.deepStrictEqual(rest, expected, state);
+    assert.deepStrictEqual(Object.keys(rest), Object.keys(expected), state);
+    assert.deepStrictEqual(Object.keys(h.json()).slice(-2), ['source', 'logged'], `${state}: source sits right before logged`);
   }
 });
 
@@ -1023,7 +1109,7 @@ test('ready-run: no ready event and a head absent from the local object store le
   assert.equal(run(['--run', runDir2], h.deps), 0);
   assert.deepEqual(h.json(), base.json());
   assert.equal(h.json().state, 'green');
-  assert.equal(gitCalls.length, 0);
+  assert.equal(gitCalls.length, 1, 'requirementFirst: one local workflows read, which fails and leaves the timeline to decide');
   assert.equal(ghCalls.length, 1, 'only the timeline read');
 });
 
@@ -1092,7 +1178,7 @@ test('ready-run: --pr mode passes the PR head sha and the git toplevel as root',
   // cwd differs from the git toplevel, so passing cwd as root would be caught
   const h = prDeps(main, { cwd: () => path.join(main, 'sub'), gh: greenView, readyRun: readyStub({ readySince: null, workflows: [], headRuns: [] }, calls) });
   assert.equal(run(['--pr', '7'], h.deps), 0);
-  assert.deepEqual(calls, [{ pr: 7, sha: HEAD, root: main }]);
+  assert.deepEqual(calls, [{ pr: 7, sha: HEAD, root: main, requirementFirst: true }]);
 });
 
 test('ready-run: the pending gate line names "no run since ready: {files}" when only awaitingReadyRun holds it', () => {
@@ -1326,4 +1412,248 @@ test('USAGE names prEventSettle? among the envelope keys', () => {
   const h = makeDeps(main);
   assert.equal(run(['--help'], h.deps), 0);
   assert.match(h.out.join(''), /prints \{[^}]*prEventSettle\?[^}]*\}/);
+});
+
+// #6727: a run's own PR read asks for a fresh answer (the agent's cached copy may lag the run's own push);
+// a --pr read is a poll of someone else's PR and takes the cache.
+function recordingGhCache(h, reads) {
+  h.deps.ghCache = {
+    get: (apiPath, runCall, opts) => { reads.push({ apiPath, opts }); return runCall(['api', apiPath]); },
+  };
+}
+
+test('AC7.3: pr-checks --run reads the pull with fresh true and --pr with false', () => {
+  const PULL = 'repos/{owner}/{repo}/pulls/7';
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  const viaRun = makeDeps(main); const runReads = [];
+  recordingGhCache(viaRun, runReads);
+  assert.equal(run(['--run', runDir], viaRun.deps), 0);
+  assert.deepEqual(runReads.find((r) => r.apiPath === PULL).opts, { fresh: true });
+  for (const r of runReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+
+  const viaPr = prDeps(main); const prReads = [];
+  recordingGhCache(viaPr, prReads);
+  assert.equal(run(['--pr', '7'], viaPr.deps), 0);
+  assert.deepEqual(prReads.find((r) => r.apiPath === PULL).opts, { fresh: false });
+  for (const r of prReads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+});
+
+// The same claim through the real run() wrapper and the default getter: a recording ghCache override
+// would stay green if run() stopped forwarding opts. The pull's ask must carry the flag on the wire.
+test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false on --pr to the agent', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 30000 }, async (t) => {
+  const agent = await startAgent({ dir: agentTempDir(), onAsk: () => 'close' });
+  t.after(() => agent.close());
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-gc-'));
+  created.push(cacheDir);
+  // The four git-location variables too: run()'s default getter reads origin through process.env, so an
+  // inherited GIT_DIR (a git hook, an exporting shell) would key the read on another repository.
+  const GIT_LOCATION = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+  const saved = Object.fromEntries(['CT_GH_CACHE_DIR', 'CT_GITHUB_GATE', 'XDG_CONFIG_HOME', ...GIT_LOCATION].map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CT_GH_CACHE_DIR = cacheDir;
+  process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
+  delete process.env.CT_GITHUB_GATE;
+  for (const k of GIT_LOCATION) delete process.env[k];
+  const pullAsks = () => agent.asks.filter((a) => /\/pulls\/7$/.test(a.url));
+  // askSync blocks this process, so the in-process fake agent records the ask only once the event loop
+  // turns: poll for it (bounded) rather than sleeping a fixed time.
+  const settle = async (n) => { for (let i = 0; i < 100 && pullAsks().length < n; i += 1) await new Promise((r) => setTimeout(r, 20)); };
+
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  // The default getter keys the cache on the checkout's origin; the fake .git has none, so give it one.
+  // cleanGitEnv: an inherited GIT_DIR/GIT_WORK_TREE would init and add the remote to another repository.
+  fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
+  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  assert.equal(execFileSync('git', ['-C', main, 'remote', 'get-url', 'origin'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true }).trim(),
+    'https://github.com/o/r.git', 'the origin landed in the fixture checkout, not in an inherited GIT_DIR');
+  assert.equal(run(['--run', runDir], makeDeps(main).deps), 0);
+  await settle(1);
+  assert.ok(pullAsks().length >= 1, 'the --run pull read asked the agent');
+  assert.equal(pullAsks()[0].fresh, true);
+
+  const before = pullAsks().length;
+  assert.equal(run(['--pr', '7'], prDeps(main).deps), 0);
+  await settle(before + 1);
+  assert.ok(pullAsks().length > before, 'the --pr pull read asked the agent');
+  assert.equal(pullAsks()[before].fresh, false);
+});
+
+test('AC15.1: --pr 5 with a refusing read prints read-refused with the refusal resetAt and text, exit 0', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const h = prDeps(main);
+  h.deps.ghCache = { get: () => { throw refusal(); } };
+  assert.equal(run(['--pr', '5'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'read-refused');
+  assert.equal(j.pr, 5);
+  assert.equal(j.reason, refused.text);
+  assert.equal(j.resetAt, refused.resetAt);
+  assert.equal(j.localHead, null);
+  // Any other failure keeps its prefix.
+  const other = prDeps(main, { gh: () => { throw new Error('HTTP 502'); } });
+  assert.equal(run(['--pr', '5'], other.deps), 0);
+  assert.match(other.json().reason, /^PR read failed: .*HTTP 502/);
+});
+
+// A refusal that only the head-runs read raises: every other path goes to the fake gh.
+function refuseRunsOnly(h) {
+  h.deps.ghCache = {
+    get: (apiPath, runCall) => { if (/actions\/runs/.test(apiPath)) throw refusal(); return runCall(['api', apiPath]); },
+  };
+}
+
+test('a refused head-runs read is read-refused on a non-red verdict and stays red on a red one', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const green = prDeps(main, STATE_OVERRIDES.green());
+  refuseRunsOnly(green);
+  assert.equal(run(['--pr', '7'], green.deps), 0);
+  assert.equal(green.json().state, 'read-refused');
+  assert.equal(green.json().reason, refused.text);
+  assert.equal(green.json().resetAt, refused.resetAt);
+  assert.equal(green.json().pr, 7);
+  const red = prDeps(main, STATE_OVERRIDES.red());
+  refuseRunsOnly(red);
+  assert.equal(run(['--pr', '7'], red.deps), 0);
+  assert.equal(red.json().state, 'red');
+  // A runs read that fails for another reason still reads read-failed, never read-refused.
+  const other = prDeps(main, STATE_OVERRIDES.green());
+  other.deps.ghCache = { get: (apiPath, runCall) => { if (/actions\/runs/.test(apiPath)) throw new Error('HTTP 502'); return runCall(['api', apiPath]); } };
+  assert.equal(run(['--pr', '7'], other.deps), 0);
+  assert.equal(other.json().state, 'read-failed');
+});
+
+// Final review Important 2: a refusal on the ready-run read (its own getter) or on a later rollup page is
+// read-refused with the refusal's resetAt, never read-failed.
+const READY_YAML = 'name: ci\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  test:\n    if: github.event.pull_request.draft == false\n    runs-on: ubuntu-latest\n';
+// A real readReadyRun whose REST reads go to a getter: the workflows through the contents API (the head is not
+// local), and `refuse` names the read that is refused.
+function refusingReady(refuse) {
+  const { readReadyRun } = require('../../../plugin/bin/lib/pr-checks/ready-run');
+  const ghCache = {
+    get: (apiPath) => {
+      if (refuse.test(apiPath)) throw refusal();
+      if (/\/contents\/\.github\/workflows\?/.test(apiPath)) return JSON.stringify([{ type: 'file', path: CI_FILE }]);
+      if (/\/contents\/\.github\/workflows\/ci\.yml\?/.test(apiPath)) return JSON.stringify({ encoding: 'base64', content: Buffer.from(READY_YAML).toString('base64') });
+      throw new Error('unexpected ' + apiPath);
+    },
+  };
+  const rdeps = {
+    ghAvailable: () => true,
+    repoTarget: () => ({ host: 'github.com', owner: 'o', repo: 'r' }),
+    gh: (args) => {
+      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { timelineItems: { nodes: [{ createdAt: READY_AT }] } } } } });
+      throw new Error('unexpected gh ' + args.join(' '));
+    },
+    git: () => { const e = new Error('fatal: not a tree object'); e.status = 128; throw e; },
+    ghCache,
+  };
+  return (a) => readReadyRun(rdeps, a);
+}
+
+test('a refused ready-run read (contents or runs) is read-refused with resetAt on a non-red verdict, and stays red on a red one', () => {
+  const refused = wireFixture().readAnswerRefused;
+  for (const refuse of [/\/actions\/runs\?/, /\/contents\//]) {
+    const { main } = fixture(null);
+    const h = prDeps(main, { gh: greenView, readyRun: refusingReady(refuse) });
+    assert.equal(run(['--pr', '7'], h.deps), 0);
+    const j = h.json();
+    assert.equal(j.state, 'read-refused', String(refuse));
+    assert.equal(j.reason, refused.text, String(refuse));
+    assert.equal(j.resetAt, refused.resetAt, String(refuse));
+    assert.equal(j.pr, 7);
+  }
+  const { main } = fixture(null);
+  const red = prDeps(main, { ...STATE_OVERRIDES.red(), integrationBranch: () => null, readyRun: refusingReady(/\/actions\/runs\?/) });
+  assert.equal(run(['--pr', '7'], red.deps), 0);
+  assert.equal(red.json().state, 'red');
+});
+
+test('a refused later check-runs page is read-refused with resetAt, never read-failed', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const { main } = fixture(null);
+  const h = prDeps(main, STATE_OVERRIDES.green());
+  const firstPage = JSON.stringify({ total_count: 101, check_runs: Array.from({ length: 100 }, (_, i) => ({ name: `job ${i}`, status: 'completed', conclusion: 'success', details_url: 'https://ci.example/x' })) });
+  h.deps.ghCache = {
+    get: (apiPath, runCall) => {
+      if (/\/check-runs\?per_page=100&page=2$/.test(apiPath)) throw refusal();
+      if (/\/check-runs\?per_page=100$/.test(apiPath)) return firstPage;
+      return runCall(['api', apiPath]);
+    },
+  };
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'read-refused');
+  assert.equal(j.reason, refused.text);
+  assert.equal(j.resetAt, refused.resetAt);
+});
+
+test('a red verdict with one failing check while another still runs counts that one as running', () => {
+  const { main } = fixture(null);
+  const FAIL = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/lint' };
+  const h = prDeps(main, { gh: viewGh({ headRefOid: HEAD, statusCheckRollup: [FAIL, RUNNING] }), integrationBranch: () => null });
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  const j = h.json();
+  assert.equal(j.state, 'red');
+  assert.deepEqual(j.failing.map((f) => f.name), ['lint']);
+  assert.deepEqual(j.checkCounts, { total: 2, finished: 1, running: 1 });
+});
+
+// The default getter run() builds (no ghCache injected) must reach getDetailedSync, or every answer would read
+// as GitHub. A fake agent in a child process answers every ask from the hub for the head commit.
+test('with no ghCache injected, hub answers for the pull, check-runs and workflow runs make source from hub', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+  const { startAgentProcess } = require('../../helpers/agent-socket');
+  const checkedAt = '2026-11-26T11:59:50Z';
+  // One body every read can parse: a pull (state, head), an empty check-runs and statuses page, no workflow runs.
+  const body = JSON.stringify({ state: 'open', head: { sha: HEAD }, base: { ref: 'main' }, created_at: OLD_ISO, total_count: 0, check_runs: [], statuses: [], workflow_runs: [] });
+  const agent = await startAgentProcess({ dir: agentTempDir(), verdict: { answer: { ...wireFixture().readAnswerHub, body, commit: HEAD, checkedAt } } });
+  t.after(() => agent.close());
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-hub-'));
+  created.push(cacheDir);
+  const GIT_LOCATION = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+  const saved = Object.fromEntries(['CT_GH_CACHE_DIR', 'CT_GITHUB_GATE', 'XDG_CONFIG_HOME', ...GIT_LOCATION].map((k) => [k, process.env[k]]));
+  t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  process.env.CT_GH_CACHE_DIR = cacheDir;
+  process.env.XDG_CONFIG_HOME = agent.env.XDG_CONFIG_HOME;
+  delete process.env.CT_GITHUB_GATE;
+  for (const k of GIT_LOCATION) delete process.env[k];
+  const { main } = fixture(null);
+  fs.rmSync(path.join(main, '.git'), { recursive: true, force: true });
+  execFileSync('git', ['init', '-q'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: main, stdio: 'ignore', env: cleanGitEnv(), windowsHide: true });
+  const h = prDeps(main, { gh: (args) => { throw new Error('unexpected gh ' + args.join(' ')); } });
+  assert.equal(h.deps.ghCache, undefined, 'no getter injected');
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  assert.deepEqual(h.json().source, { from: 'hub', commit: HEAD, checkedAt });
+});
+
+test('--pr 7 --fresh reads the pull with fresh true and no other read carries fresh', () => {
+  const PULL = 'repos/{owner}/{repo}/pulls/7';
+  const { main } = fixture(null);
+  const h = prDeps(main); const reads = [];
+  recordingGhCache(h, reads);
+  assert.equal(run(['--pr', '7', '--fresh'], h.deps), 0);
+  assert.deepEqual(reads.find((r) => r.apiPath === PULL).opts, { fresh: true });
+  for (const r of reads.filter((x) => x.apiPath !== PULL)) assert.equal(r.opts, undefined, `${r.apiPath} passes no fresh`);
+});
+
+test('--fresh with --run is exit 2 naming "--fresh is valid only with --pr"', () => {
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  const h = makeDeps(main);
+  assert.equal(run(['--run', runDir, '--fresh'], h.deps), 2);
+  assert.match(h.err.join(''), /--fresh is valid only with --pr/);
+  assert.equal(h.out.join(''), '');
+});
+
+test('USAGE names --fresh, resetAt? and read-refused', () => {
+  const { main } = fixture(null);
+  const h = makeDeps(main);
+  assert.equal(run(['--help'], h.deps), 0);
+  const usage = h.out.join('');
+  assert.match(usage, /--pr <n> \[--fresh\]/);
+  assert.match(usage, /prints \{[^}]*reason\?, resetAt\?[^}]*\}/);
+  assert.match(usage, /state: [^\n]*read-failed \| read-refused \| no-pr/);
+  assert.match(usage, /SKIP on [^\n]*read-refused/);
 });

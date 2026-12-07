@@ -1,6 +1,6 @@
 # 0033. Hooks launch through a POSIX sh script, so Windows requires Git Bash
 
-- **Status:** accepted
+- **Status:** superseded in part by 0044 (per-call events run in exec form)
 - **Date:** 2026-11-14
 - **Context:** #5392
 

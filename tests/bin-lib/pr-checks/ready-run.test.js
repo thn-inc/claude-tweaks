@@ -14,7 +14,7 @@ const {
   STATES, READY_EVENT_QUERY, defaultDeps, readReadyRun, readyRunState, resolveReadyRun,
 } = require('../../../plugin/bin/lib/pr-checks/ready-run');
 const { run, parseArgs, USAGE } = require('../../../plugin/bin/ready-run');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { readEntry } = require('../../../plugin/bin/lib/gh-cache/store');
@@ -166,6 +166,34 @@ test('readReadyRun: no ready event (never a draft, or still a draft) → no requ
   assert.equal(resolveReadyRun(h.deps, ARGS).state, 'not-applicable');
 });
 
+// #6729: pr-checks.js polls this read every 10 s; requirementFirst spares the uncached GraphQL timeline read
+// when the local workflows have nothing to wait on, and changes nothing else.
+test('readReadyRun requirementFirst: local workflows with no requirement skip the timeline read; otherwise the read is as without it', () => {
+  const isGraphql = (a) => a[1] === 'graphql';
+  const bare = harness({ files: { '.github/workflows/test.yml': BARE_PR } });
+  const skipped = readReadyRun(bare.deps, { ...ARGS, requirementFirst: true });
+  assert.deepEqual(skipped.readySince, null);
+  assert.deepEqual(skipped.headRuns, []);
+  assert.deepEqual(skipped.workflows.map((w) => w.file), ['.github/workflows/test.yml']);
+  assert.deepEqual(bare.ghCalls, [], 'no timeline read, no runs read');
+  assert.equal(readyRunState(skipped).state, 'not-applicable');
+
+  // A workflow to wait on: the timeline is read, the local files once, and the answer matches the default order.
+  const runs = [restRun(CI, { created: AFTER })];
+  const req = harness({ files: { [CI]: DRAFT_SKIP_READY }, gh: { runs } });
+  const withOpt = readReadyRun(req.deps, { ...ARGS, requirementFirst: true });
+  assert.deepEqual(withOpt, readReadyRun(harness({ files: { [CI]: DRAFT_SKIP_READY }, gh: { runs } }).deps, ARGS));
+  assert.equal(withOpt.readySince, READY);
+  assert.equal(req.ghCalls.filter(isGraphql).length, 1);
+  assert.equal(req.gitCalls.filter((a) => a[0] === 'ls-tree').length, 1, 'the local read is made once');
+
+  // Local objects unreadable: the timeline decides, and no ready event is still no requirement.
+  const noLocal = harness({ git: throwingGit, gh: { ready: [] } });
+  assert.deepEqual(readReadyRun(noLocal.deps, { ...ARGS, requirementFirst: true }), { readySince: null, workflows: [], headRuns: [] });
+  assert.equal(noLocal.ghCalls.filter(isGraphql).length, 1);
+  assert.equal(noLocal.gitCalls.length, 1);
+});
+
 test('readReadyRun: the last ready event wins, and a body on a failed exit is still read', () => {
   const two = harness({ files: { [CI]: BARE_PR }, gh: { ready: [{ createdAt: BEFORE }, { createdAt: READY }] } });
   assert.equal(readReadyRun(two.deps, ARGS).readySince, READY);
@@ -186,7 +214,7 @@ test('readReadyRun: the last ready event wins, and a body on a failed exit is st
 });
 
 test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 304 serves the cached rows', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-'), agent: false });
   const seen = [];
   const body = JSON.stringify({ total_count: 0, workflow_runs: [] });
   const gh = (args) => {
@@ -207,10 +235,13 @@ test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 3
 
 test('M2: the default getter keys on the target\'s host, so a GitHub Enterprise target never shares a github.com entry', (t) => {
   const dir = scratchDir('ct-readyrun-ghc-');
-  const prior = { dir: process.env.CT_GH_CACHE_DIR, host: process.env.GH_HOST };
+  const prior = { dir: process.env.CT_GH_CACHE_DIR, host: process.env.GH_HOST, gate: process.env.CT_GITHUB_GATE };
   process.env.CT_GH_CACHE_DIR = dir;
+  // The default getter reads process.env: with the cache on it would ask the machine's agent unless the gate is off.
+  process.env.CT_GITHUB_GATE = 'off';
   delete process.env.GH_HOST;
   t.after(() => {
+    if (prior.gate === undefined) delete process.env.CT_GITHUB_GATE; else process.env.CT_GITHUB_GATE = prior.gate;
     process.env.CT_GH_CACHE_DIR = prior.dir;
     if (prior.host === undefined) delete process.env.GH_HOST; else process.env.GH_HOST = prior.host;
   });
@@ -224,7 +255,7 @@ test('M2: the default getter keys on the target\'s host, so a GitHub Enterprise 
 });
 
 test('#6658: a 404 on the workflows listing through an enabled getter still reads as no workflows after the commit read', () => {
-  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-'), agent: false });
   const seen = [];
   const gh = (args) => {
     if (args[1] === 'graphql') return timelineBody([{ createdAt: READY }]);
@@ -241,6 +272,19 @@ test('#6658: a 404 on the workflows listing through an enabled getter still read
   assert.deepEqual(read, { readySince: READY, workflows: [], headRuns: [] });
   assert.equal(seen.length, 2);
   assert.match(seen[1][seen[1].length - 1], new RegExp(`/git/commits/${SHA}$`));
+});
+
+// #6727: a refused read (the machine's read gate said no) is a failed runs read: read-failed, with the
+// gate's text in the reason, never a green or a "no runs" verdict.
+test('AC9.3 (AC9.4, ready-run): a refused runs read is read-failed carrying the refusal text', () => {
+  const refused = wireFixture().readAnswerRefused;
+  const refusal = Object.assign(new Error(refused.text), { code: 'GITHUB_READ_REFUSED', api: refused.api, percent: refused.percent, resetAt: refused.resetAt });
+  const h = harness({ files: { [CI]: DRAFT_SKIP_READY } });
+  const ghCache = { get: () => { throw refusal; } };
+  const env = resolveReadyRun({ ...h.deps, ghCache }, ARGS);
+  assert.equal(env.state, 'read-failed');
+  assert.ok(env.reason.includes(refused.text), env.reason);
+  assert.equal(h.ghCalls.filter(isRunsCall).length, 0, 'no runs read reached gh');
 });
 
 test('readReadyRun: the runs read is a GET path with head_sha and per_page=100 and no -f/-F', () => {
@@ -560,7 +604,8 @@ test('CLI: malformed --pr/--sha/--root, a trailing bare flag, an empty value and
     assert.equal(h.ghCalls.length + h.gitCalls.length, 0);
   }
   assert.ok(parseArgs(['--pr', '7']).error);
-  assert.deepEqual(parseArgs(['--pr', '7', '--sha', SHA, '--root', '/r']), { pr: 7, sha: SHA, root: '/r', help: false });
+  assert.deepEqual(parseArgs(['--pr', '7', '--sha', SHA, '--root', '/r']), { pr: 7, sha: SHA, root: '/r', direct: false, help: false });
+  assert.deepEqual(parseArgs(['--pr', '7', '--direct', '--sha', SHA]), { pr: 7, sha: SHA, root: null, direct: true, help: false });
 });
 
 test('CLI: --help prints USAGE built from STATES and exits 0 without probing', () => {

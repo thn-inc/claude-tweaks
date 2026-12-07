@@ -157,7 +157,7 @@ test('perCallPath for hook and runner paths', () => {
     assert.strictEqual(factsOf({ [p]: '1;\n' }, { [p]: '2;\n' }).perCallPath, true, p);
   }
   assert.strictEqual(factsOf({ 'docs/lib/hooks/readme.md': 'a\n' }, { 'docs/lib/hooks/readme.md': 'b\n' }).perCallPath, false);
-  assert.strictEqual(factsOf({ 'plugin/bin/hooks.sh': 'a\n' }, { 'plugin/bin/hooks.sh': 'b\n' }).perCallPath, true);
+  assert.strictEqual(factsOf({ 'plugin/bin/hooks.sh': 'a\n' }, { 'plugin/bin/hooks.sh': 'b\n' }).perCallPath, false, 'hooks.sh serves only the session events');
   assert.strictEqual(factsOf({ 'plugin/bin/other.js': '1;\n' }, { 'plugin/bin/other.js': '2;\n' }).perCallPath, false);
 });
 

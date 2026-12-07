@@ -276,6 +276,7 @@ function composeStarter({ workspace, rootScripts = workspace.rootScripts || {}, 
     if (apply.ci && Object.keys(apply.ci).length > 0) starter.ci = apply.ci;
     if (apply.localRuns) starter.localRuns = 'on-request';
     if (apply.ciSkipped) starter.ciSkipped = 'not-needed';
+    if (apply.draftPr) starter.draftPr = 'mark-ready';
   }
   return starter;
 }

@@ -994,3 +994,12 @@ test('Step 1.5 states where work-backend is read and that a missing flag is loca
   assert.ok(doctored.includes(PRE_WORK_BACKEND), 'frozen copy anchors on the pre-fix text');
   assert.strictEqual(namesWorkBackendSource(doctored), false);
 });
+
+// Task 13 (#6729): the still-running PARTIAL line recovers with the CI wait, never a watch command.
+function assertRecoverWait(text) { assert.match(text, /hook is still running; recover: node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/wait-for\.js" ci --run \{databaseId\}/); }
+test('the still-running PARTIAL line recovers with wait-for.js ci --run, not gh run watch', () => {
+  const t = live('plugin/skills/release/execute.md');
+  assertRecoverWait(t);
+  assert.ok(!t.includes('gh run watch'));
+  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: gh run watch {databaseId} --repo {owner}/{repo}'));
+});

@@ -4,8 +4,9 @@ const { before, after } = test;
 const assert = require('node:assert/strict');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
-const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
-const { splitRepo, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const { READ_KINDS, splitRepo, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { mapIssue, readIssueRest } = require('../../../plugin/bin/lib/gh-cache/issue-state');
 const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
 
 // No reader here may reach the machine cache, whoever launches the file.
@@ -165,8 +166,12 @@ function pagedRollupRunner({ checkRuns = 0, statuses = 0, bend = (page, kind, bo
 
 test('a two-page check-runs answer yields the full rollup, each page read through the getter as its own path', () => {
   const p = pagedRollupRunner({ checkRuns: 150, statuses: 2 });
-  const rollup = readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha });
+  const tags = [];
+  const tagging = { get: (apiPath, run, opts) => { tags.push(opts && opts.read); return run(['api', apiPath]); } };
+  const rollup = readRollupRest({ getter: tagging, run: p.run, sha: p.sha });
   assert.equal(rollup.length, 152);
+  // #6729: page 2 carries page 1's tag, so a recorded page 2 counts as a check-runs read.
+  assert.deepEqual(tags, [{ kind: READ_KINDS.CHECK_RUNS, sha: p.sha }, { kind: READ_KINDS.CHECK_RUNS, sha: p.sha }, { kind: READ_KINDS.STATUSES, sha: p.sha }]);
   assert.deepEqual(rollup.filter((e) => e.__typename === 'CheckRun').map((e) => e.name), Array.from({ length: 150 }, (_, i) => `job ${i}`));
   assert.deepEqual(p.calls.map((a) => a[1].replace(/^.*\/commits\/d{40}\//, '')), ['check-runs?per_page=100', 'check-runs?per_page=100&page=2', 'status?per_page=100']);
 });
@@ -195,6 +200,12 @@ test('a later page that comes back short, fails or is malformed returns null, ne
     assert.equal(readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), null, label);
     assert.deepEqual(p.calls.map((a) => a[1].replace(/^.*\/commits\/d{40}\//, '')), paths, label);
   }
+});
+
+test('a refused later page rethrows the refusal (REFUSED_CODE), never a null that reads as a failed read', () => {
+  const refusal = Object.assign(new Error('budget low'), { code: REFUSED_CODE, resetAt: '2026-12-07T03:00:00Z' });
+  const p = pagedRollupRunner({ checkRuns: 150, statuses: 2, bend: (n, kind, body) => { if (n === 2 && kind === 'check-runs') throw refusal; return body; } });
+  assert.throws(() => readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), (e) => e === refusal);
 });
 
 test('more than 10 pages (1,000 entries) returns null after reading 10 pages', () => {
@@ -226,7 +237,7 @@ test('a malformed answer throws; a non-sha never reaches gh', () => {
 // from the cache: same pull fields, same rollup, same rows.
 test('with the cache on, a second read sends If-None-Match on every REST read and a 304 returns the same result', () => {
   for (const f of Object.values(FIXTURES)) {
-    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-') });
+    const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-ghc-prstate-'), agent: false });
     const plain = restRunner(f);
     const calls = [];
     const run = (args) => {
@@ -290,9 +301,44 @@ test('a rejected repo string throws before any call', () => {
   }
 });
 
+// A caller that already holds an answer body (gh-read.js, after the agent's getDetailed) maps it without a fetch.
+test('parseObject, mapPull and mapIssue map a held body exactly as the readers do', () => {
+  const pull = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', draft: false, head: { sha: 'a'.repeat(40) }, base: { ref: 'main' }, created_at: '2026-12-05T10:00:00Z' };
+  const body = JSON.stringify(pull);
+  assert.deepEqual(mapPull(parseObject(body, 'repos/o/n/pulls/7'), 7), readPullRest({ getter: plainGetter(), run: () => body, pr: 7 }));
+  const issueBody = JSON.stringify(require('../../fixtures/gh-cache/issue-6727-rest.json'));
+  const gh = require('../../fixtures/gh-cache/issue-6727-gh.json');
+  assert.deepEqual(mapIssue(parseObject(issueBody, 'repos/o/n/issues/6727'), 6727), pick(gh, Object.keys(gh)));
+  assert.deepEqual(mapIssue(parseObject(issueBody, 'x'), 6727), readIssueRest({ getter: plainGetter(), run: () => issueBody, issue: 6727 }));
+  for (const bad of ['null', '[]', '7', '"s"']) assert.throws(() => parseObject(bad, 'repos/o/n/pulls/7'), /^Error: gh api repos\/o\/n\/pulls\/7: not a JSON object$/, bad);
+  assert.throws(() => parseObject('not json', 'p'), SyntaxError);
+  assert.throws(() => mapPull({ head: {} }, 7), /^Error: pulls\/7: no state$/);
+  assert.throws(() => mapIssue({ title: 't' }, 9), /^Error: issues\/9: no state$/);
+});
+
 test('a pull answer with no state string throws, never reads as a state', () => {
   const f = FIXTURES.finished;
   for (const body of [{ head: { sha: f.head } }, { state: null, head: { sha: f.head } }, { state: 3 }]) {
     assert.throws(() => readPullRest({ getter: plainGetter(), run: () => JSON.stringify(body), pr: f.pr }), /no state/);
   }
+});
+
+// #6727: `fresh` rides on the pull read only. #6729: every read carries its `read` tag (kind, and pr or sha).
+test('readPullRest forwards fresh (false by default) to the getter, and every reader tags its read with its kind', () => {
+  const f = FIXTURES.finished;
+  const seen = [];
+  const getter = { get: (apiPath, run, ...rest) => { seen.push({ apiPath, rest }); return run(['api', apiPath]); } };
+  const run = restRunner(f);
+  readPullRest({ getter, run, pr: f.pr });
+  readPullRest({ getter, run, pr: f.pr, fresh: true });
+  readRollupRest({ getter, run, sha: f.head });
+  readHeadRunsRest({ getter, run, sha: f.head });
+  const pull = { kind: READ_KINDS.PULL, pr: f.pr };
+  assert.deepEqual(seen.slice(0, 2).map((s) => s.rest), [[{ fresh: false, read: pull }], [{ fresh: true, read: pull }]]);
+  const byKind = (kind) => seen.slice(2).filter((s) => s.rest[0] && s.rest[0].read.kind === kind);
+  for (const kind of [READ_KINDS.CHECK_RUNS, READ_KINDS.STATUSES, READ_KINDS.WORKFLOW_RUNS]) {
+    assert.ok(byKind(kind).length >= 1, kind);
+    assert.ok(byKind(kind).every((s) => s.rest.length === 1 && s.rest[0].read.sha === f.head && !('fresh' in s.rest[0])), kind);
+  }
+  assert.equal(byKind(READ_KINDS.CHECK_RUNS).length + byKind(READ_KINDS.STATUSES).length + byKind(READ_KINDS.WORKFLOW_RUNS).length, seen.length - 2, 'no untagged read');
 });

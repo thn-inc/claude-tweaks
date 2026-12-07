@@ -1,0 +1,284 @@
+{
+  "$comment": "Wire contract for GitHub reads between the read path and hook (claude-tweaks), the machine's agent (cc-router) and the hub (dispatch). Written in thn-inc/dispatch at hub/apps/web/test/fixtures/github-read-wire.json; identical copies are kept in thn-inc/terminal-config, at the path its own part chooses, and in thn-inc/claude-tweaks at tests/fixtures/github-read-wire.json, and each side's tests quote these objects verbatim. A change is made here first and mirrored in the other two in the same unit. Seam A is the read path and the hook to the agent (read*, directReadReport); seam B is the agent to the hub (github*), with the agent's own token on every call. servedStates is the list GITHUB_READ_NAMED_STATES holds. A consumer ignores a field it does not know, and a new field is added as optional first, so one side can ship before the other. Every time is an ISO 8601 string in UTC.",
+  "readAsk": {
+    "$comment": "Seam A. The read path (origin scripted) or the hook on a gh read typed by hand (origin typed) to the agent, before every GitHub read the session makes. fresh asks the hub to check with GitHub now instead of serving a recent check (within 10 s, or up to 60 s while the reader's cap is in force). session is the Claude session id, a uuid: a script reads it from CLAUDE_CODE_SESSION_ID, the hook from its payload's session_id; the agent maps it to its own session name. watch is optional and absent here, so this ask is not a watch (readAskWatch). detail is optional and absent here: the words of the command for a typed read (issue view, pr checks, run watch), at most 40 characters; the agent copies it into the count row's detail when it holds only lowercase letters, digits, spaces, '-' and '_', and otherwise, or when it is absent, derives the detail from the URL. The agent acknowledges within 200 ms (readAcknowledged), then answers with one of the readAnswer* examples.",
+    "url": "https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697",
+    "api": "rest",
+    "origin": "scripted",
+    "fresh": false,
+    "session": "3f6c2a9e-7b41-4d8a-9c05-e2a1b7d4f863"
+  },
+  "readAskWatch": {
+    "$comment": "Seam A. The hook to the agent, for a watch command: claude-tweaks' hook sends it for gh pr checks … --watch or --watch=true, and for gh run watch <id>. watch is optional on the ask and is sent only as true; an ask without it is not a watch. session is the Claude session id, a uuid, from the hook payload's session_id; the agent maps it to its own session name. detail is optional, as on readAsk, and here holds the command's words. While the machine's watchRefusal switch is on (githubReportResponse), the agent answers a watch ask with readAnswerWatchRefused right after the acknowledgement, before any hub ask or budget decision, and the ask is not counted, not listed in refusals and not nudged; with the switch off, or before the agent's first report reply, a watch ask is treated as any other ask.",
+    "url": "https://api.github.com/repos/thn-inc/claude-tweaks/actions/runs/47620024068",
+    "api": "rest",
+    "origin": "typed",
+    "fresh": false,
+    "session": "3f6c2a9e-7b41-4d8a-9c05-e2a1b7d4f863",
+    "watch": true,
+    "detail": "run watch"
+  },
+  "readAcknowledged": {
+    "$comment": "Seam A. The agent to the read path or the hook, within 200 ms of a readAsk: the ask is held and an answer follows. Without it the caller reads GitHub directly and sends directReadReport.",
+    "acknowledged": true
+  },
+  "readAnswerHub": {
+    "$comment": "Seam A. The agent to the read path, when the hub served the read (githubReadServedResponse). status, etag and body are GitHub's own reply; body is GitHub's reply text exactly as received. status is GitHub's HTTP status for the stored answer and can be non-2xx: the hub stores and serves a 404, 410 or 451 as GitHub's answer, and the read path then fails exactly as a direct read with that status would. claude-tweaks' client maps a 2xx answer hub to a cache hit (its source.get(url) seam's status 'hit', a different layer from this field). commit is the sha the URL names, null when it names none; checkedAt is when the hub last checked with GitHub, changedAt when GitHub's answer last changed.",
+    "answer": "hub",
+    "status": 200,
+    "etag": "W/\"a5fd22b10e52dbcaf02c3bcd8ca4a2f32cc66fd1a41f087f4638731f96e20cc4\"",
+    "body": "{\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697\",\"repository_url\":\"https://api.github.com/repos/thn-inc/claude-tweaks\",\"labels_url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697/labels{/name}\",\"comments_url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697/comments\",\"events_url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697/events\",\"html_url\":\"https://github.com/thn-inc/claude-tweaks/issues/6697\",\"id\":6817837147,\"node_id\":\"I_kwDORUwzVM8AAAABll_wWw\",\"number\":6697,\"title\":\"init: step-09 publishes the local branch name without checking the owner's default branch\",\"user\":{\"login\":\"thomasholknielsen\",\"id\":26511179,\"node_id\":\"MDQ6VXNlcjI2NTExMTc5\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/26511179?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/thomasholknielsen\",\"html_url\":\"https://github.com/thomasholknielsen\",\"followers_url\":\"https://api.github.com/users/thomasholknielsen/followers\",\"following_url\":\"https://api.github.com/users/thomasholknielsen/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/thomasholknielsen/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/thomasholknielsen/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/thomasholknielsen/subscriptions\",\"organizations_url\":\"https://api.github.com/users/thomasholknielsen/orgs\",\"repos_url\":\"https://api.github.com/users/thomasholknielsen/repos\",\"events_url\":\"https://api.github.com/users/thomasholknielsen/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/thomasholknielsen/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false},\"labels\":[{\"id\":10251894285,\"node_id\":\"LA_kwDORUwzVM8AAAACYw9-DQ\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/bug\",\"name\":\"bug\",\"color\":\"d73a4a\",\"default\":true,\"description\":\"Something isn't working\",\"archived_at\":null,\"archived_by\":null},{\"id\":11524680287,\"node_id\":\"LA_kwDORUwzVM8AAAACruyqXw\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/ready\",\"name\":\"ready\",\"color\":\"2EA44F\",\"default\":false,\"description\":\"Stage: spec-shaped and agent-sized — in the authorization gate's worklist\",\"archived_at\":null,\"archived_by\":null},{\"id\":11524680407,\"node_id\":\"LA_kwDORUwzVM8AAAACruyq1w\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/risk:low\",\"name\":\"risk:low\",\"color\":\"0E8A16\",\"default\":false,\"description\":\"Scoring: low blast radius — safe for autonomous build\",\"archived_at\":null,\"archived_by\":null},{\"id\":11524680484,\"node_id\":\"LA_kwDORUwzVM8AAAACruyrJA\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/size:low\",\"name\":\"size:low\",\"color\":\"D4C5F9\",\"default\":false,\"description\":\"Scoring: small, agent-sized change\",\"archived_at\":null,\"archived_by\":null},{\"id\":11528939374,\"node_id\":\"LA_kwDORUwzVM8AAAACry2nbg\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/type:bug\",\"name\":\"type:bug\",\"color\":\"d73a4a\",\"default\":false,\"description\":\"Type: defect in existing behavior\",\"archived_at\":null,\"archived_by\":null},{\"id\":11596268515,\"node_id\":\"LA_kwDORUwzVM8AAAACszED4w\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/ceremony:fast-lane\",\"name\":\"ceremony:fast-lane\",\"color\":\"FEF2C0\",\"default\":false,\"description\":\"Ceremony: small/clean record — proportionately fewer review & wrap-up steps\",\"archived_at\":null,\"archived_by\":null},{\"id\":13358940837,\"node_id\":\"LA_kwDORUwzVM8AAAADHEFCpQ\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/fix-on-worktree-dispatch-record-6631\",\"name\":\"fix-on-worktree-dispatch-record-6631\",\"color\":\"FBCA04\",\"default\":false,\"description\":\"Fixed on worktree-dispatch-record-6631, not yet on the default branch\",\"archived_at\":null,\"archived_by\":null},{\"id\":13358952995,\"node_id\":\"LA_kwDORUwzVM8AAAADHEFyIw\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/labels/fix-on-worktree-flow-record-6645\",\"name\":\"fix-on-worktree-flow-record-6645\",\"color\":\"FBCA04\",\"default\":false,\"description\":\"Fixed on worktree-flow-record-6645, not yet on the default branch\",\"archived_at\":null,\"archived_by\":null}],\"state\":\"closed\",\"locked\":false,\"assignees\":[],\"milestone\":null,\"comments\":5,\"created_at\":\"2026-12-05T21:28:31Z\",\"updated_at\":\"2026-12-05T23:41:38Z\",\"closed_at\":\"2026-12-05T22:27:51Z\",\"assignee\":null,\"author_association\":\"MEMBER\",\"issue_field_values\":[],\"type\":null,\"status\":{\"id\":5,\"name\":\"Done\",\"category\":\"completed\"},\"active_lock_reason\":null,\"sub_issues_summary\":{\"total\":0,\"completed\":0,\"percent_completed\":0},\"issue_dependencies_summary\":{\"blocked_by\":0,\"total_blocked_by\":0,\"blocking\":0,\"total_blocking\":0},\"body\":\"Surface: infra\\nRisk-flags: auth\\nRisk-flags-unconfirmed: true\\n\\n## Current State\\n\\n`/claude-tweaks:init`'s Step 9 (`plugin/skills/init/bootstrap/step-09-establish-github-remote.md`) runs only when the project has no `origin` remote at all. Sub-steps 3-5 choose the owner (personal account or an org), the repo name and the visibility; sub-step 6 confirms; sub-step 7 runs `gh repo create \\\"{owner}/{name}\\\" --{private|public} --source=. --remote=origin --push`. With `--push`, the new repository's default branch is whatever the local branch is called. Nothing compares that name with the owner's default branch.\\n\\nA `git init` with no `init.defaultBranch` configured names the branch `master`. A repo created under an org whose default repository branch is `main` therefore ends up on `master`, with no notice. Later pipelines read the default branch and build it into workflow triggers, guards, CLAUDE.md and docs, so a later rename is expensive (the filed incident: a 14-file PR, a GitHub branch rename, a config change in a second repo, and one deploy run that failed closed during the rename).\\n\\nVerified while shaping:\\n\\n- `gh api orgs/{org} --jq .default_repository_branch` returns the org's default (`main` for `thn-inc`).\\n- `gh api user` exposes no default-branch field, so a personal account's own default-branch setting cannot be read through the API. GitHub's default for new repositories is `main`.\\n- Step 14's existing branch check (`step-14-cloud-routine-parity.md`) compares the current branch with the *repo's* default once the repo exists. It cannot help here: by then the repo has already been created on the local name.\\n\\n\\\"While the repo is still young\\\": Step 9's gate already requires that no remote exists, so the branch name has not been published anywhere. While that holds, a rename is one local command with nothing to migrate on any host. That gate is the youth condition; this record adds no commit-count or age threshold.\\n\\n## Deliverables\\n\\n1. **New sub-step 5a, \\\"Align the branch name\\\", in `step-09-establish-github-remote.md`**, between visibility (5) and final confirmation (6):\\n   - Current branch: `git symbolic-ref --short HEAD` (also works on an unborn branch with no commits). A non-zero exit (detached HEAD) skips 5a silently.\\n   - Owner default: an org owner → `gh api orgs/{owner} --jq '.default_repository_branch // empty'`. A personal account, or an org call that fails or prints nothing → `main`, GitHub's default for new repositories. Keep which source decided it: `{owner}'s default branch` or `GitHub's default branch`.\\n   - Same name → no question; continue to sub-step 6.\\n   - A local branch already named the default (`git show-ref --verify --quiet refs/heads/{default}` exits 0) → no question; print `A local branch '{default}' already exists, so '{current}' stays the branch to push.` and continue.\\n   - Otherwise one `AskUserQuestion`: `question` `\\\"This branch is '{current}', but {source} is '{default}'. Rename it before creating the repo?\\\"`, `header` `\\\"Branch name\\\"`, `multiSelect` `false`; Option 1 `label` `\\\"Rename to '{default}' (Recommended)\\\"`, `description` `\\\"Runs git branch -m {current} {default} just before the repo is created, so the new repo's default branch is '{default}'.\\\"`; Option 2 `label` `\\\"Keep '{current}'\\\"`, `description` `\\\"The new repo's default branch will be '{current}'.\\\"`\\n   - The answer is held, not acted on: the rename runs in sub-step 7, so a Cancel at sub-step 6 leaves the branch untouched.\\n2. **Sub-step 6's confirmation names the branch:** `{push_clause}` becomes `\\\", pushing branch '{branch}'\\\"`, where `{branch}` is the name after a chosen rename.\\n3. **Sub-step 7 runs a chosen rename first, before `gh repo create`:** `git branch -m {current} {default}` when the `git rev-parse HEAD` call sub-step 7 already makes exits 0, else `git symbolic-ref HEAD refs/heads/{default}` (unborn branch). Keep sub-step 7's plain-call shape: no variable assigned after a `git` call and referenced later (`_shared/scratch-worktree.md` §7). A failed rename reports its stderr and ends Step 9 without creating the repo.\\n4. **Returning to sub-step 3** after a permission error re-runs sub-step 5a for the newly chosen owner, against whatever the branch is now called.\\n5. **Failure handling table** gains three rows: detached HEAD (no branch question), owner default unreadable (compare against `main`), rename fails (report stderr, nothing created).\\n6. **`plugin/skills/init/SKILL.md`'s Step 9 summary** mentions the branch-name offer.\\n7. **Conformance test** `tests/init-github-remote-default-branch-conformance.test.js`, in the style of `tests/init-port-isolation-conformance.test.js` (reads the markdown, asserts literal strings), pinning the deliverables above.\\n\\n## Acceptance Criteria\\n\\n- `step-09-establish-github-remote.md` has a sub-step 5a with the org lookup `gh api orgs/{owner} --jq '.default_repository_branch // empty'` and the `main` fallback for a personal account or an unreadable org default.\\n- When the current branch and the owner default differ, sub-step 5a asks exactly one `AskUserQuestion`: first option the rename, labelled `(Recommended)`; second option keeps the current name.\\n- No branch question is asked when the names match, on a detached HEAD, or when a local branch named the default already exists; the last case prints the one-line notice.\\n- The rename runs in sub-step 7 before `gh repo create`, never in sub-step 5a; a Cancel at sub-step 6 changes nothing.\\n- An unborn branch is renamed with `git symbolic-ref HEAD refs/heads/{default}`.\\n- A failed rename ends Step 9 with no repository created.\\n- Sub-step 6's confirmation question names the branch that will be pushed.\\n- Returning to sub-step 3 re-runs sub-step 5a.\\n- The failure handling table has the three new rows.\\n- `SKILL.md`'s Step 9 summary mentions the offer.\\n- The new conformance test passes under `node --test` and fails when sub-step 5a's text is removed.\\n\\n## Release Note\\n\\nOffer to rename the local branch to the owner's default branch (for example `master` to `main`) before `/claude-tweaks:init` creates a GitHub repository.\\n\\n## Technical Approach\\n\\nA prose change to the step file and the `SKILL.md` summary line, plus one conformance test. No `bin/` code: the lookup is two `gh`/`git` calls the agent makes during an interactive step that never runs under `auto`.\\n\\n### Key Files\\n\\n- `plugin/skills/init/bootstrap/step-09-establish-github-remote.md` — new sub-step 5a, sub-step 6 push clause, sub-step 7 rename, failure table rows\\n- `plugin/skills/init/SKILL.md` — Step 9 summary sentence\\n- `tests/init-github-remote-default-branch-conformance.test.js` — new conformance test\\n\\n## Gotchas\\n\\n- A personal account's own default-branch setting has no API, so `main` stands in. The question names its source (\\\"GitHub's default branch\\\") so a user who chose another name on purpose can keep it.\\n- `.default_repository_branch` can be missing from the org response; `// empty` turns that into the `main` fallback instead of the string `null`.\\n- The rename does not edit tracked files that mention the old name. The summary must not claim it updated references.\\n- `git branch -m` on an unborn branch is unreliable on older git; use `git symbolic-ref` there.\\n- Step 9 is interactive-only (skipped under `auto`), so no headless default is needed.\\n\\n**Related:** #5662\\n- Risk proof required: this record carries kept risk flags, so one plan step must contain, per slug, a line `Proof(<slug>): <text>` with a specific proof of at least 20 characters. Lines: `Proof(auth): …`.\\n\\n## Original request\\n\\ninit: step-09 publishes the local branch name without checking the owner's default branch\\n\\n**Summary:** `/claude-tweaks:init` step-09 publishes a local repo with `gh repo create --source=. --push` and keeps the local branch name as the remote default branch, even when it differs from the owner's default (e.g. local `master` vs org default `main`).\\n\\n**Kind:** Defect\\n\\n**Affected component:** `/claude-tweaks:init` — `skills/init/bootstrap/step-09-establish-github-remote.md`\\n\\n**Repro steps:**\\n1. On a machine where `git config --global init.defaultBranch` is unset, `git init` a folder (git names the branch `master`) and make a first commit.\\n2. Run `/claude-tweaks:init` and accept step-09's \\\"create it\\\" option for an org whose default repository branch is `main`.\\n3. Step-09 runs `gh repo create \\\"{owner}/{name}\\\" --private --source=. --remote=origin --push`.\\n\\n**Expected vs. actual:**\\nExpected: step-09 notices the local branch (`master`) differs from the owner's default branch (`main`, readable via `gh api orgs/{owner} --jq .default_repository_branch`) and, while the repo is still young, offers to rename the local branch (`git branch -m master main`) before pushing.\\nActual: the repo is created on `master` with no notice. In a private project this went unnoticed for six weeks. Later claude-tweaks pipelines treated `master` as a given and built it into deploy workflow triggers, prod-dispatch guards, CLAUDE.md and docs. Moving to `main` afterwards took a PR across 14 files, a GitHub branch rename and a config change in a second repo, and one deploy run failed closed at the moment of the rename.\\n\\n**Definition:** Clear\\n\\n**Plugin version:** 6.188.0\\n\\n---\\nFiled via /claude-tweaks:feedback.\\n<!-- fingerprint: feedback-06e7ac04 -->\\n\",\"closed_by\":{\"login\":\"thomasholknielsen\",\"id\":26511179,\"node_id\":\"MDQ6VXNlcjI2NTExMTc5\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/26511179?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/thomasholknielsen\",\"html_url\":\"https://github.com/thomasholknielsen\",\"followers_url\":\"https://api.github.com/users/thomasholknielsen/followers\",\"following_url\":\"https://api.github.com/users/thomasholknielsen/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/thomasholknielsen/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/thomasholknielsen/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/thomasholknielsen/subscriptions\",\"organizations_url\":\"https://api.github.com/users/thomasholknielsen/orgs\",\"repos_url\":\"https://api.github.com/users/thomasholknielsen/repos\",\"events_url\":\"https://api.github.com/users/thomasholknielsen/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/thomasholknielsen/received_events\",\"type\":\"User\",\"user_view_type\":\"public\",\"site_admin\":false},\"reactions\":{\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697/reactions\",\"total_count\":0,\"+1\":0,\"-1\":0,\"laugh\":0,\"hooray\":0,\"confused\":0,\"heart\":0,\"rocket\":0,\"eyes\":0},\"timeline_url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/issues/6697/timeline\",\"performed_via_github_app\":null,\"state_reason\":\"completed\",\"pinned_comment\":null}",
+    "commit": null,
+    "checkedAt": "2026-12-06T08:36:33Z",
+    "changedAt": "2026-12-05T23:41:38Z"
+  },
+  "readAnswerGoAhead": {
+    "$comment": "Seam A. The agent to the read path or the hook, when the hub did not serve the read and the budget is above the slow line: the caller reads GitHub itself now.",
+    "answer": "go_ahead",
+    "delayMs": 0
+  },
+  "readAnswerGoAheadSlowed": {
+    "$comment": "Seam A. The agent to the read path or the hook, when the budget named by api is under the slow line: the caller waits delayMs, then reads GitHub itself. percent is the share of that budget left; a run prints notice once.",
+    "answer": "go_ahead",
+    "delayMs": 5000,
+    "api": "rest",
+    "percent": 12,
+    "notice": "GitHub REST budget is low (12% left): this run's reads are slowed, by at most 2 min in total."
+  },
+  "readAnswerRefused": {
+    "$comment": "Seam A. The agent to the read path or the hook, when the budget named by api is at the refuse line: the read is not made. reason is budget, a refusal for the budget (a watch refusal says watch). percent is the share of that budget left, resetAt when GitHub resets it; the session is shown text, which tells it what to do, and the agent nudges it once after the reset. The agent sends this text when it can nudge the session; when it cannot (no live session matches session, or the session has no messaging socket, as in a headless run), the last two sentences are replaced by \"Run this again after that time. Do not retry before it or go around this.\"",
+    "answer": "refused",
+    "reason": "budget",
+    "api": "rest",
+    "percent": 4,
+    "resetAt": "2026-12-06T09:42:10Z",
+    "text": "GitHub's REST budget is at 4%. No read is sent until it resets at 09:42 UTC. End your turn now; you will be nudged at 09:42 UTC. Do not retry or go around this."
+  },
+  "readAnswerWatchRefused": {
+    "$comment": "Seam A. The agent to the hook, for a watch command (readAskWatch) while the machine's watchRefusal switch is on (githubReportResponse): the command is not run, and the session is shown the one line text that names the wait. reason is watch, a refusal of a watch command (a budget refusal says budget).",
+    "answer": "refused",
+    "reason": "watch",
+    "text": "Watch commands are refused on this machine: wait for CI with the read path's wait, which asks the hub instead of polling GitHub."
+  },
+  "directReadReport": {
+    "$comment": "Seam A. The read path or the hook to the agent, sent after the agent did not acknowledge a readAsk within 200 ms and the caller read GitHub directly; the agent counts it. session is the Claude session id, a uuid, as on readAsk: a script reads it from CLAUDE_CODE_SESSION_ID, the hook from its payload's session_id; the agent maps it to its own session name. detail is optional, as on readAsk, and absent here.",
+    "url": "https://api.github.com/repos/thn-inc/claude-tweaks/pulls/6718",
+    "api": "rest",
+    "reason": "agent_no_answer",
+    "session": "3f6c2a9e-7b41-4d8a-9c05-e2a1b7d4f863"
+  },
+  "githubReadRequest": {
+    "$comment": "Seam B. The agent to the hub on a readAsk whose URL is a served state, when the machine's hubAnswers switch is on; the agent waits at most 2 s. fresh is the readAsk's own mark. 403 githubReadMachineCredentialRequiredResponse under the shared agent token.",
+    "$path": "POST /api/agent/github-read",
+    "url": "https://api.github.com/repos/thn-inc/claude-tweaks/commits/2dad666bbee3b9d86aceff21cc3ab970f41bf432/check-runs?per_page=1",
+    "fresh": true
+  },
+  "githubReadServedResponse": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when the hub serves the state: GitHub's own status, etag and reply text, which the agent passes on as readAnswerHub. status is GitHub's HTTP status for the stored answer and can be non-2xx: the hub stores and serves a 404, 410 or 451 as GitHub's answer, and the read path then fails exactly as a direct read with that status would. claude-tweaks' client maps a 2xx answer hub to a cache hit (its source.get(url) seam's status 'hit', a different layer from this field). commit is the sha the URL names, null when it names none.",
+    "served": true,
+    "status": 200,
+    "etag": "W/\"983eafe79116928c01ba2a4f0199f83a8a191a0eddd2bc1808c8ed239a0b3fe4\"",
+    "body": "{\"total_count\":7,\"check_runs\":[{\"id\":146000715591,\"name\":\"file\",\"node_id\":\"CR_kwDORUwzVM8AAAAh_lIfRw\",\"head_sha\":\"2dad666bbee3b9d86aceff21cc3ab970f41bf432\",\"external_id\":\"fff03fb7-802f-559c-b5f3-b77ac8ebdfed\",\"url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/146000715591\",\"html_url\":\"https://github.com/thn-inc/claude-tweaks/actions/runs/47620024068/job/146000715591\",\"details_url\":\"https://github.com/thn-inc/claude-tweaks/actions/runs/47620024068/job/146000715591\",\"status\":\"completed\",\"conclusion\":\"success\",\"started_at\":\"2026-12-06T07:38:18Z\",\"completed_at\":\"2026-12-06T07:38:37Z\",\"output\":{\"title\":null,\"summary\":null,\"text\":null,\"annotations_count\":0,\"annotations_url\":\"https://api.github.com/repos/thn-inc/claude-tweaks/check-runs/146000715591/annotations\"},\"check_suite\":{\"id\":128759399104},\"app\":{\"id\":15368,\"client_id\":\"Iv1.05c79e9ad1f6bdfa\",\"slug\":\"github-actions\",\"node_id\":\"MDM6QXBwMTUzNjg=\",\"owner\":{\"login\":\"github\",\"id\":9919,\"node_id\":\"MDEyOk9yZ2FuaXphdGlvbjk5MTk=\",\"avatar_url\":\"https://avatars.githubusercontent.com/u/9919?v=4\",\"gravatar_id\":\"\",\"url\":\"https://api.github.com/users/github\",\"html_url\":\"https://github.com/github\",\"followers_url\":\"https://api.github.com/users/github/followers\",\"following_url\":\"https://api.github.com/users/github/following{/other_user}\",\"gists_url\":\"https://api.github.com/users/github/gists{/gist_id}\",\"starred_url\":\"https://api.github.com/users/github/starred{/owner}{/repo}\",\"subscriptions_url\":\"https://api.github.com/users/github/subscriptions\",\"organizations_url\":\"https://api.github.com/users/github/orgs\",\"repos_url\":\"https://api.github.com/users/github/repos\",\"events_url\":\"https://api.github.com/users/github/events{/privacy}\",\"received_events_url\":\"https://api.github.com/users/github/received_events\",\"type\":\"Organization\",\"user_view_type\":\"public\",\"site_admin\":false},\"name\":\"GitHub Actions\",\"description\":\"Automate your workflow from idea to production\",\"external_url\":\"https://help.github.com/en/actions\",\"html_url\":\"https://github.com/apps/github-actions\",\"created_at\":\"2018-07-30T09:30:17Z\",\"updated_at\":\"2026-06-18T16:17:48Z\",\"permissions\":{\"actions\":\"write\",\"administration\":\"read\",\"artifact_metadata\":\"write\",\"attestations\":\"write\",\"checks\":\"write\",\"code_quality\":\"write\",\"contents\":\"write\",\"copilot_requests\":\"write\",\"deployments\":\"write\",\"discussions\":\"write\",\"drives\":\"write\",\"issues\":\"write\",\"merge_queues\":\"write\",\"metadata\":\"read\",\"models\":\"read\",\"packages\":\"write\",\"pages\":\"write\",\"pull_requests\":\"write\",\"repository_hooks\":\"write\",\"repository_projects\":\"write\",\"security_events\":\"write\",\"statuses\":\"write\",\"vulnerability_alerts\":\"read\"},\"events\":[\"branch_protection_rule\",\"check_run\",\"check_suite\",\"create\",\"delete\",\"deployment\",\"deployment_status\",\"discussion\",\"discussion_comment\",\"fork\",\"gollum\",\"issues\",\"issue_comment\",\"label\",\"merge_group\",\"milestone\",\"page_build\",\"public\",\"pull_request\",\"pull_request_review\",\"pull_request_review_comment\",\"push\",\"registry_package\",\"release\",\"repository\",\"repository_dispatch\",\"status\",\"watch\",\"workflow_dispatch\",\"workflow_run\"]},\"pull_requests\":[]}]}",
+    "commit": "2dad666bbee3b9d86aceff21cc3ab970f41bf432",
+    "checkedAt": "2026-12-06T08:36:36Z",
+    "changedAt": "2026-12-06T07:38:37Z"
+  },
+  "githubReadNotServedResponseNotNamed": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when the URL is not one of servedStates. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "not_named"
+  },
+  "githubReadNotServedResponseRepoNotEnrolled": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when the URL's repository is not enrolled with the hub. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "repo_not_enrolled"
+  },
+  "githubReadNotServedResponseNoInstallation": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when no usable GitHub App installation covers the URL's organisation. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "no_installation"
+  },
+  "githubReadNotServedResponseAppLow": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when checking with GitHub would take the App installation below its 25% floor. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "app_low"
+  },
+  "githubReadNotServedResponseReaderCapped": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when the reader is at its cap of requests a minute and the request waited its limit. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "reader_capped"
+  },
+  "githubReadNotServedResponseGithubError": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when GitHub answered the hub's check with an error; a kept answer is never served after one. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "github_error"
+  },
+  "githubReadNotServedResponseGithubTimeout": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReadRequest (200) when GitHub did not answer the hub's check in time; a kept answer is never served after a timeout. The agent answers the read path go_ahead.",
+    "served": false,
+    "reason": "github_timeout"
+  },
+  "githubReadMachineCredentialRequiredResponse": {
+    "$comment": "Seam B. 403 from POST /api/agent/github-read and POST /api/agent/github-report under the shared agent token: both take only a machine's own agent token. Nothing is written.",
+    "error": "machine_credential_required"
+  },
+  "githubReportRequest": {
+    "$comment": "Seam B. The agent to the hub once a minute. minute is the UTC minute the report covers, by the agent's clock; every calls and named.reads counts that minute only, never a running total. named.reads is every scripted REST ask for a served state that minute, whatever its outcome (served, not_enrolled, hub_no_answer, unserved) except a refused ask, which is no read, so the count works before any hub answer exists: 17 here, the 14 served issue reads, the 2 not_enrolled pull reads and the 1 hub_no_answer check-runs read; named.distinct is the distinct named states read so far in the current REST window. userToken is the user token's limit, remaining count and reset time as GitHub reports them, for REST and for GraphQL; counts rows are by kind, api and free-text detail of at most 40 characters; served and hub_no_answer are REST only, because every served state is a REST URL. Every count kind is a read that was made: a refused ask is counted in neither counts nor sessions and is listed in refusals only. The kinds: served, a read the hub answered from the GitHub App (no user-token call); unserved, a read the hub did not serve: the hub answered not served, or the agent gave a go-ahead without asking the hub because the URL is no served state; the caller spent the user token; typed, a read typed by a person (origin typed), which the agent does not route to the hub; not_enrolled, the repository is not enrolled, so the read went to GitHub on the user token; hub_no_answer, the agent asked the hub and got no answer in time; agent_no_answer, the read did not pass an agent (the read path got no acknowledgement in 200 ms and read directly; it arrives as a directReadReport). A user-token read is counted under the first kind that applies, in the order agent_no_answer, typed, not_enrolled, hub_no_answer, unserved (the place the read left the path earliest). sessions are calls per session and api, the session named by the agent's own session name (never the Claude session id a readAsk carries), covering every read the agent counted for the session in that minute, served ones and a directReadReport's direct read included, so the sessions total equals the counts total except for reads of sessions the machine does not share with the hub (cc-router's share rule): such a session sends no githubReadRequest and has no row in sessions or refusals, and its reads stay in counts and named, which name no session, repository or URL, so the report route must accept a report whose sessions total is below its counts total. Every session in this example is shared, and both totals are 22. refusals lists each refusal whose refusedAt falls in the 60 minutes before the report's minute, one entry per session, api and resetAt, its session the agent's own session name, with nudgedAt and resumedAt null until they happen; both here are budget refusals. lines are the slow and refuse lines the agent holds; sessionCount counts the machine's sessions it shares with the hub, and only those.",
+    "$path": "POST /api/agent/github-report",
+    "minute": "2026-12-06T09:14:00Z",
+    "userToken": {
+      "rest": {
+        "limit": 5000,
+        "remaining": 210,
+        "resetAt": "2026-12-06T09:42:10Z"
+      },
+      "graphql": {
+        "limit": 5000,
+        "remaining": 4120,
+        "resetAt": "2026-12-06T09:51:03Z"
+      }
+    },
+    "counts": [
+      {
+        "kind": "served",
+        "api": "rest",
+        "detail": "issue",
+        "calls": 14
+      },
+      {
+        "kind": "unserved",
+        "api": "rest",
+        "detail": "compare",
+        "calls": 3
+      },
+      {
+        "kind": "typed",
+        "api": "graphql",
+        "detail": "issue view",
+        "calls": 1
+      },
+      {
+        "kind": "agent_no_answer",
+        "api": "rest",
+        "detail": "contents",
+        "calls": 1
+      },
+      {
+        "kind": "not_enrolled",
+        "api": "rest",
+        "detail": "pull",
+        "calls": 2
+      },
+      {
+        "kind": "hub_no_answer",
+        "api": "rest",
+        "detail": "check-runs",
+        "calls": 1
+      }
+    ],
+    "sessions": [
+      {
+        "name": "record-6718",
+        "api": "rest",
+        "calls": 17
+      },
+      {
+        "name": "record-6697",
+        "api": "rest",
+        "calls": 4
+      },
+      {
+        "name": "record-6697",
+        "api": "graphql",
+        "calls": 1
+      }
+    ],
+    "named": {
+      "reads": 17,
+      "distinct": 9
+    },
+    "refusals": [
+      {
+        "session": "record-6718",
+        "api": "rest",
+        "refusedAt": "2026-12-06T09:13:41Z",
+        "resetAt": "2026-12-06T09:42:10Z",
+        "nudgedAt": null,
+        "resumedAt": null
+      },
+      {
+        "session": "record-6697",
+        "api": "rest",
+        "refusedAt": "2026-12-06T08:21:05Z",
+        "resetAt": "2026-12-06T08:42:10Z",
+        "nudgedAt": "2026-12-06T08:42:11Z",
+        "resumedAt": "2026-12-06T08:43:02Z"
+      }
+    ],
+    "lines": {
+      "slowPercent": 15,
+      "refusePercent": 5
+    },
+    "sessionCount": 4
+  },
+  "githubReportResponse": {
+    "$comment": "Seam B. The hub to the agent, the answer to githubReportRequest (200): the slow and refuse lines the agent applies, the served states (the list GITHUB_READ_NAMED_STATES holds), and the machine's two switches from the budget page, hubAnswers and watchRefusal.",
+    "lines": {
+      "slowPercent": 15,
+      "refusePercent": 5
+    },
+    "servedStates": [
+      {
+        "kind": "issue",
+        "pathTemplate": "/repos/{owner}/{repo}/issues/{number}",
+        "requiredQuery": []
+      },
+      {
+        "kind": "pull",
+        "pathTemplate": "/repos/{owner}/{repo}/pulls/{number}",
+        "requiredQuery": []
+      },
+      {
+        "kind": "check_runs",
+        "pathTemplate": "/repos/{owner}/{repo}/commits/{sha}/check-runs",
+        "requiredQuery": []
+      },
+      {
+        "kind": "actions_runs",
+        "pathTemplate": "/repos/{owner}/{repo}/actions/runs",
+        "requiredQuery": [
+          "head_sha"
+        ]
+      }
+    ],
+    "hubAnswers": true,
+    "watchRefusal": false
+  },
+  "servedStates": {
+    "$comment": "the list GITHUB_READ_NAMED_STATES holds; githubReportResponse.servedStates carries the same list. The matching rules: only https://api.github.com, with no credentials in the URL; owner and repo are letters, digits, '.', '_' and '-' only (no percent-escapes); {number} is digits with no leading zero; {sha} and head_sha are lowercase hex, 4 to 40 characters; a URL with any repeated query key is not served; owner and repo are compared without case, and the cache key is the lowercased /repos/{owner}/{repo}/… path plus the query sorted by key.",
+    "states": [
+      {
+        "kind": "issue",
+        "pathTemplate": "/repos/{owner}/{repo}/issues/{number}",
+        "requiredQuery": []
+      },
+      {
+        "kind": "pull",
+        "pathTemplate": "/repos/{owner}/{repo}/pulls/{number}",
+        "requiredQuery": []
+      },
+      {
+        "kind": "check_runs",
+        "pathTemplate": "/repos/{owner}/{repo}/commits/{sha}/check-runs",
+        "requiredQuery": []
+      },
+      {
+        "kind": "actions_runs",
+        "pathTemplate": "/repos/{owner}/{repo}/actions/runs",
+        "requiredQuery": [
+          "head_sha"
+        ]
+      }
+    ]
+  }
+}

@@ -77,6 +77,12 @@ function before(span, a, b) {
   return first >= 0 && second >= 0 && first < second;
 }
 
+// Step 6's wait: the wait-for.js ci call (background form, Task 0), every ending routed. One predicate for the pin and AC16.1.
+function waitEnding(s) {
+  return /`node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/wait-for\.js" ci --pr \{number\}[^`]*`[\s\S]{0,400}`deadline`, `stuck` or `budget-low`[\s\S]{0,80}`stopped: CI pending after update`/.test(s)
+    && s.includes('--until-deadline') && s.includes('background');
+}
+
 // Each pin: [id, step, check(span)]. The go-red table below mutates exactly one pin's clause.
 const UPDATE_PINS = [
   ['wt-absolute', 0, (s) => s.includes('`{wt}` is the absolute `{main-checkout}/.worktrees/close-out-{number}`') && s.includes('never under `.claude/worktrees/`')],
@@ -183,12 +189,13 @@ const UPDATE_PINS = [
   ['marker-conflicted-files-file-push', 5, (s) => s.includes('written to `--conflicted-files-file "{paths-path}"` with the Write tool, one per line; `none` or `unknown` through `--conflicted-files`')],
   ['marker-before-push', 5, (s) => before(s, 'First write the pending marker', '`git -C {wt} push origin HEAD:{head}`')],
   ['marker-resume-fix-keeps', 5, (s) => s.includes('a resume that went straight to step 4 and found one pending keeps it as it is, since a fix commit is not the update')],
-  ['head-before-ci', 6, (s) => before(s, 'Confirm `gh pr view {number} --json headRefOid` equals `{verified-sha}`', '--watch`')],
-  ['head-run-first', 6, (s) => s.includes('Step 2.5\'s head-run read') && before(s, '`gh run list --commit {verified-sha}`', '--watch`')],
-  ['empty-runs-continue', 6, (s) => /up to 3 reads; still empty adds nothing \(Step 2\.5's empty-runs rule[^)]*\),\s+so continue to the watch and step 1's read/.test(s)],
-  ['watch-timeout', 6, (s) => /`gh pr checks \{number\} --watch` as its own Bash call with an explicit long timeout[\s\S]{0,160}a timeout is `stopped: CI pending after update`/.test(s)],
+  ['head-before-ci', 6, (s) => before(s, 'Confirm `gh pr view {number} --json headRefOid` equals `{verified-sha}`', 'wait-for.js" ci --pr {number}')],
+  ['head-run-first', 6, (s) => s.includes('Step 2.5\'s head-run read') && before(s, '`gh run list --commit {verified-sha}`', 'wait-for.js" ci --pr {number}')],
+  ['empty-runs-continue', 6, (s) => /up to 3 reads; still empty adds nothing \(Step 2\.5's empty-runs rule[^)]*\),\s+so continue to the wait and step 1's read/.test(s)],
+  ['wait-ending', 6, (s) => waitEnding(s)],
+  ['wait-exit-2', 6, (s) => s.includes('exit 2 (a failed first read) prints no ending and stops it as a failed command')],
   ['ci-step1', 6, (s) => s.includes('re-run `close-out.md` step 1\'s read: only `passing` continues')],
-  ['head-after-ci', 6, (s) => before(s, '--watch`', 're-check `headRefOid` against `{verified-sha}`')],
+  ['head-after-ci', 6, (s) => before(s, 'wait-for.js" ci --pr {number}', 're-check `headRefOid` against `{verified-sha}`')],
   ['mergeability-reread', 6, (s) => s.includes('re-run step 2\'s mergeability read')],
   ['stop-set', 6, (s) => /post-update stop set is `DIRTY`, `mergeable: CONFLICTING`, `BEHIND`[^.]{0,60}, a string result, or `null`/.test(s)],
   ['unknown-bounded', 6, (s) => /`UNKNOWN`[\s\S]{0,120}up to 3 reads[\s\S]{0,120}stop only if still `UNKNOWN` \(`stopped: mergeStateStatus UNKNOWN after update`\)/.test(s)],
@@ -318,6 +325,23 @@ test('#4317 AC5.1: every #4317 pin has its own go-red mutation', () => {
   for (const id of Object.values(PINS_4317).flat()) assert.ok(mutated.has(id), `pin ${id} has a mutation`);
 });
 
+// #6729 — step 6 waits with wait-for.js ci --pr, never a gh watch.
+const PRE_CHANGE_STEP6 = '   Then wait with `gh pr checks {number} --watch` as its own Bash call with an explicit long timeout (the tool\'s maximum) — the one place close-out waits,';
+function assertNoWatch(text) { assert.ok(!text.includes('--watch'), 'close-out-update.md names no --watch'); }
+
+test('AC14.1: step 6 names wait-for.js ci --pr and the file holds no --watch', () => {
+  assert.match(stepSpan(UPDATE, 6), /wait-for\.js" ci --pr \{number\}/);
+  assertNoWatch(UPDATE);
+  assert.throws(() => assertNoWatch(PRE_CHANGE_STEP6)); // go-red on the frozen pre-change line
+});
+
+test('AC16.1 (close-out): step 6 starts the wait as one background --until-deadline call and routes every ending', () => {
+  const step6 = stepSpan(UPDATE, 6);
+  assert.ok(waitEnding(step6), 'the wait-ending assertion holds on step 6');
+  assert.ok(step6.includes('--until-deadline') && step6.includes('background'));
+  assert.ok(!waitEnding(PRE_CHANGE_STEP6), 'the frozen pre-change line fails the same assertion');
+});
+
 // One mutation per pin, each removing or rewriting only that pin's clause in memory.
 // [pin id, exact text in close-out-update.md, replacement]
 const UPDATE_MUTATIONS = [
@@ -354,8 +378,9 @@ const UPDATE_MUTATIONS = [
   ['plain-push', '`git -C {wt} push origin HEAD:{head}` — plain.', 'then force-push the branch.'],
   ['head-before-ci', 'Confirm `gh pr view {number} --json headRefOid` equals `{verified-sha}` — one re-read if it lags; a sha that still differs stops the candidate\n   (`stopped: update failed — head moved`), since one sha is never verified and another merged.\n   ', ''],
   ['head-run-first', 'so first repeat `_shared/pr-first-merge.md` Step 2.5\'s head-run read\n   (`gh run list --commit {verified-sha}`) until it lists a run — ', 'so wait — '],
-  ['empty-runs-continue', '; still empty adds nothing (Step 2.5\'s empty-runs rule, e.g. no or path-filtered workflows),\n   so continue to the watch and step 1\'s read, which decide.', ', else `stopped: CI pending after update`.'],
-  ['watch-timeout', ' as its own Bash call with an explicit long timeout (the tool\'s maximum)', ''],
+  ['empty-runs-continue', '; still empty adds nothing (Step 2.5\'s empty-runs rule, e.g. no or path-filtered workflows),\n   so continue to the wait and step 1\'s read, which decide.', ', else `stopped: CI pending after update`.'],
+  ['wait-ending', '`deadline`, `stuck` or `budget-low` stop the candidate', 'the rest stop the candidate'],
+  ['wait-exit-2', '; exit 2 (a failed first read) prints no ending and stops it as a failed command', ''],
   ['ci-step1', 're-run `close-out.md` step 1\'s read: only `passing` continues', 're-read CI'],
   ['head-after-ci', ',\n   and re-check `headRefOid` against `{verified-sha}` as above, since a push may have landed during the wait.', '.'],
   ['mergeability-reread', '   Last, re-run step 2\'s mergeability read. ', '   '],
