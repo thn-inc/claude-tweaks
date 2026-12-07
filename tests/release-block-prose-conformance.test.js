@@ -1003,4 +1003,6 @@ test('the still-running PARTIAL line recovers with wait-for.js ci --run --repo, 
   assert.ok(!t.includes('gh run watch'));
   assert.strictEqual(t.match(/hook is still running; recover:/g).length, 1);
   assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId}\n'));
+  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId} --repo {owner}/{repo}\nPARTIAL: v{version} is tagged and released but the release: published hook did not run; recover: x\n'));
+  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId}\n  operator, outside a Claude session: gh run view {databaseId} --repo {owner}/{repo}\n'));
 });
