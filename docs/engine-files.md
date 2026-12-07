@@ -120,7 +120,7 @@ The maintainer changes a setting by typing one line as the first line of a comme
 | `/set priority-first on` | `priority-first` | on |
 | `/set priority-first off` | `priority-first` | off |
 
-Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off. Defaults are not published as events.
+Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off. A default is published only when an edit voids a line; otherwise no event carries it.
 
 Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue` and `settingsComment` reach it only once its Stand-ins page adds them there.
 
