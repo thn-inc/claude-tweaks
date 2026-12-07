@@ -34,7 +34,7 @@ const DISPATCHER_PLACEHOLDERS = Object.freeze([
 ]);
 
 const REGISTRY_FILE = 'dispatch-prompts.jsonl';
-const MARKER_RE = /^\[dispatch-prompt: (\S+) (first|second)\](?:\n|$)/;
+const MARKER_RE = /^\[dispatch-prompt: (\S+) (first|second|express)\](?:\n|$)/;
 const MAX_PROMPT_BYTES = 131072;
 const CHUNK_BYTES = 20000;
 
@@ -62,6 +62,20 @@ function extractTemplates(text) {
     first: fencedAfter(text, /^## First call\b/, '## First call'),
     second: fencedAfter(text, /^## Second call\b/, '## Second call'),
   };
+}
+
+// #4735: the express call's template is the first fenced block under "## Express call" in
+// express-prompt.md (a second file; task-prompt.md still owns the Context pack it inlines).
+function extractExpressTemplate(expressText) {
+  if (typeof expressText !== 'string' || !expressText) throw new Error('express-prompt.md text is required for the express call');
+  const lines = norm(expressText).split('\n');
+  const h = lines.findIndex((l) => /^## Express call\b/.test(l));
+  if (h === -1) throw new Error('express-prompt.md: missing "## Express call" heading');
+  const open = lines.findIndex((l, i) => i > h && l.startsWith('```'));
+  if (open === -1) throw new Error('express-prompt.md: no opening fence after "## Express call"');
+  const close = lines.findIndex((l, i) => i > open && l.startsWith('```'));
+  if (close === -1) throw new Error('express-prompt.md: no closing fence after "## Express call"');
+  return lines.slice(open + 1, close).join('\n');
 }
 
 function extractContextPack(text) {
@@ -173,7 +187,9 @@ function chunkPrompt(prompt) {
 function renderTaskPrompt(text, opts) {
   const o = opts || {};
   const call = o.call;
-  if (call !== 'first' && call !== 'second') throw new Error(`call must be 'first' or 'second', got ${call}`);
+  if (call !== 'first' && call !== 'second' && call !== 'express') {
+    throw new Error(`call must be 'first', 'second' or 'express', got ${call}`);
+  }
   const issues = Array.isArray(o.issues) ? o.issues : [];
   if (!issues.length) throw new Error('issues must be a non-empty list');
   if (!issues.every((n) => Number.isInteger(n) && n > 0)) {
@@ -188,7 +204,10 @@ function renderTaskPrompt(text, opts) {
   }
 
   // (1) template
-  let t = extractTemplates(text)[call];
+  const express = call === 'express';
+  if (express && issues.length !== 1) throw new Error('the express call takes exactly one issue');
+  if (express && (o.stepToken || o.resume)) throw new Error('--next-steps/--resume do not apply to the express call');
+  let t = express ? extractExpressTemplate(o.expressText) : extractTemplates(text)[call];
 
   // (2) continuation step token
   if (o.stepToken) {
@@ -198,10 +217,10 @@ function renderTaskPrompt(text, opts) {
   }
 
   // (3) first-call-only flags
-  if ((o.headless || o.resume) && call !== 'first') {
-    throw new Error('--headless/--resume apply to the first call only');
-  }
-  if (o.headless || o.resume) {
+  if (o.resume && call !== 'first') throw new Error('--resume applies to the first call only');
+  if (o.headless && call !== 'first' && !express) throw new Error('--headless applies to the first call only (or the express call)');
+  if (express && o.headless) t = `DISPATCH_HEADLESS=1\n${t}`;
+  if (!express && (o.headless || o.resume)) {
     if (count(t, INVOKE) !== 2) throw new Error('first template lost its two invocation lines');
     // headless marker first; both together only for a sweep-originated resume (skill prose gates it)
     const flag = [o.headless && 'DISPATCH_HEADLESS=1', o.resume && `RESUME_PR="${o.resume.prUrl}"`].filter(Boolean).join(' ');
@@ -210,7 +229,11 @@ function renderTaskPrompt(text, opts) {
   }
 
   // (4) issue forms
-  if (issues.length === 1) {
+  if (express) {
+    // the express template also carries bare `{issue}` (`{n}` = {issue}); every occurrence is filled
+    if (!count(t, '{issue}')) throw new Error('express template lost its {issue} placeholder');
+    t = fill(t, '{issue}', String(issues[0]));
+  } else if (issues.length === 1) {
     if (!count(t, '#{issue}')) throw new Error('template lost its #{issue} placeholder');
     t = fill(t, '#{issue}', `#${issues[0]}`);
   } else {
@@ -255,8 +278,8 @@ function renderTaskPrompt(text, opts) {
 }
 
 // The [Use: X] profile of `call`'s fenced template ('first' | 'second').
-function profileForCall(text, call) {
-  return profileOf(extractTemplates(text)[call]);
+function profileForCall(text, call, expressText) {
+  return profileOf(call === 'express' ? extractExpressTemplate(expressText) : extractTemplates(text)[call]);
 }
 
 // The CLI's one render call: renderTaskPrompt, then the MAX_PROMPT_BYTES sanity bound (throws over
@@ -269,7 +292,7 @@ function renderDispatchPrompt(text, opts) {
 }
 
 module.exports = {
-  DISPATCHER_PLACEHOLDERS, extractTemplates, extractContextPack, profileOf, findUnsubstituted,
+  DISPATCHER_PLACEHOLDERS, extractTemplates, extractExpressTemplate, extractContextPack, profileOf, findUnsubstituted,
   renderResumeContext, MARKER_RE, markerLine, promptDigest, REGISTRY_FILE, MAX_PROMPT_BYTES,
   promptSize, CHUNK_BYTES, fitsChunk, chunkPrompt, renderTaskPrompt,
   partPath, registryLine, latestRegistryEntry, profileForCall, renderDispatchPrompt,

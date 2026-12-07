@@ -52,7 +52,7 @@ const CARVEOUT_HEADING = /Ungranted-member carve-out \(#1802\):/;
 const CARVEOUT_TRIGGER = /lack(?:ing|s)? both `auto:merge`[\s\S]{0,60}?auto:merge-pending/;
 const CARVEOUT_NO_VERDICT_NEEDED = /no verdict exists[\s\S]{0,120}?carry the precedence/;
 const EXECUTION_SECOND_EXCEPTION = /Second narrower exception \(#1802\):/;
-const EXECUTION_LIVE_REFETCH = /live re-fetch[\s\S]{0,900}?gh issue view/;
+const EXECUTION_LIVE_REFETCH = /live re-fetch[\s\S]{0,900}?gh-read\.js" issue/;
 
 function assertPinned(liveCollapsed, pattern, control, label) {
   assert.match(liveCollapsed, pattern, `${label}: carve-out claim missing from live prose`);

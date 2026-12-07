@@ -21,7 +21,7 @@ another record/PR's follow-up work as **settled fact this record now depends on 
 on** — not merely a citation ("similar to the fix in #309", "see #309 for precedent")? A hit
 names a specific record/PR number `#N` whose work the sentence treats as already landed.
 
-On a hit, verify `#N` is real and still open: `gh issue view {n} --json state,number` (or the
+On a hit, verify `#N` is real and still open: `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json state,number` (or the
 `local-files` equivalent). A closed/merged `#N` needs no edge — the narrated premise already
 holds. No `blocked-by:`/`Blocked by #N`/native blocked-by edge on this record already names
 `#N` → this is a genuine gap.
