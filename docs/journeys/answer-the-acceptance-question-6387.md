@@ -32,7 +32,7 @@ files:
 - **Should understand:**
   - The change is already on main; this question decides whether it stays.
   - Nothing is accepted by silence: the item waits as `accept:pending` for as long as it takes, and `engine status` lists it under waiting for you with its age.
-  - The answer is carried out when the engine next runs on the machine, and it replies when it has. When several answers wait by then, the newest is carried out and each older one is told `A later /answer to this question replaced this one; this /answer was not carried out.`
+  - The answer is carried out when the engine next runs on the machine, or within half a minute while it is up, also while a worker builds or tests another item (#6806), and it replies when it has. When several answers wait by then, the newest is carried out and each older one is told `A later /answer to this question replaced this one; this /answer was not carried out.`
   - The one exception to newest-wins: an `accept` or `change` whose reply (`Accepted. #N is done.` or `Carried out: /answer change.`) was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told `This question was already answered; this /answer was not carried out.` If that re-run is refused, the refusal is posted as a second reply on the same answer, so the thread never ends on a reply saying it was carried out.
 - **Red flags:**
   - A question on an issue whose merge did not happen.
@@ -102,3 +102,4 @@ files:
 - Updated at wrap-up of #6575 (run `2026-12-04T170442-spec-6575`): step 3 says a note that is only the question's own description, or the `<note>` placeholder, is refused.
 - Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): the newest of several waiting answers is carried out and each older one is told a later answer replaced it (step 1).
 - Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 1 names the one exception, an answer whose reply a kill cut off before its move, and the refusal reply its re-run can draw; `files:` names `accept-take-out.test.js`, where that build moved the take-out tests out of `accept.test.js`.
+- Updated at wrap-up of #6806 (run `2026-12-07T150639-spec-6806`): step 1 says an answer is read every half minute while the engine is up, also while a worker runs.
