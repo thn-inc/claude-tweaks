@@ -56,10 +56,9 @@ function bareEnv(home) {
 }
 
 function noNodeEnv(home, extra = {}) {
-  const base = pathWithOnly(['sh', 'cat'], { exclude: ['node'] });
   const env = {
     ...bareEnv(home),
-    PATH: base,
+    PATH: pathWithOnly(['sh', 'cat'], { exclude: ['node'] }),
     CLAUDE_TWEAKS_NODE_CANDIDATES: '',
     ...extra,
   };
