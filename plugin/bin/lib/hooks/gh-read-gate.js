@@ -3,10 +3,11 @@
 // typedReads(command, { cwd, env, platform, homeDir }) returns one { url, api, detail } per typed gh
 // read in a Bash command, in command order, with `watch: true` added for a watch command (`gh run watch`,
 // and `gh pr checks` holding `--watch` or `--watch=<a true value>` before `--` and not as a flag's
-// value), and `otherRepo: true` added for a `gh pr checks` or `gh run watch` whose repository a -R/--repo
-// or the call's own GH_REPO= prefix names (bin/wait-for.js reads the session's repository and cannot
-// target it). The list is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body
-// field, and `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`.
+// value). When a -R/--repo or the call's own GH_REPO= prefix names the repository, a `gh pr checks` gets
+// `otherRepo: true` (bin/wait-for.js's ci --pr reads the session's repository), and so does a `gh run watch`
+// off github.com; a `gh run watch` on github.com gets `waitRepo: '<owner>/<name>'` (ci --run takes --repo).
+// The list is closed: TYPED_READS below, plus `gh api <path>` with no write method and no body field, and
+// `gh api graphql` whose `query=` value is readable from the text and holds no `mutation`.
 // Any other gh command, a `gh api` call with a write method or a body field, and a graphql call whose
 // query is unreadable or holds `mutation` return nothing and run untouched. `gh search …` stays
 // off the list: it spends GitHub's separate search budget, which the wire's `api` cannot name (docs/hooks.md lists it as knowingly uncounted).
@@ -175,8 +176,14 @@ function isWatch(row, words, flags) {
 // The reads a refusal or the hint can point at bin/wait-for.js.
 const waitable = (row) => (row.group === 'pr' && row.verb === 'checks') || (row.group === 'run' && row.verb === 'watch');
 
-// A listed group read: { url, api, detail } (plus watch: true for a watch command, otherRepo: true for a
-// waitable read whose repository the command names) or null. `prefixRepo` says the call's own GH_REPO=
+// Whether `spec` passes pr-state.js's splitRepo as an owner/name pair (no host).
+function isOwnerName(spec) {
+  try { return require('../gh-cache/pr-state').splitRepo(spec).host === null; } catch { return false; }
+}
+
+// A listed group read: { url, api, detail } (plus watch: true for a watch command; for a waitable read whose
+// repository the command names, waitRepo: '<owner>/<name>' for a `gh run watch` on github.com, else
+// otherRepo: true) or null. `prefixRepo` says the call's own GH_REPO=
 // prefix set the repository.
 function groupRead(row, words, hostFor, keyOf, ownRepo, prefixRepo) {
   const { flags, positionals } = readArgs(words, row.flags);
@@ -192,9 +199,14 @@ function groupRead(row, words, hostFor, keyOf, ownRepo, prefixRepo) {
   } else if (row.arg === 'tag') {
     tail += first === undefined ? '/latest' : `/tags/${encodeURIComponent(first)}`;
   }
-  const read = { url: `${restBase(hostFor(key))}/repos/${key.owner}/${key.name}${tail}`, api: row.api, detail: row.detail };
+  const host = hostFor(key);
+  const read = { url: `${restBase(host)}/repos/${key.owner}/${key.name}${tail}`, api: row.api, detail: row.detail };
   if (isWatch(row, words, flags)) read.watch = true;
-  if (waitable(row) && (named || prefixRepo)) read.otherRepo = true;
+  if (waitable(row) && (named || prefixRepo)) {
+    // wait-for.js's ci --run takes --repo <owner>/<name> and pins github.com for it; ci --pr takes no --repo.
+    if (row.group === 'run' && host === 'github.com' && isOwnerName(`${key.owner}/${key.name}`)) read.waitRepo = `${key.owner}/${key.name}`;
+    else read.otherRepo = true;
+  }
   return read;
 }
 
@@ -292,10 +304,11 @@ function typedReads(command, { cwd, env, platform = process.platform, homeDir } 
 }
 
 // The wait a refused watch is pointed at: the run id or PR number from the read's URL, a placeholder
-// when the command named none. waitLine is the deny reason, rooted at the plugin root.
+// when the command named none, and --repo for a run watch that carries waitRepo. waitLine is the deny
+// reason, rooted at the plugin root.
 function waitTarget(read) {
   const run = /\/actions\/runs(?:\/(\d+))?$/.exec(read.url);
-  if (run) return `ci --run ${run[1] || '<number>'}`;
+  if (run) return `ci --run ${run[1] || '<number>'}${read.waitRepo ? ` --repo ${read.waitRepo}` : ''}`;
   const pr = /\/pulls\/(\d+)$/.exec(read.url);
   return `ci --pr ${pr ? pr[1] : '<number>'}`;
 }
@@ -309,7 +322,7 @@ function waitLine(root, target) {
 // Bash call scores 1; the first to reach its third inside 300 s returns the wait line for it (rooted at
 // `root`, the deny line's root), or null (no count: any file fault, and a count under three). A watch the
 // agent let run is a typed `gh pr checks` too and counts. A read of another repository (`otherRepo`)
-// neither counts nor hints: the wait cannot target it.
+// neither counts nor hints: ci --pr reads the session's repository.
 function checksHint(reads, session, ctx, root, now) {
   const { countCheck } = require('./checks-count');
   const nowSec = Math.floor(now() / 1000);
@@ -339,9 +352,10 @@ function prThenChecks(text) {
 // a systemMessage note and `context` (the hint, above) into the allowed call's additionalContext. Each typed read asks the agent once, in order (origin 'typed', fresh false,
 // session the payload's session_id or '' without one, detail the read's command words):
 //   - `refused` with reason `watch` for a watch read (`watch: true`, sent on its ask): the command is denied
-//     with waitLine (the hook's own line naming bin/wait-for.js, the agent's text ignored). A watch of another
-//     repository (`otherRepo`) is asked as a plain read: the wait cannot target it, so it is never refused
-//     for a watch.
+//     with waitLine (the hook's own line naming bin/wait-for.js, the agent's text ignored). A named-repository
+//     `gh run watch` on github.com is such a watch, its wait line carrying --repo; a named-repository
+//     `gh pr checks` or one off github.com (`otherRepo`) is asked as a plain read, never refused for a watch:
+//     ci --pr reads the session's repository, and ci --run's --repo means github.com.
 //   - NO_GATE, NO_ANSWER, `hub`, `go_ahead` with delayMs 0, `refused` with reason `watch` for a read that
 //     is not a watch, another reason or none, an answer isAnswer rejects: the command runs, with no
 //     output. After NO_ANSWER a directReadReport goes to the agent through a detached child the hook

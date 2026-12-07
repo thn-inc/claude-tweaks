@@ -44,7 +44,7 @@ files:
 - **URL:** a typed `gh pr checks {n} --watch` (any true spelling) or `gh run watch {id}` in a Bash call
 - **Action:** The PreToolUse hook asks the machine's agent about the command as a watch. When the agent refuses it as a watch, the hook denies the command and shows one line: `use the wait: node "{plugin root}/bin/wait-for.js" ci --pr {n} waits for CI without polling GitHub` (`ci --run {id}` for `gh run watch {id}`; `<number>` when the command names none). The session runs that call instead.
 - **Should feel:** A clear redirect, not a wall. The denial names the exact command that does the job.
-- **Should understand:** Any other answer from the agent, an answer the hook does not know, no agent, or any error lets the watch run as before. A watch that names another repository (`-R`/`--repo`, or its own `GH_REPO=` prefix) is never denied with the wait line, because the wait reads the cwd's repository. The denial is from the agent's policy, not the hook's own.
+- **Should understand:** Any other answer from the agent, an answer the hook does not know, no agent, or any error lets the watch run as before. A `gh pr checks` watch that names another repository (`-R`/`--repo`, or its own `GH_REPO=` prefix) is never denied with the wait line, because `ci --pr` reads the cwd's repository; a `gh run watch` that names a github.com repository is, with `--repo` on the wait line. The denial is from the agent's policy, not the hook's own.
 - **Red flags:** A watch denied with no agent policy behind it. A denial line with the wrong plugin root.
 
 ### 4. Type `gh pr checks` again and again — the hint
