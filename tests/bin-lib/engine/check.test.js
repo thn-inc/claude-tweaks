@@ -226,6 +226,12 @@ test('over the backlog-fetch-limit the header says N of at least M counted', asy
   assert.ok(!direct(whole.w, whole.f).lines[0].includes('counted'));
 });
 
+test('AC13.2: with the settings issue among exactly backlog-fetch-limit singles, the header does not say counted', async (t) => {
+  const g = (n) => issue(n, [...SHAPED, 'auto:build']);
+  const { w, f } = fixture(t, { policy: 'backlog-fetch-limit: 3\n', issues: [issue(30, [...SHAPED, 'auto:build', 'engine-settings']), g(31), g(32), g(33)] });
+  assert.strictEqual(direct(w, f).lines[0], `${SLUG}: 3 open single issues`);
+});
+
 test('the limit bounds the fetch: pages stop once backlog-fetch-limit issues are in hand, and the list is asked for newest first', async (t) => {
   const w = world(t);
   w.issues = new Map(ISSUES.map((i) => [i.number, i]));

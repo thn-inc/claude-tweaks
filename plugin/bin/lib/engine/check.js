@@ -134,7 +134,7 @@ function checkRepository({ github, slug, dir }) {
   const { card, refusal } = readCard({ github, slug });
   if (card === undefined) return { lines: [refusal], code: 1 };
   const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
-  const total = Math.max(all.total, all.issues.length);
+  const total = Math.max(all.total, all.issues.length) - all.issues.filter((i) => i.labels.includes(LABELS.ENGINE_SETTINGS)).length; // the settings issue is no single issue, so it is no part of the count either
 
   const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [] };
   for (const i of singles) rows[rowFor(i.labels, isHeld(i))].push(i);

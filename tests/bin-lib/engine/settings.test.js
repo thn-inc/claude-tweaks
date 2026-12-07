@@ -504,7 +504,7 @@ test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its 
   const w = GOOD_ISSUE([
     comment(1, '/set deputy on rule 0'),
     comment(2, '/set deputy off', { login: 'writer' }),
-    comment(3, '/set deputy on rule 1', { updatedAt: '2026-12-02T10:00:00Z' }),
+    comment(3, '/set priority-first on', { updatedAt: '2026-12-02T10:00:00Z' }),
     comment(4, '/set deputy off'),
     comment(5, 'just talking'),
   ]);
@@ -517,7 +517,7 @@ test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its 
     assert.ok(replies[0].body.includes(line), line);
   }
   assert.ok(replies[1].body.includes('Only an admin of this repository can change a setting'), replies[1].body);
-  assert.ok(replies[2].body.includes('deputy') && replies[2].body.includes('back to its default until a new comment'), replies[2].body);
+  assert.ok(replies[2].body.includes('priority-first') && replies[2].body.includes('back to its default until a new comment'), replies[2].body);
   for (const x of replies) assert.ok(!x.body.includes('@'));
 });
 
@@ -722,4 +722,39 @@ test('M5: a kill after the pending write of a change back, then a repeat, still 
   s.run();
   s.run();
   assert.strictEqual(s.decided().length, 3);
+});
+
+test('AC10.4 and AC21: an edited line that is not the one in force for its setting says a newer line stays in force; the one in force says the default', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy on rule 1', { updatedAt: '2026-12-02T10:00:00Z' }), comment(2, '/set deputy on rule 2')]);
+  assert.strictEqual(setup(t, w).run().replied, 1);
+  const [stale] = repliesOf(w);
+  assert.ok(stale.body.includes('no longer counts') && stale.body.includes('newer line for deputy stays in force'), stale.body);
+  assert.ok(!stale.body.includes('back to its default'), stale.body);
+  const v = GOOD_ISSUE([comment(1, '/set deputy on rule 1'), comment(2, '/set deputy on rule 2', { updatedAt: '2026-12-02T10:00:00Z' })]);
+  setup(t, v).run();
+  assert.ok(repliesOf(v)[0].body.includes('back to its default until a new comment'), repliesOf(v)[0].body);
+});
+
+test('a comment from someone else that carries the reply marker does not suppress the engine\'s reply', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set nonsense'), comment(2, `hello\n\n${replyMark(7, 1)}`, { login: 'boss' })]);
+  const r = setup(t, w).run();
+  assert.strictEqual(r.replied, 1);
+  assert.strictEqual(repliesOf(w).length, 1);
+});
+
+test('crash recovery records what the recovered pending events took, so a later upkeep that stopped early does not publish them again', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy off')]);
+  const s = setup(t, w);
+  const real = eventsModule.appendEvent;
+  eventsModule.appendEvent = () => { eventsModule.appendEvent = real; throw new Error('killed'); };
+  t.after(() => { eventsModule.appendEvent = real; });
+  assert.throws(() => s.run(), /killed/);
+  w.fail.read = true; // the next upkeep recovers the pending event, then stops before its publish step
+  assert.ok(s.run().failure);
+  const state = s.takenFile().repos[SLUG];
+  assert.deepStrictEqual(state.pending, []);
+  assert.deepStrictEqual(state.taken.deputy, { comment: 1, voided: false, n: 1 });
+  w.fail.read = false;
+  s.run();
+  assert.strictEqual(s.decided().length, 1);
 });

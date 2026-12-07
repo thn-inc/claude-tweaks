@@ -220,13 +220,15 @@ const compare = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) retur
 // The lines the engine takes, as the unusable reply lists them.
 const takenLines = () => LINES.map(([line]) => `- \`${line}\``).join('\n');
 const REPLY_NOT_ADMIN = 'Only an admin of this repository can change a setting, so this line changed nothing.';
-const replyText = (j) => {
-  if (j.verdict === 'edited') return `This line was edited, so the setting it named (${j.parsed.setting}) is back to its default until a new comment sets it.`;
+// `inForce`: the edited line is the one in force for its setting, so the edit voided it; otherwise a newer line for the setting is in force.
+const replyText = (j, inForce = true) => {
+  if (j.verdict === 'edited') return inForce ? `This line was edited, so the setting it named (${j.parsed.setting}) is back to its default until a new comment sets it.` : `This line was edited, so it no longer counts; the newer line for ${j.parsed.setting} stays in force.`;
   if (j.verdict === 'unusable') return `The engine could not read this line (${j.parsed.why}), so it changed nothing. The lines it takes:\n\n${takenLines()}`;
   return REPLY_NOT_ADMIN;
 };
 const replyMarker = (slug, issue, id) => `<!-- engine-settings-reply ${slug}#${issue} c${id} -->`;
-const hasLine = (comments, marker) => comments.some((c) => c.body.split(/\r?\n/).some((l) => l.trim() === marker));
+// only the engine's own comments carry a reply marker that counts
+const hasLine = (comments, marker, isMine) => comments.some((c) => c.login && isMine(c.login) && c.body.split(/\r?\n/).some((l) => l.trim() === marker));
 
 function readTaken(dir) {
   try {
@@ -252,7 +254,10 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
   taken.repos[slug] = mine;
   const save = () => files.writeJsonAtomic(takenFile(dir), taken);
   const appendPending = () => {
-    for (const { key, event } of mine.pending) { if (events.appendEvent({ dir, event: { ...event, key }, now, account }).written) out.published += 1; }
+    for (const { key, event, taken: was } of mine.pending) {
+      if (events.appendEvent({ dir, event: { ...event, key }, now, account }).written) out.published += 1;
+      if (was && event.settingsIssue === mine.issue) mine.taken[was.setting] = { comment: was.comment, voided: was.voided, n: was.n }; // so a later upkeep does not publish it again
+    }
     mine.pending = [];
   };
   if (mine.pending.length) { appendPending(); save(); } // a kill between the write and the append: the same keys, so none repeats
@@ -298,13 +303,15 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
     if (judged.some((j) => j.verdict === 'unreadable')) return stop('read a permission', 'the permission of a commenter cannot be read');
 
     const present = judged.map((j) => j.comment);
+    const isMine = pulls.engineMatcher(github, slug);
+    const inForce = fold(judged).from;
     for (const j of judged) {
       if (!['not-user', 'not-admin', 'edited', 'unusable'].includes(j.verdict)) continue;
       if (j.verdict === 'unusable' && !readsAll) continue;
       const line = replyMarker(slug, used, j.comment.id);
-      if (hasLine(present, line)) continue;
-      if (hasLine(pulls.comments(github, slug, used), line)) continue; // read again just before the post
-      const posted = pulls.postComment(github, slug, used, `${replyText(j)}\n\n${line}`);
+      if (hasLine(present, line, isMine)) continue;
+      if (hasLine(pulls.comments(github, slug, used), line, isMine)) continue; // read again just before the post
+      const posted = pulls.postComment(github, slug, used, `${replyText(j, inForce[j.parsed.setting] === j.comment.id)}\n\n${line}`);
       if (!posted.ok) return stop('comment on an issue', posted.detail);
       out.replied += 1;
     }
@@ -315,11 +322,11 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
     const fresh = SETTING_NAMES.filter((s) => from[s] !== null && !(mine.taken[s] && mine.taken[s].comment === from[s] && mine.taken[s].voided === voided[s]));
     mine.pending = fresh.map((setting) => ({
       key: eventKey(slug, used, setting, from[setting], voided[setting], countOf(setting) + 1),
+      taken: { setting, comment: from[setting], voided: voided[setting], n: countOf(setting) + 1 },
       event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], settingsIssue: used, settingsComment: from[setting] },
     }));
     save(); // the pending events, with their keys, before any is appended
     appendPending();
-    for (const setting of fresh) mine.taken[setting] = { comment: from[setting], voided: voided[setting], n: countOf(setting) + 1 };
     save();
     return out;
   } catch (err) {
