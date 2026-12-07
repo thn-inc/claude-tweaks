@@ -278,6 +278,41 @@ test('a screen path found at Merge holds and offers merge', async (t) => {
   assert.ok(questions(w)[0].body.includes(`The rule for this kind of hold: ${HOLDS['screen-path'].rule}`));
 });
 
+const screensCard = (w, glob) => { const card = w.files.get('.claude-tweaks/project-card.yml'); w.files.set('.claude-tweaks/project-card.yml', { ...card, text: card.text.replace('screens: []', `screens:\n  - ${glob}`) }); };
+
+test('AC16.2: land records the diff\'s screen files beside the guarded ones, [] on a clean diff, judged by the card before the merge', async (t) => {
+  const w = await opened(t);
+  screensCard(w, 'src/**');
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  assert.strictEqual(w.cp().screenTouched, undefined, 'a held facts pass records nothing');
+  comment(w, '/answer merge');
+  const CARD = '.claude-tweaks/project-card.yml';
+  // the merge brings the change's own edit of the card: no screens glob is left on the default branch afterwards
+  w.onMerge = () => w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^screens:[\s\S]*?\n(?=\S)/m, 'screens: []\n') });
+  assert.strictEqual((await go(w)).end, 'merged');
+  const cp = w.cp();
+  assert.ok(Array.isArray(cp.screenTouched) && cp.screenTouched.length > 0 && cp.screenTouched.every((f) => f.startsWith('src/')), JSON.stringify(cp.screenTouched));
+  assert.deepStrictEqual(cp.guardedTouched, [], 'a screen file is not a guarded one');
+  const clean = await opened(t);
+  ciRun(clean);
+  assert.strictEqual((await go(clean)).end, 'merged');
+  assert.deepStrictEqual([clean.cp().guardedTouched, clean.cp().screenTouched], [[], []]);
+});
+
+test('AC16.2: files that cannot be read at land record neither list, with one line saying so', async (t) => {
+  const w = await opened(t);
+  screensCard(w, 'src/**');
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  comment(w, '/answer merge');
+  const api = (args, call) => (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts' ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call));
+  w.lines.length = 0;
+  assert.strictEqual((await go(w, { ctx: { github: { ...w.github, api } } })).end, 'merged');
+  assert.deepStrictEqual([w.cp().guardedTouched, w.cp().screenTouched], [null, null]);
+  assert.strictEqual(w.lines.filter((l) => l.includes('the files of pull request #50 could not be read')).length, 1, w.lines.join('\n'));
+});
+
 test('a file name in a facts row posts inside a code span: a #N in it links nothing', async (t) => {
   const w = await opened(t, { file: 'notes/#12.md' });
   const card = w.files.get('.claude-tweaks/project-card.yml');
@@ -473,6 +508,7 @@ test('land pins the head sha: a moved head is not merged', async (t) => {
   assert.strictEqual(merges(w).length, 0);
   assert.strictEqual(w.pulls.get(PR).merged, undefined);
   assert.notStrictEqual(last(w), 'merge · land');
+  assert.deepStrictEqual([w.cp().guardedTouched, w.cp().screenTouched], [null, null], 'a moved head clears both lists');
 });
 
 test('a head that moves during the merge call (409) is not merged and does not loop', async (t) => {
@@ -937,6 +973,7 @@ test('AC8.1: a hand merge or close by an admin account is taken as merge or stop
     assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
     assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length], ['d'.repeat(40), 0]);
     assert.strictEqual(w.cp().guardedTouched, null, 'merged by hand: no guarded list recorded');
+    assert.strictEqual(w.cp().screenTouched, null, 'merged by hand: no screen list recorded');
     assert.strictEqual(w.cp().squashedByEngine, false, 'merged by hand: not a squash of the engine');
     await go(w);
     assert.deepStrictEqual([replies(w).length, decisions(w).length], [1, 1]);
