@@ -16,7 +16,8 @@
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
-// lastAnswer, mergeCommit, allowed, asked, updating, asking; and restarts as a map of "station.step" (plus "silences") to a
+// lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
+// afterAccept (null or {until, offers}: the window an accept verdict opened); and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
@@ -39,6 +40,9 @@ const ANSWERS = ['merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
 // the labels come off while the issue is still closed.
 const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened', 'red']);
+// The window an accept verdict opened: {until, offers}.
+const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
+  && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -68,13 +72,17 @@ const ADDITIVE = Object.freeze({
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
   takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
-    && (v.note === undefined || isStr(v.note)) && (v.pr === undefined || Number.isInteger(v.pr)) && (v.mergeCommit === undefined || isStr(v.mergeCommit)) && (v.probed === undefined || isStr(v.probed))),
-  'null or {step, branch, commit, answer, note?, pr?, mergeCommit?, probed?} with a step from the take-out steps, string branch, commit, note, mergeCommit and probed, an integer answer of 1 or more and an integer pr'],
+    && (v.note === undefined || isStr(v.note)) && (v.pr === undefined || Number.isInteger(v.pr)) && (v.mergeCommit === undefined || isStr(v.mergeCommit)) && (v.probed === undefined || isStr(v.probed)) && (v.answeredAt === undefined || isStr(v.answeredAt))),
+  'null or {step, branch, commit, answer, answeredAt?, note?, pr?, mergeCommit?, probed?} with a string answeredAt, a step from the take-out steps, string branch, commit, note, mergeCommit and probed, an integer answer of 1 or more and an integer pr'],
+  pickup: [orNull((v) => isObject(v) && Number.isInteger(v.answer) && v.answer >= 1 && (v.answeredAt === undefined || isStr(v.answeredAt))), 'null or {answer, answeredAt?} with an integer answer of 1 or more and a string answeredAt'],
   verdict: [orNull((v) => v === 'accept' || v === 'changes-requested'), 'null, accept or changes-requested'],
   guardedTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
+  screenTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
   squashedByEngine: [orNull((v) => typeof v === 'boolean'), 'null or a boolean'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
+  changedAfterMerge: [isCount, 'a non-negative integer'],
+  afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
 });
 
 function checkpointErrors(checkpoint) {
@@ -169,10 +177,8 @@ function move({ dir, itemDir: item, checkpoint, patch = {}, event, now, account,
 // folder whose checkpoint cannot be read is not in the list, its name goes into `damaged` for a caller that must say it. A
 // folder with no checkpoint is skipped. Reads only.
 function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
-  let names;
-  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
   const out = [];
-  for (const name of names) {
+  for (const name of itemFolders(dir)) {
     try { const cp = readCheckpoint(path.join(dir, 'items', name)); if (cp && accept(cp)) out.push(cp); } catch { damaged.add(name); }
   }
   return out;
@@ -180,6 +186,14 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
+
+// The folder names under dir/items (hidden names skipped), sorted; none when there is no items folder yet.
+function itemFolders(dir) {
+  try { return fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+}
+
+// The items/{name} folder name that holds an item's checkpoint: "owner/repo#N" -> "repo-N". A checkpoint in another folder is another run's.
+const folderNameOf = (key) => key.slice(key.indexOf('/') + 1).replace('#', '-');
 
 // A take-out under way: the engine's own work at Accept, whatever `question` still holds (the question stays until the
 // revert pull request is opened). A red one is a question again.
@@ -220,6 +234,9 @@ function phaseOf(cp) {
   if (is(CLEAN_UP)) return 'accept';
   return 'unknown';
 }
+
+// The phases (phaseOf values) that start no worker or test command: the half-minute /answer read may run only there (#6806).
+const READ_PHASES = Object.freeze(['route', 'open', 'ci', 'facts', 'land', 'clean-up', 'accept']);
 
 // Every resume calls this first. -> { replayed, written, checkpoint } (checkpoint null when the item has none).
 function replayPending({ dir, itemDir: item, now, account, validate }) {
@@ -262,6 +279,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

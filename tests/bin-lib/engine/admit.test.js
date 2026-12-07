@@ -689,3 +689,22 @@ test('AC12.1: a labeler whose permission cannot be read makes admit throw Github
   assert.throws(() => run(w), (err) => err instanceof GithubError);
   assert.deepStrictEqual(eventLines(w), []);
 });
+
+// An item in its window after an acceptance (#6810): what the verdict's move writes.
+const windowed = { reviewed: true, ends: [], last: { station: 'merge', step: 'clean-up', try: 1 }, question: null, verdict: 'accept', afterAccept: { until: new Date(NOW.getTime() + 7 * 864e5).toISOString(), offers: ['change', 'take-out'] } };
+
+test('AC22.1: admitting an item beside one in its window is not queued behind it', () => {
+  const w = world();
+  seedItem(w, 60, windowed);
+  assert.strictEqual(run(w).ok, true);
+});
+
+test('AC22.2: an item in its window is not one of the questions that wait for the maintainer', () => {
+  const w = world();
+  for (let n = 100; n < 104; n++) seedItem(w, n, { held: heldQ, tested: true });
+  seedItem(w, 104, windowed);
+  assert.strictEqual(run(w).ok, true, 'four questions and a windowed item: not five');
+  seedItem(w, 105, { held: heldQ, tested: true });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions'], 'the fifth real question waits');
+});

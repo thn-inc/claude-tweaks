@@ -3,7 +3,8 @@
 // fixed here, keyed by its `held` reason, and never written by a model. The question is posted under the engine's own
 // identity and ends in a marker line, so a repeat after a crash finds the comment it already posted instead of posting
 // a second one.
-const { WORDS } = require('./answers');
+const { WORDS, NOTE_MAX } = require('./answers');
+const question = require('./question');
 const pulls = require('./pulls');
 const { neutralize } = require('../driver/events');
 
@@ -80,19 +81,33 @@ const readingLine = (reading) => {
   return `The reviewer's reading, a model's and not a check: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
 };
 
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null }) {
-  const { title, rule } = rowOf(reason);
-  const withPr = Boolean(pr && pr.open);
-  const answerLines = Object.keys(WORDS).filter((w) => offers.includes(w)).map((w) => {
-    const does = withPr || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
-    return `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)} ${does}`;
+// What an answer does, as the comment prints it (its newline kept); the block's rows hold the same text with spaces.
+const effectFor = (pr) => (w) => ((pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr);
+
+// A caller may pass the hold's own rule text (the third-trip-back hold's run rule, #6809): the comment's rule line and
+// `question.rule` both come from this one value (AC6).
+const ruleOf = (reason, rule) => (rule === undefined ? rowOf(reason).rule : rule);
+
+// The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path.
+function holdBlock({ rule, offers, pr, mark }) {
+  return question.block({
+    rule, rows: question.answerRows(offers, effectFor(pr)), mark, ...question.heldVerdict(), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
   });
+}
+
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, mark = question.notAcceptanceMark([reason]), block = null }) {
+  const { title } = rowOf(reason);
+  const rule = ruleOf(reason, ruleOver);
+  const effectOf = effectFor(pr);
+  const b = block || holdBlock({ rule, offers, pr, mark });
+  const answerLines = b.answers.map((r) => `  ${r.usage.padEnd(USAGE_WIDTH)} ${effectOf(r.word)}`);
   const body = [
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
     ...found.map((f) => `  ${f}`),
     `Checked by code: ${checked}`,
     ...(typeof reading === 'string' ? [readingLine(reading)] : []),
     `The rule for this kind of hold: ${rule}`,
+    ...question.lines(b, { accepting: false }),
     '',
     'Answer as the first line of a comment on this issue:',
     ...answerLines,
@@ -101,22 +116,27 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
   return `${quiet(body)}\n${markerLine(repoName, number, ask, reason)}`;
 }
 
-// -> { ok: true, id, text, offers, ask } | { ok: false, detail } when the post fails (item-state's hold makes that a
+// -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null } = desc;
+  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule } = desc;
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr }));
+  // Merge's facts step passes every failed fact as extra.reasons; any other hold falls back to its own reason (AC5).
+  const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
+  // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
+  const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule), offers, pr, mark });
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
-  if (mine) return { ok: true, id: mine.id, text, offers, ask: n };
+  if (mine) return { ok: true, id: mine.id, text, offers, ask: n, question: block };
   const posted = pulls.postComment(s.github, s.slug, s.number, text);
   if (!posted.ok) return { ok: false, detail: posted.detail };
   if (!Number.isInteger(posted.id)) return { ok: false, detail: 'GitHub reported no comment id' };
-  return { ok: true, id: posted.id, text, offers, ask: n };
+  return { ok: true, id: posted.id, text, offers, ask: n, question: block };
 }
 
 // The question `asking` ({ask, reason}) names, withdrawn in one marked line when the engine posted it and has not withdrawn

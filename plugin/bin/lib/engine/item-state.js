@@ -271,7 +271,7 @@ function hold(s, desc) {
   const one = collapse(s.scrub(found[0]), 400);
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null },
-    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
+    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question });
   s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
   const lines = asked.text.split('\n');

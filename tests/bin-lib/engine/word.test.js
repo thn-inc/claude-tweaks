@@ -102,5 +102,5 @@ test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is p
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, []);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working']);
 });

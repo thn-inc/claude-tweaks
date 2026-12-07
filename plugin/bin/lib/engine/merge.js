@@ -298,23 +298,26 @@ function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf })
 
 // ---- land ----
 
-// The diff's files that match the card's guarded globs, as the "no guarded file" fact reads them (`paths.matching`): what Accept
-// shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
+// The diff's files that match the card's guarded globs and its screens globs, as the "no guarded file" and "no screen path"
+// facts read them (`paths.matching`): what Accept shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
 // a merge answer goes on to land without a facts pass of its own, so the list is read here, not carried from the facts pass.
 // Called before the merge call only: afterwards the default branch's card is the one the change itself may have edited.
-// null when the card or the diff cannot be read: Accept then says the list was not recorded. A read GitHub fails is said in
+// Both lists come from one card read and one files read; each is null when the card or the diff cannot be read: Accept then says
+// the list was not recorded. A read GitHub fails is said in
 // one line naming it; any other throw is a fault of the code and goes on up.
-function guardedOf(s, cp) {
+const NOT_RECORDED = Object.freeze({ guarded: null, screens: null });
+function touchedOf(s, cp) {
   let what = 'the project card';
   try {
     const got = cardNow(s);
-    if (got.bad) return null;
+    if (got.bad) return NOT_RECORDED;
     what = `the files of pull request #${cp.pr}`;
-    return pathGlobs.matching(pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path), facts.guardedGlobs(got.card));
+    const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
+    return { guarded: pathGlobs.matching(paths, facts.guardedGlobs(got.card)), screens: pathGlobs.matching(paths, got.card.screens || []) };
   } catch (err) {
     if (!(err && err.name === 'GithubError')) throw err;
-    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files were not recorded`);
-    return null;
+    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files and screen paths were not recorded`);
+    return NOT_RECORDED;
   }
 }
 
@@ -323,10 +326,11 @@ async function landStep(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   let mergeCommit = null;
   // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
-  // (after it, a change that edits the card's guarded list would be judged by its own edit), and recorded before it, so a
-  // kill between the merge and its move keeps the list. Merged by hand since the facts step: main holds the change already,
-  // so nothing is read, and Accept says the list was not recorded unless this land recorded it before a call of its own.
+  // (after it, a change that edits the card's guarded or screens list would be judged by its own edit), and recorded before it, so a
+  // kill between the merge and its move keeps the lists. Merged by hand since the facts step: main holds the change already,
+  // so nothing is read, and Accept says the lists were not recorded unless this land recorded them before a call of its own.
   let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
+  let screenTouched = Array.isArray(cp.screenTouched) ? cp.screenTouched : null;
   // who made the squash, for a take-out at Accept: a pull request found merged already is not counted as the engine's, even
   // after a kill between its own merge call and this move (fail closed: a take-out then asks rather than guess)
   let squashedByEngine = false;
@@ -334,25 +338,25 @@ async function landStep(s, cp) {
   else {
     if (pr.headSha !== cp.commit) {
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved since the facts were checked; they are checked again`);
-      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null, screenTouched: null });
       return null;
     }
-    guardedTouched = guardedOf(s, cp);
-    put(s, { guardedTouched });
+    ({ guarded: guardedTouched, screens: screenTouched } = touchedOf(s, cp));
+    put(s, { guardedTouched, screenTouched });
     const r = pulls.squashMerge(s.github, s.slug, cp.pr, { sha: cp.commit, title: titleOf(s) });
     if (!r.ok && r.conflict) {
       // GitHub's 409: the head moved during the call. A head that reads the same still is no move: a fault of the setup,
       // never a loop of merge calls.
       if (pulls.pull(s.github, s.slug, cp.pr).headSha === cp.commit) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved; the facts are checked again`);
-      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null, screenTouched: null });
       return null;
     }
     if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
     mergeCommit = r.sha;
     squashedByEngine = true;
   }
-  mv(s, { mergeCommit, guardedTouched, squashedByEngine, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
+  mv(s, { mergeCommit, guardedTouched, screenTouched, squashedByEngine, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
   return null;
 }

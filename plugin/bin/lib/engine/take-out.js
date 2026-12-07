@@ -8,12 +8,13 @@ const shapes = require('./shapes');
 const pulls = require('./pulls');
 const files = require('./files');
 const holds = require('./holds');
+const question = require('./question');
 const workspace = require('./workspace');
 const facts = require('./facts');
 const end = require('./end');
 const { latest, PUSH_WAIT } = facts;
 const { MAX_AGE_MS } = require('./allowance');
-const { WORDS, decidedEvent } = require('./answers');
+const { WORDS, NOTE_MAX, decidedEvent } = require('./answers');
 const { stopped, interruptedEnd, mv, put, waitFor, commitMessage, closePullIfOpen, SetupFault, PUSH_REFUSED_SUFFIX, cutAtLine, HELD_EVENT_MAX, printLine } = require('./item-state');
 const { LABELS } = require('../issues/record-vocabulary');
 
@@ -24,6 +25,8 @@ const { ACCEPT_PENDING, READY } = LABELS;
 const AGAIN_OFFERS = Object.freeze(['change', 'accept']);
 // Storyboard 9's column: an answer's usage padded to it, two spaces in.
 const USAGE_WIDTH = 28;
+// What the second question's answers do, in one line (the block's `rule`).
+const AGAIN_RULE = 'change, with a note, to have a build undo it; accept, to leave it in.';
 const WAITING = 'waiting at Accept for your answer on the issue';
 
 const markerLine = (repoName, number, ask) => `<!-- engine-accept ${repoName}#${number} q${ask} -->`;
@@ -44,7 +47,7 @@ function sayColumns(s, line) {
 // would change nothing). Every input is already scrubbed.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
 const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
-function againText({ repoName, number, ask, why }) {
+function againText({ repoName, number, ask, why, block }) {
   let first;
   if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: the engine has no record of making this merge as one squash commit, so it cannot revert it cleanly.`;
   else if (why.kind === 'empty') first = `The merge of #${number} cannot be taken out: main no longer carries this change, so a revert would change nothing.`;
@@ -54,8 +57,8 @@ function againText({ repoName, number, ask, why }) {
   else if (why.kind === 'closed') first = `The revert of #${number}'s merge was closed without a merge: pull request #${why.pr}. Nothing was taken out.`;
   else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
   else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
-  const offers = AGAIN_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].again}`);
-  return `${holds.quiet([first, ...offers].join('\n'))}\n${markerLine(repoName, number, ask)}`;
+  const offers = block.answers.map(({ word }) => `  ${WORDS[word].usage.padEnd(USAGE_WIDTH)}${WORDS[word].again}`);
+  return `${holds.quiet([first, ...question.lines(block, { accepting: false }), ...offers].join('\n'))}\n${markerLine(repoName, number, ask)}`;
 }
 
 // The commits on main since the item's merge that touched the conflicting files, as the merges that made them: `(#N)` at the
@@ -104,7 +107,12 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
   if (takeOut === null) workspace.removeCopy(s.itemDir);
-  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why }));
+  const mark = question.notAcceptanceMark([]);
+  const block = question.block({
+    rule: AGAIN_RULE, rows: question.answerRows(AGAIN_OFFERS, (w) => WORDS[w].again), mark, ...question.heldVerdict(),
+    noteMax: NOTE_MAX, markText: question.markText(mark),
+  });
+  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why, block }));
   const marker = markerLine(repoName, s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -117,8 +125,8 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
     id = posted.id;
   }
   if (typeof others === 'function') others();
-  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut },
-    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
+  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut, verdict: null, afterAccept: null },
+    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: block });
   sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'held', reason: 'accept', text: WAITING };
 }
@@ -157,7 +165,7 @@ const takeOutTitle = (s) => s.scrub(`Revert: ${commitMessage(s)}`);
 const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
 
 // The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
-async function cutRevert(s, cp, { answer, note, others }) {
+async function cutRevert(s, cp, { answer, answeredAt, note, others }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const baseRef = s.github.defaultBranch(s.slug);
@@ -168,10 +176,13 @@ async function cutRevert(s, cp, { answer, note, others }) {
   // main lacks the change already (GitHub's Revert button, a later merge): nothing to push, never a git fault every pass
   if (cut.state === 'empty') return askAgain(s, cp, { kind: 'empty' }, { answer, takeOut: null, others });
   if (await stopped(s.signal)) return interruptedEnd(s);
-  // the other answers of the read are replied to here, before `openRevert`'s later move puts `lastAnswer` at the take-out
-  // answer and no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
+  // the other answers of the read are replied to here, before the put below moves `lastAnswer` to the take-out answer and
+  // no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
   if (typeof others === 'function') others();
-  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
+  // this put moves `lastAnswer` itself, not a later move: run-item's lateAnswers read would otherwise reply to the take-out
+  // answer as a late one while the revert is under way. It clears `verdict` and `afterAccept` so a take-out started in the
+  // window is not finished, or read as a window, by the accept it undoes
+  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof answeredAt === 'string' ? { answeredAt } : {}), ...(typeof note === 'string' ? { note } : {}) }, lastAnswer: answer, verdict: null, afterAccept: null });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
   if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });
   sayTakeOut(s, `the revert of ${sha7(cp.mergeCommit)} pushed on ${cut.branch}`);
@@ -199,7 +210,7 @@ async function openRevert(s, cp) {
     if (!made.ok) throw new SetupFault(`the revert pull request could not be opened: ${made.detail}`, ASK);
     pr = made;
   }
-  mv(s, { question: null, lastAnswer: t.answer, takeOut: { ...t, step: 'opened', pr: pr.number } }, decidedEvent(ASK, 'take-out'));
+  mv(s, { question: null, lastAnswer: t.answer, takeOut: { ...t, step: 'opened', pr: pr.number } }, decidedEvent(ASK, 'take-out', { answer: t.answer, ...(typeof t.answeredAt === 'string' ? { answeredAt: t.answeredAt } : {}) }));
   sayTakeOut(s, `pull request #${pr.number} ${reused ? 'open already' : 'opened'} from ${t.branch}`);
   return null;
 }

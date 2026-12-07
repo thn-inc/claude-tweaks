@@ -195,6 +195,13 @@ test('the closed reason and by vocabularies are enforced', () => {
   assert.strictEqual(validateEvent(withField(lineOf('stopped'), 'reason', 'anything')).ok, true);
 });
 
+test('AC13.8: validateEvent accepts a decided event with openUntil as a string and openTo as an array, and refuses openUntil: 5', () => {
+  const open = { ...copy(lineOf('decided')), openUntil: '2026-12-14T10:00:00.000Z', openTo: ['take-out'] };
+  assert.deepStrictEqual(validateEvent(open), { ok: true, errors: [] });
+  assert.strictEqual(validateEvent({ ...open, openUntil: 5 }).ok, false);
+  assert.strictEqual(validateEvent({ ...open, openTo: 'x' }).ok, false);
+});
+
 test('held and sent-back reasons are closed lists; a held event with no reason still passes', () => {
   assert.deepStrictEqual(HELD_REASONS, [
     'guarded-file', 'no-merge-grant', 'screen-path', 'findings-over-limit', 'third-trip-back', 'gap', 'ceiling',
@@ -881,6 +888,131 @@ test('a report entry with a bad key, a non-object value or a non-number status f
   const e = copy(REPORT); e.repos['thn-inc/dispatch'].error = 'some_new_code'; assert.strictEqual(validateGithubTokenReport(e).ok, true);
   const n = copy(REPORT); n.repos['thn-inc/dispatch'].error = 5; assert.strictEqual(validateGithubTokenReport(n).ok, false);
   for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubTokenReport(bad).ok, false);
+});
+
+// The `question` block on a held event (#6808): AC12 and AC14.
+const Q = require(path.join(LIB, 'engine', 'shapes'));
+const EXAMPLE = {
+  v: 2, key: 'k1', at: '2026-12-09T11:41:30.000Z', repo: 'thn-inc/claude-tweaks', item: 7002, order: null, account: 'a1',
+  kind: 'held', reason: 'accept', station: 'accept', step: 'ask', text: 'the posted comment',
+  question: {
+    rule: 'accept, when the change on main is what you asked for; change or take out, with a note, when it is not.',
+    answers: [
+      { word: 'accept', usage: '/answer accept', effect: 'the item is done' },
+      { word: 'change', usage: '/answer change <note>', effect: 'the issue is opened again; back to Build with your note' },
+    ],
+    usual: 'accept', usualWhy: null, needsReading: false, why: [],
+    markText: 'review left no note · no guarded file or screen path touched',
+    standIn: 'off', standInText: 'the stand-in "Clean accepts" is off in claude-tweaks', noteMax: 2000,
+  },
+};
+const withQuestion = (mutate, top) => {
+  const e = copy(EXAMPLE);
+  if (top) top(e);
+  mutate(e.question);
+  return e;
+};
+const rejected = (e, field) => {
+  const r = Q.validateEvent(e);
+  assert.strictEqual(r.ok, false, `${field}: the event should be rejected`);
+  // the field as a whole word: `usual` must not be satisfied by an error about `usualWhy`
+  const named = new RegExp(`\\b${field}\\b`);
+  assert.ok(r.errors.some((m) => named.test(m)), `${field}: no error names it in ${JSON.stringify(r.errors)}`);
+};
+
+test('AC12.1: the example question block validates, and a held event without question is valid', () => {
+  assert.deepStrictEqual(Q.validateEvent(EXAMPLE), { ok: true, errors: [] });
+  const bare = copy(EXAMPLE);
+  delete bare.question;
+  assert.strictEqual(Q.validateEvent(bare).ok, true);
+  const held = EVENTS.filter((e) => e.kind === 'held');
+  assert.ok(held.length > 0);
+  for (const e of held) {
+    const stripped = copy(e);
+    delete stripped.question;
+    assert.strictEqual(Q.validateEvent(stripped).ok, true, e.reason);
+    assert.strictEqual(Q.validateEvent(e).ok, true, `${e.reason} as written`);
+  }
+});
+
+test('AC12.1: the shipped example events hold a held event that carries a valid question block', () => {
+  const withBlock = EVENTS.filter((e) => e.kind === 'held' && e.question !== undefined);
+  assert.ok(withBlock.length > 0, 'no held example carries a question');
+  for (const e of withBlock) {
+    assert.strictEqual(typeof e.question, 'object', e.reason);
+    assert.ok(e.question !== null && !Array.isArray(e.question), e.reason);
+    assert.deepStrictEqual(Q.validateEvent(e), { ok: true, errors: [] }, e.reason);
+  }
+});
+
+test('AC12.2: a missing QUESTION_REQUIRED field is rejected', () => {
+  assert.deepStrictEqual(Q.QUESTION_REQUIRED, [
+    'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
+  ]);
+  for (const field of Q.QUESTION_REQUIRED) rejected(withQuestion((q) => { delete q[field]; }), field);
+});
+
+test('AC12.3: standIn outside STAND_IN_REASONS is rejected', () => {
+  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over']);
+  for (const v of Q.STAND_IN_REASONS) {
+    const e = withQuestion((q) => { q.standIn = v; });
+    assert.strictEqual(Q.validateEvent(e).ok, true, v);
+  }
+  rejected(withQuestion((q) => { q.standIn = 'on'; }), 'standIn');
+});
+
+test('AC12.4: a why code outside MARK_REASONS is rejected', () => {
+  assert.deepStrictEqual(Q.MARK_REASONS, [
+    'review-note', 'sensitive', 'not-read', 'guarded-file', 'guarded-not-recorded', 'screen-path',
+    'screen-not-recorded', 'changed-after-merge', 'history-unread', 'deputy-answered', 'not-the-acceptance',
+  ]);
+  rejected(withQuestion((q) => { q.needsReading = true; q.usual = null; q.usualWhy = 'x'; q.why = ['made-up']; }), 'why');
+});
+
+test('AC12.5: an answer lacking word, usage or effect is rejected', () => {
+  assert.deepStrictEqual(Q.QUESTION_ANSWER_REQUIRED, ['word', 'usage', 'effect']);
+  for (const field of Q.QUESTION_ANSWER_REQUIRED) rejected(withQuestion((q) => { delete q.answers[0][field]; }), field);
+});
+
+test('AC12.6: usual is not null when needsReading is true, or when the reason is not accept', () => {
+  const reading = (q) => { q.needsReading = true; q.why = ['review-note']; q.usualWhy = null; };
+  rejected(withQuestion(reading), 'usual');
+  rejected(withQuestion(() => {}, (e) => { e.reason = 'guarded-file'; }), 'usual');
+});
+
+test('AC12.7: usual is neither null nor accept', () => {
+  rejected(withQuestion((q) => { q.usual = 'change'; }), 'usual');
+  assert.strictEqual(Q.validateEvent(withQuestion((q) => { q.usual = null; q.usualWhy = 'it needs reading'; })).ok, true);
+});
+
+test('AC12.8: usualWhy is not null while usual is not null', () => {
+  rejected(withQuestion((q) => { q.usualWhy = 'because'; }), 'usualWhy');
+});
+
+test('AC12.9: needsReading false with a non-empty why, and true with an empty why, are rejected', () => {
+  rejected(withQuestion((q) => { q.why = ['review-note']; }), 'why');
+  rejected(withQuestion((q) => { q.needsReading = true; q.usual = null; q.usualWhy = null; q.why = []; }), 'why');
+});
+
+test('AC12.10: the string, boolean and integer fields are checked', () => {
+  for (const field of ['rule', 'markText', 'standInText']) {
+    rejected(withQuestion((q) => { q[field] = ''; }), field);
+    rejected(withQuestion((q) => { q[field] = 5; }), field);
+  }
+  for (const field of ['usage', 'effect']) rejected(withQuestion((q) => { q.answers[0][field] = ''; }), field);
+  rejected(withQuestion((q) => { q.answers = []; }), 'answers');
+  rejected(withQuestion((q) => { q.needsReading = 'no'; }), 'needsReading');
+  for (const v of [0, -1, 1.5, '2000']) rejected(withQuestion((q) => { q.noteMax = v; }), 'noteMax');
+  rejected(withQuestion((q) => { q.usualWhy = 5; }), 'usualWhy');
+  assert.strictEqual(Q.validateEvent({ ...copy(EXAMPLE), question: 'x' }).ok, false);
+  assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
+});
+
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807)', () => {
+  assert.deepStrictEqual([...Q.EVENT_KINDS], [
+    'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
+    'paused', 'resumed', 'word',
+  ]);
 });
 
 const wordEvent = (over = {}) => ({
