@@ -1035,3 +1035,19 @@ test('AC21.3: an item in its window is not handed to the picker as a new candida
   assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the folder is kept');
   assert.ok(!c.out.some((l) => /^refused|held \(/.test(l)), text(c.out));
 });
+
+test('AC21.3: the loop\'s picker is offered no slot for an item in its window: its folder keeps it out', async (t) => {
+  const { w } = await accepted(t);
+  const offered = [];
+  let picks = 0;
+  // `may` is false, so the item folder is skipped before it is handed out and the loop reaches its picker with the folder still on disk
+  const hook = {
+    may: () => false, cooling: () => false, quiet: () => false, ended: () => {},
+    pick: (free) => { picks++; offered.push(free('acme/widgets#7'), free('acme/widgets#8')); return null; },
+    halt: () => picks >= 1,
+  };
+  const c = cli(w, { every: () => () => {} });
+  await engine.engineMain({ deps: c.deps, out: (l) => c.out.push(`${l}\n`), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true, loop: hook });
+  assert.strictEqual(picks, 1, 'the picker was reached');
+  assert.deepStrictEqual(offered, [false, true], 'the windowed item is not free to pick; an item with no folder is');
+});

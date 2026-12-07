@@ -6,8 +6,10 @@
 //                                  `held` event
 //   a question        -> wait      read the answers on the issue, then v6's verdict labels; `accept` (or an admin's
 //                                  `accept:approved`) and an admin's `accept:changes-requested` are carried out: one move
-//                                  with `verdict` and a `decided` event, then (a changes-requested) the folder removed or (an accept) only the working copy, the folder kept for the window (#6810). `change <note>` claims
-//                                  the item, opens the issue again and sends it back to Build on a fresh branch from
+//                                  with `verdict` and a `decided` event, then the folder removed (a
+//                                  changes-requested) or only the working copy removed, the folder kept for the
+//                                  window (an accept, #6810). `change <note>` claims the item, opens
+//                                  the issue again and sends it back to Build on a fresh branch from
 //                                  main (carryChange). `take-out <note>` reverts the merge through a pull request
 //                                  of its own, one recorded step per pass (take-out.js, takeOutStep). With none of these, an
 //                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
