@@ -28,8 +28,7 @@ test('github-issues filing appends --label parked and bootstraps it for an owner
   const bootstrap = read('plugin/skills/_shared/label-bootstrap.md');
   const m = bootstrap.match(/\["parked",\s+"[^"]+",\s+"[0-9A-F]{6}"\]/);
   assert.ok(m, 'parked triple in label-bootstrap');
-  const triple = collapse(m[0]);
-  assert.ok(c.includes(triple), 'SKILL.md carries the parked triple');
+  assert.ok(c.includes('bootstrap `parked` — its triple lives in `_shared/label-bootstrap.md`'), 'SKILL.md points at the shared triple');
 });
 
 test('local-files filing sets stage parked for an owner capture', () => {
@@ -61,4 +60,20 @@ test('permission matrix /capture row adds parked on an owner capture only', () =
   assert.ok(cells[1].includes('`parked` (**only** on an owner capture'), 'Adds names parked on an owner capture');
   assert.ok(!cells[3].startsWith('`parked`, `auto:*`, `bot:*` — always'), 'Never no longer bans parked always');
   assert.ok(collapse(line).includes('scoring, `ceremony:*` and `ready` on the **new record** of any **stub** filing'));
+});
+
+test('agent call sites into /capture carry a producer signal so they are never owner captures', () => {
+  const build = collapse(read('plugin/skills/build/SKILL.md'));
+  assert.ok(build.includes('/claude-tweaks:capture --source build --defer-reason=blocked-dependency'), 'build design-mode blocked items');
+  assert.ok(build.includes('/claude-tweaks:capture --source build --defer-reason=tangential'), 'build follow-up ideas');
+  const dispatch = collapse(read('plugin/skills/build/dispatch.md'));
+  assert.ok(dispatch.includes('/claude-tweaks:capture --source build --defer-reason=pre-existing-outside-diff'), 'build/dispatch.md AC-forwarding fix record');
+});
+
+test('routing.md no longer says every capture is unstaged', () => {
+  const r = collapse(read('plugin/skills/capture/routing.md'));
+  assert.ok(!r.includes('That **is** the backlog state'));
+  assert.ok(!r.includes('record stays in backlog state'));
+  assert.ok(!r.includes('Keep as backlog record'));
+  assert.ok(r.includes('Owner capture paragraph'));
 });
