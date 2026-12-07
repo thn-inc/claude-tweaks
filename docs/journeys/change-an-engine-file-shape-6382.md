@@ -24,7 +24,7 @@ files:
 - **Should feel:** Settled. A shape only gains fields, nothing is renamed, and every validator accepts unknown extra fields.
 - **Should understand:**
   - A field that a release-1 file lacks can never become required. Release-1 files would then fail.
-  - Closed value sets, such as refused reasons and waiting reasons, may gain a value but never lose one. The event kinds are the exception: adding or removing a kind turns the compatibility test red, because a new kind is a contract change.
+  - Closed value sets, such as refused reasons and waiting reasons, may gain a value but never lose one. The event kinds follow the same rule: removing a release-1 kind turns the compatibility test red, while adding one passes it. A new kind is still a contract change that needs a release note and a row in the Event kinds table.
   - A known field's type never changes.
   - A new shape gets its own example file, a row in `tests/bin-lib/engine/example-table.js`, and its file name in `AFTER_RELEASE_1` in `release-compat.test.js`. Release 1 has shipped, so the file is never copied into `release-1/`.
 - **Red flags:**
@@ -62,3 +62,4 @@ files:
 ## Origin
 - Created during the build of #6382, which added the engine's shared file shapes as tested examples, validators, the `docs/engine-files.md` path and shape list, and the frozen release-1 fixture with its compatibility test.
 - Updated during the build of #6456. It added the four hub-credential shapes after release 1 shipped, plus `AFTER_RELEASE_1` and its four coverage messages in `release-compat.test.js`.
+- Updated during the build of #6807, which added the `word` kind: the compatibility test now fails only when a release-1 event kind is removed, and the closed set holds thirteen kinds.
