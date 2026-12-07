@@ -57,7 +57,7 @@ function againText({ repoName, number, ask, why, block }) {
   else if (why.kind === 'closed') first = `The revert of #${number}'s merge was closed without a merge: pull request #${why.pr}. Nothing was taken out.`;
   else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
   else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
-  const offers = block.answers.map((r) => r.word).map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].again}`);
+  const offers = block.answers.map(({ word }) => `  ${WORDS[word].usage.padEnd(USAGE_WIDTH)}${WORDS[word].again}`);
   return `${holds.quiet([first, ...question.lines(block, { accepting: false }), ...offers].join('\n'))}\n${markerLine(repoName, number, ask)}`;
 }
 

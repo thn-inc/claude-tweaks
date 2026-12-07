@@ -37,6 +37,12 @@ const pathCode = (touched, allowed, reason, unrecorded) => {
 // The reviewer's "sensitive" reading is a boolean in `gather`'s readings; `{ yes: true }` is the review step's own shape.
 const isSensitive = (v) => v === true || (v !== null && typeof v === 'object' && v.yes === true);
 
+// true is a known change, false a known none; anything else is a history nobody could read.
+function changeCode(changedAfterMerge) {
+  if (changedAfterMerge === true) return 'changed-after-merge';
+  return changedAfterMerge === false ? null : 'history-unread';
+}
+
 function markOf(inputs) {
   const given = inputs === null || typeof inputs !== 'object' ? {} : inputs;
   for (const key of INPUTS) {
@@ -56,7 +62,7 @@ function markOf(inputs) {
       readObject ? null : 'not-read',
       pathCode(guardedTouched, allowedReasons, 'guarded-file', 'guarded-not-recorded'),
       pathCode(screenTouched, allowedReasons, 'screen-path', 'screen-not-recorded'),
-      changedAfterMerge === true ? 'changed-after-merge' : changedAfterMerge === false ? null : 'history-unread',
+      changeCode(changedAfterMerge),
       deputyAnswered === false ? null : 'deputy-answered',
     ];
   }
