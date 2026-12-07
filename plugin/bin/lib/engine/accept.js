@@ -15,6 +15,10 @@
 //                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
 //   a verdict         -> finish    a kill after a changes-requested move: the folder removed, no second event or reply; an accept
 //                                  keeps its checkpoint for the window (afterAccept) and removes only the working copy (#6810)
+//   an accept, open   -> window    before `afterAccept.until`: an admin's `/answer change` (once after the merge) or
+//                                  `/answer take-out` is carried out as at the question; anything else gets one reply
+//   an accept, closed -> closing   at or after `until`: answers created before it are read as the window reads them, every
+//                                  later one gets one reply that the window is closed; with none carried out the item ends
 //
 // The question is the engine's own comment, found again by its own marker line (`engine-accept`), never through `asking`:
 // a kill between the post and the move finds the comment on the next pass and posts no second one. The marker has its own
@@ -34,7 +38,7 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, parseAnswer } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, parseAnswer, answerHead } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -371,7 +375,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 
 // A comment that is an `/answer change` to a question that does not offer it. Used only after readComment read the comment
 // as unusable, so the author and edit checks have passed.
-const changeNotOffered = (c, offers) => !offers.includes('change') && /^\/answer\s+change(\s|$)/.test(String(c.body ?? '').split(/\r?\n/)[0].trimStart());
+const changeNotOffered = (c, offers) => !offers.includes('change') && answerHead(c.body)?.word === 'change';
 
 // What each comment of a batch is, by the waiting pass's rules: a reply to every /answer that cannot be carried out, the
 // answers it can carry out collected oldest first (the newest is carried out), `seen` the newest comment id the loop got
@@ -492,6 +496,8 @@ async function closingPass(s, cp, { tripBack, materialOf } = {}) {
   workspace.removeCopy(s.itemDir);
   const { mine, all, batch, reply, newest, offers } = windowRead(s, cp);
   const until = cp.afterAccept.until;
+  // late = an /answer comment (plain comments are no answer and get no reply) not provably created before `until`: a
+  // missing or unparseable createdAt reads as late, so an answer whose time cannot be shown on time is never carried out
   const isLate = (c) => parseAnswer(c.body, []).kind !== 'none' && !(Date.parse(c.createdAt) < Date.parse(until));
   for (const c of batch.filter(isLate)) reply(`c${c.id}`, REPLY_ACCEPT.windowClosed(until));
   const onTime = batch.filter((c) => !isLate(c));
@@ -509,6 +515,8 @@ async function runAccept(s, cp, opts = {}) {
   // request is read: one merged by hand since goes on from `merged` (take-out.js, redRevertMerged), before any answer
   if (cp.takeOut && cp.takeOut.step === 'red' && redRevertMerged(s, cp)) return null;
   if (cp.takeOut && cp.takeOut.step !== 'red') return takeOutStep(s, cp);
+  // takeOut and question come before verdict: a window take-out, or its red revert's question, runs while an accept's
+  // verdict may still be on the checkpoint, and reading the verdict first would finish the item under it
   if (cp.question) return waitingPass(s, cp, opts);
   if (cp.verdict === 'accept' && cp.afterAccept) {
     return s.now() < Date.parse(cp.afterAccept.until) ? windowPass(s, cp, opts) : closingPass(s, cp, opts);

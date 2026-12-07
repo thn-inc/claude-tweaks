@@ -168,9 +168,12 @@ async function cutRevert(s, cp, { answer, note, others }) {
   // main lacks the change already (GitHub's Revert button, a later merge): nothing to push, never a git fault every pass
   if (cut.state === 'empty') return askAgain(s, cp, { kind: 'empty' }, { answer, takeOut: null, others });
   if (await stopped(s.signal)) return interruptedEnd(s);
-  // the other answers of the read are replied to here, before `openRevert`'s later move puts `lastAnswer` at the take-out
-  // answer and no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
+  // the other answers of the read are replied to here, before the put below moves `lastAnswer` to the take-out answer and
+  // no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
   if (typeof others === 'function') others();
+  // this put moves `lastAnswer` itself, not a later move: run-item's lateAnswers read would otherwise reply to the take-out
+  // answer as a late one while the revert is under way. It clears `verdict` and `afterAccept` so a take-out started in the
+  // window is not finished, or read as a window, by the accept it undoes
   put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) }, lastAnswer: answer, verdict: null, afterAccept: null });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
   if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });
