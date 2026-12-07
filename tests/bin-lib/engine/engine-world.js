@@ -433,9 +433,9 @@ function world(t, opts = {}) {
         if (query.includes('timelineItems')) {
           const repository = {};
           for (const g of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
-                const rows = grantRows(w, Number(g[2]));
+            const rows = grantRows(w, Number(g[2]));
             const kind = (e) => (e.event === 'unlabeled' ? 'UnlabeledEvent' : 'LabeledEvent');
-            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.slice(-100).map((e) => ({ __typename: kind(e), createdAt: e.at, actor: { __typename: e.actorType || 'User', login: e.by || 'boss' }, label: { name: e.name } })), pageInfo: { hasPreviousPage: rows.length > 100 } } };
+            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.slice(-100).map((e) => ({ __typename: kind(e), createdAt: e.at, actor: e.by === null ? null : { __typename: e.actorType || 'User', login: e.by || 'boss' }, label: { name: e.name } })), pageInfo: { hasPreviousPage: rows.length > 100 } } };
           }
           return ok(JSON.stringify({ data: { repository } }));
         }

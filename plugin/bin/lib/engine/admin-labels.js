@@ -35,11 +35,7 @@ function labelState(events, label, permissionOf, isEngine = () => false) {
   const asked = new Map();
   const permission = (login) => {
     if (!asked.has(login)) {
-      let p = null;
-      try { p = permissionOf(login); } catch (err) {
-        if (err && err.name === 'NoCredentialError') throw err;
-        p = null;
-      }
+      const p = permissionOf(login); // NoCredentialError passes through; pulls.permissionOf answers null for any GitHub failure
       asked.set(login, p === undefined ? null : p);
     }
     return asked.get(login);
@@ -47,7 +43,7 @@ function labelState(events, label, permissionOf, isEngine = () => false) {
   const after = [];
   let counted = null;
   let unreadable = null;
-  for (let i = ordered.length - 1; i >= 0 && counted === null; i--) {
+  for (let i = ordered.length - 1; i >= 0; i--) {
     const e = ordered[i];
     const actor = e.actor;
     const person = actor && actor.type === 'User' && typeof actor.login === 'string' && actor.login !== '' && !isEngine(actor.login);
@@ -114,7 +110,7 @@ function grantStates({ github, slug, numbers, labels, permissions = new Map() })
       const items = repository[`i${n}`] && repository[`i${n}`].timelineItems;
       if (!items || !Array.isArray(items.nodes)) continue;
       const rows = items.nodes.map(rowOf).filter(Boolean);
-      const full = !!items.pageInfo && items.pageInfo.hasPreviousPage === true;
+      const full = items.pageInfo ? items.pageInfo.hasPreviousPage === true : items.nodes.length >= WINDOW; // no pageInfo: a hundred nodes may be a cut window
       for (const label of labels) {
         const state = labelState(rows, label, permissionOf, isEngine);
         if (state.unreadable !== null || (full && state.at === null)) continue;

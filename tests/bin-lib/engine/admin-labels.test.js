@@ -101,11 +101,10 @@ test('AC19.1 the engine\'s own login never counts, whatever its permission', () 
   assert.deepStrictEqual(p.asked, []);
 });
 
-test('a permissionOf that throws NoCredentialError passes through; any other throw reads as unreadable', () => {
+test('a permissionOf that throws passes the error through, NoCredentialError included', () => {
   const noCred = () => { const e = new Error('no token'); e.name = 'NoCredentialError'; throw e; };
   assert.throws(() => adminLabels.labelState([row('labeled', T(1), user('boss'))], 'auto:build', noCred), { name: 'NoCredentialError' });
-  const s = adminLabels.labelState([row('labeled', T(1), user('boss'))], 'auto:build', () => { throw new Error('boom'); });
-  assert.equal(s.unreadable, 'boss');
+  assert.throws(() => adminLabels.labelState([row('labeled', T(1), user('boss'))], 'auto:build', () => { throw new TypeError('defect'); }), TypeError);
 });
 
 // ---- buildGrant ----
@@ -237,6 +236,14 @@ test('grantStates: a full window with no counted change gives null; one with a c
   assert.equal(states.get(1).get('auto:build'), null);
   assert.equal(states.get(2).get('auto:build').on, true);
   assert.equal(states.get(3).get('auto:build').on, false);
+});
+
+test('grantStates: an answer with no pageInfo and a hundred nodes is a full window; fewer nodes are not', () => {
+  const hundred = Array.from({ length: 100 }, (_, i) => node('LabeledEvent', `2026-12-01T09:${String(i % 60).padStart(2, '0')}:00Z`, 'reader', 'auto:build'));
+  const g = graph(() => answerOf({ i1: { timelineItems: { nodes: hundred } }, i2: { timelineItems: { nodes: hundred.slice(0, 99) } } }));
+  const states = adminLabels.grantStates({ github: g, slug: SLUG, numbers: [1, 2], labels: ['auto:build'] });
+  assert.equal(states.get(1).get('auto:build'), null);
+  assert.equal(states.get(2).get('auto:build').on, false);
 });
 
 test('grantStates: an unreadable permission gives null for that state only', () => {
