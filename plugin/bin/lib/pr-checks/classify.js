@@ -123,6 +123,13 @@ function orderKey(raw) {
 
 const keyAfter = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
 
+// The workflow name a row carries under either field, '' when it has none.
+function workflowOf(row) {
+  if (typeof row.workflow === 'string') return row.workflow;
+  if (typeof row.workflowName === 'string') return row.workflowName;
+  return '';
+}
+
 // #6659 — names of unexpanded `${{ … }}` template rows superseded by a strictly newer
 // row whose name is an expansion of them (matchesJobTemplate). Template-named rows
 // never supersede; two rows naming different non-empty workflows never pair. The result is
@@ -135,8 +142,7 @@ function supersededTemplateRows(rows) {
   for (const row of rows) {
     if (!row || typeof row !== 'object' || typeof row.name !== 'string' || row.name === '') continue;
     const key = Array.isArray(row.key) ? row.key : orderKey(row);
-    const workflow = typeof row.workflow === 'string' ? row.workflow : typeof row.workflowName === 'string' ? row.workflowName : '';
-    items.push({ name: row.name, key, workflow });
+    items.push({ name: row.name, key, workflow: workflowOf(row) });
   }
   const templates = new Map();
   for (const it of items) {
