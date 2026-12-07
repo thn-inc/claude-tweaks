@@ -180,6 +180,15 @@ test('AC13.2: engine check\'s rows count an engine-settings issue in no row and 
   const { lines } = direct(w, f);
   assert.deepStrictEqual(lines, direct(fixture(t).w, fixture(t).f).lines);
   assert.strictEqual(lines[0], `${SLUG}: 8 open single issues`);
+  assert.ok(lines.includes(row(3, 'small, ready and granted', '(each is checked in full when its turn comes)')), 'the row an auto:build issue would reach does not count it');
+});
+
+test('AC13.2: an engine-settings issue is dropped before the limit, so it takes no slot from the singles counted', async (t) => {
+  const g = (n) => issue(n, [...SHAPED, 'auto:build']);
+  const { w, f } = fixture(t, { policy: 'backlog-fetch-limit: 3\n', issues: [issue(30, [...SHAPED, 'auto:build', 'engine-settings']), g(31), g(32), g(33)] });
+  const { lines } = direct(w, f);
+  assert.ok(lines[0].startsWith(`${SLUG}: 3 open single issues`), lines[0]);
+  assert.ok(lines.includes(row(3, 'small, ready and granted', '(each is checked in full when its turn comes)')), lines.join('\n'));
 });
 
 test('a bot:in-progress issue the engine holds a checkpoint for is no claimed-by-a-session row', async (t) => {
