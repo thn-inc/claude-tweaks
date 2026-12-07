@@ -12,7 +12,7 @@ const events = require('./events');
 const files = require('./files');
 
 // Entries are added by the part that adds the behavior, under the name docs/engine-files.md fixes for it; word.test.js pins the names.
-const KNOWS = Object.freeze([Object.freeze({ name: 'questions-carry-answers' })]);
+const KNOWS = Object.freeze([Object.freeze({ name: 'questions-carry-answers' }), Object.freeze({ name: 'answers-while-working' })]);
 const WORD_EVERY_MS = 60000;
 
 function sayWord({ dir, now, account, first = false, knows = KNOWS, version = files.engineVersion() }) {
