@@ -16,7 +16,8 @@
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
-// lastAnswer, mergeCommit, allowed, asked, updating, asking; and restarts as a map of "station.step" (plus "silences") to a
+// lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
+// afterAccept (null or {until, offers}: the window an accept verdict opened); and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
@@ -75,6 +76,10 @@ const ADDITIVE = Object.freeze({
   squashedByEngine: [orNull((v) => typeof v === 'boolean'), 'null or a boolean'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
+  changedAfterMerge: [isCount, 'a non-negative integer'],
+  afterAccept: [orNull((v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
+    && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out')),
+  'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
 });
 
 function checkpointErrors(checkpoint) {
