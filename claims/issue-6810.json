@@ -1,7 +1,7 @@
 {
+  "released": true,
   "runId": "2026-12-07T160925-spec-6810",
-  "sessionId": "8247fa61-6018-4df8-add9-b98d535b19eb",
-  "claimedAt": "2026-12-07T16:09:29.399Z",
-  "ttlHours": 72,
-  "host": "Thomass-MacBook-Pro-3376.local"
+  "reason": "merged: spec 6810",
+  "releasedAt": "2026-12-07T21:50:31.090Z",
+  "link": "https://github.com/thn-inc/claude-tweaks/commit/3a57ed6b17f2b3f22b1a6fcff58e42a988ca397e"
 }
