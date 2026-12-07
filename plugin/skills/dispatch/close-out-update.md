@@ -14,7 +14,7 @@ a checkout path may contain a space and a branch name may contain shell metachar
 One plain command per Bash call. Stops after step 2 tear down first (step 7). A command that fails outside the cases named below
 stops the candidate (`stopped: update failed — command failed`) the same way.
 
-**`gh` only.** `gh pr update-branch`, `gh run list` and `gh pr checks --watch` have no MCP mapping (`_shared/github-write-transport.md`'s "Pull requests are not covered by this mapping"),
+**`gh` only.** `gh pr update-branch`, `gh run list` and `wait-for.js ci --pr`'s `gh api` reads have no MCP mapping (`_shared/github-write-transport.md`'s "Pull requests are not covered by this mapping"),
 and the update marker below is edited in place, which the MCP transport cannot do (`_shared/pr-run-comments.md`'s **MCP transport**).
 When `command -v gh` exits non-zero, stop before step 1 offers anything (`stopped: update failed — gh absent`) — the PR is never touched.
 
@@ -138,11 +138,11 @@ A restore posts that saved `{prior-body-path}` file as the comment body, unchang
    (`stopped: update failed — push rejected`); it is never retried as a force-push.
 6. **Re-read CI on the new HEAD.** Confirm `gh pr view {number} --json headRefOid` equals `{verified-sha}` — one re-read if it lags; a sha that still differs stops the candidate
    (`stopped: update failed — head moved`), since one sha is never verified and another merged.
-   A watch started straight after a push can find no checks and exit at once, so first repeat `_shared/pr-first-merge.md` Step 2.5's head-run read
+   A wait started straight after a push can find no checks and exit at once, so first repeat `_shared/pr-first-merge.md` Step 2.5's head-run read
    (`gh run list --commit {verified-sha}`) until it lists a run — up to 3 reads; still empty adds nothing (Step 2.5's empty-runs rule, e.g. no or path-filtered workflows),
-   so continue to the watch and step 1's read, which decide.
-   Then wait with `gh pr checks {number} --watch` as its own Bash call with an explicit long timeout (the tool's maximum) — the one place close-out waits,
-   since the update itself created the pending state; a timeout is `stopped: CI pending after update`.
+   so continue to the wait and step 1's read, which decide.
+   Then wait with `node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --pr {number} --until-deadline`, started as one background Bash call — the one place close-out waits,
+   since the update itself created the pending state — and read the `ending` of the one JSON line it prints: `finished`, `failed` or `no-checks` continue below; `deadline`, `stuck` or `budget-low` stop the candidate (`stopped: CI pending after update`, with the output's `line`).
    Then re-run `close-out.md` step 1's read: only `passing` continues (otherwise `stopped: CI {status} after update`),
    and re-check `headRefOid` against `{verified-sha}` as above, since a push may have landed during the wait.
    Last, re-run step 2's mergeability read. The post-update stop set is `DIRTY`, `mergeable: CONFLICTING`, `BEHIND` (the base moved during the wait), a string result, or `null` —
