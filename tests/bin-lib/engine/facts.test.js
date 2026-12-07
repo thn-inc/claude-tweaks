@@ -121,6 +121,10 @@ test('AC8.4 AC8.5: no change fails with the label text, an unreadable permission
   assert.deepEqual(facts.grant(G({ permissionOf: perms({}) })), { ok: false, detail: "the labeler's permission could not be read" });
 });
 
+test('AC8.2: an admin take-out whose time is unreadable still counts as the last change', () => {
+  assert.deepEqual(facts.grant(G({ events: [unlabeled(null)] })), { ok: false, detail: 'auto:merge was taken off by an account with admin rights' });
+});
+
 test('AC8.6: the merge-grants-from date reads the counted put-on, not a later change that was not counted', () => {
   const events = [labeled('2026-12-14T09:00:00Z'), labeled('2026-12-16T09:00:00Z', user('dev'))];
   const r = facts.grant(G({ events, permissionOf: perms({ boss: 'admin', dev: 'write' }) }));

@@ -324,11 +324,18 @@ test('AC19.2: an auto:merge put on under the engine\'s own login is not counted,
   issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
   w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'engine-bot', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
   w.permissions['engine-bot'] = 'admin';
+  // an earlier change by a person, so the probe below sees the permission reads that do happen
+  w.events_.push({ id: 0, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'dev', type: 'User' }, created_at: '2026-12-15T09:00:00Z' });
+  w.permissions.dev = 'write';
   ciRun(w);
-  const r = await go(w);
+  const asked = [];
+  const github = { ...w.github, api: (args, call) => { if (args.some((a) => /\/collaborators\/[^/]+\/permission$/.test(a))) asked.push(args.join(' ')); return w.github.api(args, call); } };
+  const r = await go(w, { ctx: { github } });
   assert.deepStrictEqual([r.end, r.reason], ['held', 'no-merge-grant']);
   assert.strictEqual(merges(w).length, 0);
   assert.ok(questions(w)[0].body.includes('auto:merge was put on by an account without admin rights'), questions(w)[0].body);
+  assert.ok(asked.some((a) => a.includes('/dev/')), 'the probe sees the permission reads that do happen');
+  assert.ok(!asked.some((a) => a.includes('engine-bot')), `the engine's login was asked about: ${asked.join(', ')}`);
 });
 
 test('a conflict with main closes the pull request and sends the item back to Build on a fresh branch', async (t) => {

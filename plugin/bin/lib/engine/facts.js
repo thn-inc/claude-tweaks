@@ -45,7 +45,7 @@ function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   };
   const state = labelState(events, LABEL, safe);
   const lastPut = [...state.notCounted].reverse().find((c) => c.event === 'labeled');
-  if (!state.on && state.at !== null) return fail(`${LABEL} was taken off by an account with admin rights`);
+  if (!state.on && state.by !== null) return fail(`${LABEL} was taken off by an account with admin rights`);
   if (!state.on && !lastPut) return fail(`no ${LABEL} on the issue`);
   if (!isDay(mergeGrantsFrom)) return fail("the card's merge-grants-from could not be read");
   if (state.unreadable !== null) return fail("the labeler's permission could not be read");
