@@ -1128,6 +1128,34 @@ test('AC5.4: two suites sharing one guard make one gh pr ready call', async () =
   assert.deepStrictEqual(notices, [MARK_NOTICE]);
 });
 
+test('a later suite after a mark whose read-back failed gets the same ci-mark-ready-failed, never a not-needed verdict', async () => {
+  // The first suite marked the PR but could not read the ready event back; the
+  // second suite's PR read then says draft:false. Its run skipped the job in a
+  // successful pull request run, which without the guard reads as not needed.
+  for (const [timeline, reason] of [
+    [TIMELINE(''), 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event'],
+    [TIMELINE(READY_AT), 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event at or after the mark'],
+  ]) {
+    let t = Date.parse('2026-12-06T22:00:00Z');
+    const clk = { now: () => t, sleep: async (ms) => { t += ms; } };
+    let pullsReads = 0;
+    const pulls = [PULLS_DRAFT[0], () => [{ ...PULLS_DRAFT[1][0], draft: ++pullsReads < 2 }]];
+    const once = createCiOnce();
+    const { runner, calls } = fakeGh([pulls, PR, runsAt(headRun(51)), runJobs(51, 'skipped'), timeline], [PR_READY]);
+    const a = await call({ ...MARK, ...KEY, once, suite: 'a' }, { runner, clk });
+    const b = await call({ ...MARK, ...KEY, once, suite: 'b' }, { runner, clk });
+    assert.strictEqual(pullsReads, 2);
+    assert.strictEqual(count(calls, /^pr ready/), 1);
+    for (const { v } of [a, b]) {
+      assert.strictEqual(v.used, false, JSON.stringify(v.ci));
+      assert.strictEqual(v.ci.fallback, reason);
+      assert.strictEqual(Object.hasOwn(v.ci, 'notNeeded'), false);
+      assert.strictEqual(v.ci.markedReady, true);
+      assert.strictEqual(v.ci.draft, true);
+    }
+  }
+});
+
 test('AC6.4: a gh pr ready that throws is ci-mark-ready-failed', async () => {
   const err = Object.assign(new Error('x'), { stderr: 'GraphQL: Resource not accessible by integration (markPullRequestReadyForReview)\nmore' });
   const notices = [];

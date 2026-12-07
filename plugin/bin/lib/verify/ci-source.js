@@ -337,11 +337,12 @@ async function fetchCiVerdict({
     // not a draft from here on (#5173). The mark changes state, so it is never
     // retried; the read-back is a plain read through gh()'s retries, re-read a
     // bounded number of times while it shows no new ready event. A PR this
-    // guard already marked counts as that draft even when it now reads ready.
+    // guard already marked counts as that draft even when it now reads ready,
+    // and one whose read-back failed gets the same fallback, never a verdict.
     let isDraft = pr.draft;
     let markedTimeline = null;
     const priorMark = once.markReady.get(pr.number);
-    if (draftPr === 'mark-ready' && (pr.draft === true || (priorMark && priorMark.ok))) {
+    if (draftPr === 'mark-ready' && (pr.draft === true || (priorMark && (priorMark.ok || priorMark.marked)))) {
       let marked = priorMark;
       if (!marked) {
         const markStartedMs = now();
