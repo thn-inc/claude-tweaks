@@ -996,10 +996,13 @@ test('Step 1.5 states where work-backend is read and that a missing flag is loca
 });
 
 // Task 13 (#6729): the still-running PARTIAL line recovers with the CI wait, never a watch command.
-function assertRecoverWait(text) { assert.match(text, /hook is still running; recover: node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/wait-for\.js" ci --run \{databaseId\}/); }
-test('the still-running PARTIAL line recovers with wait-for.js ci --run, not gh run watch', () => {
+function assertRecoverWait(text) { assert.match(text, /hook is still running; recover: node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/wait-for\.js" ci --run \{databaseId\} --repo \{owner\}\/\{repo\}\n  operator, outside a Claude session: gh run view \{databaseId\} --repo \{owner\}\/\{repo\}\n/); }
+test('the still-running PARTIAL line recovers with wait-for.js ci --run --repo, and an operator line with gh run view --repo (#6786)', () => {
   const t = live('plugin/skills/release/execute.md');
   assertRecoverWait(t);
   assert.ok(!t.includes('gh run watch'));
-  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: gh run watch {databaseId} --repo {owner}/{repo}'));
+  assert.strictEqual(t.match(/hook is still running; recover:/g).length, 1);
+  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId}\n'));
+  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId} --repo {owner}/{repo}\nPARTIAL: v{version} is tagged and released but the release: published hook did not run; recover: x\n'));
+  assert.throws(() => assertRecoverWait('PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId}\n  operator, outside a Claude session: gh run view {databaseId} --repo {owner}/{repo}\n'));
 });
