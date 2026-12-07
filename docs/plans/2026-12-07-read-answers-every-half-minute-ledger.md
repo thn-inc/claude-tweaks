@@ -19,3 +19,6 @@
 | 15 | review | [low] Test quality — decided-pickup.test.js:174 behindOf test stubs checkpoint.readCheckpoint | accepted | intentional: the stub only skips reader validation of a real file the test writes; no behaviour risk |
 | 16 | review | [low] Test quality — answer-read.test.js:28 unit tests replace answers.answerWaits | accepted | intentional: restored in t.after; keeps the unit tests on selection, budget and back-off; the engine-world tests drive the real answerWaits |
 | 17 | build | SDD ruling — a read's behind result goes through loop.ended under engine run: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
+| 18 | wrap-up | reflect: spec bookkeeping lines need every reader traced (R2, R4) | deferred | Defer-reason: tangential — staged as reflect-1 for the Review Console |
+| 19 | wrap-up | reflect: implementers must never force-add or stage the SDD workspace | deferred | Defer-reason: tangential — staged as reflect-2 for the Review Console |
+| 20 | wrap-up | reflect: suite-slot contention, Frontier 429, early catch-up log line | accepted | declined: known condition / existing record-failure path / operator slip corrected |
