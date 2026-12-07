@@ -156,7 +156,7 @@ A non-zero exit or output with no `state` is the `state-read-failed` report.
   `awaiting` and `draft-skip-without-ready-trigger` take the **Conflict path** first.
 - Any entry with `status` not `COMPLETED` (or `conclusion` null while `status: IN_PROGRESS`/`QUEUED`/`PENDING`), or any head run whose `status` is not `completed`
   → **pending**.
-- A check whose newest entry (rollup entries and head runs by name; newest by start time, then id; an unbreakable tie holds) completed with `conclusion` in `CANCELLED`, `ACTION_REQUIRED`, or `STALE` → **pending** (held; code twin `HELD_CONCLUSIONS`).
+- A check whose newest entry (rollup entries and head runs by name; newest by start time, then id; an unbreakable tie holds) completed with `conclusion` in `CANCELLED`, `ACTION_REQUIRED`, or `STALE` → **pending** (held; code twin `HELD_CONCLUSIONS`) A strictly newer entry whose name expands a held `${{ … }}` template entry supersedes it (same workflow if both name one; code twin `supersededTemplateRows`)..
 - PR CI (`merge-when-green`/`wait`; the watch always) and no head run whose `event` is `pull_request` or `pull_request_target` → `DIRTY`/`CONFLICTING` takes the **Conflict path** first; else **pending** until 60 seconds after the later of `{pr-created-at}` and the earliest head run's `createdAt` (no head run: `{head-committed-at}`; any needed time unreadable: pending); after that the other rules decide (code twin `classify.js`'s `prEventSettle`; why: appendix "PR-event settle window").
 - An **empty rollup** → read the merge state first: `mergeStateStatus: DIRTY` (or `mergeable: CONFLICTING`)
   → **conflict** — take the **Conflict path** below now, under every lever value, with no bounded
@@ -186,19 +186,18 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/ci-gate-record.js" --pr {pr-number} --head-sha {
 
 **Bounded watch (`wait`, `merge-when-green` when arming would not hold, and a derived `off` with pending checks) — 15 minutes, fixed.**
 (Fixed by design, not a policy key — `pr-first-merge-appendix.md`'s "Rationale notes"; `900` is `MERGE_GATE_WATCH_SECONDS` in `bin/lib/ci-health/constants.js`.) Poll
-`gh pr checks` and key on its exit code — captured (Task 0): `0` all green, `8` at least one check
-still pending, `1` at least one check failed — so a red result at any minute takes the Red path
-immediately. gh exits `0` for `CANCELLED` and `1` for `ACTION_REQUIRED`, so on `0`/`1` the loop re-reads
-`--json name,state`: `FAILING_CONCLUSIONS` → `1`, `HELD_CONCLUSIONS` → `8` (appendix Signatures (g)):
+`gh pr checks` and key on its exit code (Task 0): `0` all green, `8` a check still pending, `1` a check
+failed (the Red path, at any minute). On `0`/`1` (gh's `CANCELLED`/`ACTION_REQUIRED` codes) the loop
+re-reads the `--json` rows: `FAILING_CONCLUSIONS` → `1`, `HELD_CONCLUSIONS` → `8` (appendix Signatures (g)):
 
 ```bash
 DEADLINE=$(( $(date +%s) + 900 ))
 while :; do
   gh pr checks {pr-number} --repo {owner}/{repo} > "{pr-checks-path}" 2>&1; RC=$?
   grep -qx "no checks reported on the '.*' branch" "{pr-checks-path}" && RC=8  # none registered yet
-  if [ "$RC" -le 1 ]; then                                   # gh exits 0 for CANCELLED, 1 for ACTION_REQUIRED: re-read by state
-    gh pr checks {pr-number} --repo {owner}/{repo} --json name,state > "{pr-checks-json-path}" || { RC=2; break; }
-    RC=$(node -e "const c=require(process.argv[2]),s=require(process.argv[1]).map((x)=>x.state);console.log(s.some((x)=>c.FAILING_CONCLUSIONS.includes(x))?'1':s.some((x)=>c.HELD_CONCLUSIONS.includes(x))?'8':process.argv[3])" -- "{pr-checks-json-path}" "${CLAUDE_PLUGIN_ROOT}/bin/lib/pr-checks/classify.js" "$RC") || { RC=2; break; }
+  if [ "$RC" -le 1 ]; then
+    gh pr checks {pr-number} --repo {owner}/{repo} --json name,state,startedAt,workflow > "{pr-checks-json-path}" || { RC=2; break; }
+    RC=$(node -e "const c=require(process.argv[2]),r=require(process.argv[1]),u=c.supersededTemplateRows(r);console.log(r.some((x)=>c.FAILING_CONCLUSIONS.includes(x.state))?'1':r.some((x)=>!u.has(x.name)&&c.HELD_CONCLUSIONS.includes(x.state))?'8':process.argv[3])" -- "{pr-checks-json-path}" "${CLAUDE_PLUGIN_ROOT}/bin/lib/pr-checks/classify.js" "$RC") || { RC=2; break; }
   fi
   case "$RC" in
     0) gh run list --repo {owner}/{repo} --commit {headRefOid} --limit 100 --json databaseId,name,workflowName,status,conclusion,url,startedAt,event,createdAt > "{pr-runs-path}" || { RC=2; break; }
