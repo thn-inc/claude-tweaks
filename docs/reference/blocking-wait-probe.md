@@ -150,3 +150,5 @@ The orchestrating session ran in a harness whose shell refuses `run_in_backgroun
 ## Depended on by
 
 After the gate fired, Deliverables 3 to 6 were re-shaped against the 180 s ceiling and shipped: `plugin/bin/wait-for.js` takes `--max-seconds` default 100, at most 150 (`MAX_SECONDS_CAP` in `plugin/bin/lib/wait-for/index.js`), and a `ci` call may run 20 s past it (`POLL_GRACE_MS`), so the longest call is 170 s and callers pass no `timeout`. The stop marker `wait-for.js agents` reads rests on Q1 and Q2. A re-probe after a Claude Code upgrade that measures a different ceiling, or a changed `session_id`/`agent_id` match, re-checks those constants and the marker condition in `plugin/bin/lib/hooks/subagent-stop.js`.
+
+The background-call probe (#6729) is depended on by `wait-for.js ci --until-deadline` (`--pr` and `--run`), which has no call bound and is only safe as a background Bash call, and by its one skill caller, `plugin/skills/dispatch/close-out-update.md` step 6. A re-probe after a Claude Code upgrade that finds a background call stopped at a ceiling, or a waiter not woken when it exits, re-checks that flag and that step.
