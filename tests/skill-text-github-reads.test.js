@@ -349,7 +349,7 @@ test('a wrapped line whose continuation holds a separate command is not an occur
 });
 
 test('--fresh is read as a quoted argv element', () => {
-  const line = "JSON.parse(execFileSync(process.execPath, ['${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh']))";
+  const line = "const read = () => { try { return execFileSync(process.execPath, ['${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh']); } catch (e) { if (e.status === 4) process.exit(4); throw e; } };";
   const original = doc(line);
   assert.deepEqual(check({ 'a.md': original }, inv(row('a.md', line, 1, 'swapped, fresh'))), []);
   const mutatedLine = line.replace(", '--fresh'", '');
@@ -370,6 +370,81 @@ test('a missing inventory is reported as missing', () => {
   const root = scratchDir('gh-read-inv-');
   try {
     assert.deepEqual(violations({ root, files: new Map(), served: SERVED }), [INVENTORY_PATH + ': inventory is missing']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a gh-read.js exit hidden behind ||, a pipe or 2>/dev/null needs an exit-4 branch on its line', () => {
+  const guard = ' || { RC=$?; [ "$RC" -eq 4 ] && exit 4; X=; }';
+  const pairs = [
+    ['||', 'X=$(' + GH_READ + ' issue {n} --raw labels) || X=', 'X=$(' + GH_READ + ' issue {n} --raw labels)' + guard],
+    ['a pipe', GH_READ + ' issue {n} --raw labels | grep -qx bot:blocked', 'X=$(' + GH_READ + ' issue {n} --raw labels)' + guard + "; printf '%s\\n' \"$X\" | grep -qx bot:blocked"],
+    ['2>/dev/null', 'X=$(' + GH_READ + ' issue {n} --raw labels 2>/dev/null)', 'X=$(' + GH_READ + ' issue {n} --raw labels 2>/dev/null)' + guard],
+  ];
+  for (const [how, hidden, guarded] of pairs) {
+    assert.deepEqual(checkRowed({ 'a.md': doc(guarded) }), [], how);
+    assert.deepEqual(checkRowed({ 'a.md': doc(hidden) }), ['a.md:3: gh-read.js issue exit hidden behind ' + how + ' with no exit-4 branch'], how);
+  }
+  // Not hidden: a redirect, an if, a code span ending the call.
+  for (const line of [GH_READ + ' issue {n} --raw body > "$F"', 'if ' + GH_READ + ' issue {n} --raw body; then', 'Run `' + GH_READ + ' issue {n} --raw body` | next']) {
+    assert.deepEqual(checkRowed({ 'a.md': doc(line) }), [], line);
+  }
+});
+
+test('the argv form of a gh-read.js call is seen: it needs a status === 4 branch, and its fields are checked', () => {
+  const guarded = "const read = () => { try { return execFileSync(process.execPath, ['$" + "{CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh'], { encoding: 'utf8' }); } catch (e) { if (e.status === 4) process.exit(4); throw e; } };";
+  assert.deepEqual(checkRowed({ 'a.md': doc(guarded) }), []);
+  const unguarded = guarded.replace('if (e.status === 4) process.exit(4); ', '');
+  assert.notEqual(unguarded, guarded);
+  assert.deepEqual(checkRowed({ 'a.md': doc(unguarded) }), ['a.md:3: gh-read.js issue exit hidden behind a spawning program with no exit-4 branch']);
+  const unserved = guarded.replace("'body'", "'comments'");
+  assert.notEqual(unserved, guarded);
+  assert.deepEqual(checkRowed({ 'a.md': doc(unserved) }), ['a.md:3: gh-read.js issue asks for unserved field comments']);
+});
+
+test('live corpus: every guarded gh-read.js call is seen by the hidden-exit check', () => {
+  const corpus = loadCorpus(REPO_ROOT);
+  const GUARDS = ['[ "$RC" -eq 4 ] && exit 4; ', 'if (e.status === 4) process.exit(4); '];
+  const stripped = new Map();
+  let guards = 0;
+  for (const [f, text] of corpus) {
+    let s = text;
+    for (const g of GUARDS) { guards += s.split(g).length - 1; s = s.split(g).join(''); }
+    stripped.set(f, s);
+  }
+  assert.ok(guards >= 6, 'the live corpus carries fewer exit-4 guards than the swap left: ' + guards);
+  const hidden = violations({ root: REPO_ROOT, files: stripped }).filter((v) => v.includes('with no exit-4 branch'));
+  assert.equal(hidden.length, guards, hidden.join('\n'));
+});
+
+test('a prose line ending in gh is not joined onto a following gh-read.js line', () => {
+  const text = '# A\nThis step needs no `gh`\n' + GH_READ + ' issue {n} --raw body\n';
+  assert.deepEqual(checkRowed({ 'a.md': text }), []);
+  // A real wrap still joins: the join completes an occurrence neither line holds alone.
+  assert.deepEqual(findOccurrences('# A\nThis step runs `gh\nissue view {n} --json comments`\n').map((o) => o.line), [2]);
+});
+
+test('a declared root that is missing fails loudly — the sweep never silently shrinks', () => {
+  const root = scratchDir('gh-read-roots-');
+  try {
+    for (const r of ['plugin/skills', 'plugin/agents', 'plugin/workflows']) fs.mkdirSync(path.join(root, r), { recursive: true });
+    fs.mkdirSync(path.join(root, 'docs/reference'), { recursive: true });
+    fs.writeFileSync(path.join(root, INVENTORY_PATH), inv());
+    assert.deepEqual(violations({ root, served: SERVED }), []);
+    fs.rmSync(path.join(root, 'plugin/workflows'), { recursive: true });
+    assert.throws(() => loadCorpus(root), { message: 'plugin/workflows: swept root is missing' });
+    assert.deepEqual(violations({ root, served: SERVED }), ['plugin/workflows: swept root is missing']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an inventory that cannot be read is a violation naming the error, never a throw', () => {
+  const root = scratchDir('gh-read-inv-');
+  try {
+    fs.mkdirSync(path.join(root, INVENTORY_PATH), { recursive: true });
+    assert.deepEqual(violations({ root, files: new Map(), served: SERVED }), [INVENTORY_PATH + ': inventory cannot be read (EISDIR)']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

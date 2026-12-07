@@ -25,9 +25,14 @@ const READ_STATES = ['green', 'red', 'pending', 'read-failed'];
 // The one occurrence pattern: gh, an optional -R/--repo and its value, then one of the three commands.
 const OCCURRENCE_RE = /\bgh(?:\s+(?:-R|--repo)\s+\S+)?\s+(issue view|pr view|pr checks)\b/;
 // A line wrapped mid-command with no \: it ends in gh, gh issue, gh pr, or gh with -R/--repo and its value,
-// ignoring a trailing backtick or space.
+// ignoring a trailing backtick or space. Prose can end the same way, so a wrapped line is joined only when
+// the join completes an occurrence neither line holds alone.
 const WRAPPED_RE = /\bgh(?:\s+(?:-R|--repo)\s+[^\s`]+)?(?:\s+(?:issue|pr))?[\s`]*$/;
-const GH_READ_CALL_RE = /gh-read\.js"?\s+(issue|pr)\b/g;
+// A gh-read.js call: the shell form (`gh-read.js" issue`) or the argv form a node program spawns
+// (`'…/gh-read.js', 'issue'`, the second capture set).
+const GH_READ_CALL_RE = /gh-read\.js(?:"?\s+|(['"]),\s*['"])(issue|pr)\b/g;
+// An exit-4 branch: the shell house shape's `[ "$RC" -eq 4 ]`, or a spawning program's `status === 4`.
+const EXIT4_GUARD_RE = /-eq\s+4\b|\bstatus\s*===?\s*4\b/;
 const PR_CHECKS_CALL_RE = /pr-checks\.js/g;
 // Where one gh-read.js call's flags end: a code span's close, a shell separator, or the next command.
 const CALL_END_RE = /`|;|&&|\|\||\s\|\s|\)|\bgh\s|gh-read\.js/;
@@ -35,9 +40,10 @@ const JQ_FLAG_RE = /(?:^|\s)(?:-q|--jq)(?=\s|=|$)/;
 
 const splitLines = (text) => text.split(/\r?\n/);
 
-// Logical lines: a line ending in "\", or wrapped mid-command (WRAPPED_RE), is joined with the lines it
-// continues onto, keyed by its first line. A wrapped line's continuation that starts a command of its own
-// completes the wrapped command's text but is not absorbed: it is also its own logical line.
+// Logical lines: a line ending in "\", or wrapped mid-command (WRAPPED_RE) where the join completes an
+// occurrence, is joined with the lines it continues onto, keyed by its first line. A wrapped line's
+// continuation that starts a command of its own completes the wrapped command's text but is not absorbed:
+// it is also its own logical line. A WRAPPED_RE line whose join completes nothing is not joined at all.
 function logicalLines(text) {
   const lines = splitLines(text);
   const out = [];
@@ -49,7 +55,10 @@ function logicalLines(text) {
       else if (WRAPPED_RE.test(lines[i])) {
         const own = lines[i + 1].search(OCCURRENCE_RE);
         // A continuation holding its own command lends the wrapped command only its text before that command.
-        joined = joined.replace(/[\s`]*$/, ' ') + (own === -1 ? lines[i + 1] : lines[i + 1].slice(0, own)).trimStart();
+        const lent = (own === -1 ? lines[i + 1] : lines[i + 1].slice(0, own)).trimStart();
+        const candidate = joined.replace(/[\s`]*$/, ' ') + lent;
+        if (OCCURRENCE_RE.test(joined) || !OCCURRENCE_RE.test(candidate)) break;
+        joined = candidate;
         if (own !== -1) break;
         i++;
       } else break;
@@ -103,12 +112,19 @@ function parseInventory(md) {
   return rows;
 }
 
+// Throws when a declared root is missing (a vanished root would silently shrink the sweep) or any
+// directory under it cannot be read; violations() reports the throw as a violation.
 function loadCorpus(root) {
   const corpus = new Map();
   const walk = (rel) => {
     const abs = path.resolve(root, rel);
-    if (!fs.existsSync(abs)) return;
-    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true });
+    } catch (e) {
+      throw new Error(rel + (e.code === 'ENOENT' ? ': swept root is missing' : ': cannot be read (' + e.code + ')'));
+    }
+    for (const entry of entries) {
       const child = rel + '/' + entry.name;
       if (entry.isDirectory()) walk(child);
       else if (entry.isFile()) corpus.set(child, readText(path.resolve(root, child)));
@@ -137,15 +153,38 @@ function requestedFields(segment) {
   return fields;
 }
 
-// Each gh-read.js call on a logical line: unserved fields and -q/--jq.
+// What would hide one gh-read.js call's exit status, or null. A spawning program (the argv form) always
+// needs its own exit-4 branch, since node does not pass a child's status on. A shell call is hidden by a
+// 2>/dev/null among its flags, or by a || or a pipe straight after it (past a closing $( ) or quote); a
+// pipe after a later separator — "X=$(…) || {…}; printf … "$X" | grep" — reads a variable, not the call.
+function hiddenBy(text, segStart, segment, argv) {
+  if (argv) return 'a spawning program';
+  if (/2>\s*\/dev\/null/.test(segment)) return '2>/dev/null';
+  if (/\|/.test(segment)) return 'a pipe';
+  const after = text.slice(segStart + segment.length).replace(/^[\s)"']*/, '');
+  if (after.startsWith('||')) return '||';
+  if (after.startsWith('|')) return 'a pipe';
+  return null;
+}
+
+// Each gh-read.js call on a logical line: unserved fields, -q/--jq, and a hidden exit with no exit-4 branch.
 function ghReadCallViolations(file, lline, served) {
   const out = [];
   for (const m of lline.joined.matchAll(GH_READ_CALL_RE)) {
-    const segment = callSegment(lline.joined, m.index + m[0].length);
+    const argv = m[1] !== undefined;
+    const kind = m[2];
+    const start = m.index + m[0].length;
+    const raw = callSegment(lline.joined, start);
+    // The argv form's elements read as shell words: ", '--json', 'body']" -> "  --json  body".
+    const segment = argv ? raw.replace(/['"[\]]/g, '').replace(/,/g, ' ') : raw;
     for (const field of requestedFields(segment)) {
-      if (!served[m[1]].includes(field)) out.push(file + ':' + lline.line + ': gh-read.js ' + m[1] + ' asks for unserved field ' + field);
+      if (!served[kind].includes(field)) out.push(file + ':' + lline.line + ': gh-read.js ' + kind + ' asks for unserved field ' + field);
     }
     if (JQ_FLAG_RE.test(segment)) out.push(file + ':' + lline.line + ': gh-read.js line carries -q/--jq');
+    const hidden = hiddenBy(lline.joined, start, raw, argv);
+    if (hidden && !EXIT4_GUARD_RE.test(lline.joined)) {
+      out.push(file + ':' + lline.line + ': gh-read.js ' + kind + ' exit hidden behind ' + hidden + ' with no exit-4 branch');
+    }
   }
   return out;
 }
@@ -166,12 +205,17 @@ function missingReadStates(lineText) {
 
 function violations(opts = {}) {
   const root = opts.root || path.resolve(__dirname, '..', '..');
-  const files = opts.files || loadCorpus(root);
+  let files = opts.files;
+  if (files === undefined) {
+    try { files = loadCorpus(root); } catch (e) { return [e.message]; }
+  }
   let inventory = opts.inventory;
   if (inventory === undefined) {
-    const invPath = path.resolve(root, INVENTORY_PATH);
-    if (!fs.existsSync(invPath)) return [INVENTORY_PATH + ': inventory is missing'];
-    inventory = readText(invPath);
+    try {
+      inventory = readText(path.resolve(root, INVENTORY_PATH));
+    } catch (e) {
+      return [INVENTORY_PATH + (e.code === 'ENOENT' ? ': inventory is missing' : ': inventory cannot be read (' + (e.code || e.message) + ')')];
+    }
   }
   const served = opts.served || require(path.resolve(root, 'plugin/bin/gh-read.js')).SERVED_FIELDS;
   const out = [];

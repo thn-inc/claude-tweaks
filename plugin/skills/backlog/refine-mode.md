@@ -280,9 +280,11 @@ if [ -f "$ASSESS_GRANT" ]; then
   node -e "console.log(require(process.argv[1]).body)" -- "$ASSESS_GRANT" > "$BACKLOG_REFINE_BODY"
 else
   # Blocked row skipped grant-check entirely (Step 3), so no cached body exists yet.
-  node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw body > "$BACKLOG_REFINE_BODY"
+  node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw body > "$BACKLOG_REFINE_BODY" || { RC=$?; [ "$RC" -eq 4 ] && exit 4; rm -f "$BACKLOG_REFINE_BODY"; echo "#$ISSUE: body unreadable" >&2; exit 1; }
 fi
 ```
+
+Exit 4 (a refused read) ends the turn; any other non-zero exit means the body could not be read, so report the row as unreadable and skip it — no grant and no flag-back, since an unread body is not evidence it is unshaped.
 
 Check per `_shared/work-record.md`'s spec-shaped body definition: the sections `## Current State`, `## Deliverables`, `## Acceptance Criteria`, and `## Release Note` are present and each non-empty, and no unresolved placeholder marker (`TBD`, `TODO`, `<!-- ambiguity:`) remains anywhere outside the verbatim-preserved `## Original request` section (exempt per that definition's #1240 clause). This is structural-plus-minimal — whether the deliverables are the *right* ones stays human judgment (the batch table just confirmed), not this check.
 
@@ -396,13 +398,15 @@ Local-files driver: the equivalent re-read is `readRecord(path).body` immediatel
 # [['priority:high', 'Priority: dispatch picks this band first', 'B60205'],
 #  ['priority:medium', 'Priority: dispatch picks after priority:high', 'FBCA04'],
 #  ['priority:low', 'Priority: dispatch picks last among prioritized records', 'C2E0C6']]
-CURRENT_PRIORITY=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; CURRENT_PRIORITY=; }; CURRENT_PRIORITY=$(printf '%s\n' "$CURRENT_PRIORITY" | grep -E '^priority:' || true)
+CURRENT_PRIORITY=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; echo "#$ISSUE: labels unreadable" >&2; exit 1; }; CURRENT_PRIORITY=$(printf '%s\n' "$CURRENT_PRIORITY" | grep -E '^priority:' || true)
 if [ -n "$CURRENT_PRIORITY" ] && [ "$CURRENT_PRIORITY" != "priority:$TIER" ]; then
   gh issue edit "$ISSUE" --remove-label "$CURRENT_PRIORITY" --add-label "priority:$TIER"
 else
   gh issue edit "$ISSUE" --add-label "priority:$TIER"
 fi
 ```
+
+A failed labels read (exit 1) writes no priority label: report the row as unreadable and skip it, since a tier added beside an unread one could leave two `priority:*` labels.
 
 A record can already carry a different-tier `priority:*` label from an earlier run or a human edit — swap it out rather than adding the new tier alongside it, the same way every other label-state transition in this skill family pairs `--remove-label` with `--add-label` (demo's `demo:pending`→`demo:approved`, this same skill's own grant rows' `bot:blocked`→`auto:build` below, dispatch's `auto:build`→`bot:blocked`). Two contradictory `priority:*` labels on one record would corrupt `/claude-tweaks:dispatch`'s `next` tie-break ordering, which reads `facets.priority` as a single value via `parseRecordFacets`.
 
@@ -430,7 +434,7 @@ For every row still marked for granting after Step 3.5:
 # — add the matching risk:low|medium|high / size:low|medium|high pair too, only for a row where
 # the human supplied scoring inline during the override step (Step 4).
 
-LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels --fresh) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; LABELS=; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
+LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels --fresh) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; echo "#$ISSUE: labels unreadable" >&2; exit 1; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
   gh issue edit "$ISSUE" --remove-label bot:blocked --add-label auto:build
 else
   gh issue edit "$ISSUE" --add-label auto:build
@@ -444,6 +448,8 @@ gh issue edit "$ISSUE" --add-label auto:merge
 # /claude-tweaks:backlog overview risk-value's ranked table) still showing as missing risk/size:
 gh issue edit "$ISSUE" --add-label "risk:$RISK_TIER" --add-label "size:$SIZE_TIER"
 ```
+
+A failed labels read (exit 1) grants nothing: report the row as unreadable and skip it.
 
 Stripping `bot:blocked` in the same edit as the grant matters: without it, the record carries both `bot:blocked` and a fresh `auto:build`, and `/claude-tweaks:dispatch`'s skip rule ignores anything `bot:blocked` forever regardless of the new grant.
 

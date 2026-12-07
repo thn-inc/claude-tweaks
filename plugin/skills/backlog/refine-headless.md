@@ -396,7 +396,7 @@ posture has no human in the loop for this decision, so the conservative floor is
 merge trust on a re-authorization headlessly, full stop):
 
 ```bash
-LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; LABELS=; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
+LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels --fresh) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; echo "#$ISSUE: labels unreadable" >&2; exit 1; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
   gh issue edit "$ISSUE" --remove-label bot:blocked --add-label auto:build
 else
   gh issue edit "$ISSUE" --add-label auto:build
@@ -405,6 +405,8 @@ else
   fi
 fi
 ```
+
+A failed labels read (exit 1) grants nothing: report the row as unreadable and skip it.
 
 Unlike before #309, this step no longer seeds `merge-lane/watched.json` — a pending grant hasn't
 merged anything yet, so there is nothing for the circuit breaker to watch. That seed now happens
