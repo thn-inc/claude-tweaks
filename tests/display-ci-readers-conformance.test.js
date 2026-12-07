@@ -18,7 +18,7 @@ test('AC1.1: review console classifies CI from pack.pr.value.ci (pr-checks.js), 
   const end = t.indexOf('Exactly one of options 1 and 2');
   assert.ok(start >= 0 && end > start, 'the pr-first paragraph and its Exactly-one trailer are both found');
   const slice = t.slice(start, end);
-  for (const needle of ['pack.pr.value.ci', 'pr-checks.js" --pr', 'pending', 'read-failed', '`CI: {ci.state}`', 'reads `CI: pending`']) {
+  for (const needle of ['pack.pr.value.ci', 'pr-checks.js" --pr', 'pending', 'read-failed', 'read-refused', '`CI: {ci.state}`', 'reads `CI: pending`']) {
     assert.ok(slice.includes(needle), `slice names ${needle}`);
   }
   assert.ok(!slice.includes('pr-checks.js" --run'), 'the pack-absent fallback reads the PR head (--pr), not --run, which reads stale off a differing local HEAD');
@@ -39,7 +39,7 @@ test('AC1.1: settle-parked reads CI through pr-checks.js --pr and maps its state
   assert.ok(!slice.includes('statusCheckRollup'), 'the raw rollup read is retired');
   const bullet = slice.slice(slice.indexOf('- **CI status**'), slice.indexOf('- **Files changed**'));
   assert.ok(bullet.length > 0, 'the CI status bullet is found');
-  for (const needle of ['pending', 'green', 'no-ci', 'passing', 'red', 'inherited-red', 'failing', 'read-failed', 'gh-absent', 'unavailable']) {
+  for (const needle of ['pending', 'green', 'no-ci', 'passing', 'red', 'inherited-red', 'failing', 'read-failed', 'read-refused', 'gh-absent', 'unavailable']) {
     assert.ok(bullet.includes(needle), `CI status bullet names ${needle}`);
   }
   assertCiPairings(bullet);
@@ -47,6 +47,10 @@ test('AC1.1: settle-parked reads CI through pr-checks.js --pr and maps its state
   const doctored = bullet.replace('`pending` → `pending`', '`pending` → `passing`');
   assert.notStrictEqual(doctored, bullet, 'the doctoring changed the bullet');
   assert.throws(() => assertCiPairings(doctored), /pending/, 'a pending -> passing mapping is rejected');
+  // Negative control: a read-refused row that drops out of the mapping is rejected.
+  const unrefused = bullet.replace('`read-failed`/`read-refused`/`gh-absent` → `unavailable`', '`read-failed`/`gh-absent` → `unavailable`');
+  assert.notStrictEqual(unrefused, bullet, 'the doctoring changed the bullet');
+  assert.throws(() => assertCiPairings(unrefused), /map to unavailable/, 'a read-refused row missing from the mapping is rejected');
 });
 
 // Pins each state-to-vocabulary pairing in the settle-parked CI status bullet, not just the tokens.
@@ -54,7 +58,7 @@ function assertCiPairings(bullet) {
   assert.match(bullet, /`pending` → `pending`/, 'pending maps to pending');
   assert.match(bullet, /`green`\/`no-ci` → `passing`/, 'green/no-ci map to passing');
   assert.match(bullet, /`red`\/`inherited-red` → `failing`/, 'red/inherited-red map to failing');
-  assert.match(bullet, /`read-failed`\/`gh-absent` → `unavailable`/, 'read-failed/gh-absent map to unavailable');
+  assert.match(bullet, /`read-failed`\/`read-refused`\/`gh-absent` → `unavailable`/, 'read-failed/read-refused/gh-absent map to unavailable');
 }
 
 const PR_SCAN = 'plugin/skills/_shared/github-pr-scan.md';
@@ -152,7 +156,7 @@ function assertPrScanCiPairings(slice) {
   assert.match(slice, /`red`\/`inherited-red` → failing \(`failing\.length`\)/, 'red/inherited-red map to failing');
   assert.match(slice, /`pending` → pending \(`pending\.length`\)/, 'pending maps to pending');
   assert.match(slice, /`green`\/`no-ci` → passing \(0 failing, 0 pending\)/, 'green/no-ci map to passing');
-  assert.match(slice, /`read-failed`\/`gh-absent` → `CI unavailable`/, 'read-failed/gh-absent map to CI unavailable');
+  assert.match(slice, /`read-failed`\/`read-refused`\/`gh-absent` → `CI unavailable`/, 'read-failed/read-refused/gh-absent map to CI unavailable');
 }
 
 test('AC1.1: pr-scan current-pr item 3 reads CI through pr-checks.js --pr and maps its states', () => {
@@ -165,6 +169,10 @@ test('AC1.1: pr-scan current-pr item 3 reads CI through pr-checks.js --pr and ma
   const doctored = slice.replace('`pending` → pending (`pending.length`)', '`pending` → passing (`pending.length`)');
   assert.notStrictEqual(doctored, slice, 'the doctoring changed the item');
   assert.throws(() => assertPrScanCiPairings(doctored), /pending/, 'a pending -> passing mapping is rejected');
+  // Negative control: a read-refused row that drops out of the mapping is rejected.
+  const unrefused = slice.replace('`read-failed`/`read-refused`/`gh-absent` → `CI unavailable`', '`read-failed`/`gh-absent` → `CI unavailable`');
+  assert.notStrictEqual(unrefused, slice, 'the doctoring changed the item');
+  assert.throws(() => assertPrScanCiPairings(unrefused), /map to CI unavailable/, 'a read-refused row missing from the mapping is rejected');
 });
 
 function repoWideItem1Slice() {
