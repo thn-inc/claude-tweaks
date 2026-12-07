@@ -569,10 +569,12 @@ test('AC11.1: a change note over the limit on a held question is refused in one 
 
 // ---- #6809: run-again on a question that does not take it, and a word carry does not carry out ----
 
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+
 test('AC19.1 AC19.2: a question posted before run-again existed refuses /answer run-again and carries nothing out', async (t) => {
   const w = await held(t);
   const cp = w.cp();
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, question: { ...cp.question, offers: ['change', 'stop'] } }));
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { question: { ...cp.question, offers: ['change', 'stop'] } }), w.ctx().now);
   const pushes = w.pushes.length;
   comment(w, '/answer run-again');
   const r = await go(w);
@@ -585,7 +587,7 @@ test('AC19.1 AC19.2: a question posted before run-again existed refuses /answer 
 test('a word in a question\'s offers that carry does not carry out is refused, never merged', async (t) => {
   const w = await held(t);
   const cp = w.cp();
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, question: { ...cp.question, offers: ['accept', 'change', 'stop'] } }));
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { question: { ...cp.question, offers: ['accept', 'change', 'stop'] } }), w.ctx().now);
   const id = comment(w, '/answer accept');
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);

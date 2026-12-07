@@ -350,8 +350,12 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
 // and no trip (never tripBack: roundTrips, visit and ends stay). In order, as carryMerge: the branch's head checked (at CI the
 // pull request closed once it is known to be the engine's), the update pushed, the reply, then one move. A conflict with
 // main is refused, not tripped: the question promised no worker and no trip, so change or stop is still to be answered.
+// At CI the move clears the pull request and sets `last` at review · read, so the next pass opens a new one whose run is read.
+// When main had not moved the new pull request's commit is the old one's: the ids of that commit's runs are recorded first
+// (`ciSeen`, a read that fails before the reply), and the CI step never reads them. A no-ci-run hold's repository wait is
+// ended before the reply and the move: a kill after it carries the answer out again (an unreplied answer, or interruptedCarry).
 function carryRunAgain(s, cp, { id, self, where, replied, refuse }) {
-  const { state, start, workspace } = lazy();
+  const { state, start, workspace, checkpoint, shapes } = lazy();
   const atCi = where.station === 'merge';
   const r = start.bringUpToDate(s, cp, atCi ? { beforeMerge: () => state.closePullIfOpen(s, cp.pr, where) } : {});
   const notCarried = (why, said) => {
@@ -367,9 +371,24 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse }) {
     return notCarried('main conflicts with the branch, so the step cannot run again on it; answer change to have a build settle the conflict', `main conflicts with the branch ${cp.branch}`);
   }
   if (r.state === 'push-refused') return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
-  if (atCi) throw new Error('run-again at CI');
-  // At Test: `last` stays at build · commit, so Test runs next; baseRed is cleared, or that Test would bring main in first.
   const merged = r.state === 'merged';
+  if (atCi) {
+    let ciSeen = null;
+    if (!merged) {
+      const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
+      ciSeen = { commit: cp.commit, runs: pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit }).map((run) => run.id) };
+    }
+    if (cp.question.kind === 'no-ci-run') state.endWaits(s, 'repo');
+    replied();
+    state.mv(s, {
+      lastAnswer: id, held: null, question: null, updating: null, pr: null, ciOnMain: null, ciSeen,
+      ...(merged ? { commit: r.commit, base: r.base, pushed: true } : {}),
+      last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 },
+    }, decidedEvent(where, 'run-again'));
+    s.say(s.scrub(`answer carried out: run-again; CI runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
+    return null;
+  }
+  // At Test: `last` stays at build · commit, so Test runs next; baseRed is cleared, or that Test would bring main in first.
   replied();
   state.mv(s, {
     lastAnswer: id, held: null, question: null, updating: null, baseRed: null,
@@ -460,7 +479,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   // a word of WORDS this path does not carry out (accept and take-out are Accept's): refused, never merged; the question stays open
   refuse(REPLY.notCarried(`a held question does not carry out ${parsed.word}`, takesLine(offers)));
   state.put(s, { lastAnswer: c.id });
-  s.say(`the ${parsed.word} answer is not carried out: a held question does not carry it out`);
+  s.say(s.scrub(`the ${parsed.word} answer is not carried out: a held question does not carry it out`));
   return null;
 }
 

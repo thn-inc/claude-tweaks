@@ -458,7 +458,8 @@ test('AC12.1: a kill after the run-again reply and before its move carries it ou
   const r = await goTest(w);
   assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
   assert.deepStrictEqual(replies(w), ['Carried out: /answer run-again.']);
-  assert.ok(itemPushes(w, branch).length - pushes <= 1, 'at most one push');
+  assert.strictEqual(itemPushes(w, branch).length - pushes, 1, 'one push');
+  assert.strictEqual(w.cp().commit, w.remoteBranch(branch));
   assert.strictEqual(decided(w).length, 1);
   assert.strictEqual(w.cp().roundTrips, 2);
 });

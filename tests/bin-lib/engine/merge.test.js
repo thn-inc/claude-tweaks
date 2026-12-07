@@ -1573,23 +1573,26 @@ test('AC17.1: a red run that ciSeen names for this commit is left out: the step 
   assert.strictEqual(kinds(w, 'held').length, 0);
 });
 
+// The run ciSeen names has the higher id: without the filter the step would read it, as the newest.
 test('AC17.2: a green run ciSeen does not name is read, and the step goes on to facts', async (t) => {
   const w = await opened(t);
-  ciRun(w, { conclusion: 'failure' });
-  seenRuns(w, w.cp().commit, [RUN]);
-  secondRun(w, 'success');
-  await go(w);
+  ciRun(w, { conclusion: 'success' });
+  secondRun(w, 'failure');
+  seenRuns(w, w.cp().commit, [RUN + 1]);
+  // stopped before facts, which reads the newest run of the commit itself
+  const r = await go(w, { deps: { beforeStep: (s, cp) => (merge.phaseOfMerge(cp) === 'facts' ? { end: 'at-facts', reason: null } : null) } });
+  assert.strictEqual(r.end, 'at-facts', JSON.stringify(r));
   assert.strictEqual(kinds(w, 'sent-back').length, 0);
-  assert.notStrictEqual(last(w), 'merge · open');
-  assert.strictEqual(last(w), 'merge · clean-up');
+  assert.strictEqual(last(w), 'merge · ci');
+  assert.ok(w.lines.some((l) => l.includes(`run ${RUN} green`)), w.lines.join(' | '));
 });
 
 test('AC17.3: a red run ciSeen does not name, at two trips back, is held third-trip-back', async (t) => {
   const w = await opened(t);
   checkpoint.writeCheckpoint(w.itemDir, { ...w.cp(), roundTrips: 2 }, w.ctx().now);
   ciRun(w, { conclusion: 'failure' });
-  seenRuns(w, w.cp().commit, [RUN]);
-  secondRun(w, 'failure');
+  secondRun(w, 'success');
+  seenRuns(w, w.cp().commit, [RUN + 1]);
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
 });
@@ -1602,3 +1605,4 @@ test('AC17.4: ciSeen for a different commit leaves nothing out: the red run take
   await go(w);
   assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['ci-red']);
 });
+

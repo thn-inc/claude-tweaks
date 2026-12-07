@@ -189,6 +189,12 @@ test('the period ends at the 21st loop item', () => {
   assert.strictEqual(f.period.end, iso(T0 + 20 * MIN));
 });
 
+test('AC18.1: a held item whose hold a run-again decided is not held now', () => {
+  const list = [planned(1, 0), ev('held', { item: 1, station: 'merge', step: 'ci', at: iso(T0 + MIN) }), ev('decided', { item: 1, station: 'merge', step: 'ci', decision: 'run-again', at: iso(T0 + 2 * MIN) })];
+  assert.strictEqual(facts(list).items.get('o/r#1').heldNow, false);
+  assert.strictEqual(facts(list.slice(0, 2)).items.get('o/r#1').heldNow, true);
+});
+
 test('the period ends at 28 days', () => {
   const f = facts([planned(1, 0), planned(2, 29 * 24 * 60)]);
   assert.strictEqual(f.period.end, iso(T0 + report.PERIOD_DAYS * report.DAY_MS));
