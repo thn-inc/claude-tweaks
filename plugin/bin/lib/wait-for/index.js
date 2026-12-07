@@ -37,6 +37,8 @@
 
 const { randomBytes } = require('crypto');
 const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE, deadlineClosedWindows } = require('./marker');
+const { NO_CHECKS_SECONDS, prVerdict, nextPollMs, ciLine } = require('./ci-endings');
+const { REFUSED_CODE } = require('../gh-cache/conditional-get');
 
 const DEFAULT_MAX_SECONDS = 100;
 const MAX_SECONDS_CAP = 150;
@@ -170,31 +172,59 @@ const pid = {
   },
 };
 
-// Why a runner answer is not a usable read, or null. A `pr-checks.js --pr` envelope of
-// read-failed, gh-absent or no-pr is a failed read, not a change (the spec's "2 ... a
-// source that cannot be read").
-const FAILED_PR_STATES = new Set(['read-failed', 'gh-absent', 'no-pr']);
-function readProblem(opts, read) {
+// A runner answer's shape problem, or null. A `--pr` envelope's state is judged by prVerdict.
+function shapeProblem(opts, read) {
   if (read === null || typeof read !== 'object' || Array.isArray(read)) return 'the CI read returned no object';
   if (opts.pr !== undefined) {
     if (typeof read.state !== 'string') return 'the PR checks read has no state';
-    if (FAILED_PR_STATES.has(read.state)) return `the PR checks read is ${read.state}${typeof read.reason === 'string' ? `: ${read.reason}` : ''}`;
   } else if (typeof read.status !== 'string') {
     return 'the workflow run read has no status';
   }
   return null;
 }
 
+// One CI read, judged: { read, problem, refusal } with at most one of problem and refusal set.
+// A refusal (the read gate said no: a --run runner throws REFUSED_CODE, a --pr envelope is
+// read-refused) is not a failed read: the wait ends budget-low on it.
+function readCi({ opts, deps, timeoutMs }, query) {
+  let read;
+  try {
+    read = deps.runner(query, { cwd: deps.cwd(), env: deps.env, timeoutMs });
+  } catch (err) {
+    if (err && err.code === REFUSED_CODE) return { read: null, refusal: { resetAt: err.resetAt ?? null, reason: err.message } };
+    return { read: null, problem: err && err.message ? err.message : String(err) };
+  }
+  const problem = shapeProblem(opts, read);
+  if (problem || opts.pr === undefined) return { read, problem };
+  const v = prVerdict(read);
+  if (v.kind === 'refused') return { read, refusal: { resetAt: v.resetAt, reason: v.reason } };
+  if (v.kind === 'failed-read') return { read, problem: v.reason };
+  return { read, verdict: v };
+}
+
 const ci = {
   key: (opts) => (opts.pr !== undefined ? `pr:${opts.pr}` : `run:${opts.run}`),
-  poll({ opts, deps, scratch, timeoutMs }) {
-    let read = null;
-    let problem;
-    try {
-      read = deps.runner(opts.pr !== undefined ? { pr: opts.pr } : { run: opts.run }, { cwd: deps.cwd(), env: deps.env, timeoutMs });
-      problem = readProblem(opts, read);
-    } catch (err) {
-      problem = err && err.message ? err.message : String(err);
+  poll(ctx) {
+    const { opts, sessionId, tmpDir, win, deps, scratch } = ctx;
+    const byPr = opts.pr !== undefined;
+    // Only the first read of a call that opened its window asks pr-checks.js to skip its caches.
+    const fresh = byPr && win.opened && scratch.reads === 0;
+    scratch.reads += 1;
+    const { read, problem, refusal, verdict } = readCi(ctx, !byPr ? { run: opts.run } : fresh ? { pr: opts.pr, fresh: true } : { pr: opts.pr });
+    if (refusal) {
+      return {
+        changed: false,
+        state: 'read-refused',
+        extra: {
+          readFailures: scratch.readFailures,
+          ...(byPr ? {} : { conclusion: scratch.good ? scratch.good.conclusion ?? null : null }),
+          ending: 'budget-low',
+          line: ciLine('budget-low', { resetAt: refusal.resetAt, reason: refusal.reason }),
+          resetAt: refusal.resetAt,
+          ...(byPr ? { source: (read && read.source) ?? null } : {}),
+        },
+        end: { exit: 3, bound: 'budget' },
+      };
     }
     if (problem) {
       if (!scratch.good) throw new Error(`CI read failed: ${problem}`);
@@ -203,31 +233,48 @@ const ci = {
       scratch.good = read;
     }
     const last = scratch.good;
-    const byRun = opts.pr === undefined;
-    const state = byRun ? last.status : last.state;
-    return {
-      changed: byRun ? state === 'completed' : state !== 'pending',
-      state,
-      extra: { readFailures: scratch.readFailures, ...(byRun ? { conclusion: last.conclusion ?? null } : {}) },
-    };
+    if (!byPr) {
+      return { changed: last.status === 'completed', state: last.status, extra: { readFailures: scratch.readFailures, conclusion: last.conclusion ?? null } };
+    }
+    const nowMs = deps.now();
+    if (!problem && win.firstReadAt === null) {
+      win.firstReadAt = Math.floor(nowMs / 1000);
+      appendWait(sessionId, { kind: 'first-read', window: win.window, at: win.firstReadAt }, { tmpDir });
+    }
+    const v = problem ? prVerdict(last) : verdict;
+    const extra = { readFailures: scratch.readFailures, source: last.source ?? null };
+    let ending = null;
+    if (v.kind === 'end') ending = v.ending;
+    else if (v.noChecks && Math.floor(nowMs / 1000) >= win.firstReadAt + NO_CHECKS_SECONDS) ending = 'no-checks';
+    if (ending) {
+      return { changed: true, state: last.state, extra: { ...extra, ending, line: ciLine(ending, { envelope: last, nowMs }) }, end: { exit: 0 } };
+    }
+    // A failed read is paced as a GitHub read: 60 s.
+    return { changed: false, state: last.state, extra, nextMs: nextPollMs(problem ? null : read) };
   },
 };
 
 const TARGETS = { agents, pid, ci };
 
-// The open window this call joins, or a new one it appends. -> the open record.
+// The open window this call joins, or a new one it appends.
+// -> { ...the open record, opened: this call appended it, firstReadAt: the window's first-read `at` or null }.
 function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
   const waits = readWaits(sessionId, { tmpDir });
   const opens = new Map();
   const closed = new Set();
+  const firstReads = new Map();
   for (const w of waits) {
     if (w.kind === 'open') opens.set(w.window, w);
     else if (w.kind === 'close') closed.add(w.window);
+    else if (w.kind === 'first-read' && !firstReads.has(w.window)) firstReads.set(w.window, w.at);
   }
   const joinable = [...opens.values()]
     .filter((w) => !closed.has(w.window) && w.target === opts.target)
     .filter((w) => (opts.target === 'agents' ? opts.ids.every((id) => w.ids.includes(id)) : w.key === key));
-  if (joinable.length) return joinable[joinable.length - 1];
+  if (joinable.length) {
+    const open = joinable[joinable.length - 1];
+    return { ...open, opened: false, firstReadAt: firstReads.get(open.window) ?? null };
+  }
 
   const deadlineClosed = deadlineClosedWindows(waits, { target: opts.target, key });
   const openedAt = Math.floor(start / 1000);
@@ -242,7 +289,7 @@ function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
     n: 1 + deadlineClosed.length,
   };
   appendWait(sessionId, record, { tmpDir });
-  return record;
+  return { ...record, opened: true, firstReadAt: null };
 }
 
 function usageError(deps, reason) {
@@ -274,7 +321,7 @@ async function run(argv, deps) {
     const monoStart = deps.monotonicNow();
     const callEnd = monoStart + opts.maxSeconds * 1000;
     const deadlineMs = win.deadline * 1000;
-    const ctx = { opts, sessionId, tmpDir, window: win.window, deps, scratch: { good: null, readFailures: 0 } };
+    const ctx = { opts, sessionId, tmpDir, window: win.window, win, deps, scratch: { good: null, readFailures: 0, reads: 0 } };
     const print = (res, bound) => {
       const out = {
         target: opts.target,
@@ -294,6 +341,10 @@ async function run(argv, deps) {
       // Whole ms: performance.now() is fractional and a child-process timeout must be an integer.
       ctx.timeoutMs = Math.max(POLL_GRACE_MS, Math.floor(Math.min(callEnd - deps.monotonicNow(), deadlineMs - deps.now()) + POLL_GRACE_MS));
       const res = await target.poll(ctx);
+      if (res.end) {
+        print(res, res.end.bound);
+        return res.end.exit;
+      }
       if (res.changed) {
         print(res);
         return 0;
@@ -309,7 +360,7 @@ async function run(argv, deps) {
         print(res, 'call');
         return 3;
       }
-      await deps.sleep(Math.min(POLL_MS[opts.target], deadlineMs - t, callEnd - m));
+      await deps.sleep(Math.min(res.nextMs ?? POLL_MS[opts.target], deadlineMs - t, callEnd - m));
     }
   } catch (err) {
     deps.stderr(`wait-for.js: ${err && err.message ? err.message : err}\n`);

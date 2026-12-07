@@ -58,7 +58,7 @@ function getterFor(cwd, env) {
 // `now` and `sleepSync` are injectable for tests (default: the monotonic clock and a real blocking sleep).
 function runner(query, { cwd, env, timeoutMs, ghCache, now = () => performance.now(), sleepSync = defaultSleepSync }) {
   if (query.pr !== undefined) {
-    return JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'pr-checks.js'), '--pr', String(query.pr)], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, windowsHide: true }));
+    return JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'pr-checks.js'), '--pr', String(query.pr), ...(query.fresh === true ? ['--fresh'] : [])], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, windowsHide: true }));
   }
   Object.assign(readClock, { deadline: now() + timeoutMs, now, sleepSync });
   const run = (args) => {

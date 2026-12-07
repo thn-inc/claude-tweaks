@@ -20,6 +20,11 @@ function list(v) {
   return Array.isArray(v) ? v : [];
 }
 
+// pr-checks.js names a failing check as { name, url, inherited? }; a bare string is its name too.
+function checkName(f) {
+  return f && typeof f === 'object' ? f.name : f;
+}
+
 function isNoChecks(e) {
   if (!e) return false;
   if (e.state === 'no-ci') return true;
@@ -84,7 +89,7 @@ function ciLine(ending, { envelope, nowMs, resetAt, reason } = {}) {
     case 'finished':
       return `CI finished for ${sha}: all ${c && Number.isFinite(c.total) ? `${c.total} ` : ''}checks passed · ${src} · ${MERGE_TAIL}`;
     case 'failed':
-      return `CI failed for ${sha}: ${list(e.failing).join(', ')} failed, ${runningCount(e)} still running · ${src} · ${MERGE_TAIL}`;
+      return `CI failed for ${sha}: ${list(e.failing).map(checkName).join(', ')} failed, ${runningCount(e)} still running · ${src} · ${MERGE_TAIL}`;
     case 'no-checks':
       return `No checks for ${sha}: nothing ran for this commit within ${NO_CHECKS_SECONDS} s · ${src} · stop waiting`;
     case 'budget-low':

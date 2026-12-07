@@ -8,6 +8,7 @@
 //       {"kind":"open","window","target","key","openedAt","deadline","n"[,"ids"]}
 //       {"kind":"close","window","reason":"deadline"|"done"}
 //       {"kind":"delivered","agentId","stop","claim"}   claim: the appending call's random token
+//       {"kind":"first-read","window","at"}   at: epoch seconds of a ci --pr window's first good read
 //
 // Lines are appended and never rewritten. Nothing deletes either file — the OS
 // clears its temp directory. The stop line's field meanings are a contract
@@ -171,6 +172,8 @@ function validWait(v) {
       return isStr(v.window) && (v.reason === 'deadline' || v.reason === 'done');
     case 'delivered':
       return isNonEmptyStr(v.agentId) && Number.isInteger(v.stop) && v.stop >= 0;
+    case 'first-read':
+      return isStr(v.window) && Number.isInteger(v.at);
     default:
       return false;
   }
