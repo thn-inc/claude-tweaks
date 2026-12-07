@@ -11,8 +11,8 @@
 const events = require('./events');
 const files = require('./files');
 
-// Empty until a rule is added here with its name; word.test.js pins the names.
-const KNOWS = Object.freeze([]);
+// What this engine knows, each with its name (and a rule where it has one); word.test.js pins the names.
+const KNOWS = Object.freeze([Object.freeze({ name: 'answers-while-working' })]);
 const WORD_EVERY_MS = 60000;
 
 function sayWord({ dir, now, account, first = false, knows = KNOWS, version = files.engineVersion() }) {

@@ -15,6 +15,8 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const pauseModule = require(path.join(LIB, 'engine', 'pause'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG } = require('./engine-world');
 const { asked } = require('./accept-fixture');
+const { KNOWS } = require(path.join(LIB, 'engine', 'word'));
+const { ANSWER_READ_MS } = require(path.join(LIB, 'engine', 'answer-read'));
 
 const GH_CAP = 4000;
 const WHEN = '2026-12-16T10:00:00Z';
@@ -550,4 +552,74 @@ test("the main flow's own gate rules the read's turn too: with the loop's halt u
   } finally { a.release(); }
   await within(main);
   assert.strictEqual(eventsOf(w, B, 'decided').length, 0);
+});
+
+// The word during the half-minute read (#6806 with #6807): the interval the read's timer is given is caught, so a test drives its ticks
+// by the world's clock instead of waiting thirty real seconds.
+function catchTicks(t, ms) {
+  const caught = [];
+  const { setInterval: setIt } = globalThis;
+  globalThis.setInterval = (fn, delay, ...rest) => {
+    if (delay === ms) caught.push(fn);
+    return setIt(delay === ms ? () => {} : fn, delay, ...rest);
+  };
+  t.after(() => { globalThis.setInterval = setIt; });
+  return caught;
+}
+const wordsOf = (w) => w.events().filter((e) => e.kind === 'word');
+async function ticksDuringA(t, argv, wordsAt) {
+  const w = await twoItems(t);
+  const caught = catchTicks(t, ANSWER_READ_MS);
+  const a = holdA(w);
+  const readsToken = (o) => /head -c 1|find-generic-password/.test(o.command);
+  const c = cliDeps(w, {
+    installedVersion: () => '6.182.0',
+    runTestCommand: async (o) => (readsToken(o) ? { outcome: 'failed', reason: null, code: 44, signal: null, output: 'Operation not permitted', cut: false, detail: null } : w.testRunner(o)),
+    sleep: async () => { c.state.handler('SIGINT'); },
+  });
+  if (argv[0] === 'run') w.permissions['engine-bot'] = 'write';
+  if (argv[0] === 'run') paths.addRepository(w.dir, SLUG);
+  const run = engine.run(argv, c.deps);
+  await within(a.started);
+  await until("the read's timer", () => caught.length === 1);
+  const before = wordsOf(w).length;
+  // a worker turn of A lasting 150 s: five ticks, each thirty seconds on
+  for (let i = 0; i < 5; i++) { w.tick(ANSWER_READ_MS); caught[0](); await sleep(20); }
+  const during = wordsOf(w).length - before;
+  a.release();
+  await within(run);
+  return { during, words: wordsOf(w) };
+}
+
+test("AC19.1: under engine run, a worker turn of A lasting 150 s with the default read period leaves at least two word events, and KNOWS holds answers-while-working", async (t) => {
+  assert.deepStrictEqual(KNOWS, [{ name: 'answers-while-working' }]);
+  const { during, words } = await ticksDuringA(t, ['run']);
+  assert.ok(during >= 2, `word events written by the ticks: ${during}`);
+  assert.ok(words.every((e) => e.version === require(path.join(LIB, 'engine', 'files')).engineVersion() && JSON.stringify(e.knows) === JSON.stringify(KNOWS)));
+});
+
+test('AC19.2: under engine once, no tick says the word', async (t) => {
+  const { during, words } = await ticksDuringA(t, ['once', `#${A}`]);
+  assert.strictEqual(during, 0);
+  assert.strictEqual(words.length, 0);
+});
+
+test("AC19.1: a throw from the word stops neither the read nor the main flow", async (t) => {
+  const w = await twoItems(t);
+  const caught = catchTicks(t, ANSWER_READ_MS);
+  const a = holdA(w);
+  const wordModule = require(path.join(LIB, 'engine', 'word'));
+  const real = wordModule.sayWord;
+  t.after(() => { wordModule.sayWord = real; });
+  wordModule.sayWord = () => { throw new Error('boom'); };
+  const c = cliDeps(w);
+  const loop = { may: () => true, cooling: () => false, quiet: () => false, halt: () => false, ended() {}, pick: () => null };
+  const main = engine.engineMain({ deps: c.deps, out: (l) => c.out.push(l), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [A], boot: null, said: true, loop });
+  await within(a.started);
+  await until("the read's timer", () => caught.length === 1);
+  comment(w, '/answer merge');
+  caught[0]();
+  await until("B's decided merge", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'merge'));
+  a.release();
+  await within(main);
 });

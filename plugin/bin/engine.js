@@ -64,6 +64,7 @@ const checkModule = require('./lib/engine/check');
 const loopModule = require('./lib/engine/loop');
 const periodModule = require('./lib/engine/period');
 const answerRead = require('./lib/engine/answer-read');
+const word = require('./lib/engine/word');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -423,7 +424,13 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     }
     return null;
   };
-  const readTimer = setInterval(read.tick, deps.answerReadMs || answerRead.ANSWER_READ_MS);
+  // Under `engine run` each tick first says the engine's word (#6807), whether or not a read starts, so a long worker turn still
+  // shows a live engine; a throw from it stops neither the read nor the main flow. `engine once` says none.
+  const tick = () => {
+    if (loop) { try { word.sayWord({ dir, now: deps.now, account: account.name, first: false }); } catch { /* the word is said again next tick */ } }
+    read.tick();
+  };
+  const readTimer = setInterval(tick, deps.answerReadMs || answerRead.ANSWER_READ_MS);
   readTimer.unref();
   // every return: the timer ends, the read in flight returns and its results are booked
   const finish = async (end = {}) => {
