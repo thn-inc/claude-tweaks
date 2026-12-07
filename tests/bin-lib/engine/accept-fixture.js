@@ -130,8 +130,39 @@ function watchCp(t, w) {
 // The snapshots where `pred(cp)` turned true: the writes that made it so.
 const turned = (snaps, pred) => snaps.filter((x, i) => pred(x.cp) && (i === 0 || !pred(snaps[i - 1].cp)));
 
+// The four notes the note limit (#6808) is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and
+// the same two with astral characters (a smile is two units) so a count of characters instead of units would fail.
+const { NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
+const LIMIT_NOTES = {
+  atLimit: 'a'.repeat(NOTE_MAX),
+  astralAtLimit: '\u{1F600}'.repeat(NOTE_MAX / 2),
+  overLimit: 'a'.repeat(NOTE_MAX + 1),
+  astralOverLimit: 'a'.repeat(NOTE_MAX - 1) + '\u{1F600}',
+};
+const NOTE_REFUSAL = `Your note is ${(NOTE_MAX + 1).toLocaleString('en-US')} characters; a worker is handed at most ${NOTE_MAX.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`;
+
+// Shared by accept.test.js and accept-window.test.js.
+const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
+// what a pass that ends with the item accepted returns
+const ACCEPTED_END = Object.freeze({ end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+const AFTER = '2026-12-17T10:00:00Z';
+const sentBacks = (w) => w.events().filter((e) => e.kind === 'sent-back');
+// A GitHub whose api throws once, right after the first write `when` matches has gone through: a kill there.
+function killedAfter(w, when) {
+  const state = { kills: 0 };
+  const api = (args, call) => {
+    const before = w.writes.length;
+    const r = w.github.api(args, call);
+    if (state.kills === 0 && w.writes.slice(before).some(when)) { state.kills++; throw new Error('killed here'); }
+    return r;
+  };
+  return { github: { ...w.github, api }, state };
+}
+const isReplyPost = (text) => (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && String(x.fields.body || '').startsWith(text);
+
 module.exports = {
-  accepted, untilOf, watchCp, turned,
+  questions, ACCEPTED_END, AFTER, sentBacks, killedAfter, isReplyPost,
+  accepted, untilOf, watchCp, turned, LIMIT_NOTES, NOTE_REFUSAL,
   edit, atAccept, writeCp, run, answer, toAccept, asked,
   PR, MARK, helds, decideds, replies, SUPERSEDED, toBuild, runOn, isClaimWrite, isReopen, isRevertDelete,
   runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt,

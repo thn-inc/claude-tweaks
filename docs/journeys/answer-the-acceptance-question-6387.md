@@ -1,6 +1,7 @@
 ---
 files:
   - plugin/bin/lib/engine/accept.js
+  - plugin/bin/lib/engine/question.js
   - plugin/bin/lib/engine/take-out.js
   - plugin/bin/lib/engine/answers.js
   - plugin/bin/lib/engine/merge.js
@@ -28,11 +29,12 @@ files:
 ## Steps
 
 ### 1. Read the acceptance question
-- **URL:** the closed issue. The engine's comment starts `Built by the engine and already on main: pull request #{n}, merged as {sha7}` with the diff link, then the route line, what changed, what was decided, the review's notes and outside defects, the guarded files touched, and the three answers.
+- **URL:** the closed issue. The engine's comment starts `Built by the engine and already on main: pull request #{n}, merged as {sha7}` with the diff link, then the route line, what changed, what was decided, the review's notes and outside defects, the guarded files touched, then four lines — `Needs reading: yes (…)` or `Needs reading: no (…)`, `The usual answer: accept.` or `No usual answer: {why}.`, `It came to you because {reason}.`, and `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.` — and the three answers.
 - **Action:** read it. When the reviewer read either of its first two readings as yes, that reading is the first line, marked `That is a model's reading and not a check.`
 - **Should feel:** like a closing summary you can judge in a minute — the pull request, the merge commit and the diff are one click away, and nothing needs to be done today.
 - **Should understand:**
   - The change is already on main; this question decides whether it stays.
+  - `Needs reading: no` appears only when review left no note, the reviewer's verdict is "nothing sensitive", no guarded file or screen path was touched (or you answered its merge yourself), the item was not changed after its merge, and no deputy answered a hold of it. Any fact the engine cannot read (a merge made by hand, a checkpoint from before this release, an unreadable history) marks it `Needs reading: yes` with that reason, and then there is no usual answer. The same facts reach the hub as the `question` block on the `held` event, so the board shows the same mark and answers.
   - Nothing is accepted by silence: the item waits as `accept:pending` for as long as it takes, and `engine status` lists it under waiting for you with its age.
   - The answer is carried out when the engine next runs on the machine, and it replies when it has. When several answers wait by then, the newest is carried out and each older one is told `A later /answer to this question replaced this one; this /answer was not carried out.`
   - The one exception to newest-wins: an `accept` or `change` whose reply (`Accepted. #N is done.` or `Carried out: /answer change.`) was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told `This question was already answered; this /answer was not carried out.` If that re-run is refused, the refusal is posted as a second reply on the same answer, so the thread never ends on a reply saying it was carried out.
@@ -40,6 +42,7 @@ files:
   - A question on an issue whose merge did not happen.
   - A second acceptance question for the same merge.
   - A model's reading presented as a check.
+  - `Needs reading: no` on an item merged by hand, or with a note left open.
   - An older `/answer` carried out ahead of a newer one that waited in the same read.
   - An answer whose re-run after a restart was refused, with `Accepted` or `Carried out` still its last reply.
 
@@ -90,7 +93,7 @@ files:
   - A second revert pull request, merge or reopen after a restart.
 
 ### 5. Answer the second question when a take-out cannot land
-- **URL:** the issue. The engine's second question starts `The merge of #N can no longer be taken out cleanly: …` (naming the merges that changed the same lines), or `The merge of #N cannot be taken out: main no longer carries this change, so a revert would change nothing.`, or says why the revert did not land (a red CI run, no run within ten minutes, GitHub refusing the merge, the revert pull request closed without a merge).
+- **URL:** the issue. The engine's second question starts `The merge of #N can no longer be taken out cleanly: …` (naming the merges that changed the same lines), or `The merge of #N cannot be taken out: main no longer carries this change, so a revert would change nothing.`, or says why the revert did not land (a red CI run, no run within ten minutes, GitHub refusing the merge, the revert pull request closed without a merge). Under that first line it says `Needs reading: yes (not the acceptance question)` and the 2,000-character note limit, then the two answers.
 - **Action:** the **maintainer** answers `/answer change <note>` (have a build undo it) or `/answer accept` (leave it in).
 - **Should feel:** informed — the engine says what stopped it and leaves the choice to you.
 - **Should understand:**
@@ -122,4 +125,5 @@ files:
 - Updated at wrap-up of #6575 (run `2026-12-04T170442-spec-6575`): step 3 says a note that is only the question's own description, or the `<note>` placeholder, is refused.
 - Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): the newest of several waiting answers is carried out and each older one is told a later answer replaced it (step 1).
 - Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 1 names the one exception, an answer whose reply a kill cut off before its move, and the refusal reply its re-run can draw; `files:` names `accept-take-out.test.js`, where that build moved the take-out tests out of `accept.test.js`.
+- Updated during the build of #6808 (run `2026-12-07T153958-spec-6808`): the acceptance question says whether it needs reading, its usual answer, why it came to you and the note limit (step 1); the second question says it needs reading and the note limit (step 5); `files:` names `question.js`.
 - Updated during the build of #6810 (run `2026-12-07T160925-spec-6810`): an accept opens a 7-day window for one change or a take-out (step 6, step 2), and an item gets one change after its merge (step 3).
