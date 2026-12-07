@@ -137,7 +137,7 @@ worktree path — the same join `bin/lib/hooks/context.js`'s `findRunByWorktreeP
 in-process. A match whose `run-state.json` carries a `pr` object overrides the table above:
 
 ```bash
-gh pr view {pr-number} --repo {owner}/{repo} --json state,isDraft
+node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" pr {pr-number} --repo {owner}/{repo} --json state,isDraft
 ```
 
 | PR state | Row |
@@ -229,7 +229,7 @@ reader (`issue-claims-backstops.md`'s Batched read section), never to check only
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/list-claims.js"
-# for each claims/issue-<n>.json: gh issue view <n> --json state -q .state, then
+# for each claims/issue-<n>.json: node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue <n> --raw state, then
 # "The lock" steps 1-2 against claims/issue-<n>.json to get CLASSIFY_INPUT, then classify.
 ```
 

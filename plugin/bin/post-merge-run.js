@@ -5,9 +5,9 @@
 // check, claim, Step 4.0 then 4.0b, marker last) for one dir the caller names --
 // an `archive/{run-id}` dir included. wrap-up/merge-mode.md's Already merged
 // section calls this when its Preconditions'
-// `gh pr view --json state` finds the PR MERGED (an armed auto-merge, a merge
-// queue, a human merged it); the marker and the claim keep it and the
-// reconciler from running the steps twice.
+// `gh-read.js pr {pr} --json state --fresh` read finds the PR MERGED (an armed
+// auto-merge, a merge queue, a human merged it); the marker and the claim keep
+// it and the reconciler from running the steps twice.
 //
 //   node bin/post-merge-run.js --run <run-dir> [--help]
 //

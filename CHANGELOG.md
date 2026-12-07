@@ -53,6 +53,34 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.192.0](https://github.com/thn-inc/claude-tweaks/compare/v6.191.0...v6.192.0) (2026-12-07)
+
+
+### Features
+
+* verify.js CI source: a draft PR reads as a missing or… ([#5173](https://github.com/thn-inc/claude-tweaks/issues/5173)) ([610323a](https://github.com/thn-inc/claude-tweaks/commit/610323a99bc7bdfe97634a55e7afe2974fc5a75d))
+
+
+### Bug Fixes
+
+* pr-checks.js: reports pending from a cancelled draft-PR… ([#6659](https://github.com/thn-inc/claude-tweaks/issues/6659)) ([4edcc26](https://github.com/thn-inc/claude-tweaks/commit/4edcc26590b5541a063cb663d7085db431b90697))
+
+### Highlights
+* Stop reporting a pull request's checks as pending when a cancelled draft-time matrix job, listed under its unexpanded name, was superseded by the ready run's passing jobs.
+* Take a CI verdict for a pull request that sat in draft: a skipped job no longer hides a finished run at the same commit, the reason names the draft or the cancelled run, and the opt-in `"draftPr": "mark-ready"` marks the pull request ready, or re-runs its cancelled ready run, to get that verdict.
+
+## [6.191.0](https://github.com/thn-inc/claude-tweaks/compare/v6.190.0...v6.191.0) (2026-12-06)
+
+
+### Features
+
+* design-wrapper review: the decisions layer has no scope… ([#6749](https://github.com/thn-inc/claude-tweaks/issues/6749)) ([e71f848](https://github.com/thn-inc/claude-tweaks/commit/e71f8485fc0baad02ff968b9bd4818253b7c6b91)), closes [#6397](https://github.com/thn-inc/claude-tweaks/issues/6397) [#5895](https://github.com/thn-inc/claude-tweaks/issues/5895)
+* Read path and hook ask the agent ([#6727](https://github.com/thn-inc/claude-tweaks/issues/6727)) ([3aceb36](https://github.com/thn-inc/claude-tweaks/commit/3aceb365b21441feefa55aac09c16a6f3b940960))
+
+### Highlights
+* Added a gate on GitHub reads: scripted reads and `gh` reads typed by hand now ask the machine's agent first, and read GitHub directly when no agent answers.
+* Let design review read a large or split design-decisions layer: scoped decision files, read-budget excerpts for critics, a project-chosen remedy route, and a "no record needed" resolution.
+
 ## [6.190.0](https://github.com/thn-inc/claude-tweaks/compare/v6.189.0...v6.190.0) (2026-12-06)
 
 
