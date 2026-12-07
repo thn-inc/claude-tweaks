@@ -14,6 +14,8 @@
 
 **Execution:** per-task (tasks share `answers.js`, `holds.js`, `merge.js`; no batching).
 
+**Line numbers** cited below for test files were read before #6808 merged unless a task says otherwise; locate each by its quoted content.
+
 ## Global Constraints
 
 - The answer word is `run-again`, usage `/answer run-again`, no `<note>` (takes no note). It is the first key of `WORDS`; the older keys keep their relative order.
@@ -53,7 +55,7 @@ A gap the spec does not name: `checkpoint.js:38` `ANSWERS = ['merge', 'change', 
 
 - Sole raiser of `third-trip-back`: `grep -rn "third-trip-back" plugin/bin` prints `shapes.js:262` (list of held reasons), `run-item.js:125` (`tripBack`'s hold) and `holds.js:18` (the row). `tripBack` callers (`grep -n "tripBack(" plugin/bin/lib/engine/*.js`): `accept.js:325`, `answers.js:356`, `merge.js:174` (`ci-red`), `merge.js:285` and `:295` (`conflict`), `run-item.js:553` (`convention-not-read`), `:650` (`tests-failed`), `:815` (`finding`). Only `tests-failed` and `ci-red` get `run-again`; the others get the unchanged offers through their own `reason`.
 - Readers of `question.offers`: `holds.js:110` (`ask`), `answers.js:184` and `:326`, `accept.js:289`, `item-state.js:258` (writer), `checkpoint.js:63` (validator). `WORDS` readers outside `answers.js`: `holds.js:86-88` (must change), `accept.js:114` and `take-out.js:57` (read only the `ACCEPT_OFFERS` and `AGAIN_OFFERS` words, which `run-again` is not in: no change). `DESCRIPTIONS`, `interruptedCarry` and `lateAnswers` derive from `WORDS` and need no edit.
-- Tests asserting `['change', 'stop']` offers: `holds.test.js:98-99` and `:248`, `answers.test.js:70-72`, `review.test.js:565` (a `gap` hold, unchanged), `merge.test.js:215` (`no-ci-run`, becomes `['run-again', 'change', 'stop']`), `merge.test.js:1019` (CI third trip, becomes the same), `checkpoint.test.js:123` (an old-shape question, unchanged and still valid).
+- Tests asserting `['change', 'stop']` offers: `holds.test.js:98-99` and `:248`, `answers.test.js:70-72`, `review.test.js:565` (a `gap` hold, unchanged), `merge.test.js:215` (`no-ci-run`, becomes `['run-again', 'change', 'stop']`), `merge.test.js:1072` (CI third trip, becomes the same), `checkpoint.test.js:123` (an old-shape question, unchanged and still valid).
 
 ## File Structure
 
@@ -70,6 +72,7 @@ A gap the spec does not name: `checkpoint.js:38` `ANSWERS = ['merge', 'change', 
 ### Task 1: The word, the offers, the rule and the effect lines
 
 **Role:** integration
+**Review risk:** high
 
 **Built on #6808 (merged, `381accdf14`).** `holds.js` already has `ruleOf(reason, rule)` (a caller's own rule text, else the row's), `effectFor(pr)` (the comment's and the block's effect text per word), `holdBlock`, and `ask` scrubbing a caller's `desc.rule` once so `question.rule` and the comment's rule line are one value. `question.answerRows(offers, effectOf)` lists rows in `WORDS` key order. Extend these; do not add a parallel path.
 
@@ -79,7 +82,7 @@ A gap the spec does not name: `checkpoint.js:38` `ANSWERS = ['merge', 'change', 
 - Modify: `plugin/bin/lib/engine/run-item.js:121-127` (`tripBack`'s hold desc)
 - Modify: `plugin/bin/lib/engine/checkpoint.js:38` (`ANSWERS`, and the `question` validator message)
 - Modify (new tests appended; Step 2 runs this file): `tests/bin-lib/engine/holds.test.js` (new cases; the offers loop: `no-ci-run` now offers `run-again`; the rules table keeps `'third-trip-back': 'stop.'`)
-- Modify (cases appended, run in Step 4): `tests/bin-lib/engine/answers.test.js` (parsing, and the `WORDS` order pin), `tests/bin-lib/engine/checkpoint.test.js`, `tests/bin-lib/engine/run-item-update-from-main.test.js` (the `held` event's `question.rule` and run-again row for `tests-failed`), `tests/bin-lib/engine/merge.test.js` (the same for `ci-red`)
+- Modify (cases appended, run in Step 4): `tests/bin-lib/engine/answers.test.js` (parsing, and the `WORDS` order pin), `tests/bin-lib/engine/checkpoint.test.js`, `tests/bin-lib/engine/run-item-update-from-main.test.js` (the `held` event's `question.rule` and run-again row for `tests-failed`), `tests/bin-lib/engine/merge.test.js` (the same for `ci-red`; and the two stale offer assertions, `:215` for `no-ci-run` and `:1072` for the CI third trip, now expect `['run-again','change','stop']`)
 
 **Interfaces:**
 - Produces: `WORDS['run-again'] = { usage: '/answer run-again', test, ci }` (first key; no `withPr`/`withoutPr`); `holds.RAN_RULE` (string); `holds.ruleFor(reason, cause = null) -> string` (exported); `holds.offersFor(reason, { atFacts = false, cause = null } = {}) -> string[]`; `effectFor(pr, station)`; `questionText({ ..., cause })`; `ask` reads `desc.cause`. `tripBack`'s third-trip hold desc carries `cause: reason`.
@@ -207,15 +210,15 @@ Expected: PASS.
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/answers.js` (`carryRunAgain`'s CI branch from Task 2)
-- Modify (new tests appended; the two stale assertions at `:215` and `:1019` now expect `['run-again','change','stop']`; Step 2 runs this file): `tests/bin-lib/engine/merge.test.js`
+- Modify (new tests appended; Step 2 runs this file; Task 1 already updated the offer assertions at `:215` and `:1072`): `tests/bin-lib/engine/merge.test.js`
 - Modify (the AC18.1 case beside `:190`; run in Step 4): `tests/bin-lib/engine/report.test.js`
 
 **Interfaces:**
 - Consumes: Task 2's `carryRunAgain`; Task 3's `ciSeen`; `pulls.runsFor(s.github, s.slug, { workflow, headSha })` with the card's workflow as `ciStep` reads it (`checkpoint.readAdmit(s.itemDir).projectCard.ci.workflow`); `state.endWaits(s, 'repo')`; `shapes.STEPS.READ`.
 - Produces: the CI move `{ lastAnswer: id, held: null, question: null, updating: null, pr: null, ciOnMain: null, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }` plus the keys named in Step 3.
 
-- [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/merge.test.js` (on its own `opened(t)`, `ciRun`, `comment`, `go`, `questions`, `replies`, `decisions`, `w.pulls`, `w.cp()`, `kinds`), with the two stale assertions there edited in place, and the AC18.1 case in `tests/bin-lib/engine/report.test.js`:
-  - `AC8.1 AC8.2 AC8.3 AC8.4`: `roundTrips: 2`, `ciRun(w, { conclusion: 'failure' })`, `go` gives held `third-trip-back` with offers `['run-again','change','stop']` (also update the assertions at `:1019` and `:215`). `comment(w, '/answer run-again')`, `go(w)`: `w.cp().pr` is null, the old pull request is `closed`; the next `go` opens a pull request with a different number; while only the earlier red run exists for the same commit the step reports `{ end: 'waiting', reason: 'ci' }`, with no `sent-back` and no new held event.
+- [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/merge.test.js` (on its own `opened(t)`, `ciRun`, `comment`, `go`, `questions`, `replies`, `decisions`, `w.pulls`, `w.cp()`, `kinds`), and the AC18.1 case in `tests/bin-lib/engine/report.test.js`:
+  - `AC8.1 AC8.2 AC8.3 AC8.4`: `roundTrips: 2`, `ciRun(w, { conclusion: 'failure' })`, `go` gives held `third-trip-back` with offers `['run-again','change','stop']` (Task 1 already updated the assertions at `:1072` and `:215`). `comment(w, '/answer run-again')`, `go(w)`: `w.cp().pr` is null, the old pull request is `closed`; the next `go` opens a pull request with a different number; while only the earlier red run exists for the same commit the step reports `{ end: 'waiting', reason: 'ci' }`, with no `sent-back` and no new held event.
   - `AC9.1 AC9.2`: the `no-ci-run` hold (as at `:203-214`) answered run-again: the pull request is closed, a new one opens on the next pass, `roundTrips` unchanged, `w.launches` unchanged. Reversed-premise assertion: `readWaiting(w.dir)` has no `repo:acme/widgets` key after the carry.
   - `AC13.1 AC13.2`: the remote branch moved by another hand: the old pull request is still `open`, the `could not be carried out: the branch moved` reply follows, `lastAnswer` moved, hold open.
   - `AC14.1 AC14.2 AC14.3`: main moved and the push refused (the harness's push-refusal switch, as at `run-item-update-from-main.test.js:243`): the result is `waiting` `setup` at `merge · ci`, hold and question stay, the old pull request `closed`, no reply posted; once the push is allowed the next pass carries the same answer out with one reply and one new pull request.
