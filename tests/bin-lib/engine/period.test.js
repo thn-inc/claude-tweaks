@@ -242,6 +242,15 @@ function hub(spec) {
     if (p === 'user') return ok({ login: 'engine-bot' });
     if (p === 'graphql') {
       const r = s.repos[`${field(args, 'owner')}/${field(args, 'name')}`];
+      if (field(args, 'query').includes('timelineItems')) { // every grant label an issue carries was put on by an admin
+        const repository = {};
+        for (const m of field(args, 'query').matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
+          const issue = r.singles.find((i) => i.number === Number(m[2]));
+          const nodes = ['auto:build', 'auto:merge'].filter((l) => issue && issue.labels.includes(l)).map((name) => ({ __typename: 'LabeledEvent', createdAt: '2026-11-01T09:00:00Z', actor: { __typename: 'User', login: 'maintainer' }, label: { name } }));
+          repository[`i${m[1]}`] = { timelineItems: { nodes, pageInfo: { hasPreviousPage: false } } };
+        }
+        return ok({ data: { repository } });
+      }
       const nodes = (r ? r.singles : []).map((i) => ({ number: i.number, title: `Thing ${i.number}`, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
       return ok({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } });
     }
@@ -297,12 +306,13 @@ function hub(spec) {
       Object.assign(i, { state: field(args, 'state'), stateReason: field(args, 'state_reason') });
       return ok({});
     }
+    if (route === 'collaborators/maintainer/permission') return ok({ permission: 'admin', role_name: 'admin' });
     if (route === 'releases') return ok(r.releases);
     if ((x = /^compare\/([^.]+)\.\.\.(.+)$/.exec(route))) return ok({ status: r.contains[decodeURIComponent(x[2])] ? 'ahead' : 'behind' });
     throw new Error(`unexpected ${method} ${p}`);
   };
   const github = {
-    host: 'github.com', api,
+    host: 'github.com', api, isEngine: (login) => login === 'engine-bot',
     defaultBranch: () => 'trunk',
     fileAtMain: (slug, file) => { const r = s.repos[slug]; const body = r && r.branches.trunk[file]; return body === undefined ? null : { text: body, sha7: 'abcdef0' }; },
     issue: () => { throw new Error('an issue body was read'); },

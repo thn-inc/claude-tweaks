@@ -2102,7 +2102,7 @@ test('a same wait whose event a kill kept from the log is said when it is append
 // ---- #6812: the grant check before each step counts auto:build only from an admin ----
 
 function stateOf(w) { return makeState({ ctx: w.ctx(), deps: w.deps(), signal: new AbortController().signal }); }
-function grantHistory(w, by, permission) {
+function grantEvents(w, by, permission) {
   w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== 'auto:build');
   w.events_.push(
     { id: 3, number: 7, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
@@ -2113,7 +2113,7 @@ function grantHistory(w, by, permission) {
 
 test('AC10.1: a non-admin taking auto:build off ends nothing, and the engine says so once across two steps', async (t) => {
   const w = world(t);
-  grantHistory(w, 'drive-by', 'read');
+  grantEvents(w, 'drive-by', 'read');
   const s = stateOf(w);
   assert.strictEqual(grantStep(s, {}), null);
   assert.strictEqual(grantStep(s, {}), null);
@@ -2123,14 +2123,14 @@ test('AC10.1: a non-admin taking auto:build off ends nothing, and the engine say
 
 test('AC10.2: an admin taking auto:build off ends the item with grant-removed', async (t) => {
   const w = world(t);
-  grantHistory(w, 'build-admin');
+  grantEvents(w, 'build-admin');
   const r = grantStep(stateOf(w), {});
   assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
 });
 
 test('AC12.1: a labeler whose permission cannot be read makes the grant check throw GithubError, with nothing written', async (t) => {
   const w = world(t);
-  grantHistory(w, 'ghost');
+  grantEvents(w, 'ghost');
   const writes = w.writes.length;
   assert.throws(() => grantStep(stateOf(w), {}), (err) => err.name === 'GithubError');
   assert.strictEqual(w.writes.length, writes);
@@ -2139,7 +2139,7 @@ test('AC12.1: a labeler whose permission cannot be read makes the grant check th
 
 test('the not-counted line is said once for the process: a second turn (a fresh state) does not say it again', async (t) => {
   const w = world(t);
-  grantHistory(w, 'serial-remover', 'read');
+  grantEvents(w, 'serial-remover', 'read');
   assert.strictEqual(grantStep(stateOf(w), {}), null);
   assert.strictEqual(grantStep(stateOf(w), {}), null);
   assert.deepStrictEqual(w.lines.filter((l) => l.includes('serial-remover')), ['#7  auto:build was taken off by serial-remover, who has no admin rights: not counted']);

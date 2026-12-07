@@ -18,6 +18,7 @@ const { collapse } = require('./files');
 const claim = require('./claim');
 const facts = require('./facts');
 const issues = require('./issues');
+const { grantStates } = require('./admin-labels');
 const pulls = require('./pulls');
 const { CLAIMS_BRANCH } = require('../issues/claims');
 const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
@@ -57,12 +58,36 @@ const rowOf = (n, { label, note }) => `${String(n).padStart(5)} ${label.padEnd(4
 const listOf = (v) => (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim()).filter(Boolean);
 
 // Which row one single issue is in, in the order of the partition: claimed by a session, medium or large, not shaped, then
-// small and ready, granted or not.
+// small and ready, which is `small` here: whether it is granted is the label's counted state (grantRows), not its presence.
 function rowFor(labels, held) {
   if (labels.includes(claim.IN_PROGRESS_LABEL) && !held) return 'claimed';
   if (labels.includes(MEDIUM) || labels.includes(LARGE)) return 'larger';
   if (!labels.includes(LABELS.READY) || !labels.includes(SMALL)) return 'unshaped';
-  return labels.includes(LABELS.AUTO_BUILD) ? 'granted' : 'ungranted';
+  return 'small';
+}
+
+// -> { rows: Map<number, row>, merges: Map<number, labelState> }: each issue's row, the small ready ones resolved by one
+// grantStates read: granted when `auto:build` is counted on, ungranted when counted off, `unreadable` when the state of either
+// label could not be read (the loop's test, loop.js candidatesOf). `merges` holds the `auto:merge` state of the granted ones.
+function grantRows({ github, slug, list, isHeld }) {
+  const rows = new Map();
+  const merges = new Map();
+  const small = [];
+  for (const i of list) {
+    const row = rowFor(i.labels, isHeld(i));
+    if (row === 'small') small.push(i); else rows.set(i.number, row);
+  }
+  const states = small.length ? grantStates({ github, slug, numbers: small.map((i) => i.number), labels: [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE] }) : new Map();
+  for (const i of small) {
+    const build = states.get(i.number).get(LABELS.AUTO_BUILD);
+    const merge = states.get(i.number).get(LABELS.AUTO_MERGE);
+    if (!build || !merge) rows.set(i.number, 'unreadable');
+    else {
+      rows.set(i.number, build.on ? 'granted' : 'ungranted');
+      if (build.on) merges.set(i.number, merge);
+    }
+  }
+  return { rows, merges };
 }
 
 // the v6 driver's own check, over the labels alone: its eligibility step, then its admission (plan-lane.js insideDriverBounds,
@@ -126,7 +151,8 @@ function compareAdmissions({ github, slug, dir }) {
   const { flat, singles, isHeld } = readSingles({ github, slug, dir });
   const driverAdmits = driverAdmitted(flat, singles);
   const takes = card !== undefined && card.engine !== 'off';
-  const engineWouldNotTake = driverAdmits.filter((i) => !takes || rowFor(i.labels, isHeld(i)) !== 'granted');
+  const { rows } = grantRows({ github, slug, list: driverAdmits, isHeld });
+  const engineWouldNotTake = driverAdmits.filter((i) => !takes || rows.get(i.number) !== 'granted');
   return { repo: slug, singles: singles.map((i) => i.number), driverAdmits: driverAdmits.map((i) => i.number), engineWouldNotTake: engineWouldNotTake.map((i) => i.number) };
 }
 
@@ -137,24 +163,25 @@ function checkRepository({ github, slug, dir }) {
   const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
   const total = Math.max(all.total, all.issues.length);
 
-  const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [] };
-  for (const i of singles) rows[rowFor(i.labels, isHeld(i))].push(i);
+  const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [], unreadable: [] };
+  const { rows: rowOfIssue, merges } = grantRows({ github, slug, list: singles, isHeld });
+  for (const i of singles) rows[rowOfIssue.get(i.number)].push(i);
 
   const lines = [`${slug}: ${singles.length} open single issues${total > limit ? ` · ${limit} of at least ${total} counted` : ''}`];
   if (card.engine === 'off') lines.push(`switched off in ${slug}: nothing new is taken`);
   for (const key of Object.keys(ROWS)) {
     lines.push(rowOf(rows[key].length, ROWS[key]));
     if (key !== 'granted') continue;
-    // the merge grants given before the day the loop was switched on, or whose history cannot be read
+    // the merge grants counted on from before the day the loop was switched on
     const from = card['merge-grants-from'];
-    const merging = rows.granted.filter((i) => i.labels.includes(LABELS.AUTO_MERGE));
-    const history = merging.length ? issues.grantHistory(github, slug, merging.map((i) => i.number), LABELS.AUTO_MERGE) : new Map();
-    const asked = merging.filter((i) => { const h = history.get(i.number); return !h || typeof h.at !== 'string' || h.at.slice(0, 10) < from; });
+    const asked = rows.granted.filter((i) => { const m = merges.get(i.number); return m.on && typeof m.at === 'string' && m.at.slice(0, 10) < from; });
     if (asked.length) {
       lines.push(`        ${asked.length} of them granted to merge before ${from}, so each will be asked at Merge:`);
       for (const i of asked) lines.push(`          #${i.number} ${collapse(i.title, 100)}`);
     }
   }
+
+  if (rows.unreadable.length) lines.push(`${rows.unreadable.length} issues whose grant could not be read this time`);
 
   const admitted = driverAdmitted(flat, singles);
   const n = admitted.length;

@@ -142,10 +142,20 @@ const at = (hhmm) => `2026-12-01T${hhmm}:00Z`;
 
 // A fake GitHub as in check.test.js: `fileAtMain` from a map of cards (an Error is thrown), `api` answering the open-issues
 // query (filtered by the query's labels) and the `timelineItems` query from in-memory issues and label events per repository.
-function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [] }) {
+function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {} }) {
   const calls = [];
+  const permissionCalls = [];
+  const timelineCalls = [];
   const slugOf = (args) => `${args.find((a) => a.startsWith('owner=')).slice(6)}/${args.find((a) => a.startsWith('name=')).slice(5)}`;
+  // an issue that carries a grant label and has no history row of its own for it was labeled by an admin at 00:00
+  const rowsFor = (slug, n) => {
+    const given = (history[slug] || {})[n] || [];
+    const issue = (issues[slug] || []).find((i) => i.number === n);
+    const synth = issue ? ['auto:build', 'auto:merge'].filter((l) => issue.labels.includes(l) && !given.some((e) => e.name === l)).map((name) => ({ at: at('00:00'), name })) : [];
+    return [...synth, ...given];
+  };
   const github = {
+    isEngine: (login) => login === 'engine-bot',
     fileAtMain: (slug, p) => {
       calls.push(['fileAtMain', slug, p]);
       assert.strictEqual(p, CARD_PATH);
@@ -155,14 +165,25 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [] }) {
     },
     api: (args, call) => {
       calls.push(args);
+      const perm = /collaborators\/([^/]+)\/permission$/.exec(String(args[0]));
+      if (perm) {
+        const login = decodeURIComponent(perm[1]);
+        permissionCalls.push(login);
+        return permissions[login] ? { stdout: JSON.stringify({ permission: permissions[login], role_name: permissions[login] }), failure: null, status: null } : { stdout: '', failure: 'http', status: 404, error: 'Not Found' };
+      }
       assert.strictEqual(args[0], 'graphql');
       const slug = slugOf(args);
       const query = args.find((a) => a.startsWith('query=')).slice('query='.length);
       if (query.includes('timelineItems')) {
+        timelineCalls.push(args);
+        if (failHistoryCalls.includes(timelineCalls.length)) return { stdout: '', failure: 'network-failure', status: null, error: 'boom' };
         const repository = {};
         for (const m of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
-          const events = (history[slug] || {})[Number(m[2])] || [];
-          repository[`i${m[1]}`] = { timelineItems: { nodes: events.map((e) => ({ createdAt: e.at, actor: { login: 'maintainer' }, label: { name: e.name } })) } };
+          const rows = rowsFor(slug, Number(m[2]));
+          repository[`i${m[1]}`] = { timelineItems: {
+            nodes: rows.map((e) => ({ __typename: e.event === 'unlabeled' ? 'UnlabeledEvent' : 'LabeledEvent', createdAt: e.at, actor: { __typename: e.actorType || 'User', login: e.by || 'maintainer' }, label: { name: e.name } })),
+            pageInfo: { hasPreviousPage: (full[slug] || []).includes(Number(m[2])) },
+          } };
         }
         return { stdout: JSON.stringify({ data: { repository } }), failure: null, status: null };
       }
@@ -176,7 +197,7 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [] }) {
       return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
     },
   };
-  return { github, calls, listedFor: (slug) => calls.filter((a) => a[0] === 'graphql' && slugOf(a) === slug && !a.some((x) => x.includes('timelineItems'))) };
+  return { github, calls, permissionCalls, timelineCalls, listedFor: (slug) => calls.filter((a) => a[0] === 'graphql' && slugOf(a) === slug && !a.some((x) => x.includes('timelineItems'))) };
 }
 
 function engineDir(t, repos) {
@@ -198,7 +219,7 @@ test('AC6.1: a mixed queue is ordered granted to merge first, oldest grant first
     },
     history: {
       // #6 was granted to build early and to merge at 11:00: its merge grant is what counts
-      [A]: { 5: [{ at: at('09:00'), name: 'auto:build' }], 6: [{ at: at('07:00'), name: 'auto:build' }, { at: at('11:00'), name: 'auto:merge' }], 7: [{ at: at('10:00'), name: 'auto:merge' }] },
+      [A]: { 5: [{ at: at('09:00'), name: 'auto:build' }], 6: [{ at: at('07:00'), name: 'auto:build' }, { at: at('11:00'), name: 'auto:merge' }], 7: [{ at: at('10:00'), name: 'auto:merge' }], 8: [{ at: at('12:00'), name: 'auto:merge' }] },
       [B]: { 3: [{ at: at('08:00'), name: 'auto:build' }], 2: [{ at: at('08:00'), name: 'auto:build' }] },
     },
   });
@@ -207,7 +228,7 @@ test('AC6.1: a mixed queue is ordered granted to merge first, oldest grant first
   assert.deepStrictEqual(keys(items), [
     `${A}#7 merge ${at('10:00')}`,
     `${A}#6 merge ${at('11:00')}`,
-    `${A}#8 merge null`, // an unreadable grant time sorts last in its group
+    `${A}#8 merge ${at('12:00')}`,
     `${B}#2 ${at('08:00')}`, // a tie on time breaks by issue number
     `${B}#3 ${at('08:00')}`,
     `${A}#5 ${at('09:00')}`,
@@ -237,7 +258,7 @@ test('AC1.1: a repository whose card says engine: off gives no candidate and one
   assert.deepStrictEqual([...notes.entries()], [[B, `switched off in ${B}: nothing new is taken`]]);
   assert.strictEqual(f.listedFor(B).length, 0, 'its issues are not listed');
   assert.strictEqual(f.listedFor(A).length, 1);
-  assert.ok(f.listedFor(A)[0].some((a) => a.includes('labels:["auto:build"]')), 'the list asks for auto:build issues only');
+  assert.ok(f.listedFor(A)[0].some((a) => a.includes('labels:["size:low"]')), 'the list asks for size:low issues only');
 });
 
 test('a card that is missing, invalid, or a list call that fails skips that repository with a note; the other repository still gives candidates', (t) => {
@@ -275,7 +296,7 @@ test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) 
     ] },
   });
   const { items } = loop.listCandidates({ github, dir });
-  assert.deepStrictEqual(items, [{ repo: A, number: 1, merge: false, grantedAt: null }]);
+  assert.deepStrictEqual(items, [{ repo: A, number: 1, merge: false, grantedAt: at('00:00') }]);
 });
 
 test('the issue list is bounded by backlog-fetch-limit\'s default, read from no repository\'s policy', (t) => {
@@ -295,29 +316,74 @@ test('the issue list is bounded by backlog-fetch-limit\'s default, read from no 
   assert.ok(!calls.some((c) => Array.isArray(c) && c.some((a) => String(a).includes('policy'))), 'no policy file is read');
 });
 
-test('grant times are read once while the label stays on: an unchanged queue asks no grant history the second time', (t) => {
+test('AC13.1: an issue with no auto:build now is listed when an admin put it on and a non-admin took it off; AC13.3: its grantedAt is the counted put-on time', (t) => {
   const A = 'acme/widgets';
   const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, ['ready', 'size:low'])] },
+    history: { [A]: { 1: [{ at: at('09:00'), name: 'auto:build', by: 'maintainer' }, { at: at('10:00'), name: 'auto:build', event: 'unlabeled', by: 'drive-by' }] } },
+    permissions: { maintainer: 'admin', 'drive-by': 'read' },
+  });
+  assert.deepStrictEqual(keys(loop.listCandidates({ github, dir }).items), [`${A}#1 ${at('09:00')}`]);
+});
+
+test('AC13.2: an issue whose auto:build only a non-admin put on is not listed, label or not', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(2, SHAPED)] },
+    history: { [A]: { 2: [{ at: at('09:00'), name: 'auto:build', by: 'drive-by' }] } },
+    permissions: { maintainer: 'admin', 'drive-by': 'write' },
+  });
+  assert.deepStrictEqual(loop.listCandidates({ github, dir }).items, []);
+});
+
+test('AC13.4: sixty listed issues make two grant-history calls, and a login\'s permission is asked once per pass', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) } });
+  const { items } = loop.listCandidates({ github: f.github, dir });
+  assert.strictEqual(items.length, 60);
+  assert.strictEqual(f.timelineCalls.length, 2);
+  assert.deepStrictEqual(f.permissionCalls, ['maintainer']);
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: { pass: () => new Set(), refused: () => false } });
+  assert.strictEqual(pass.list.items.length, 60);
+  assert.deepStrictEqual(f.permissionCalls, ['maintainer', 'maintainer'], 'one more read for the next pass, none for its sixty issues');
+});
+
+test('AC13.5: an issue in a failed batch, or with a full window and no counted change, is not listed even with auto:build', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) }, failHistoryCalls: [2] });
+  const { items } = loop.listCandidates({ github: failed.github, dir });
+  assert.deepStrictEqual(items.map((i) => i.number).sort((a, b) => a - b), Array.from({ length: 50 }, (_, i) => i + 1));
   const f = fakeGithub({
     cards: { [A]: CARD },
-    issues: { [A]: [iss(5, SHAPED), iss(6, [...SHAPED, 'auto:merge'])] },
-    history: { [A]: { 5: [{ at: at('09:00'), name: 'auto:build' }], 6: [{ at: at('10:00'), name: 'auto:merge' }] } },
+    issues: { [A]: [iss(5, SHAPED), iss(6, SHAPED)] },
+    history: { [A]: { 5: [{ at: at('09:00'), name: 'auto:build', by: 'drive-by' }], 6: [{ at: at('09:00'), name: 'auto:build' }, { at: at('09:30'), name: 'auto:merge' }] } },
+    permissions: { maintainer: 'admin', 'drive-by': 'read' },
+    full: { [A]: [5, 6] },
   });
-  const history = () => f.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('timelineItems'))).length;
-  const grants = new Map();
-  const first = loop.listCandidates({ github: f.github, dir, grants });
-  assert.strictEqual(history(), 2, 'one batch per label');
-  const second = loop.listCandidates({ github: f.github, dir, grants });
-  assert.strictEqual(history(), 2, 'no grant history asked again');
-  assert.deepStrictEqual(keys(second.items), keys(first.items));
-  assert.deepStrictEqual(keys(second.items), [`${A}#6 merge ${at('10:00')}`, `${A}#5 ${at('09:00')}`]);
-  // #6 leaves the list: its entry goes; a new #7 is asked for alone
-  const g =fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(5, SHAPED), iss(7, SHAPED)] }, history: { [A]: { 7: [{ at: at('11:00'), name: 'auto:build' }] } } });
-  loop.listCandidates({ github: g.github, dir, grants });
-  const asked = g.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('timelineItems')));
-  assert.strictEqual(asked.length, 1);
-  assert.ok(!asked[0].some((x) => /issue\(number: ?5\)/.test(String(x))), 'the cached #5 is not asked again');
-  assert.deepStrictEqual([...grants.keys()].sort(), [`${A}#5 auto:build`, `${A}#7 auto:build`]);
+  assert.deepStrictEqual(keys(loop.listCandidates({ github: f.github, dir }).items), [`${A}#6 merge ${at('09:30')}`], 'a full window with a counted change of each label is listed');
+});
+
+test('AC13.6-13.8: the auto:merge state picks the lane, and a state that cannot be read lists nothing', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, [...SHAPED, 'auto:merge']), iss(2, SHAPED), iss(3, [...SHAPED, 'auto:merge']), iss(4, [...SHAPED, 'auto:merge'])] },
+    history: { [A]: {
+      1: [{ at: at('08:00'), name: 'auto:build' }, { at: at('09:00'), name: 'auto:merge', by: 'ghost' }], // the merge state cannot be read
+      2: [{ at: at('08:00'), name: 'auto:build' }], // merge off: the build lane, at the auto:build time
+      3: [{ at: at('08:00'), name: 'auto:build', by: 'drive-by' }, { at: at('09:00'), name: 'auto:merge' }], // build not counted
+      4: [{ at: at('07:00'), name: 'auto:build' }, { at: at('10:00'), name: 'auto:merge' }], // both on: the merge lane, at the auto:merge time
+    } },
+    permissions: { maintainer: 'admin', 'drive-by': 'read' },
+  });
+  assert.deepStrictEqual(keys(loop.listCandidates({ github, dir }).items), [`${A}#4 merge ${at('10:00')}`, `${A}#2 ${at('08:00')}`]);
 });
 
 const clock = (iso) => { const c = { ms: Date.parse(iso) }; c.now = () => new Date(c.ms); return c; };
@@ -1073,17 +1139,6 @@ test('the loop\'s client is a router: each client it makes is for one repository
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.deepStrictEqual([...new Set(made.map((o) => o.slug))], [W.SLUG], 'the cycle asked the client of the repository on the list');
   for (const o of made) assert.strictEqual(o.dir, w.dir, JSON.stringify(o));
-});
-
-test('the loop reads a grant time once: a second cycle with the same queue asks no grant history', async (t) => {
-  const w = loopWorld(t);
-  w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) })); // refused, and cools down
-  w.grants = { 7: [{ at: '2026-12-01T10:00:00Z', name: 'auto:merge' }] };
-  const history = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes('timelineItems'))).length;
-  const atSleep = [];
-  const c = loopCli(w, { onSleep: (_c, n) => { atSleep.push(history()); return n > 2 ? 'stop' : null; } });
-  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
-  assert.deepStrictEqual(atSleep, [1, 1, 1], textOf(c.out));
 });
 
 test('a named item that waits at admit says its wait once across cycles', async (t) => {
@@ -2362,7 +2417,7 @@ test('hub: GitHub refusing the token on the backlog read is one credential wait,
   };
   const lines = [];
   const tokenGate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
-  const pass = () => loop.listPass({ github, dir, grants: new Map(), tokenGate });
+  const pass = () => loop.listPass({ github, dir, tokenGate });
 
   // mutation: listCandidates keeping the note for a NoCredentialError -> a note and no wait
   const first = pass();
@@ -2396,7 +2451,7 @@ test('keychain: GitHub refusing the fixed token on the backlog read is a credent
   const github = { ...f.github, fileAtMain: () => { reads += 1; throw thrown(); } };
   const lines = [];
   const tokenGate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
-  const pass = () => loop.listPass({ github, dir, grants: new Map(), tokenGate });
+  const pass = () => loop.listPass({ github, dir, tokenGate });
 
   // mutation: listCandidates keeping the note for a NoCredentialError -> a note and no wait
   const first = pass();
@@ -2412,7 +2467,7 @@ test('keychain: GitHub refusing the fixed token on the backlog read is a credent
   const other = engineDir(t, [A]);
   thrown = () => new claimModule.NoCredentialError('the keychain has no item', { noItem: true });
   const gate2 = loop.makeTokenGate({ dir: other, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
-  const r = loop.listPass({ github, dir: other, grants: new Map(), tokenGate: gate2 });
+  const r = loop.listPass({ github, dir: other, tokenGate: gate2 });
   assert.deepStrictEqual([[...r.list.notes.keys()], [...r.skip], gateEvents(other)], [[A], [], []]);
 });
 
