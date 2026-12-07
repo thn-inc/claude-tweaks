@@ -1,9 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
+const { readText } = require('./helpers/read-skill');
 
-const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+const read = (p) => readText(path.join(__dirname, '..', p));
 const step1 = read('plugin/skills/tidy/step-1-records.md');
 const shape2 = step1.slice(step1.indexOf('### Shape 2'), step1.indexOf('### Shape 3'));
 
