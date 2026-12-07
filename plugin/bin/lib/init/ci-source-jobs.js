@@ -23,7 +23,7 @@
 
 const { normalizeJobAnchors, readWorkflowShape, DRAFT_REF } = require('../merge-verification');
 const { readWorkflowFacts } = require('../ci-audit/workflow-facts');
-const { matchesJobTemplate } = require('../verify/ci-source');
+const { matchesJobTemplate } = require('../ci-job-template');
 
 const D = String.raw`github\.event\.pull_request(?:\.draft|\[[ \t]*'draft'[ \t]*\]|\[[ \t]*"draft"[ \t]*\])`;
 const SKIP = new RegExp(String.raw`^(?:![ \t]*${D}|${D}[ \t]*==[ \t]*false|${D}[ \t]*!=[ \t]*true)$`);

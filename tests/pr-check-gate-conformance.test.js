@@ -95,6 +95,26 @@ test('AC2.1: HELD_CONCLUSIONS equals the merge gate held-bullet prose list (code
   assert.notDeepEqual(heldTokens(line.replace('`STALE`', '')), [...HELD_CONCLUSIONS]);
 });
 
+test('AC4 twin: both gate prose files state template supersession and name its code twin', () => {
+  const line = heldLine(MERGE);
+  const needles = ['supersededTemplateRows', 'strictly newer', 'expands a held'];
+  for (const n of needles) assert.ok(line.includes(n), `the merge gate held bullet states ${n}`);
+  const gate = GATE.replace(/\s+/g, ' ');
+  assert.ok(gate.includes('supersededTemplateRows') && gate.includes('strictly newer'), 'pr-check-gate.md states the rule and names its code twin');
+  assert.equal(typeof require('../plugin/bin/lib/pr-checks/classify').supersededTemplateRows, 'function');
+  // go-red control: the held line without the code-twin name fails the includes
+  const mutated = line.split('supersededTemplateRows').join('');
+  assert.equal(needles.every((n) => mutated.includes(n)), false);
+});
+
+test('the merge-gate held re-read requests startedAt and calls supersededTemplateRows', () => {
+  const m = /\*\*Bounded watch \([^\n]*\n[\s\S]*?```bash\r?\n([\s\S]*?DEADLINE=[\s\S]*?)\r?\n```/.exec(MERGE);
+  assert.ok(m, 'bounded-watch fence found');
+  const lines = m[1].split('\n');
+  assert.ok(lines.some((l) => l.includes('--json name,state,startedAt,workflow')), 'the --json re-read requests startedAt and workflow');
+  assert.ok(lines.some((l) => l.includes('HELD_CONCLUSIONS') && l.includes('supersededTemplateRows(')), 'the HELD_CONCLUSIONS line calls supersededTemplateRows(');
+});
+
 test('AC2.1: FAILING_CONCLUSIONS and HELD_CONCLUSIONS are disjoint', () => {
   assert.deepEqual(FAILING_CONCLUSIONS.filter((c) => HELD_CONCLUSIONS.includes(c)), []);
 });
