@@ -1,0 +1,145 @@
+'use strict';
+// The one admin test for labels (#6812): a label counts only when an account that holds admin rights today put it on, and
+// it stays on until such an account takes it off. Merge's `auto:merge` grant (facts.grant), Admit's `auto:build` grant and
+// the loop's candidate list all read a label's state here, so they cannot disagree about who may grant.
+//
+//   labelState(events, label, permissionOf, isEngine)  pure: the state of one label from pulls.issueEvents rows
+//   buildGrant({ github, slug, number, permissions })   the state of `auto:build` on one issue, read from its events
+//   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
+//   noticeNotCounted(say, number, label, state, seen)   one line per change that was not counted
+const { GithubError } = require('./claim');
+const { oneLine } = require('./files');
+const pulls = require('./pulls');
+const { GRAPHQL_INT_MAX } = require('../issues/cross-repo-refs');
+
+const BUILD_LABEL = 'auto:build';
+const HISTORY_BATCH = 50;
+const WINDOW = 100;
+const HISTORY_NODE = '__typename createdAt actor{ __typename login } label{ name }';
+const HISTORY_FIELDS = `timelineItems(itemTypes:[LABELED_EVENT, UNLABELED_EVENT], last:${WINDOW}){ nodes{ ... on LabeledEvent{ ${HISTORY_NODE} } ... on UnlabeledEvent{ ${HISTORY_NODE} } } pageInfo{ hasPreviousPage } }`;
+
+const stamp = (e) => (typeof e.createdAt === 'string' ? Date.parse(e.createdAt) : NaN) || 0;
+const hasId = (e) => typeof e.id === 'number' && Number.isFinite(e.id);
+const isChange = (e) => e && (e.event === 'labeled' || e.event === 'unlabeled');
+
+// -> { on, at, by, notCounted: [{ event, by, type, at }], unreadable }. `events` are pulls.issueEvents rows
+// ({ id, event, label, actor: { login, type } | null, createdAt }) in any order: they are sorted here, oldest first by time,
+// then by id when both carry one, else as handed in. The counted change is the newest one by a `User` whose permission is
+// `admin` and who is not the engine; every change after it is in `notCounted`, and none of them asks for a permission
+// unless it was made by a person. A permission that reads null makes the answer `unreadable` (that login).
+function labelState(events, label, permissionOf, isEngine = () => false) {
+  const ordered = (events || []).filter((e) => isChange(e) && e.label === label)
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => stamp(a.e) - stamp(b.e) || (hasId(a.e) && hasId(b.e) ? a.e.id - b.e.id : 0) || a.i - b.i)
+    .map((x) => x.e);
+  const asked = new Map();
+  const permission = (login) => {
+    if (!asked.has(login)) {
+      let p = null;
+      try { p = permissionOf(login); } catch (err) {
+        if (err && err.name === 'NoCredentialError') throw err;
+        p = null;
+      }
+      asked.set(login, p === undefined ? null : p);
+    }
+    return asked.get(login);
+  };
+  const after = [];
+  let counted = null;
+  let unreadable = null;
+  for (let i = ordered.length - 1; i >= 0 && counted === null; i--) {
+    const e = ordered[i];
+    const actor = e.actor;
+    const person = actor && actor.type === 'User' && typeof actor.login === 'string' && actor.login !== '' && !isEngine(actor.login);
+    const p = person ? permission(actor.login) : null;
+    if (person && p === 'admin') { counted = e; break; }
+    after.unshift({ event: e.event, by: actor && typeof actor.login === 'string' ? actor.login : null, type: actor && typeof actor.type === 'string' ? actor.type : null, at: e.createdAt });
+    if (person && p === null) unreadable = actor.login; // ends as the oldest such change after the counted one
+  }
+  return {
+    on: counted !== null && counted.event === 'labeled',
+    at: counted ? counted.createdAt : null,
+    by: counted ? counted.actor.login : null,
+    notCounted: after,
+    unreadable,
+  };
+}
+
+const unreadableError = (slug, number, login) => new GithubError(`the ${BUILD_LABEL} grant of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
+
+// The state of `auto:build` on one issue. `permissions` (a Map of login -> permission) caches reads across issues; a null is cached
+// too, so a login is asked once. Throws GithubError when the labeler's permission cannot be read.
+function buildGrant({ github, slug, number, permissions = new Map() }) {
+  const events = pulls.issueEvents(github, slug, number);
+  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), (login) => pulls.isEngine(github, slug, login));
+  if (state.unreadable !== null) throw unreadableError(slug, number, state.unreadable);
+  return state;
+}
+
+function cachedPermission(github, slug, permissions) {
+  return (login) => {
+    if (!permissions.has(login)) permissions.set(login, pulls.permissionOf(github, slug, login));
+    return permissions.get(login);
+  };
+}
+
+// The rows of one GraphQL timeline node in pulls.issueEvents' shape, or null when it is not a label change.
+function rowOf(node) {
+  if (!node || typeof node.createdAt !== 'string' || !node.label || typeof node.label.name !== 'string') return null;
+  const event = node.__typename === 'LabeledEvent' ? 'labeled' : node.__typename === 'UnlabeledEvent' ? 'unlabeled' : null;
+  if (event === null) return null;
+  const a = node.actor;
+  const actor = a && typeof a.login === 'string' ? { login: a.login, type: typeof a.__typename === 'string' ? a.__typename : null } : null;
+  return { id: null, event, label: node.label.name, actor, createdAt: node.createdAt };
+}
+
+// -> Map<number, Map<label, labelState | null>>. One call per fifty numbers, each issue's last hundred label changes. A state is
+// null when its batch could not be read, a permission could not be read, or the window is full (`hasPreviousPage`) and holds no
+// counted change of that label (the one that counts may lie further back). Numbers are checked before they enter the query text.
+function grantStates({ github, slug, numbers, labels, permissions = new Map() }) {
+  for (const n of numbers) if (!Number.isInteger(n) || n < 1 || n > GRAPHQL_INT_MAX) throw new TypeError(`${oneLine(String(n))} is not an issue number`);
+  const [owner, name] = slug.split('/');
+  const states = new Map(numbers.map((n) => [n, new Map(labels.map((l) => [l, null]))]));
+  const permissionOf = cachedPermission(github, slug, permissions);
+  const isEngine = (login) => pulls.isEngine(github, slug, login);
+  for (let i = 0; i < numbers.length; i += HISTORY_BATCH) {
+    const batch = numbers.slice(i, i + HISTORY_BATCH);
+    const query = `query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ ${batch.map((n) => `i${n}: issue(number:${n}){ ${HISTORY_FIELDS} }`).join(' ')} } }`;
+    const r = github.api(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`], 'read the grant history');
+    if (r.failure !== null || r.status !== null) continue;
+    let repository;
+    try { repository = JSON.parse(r.stdout).data.repository; } catch { continue; }
+    if (!repository || typeof repository !== 'object') continue;
+    for (const n of batch) {
+      const items = repository[`i${n}`] && repository[`i${n}`].timelineItems;
+      if (!items || !Array.isArray(items.nodes)) continue;
+      const rows = items.nodes.map(rowOf).filter(Boolean);
+      const full = !!items.pageInfo && items.pageInfo.hasPreviousPage === true;
+      for (const label of labels) {
+        const state = labelState(rows, label, permissionOf, isEngine);
+        if (state.unreadable !== null || (full && state.at === null)) continue;
+        states.get(n).set(label, state);
+      }
+    }
+  }
+  return states;
+}
+
+const moduleSeen = new Set();
+
+// One line per change that was not counted and that decides how the label stands: the newest uncounted change, when its
+// direction is not the counted state's. `seen` (a Set) makes it once per change.
+function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
+  const list = state.notCounted;
+  if (!list || list.length === 0) return;
+  const newest = list[list.length - 1];
+  if ((newest.event === 'labeled') === state.on) return;
+  const key = `${number}\0${label}\0${newest.at}\0${newest.by}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  const who = newest.by === null ? 'a deleted account' : newest.type !== null && newest.type !== 'User' ? `${oneLine(newest.by)}, a bot,` : oneLine(newest.by);
+  const comma = newest.by !== null && newest.type !== null && newest.type !== 'User' ? '' : ',';
+  say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
+}
+
+module.exports = { labelState, buildGrant, grantStates, noticeNotCounted };
