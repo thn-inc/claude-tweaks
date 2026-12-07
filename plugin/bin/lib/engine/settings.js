@@ -284,7 +284,8 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
       say('twin', `${slug}: the Engine settings issue is #${used}; ${others.join(', ')} also ${others.length === 1 ? 'carries' : 'carry'} ${SETTINGS_LABEL} and ${others.length === 1 ? 'is' : 'are'} not read`);
     }
     const issue = github.issue(slug, used);
-    if (!(issue.author && pulls.engineMatcher(github, slug)(issue.author))) say('author', `${slug}: the Engine settings issue #${used} was not opened by the engine`);
+    const isMine = pulls.engineMatcher(github, slug);
+    if (!(issue.author && isMine(issue.author))) say('author', `${slug}: the Engine settings issue #${used} was not opened by the engine`);
 
     // the body: an unknown running version leaves it; no marker, or a lower one, rewrites it
     const running = numbersOf(version);
@@ -303,21 +304,19 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
     if (judged.some((j) => j.verdict === 'unreadable')) return stop('read a permission', 'the permission of a commenter cannot be read');
 
     const present = judged.map((j) => j.comment);
-    const isMine = pulls.engineMatcher(github, slug);
-    const inForce = fold(judged).from;
+    const { from, voided, text } = fold(judged);
     for (const j of judged) {
       if (!['not-user', 'not-admin', 'edited', 'unusable'].includes(j.verdict)) continue;
       if (j.verdict === 'unusable' && !readsAll) continue;
       const line = replyMarker(slug, used, j.comment.id);
       if (hasLine(present, line, isMine)) continue;
       if (hasLine(pulls.comments(github, slug, used), line, isMine)) continue; // read again just before the post
-      const posted = pulls.postComment(github, slug, used, `${replyText(j, inForce[j.parsed.setting] === j.comment.id)}\n\n${line}`);
+      const posted = pulls.postComment(github, slug, used, `${replyText(j, from[j.parsed.setting] === j.comment.id)}\n\n${line}`);
       if (!posted.ok) return stop('comment on an issue', posted.detail);
       out.replied += 1;
     }
 
     if (mine.issue !== used) { mine.issue = used; mine.taken = {}; }
-    const { from, voided, text } = fold(judged);
     const countOf = (setting) => (mine.taken[setting] && mine.taken[setting].n) || 0;
     const fresh = SETTING_NAMES.filter((s) => from[s] !== null && !(mine.taken[s] && mine.taken[s].comment === from[s] && mine.taken[s].voided === voided[s]));
     mine.pending = fresh.map((setting) => ({
