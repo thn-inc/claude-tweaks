@@ -125,7 +125,9 @@ const keyAfter = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
 
 // #6659 — names of unexpanded `${{ … }}` template rows superseded by a strictly newer
 // row whose name is an expansion of them (matchesJobTemplate). Template-named rows
-// never supersede; two rows naming different non-empty workflows never pair.
+// never supersede; two rows naming different non-empty workflows never pair. The result is
+// a Set of names, so callers drop by name: a template name superseded in workflow Y also drops a
+// same-named held row in workflow X (the name-only grouping heldChecks already uses).
 function supersededTemplateRows(rows) {
   const out = new Set();
   if (!Array.isArray(rows)) return out;
