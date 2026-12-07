@@ -375,6 +375,8 @@ async function run(argv, deps) {
       return usageError(deps, 'no session id: CLAUDE_CODE_SESSION_ID is unset and --session was not given');
     }
     if (!SESSION_ID_RE.test(sessionId)) return usageError(deps, `session id must match [A-Za-z0-9_-]: ${sessionId}`);
+    // An explicit --repo names its own host (a bare owner/name means github.com): pinned for the run read's gh call, as gh-read.js does.
+    if (opts.repo) deps.pinGhHost(splitRepo(opts.repo), { env: deps.env, cwd: deps.cwd() });
 
     const target = TARGETS[opts.target];
     const tmpDir = deps.tmpDir();

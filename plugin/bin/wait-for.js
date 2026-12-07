@@ -23,7 +23,7 @@ const { execFileSync } = require('child_process');
 const { performance } = require('perf_hooks');
 const lib = require('./lib/wait-for');
 const { isPidAlive } = require('./lib/suite-slot');
-const { ghOptions, injectedGhDeps } = require('./lib/repo-resolve');
+const { ghOptions, injectedGhDeps, pinExplicitRepoHost } = require('./lib/repo-resolve');
 const { GH_TIMEOUT_MS } = require('./lib/shared-primitives');
 const { conditionalGetter, defaultSleepSync } = require('./lib/gh-cache/conditional-get');
 const { repoBase } = require('./lib/gh-cache/pr-state');
@@ -80,6 +80,7 @@ const realDeps = {
   isPidAlive,
   cwd: () => process.cwd(),
   runner,
+  pinGhHost: (repoSpec, { env, cwd } = {}) => pinExplicitRepoHost(repoSpec, { env, cwd }),
   now: () => Date.now(),
   monotonicNow: () => performance.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

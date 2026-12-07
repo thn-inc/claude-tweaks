@@ -538,20 +538,30 @@ test('AC5.3: ci --run exits 0 when the run completes and prints its conclusion',
   const dir = tmp(t);
   const c = clock(T);
   const { runner, queries } = scripted([{ status: 'in_progress', conclusion: '' }, { status: 'completed', conclusion: 'success' }]);
-  const r = await callWith(['ci', '--run', '99'], { c, dir, deps: { runner, cwd: () => dir } });
+  const pins = [];
+  const r = await callWith(['ci', '--run', '99'], { c, dir, deps: { runner, cwd: () => dir, pinGhHost: (...args) => { pins.push(args); } } });
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.out.state, 'completed');
   assert.equal(r.out.conclusion, 'success');
   assert.deepEqual(queries, [{ run: '99' }, { run: '99' }]);
+  assert.deepEqual(pins, []);
 });
 
 test('ci --run --repo: the runner query carries the repo', async (t) => {
   const dir = tmp(t);
   const c = clock(T);
   const { runner, queries } = scripted([{ status: 'completed', conclusion: 'success' }]);
-  const r = await callWith(['ci', '--run', '99', '--repo', 'acme/widgets'], { c, dir, deps: { runner, cwd: () => dir } });
+  const pins = [];
+  const r = await callWith(['ci', '--run', '99', '--repo', 'acme/widgets'], { c, dir, deps: { runner, cwd: () => dir, pinGhHost: (...args) => { pins.push(args); } } });
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(queries, [{ run: '99', repo: 'acme/widgets' }]);
+  assert.equal(pins.length, 1);
+  assert.deepEqual(pins[0][0], { host: null, owner: 'acme', name: 'widgets' });
+  assert.equal(pins[0][1].cwd, dir);
+});
+
+test('realDeps.pinGhHost is a function', () => {
+  assert.equal(typeof require('../../../plugin/bin/wait-for.js').realDeps.pinGhHost, 'function');
 });
 
 test('ci --run --repo: a malformed or misplaced --repo exits 2', async (t) => {
