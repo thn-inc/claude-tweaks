@@ -182,6 +182,14 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
 
+// The folder names under dir/items (hidden names skipped), sorted; none when there is no items folder yet.
+function itemFolders(dir) {
+  try { return fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+}
+
+// The items/{name} folder name that holds an item's checkpoint: "owner/repo#N" -> "repo-N". A checkpoint in another folder is another run's.
+const folderNameOf = (key) => key.slice(key.indexOf('/') + 1).replace('#', '-');
+
 // A take-out under way: the engine's own work at Accept, whatever `question` still holds (the question stays until the
 // revert pull request is opened). A red one is a question again.
 const takingOut = (cp) => Boolean(cp && cp.takeOut && cp.takeOut.step !== 'red');
@@ -266,6 +274,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

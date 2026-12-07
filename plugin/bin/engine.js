@@ -228,10 +228,6 @@ async function once(args, deps) {
   }
 }
 
-function itemFolders(dir) {
-  try { return fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; } // no items yet
-}
-
 // One turn at being the engine -> { code, goOn }; `goOn` is false when it must not be one again (stopped, a fault
 // of the setup). `said`: an earlier turn of this process said that it is the engine.
 // `loop` comes from `engine run`; with it the loop owns the liveness timer, picks items, and asks halt(); the result also carries `signal` and `paused`.
@@ -285,11 +281,11 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 
   // A move a killed engine left half-written is completed before anything is taken: a held, tested or reviewed item may not
   // be run again, so nothing later would write its last event. A folder whose checkpoint is another item's is left alone.
-  for (const name of itemFolders(dir)) {
+  for (const name of checkpoint.itemFolders(dir)) {
     const item = path.join(dir, 'items', name);
     let cp;
     try { cp = checkpoint.readCheckpoint(item); } catch { continue; } // nextItem says it
-    if (!cp || !cp.pending || cp.item.slice(cp.item.indexOf('/') + 1).replace('#', '-') !== name) continue;
+    if (!cp || !cp.pending || checkpoint.folderNameOf(cp.item) !== name) continue;
     try { checkpoint.replayPending({ dir, itemDir: item, now: deps.now, account: account.name }); } catch (err) {
       settled.add(cp.item);
       failed = true;
@@ -314,7 +310,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const nextItem = () => {
     const named = paths.readNamed(dir);
     const own = new Set(); // every item with a checkpoint here: the loop's picker never hands one out (its label may be gone)
-    for (const name of itemFolders(dir)) {
+    for (const name of checkpoint.itemFolders(dir)) {
       let cp;
       try { cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); } catch (err) {
         if (!settled.has(`folder:${name}`)) { settled.add(`folder:${name}`); failed = true; out(`${collapse(name, 60)}: its checkpoint cannot be read (${collapse(err.message, 160)}); it was left as it is`); }
