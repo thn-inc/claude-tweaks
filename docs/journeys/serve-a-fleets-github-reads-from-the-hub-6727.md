@@ -13,6 +13,7 @@ files:
   - plugin/bin/wait-for.js
   - plugin/bin/ready-run.js
   - plugin/bin/lib/driver/merge.js
+  - plugin/bin/lib/wait-for/index.js
   - docs/hooks.md
 ---
 
@@ -51,6 +52,7 @@ files:
   - `hub`, `go_ahead` with no delay, no gate, or no answer let the command run silently.
   - A delay holds the command, then lets it run with the agent's notice shown in the session.
   - `refused` with `reason: "budget"` denies the command, and the agent's text is the reason the model sees.
+  - A `gh pr checks … --watch` (any true spelling) or `gh run watch` is asked as a watch. If the agent refuses it as a watch, the command is denied with `use the wait: node "{plugin root}/bin/wait-for.js" ci --pr {n} waits for CI without polling GitHub`. The session's third typed `gh pr checks {n}` within 300 s runs, and the same line reaches the model as context.
 - **Should feel:** Nothing, until the budget is low. Then a clear, agent-worded reason why the read was held or refused, instead of a rate-limit error deep in some output.
 - **Should understand:**
   - The repository is the `-R`/`--repo` value, else `GH_REPO`, else the cwd's origin at that segment. A `cd other-repo && gh …` is counted against the other repository.
@@ -61,6 +63,7 @@ files:
 - **Red flags:**
   - A Bash call denied for anything other than a budget refusal.
   - A command held longer than 60 s.
+  - A watch denied for any answer but a watch refusal, or a third `gh pr checks` blocked rather than hinted.
   - A session broken because the gate threw (every error lets the command run).
 
 ### 3. Read a named issue or PR state with `gh-read.js` — `plugin/bin/gh-read.js`
@@ -93,5 +96,6 @@ files:
 
 ## Origin
 - Created during build of #6727 (Read path and hook ask the agent), the claude-tweaks side of the order "Serve the fleet's GitHub reads from the hub" (thn-inc/dispatch#3341).
+- Extended during build of #6729 (Wait for CI without polling): step 2 gained the watch refusal and the repeated-`gh pr checks` hint, and `pr-checks.js` reports where its answer came from. The wait itself is in `wait-for-a-prs-ci-without-polling-6729.md`.
 - Steps 1–4 were built in this session. The wire's shape is copied from thn-inc/dispatch's fixture at commit `ee84fdf5458fdbba2acd34d37d32d9993e237b60`.
 - Related: `run-many-sessions-under-one-github-rate-limit-6658.md` (the conditional-GET cache this asks in front of), `stop-a-run-on-its-own-red-pr-check-3013.md` (the PR-check gate whose read is now fresh after a push), `block-on-a-child-agent-ci-or-process-5602.md` (`wait-for.js`, whose ci call keeps its ceiling).
