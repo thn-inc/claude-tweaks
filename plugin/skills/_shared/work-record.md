@@ -24,6 +24,8 @@ BACKLOG ──/specify shapes──► READY ──human grants──► AUTHORI
    └──── closed as not-planned (wontfix / duplicate / absorbed) at any stage
 ```
 
+A `parked` record with no trigger is a kept task: it leaves `parked` through a person's `/claude-tweaks:specify #N`, never a trigger.
+
 - **backlog** — the default state: an open record carrying no stage labels. Nothing asserts it.
 - **parked** — deliberately on hold; carries the `parked` label. With a trigger (milestone due
   date, watched paths, or a `Trigger:` line) it is a deferral that wakes on the trigger; with

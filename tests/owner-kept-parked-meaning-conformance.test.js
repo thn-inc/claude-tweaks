@@ -13,6 +13,7 @@ test('work-record parked definition names both forms', () => {
   const start = flat.indexOf('- **parked** —');
   assert.ok(start !== -1, 'parked bullet missing');
   const end = flat.indexOf('- **ready**', start);
+  assert.ok(end !== -1, 'ready bullet (end of parked bullet) missing');
   const bullet = flat.slice(start, end).toLowerCase();
   assert.ok(bullet.includes('with a trigger'), 'trigger form missing');
   assert.ok(bullet.includes('with none it is a kept task'), 'kept-task form missing');
@@ -33,5 +34,7 @@ test('submit path and headless refusal are unchanged (Proof(auth))', () => {
 });
 
 test('no kept label exists', () => {
-  assert.ok(!/"kept"/.test(readFlat('plugin/skills/_shared/label-bootstrap.md')));
+  const names = [...readText(path.join(ROOT, 'plugin/skills/_shared/label-bootstrap.md')).matchAll(/^\s*\[\s*"([^"]+)"/gm)].map((m) => m[1]);
+  assert.ok(names.length > 10, 'LABELS_JSON triples not parsed: ' + names.length);
+  assert.deepStrictEqual(names.filter((n) => n.startsWith('kept')), []);
 });
