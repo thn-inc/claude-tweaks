@@ -8,7 +8,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 |---|---|---|---|
 | `.claude-tweaks/project-card.yml` | In a repository, on main | the maintainer | the engine |
 | `~/.claude-tweaks/engine/` | The engine's folder on a machine | the engine | the engine |
-| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it; `engine report` |
+| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it; `engine report`. The agent sends the file's raw complete lines without reading a line's `kind`, and the hub checks each line on its own and keeps one whose kind it does not know, so a `word` line reaches the hub and costs no other line |
 | `allowance.json` | In the engine's folder | cc-router's agent | the engine, only when it runs without cc-router; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
 | `weights.json` | In the engine's folder | the maintainer | `engine report`, the one place points are worked out from events; and `tools/engine-baseline.js` once at setup, which weighs the baseline with the same weights through `baseline.js`'s `pointsOf` (a test pins that no other module reads it, #6394) |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
