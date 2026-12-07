@@ -1879,13 +1879,13 @@ test('a held item whose keychain item is missing reaches the item runner\'s no-c
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided'), [], 'nothing was done');
 });
 
-test('a repository with no open wait and no candidate costs no permission read', async (t) => {
+test('a repository with no open wait and no candidate costs one permission read, the settings upkeep\'s', async (t) => {
   const w = loopWorld(t);
   w.issues.get(7).state = 'CLOSED';
   const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(c.state.slept.length, 2, 'two cycles');
-  assert.strictEqual(permReads(w), 0);
+  assert.strictEqual(permReads(w), 1, 'the settings upkeep asks the gate once; the gate keeps the answer for the run'); // #6811: no candidate, but the upkeep still asks mayTake
 });
 
 test('a card switched off keeps its open loop wait and costs no read', async (t) => {
@@ -2779,4 +2779,81 @@ test('Review Focus 4: a new loop process admits nothing while an earlier one\'s 
   assert.strictEqual(await loop.runLoop([], c.deps, stubEngine((lp) => { handed.push(lp.pick(() => true)); })), 130, textOf(c.out));
   assert.deepStrictEqual(handed, [null, null], textOf(c.out));
   assert.strictEqual(c.out.filter((l) => l === LOGIN_LINE).length, 1, textOf(c.out));
+});
+
+// ---- the Engine settings upkeep (#6811) ----
+
+const upkeepWorld = (t, opts = {}) => {
+  const w = loopWorld(t, opts);
+  w.upkeepCalls = [];
+  return w;
+};
+const GithubErrorOf = () => require(path.join(LIB, 'engine', 'claim')).GithubError;
+
+test('AC12.1: the loop runs upkeep once per cycle for each repository mayTake allows, after the list and before the turn', async (t) => {
+  const w = upkeepWorld(t);
+  w.upkeep = ({ slug, dir }) => {
+    w.upkeepCalls.push({ slug, dir, planned: planned(w).length });
+    return { issue: 5, opened: false, rewritten: false, replied: 0, published: 0 };
+  };
+  const c = loopCli(w, { upkeep: w.upkeep, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(w.upkeepCalls.length >= 2 && w.upkeepCalls.every((x) => x.slug === W.SLUG));
+  assert.deepStrictEqual(w.upkeepCalls.slice(0, 2).map((x) => x.planned), [0, 1], 'each cycle, before that cycle\'s turn');
+  assert.strictEqual(w.upkeepCalls[0].dir, w.dir);
+});
+
+test('AC12.1: a repository mayTake refuses gets no upkeep, and engine once makes none', async (t) => {
+  const refused = upkeepWorld(t, { granted: false });
+  refused.permissions['engine-bot'] = 'admin';
+  let calls = 0;
+  const c = loopCli(refused, { upkeep: () => { calls++; return {}; }, onSleep: (_c, n) => (n > 0 ? 'stop' : null) });
+  await engineCli.run(['run'], c.deps);
+  assert.strictEqual(calls, 0, textOf(c.out));
+  const once = upkeepWorld(t);
+  const o = loopCli(once, { upkeep: () => { calls++; return {}; } });
+  await engineCli.run(['once', '#7'], o.deps);
+  assert.strictEqual(calls, 0);
+});
+
+test('AC12.2: an upkeep that throws a GithubError prints one line for the repository and the turn still runs; the same text is not said again', async (t) => {
+  const w = upkeepWorld(t);
+  const c = loopCli(w, { upkeep: () => { throw new (GithubErrorOf())('the settings issue', 'it went wrong'); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(planned(w).length, 1, 'the turn ran');
+  const said = c.out.filter((l) => l.startsWith(W.SLUG + ': the Engine settings upkeep stopped'));
+  assert.strictEqual(said.length, 1, textOf(c.out));
+  assert.ok(said[0].includes('it went wrong'));
+});
+
+test('AC12.2: an upkeep that throws anything else is not caught', async (t) => {
+  const w = upkeepWorld(t);
+  const c = loopCli(w, { upkeep: () => { throw new TypeError('not a GitHub fault'); } });
+  const code = await engineCli.run(['run'], c.deps);
+  assert.notStrictEqual(code, 130, textOf(c.out));
+  assert.ok(textOf(c.out).includes('not a GitHub fault'), textOf(c.out));
+  assert.ok(!textOf(c.out).includes('the Engine settings upkeep stopped'), 'not worded as a GitHub failure');
+});
+
+test('AC22.2: a failed write prints one line naming the repository and the write; the same failure next cycle prints nothing, a different one prints its own', async (t) => {
+  const w = upkeepWorld(t, { granted: false });
+  const seq = [
+    { write: 'file an issue', detail: 'HTTP 403' }, { write: 'file an issue', detail: 'HTTP 403' }, { write: 'create a label', detail: 'HTTP 500' }, { write: 'create a label', detail: 'HTTP 500' },
+  ];
+  let n = 0;
+  const c = loopCli(w, { upkeep: () => ({ issue: null, failure: seq[n++] }), onSleep: (_c, k) => (k > 3 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const said = c.out.filter((l) => l.includes('the Engine settings upkeep stopped'));
+  assert.strictEqual(said.length, 2, textOf(c.out));
+  assert.ok(said[0].startsWith(W.SLUG) && said[0].includes('"file an issue"') && said[0].includes('HTTP 403'));
+  assert.ok(said[1].startsWith(W.SLUG) && said[1].includes('"create a label"') && said[1].includes('HTTP 500'));
+});
+
+test('AC8.2 and AC23: the lines an upkeep says are printed once per text, kept across cycles, and again when the text changes', async (t) => {
+  const w = upkeepWorld(t, { granted: false });
+  const texts = ['A', 'A', 'B', 'B'];
+  let n = 0;
+  const c = loopCli(w, { upkeep: ({ say }) => { say('twin', `${W.SLUG}: twin ${texts[Math.min(n++, 3)]}`); return {}; }, onSleep: (_c, k) => (k > 3 ? 'stop' : null) });
+  await engineCli.run(['run'], c.deps);
+  assert.deepStrictEqual(c.out.filter((l) => l.includes(': twin ')), [`${W.SLUG}: twin A\n`, `${W.SLUG}: twin B\n`]);
 });

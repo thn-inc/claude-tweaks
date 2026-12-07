@@ -705,5 +705,5 @@ module.exports = {
   readComparison, writeComparison, validateComparison,
   periodState, mergedInPeriod, sinceOf,
   USAGE_PERIOD, PHASE1_BRANCH, PHASE1_RELEASE_NOTE, PHASE1_MARKER, PHASE2_MARKER, DRIVER_KEY_RE,
-  withoutDriverKeys, driverRepository, driverRequirers, phase2Refusal, recordAnswer, deleteDriver, periodStatus,
+  withoutDriverKeys, driverRepository, driverRequirers, phase2Refusal, recordAnswer, deleteDriver, periodStatus, fileIssue,
 };

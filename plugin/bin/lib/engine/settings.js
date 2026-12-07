@@ -3,9 +3,14 @@
 // Only the reader and the text live here; the grammar, the defaults and the judging order are the contract in
 // docs/engine-files.md ("The Engine settings issue"). Reading follows answers.js: the first line only, an admin's word only,
 // an edited comment counts for nothing as a value (it voids its setting instead), the engine's own comments never read.
+const path = require('node:path');
+const crypto = require('node:crypto');
 const pulls = require('./pulls');
 const issues = require('./issues');
 const answers = require('./answers');
+const events = require('./events');
+const files = require('./files');
+const period = require('./period');
 const { GithubError } = require('./claim');
 const { SETTING_NAMES } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -91,10 +96,16 @@ function versionOf(body) {
 
 // ---- reading ----
 
+// The numbers of the open issues carrying the label, lowest first.
+function settingsIssues(github, slug) {
+  const { issues: found } = issues.listOpenIssues(github, slug, { labels: [SETTINGS_LABEL] });
+  return found.map((i) => i.number).sort((a, b) => a - b);
+}
+
 // The lowest-numbered open issue carrying the label, or null.
 function findSettingsIssue(github, slug) {
-  const { issues: found } = issues.listOpenIssues(github, slug, { labels: [SETTINGS_LABEL] });
-  return found.length === 0 ? null : Math.min(...found.map((i) => i.number));
+  const [lowest] = settingsIssues(github, slug);
+  return lowest === undefined ? null : lowest;
 }
 
 // Each comment judged in the contract's order, the first rule that applies deciding it:
@@ -121,6 +132,24 @@ function judge(github, slug, comments) {
   });
 }
 
+// The judged comments folded, in order, into what is in force: the value of each setting, the id of the comment in force for it
+// (null for a default; an edited line that voided a setting is it), and whether that comment voided it.
+function fold(judged) {
+  const values = { ...DEFAULTS };
+  const from = Object.fromEntries(SETTING_NAMES.map((n) => [n, null]));
+  const voided = Object.fromEntries(SETTING_NAMES.map((n) => [n, false]));
+  const text = {};
+  for (const { comment, verdict, parsed } of judged) { // pulls.comments gives them in id order, so the later one is the newer
+    if (verdict === 'taken') values[parsed.setting] = parsed.value;
+    else if (verdict === 'edited') values[parsed.setting] = DEFAULTS[parsed.setting];
+    else continue;
+    from[parsed.setting] = comment.id;
+    voided[parsed.setting] = verdict === 'edited';
+    text[parsed.setting] = verdict === 'edited' ? defaultWords(parsed.setting) : parsed.text;
+  }
+  return { values, from, voided, text };
+}
+
 // -> { ok: true, issue, values, from } | { ok: false, why }
 // `from` is the id of the comment in force for each setting (null for a default); an edited line that voided a setting is it.
 function readSettings(github, slug) {
@@ -135,14 +164,7 @@ function readSettings(github, slug) {
   }
   const bad = judged.find((j) => j.verdict === 'unreadable');
   if (bad) return { ok: false, why: `the permission of ${bad.comment.login} cannot be read` };
-  const values = { ...DEFAULTS };
-  const from = Object.fromEntries(SETTING_NAMES.map((n) => [n, null]));
-  for (const { comment, verdict, parsed } of judged) { // pulls.comments gives them in id order, so the later one is the newer
-    if (verdict === 'taken') values[parsed.setting] = parsed.value;
-    else if (verdict === 'edited') values[parsed.setting] = DEFAULTS[parsed.setting];
-    else continue;
-    from[parsed.setting] = comment.id;
-  }
+  const { values, from } = fold(judged);
   return { ok: true, issue, values, from };
 }
 
@@ -183,7 +205,128 @@ function renderText({ slug, version, rules = RULE_TEXTS }) {
   ].join('\n');
 }
 
+// ---- the upkeep ----
+
+const TAKEN_FILE = 'settings-taken.json';
+const takenFile = (dir) => path.join(dir, TAKEN_FILE);
+
+const numbersOf = (text) => {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(text));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+// -1, 0 or 1 by major, minor, patch; a prerelease suffix is ignored on both sides.
+const compare = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; return 0; };
+
+// The lines the engine takes, as the unusable reply lists them.
+const takenLines = () => LINES.map(([line]) => `- \`${line}\``).join('\n');
+const REPLY_NOT_ADMIN = 'Only an admin of this repository can change a setting, so this line changed nothing.';
+const replyText = (j) => {
+  if (j.verdict === 'edited') return `This line was edited, so the setting it named (${j.parsed.setting}) is back to its default until a new comment sets it.`;
+  if (j.verdict === 'unusable') return `The engine could not read this line (${j.parsed.why}), so it changed nothing. The lines it takes:\n\n${takenLines()}`;
+  return REPLY_NOT_ADMIN;
+};
+const replyMarker = (slug, issue, id) => `<!-- engine-settings-reply ${slug}#${issue} c${id} -->`;
+const hasLine = (comments, marker) => comments.some((c) => c.body.split(/\r?\n/).some((l) => l.trim() === marker));
+
+function readTaken(dir) {
+  try {
+    const o = JSON.parse(files.readText(takenFile(dir)));
+    if (o && typeof o === 'object' && o.v === 1 && o.repos && typeof o.repos === 'object' && !Array.isArray(o.repos)) return o;
+  } catch { /* a missing or damaged file starts over */ }
+  return { v: 1, repos: {} };
+}
+
+const eventKey = (slug, issue, setting, comment, voided) => crypto.createHash('sha256').update(JSON.stringify([slug, issue, setting, comment, voided])).digest('hex').slice(0, 16);
+
+// One repository's upkeep of its Engine settings issue, in the contract's order: publish what a kill left pending, find the issue
+// (none: create the label and file it), rewrite its body when an older engine wrote it, read its comments once, reply to the lines
+// not taken, publish the lines newly taken. A refused write or a failed read returns at once with `failure: { write, detail }`,
+// nothing after it attempted. `say(kind, text)` is handed the lines for the maintainer (kind: 'twin' | 'author').
+// -> { issue, opened, rewritten, replied, published, failure? }
+function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
+  const out = { issue: null, opened: false, rewritten: false, replied: 0, published: 0 };
+  const stop = (write, detail) => ({ ...out, failure: { write, detail } });
+  const taken = readTaken(dir);
+  const mine = taken.repos[slug] || { issue: null, taken: {}, pending: [] };
+  taken.repos[slug] = mine;
+  const save = () => files.writeJsonAtomic(takenFile(dir), taken);
+  const appendPending = () => {
+    for (const { key, event } of mine.pending) { events.appendEvent({ dir, event: { ...event, key }, now, account }); out.published += 1; }
+    mine.pending = [];
+  };
+  if (mine.pending.length) { appendPending(); save(); } // a kill between the write and the append: the same keys, so none repeats
+
+  try {
+    let numbers = settingsIssues(github, slug);
+    if (numbers.length === 0) {
+      const label = issues.createLabel(github, slug, SETTINGS_LABEL);
+      if (!label.ok) return stop('create a label', label.detail);
+      let n;
+      try {
+        n = period.fileIssue(github, slug, { title: SETTINGS_TITLE, body: renderText({ slug, version }), labels: [SETTINGS_LABEL] });
+      } catch (err) {
+        if (err instanceof GithubError) return stop('file an issue', err.message);
+        throw err;
+      }
+      out.opened = true;
+      numbers = [n];
+    }
+    const used = numbers[0];
+    out.issue = used;
+    if (numbers.length > 1) {
+      const others = numbers.slice(1).map((n) => `#${n}`);
+      say('twin', `${slug}: the Engine settings issue is #${used}; ${others.join(', ')} also ${others.length === 1 ? 'carries' : 'carry'} ${SETTINGS_LABEL} and is not read`);
+    }
+    const issue = github.issue(slug, used);
+    if (!(issue.author && pulls.engineMatcher(github, slug)(issue.author))) say('author', `${slug}: the Engine settings issue #${used} was not opened by the engine`);
+
+    // the body: an unknown running version leaves it; no marker, or a lower one, rewrites it
+    const running = numbersOf(version);
+    const marker = versionOf(issue.body);
+    const own = running && version !== 'unknown';
+    const markerNumbers = marker ? [marker.major, marker.minor, marker.patch] : null;
+    if (own && (!markerNumbers || compare(markerNumbers, running) < 0)) {
+      const edit = issues.editIssueBody(github, slug, used, renderText({ slug, version }));
+      if (!edit.ok) return stop('edit the body of an issue', edit.detail);
+      out.rewritten = true;
+    }
+    // an engine that cannot tell whether the marker is newer than itself, or sees one that is, replies to no line it cannot read
+    const readsAll = own && !(markerNumbers && compare(markerNumbers, running) > 0);
+
+    const judged = judge(github, slug, pulls.comments(github, slug, used));
+    if (judged.some((j) => j.verdict === 'unreadable')) return stop('read a permission', 'the permission of a commenter cannot be read');
+
+    const present = judged.map((j) => j.comment);
+    for (const j of judged) {
+      if (!['not-user', 'not-admin', 'edited', 'unusable'].includes(j.verdict)) continue;
+      if (j.verdict === 'unusable' && !readsAll) continue;
+      const line = replyMarker(slug, used, j.comment.id);
+      if (hasLine(present, line)) continue;
+      if (hasLine(pulls.comments(github, slug, used), line)) continue; // read again just before the post
+      const posted = pulls.postComment(github, slug, used, `${replyText(j)}\n\n${line}`);
+      if (!posted.ok) return stop('comment on an issue', posted.detail);
+      out.replied += 1;
+    }
+
+    if (mine.issue !== used) { mine.issue = used; mine.taken = {}; }
+    const { from, voided, text } = fold(judged);
+    const fresh = SETTING_NAMES.filter((s) => from[s] !== null && !(mine.taken[s] && mine.taken[s].comment === from[s] && mine.taken[s].voided === voided[s]));
+    mine.pending = fresh.map((setting) => ({
+      key: eventKey(slug, used, setting, from[setting], voided[setting]),
+      event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], settingsIssue: used, settingsComment: from[setting] },
+    }));
+    save(); // the pending events, with their keys, before any is appended
+    appendPending();
+    for (const setting of fresh) mine.taken[setting] = { comment: from[setting], voided: voided[setting] };
+    save();
+    return out;
+  } catch (err) {
+    if (err instanceof GithubError) return stop('read the settings issue', err.message);
+    throw err;
+  }
+}
+
 module.exports = {
   SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS,
-  parseSetLine, defaultWords, findSettingsIssue, readSettings, renderText, versionOf, judge,
+  parseSetLine, defaultWords, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep,
 };

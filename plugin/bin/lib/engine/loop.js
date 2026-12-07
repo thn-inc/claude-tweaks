@@ -36,7 +36,8 @@ const lock = require('./lock');
 const { accountsOf } = require('./account-pick');
 const pause = require('./pause');
 const liveness = require('./liveness');
-const { collapse, hhmm, msOf } = require('./files');
+const { collapse, hhmm, msOf, engineVersion } = require('./files');
+const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -342,6 +343,7 @@ async function runLoop(args, deps, engine) {
     const grants = new Map(); // `repo#N label` -> its grant time, read once while the label stays on (candidatesOf)
     const stayUp = new Set(engine.STAY_UP);
     const noted = new Map(); // repository -> the last note printed for it
+    const settingsNoted = new Map(); // `repository:kind` -> the last settings line printed for it, never pruned (a pruned entry would print again every cycle)
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
@@ -451,6 +453,25 @@ async function runLoop(args, deps, engine) {
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
+      // the Engine settings issue of each repository the loop may take: opened, kept current, its lines answered and published
+      for (const repo of list.repos || []) {
+        if (list.notes.has(repo) || !mayTake(repo)) continue; // a repository with a note (card off, missing or invalid, backlog unreadable) gets no upkeep
+        const say = (kind, text) => {
+          const k = `${repo}:${kind}`;
+          if (settingsNoted.get(k) === text) return;
+          settingsNoted.set(k, text);
+          out(collapse(sayScrub(text), 300));
+        };
+        const failed = (write, detail) => say('failure', `${repo}: the Engine settings upkeep stopped at "${write}": ${collapse(detail, 200)}`);
+        try {
+          const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say });
+          if (r && r.failure) failed(r.failure.write, r.failure.detail);
+          else settingsNoted.delete(`${repo}:failure`); // a later failure of the same text is news again
+        } catch (err) {
+          if (!(err instanceof claim.GithubError)) throw err;
+          failed('a read', err.message);
+        }
+      }
 
       const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);
