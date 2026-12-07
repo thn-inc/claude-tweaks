@@ -271,8 +271,8 @@ const heldReadLine = (fence) => {
   assert.equal(hits.length, 1, 'exactly one fence line reads HELD_CONCLUSIONS');
   return hits[0];
 };
-const TPL = 'test (${{ matrix.os }})';
-const EXP = 'test (ubuntu)';
+const TPL = 'Test (${{ matrix.package }}, shard ${{ matrix.shard }}/${{ matrix.total }})';
+const EXPS = [1, 2, 3].map((n) => `Test (packages/core, shard ${n}/3)`);
 const T1 = '2026-12-06T10:00:00Z';
 const T2 = '2026-12-06T11:00:00Z';
 function runHeldRead(shell, rows) {
@@ -286,7 +286,7 @@ function runHeldRead(shell, rows) {
 }
 const supersededRows = [
   { name: TPL, state: 'CANCELLED', startedAt: T1, workflow: 'ci' },
-  { name: EXP, state: 'SUCCESS', startedAt: T2, workflow: 'ci' },
+  ...EXPS.map((name) => ({ name, state: 'SUCCESS', startedAt: T2, workflow: 'ci' })),
 ];
 
 for (const shell of SHELLS) {
@@ -298,12 +298,12 @@ for (const shell of SHELLS) {
 
   t('AC6.2: the held re-read prints 8 when the expansions are older than the cancelled template row', () => {
     assert.equal(runHeldRead(shell, supersededRows), 0, 'control: the superseded fixture keeps the incoming RC');
-    const older = [{ ...supersededRows[0], startedAt: T2 }, { ...supersededRows[1], startedAt: T1 }];
+    const older = supersededRows.map((row, n) => ({ ...row, startedAt: n === 0 ? T2 : T1 }));
     assert.equal(runHeldRead(shell, older), 8);
   });
 
   t('AC6.3: a failing row still prints 1', () => {
-    assert.equal(runHeldRead(shell, [...supersededRows, { name: 'test (macos)', state: 'FAILURE', startedAt: T2, workflow: 'ci' }]), 1);
+    assert.equal(runHeldRead(shell, [...supersededRows, { name: EXPS[0], state: 'FAILURE', startedAt: T2, workflow: 'ci' }]), 1);
   });
 }
 

@@ -103,7 +103,8 @@ test('AC4 twin: both gate prose files state template supersession and name its c
   assert.ok(gate.includes('supersededTemplateRows') && gate.includes('strictly newer'), 'pr-check-gate.md states the rule and names its code twin');
   assert.equal(typeof require('../plugin/bin/lib/pr-checks/classify').supersededTemplateRows, 'function');
   // go-red control: the held line without the code-twin name fails the includes
-  assert.equal(line.split('supersededTemplateRows').join('').includes('supersededTemplateRows'), false);
+  const mutated = line.split('supersededTemplateRows').join('');
+  assert.equal(needles.every((n) => mutated.includes(n)), false);
 });
 
 test('the merge-gate held re-read requests startedAt and calls supersededTemplateRows', () => {
