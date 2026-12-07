@@ -138,11 +138,12 @@ Each waiter started it with `run_in_background: true` and no `timeout`, read the
 | Waiter | Ran past 180 s | Woken once when it exited |
 |---|---|---|
 | Top-level session (headless `claude -p --model haiku --allowedTools Bash`) | yes: `1796598098` to `1796598399` (301 s) | yes: `num_turns` 2, its second turn began `WOKEN epoch=1796598402` with the `task-notification` for the background command (`completed (exit code 0)`) |
+| Top-level session (interactive `claude --model haiku --allowedTools Bash`, driven through a pseudo-terminal) | yes: `1796602442` to `1796602742` (300 s) | yes: it replied `WAITING epoch=1796602442` and ended its turn; when the background command completed it was woken once and replied `WOKEN epoch=1796602747` with the log |
 | Task-dispatched subagent (`general-purpose`, `haiku`, of an interactive session) | yes: `1796598092` to `1796598392` (300 s) | yes: its first reply was `WAITING epoch=1796598090`; it was woken once and replied `WOKEN epoch=1796598396` with the log. The parent's launch notification said the agent "is waiting on its own background work" and notified again when it finished |
 
 Both `wait-for.js` calls in each log printed `{"target":"pid","state":"alive","changed":false,"elapsedSeconds":150,…,"window":1,"bound":"call"}`, so the background call ran its full length.
 
-Not measured: an interactive top-level session. The orchestrating session ran in a harness whose shell refuses `run_in_background`, so the top-level row is a headless worker, which is how `/claude-tweaks:dispatch` runs unattended.
+The orchestrating session ran in a harness whose shell refuses `run_in_background`, so the interactive row was measured in a separate interactive session started without that harness and typed into through a pseudo-terminal. An earlier interactive attempt is not counted: its watched process exited on its own timer after 89 s, before the 180 s mark.
 
 **What this allows.** `wait-for.js ci --pr <n> --until-deadline` (and `ci --run <id> --until-deadline`) is started as one background Bash call in a top-level session and in a Task-dispatched subagent. A caller that cannot start a background call omits the flag, calls in the foreground, and re-issues while the call exits 3 with `"bound":"call"`.
 

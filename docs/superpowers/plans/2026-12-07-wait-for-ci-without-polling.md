@@ -54,7 +54,7 @@ FORM-TOP-LEVEL: background --until-deadline
 FORM-SUBAGENT: background --until-deadline
 ```
 
-Measured on 2.1.325 (Claude Code) (docs/reference/blocking-wait-probe.md, section "Background-call probe (#6729)"): in a Task-dispatched subagent and in a top-level headless `claude -p` session, a background Bash call running two back-to-back `wait-for.js pid --max-seconds 150` calls ran 300-301 s, was not stopped at 180 s, and the model was woken exactly once when it exited. An interactive top-level session was not measured (the orchestrating session's harness refuses `run_in_background`). Task 9's USAGE FORM sentence, verbatim:
+Measured on 2.1.325 (Claude Code) (docs/reference/blocking-wait-probe.md, section "Background-call probe (#6729)"): in a Task-dispatched subagent and in a top-level headless `claude -p` session, a background Bash call running two back-to-back `wait-for.js pid --max-seconds 150` calls ran 300-301 s, was not stopped at 180 s, and the model was woken exactly once when it exited. An interactive top-level session, measured afterwards as plan review asked, held too: 300 s, woken once (the probe doc's interactive row). Task 9's USAGE FORM sentence, verbatim:
 
 ```
                        Measured safe as a background Bash call in a top-level session and in a
