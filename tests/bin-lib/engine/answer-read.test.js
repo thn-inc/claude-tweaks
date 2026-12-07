@@ -260,19 +260,25 @@ test('AC12.3: the read\'s gate stops a turn on a checkpoint whose phase is unkno
     const cases = [
       { ...BASE, ...HELD, item: item.key },
       { ...BASE, item: item.key, ending: { reason: 'stop', commented: true, eventDue: true } },
-      ...checkpoint.READ_PHASES.map((p) => ({ ...BASE, item: item.key, last: PHASE_LAST[p] })),
+      ...checkpoint.READ_PHASES.map((p) => ({ ...BASE, item: item.key, ...PHASE_CP[p] })),
     ];
     verdicts = [];
+    for (const [i, cp] of cases.slice(2).entries()) assert.strictEqual(checkpoint.phaseOf(cp), checkpoint.READ_PHASES[i], 'the case is built to be that phase');
     for (const cp of cases) verdicts.push(await over.beforeStep({}, cp));
     return { end: 'held' };
   };
-  const PHASE_LAST = { route: { ...STEPS.READ, try: 1 }, open: STEPS.READ, ci: STEPS.OPEN, facts: STEPS.CI, land: STEPS.FACTS, 'clean-up': STEPS.LAND, accept: STEPS.CLEAN_UP };
-  PHASE_LAST.open = { ...STEPS.READ, try: 1 };
+  const PHASE_CP = {
+    route: { last: { ...STEPS.READ, try: 1 } },
+    open: { last: { ...STEPS.READ, try: 1 }, reviewed: true },
+    ci: { last: STEPS.OPEN }, facts: { last: STEPS.CI }, land: { last: STEPS.FACTS }, 'clean-up': { last: STEPS.LAND }, accept: { last: STEPS.CLEAN_UP },
+  };
   const read = w.read();
   read.tick();
   await read.settle();
+  assert.deepStrictEqual(Object.keys(PHASE_CP), ['route', 'open', 'ci', 'facts', 'land', 'clean-up', 'accept'], 'every phase the read may run in has a case');
+  assert.deepStrictEqual([...checkpoint.READ_PHASES], Object.keys(PHASE_CP));
   assert.strictEqual(verdicts.length, 2 + checkpoint.READ_PHASES.length);
-  assert.ok(verdicts.every((v, i) => i === 3 || v === null), JSON.stringify(verdicts));
+  assert.ok(verdicts.every((v) => v === null), JSON.stringify(verdicts));
   assert.strictEqual(w.lines.length, 0);
 });
 
@@ -298,6 +304,43 @@ test('AC12.3: a turn outside READ_PHASES ends behind with the line naming the st
   assert.strictEqual(stops[0].text, 'acme/widgets#1: answer carried out; waits for Build behind acme/widgets#99');
   assert.strictEqual(given.length, 1);
   assert.strictEqual(w.lines[0], stops[0].text);
+});
+
+test('AC12.3: a phase the station table does not know yet stops the turn behind and names Review', async (t) => {
+  const w = setup(t);
+  w.seed(1);
+  w.waits = () => true;
+  w.current = 'acme/widgets#99';
+  const realPhaseOf = checkpoint.phaseOf;
+  checkpoint.phaseOf = () => 'new-phase';
+  t.after(() => { checkpoint.phaseOf = realPhaseOf; });
+  let stop;
+  w.runs = async (item, over) => { stop = await over.beforeStep({}, { ...BASE, item: item.key }); return stop; };
+  const read = w.read();
+  read.tick();
+  await read.settle();
+  assert.strictEqual(stop.end, 'behind');
+  assert.strictEqual(stop.text, 'acme/widgets#1: answer carried out; waits for Review behind acme/widgets#99');
+});
+
+test('AC16.3: a tick that reads nothing (paused) does not end the back-off', async (t) => {
+  const w = setup(t);
+  w.seed(1);
+  w.waits = () => { throw err(429); };
+  const read = w.read();
+  const tickOnce = async () => { const b = w.calls.length; read.tick(); await read.settle(); return w.calls.length > b; };
+  assert.strictEqual(await tickOnce(), true); // 429: skip 1
+  assert.strictEqual(await tickOnce(), false);
+  assert.strictEqual(await tickOnce(), true); // 429: skip 2
+  assert.strictEqual(await tickOnce(), false);
+  assert.strictEqual(await tickOnce(), false);
+  const pauseFile = path.join(w.dir, 'pause.json');
+  fs.writeFileSync(pauseFile, JSON.stringify({ by: 'maintainer', now: false, at: '2026-12-07T10:00:00.000Z' }));
+  assert.strictEqual(await tickOnce(), false, 'a paused tick reads nothing');
+  fs.rmSync(pauseFile);
+  assert.strictEqual(await tickOnce(), true); // 429 again: the skip is 4, not 1
+  for (let i = 1; i <= 4; i++) assert.strictEqual(await tickOnce(), false, `skip ${i} of 4`);
+  assert.strictEqual(await tickOnce(), true);
 });
 
 test('the gate asks the main flow first: its stop wins and prints nothing', async (t) => {

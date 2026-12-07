@@ -7,7 +7,6 @@
 // One read at a time: `tick()` does nothing while a read is in flight. The main flow awaits `settle()` before every
 // `runItem` of its own and books the results; it keeps `getCurrent()` (the key of the item it runs) apart from the read's
 // items, so the two never turn on one item. The read never starts a worker or a test command, and holds no lock of its own.
-const fs = require('node:fs');
 const path = require('node:path');
 const answers = require('./answers');
 const checkpoint = require('./checkpoint');
@@ -22,10 +21,6 @@ const STATION = { workspace: 'Build', implement: 'Build', checks: 'Build', test:
 const stationOf = (phase) => STATION[phase] || 'Review';
 const known = (err) => Boolean(err) && (err.name === 'GithubError' || err.name === 'NoCredentialError');
 const limited = (err) => err.status === 403 || err.status === 429;
-
-function itemFolders(dir) {
-  try { return fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
-}
 
 // -> { tick(): void, settle(): Promise<Array<{ item, result }>> }
 //   runItemFor(item, over): the main flow's turn on item { repo, number, key } with its deps overridden by `over`
@@ -62,7 +57,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
 
   // -> the items of this tick in order: after the last one read, then round again
   const candidates = () => {
-    const names = itemFolders(dir);
+    const names = checkpoint.itemFolders(dir);
     const after = cursor === null ? names : [...names.filter((n) => n > cursor), ...names.filter((n) => n <= cursor)];
     return after;
   };
@@ -72,7 +67,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
     let cp;
     try { cp = checkpoint.readCheckpoint(itemDir); } catch { return null; }
     const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
-    if (!m || cp.item.slice(cp.item.indexOf('/') + 1).replace('#', '-') !== name) return null;
+    if (!m || checkpoint.folderNameOf(cp.item) !== name) return null;
     if (!cp.question || !(cp.held || checkpoint.atAccept(cp))) return null;
     const key = cp.item;
     if (settled.has(key) || key === getCurrent()) return null;
@@ -85,6 +80,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
   async function read() {
     let limit = false;
     let clean = true;
+    let read = false; // at least one item's comments were read this tick
     try {
       const began = deps.now().getTime();
       for (const name of candidates()) {
@@ -104,6 +100,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
           continue;
         }
         cursor = name;
+        read = true;
         said.delete(item.key);
         if (!waits) continue;
         const behind = getCurrent();
@@ -125,7 +122,7 @@ function makeAnswerRead({ dir, deps, out, signal, loop, githubFor, runItemFor, g
       out(`the half-minute read of answers stopped (${collapse(err && err.message, 200)}); answers are read between jobs as before`);
       return;
     }
-    if (limit) { skip = Math.min(2 ** level, MAX_SKIP); level += 1; } else if (clean) { level = 0; skip = 0; }
+    if (limit) { skip = Math.min(2 ** level, MAX_SKIP); level += 1; } else if (clean && read) { level = 0; skip = 0; }
   }
 
   return {
