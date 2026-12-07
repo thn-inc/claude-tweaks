@@ -36,8 +36,9 @@ for (const [id, label, ago, count] of [['AC6.1', '30 s', 30000, 1], ['AC6.2', '5
   test(`${id}: ${label} after its own word writes ${count === 1 ? 'nothing' : 'one more'}`, () => {
     const dir = folder();
     put(dir, 'word', T0 - ago);
-    say(dir, T0);
+    assert.deepStrictEqual(say(dir, T0), { written: count === 2 });
     assert.strictEqual(lines(dir).length, count);
+    if (count === 2) assert.strictEqual(lines(dir)[1].kind, 'word');
   });
 }
 
@@ -45,8 +46,9 @@ for (const [id, label, ago, count] of [['AC6.4', '59.999 s', 59999, 1], ['AC6.5'
   test(`${id}: another event ${label} before writes ${count === 1 ? 'nothing' : 'one'}`, () => {
     const dir = folder();
     put(dir, 'started', T0 - ago);
-    say(dir, T0);
+    assert.deepStrictEqual(say(dir, T0), { written: count === 2 });
     assert.strictEqual(lines(dir).length, count);
+    if (count === 2) assert.strictEqual(lines(dir)[1].kind, 'word');
   });
 }
 
@@ -74,6 +76,12 @@ test('AC8.1: a line dated after now is skipped', () => {
   const dir = folder();
   put(dir, 'word', T0 + 300000);
   assert.deepStrictEqual(say(dir, T0), { written: true });
+  assert.strictEqual(lines(dir).length, 2);
+});
+test('AC8.1: first call with only a future-dated word writes one', () => {
+  const dir = folder();
+  put(dir, 'word', T0 + 300000);
+  assert.deepStrictEqual(say(dir, T0, true), { written: true });
   assert.strictEqual(lines(dir).length, 2);
 });
 test('AC8.1: a line with an unparseable at is skipped as if absent', () => {

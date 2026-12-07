@@ -1,11 +1,12 @@
 'use strict';
 // The engine's word (#6807): a `word` event that says the engine's version and what it knows. The loop writes it at
 // most once a minute when it has written nothing else, so a reader of events.jsonl always sees a recent line from a
-// live engine. What a reader may rely on:
-//   - `version` is the plugin version the engine runs; `knows` lists named rules the engine applies, each `{name, rule?}`.
-//   - A name is added, never renamed or removed; a name's absence means the engine predates that rule.
-//   - A word has no repository and no item (repo and item are null).
-//   - A word is written only when the newest line in the log is a minute old or older, so it is not a heartbeat of its own.
+// live engine. What the hub can rely on:
+// - The time of a machine's last word is the `at` of its newest event of any kind; its version and its list are those of its newest `word` event.
+// - A `word` event is written at the first pass of every `engine run` process, and the version and the list change only when the process is restarted onto other code, so the newest `word` event holds the running engine's version and list whatever was written after it.
+// - Between turns, a running loop writes some event at least every 90 s.
+// - During a worker turn of an engine whose list does not hold `answers-while-working`, there is no word until the turn returns; that engine reads answers between jobs.
+// - One engine writes a folder's `events.jsonl` at a time, so the event needs no engine id.
 const events = require('./events');
 const files = require('./files');
 
@@ -17,7 +18,7 @@ function sayWord({ dir, now, account, first = false, knows = KNOWS, version = fi
   const nowMs = files.msOf(now);
   const seen = events.newestEvents(dir)
     .map((e) => ({ kind: e.kind, ms: Date.parse(e.at) }))
-    .filter((e) => !Number.isNaN(e.ms) && e.ms <= nowMs);
+    .filter((e) => e.ms <= nowMs);
   let write;
   if (first) {
     const wordMs = Math.max(-Infinity, ...seen.filter((e) => e.kind === 'word').map((e) => e.ms));
