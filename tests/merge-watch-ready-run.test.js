@@ -67,6 +67,7 @@ function sandbox() {
   fs.writeFileSync(path.join(dir, 'bin', 'ready-run.js'), STUB_CLI);
   fs.mkdirSync(path.join(dir, 'bin', 'lib', 'pr-checks'), { recursive: true });
   fs.copyFileSync(path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'pr-checks', 'classify.js'), path.join(dir, 'bin', 'lib', 'pr-checks', 'classify.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'ci-job-template.js'), path.join(dir, 'bin', 'lib', 'ci-job-template.js'));
   const paths = {
     '{pr-checks-path}': fwd(path.join(dir, 'pr-checks.txt')),
     '{pr-runs-path}': fwd(path.join(dir, 'pr-runs.json')),
