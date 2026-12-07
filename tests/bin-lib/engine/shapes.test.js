@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 16);
+  assert.strictEqual(parsed.length, 17);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -133,7 +133,7 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 12);
+  assert.strictEqual(EVENT_KINDS.length, 13);
 });
 
 const refusedLine = () => EVENTS.find((e) => e.kind === 'refused');
@@ -881,4 +881,56 @@ test('a report entry with a bad key, a non-object value or a non-number status f
   const e = copy(REPORT); e.repos['thn-inc/dispatch'].error = 'some_new_code'; assert.strictEqual(validateGithubTokenReport(e).ok, true);
   const n = copy(REPORT); n.repos['thn-inc/dispatch'].error = 5; assert.strictEqual(validateGithubTokenReport(n).ok, false);
   for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubTokenReport(bad).ok, false);
+});
+
+const wordEvent = (over = {}) => ({
+  v: 2, key: 'k1', at: '2026-12-09T12:41:00.000Z', repo: null, item: null, order: null, account: 'a1', kind: 'word',
+  version: '6.191.0', knows: [], ...over,
+});
+
+test('AC1.1: a word event validates with an empty list, an unknown or dev version, and named rules', () => {
+  const ok = { ok: true, errors: [] };
+  assert.deepStrictEqual(validateEvent(wordEvent()), ok);
+  assert.deepStrictEqual(validateEvent(wordEvent({ version: 'unknown' })), ok);
+  assert.deepStrictEqual(validateEvent(wordEvent({ version: '6.191.0-dev+abc1234' })), ok);
+  assert.deepStrictEqual(validateEvent(wordEvent({ knows: [{ name: 'answers-while-working' }, { name: 'clean-accepts', rule: 1 }] })), ok);
+});
+
+test('AC1.2: a malformed word event is rejected, each error naming its field', () => {
+  const cases = [
+    ['version', (() => { const e = wordEvent(); delete e.version; return e; })()],
+    ['version', wordEvent({ version: '' })],
+    ['version', wordEvent({ version: 6 })],
+    ['knows', (() => { const e = wordEvent(); delete e.knows; return e; })()],
+    ['knows', wordEvent({ knows: {} })],
+    ['knows[0]', wordEvent({ knows: ['x'] })],
+    ['knows[0].name', wordEvent({ knows: [{}] })],
+    ['knows[0].name', wordEvent({ knows: [{ name: 'Bad_Name' }] })],
+    ['knows[1].name', wordEvent({ knows: [{ name: 'a' }, { name: 'a' }] })],
+    ['knows[0].rule', wordEvent({ knows: [{ name: 'a', rule: 0 }] })],
+    ['knows[0].rule', wordEvent({ knows: [{ name: 'a', rule: 1.5 }] })],
+    ['repo', wordEvent({ repo: 'a/b', item: null })],
+    ['item', wordEvent({ repo: 'a/b', item: 1 })],
+    ['item', wordEvent({ repo: null, item: 1 })],
+  ];
+  for (const [field, e] of cases) {
+    const r = validateEvent(e);
+    assert.strictEqual(r.ok, false, field);
+    assert.ok(r.errors.some((m) => m.includes(field)), `${field}: ${r.errors.join('; ')}`);
+  }
+});
+
+test('AC2.1: the knows list is open', () => {
+  assert.deepStrictEqual(validateEvent(wordEvent({ knows: [{ name: 'something-later' }] })), { ok: true, errors: [] });
+});
+
+test('AC3.1: EVENT_KINDS gains exactly word', () => {
+  assert.deepStrictEqual([...EVENT_KINDS].sort(), [
+    'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
+    'refused', 'paused', 'resumed', 'word',
+  ].sort());
+});
+
+test('AC3.2: the examples carry exactly one word line', () => {
+  assert.strictEqual(EVENTS.filter((e) => e.kind === 'word').length, 1);
 });
