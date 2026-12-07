@@ -12,7 +12,7 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const answers = require(path.join(LIB, 'engine', 'answers'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, runWith, cardText } = require('./engine-world');
-const { asked, answer, runOn, runOut, decideds } = require('./accept-fixture');
+const { asked, accepted, untilOf, answer, runOn, runOut, decideds } = require('./accept-fixture');
 
 // ---- the validators ----
 
@@ -234,4 +234,21 @@ test('AC9.3 (carryVerdict): carryVerdict with byLabel true carries neither field
   await runOut(w);
   const [e] = decideds(w);
   assert.deepStrictEqual([e.decision, 'answer' in e, 'answeredAt' in e], ['accept', false, false]);
+});
+
+test('an answer carried out in the accept window carries its pickup: a change and a take-out write answer and answeredAt', async (t) => {
+  const stamp = (w) => new Date(untilOf(w) - 60000).toISOString();
+  const chg = await accepted(t);
+  const chgAt = stamp(chg.w);
+  const chgId = answer(chg.w, '/answer change handle the empty list too', { createdAt: chgAt }).id;
+  assert.strictEqual((await runOn(chg.w)).end, 'at-build');
+  const out = await accepted(t);
+  const outAt = stamp(out.w);
+  const outId = answer(out.w, '/answer take-out it broke', { createdAt: outAt }).id;
+  await runOut(out.w);
+  for (const [w, id, at, decision] of [[chg.w, chgId, chgAt, 'change'], [out.w, outId, outAt, 'take-out']]) {
+    const e = decideds(w).find((x) => x.decision === decision);
+    assert.ok(e, `a decided ${decision} event`);
+    assert.deepStrictEqual([e.answer, e.answeredAt], [id, at], decision);
+  }
 });
