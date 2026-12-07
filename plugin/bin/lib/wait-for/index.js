@@ -162,8 +162,8 @@ function parseArgs(argv) {
   } else if (target === 'ci') {
     if (Object.hasOwn(opts, 'pr') === Object.hasOwn(opts, 'run')) return { error: 'ci needs exactly one of --pr and --run' };
     if (Object.hasOwn(raw, 'repo')) {
-      const segs = String(raw.repo).split('/');
       if (Object.hasOwn(opts, 'pr')) return { error: '--repo is only for ci --run' };
+      const segs = String(raw.repo).split('/');
       if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo) || segs.some((s) => s === '.' || s === '..')) return { error: `--repo must be <owner>/<name>: ${raw.repo}` };
       opts.repo = raw.repo;
     }

@@ -558,7 +558,7 @@ test('ci --run --repo: a malformed or misplaced --repo exits 2', async (t) => {
   const bad = [
     ['ci', '--run', '9', '--repo', 'widgets'], ['ci', '--run', '9', '--repo', 'a/b/c'], ['ci', '--run', '9', '--repo', 'acme/'],
     ['ci', '--run', '9', '--repo', '../..'], ['ci', '--run', '9', '--repo', 'acme/..'], ['ci', '--run', '9', '--repo', './x'],
-    ['ci', '--pr', '9', '--repo', 'acme/widgets'], ['pid', '--pid', '9', '--repo', 'acme/widgets'],
+    ['ci', '--pr', '9', '--repo', 'acme/widgets'], ['pid', '--pid', '9', '--repo', 'acme/widgets'], ['agents', '--ids', 'x', '--repo', 'acme/widgets'],
   ];
   for (const argv of bad) {
     const dir = tmp(t);
@@ -567,7 +567,17 @@ test('ci --run --repo: a malformed or misplaced --repo exits 2', async (t) => {
     assert.equal(r.code, 2, argv.join(' '));
     assert.equal(queries.length, 0, argv.join(' '));
     if (argv[1] === '--pr') assert.match(r.stderr, /--repo is only for ci --run/);
+    if (argv[0] !== 'ci') assert.match(r.stderr, /unknown flag: --repo/, argv.join(' '));
   }
+});
+
+test('realDeps.runner with a repo and no injected getter builds a cache-enabled getter from the explicit repo', () => {
+  // CT_GH_CACHE_DIR (an absolute path) is the store (gh-cache/store.js); XDG_CONFIG_HOME roots the agent socket
+  // path (agent-transport.js), so a scratch dir there holds no github-gate.sock and no agent is asked.
+  const env = { CT_GH_CACHE_DIR: scratchDir('ct-waitfor-store-'), XDG_CONFIG_HOME: scratchDir('ct-waitfor-xdg-') };
+  const r = runRealRunner({ run: 5, repo: 'acme/widgets' }, { cwd: os.tmpdir(), env, timeoutMs: 600000 }, 'HTTP/2.0 200 OK\r\nEtag: W/"x"\r\n\r\n{"status":"completed","conclusion":"success","id":5}');
+  assert.deepEqual(r.out, { status: 'completed', conclusion: 'success' });
+  assert.deepEqual(r.args, ['api', '-i', 'repos/acme/widgets/actions/runs/5']);
 });
 
 test('realDeps.runner with a repo reads that repository\'s run, not gh\'s base repo', () => {
