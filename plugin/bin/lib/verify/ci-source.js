@@ -114,6 +114,10 @@ const NO_RUN_GRACE_MIN_POLL_SECONDS = 30;
 // A mark's read-back must hold a ready event at or after the mark's start,
 // less this allowance for clock skew between this machine and GitHub (#5173).
 const READY_EVENT_SKEW_MS = 60000;
+// The timeline API can lag the mark: the read-back is re-read up to this many
+// times in all, this far apart, while the wait budget has room (#5173).
+const READY_READBACK_ATTEMPTS = 3;
+const READY_READBACK_INTERVAL_MS = 2000;
 
 function isTimeout(err) {
   return !!err && (err.code === 'ETIMEDOUT' || err.signal != null);
@@ -196,8 +200,11 @@ function matchesJobTemplate(templateName, declared) {
 // created_at per line. No such event means the PR was never a draft, so any
 // run counts. Otherwise the run must be created at or after the latest event;
 // an unparseable stamp on either side is never a verdict.
+function readyStamps(timeline) {
+  return String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+}
 function createdAfterLastReady(timeline, runCreatedAt) {
-  const stamps = String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+  const stamps = readyStamps(timeline);
   if (stamps.length === 0) return true;
   if (stamps.some(Number.isNaN)) return false;
   const created = Date.parse(runCreatedAt);
@@ -328,11 +335,14 @@ async function fetchCiVerdict({
     // Under draftPr a draft PR is marked ready once per guard, then read back:
     // its new ready event bounds which runs may decide, and the PR counts as
     // not a draft from here on (#5173). The mark changes state, so it is never
-    // retried; the read-back is a plain read through gh()'s retries.
+    // retried; the read-back is a plain read through gh()'s retries, re-read a
+    // bounded number of times while it shows no new ready event. A PR this
+    // guard already marked counts as that draft even when it now reads ready.
     let isDraft = pr.draft;
     let markedTimeline = null;
-    if (pr.draft === true && draftPr === 'mark-ready') {
-      let marked = once.markReady.get(pr.number);
+    const priorMark = once.markReady.get(pr.number);
+    if (draftPr === 'mark-ready' && (pr.draft === true || (priorMark && priorMark.ok))) {
+      let marked = priorMark;
       if (!marked) {
         const markStartedMs = now();
         try {
@@ -345,16 +355,23 @@ async function fetchCiVerdict({
         if (marked.ok) {
           onNotice(`CI: PR #${pr.number} was a draft — marked it ready for a CI verdict (undo: gh pr ready ${pr.number} --undo)`);
           try {
-            const timeline = String(await gh(timelineArgs, GH_BATCH_TIMEOUT_MS));
-            // No ready event after a successful mark would let every run decide,
-            // and a lagging read holding only an earlier event would let a
-            // draft-time run created after that event decide.
-            const stamps = timeline.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
-            if (stamps.length === 0) throw new Error('no ready_for_review event');
-            if (stamps.some(Number.isNaN) || Math.max(...stamps) < markStartedMs - READY_EVENT_SKEW_MS) {
-              throw new Error('no ready_for_review event at or after the mark');
+            for (let read = 1; ; read++) {
+              const timeline = String(await gh(timelineArgs, GH_BATCH_TIMEOUT_MS));
+              // No ready event after a successful mark would let every run decide,
+              // and a lagging read holding only an earlier event would let a
+              // draft-time run created after that event decide.
+              const stamps = readyStamps(timeline);
+              if (stamps.some(Number.isNaN)) throw new Error('no ready_for_review event at or after the mark');
+              let missing = null;
+              if (stamps.length === 0) missing = 'no ready_for_review event';
+              else if (Math.max(...stamps) < markStartedMs - READY_EVENT_SKEW_MS) missing = 'no ready_for_review event at or after the mark';
+              if (missing === null) {
+                marked.timeline = timeline;
+                break;
+              }
+              if (read >= READY_READBACK_ATTEMPTS || READY_READBACK_INTERVAL_MS > deadline - now()) throw new Error(missing);
+              await sleep(READY_READBACK_INTERVAL_MS);
             }
-            marked.timeline = timeline;
           } catch (err) {
             Object.assign(marked, { ok: false, marked: true, error: `ci-mark-ready-failed: ready event unreadable: ${errText(err)}` });
           }
@@ -407,13 +424,15 @@ async function fetchCiVerdict({
     // another run skipped the job, is the ready run that never finished:
     // never inferred from id or creation order (#5173). A push run's
     // cancellation says nothing about the PR; a failed ready-event read
-    // skips this rule.
+    // skips this rule, and so does a PR with no ready event: never a draft, it
+    // had no draft-time run.
     const cancelledReadyRun = async () => {
       const cancelled = list.filter((r) => r.id !== run.id && isPrRun(r)
         && ((cancelledNewest && r.id === cancelledNewest.id) || (r.status === 'completed' && r.conclusion === 'cancelled')));
       if (cancelled.length === 0) return null;
       const timeline = await readTimeline();
-      return timeline === null ? null : cancelled.find((r) => createdAfterLastReady(timeline, r.created_at)) || null;
+      if (timeline === null || readyStamps(timeline).length === 0) return null;
+      return cancelled.find((r) => createdAfterLastReady(timeline, r.created_at)) || null;
     };
     // Under draftPr the cancelled ready run is re-run once per guard; only its
     // new attempt (run_attempt above the one read before the rerun) decides.
@@ -657,5 +676,5 @@ function reuseCiVerdict(verdict, suite, logDir) {
 
 module.exports = {
   fetchCiVerdict, createCiOnce, reuseCiVerdict, describeFallback, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
-  READY_EVENT_SKEW_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
+  READY_EVENT_SKEW_MS, READY_READBACK_ATTEMPTS, READY_READBACK_INTERVAL_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 };

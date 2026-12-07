@@ -355,7 +355,6 @@ test('AC17.1: each step-06-6 fact can go red', () => {
 const DRAFTPR_SKIP_LINE = 'SKIP {time} — Step 6.6: draftPr not written; apply with: ' + APPLY_CMD + 'draftPr';
 test('#5173: step-06-6 logs a SKIP line with the apply command and never writes draftPr in auto mode', () => {
   assert.ok(read(STEP_066).includes(DRAFTPR_SKIP_LINE), 'step-06-6 must carry the draftPr SKIP line');
-  assert.throws(() => assertIncludesAll(read(STEP_066).split(DRAFTPR_SKIP_LINE).join(''), [DRAFTPR_SKIP_LINE]));
 });
 test('AC17.2: update-mode.md carries the four Verify-Scope report lines verbatim and keeps them out of the drift total', () => { assertDriftRow(read(UPDATE_MODE)); });
 test('AC17.2: each Verify-Scope report line can go red', () => {

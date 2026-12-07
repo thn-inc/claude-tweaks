@@ -28,7 +28,7 @@ Only a `--scope` run (not `--stamp-suite`, and not a `none` run) consults it, fo
 
 1. A clean tree at the start: CI never saw uncommitted edits. A tree dirty only in inert paths counts as clean: every dirty path (tracked, untracked, both sides of a rename) matches a declared `generated` glob, or its first matching rule has `suites: []`, `static: false` and no `impact`. A path no rule matches is never inert, and one non-inert path disqualifies the whole tree.
 2. HEAD is the head commit of an open PR on GitHub (`repos/{owner}/{repo}/commits/{sha}/pulls`). So the caller pushes before running verify.js.
-3. The declared job of the newest `workflow` run for exactly that sha has completed. While it has not, the runner polls in the foreground, up to `waitSeconds`.
+3. The declared job has completed in a `workflow` run for exactly that sha. The newest run is read first, but a job skipped in it does not hide a finished run of the same workflow at HEAD: the newest other run whose job concluded `success` or `failure` decides (§ A job CI skipped). While the declared job is still pending in any run at that sha, the runner polls in the foreground, up to `waitSeconds`.
 
 The job's log is downloaded into the suite's own `{log-dir}/{suite}.log`. Every line's timestamp prefix is stripped, and the runner's checkout root (`/home/runner/work/{repo}/{repo}`) is rewritten to the local one, so the failing region, counts, flaky retry and `--baseline` adjudication read it exactly as they read a local run:
 
@@ -125,7 +125,7 @@ A project whose CI skips drafts and that still wants CI's verdict during the pip
 "draftPr": "mark-ready"
 ```
 
-With the key, the first verify that finds its PR a draft runs `gh pr ready {n}` once per invocation, reads the PR's ready event back, and prints `CI: PR #{n} was a draft — marked it ready for a CI verdict (undo: gh pr ready {n} --undo)`. Marking a PR ready is an outward-facing change (reviewers and required checks see it), which is why it is opt-in. From then on only a pull-request run created at or after the last ready event decides (never inferred from run id or creation order), and the PR is read as not a draft. When that run was cancelled, the runner runs `gh run rerun {id}` once and polls the same run id (a rerun keeps the id and replaces its jobs), taking the verdict only once its attempt number has risen. Without the key no `gh pr ready` or `gh run rerun` call is ever made.
+With the key, the first verify that finds its PR a draft runs `gh pr ready {n}` once per invocation, reads the PR's ready event back (re-read a few times within the wait budget, since GitHub's timeline can lag the mark), and prints `CI: PR #{n} was a draft — marked it ready for a CI verdict (undo: gh pr ready {n} --undo)`. Marking a PR ready is an outward-facing change (reviewers and required checks see it), which is why it is opt-in. From then on only a pull-request run created at or after the last ready event decides (never inferred from run id or creation order), and the PR is read as not a draft. When that run was cancelled, the runner runs `gh run rerun {id}` once and polls the same run id (a rerun keeps the id and replaces its jobs), taking the verdict only once its attempt number has risen. Without the key no `gh pr ready` or `gh run rerun` call is ever made.
 
 ## What the CI pass does not cover
 

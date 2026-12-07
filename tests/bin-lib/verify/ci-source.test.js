@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 
 const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-const { fetchCiVerdict, reuseCiVerdict, describeFallback, createCiOnce, READY_EVENT_SKEW_MS, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
+const { fetchCiVerdict, reuseCiVerdict, describeFallback, createCiOnce, READY_EVENT_SKEW_MS, READY_READBACK_ATTEMPTS, READY_READBACK_INTERVAL_MS, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
   RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 } = require('../../../plugin/bin/lib/verify/ci-source');
 
@@ -1073,17 +1073,57 @@ test('a read-back holding an unparseable ready stamp is ci-mark-ready-failed', a
   assert.strictEqual(count(calls, /actions\//), 0);
 });
 
+test('a read-back empty on the first read and holding the ready event on the second decides as usual', async () => {
+  let reads = 0;
+  const timeline = [TIMELINE('')[0], () => (++reads < 2 ? '' : MARKED_AT)];
+  const clk = clock();
+  const slept = [];
+  const sleep = async (ms) => { slept.push(ms); await clk.sleep(ms); };
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK)), runJobs(52, 'success'), jobLog(52), timeline], [PR_READY]);
+  const { v } = await call(MARK, { runner, clk: { now: clk.now, sleep } });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  assert.strictEqual(v.ci.runId, 52);
+  assert.strictEqual(v.ci.markedReady, true);
+  assert.strictEqual(reads, 2);
+  assert.strictEqual(count(calls, /^pr ready/), 1);
+  assert.deepStrictEqual(slept.slice(0, 1), [READY_READBACK_INTERVAL_MS]);
+});
+
+test('a read-back still empty after READY_READBACK_ATTEMPTS reads, or past the wait budget, is ci-mark-ready-failed', async () => {
+  assert.ok(READY_READBACK_ATTEMPTS > 1 && READY_READBACK_INTERVAL_MS > 0);
+  const routes = () => [PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK)), runJobs(52, 'success'), jobLog(52), TIMELINE('')];
+  const bounded = fakeGh(routes(), [PR_READY]);
+  const { v } = await call(MARK, { runner: bounded.runner });
+  assert.strictEqual(v.ci.fallback, 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event');
+  assert.strictEqual(count(bounded.calls, /timeline/), READY_READBACK_ATTEMPTS);
+  assert.strictEqual(count(bounded.calls, /actions\//), 0);
+  // A wait budget shorter than one interval leaves no room for a second read.
+  const short = fakeGh(routes(), [PR_READY]);
+  const s = await call(MARK, { runner: short.runner, source: { ...SOURCE, waitSeconds: (READY_READBACK_INTERVAL_MS - 1) / 1000 } });
+  assert.strictEqual(s.v.ci.fallback, 'ci-mark-ready-failed: ready event unreadable: no ready_for_review event');
+  assert.strictEqual(count(short.calls, /timeline/), 1);
+});
+
 test('AC5.4: two suites sharing one guard make one gh pr ready call', async () => {
   const notices = [];
   const once = createCiOnce();
-  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsAt(headRun(52, AFTER_MARK), headRun(51, BEFORE_MARK)), runJobs(52, 'success'), jobLog(52), TIMELINE(MARKED_AT)], [PR_READY]);
+  // The mark took effect, so the second suite's PR read says draft:false. Run 53
+  // was created before the mark: only the post-ready filter keeps its red job out.
+  let pullsReads = 0;
+  const pulls = [PULLS_DRAFT[0], () => [{ ...PULLS_DRAFT[1][0], draft: ++pullsReads < 2 }]];
+  const { runner, calls } = fakeGh([pulls, PR, runsAt(headRun(53, BEFORE_MARK), headRun(52, AFTER_MARK), headRun(51, BEFORE_MARK)),
+    runJobs(53, 'failure'), jobLog(53), runJobs(52, 'success'), jobLog(52), TIMELINE(MARKED_AT)], [PR_READY]);
   const onNotice = (s) => notices.push(s);
   const a = await call({ ...MARK, once, onNotice, suite: 'a' }, { runner });
   const b = await call({ ...MARK, once, onNotice, suite: 'b' }, { runner });
+  assert.strictEqual(pullsReads, 2);
   assert.strictEqual(count(calls, /^pr ready/), 1);
   for (const { v } of [a, b]) {
     assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+    assert.strictEqual(v.ci.runId, 52);
+    assert.strictEqual(v.result.exitCode, 0);
     assert.strictEqual(v.ci.markedReady, true);
+    assert.strictEqual(v.ci.draft, true);
   }
   assert.deepStrictEqual(notices, [MARK_NOTICE]);
 });
@@ -1188,6 +1228,25 @@ test('draftPr on a ready PR with nothing cancelled changes nothing', async () =>
     assert.deepStrictEqual(keyed.calls, plain.calls);
     assert.deepStrictEqual(withKey.v.ci, without.v.ci);
   }
+});
+
+// Review of #5173: a PR that was never a draft has no ready event, so no run of
+// it was created from a draft-time payload and no cancelled run is its ready run.
+test('a never-draft PR (no ready event) has no cancelled ready run: ci-job-skipped, the not-needed verdict, and no rerun under draftPr', async () => {
+  const routes = () => [PULLS_READY, PR, runsAt(headRun(52), headRun(51, { conclusion: 'cancelled' })), runJobs(52, 'skipped'), runJobs(51, 'cancelled'), TIMELINE('')];
+  const plain = await call({}, { runner: fakeGh(routes()).runner });
+  assert.strictEqual(plain.v.used, false);
+  assert.strictEqual(plain.v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(Object.hasOwn(plain.v.ci, 'cancelledRunId'), false);
+  const keyed = await call(KEY, { runner: fakeGh(routes()).runner });
+  assert.strictEqual(keyed.v.used, true, JSON.stringify(keyed.v.ci));
+  assert.strictEqual(keyed.v.ci.notNeeded, true);
+  assert.strictEqual(keyed.v.ci.runId, 52);
+  const marked = fakeGh(routes(), [[/^run rerun/, '']]);
+  const m = await call(MARK, { runner: marked.runner });
+  assert.strictEqual(m.v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(Object.hasOwn(m.v.ci, 'rerunOf'), false);
+  noStateChange(marked.calls);
 });
 
 // #6727: a refused read (the machine's read gate said no) is a failed read: the CI source falls back with
