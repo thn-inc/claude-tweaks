@@ -37,8 +37,7 @@ test('AC1.1: granted to merge passes for an admin who put auto:merge on, on or a
   assert.deepEqual(r, { ok: true, detail: "auto:merge on the issue, put on by an account with admin rights on 2026-12-15, on or after the card's merge-grants-from" });
 });
 
-test('AC1.1: granted to merge fails without the label', () => {
-  assert.deepEqual(facts.grant(G({ labels: ['x'] })), { ok: false, detail: 'no auto:merge on the issue' });
+test('AC1.1: granted to merge fails with no label change at all', () => {
   assert.deepEqual(facts.grant(G({ events: [] })), { ok: false, detail: 'no auto:merge on the issue' });
 });
 
@@ -102,7 +101,8 @@ test('the deciding grant is the latest by time, whatever order the events come i
 });
 
 test('AC8.1: an admin put auto:merge on and a non-admin took it off: it passes, and says the take-out was not counted', () => {
-  const r = facts.grant(G({ events: [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('dev'))], permissionOf: perms({ boss: 'admin', dev: 'write' }) }));
+  // the issue no longer carries the label once it was taken off, so no label list is passed
+  const r = facts.grant(G({ labels: [], events: [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('dev'))], permissionOf: perms({ boss: 'admin', dev: 'write' }) }));
   assert.deepEqual(r, { ok: true, detail: "auto:merge on the issue, put on by an account with admin rights on 2026-12-15, on or after the card's merge-grants-from; taken off since by an account without admin rights, not counted" });
 });
 
@@ -119,6 +119,10 @@ test('AC8.4 AC8.5: no change fails with the label text, an unreadable permission
   assert.deepEqual(facts.grant(G({ events: [] })), { ok: false, detail: 'no auto:merge on the issue' });
   assert.deepEqual(facts.grant(G({ events: [unlabeled('2026-12-15T09:00:00Z', user('dev'))], permissionOf: perms({ dev: 'write' }) })), { ok: false, detail: 'no auto:merge on the issue' });
   assert.deepEqual(facts.grant(G({ permissionOf: perms({}) })), { ok: false, detail: "the labeler's permission could not be read" });
+});
+
+test('a permissionOf that throws a defect is not read as an unreadable permission', () => {
+  assert.throws(() => facts.grant(G({ permissionOf: () => { throw new TypeError('defect'); } })), TypeError);
 });
 
 test('AC8.2: an admin take-out whose time is unreadable still counts as the last change', () => {
@@ -302,9 +306,9 @@ test('check lists the six facts in order', () => {
 });
 
 test('check: a grant fact answered with no-merge-grant passes, and only that fact', () => {
-  const none = inputs({ grant: G({ labels: [] }), allowed: { reasons: ['no-merge-grant'], hashes: {} } });
+  const none = inputs({ grant: G({ events: [] }), allowed: { reasons: ['no-merge-grant'], hashes: {} } });
   const rows = facts.check(none);
   assert.deepEqual(rows[0], { name: 'granted to merge', ok: true, detail: 'allowed by your answer' });
-  assert.equal(facts.check(inputs({ grant: G({ labels: [] }) }))[0].ok, false);
+  assert.equal(facts.check(inputs({ grant: G({ events: [] }) }))[0].ok, false);
   assert.equal(facts.check({ ...none, ci: C({ headSha: 'zzz' }) })[1].ok, false);
 });

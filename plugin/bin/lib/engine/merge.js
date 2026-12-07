@@ -6,8 +6,8 @@
 //   last merge·facts                                     -> land      squash merge, pinned to the commit CI ran and facts checked
 //   last merge·land                                      -> clean-up  the working copy, the branch, the claim
 //   last merge·clean-up                                  -> accept    (the acceptance part goes on from here)
-// Before each of the first four steps the issue's labels are read: an item without `auto:build` ends without a merge
-// (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
+// Before each of the first four steps the build grant is read (buildGrantOf, the admin test for labels): an item whose
+// counted `auto:build` state is off ends without a merge (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
 // removed grant ends nothing there.
 //
 // The pull request. It is opened when the item reaches Merge, kept open while the item is held here, and closed whenever

@@ -32,18 +32,12 @@ const ANSWERED = 'allowed by your answer';
 const pass = (detail) => ({ ok: true, detail });
 const fail = (detail) => ({ ok: false, detail });
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const labelNames = (labels) => (labels || []).map((l) => (l !== null && typeof l === 'object' ? l.name : l));
 
 function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
-  if (!labelNames(labels).includes(LABEL)) return fail(`no ${LABEL} on the issue`);
-  // the admin test for labels (#6812): the counted change is the newest one by an account that holds admin rights today
-  const safe = (login) => {
-    try { return permissionOf(login); } catch (err) {
-      if (err && err.name === 'NoCredentialError') throw err;
-      return null;
-    }
-  };
-  const state = labelState(events, LABEL, safe);
+  // the admin test for labels (#6812): the counted change is the newest one by an account that holds admin rights today.
+  // The issue's own labels are not read: once a non-admin took the label off, the issue no longer carries it and the
+  // counted state still holds. permissionOf maps a GitHub failure to null itself; any other throw is a defect and passes.
+  const state = labelState(events, LABEL, permissionOf);
   const lastPut = [...state.notCounted].reverse().find((c) => c.event === 'labeled');
   if (!state.on && state.by !== null) return fail(`${LABEL} was taken off by an account with admin rights`);
   if (!state.on && !lastPut) return fail(`no ${LABEL} on the issue`);

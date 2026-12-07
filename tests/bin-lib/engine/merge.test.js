@@ -353,6 +353,19 @@ test('AC7.2: a grant put on by an account without admin rights holds and asks me
   assert.deepStrictEqual(w.cp().question.offers, ['merge', 'change', 'stop']);
 });
 
+test('AC8.1: an admin put auto:merge on and a non-admin took it off: the issue no longer carries it and the grant fact still passes', async (t) => {
+  const w = await opened(t);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_MERGE);
+  w.events_.push({ id: 2, event: 'unlabeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'dev', type: 'User' }, created_at: '2026-12-17T09:00:00Z' });
+  w.permissions.dev = 'write';
+  ciRun(w);
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  const row = w.lines.find((l) => /^#7 {2}granted to merge/.test(l));
+  assert.ok(row && /yes/.test(row) && row.includes('taken off since by an account without admin rights, not counted'), String(row));
+});
+
 test('AC19.2: an auto:merge put on under the engine\'s own login is not counted, whatever GitHub reports for that login', async (t) => {
   const w = await opened(t, { granted: false });
   const issue = w.issues.get(7);
