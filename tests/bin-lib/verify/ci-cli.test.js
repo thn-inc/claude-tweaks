@@ -37,19 +37,26 @@ if (process.env.FAKE_GH_CALLS) fs.appendFileSync(process.env.FAKE_GH_CALLS, a.jo
 const ep = a[1] || '';
 const mode = process.env.FAKE_GH_MODE;
 const out = (v) => process.stdout.write(JSON.stringify(v));
+// FAKE_GH_MARK_FILE (#5173): pr ready 7 stamps the file with the mark's time;
+// from then on the PR reads ready, the timeline holds that stamp, and the run is
+// a pull request run created a second after it.
+const markFile = process.env.FAKE_GH_MARK_FILE;
+const markedAt = markFile && fs.existsSync(markFile) ? fs.readFileSync(markFile, 'utf8').trim() : null;
 let m;
-if ((m = ep.match(/commits\\/([0-9a-f]{40})\\/pulls$/))) {
+if (markFile && a[0] === 'pr' && a[1] === 'ready' && a[2] === '7' && a.length === 3) fs.writeFileSync(markFile, new Date().toISOString() + '\\n');
+else if (markFile && /issues\\/7\\/timeline\\?per_page=100$/.test(ep)) process.stdout.write(markedAt ? markedAt + '\\n' : '');
+else if ((m = ep.match(/commits\\/([0-9a-f]{40})\\/pulls$/))) {
   if (process.env.FAKE_GH_UNPUSHED_AFTER) {
     const pulls = fs.readFileSync(process.env.FAKE_GH_CALLS, 'utf8').split('\\n').filter((l) => /\\/pulls$/.test(l)).length;
     if (pulls > 1) { process.stderr.write('gh: No commit found for SHA: ' + m[1] + ' (HTTP 422)'); process.exit(1); }
     out([]); process.exit(0);
   }
   if (mode === 'unpushed') { process.stderr.write('gh: No commit found for SHA: ' + m[1] + ' (HTTP 422)'); process.exit(1); }
-  out(mode === 'nopr' ? [] : [{ number: 7, state: 'open', head: { sha: m[1] }, ...(mode === 'skipped' ? { draft: !!process.env.FAKE_GH_DRAFT } : {}) }]);
+  out(mode === 'nopr' ? [] : [{ number: 7, state: 'open', head: { sha: m[1] }, ...(mode === 'skipped' || markFile ? { draft: !!process.env.FAKE_GH_DRAFT && !markedAt } : {}) }]);
 }
 else if (mode === 'skipped' && /issues\\/7\\/timeline\\?per_page=100$/.test(ep)) process.stdout.write(process.env.FAKE_GH_READY || '');
 else if (/pulls\\/7$/.test(ep)) out({ number: 7, mergeable_state: 'clean' });
-else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41', ...(mode === 'skipped' ? { conclusion: 'success', event: 'pull_request', created_at: '2026-10-25T17:27:00Z' } : {}) }] });
+else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41', ...(mode === 'skipped' ? { conclusion: 'success', event: 'pull_request', created_at: '2026-10-25T17:27:00Z' } : {}), ...(markFile ? { event: 'pull_request', created_at: new Date(Date.parse(markedAt || '2026-10-25T17:27:00Z') + 1000).toISOString() } : {}) }] });
 else if (/runs\\/41\\/jobs/.test(ep)) out({ jobs: (process.env.FAKE_GH_JOBS || 'test').split(',').map((name) => ({ id: name === 'test' ? 99 : 98, name, status: 'completed', conclusion: mode === 'skipped' ? 'skipped' : mode === 'red' && !(process.env.FAKE_GH_GREEN || '').split(',').includes(name) ? 'failure' : 'success', started_at: '2026-10-25T17:27:00Z', completed_at: '2026-10-25T17:30:30Z', html_url: 'https://example.test/job/' + (name === 'test' ? 99 : 98) })) });
 else if (/jobs\\/(99|98)\\/logs$/.test(ep)) {
   const flagged = a.includes('--allow-escape-sequences');
@@ -1202,8 +1209,46 @@ test('under the key a draft PR still runs the suite here and names ci-job-skippe
   const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(marker), 'the suite runs here');
-  assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped-on-draft\)$/m);
-  assert.ok(res.stderr.includes('CI could not answer check "tests" (ci-job-skipped-on-draft) — running it on this machine'), res.stderr);
+  assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped-on-draft — PR #7 is a draft/m);
+  assert.ok(res.stderr.includes('CI could not answer check "tests" (ci-job-skipped-on-draft'), res.stderr);
+});
+
+const DRAFT_REMEDY_7 = 'PR #7 is a draft and CI skips drafts — mark it ready (gh pr ready 7) for a CI verdict, or declare "draftPr": "mark-ready"';
+
+test('AC4.1: a draft skip prints the PR and the remedy on stderr and stdout (#5173)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const { env } = fakeGhEnv('skipped', '', { FAKE_GH_DRAFT: '1' });
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(res.stderr.includes(`verify.js: CI could not answer check "tests" (ci-job-skipped-on-draft — ${DRAFT_REMEDY_7}) — running it on this machine`), res.stderr);
+  assert.ok(res.stdout.includes(`CI: tests — ran locally (ci-job-skipped-on-draft — ${DRAFT_REMEDY_7})`), res.stdout);
+  const ci = reportOf(r).ci[0];
+  assert.strictEqual(ci.prNumber, 7);
+  assert.strictEqual(ci.draft, true);
+});
+
+test('#5173: under draftPr verify.js marks a draft PR ready once, prints the notice on stdout and records markedReady', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: { draftPr: 'mark-ready' } });
+  const markFile = path.join(tmpDir(), 'marked-at');
+  const { env, calls } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']), { FAKE_GH_DRAFT: '1', FAKE_GH_MARK_FILE: markFile });
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.deepStrictEqual(callLines(calls).filter((l) => /^pr /.test(l)), ['pr ready 7']);
+  assert.ok(res.stdout.split('\n').includes('CI: PR #7 was a draft — marked it ready for a CI verdict (undo: gh pr ready 7 --undo)'), res.stdout);
+  assert.ok(!fs.existsSync(marker), 'CI answered, so the suite never runs here');
+  const ci = reportOf(r).ci[0];
+  assert.strictEqual(ci.used, true, JSON.stringify(ci));
+  assert.strictEqual(ci.markedReady, true);
+});
+
+test('AC4.1: under localRuns on-request the no-verdict line carries the same text (#5173)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: { ...SKIPPED, ...KEY } });
+  const { env } = fakeGhEnv('skipped', '', { FAKE_GH_DRAFT: '1' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 3, res.stdout + res.stderr);
+  assert.ok(res.stderr.includes(`CI could not answer (ci-job-skipped-on-draft — ${DRAFT_REMEDY_7})`), res.stderr);
 });
 
 test('without the key a skipped job runs the suite here as ci-job-skipped and asks for no ready event (#6607)', { skip: SKIP }, async () => {

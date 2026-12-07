@@ -12,7 +12,7 @@
 // spawns nothing itself, and throws on a failed call or an unparseable answer.
 'use strict';
 
-const { repoBase } = require('./pr-state');
+const { repoBase, parseObject } = require('./pr-state');
 
 const upper = (v) => String(v || '').toUpperCase();
 
@@ -21,8 +21,9 @@ function mapLabel(l) {
   return { id: r.node_id, name: r.name, description: r.description || '', color: r.color };
 }
 
-// The ten `gh issue view --json` fields from a REST issue object.
-function mapIssue(rest) {
+// The ten `gh issue view --json` fields from a REST issue object; throws when it carries no state.
+function mapIssue(rest, issue) {
+  if (typeof rest.state !== 'string') throw new Error(`issues/${issue}: no state`);
   return {
     number: rest.number,
     title: rest.title,
@@ -40,10 +41,7 @@ function mapIssue(rest) {
 function readIssueRest({ getter, run, issue, repo, fresh = false }) {
   if (!Number.isInteger(issue) || issue <= 0) throw new Error(`issue number must be a positive integer, got: ${String(issue).slice(0, 80)}`);
   const apiPath = `${repoBase(repo)}/issues/${issue}`;
-  const rest = JSON.parse(String(getter.get(apiPath, run, { fresh })));
-  if (!rest || typeof rest !== 'object' || Array.isArray(rest)) throw new Error(`gh api ${apiPath}: not a JSON object`);
-  if (typeof rest.state !== 'string') throw new Error(`issues/${issue}: no state`);
-  return mapIssue(rest);
+  return mapIssue(parseObject(getter.get(apiPath, run, { fresh }), apiPath), issue);
 }
 
 module.exports = { readIssueRest, mapIssue };
