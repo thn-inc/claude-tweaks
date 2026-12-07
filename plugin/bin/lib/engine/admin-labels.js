@@ -11,8 +11,9 @@ const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const pulls = require('./pulls');
 const { GRAPHQL_INT_MAX } = require('../issues/cross-repo-refs');
+const { LABELS } = require('../issues/record-vocabulary');
 
-const BUILD_LABEL = 'auto:build';
+const BUILD_LABEL = LABELS.AUTO_BUILD;
 const HISTORY_BATCH = 50;
 const WINDOW = 100;
 const HISTORY_NODE = '__typename createdAt actor{ __typename login } label{ name }';
@@ -79,11 +80,13 @@ function cachedPermission(github, slug, permissions) {
   };
 }
 
+const LABEL_EVENTS = { LabeledEvent: 'labeled', UnlabeledEvent: 'unlabeled' };
+
 // The rows of one GraphQL timeline node in pulls.issueEvents' shape, or null when it is not a label change.
 function rowOf(node) {
   if (!node || typeof node.createdAt !== 'string' || !node.label || typeof node.label.name !== 'string') return null;
-  const event = node.__typename === 'LabeledEvent' ? 'labeled' : node.__typename === 'UnlabeledEvent' ? 'unlabeled' : null;
-  if (event === null) return null;
+  const event = LABEL_EVENTS[node.__typename];
+  if (event === undefined) return null;
   const a = node.actor;
   const actor = a && typeof a.login === 'string' ? { login: a.login, type: typeof a.__typename === 'string' ? a.__typename : null } : null;
   return { id: null, event, label: node.label.name, actor, createdAt: node.createdAt };
@@ -133,8 +136,11 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   const key = `${number}\0${label}\0${newest.at}\0${newest.by}`;
   if (seen.has(key)) return;
   seen.add(key);
-  const who = newest.by === null ? 'a deleted account' : newest.type !== null && newest.type !== 'User' ? `${oneLine(newest.by)}, a bot,` : oneLine(newest.by);
-  const comma = newest.by !== null && newest.type !== null && newest.type !== 'User' ? '' : ',';
+  const isBot = newest.by !== null && newest.type !== null && newest.type !== 'User';
+  let who = 'a deleted account';
+  if (isBot) who = `${oneLine(newest.by)}, a bot,`;
+  else if (newest.by !== null) who = oneLine(newest.by);
+  const comma = isBot ? '' : ',';
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
