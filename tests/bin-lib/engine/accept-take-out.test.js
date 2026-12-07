@@ -797,6 +797,11 @@ test('AC14.3: at count 2 the next Accept question offers accept and take-out wit
   assert.deepStrictEqual(w.cp().question.offers, ['accept', 'take-out']);
   const lines = againQuestions(w)[0].body.split('\n');
   assert.strictEqual(lines[lines.indexOf('Your verdict, as the first line of a comment on this issue:') - 1], 'Changed once after its merge. A further change is a new item.');
+  // the held event's question block (#6808) follows the same offers: its rule and rows carry no change
+  const block = helds(w).pop().question;
+  assert.strictEqual(block.rule, 'accept, when the change on main is what you asked for; take out, with a note, when it is not.');
+  assert.deepStrictEqual(block.answers.map((r) => r.word), ['accept', 'take-out']);
+  assert.ok(!againQuestions(w)[0].body.includes('/answer change'), 'no change row in the comment');
   answer(w, '/answer change again');
   await run(w);
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]),
