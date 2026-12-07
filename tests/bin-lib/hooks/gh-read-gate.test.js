@@ -19,7 +19,7 @@ const { GH_READ_GROUPS } = require('../../../plugin/bin/lib/hooks/git-command');
 const { shouldRunFull } = require('../../../plugin/bin/lib/hooks/bash-prefilter');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { initRepo, fixtureGit, cleanGitEnv } = require('../../helpers/git-fixtures');
-const { startAgentProcess, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgentProcess, tempDir: agentTempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 
 // The env every read is judged under: the runner's minus the git-location variables (an inherited
 // GIT_DIR would aim the origin read at another repo) and minus the shell's GH_REPO/GH_HOST, which
@@ -396,7 +396,7 @@ test('the clock starts at entry, so the socket check and the list count toward m
 // The socket path's home comes from the hook context (ctx.homeDir) when the env has no HOME, never from
 // os.homedir(). The agent runs in a child process (askSync's spawnSync blocks this one) at {home}/.config/cc;
 // this process's own HOME points at an empty dir, so a fallback to os.homedir() finds no socket and allows.
-test('with HOME unset, the gate finds the agent under ctx.homeDir', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
+test('with HOME unset, the gate finds the agent under ctx.homeDir', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 20000 }, async (t) => {
   const home = agentTempDir();
   const agent = await startAgentProcess({ dir: path.join(home, '.config'), verdict: { ack: true, answer: wire.readAnswerRefused } });
   t.after(async () => { await agent.close(); fs.rmSync(home, { recursive: true, force: true }); });

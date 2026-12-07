@@ -338,7 +338,7 @@ test('#6658: a non-304 error thrown under -i is rethrown with its stdout reduced
 // async path's agent is agentClient over a fake transport, the sync path's over a stub child. A
 // report goes through reportDetached on both paths, recorded by a stub spawn.
 const { wireFixture } = require('../../helpers/gh-cache');
-const { startAgent, tempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgent, tempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { agentClient } = require('../../../plugin/bin/lib/gh-cache/agent-ask');
 const {
   REFUSED_CODE, WAIT_TOTAL_MS, _resetWaitTotal,
@@ -695,7 +695,7 @@ test('AC8.1 (getter half): agent:false never calls the transport', async () => {
 
 // The default client, not only an injected one: with a real agent socket in the getter's env, an
 // omitted `agent` asks it (control), and `agent: false` never does.
-test('AC8.1 (getter half): agent:false never asks the machine\'s agent the default client would reach', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 15000 }, async (t) => {
+test('AC8.1 (getter half): agent:false never asks the machine\'s agent the default client would reach', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 15000 }, async (t) => {
   const agent = await startAgent({ dir: tempDir(), onAsk: () => ({ ack: true, answer: W.readAnswerHub }) });
   t.after(() => agent.close());
   // The default client's 200 ms ack bound can pass on a loaded machine (the read then goes to run),

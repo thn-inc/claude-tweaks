@@ -11,7 +11,7 @@ const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify'
 const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { cleanGitEnv } = require('../../helpers/git-fixtures');
-const { startAgent, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgent, tempDir: agentTempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { conditionalGetter, REFUSED_CODE } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 
 // The default getter must never read the machine cache, whoever launches the file.
@@ -1357,7 +1357,7 @@ test('AC7.3: pr-checks --run reads the pull with fresh true and --pr with false'
 
 // The same claim through the real run() wrapper and the default getter: a recording ghCache override
 // would stay green if run() stopped forwarding opts. The pull's ask must carry the flag on the wire.
-test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false on --pr to the agent', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+test('AC7.3 (wire): the real run() wrapper sends fresh true on --run and false on --pr to the agent', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 30000 }, async (t) => {
   const agent = await startAgent({ dir: agentTempDir(), onAsk: () => 'close' });
   t.after(() => agent.close());
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prchecks-gc-'));
