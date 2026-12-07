@@ -107,13 +107,10 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
   if (takeOut === null) workspace.removeCopy(s.itemDir);
-  const mark = question.markOf({
-    accepting: false, heldReasons: [], notes: 0, readings: null, guardedTouched: null, screenTouched: null,
-    allowedReasons: [], changedAfterMerge: null, deputyAnswered: false,
-  });
+  const mark = question.notAcceptanceMark([]);
   const block = question.block({
-    rule: AGAIN_RULE, rows: question.answerRows(AGAIN_OFFERS, (w) => WORDS[w].again), mark, usual: null, usualWhy: null,
-    standIn: 'not-handed-over', standInText: question.standInLine('not-handed-over', { repoName }), noteMax: NOTE_MAX, markText: question.markText(mark),
+    rule: AGAIN_RULE, rows: question.answerRows(AGAIN_OFFERS, (w) => WORDS[w].again), mark, ...question.heldVerdict(),
+    noteMax: NOTE_MAX, markText: question.markText(mark),
   });
   const text = s.scrub(againText({ repoName, number: s.number, ask: n, why, block }));
   const marker = markerLine(repoName, s.number, n);

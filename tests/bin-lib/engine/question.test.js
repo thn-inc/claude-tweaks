@@ -175,6 +175,19 @@ test('acceptVerdict: the usual answer and the stand-in reason', () => {
   });
 });
 
+test('notAcceptanceMark: reads only the reasons it is given, as a hold or the question asked again', () => {
+  assert.deepStrictEqual(q.notAcceptanceMark(['screen-path', 'no-merge-grant', 'guarded-file']), { needsReading: true, why: ['guarded-file', 'screen-path'] });
+  assert.deepStrictEqual(q.notAcceptanceMark(['gap']), { needsReading: true, why: ['not-the-acceptance'] });
+  assert.deepStrictEqual(q.notAcceptanceMark([]), { needsReading: true, why: ['not-the-acceptance'] });
+});
+
+test('heldVerdict: no usual answer and no stand-in, in the same words wherever the repository is', () => {
+  assert.deepStrictEqual(q.heldVerdict(), {
+    usual: null, usualWhy: null, standIn: 'not-handed-over', standInText: 'no stand-in answers this kind of question',
+  });
+  assert.strictEqual(q.heldVerdict().standInText, q.STAND_IN_TEXT['not-handed-over']);
+});
+
 test('AC15.1: the block holds only the engine\'s own words, never a reading, a card line or a path', () => {
   const POISON = 'POISON-/Users/someone/secret.txt reading text';
   const facts = { readings: { instruction: false, sensitive: false, asked: POISON }, guardedTouched: [POISON], screenTouched: [], allowedReasons: ['guarded-file'] };

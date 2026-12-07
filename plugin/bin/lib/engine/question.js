@@ -51,6 +51,7 @@ function markOf(inputs) {
   const { accepting, heldReasons, notes, readings, guardedTouched, screenTouched, allowedReasons, changedAfterMerge, deputyAnswered } = given;
   let failing;
   if (accepting !== true) {
+    // Not the acceptance question (AC4): only heldReasons is read here; a non-boolean `accepting` counts as not it (fail closed).
     const held = Array.isArray(heldReasons) ? heldReasons : [];
     failing = ['guarded-file', 'screen-path'].filter((c) => held.includes(c));
     if (failing.length === 0) failing = ['not-the-acceptance'];
@@ -97,8 +98,19 @@ function acceptVerdict(mark, repoName) {
   if (mark.needsReading) {
     return { usual: null, usualWhy: MARK_TEXT[mark.why[0]], standIn: 'needs-reading', standInText: standInLine('needs-reading', { repoName }) };
   }
+  // "Clean accepts" starts off; the part "The stand-in Clean accepts" (#6813) replaces this branch when it lands.
   return { usual: 'accept', usualWhy: null, standIn: 'off', standInText: standInLine('off', { repoName }) };
 }
+
+// The mark of a question that is not the acceptance one (a hold, the take-out's second question). `accepting` is false, so
+// markOf reads only heldReasons (AC4): the other inputs are neutral placeholders that are never looked at.
+const notAcceptanceMark = (heldReasons) => markOf({
+  accepting: false, heldReasons, notes: 0, readings: null, guardedTouched: null, screenTouched: null,
+  allowedReasons: [], changedAfterMerge: null, deputyAnswered: false,
+});
+
+// No stand-in answers a hold or the question asked again (spec table, AC8): every one of them uses this verdict.
+const heldVerdict = () => ({ usual: null, usualWhy: null, standIn: 'not-handed-over', standInText: standInLine('not-handed-over', {}) });
 
 function block({ rule, rows, mark, usual, usualWhy, standIn, standInText, noteMax, markText: markLine }) {
   return {
@@ -118,4 +130,4 @@ function lines(b, { accepting }) {
   ];
 }
 
-module.exports = { MARK_TEXT, STAND_IN_TEXT, markOf, markText, standInLine, answerRows, acceptVerdict, block, lines };
+module.exports = { MARK_TEXT, STAND_IN_TEXT, markOf, markText, standInLine, answerRows, acceptVerdict, notAcceptanceMark, heldVerdict, block, lines };

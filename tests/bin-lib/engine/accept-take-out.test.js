@@ -15,7 +15,7 @@ const { MAX_AGE_MS } = require(path.join(LIB, 'engine', 'allowance'));
 const { WORDS, NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
 const question = require(path.join(LIB, 'engine', 'question'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked } = require('./accept-fixture');
+const { PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked, LIMIT_NOTES, NOTE_REFUSAL } = require('./accept-fixture');
 
 // ---- take-out <note> ----
 
@@ -753,16 +753,6 @@ test('T10: pendingAccepts takes the checkpoints and events a caller read; a garb
 });
 
 // ---- the note limit, on the question asked again (#6808) ----
-
-// The four notes the limit is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and the same two
-// with astral characters (a smile is two units) so a count of characters instead of units would fail.
-const LIMIT_NOTES = {
-  atLimit: 'a'.repeat(NOTE_MAX),
-  astralAtLimit: '\u{1F600}'.repeat(NOTE_MAX / 2),
-  overLimit: 'a'.repeat(NOTE_MAX + 1),
-  astralOverLimit: 'a'.repeat(NOTE_MAX - 1) + '\u{1F600}',
-};
-const NOTE_REFUSAL = `Your note is ${(NOTE_MAX + 1).toLocaleString('en-US')} characters; a worker is handed at most ${NOTE_MAX.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`;
 
 test('AC11.3: a change note over the limit on the question asked again is refused in one reply and changes nothing; at the limit it is carried out', async (t) => {
   const redWorld = async () => {

@@ -165,6 +165,7 @@ function gather(s, cp, ask) {
   const repoName = s.slug.split('/')[1];
   const readings = said ? { instruction: isYes(said.instruction), sensitive: isYes(said.sensitive) } : null;
   const allowedReasons = cp.allowed && Array.isArray(cp.allowed.reasons) ? cp.allowed.reasons : [];
+  // guardedAllowed/screenAllowed feed markText's wording and must agree with question.markOf's own path check (pathCode).
   const listed = (v) => Array.isArray(v) && v.length > 0;
   const guardedAllowed = listed(cp.guardedTouched) && allowedReasons.includes('guarded-file');
   const screenAllowed = listed(cp.screenTouched) && allowedReasons.includes('screen-path');
@@ -178,12 +179,17 @@ function gather(s, cp, ask) {
   if (changeCount > 0 || answeredChange) changedAfterMerge = true;
   else if (!events.some((e) => e.kind === 'planned')) changedAfterMerge = null;
   const mark = question.markOf({
-    accepting: true, heldReasons: [], notes: notes.length, readings,
+    // a findings file that could not be read gives null, never 0: the mark fails closed on a note count nobody read
+    accepting: true, heldReasons: [], notes: doc === null ? null : notes.length, readings,
+    // a checkpoint written before this release has no guardedTouched/screenTouched key: that reads as not recorded
+    // (fail closed), never as an empty list
     guardedTouched: cp.guardedTouched === undefined ? null : cp.guardedTouched,
     screenTouched: cp.screenTouched === undefined ? null : cp.screenTouched,
     allowedReasons, changedAfterMerge, deputyAnswered: cp.deputyAnswered != null,
   });
   const verdict = question.acceptVerdict(mark, repoName);
+  // answerRows keeps WORDS key order; the Accept comment prints accept, change, take-out: one call per word keeps the
+  // block's rows in the printed order (AC6)
   const block = question.block({
     rule: ACCEPT_RULE, rows: ACCEPT_OFFERS.flatMap((w) => question.answerRows([w], (x) => WORDS[x].accepting)), mark, ...verdict,
     noteMax: NOTE_MAX, markText: question.markText(mark, { guardedAllowed, screenAllowed }),

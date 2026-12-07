@@ -15,7 +15,7 @@ const accept = require(path.join(LIB, 'engine', 'accept'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { runWith, cardText } = require('./engine-world');
 
-const { PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked } = require('./accept-fixture');
+const { PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked, LIMIT_NOTES, NOTE_REFUSAL } = require('./accept-fixture');
 const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
 
 const ANSWER_BLOCK = [
@@ -1114,7 +1114,19 @@ test('a hand-merged item (both lists null) is marked in MARK_REASONS order', asy
   assert.deepStrictEqual(accept.gather(stateOf(w), w.cp(), 1).mark.why, ['guarded-not-recorded', 'screen-not-recorded']);
 });
 
-test('AC9.2: questionText keeps its first six lines and puts the four new lines after the guarded line', () => {
+test('AC1.5: a findings file that cannot be read fails the mark closed: review-note, needs reading', async (t) => {
+  const { w } = await toAccept(t);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'findings.json')), 'the real Review wrote the findings file');
+  fs.rmSync(path.join(w.itemDir, 'findings.json'));
+  const g = accept.gather(stateOf(w), w.cp(), 1);
+  assert.deepStrictEqual(g.mark, { needsReading: true, why: ['review-note'] });
+  await run(w);
+  const q = helds(w)[0].question;
+  assert.strictEqual(q.needsReading, true);
+  assert.ok(q.why.includes('review-note'), JSON.stringify(q));
+});
+
+test('AC9.2: questionText without a block keeps its first six lines, then a blank line and the verdict prompt', () => {
   const base = {
     repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Small route · 5 stations, no trip back, no restart · 2 workers',
     yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
@@ -1151,6 +1163,15 @@ test('AC4.5 AC4.2 AC1.2: changed after merge reads the checkpoint count and the 
   const decided = { v: 2, key: 'decided0000000001', at: '2026-11-30T10:05:00.000Z', repo: 'acme/widgets', item: 7, order: null, account: 'primary', kind: 'decided', station: 'accept', step: 'ask', try: 1, decision: 'change' };
   fs.appendFileSync(events, `${JSON.stringify(decided)}\n`);
   assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, ['changed-after-merge']);
+  // only a `change` decided at accept · ask counts: another decision, station or step is no change after the merge
+  fs.writeFileSync(events, saved);
+  const lines = (...over) => fs.writeFileSync(events, `${saved}${over.map((o) => `${JSON.stringify({ ...decided, ...o })}\n`).join('')}`);
+  lines({ decision: 'accept' });
+  assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, [], 'decided accept');
+  lines({ station: 'merge' });
+  assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, [], 'decided change at another station');
+  lines({ step: 'clean-up' });
+  assert.deepStrictEqual(accept.gather(s, w.cp(), 1).mark.why, [], 'decided change at another step');
 });
 
 test('AC1.2: the deputy having answered a hold, and the allowed reasons, are read off the checkpoint', async (t) => {
@@ -1201,16 +1222,6 @@ test('a question found posted by its marker (restart) still writes the block, bu
 });
 
 // ---- the note limit, on the Accept question (#6808) ----
-
-// The four notes the limit is pinned with, in UTF-16 code units (what `note.length` counts): the limit, one over, and the same two
-// with astral characters (a smile is two units) so a count of characters instead of units would fail.
-const LIMIT_NOTES = {
-  atLimit: 'a'.repeat(NOTE_MAX),
-  astralAtLimit: '\u{1F600}'.repeat(NOTE_MAX / 2),
-  overLimit: 'a'.repeat(NOTE_MAX + 1),
-  astralOverLimit: 'a'.repeat(NOTE_MAX - 1) + '\u{1F600}',
-};
-const NOTE_REFUSAL = `Your note is ${(NOTE_MAX + 1).toLocaleString('en-US')} characters; a worker is handed at most ${NOTE_MAX.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`;
 
 test('AC11.2: a change note over the limit on the Accept question is refused in one reply and changes nothing; at the limit it is carried out', async (t) => {
   for (const name of ['overLimit', 'astralOverLimit']) {

@@ -84,22 +84,18 @@ const readingLine = (reading) => {
 // What an answer does, as the comment prints it (its newline kept); the block's rows hold the same text with spaces.
 const effectFor = (pr) => (w) => ((pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr);
 
-// A hold is never the acceptance question: its mark reads only the reasons it was raised for.
-const holdMark = (heldReasons) => question.markOf({
-  accepting: false, heldReasons, notes: 0, readings: null, guardedTouched: null, screenTouched: null,
-  allowedReasons: [], changedAfterMerge: false, deputyAnswered: false,
-});
+// A caller may pass the hold's own rule text (the third-trip-back hold's run rule, #6809): the comment's rule line and
+// `question.rule` both come from this one value (AC6).
 const ruleOf = (reason, rule) => (rule === undefined ? rowOf(reason).rule : rule);
 
 // The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path.
 function holdBlock({ rule, offers, pr, mark }) {
   return question.block({
-    rule, rows: question.answerRows(offers, effectFor(pr)), mark, usual: null, usualWhy: null, standIn: 'not-handed-over',
-    standInText: question.STAND_IN_TEXT['not-handed-over'], noteMax: NOTE_MAX, markText: question.markText(mark, {}),
+    rule, rows: question.answerRows(offers, effectFor(pr)), mark, ...question.heldVerdict(), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
   });
 }
 
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, mark = holdMark([reason]), block = null }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, mark = question.notAcceptanceMark([reason]), block = null }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver);
   const effectOf = effectFor(pr);
@@ -127,9 +123,12 @@ function ask(s, cp, desc) {
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts });
-  const mark = holdMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
-  const block = holdBlock({ rule: ruleOf(reason, rule), offers, pr, mark });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule, mark, block }));
+  // Merge's facts step passes every failed fact as extra.reasons; any other hold falls back to its own reason (AC5).
+  const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
+  // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
+  const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule), offers, pr, mark });
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));

@@ -908,7 +908,9 @@ const withQuestion = (mutate, top) => {
 const rejected = (e, field) => {
   const r = Q.validateEvent(e);
   assert.strictEqual(r.ok, false, `${field}: the event should be rejected`);
-  assert.ok(r.errors.some((m) => m.includes(field)), `${field}: no error names it in ${JSON.stringify(r.errors)}`);
+  // the field as a whole word: `usual` must not be satisfied by an error about `usualWhy`
+  const named = new RegExp(`\\b${field}\\b`);
+  assert.ok(r.errors.some((m) => named.test(m)), `${field}: no error names it in ${JSON.stringify(r.errors)}`);
 };
 
 test('AC12.1: the example question block validates, and a held event without question is valid', () => {
@@ -923,6 +925,16 @@ test('AC12.1: the example question block validates, and a held event without que
     delete stripped.question;
     assert.strictEqual(Q.validateEvent(stripped).ok, true, e.reason);
     assert.strictEqual(Q.validateEvent(e).ok, true, `${e.reason} as written`);
+  }
+});
+
+test('AC12.1: the shipped example events hold a held event that carries a valid question block', () => {
+  const withBlock = EVENTS.filter((e) => e.kind === 'held' && e.question !== undefined);
+  assert.ok(withBlock.length > 0, 'no held example carries a question');
+  for (const e of withBlock) {
+    assert.strictEqual(typeof e.question, 'object', e.reason);
+    assert.ok(e.question !== null && !Array.isArray(e.question), e.reason);
+    assert.deepStrictEqual(Q.validateEvent(e), { ok: true, errors: [] }, e.reason);
   }
 });
 

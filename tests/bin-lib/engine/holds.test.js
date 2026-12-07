@@ -380,6 +380,16 @@ test('AC6.1: question.rule is the rule the comment prints, from the table or fro
   assert.strictEqual(events[1].question.rule, ruleLine(posted[1]));
 });
 
+test('AC6.1: a passed rule holding a machine path reaches question.rule scrubbed, equal to the comment\'s rule line', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({ reason: 'third-trip-back', rule: `stop, and read ${w.dir}/notes first.` }));
+  const posted = questions(w)[0].body;
+  const line = posted.split('\n').find((l) => l.startsWith('The rule for this kind of hold: ')).slice('The rule for this kind of hold: '.length);
+  const q = w.events().find((e) => e.kind === 'held').question;
+  assert.ok(line.includes('<engine folder>/notes') && !line.includes(w.dir), line);
+  assert.strictEqual(q.rule, line);
+});
+
 test('AC6.2: question.answers are the comment\'s /answer rows, with and without a pull request', (t) => {
   for (const pr of [null, { number: 52, open: true }]) {
     const { w, s } = seeded(t);
