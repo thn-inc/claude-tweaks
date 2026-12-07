@@ -323,6 +323,26 @@ test('AC12.3: a phase the station table does not know yet stops the turn behind 
   assert.strictEqual(stop.text, 'acme/widgets#1: answer carried out; waits for Review behind acme/widgets#99');
 });
 
+test('AC12.3: a checkpoint whose phase is unknown, or whose phase cannot be read, stops the turn behind and names Review', async (t) => {
+  for (const phaseOf of [() => 'unknown', () => { throw new Error('unreadable checkpoint'); }]) {
+    const w = setup(t);
+    w.seed(1);
+    w.waits = () => true;
+    w.current = 'acme/widgets#99';
+    const realPhaseOf = checkpoint.phaseOf;
+    checkpoint.phaseOf = phaseOf;
+    let stop;
+    w.runs = async (item, over) => { stop = await over.beforeStep({}, { ...BASE, item: item.key }); return stop; };
+    try {
+      const read = w.read();
+      read.tick();
+      await read.settle();
+    } finally { checkpoint.phaseOf = realPhaseOf; }
+    assert.strictEqual(stop.end, 'behind');
+    assert.strictEqual(stop.text, 'acme/widgets#1: answer carried out; waits for Review behind acme/widgets#99');
+  }
+});
+
 test('AC16.3: a tick that reads nothing (paused) does not end the back-off', async (t) => {
   const w = setup(t);
   w.seed(1);

@@ -14,9 +14,16 @@ const pause = require('./pause');
 const { collapse } = require('./files');
 
 const ANSWER_READ_MS = 30 * 1000;
+// The read's gh and git calls are synchronous and block the event loop while they run; a tick starts no further item once
+// this much of it has passed (the next tick goes on from there), so one tick never holds a running worker's output for long.
 const READ_BUDGET_MS = 10 * 1000;
+// After a tick that ended on GitHub's limit (403 or 429) the next ticks are skipped 1, 2, 4, then at most this many in a row
+// (about four minutes at the half-minute pace), until a tick's reads all succeed.
 const MAX_SKIP = 8;
 
+// The station named in the line printed when the read stops a turn: the step that needs a worker or a test command. A phase
+// this table does not know, `unknown` and any phase added later included, names Review, the station whose turn reads the
+// checkpoint again (#6806's spec, The turn).
 const STATION = { workspace: 'Build', implement: 'Build', checks: 'Build', test: 'Test', review: 'Review', unknown: 'Review' };
 const stationOf = (phase) => STATION[phase] || 'Review';
 const known = (err) => Boolean(err) && (err.name === 'GithubError' || err.name === 'NoCredentialError');

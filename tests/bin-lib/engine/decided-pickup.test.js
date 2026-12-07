@@ -158,7 +158,7 @@ test('AC8.1: a change carried with no deps.behind writes no behind', async (t) =
   assert.strictEqual('behind' in kinds(w, 'decided')[0], false);
 });
 
-test("carryChange with deps.behind set writes behind '{owner}/{repo}#{N}' on the decided event once the trip back has written a Build checkpoint (answers.js)", async (t) => {
+test("a change answer carried out during another item's turn records that item as behind on the decided event once the item is back at Build", async (t) => {
   const w = await heldGuarded(t);
   w.queue.push(edit('src/a.js', 'redone'));
   comment(w, '/answer change redo it');
@@ -166,7 +166,7 @@ test("carryChange with deps.behind set writes behind '{owner}/{repo}#{N}' on the
   assert.strictEqual(kinds(w, 'decided')[0].behind, 'acme/widgets#7');
 });
 
-test('behindOf: nothing when the item is held or at a step that runs no worker; the key when it is at Build', () => {
+test('behind is recorded only when the item is left at a step that needs a worker, never when it is held or at a step that runs none', () => {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pickup-'));
   const cp = (patch) => ({ last: { station: 'build', step: 'implement', try: 0 }, ends: [], ...patch });
   const at = (c, deps) => { fs.writeFileSync(path.join(dir, 'checkpoint.json'), JSON.stringify(c)); return answers.behindOf({ itemDir: dir, deps }); };

@@ -386,6 +386,8 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   // How an item's end is kept, for the main flow's own run and for the read's turn alike. A pause and an interrupt add nothing:
   // the main flow's own pass sees them. A turn that stopped at the step that needs a worker (`behind`) leaves the item at its
   // checkpoint, not held: it is taken out of `asked` (its earlier read put it there) so that nextItem hands it the turn.
+  // `settles` and `book` sort ends the same way (behind, paused, interrupted, held, waiting to stay up or queued, else
+  // settled): change one, change the other.
   const settles = (result) => !['behind', 'paused', 'interrupted', 'held'].includes(result.end)
     && !(result.end === 'waiting' && (STAY_UP.has(result.reason) || result.reason === 'queued'));
   const book = (key, result) => {
