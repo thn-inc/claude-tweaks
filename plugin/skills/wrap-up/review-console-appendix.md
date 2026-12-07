@@ -29,7 +29,7 @@ A pending `auto:merge-pending` label still routes to `auto-merge-short-circuit.m
 own maturation check can run (#309). `manifesto-authorized-merge.md`'s applicability check is the
 `merge-authorization` lever (#715).
 
-The grant read stays a **live** `gh issue view --json labels` fetch, never the fact pack: a Phase
+The grant read stays a **live** `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh` fetch, never the fact pack: a Phase
 3 snapshot is minutes old by the time this routing decision runs, and a grant revoked in between
 must not route a merge (#1930). `pack.recordLabels` in `{run-dir}/wrap-up-pack.json` is the
 console's **audit snapshot** of those same labels only — render it beside the live verdict, never
