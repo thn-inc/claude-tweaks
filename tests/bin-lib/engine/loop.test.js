@@ -2891,3 +2891,13 @@ test('M2: a twin or author line that stops being true is said again when it come
   await engineCli.run(['run'], c.deps);
   assert.strictEqual(c.out.filter((l) => l === `${W.SLUG}: twin line\n`).length, 2, textOf(c.out));
 });
+
+test('M2: the author line (AC23) that stops being true is printed again when it comes back', async (t) => {
+  const w = upkeepWorld(t, { granted: false });
+  const text = `${W.SLUG}: the Engine settings issue #9 was not opened by the engine`;
+  const plan = [true, true, false, true, true];
+  let n = 0;
+  const c = loopCli(w, { upkeep: ({ say }) => { if (plan[Math.min(n++, 4)]) say('author', text); return {}; }, onSleep: (_c, k) => (k > 4 ? 'stop' : null) });
+  await engineCli.run(['run'], c.deps);
+  assert.strictEqual(c.out.filter((l) => l === `${text}\n`).length, 2, textOf(c.out));
+});
