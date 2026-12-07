@@ -59,7 +59,7 @@ const POLL_MS = { agents: 1000, pid: 1000, ci: 30000 };
 const POLL_GRACE_MS = 20000;
 
 const USAGE = `usage: wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-         [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
+         [--repo <owner>/<name>] [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
 
 Blocks in the foreground until the target changes or a bound is hit, then prints
 one JSON line. Call it with no Bash timeout: the longest agents or pid call,
@@ -77,6 +77,7 @@ below: it has no call bound and runs as a background call.
                        budget: the GitHub budget is low, so wait for resetAt). It reads
                        every 10 s from the hub, every 60 s from GitHub
   ci --run <id>        returns when the workflow run's status is completed (reads every 30 s)
+  --repo <owner>/<name>  ci --run only: read that repository's run, not the cwd's
   pid --pid <n>        returns when the process is gone
   --until-deadline     ci only: no call bound; the call runs until an ending (deadline, stuck and
                        budget-low included) and prints one line. Start it as a background Bash call.
@@ -113,7 +114,7 @@ const POSITIVE_INT = /^[1-9]\d*$/;
 const COMMON_FLAGS = { '--max-seconds': 'maxSeconds', '--window-seconds': 'windowSeconds', '--session': 'session' };
 const TARGET_FLAGS = {
   agents: { '--ids': 'ids' },
-  ci: { '--pr': 'pr', '--run': 'run' },
+  ci: { '--pr': 'pr', '--run': 'run', '--repo': 'repo' },
   pid: { '--pid': 'pid' },
 };
 
@@ -160,6 +161,12 @@ function parseArgs(argv) {
     opts.ids = [...new Set(ids)];
   } else if (target === 'ci') {
     if (Object.hasOwn(opts, 'pr') === Object.hasOwn(opts, 'run')) return { error: 'ci needs exactly one of --pr and --run' };
+    if (Object.hasOwn(raw, 'repo')) {
+      const segs = String(raw.repo).split('/');
+      if (Object.hasOwn(opts, 'pr')) return { error: '--repo is only for ci --run' };
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.repo) || segs.some((s) => s === '.' || s === '..')) return { error: `--repo must be <owner>/<name>: ${raw.repo}` };
+      opts.repo = raw.repo;
+    }
   } else if (!Object.hasOwn(opts, 'pid')) {
     return { error: 'pid needs --pid' };
   } else if (opts.pid > MAX_PID) {
@@ -248,7 +255,7 @@ const ci = {
     const fresh = byPr && ((win.opened && scratch.reads === 0) || scratch.freshNext);
     scratch.freshNext = false;
     scratch.reads += 1;
-    let query = { run: opts.run };
+    let query = opts.repo ? { run: opts.run, repo: opts.repo } : { run: opts.run };
     if (byPr) query = fresh ? { pr: opts.pr, fresh: true } : { pr: opts.pr };
     const { read, problem, refusal, verdict } = readCi(ctx, query);
     if (refusal) {

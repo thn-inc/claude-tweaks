@@ -545,6 +545,39 @@ test('AC5.3: ci --run exits 0 when the run completes and prints its conclusion',
   assert.deepEqual(queries, [{ run: '99' }, { run: '99' }]);
 });
 
+test('ci --run --repo: the runner query carries the repo', async (t) => {
+  const dir = tmp(t);
+  const c = clock(T);
+  const { runner, queries } = scripted([{ status: 'completed', conclusion: 'success' }]);
+  const r = await callWith(['ci', '--run', '99', '--repo', 'acme/widgets'], { c, dir, deps: { runner, cwd: () => dir } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(queries, [{ run: '99', repo: 'acme/widgets' }]);
+});
+
+test('ci --run --repo: a malformed or misplaced --repo exits 2', async (t) => {
+  const bad = [
+    ['ci', '--run', '9', '--repo', 'widgets'], ['ci', '--run', '9', '--repo', 'a/b/c'], ['ci', '--run', '9', '--repo', 'acme/'],
+    ['ci', '--run', '9', '--repo', '../..'], ['ci', '--run', '9', '--repo', 'acme/..'], ['ci', '--run', '9', '--repo', './x'],
+    ['ci', '--pr', '9', '--repo', 'acme/widgets'], ['pid', '--pid', '9', '--repo', 'acme/widgets'],
+  ];
+  for (const argv of bad) {
+    const dir = tmp(t);
+    const { runner, queries } = scripted([]);
+    const r = await callWith(argv, { c: clock(T), dir, deps: { runner, cwd: () => dir } });
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.equal(queries.length, 0, argv.join(' '));
+    if (argv[1] === '--pr') assert.match(r.stderr, /--repo is only for ci --run/);
+  }
+});
+
+test('realDeps.runner with a repo reads that repository\'s run, not gh\'s base repo', () => {
+  const getter = conditionalGetter({ repo: 'acme/widgets', env: {}, dir: scratchDir('ct-waitfor-repo-'), agent: false });
+  const seen = [];
+  const answers = ['HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify({ status: 'completed', conclusion: 'success', id: 7 })];
+  assert.deepEqual(pollRun(getter, answers, seen, { run: 7, repo: 'acme/widgets' }), { status: 'completed', conclusion: 'success' });
+  assert.deepEqual(seen[0], ['api', '-i', 'repos/acme/widgets/actions/runs/7']);
+});
+
 test('AC5.4: a runner that throws on the first read exits 2', async (t) => {
   const dir = tmp(t);
   const { runner } = scripted([new Error('gh exploded')]);
@@ -704,7 +737,7 @@ test('a --run read bounds the sync agent ask by the read\'s remaining time', () 
 
 // Calls realDeps.runner with a cache-enabled getter and a scripted gh: each answer is a string (a 2xx -i
 // response) or an Error (a 304 arrives as a thrown error carrying stdout).
-function pollRun(getter, answers, seen) {
+function pollRun(getter, answers, seen, query = { run: 7 }) {
   const cp = require('child_process');
   const real = cp.execFileSync;
   const key = require.resolve('../../../plugin/bin/wait-for.js');
@@ -717,7 +750,7 @@ function pollRun(getter, answers, seen) {
       return next;
     };
     delete require.cache[key];
-    return require(key).realDeps.runner({ run: 7 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 5000, ghCache: getter });
+    return require(key).realDeps.runner(query, { cwd: os.tmpdir(), env: {}, timeoutMs: 5000, ghCache: getter });
   } finally {
     cp.execFileSync = real;
     if (saved) require.cache[key] = saved; else delete require.cache[key];
