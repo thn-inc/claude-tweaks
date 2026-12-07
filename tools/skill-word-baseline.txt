@@ -10,7 +10,7 @@ plugin/skills/activity/SKILL.md 1455
 plugin/skills/assess-agent-autonomy/SKILL.md 907
 plugin/skills/backlog/SKILL.md 3767
 plugin/skills/browse/SKILL.md 1795
-plugin/skills/build/SKILL.md 7096
+plugin/skills/build/SKILL.md 7093
 plugin/skills/capture/SKILL.md 6088
 plugin/skills/challenge/SKILL.md 2764
 plugin/skills/ci-health/SKILL.md 3667
