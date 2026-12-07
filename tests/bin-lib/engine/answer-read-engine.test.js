@@ -18,6 +18,7 @@ const { asked } = require('./accept-fixture');
 const { KNOWS } = require(path.join(LIB, 'engine', 'word'));
 const ENGINE_VERSION = require(path.join(LIB, 'engine', 'files')).engineVersion();
 const { ANSWER_READ_MS } = require(path.join(LIB, 'engine', 'answer-read'));
+const { makePicker } = require(path.join(LIB, 'engine', 'loop'));
 
 const GH_CAP = 4000;
 const WHEN = '2026-12-16T10:00:00Z';
@@ -333,6 +334,31 @@ test("AC6: B held with /answer change <note> writes decided (change) behind A be
   const waits = e.out.join('').split('\n').filter((l) => l.includes('waits for Build behind'));
   assert.strictEqual(waits.length, 1, `AC6.4: one line: ${e.out.join('')}`);
   assert.ok(waits[0].includes(KEY_A) && waits[0].includes(`${SLUG}#${B}`), waits[0]);
+});
+
+test("a cooled B whose answer the read carries out behind A is not left cooling: B's Build starts in the same run once A's turn ends", async (t) => {
+  const w = await twoItems(t);
+  const base = { launches: w.launchCount };
+  const a = holdA(w);
+  w.queue.push(edit('redone'));
+  const forB = [];
+  const launchWorker = async (o) => { if (String(o.workingCopy).includes('widgets-7')) forB.push(o.name); return w.launch(o); };
+  const c = cliDeps(w, { answerReadMs: 20, launchWorker });
+  // B's earlier turn faulted: the loop's own picker keeps it cooling for thirty minutes
+  const cooldown = new Map([[`${SLUG}#${B}`, c.deps.now().getTime() + 30 * 60 * 1000]]);
+  const waited = new Set([`${SLUG}#${B}`]);
+  const picker = makePicker({ items: [], cooldown, waited, now: c.deps.now });
+  assert.strictEqual(picker.cooling(`${SLUG}#${B}`), true, 'B starts cooling');
+  const loop = { may: () => true, cooling: picker.cooling, quiet: picker.quiet, halt: () => false, ended: picker.ended, pick: picker.pick };
+  const main = engine.engineMain({ deps: c.deps, out: (l) => c.out.push(l), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [A], boot: null, said: true, loop });
+  await within(a.started);
+  comment(w, '/answer change redo it');
+  await until("B's decided change", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'change'));
+  assert.strictEqual(forB.length, 0, "no worker for B while A's worker runs");
+  a.release();
+  await within(main);
+  assert.strictEqual(w.launchCount - base.launches, 2, `B's Build worker started in the same run, not after the cooldown: ${c.out.join('')}`);
+  assert.strictEqual(picker.cooling(`${SLUG}#${B}`), false, "the read's behind end cleared B's cooldown");
 });
 
 test('AC7: B held with /answer merge, main moved and a conflicting branch: decided (merge, mainMoved) and sent-back (conflict); the turn stops at Build', async (t) => {

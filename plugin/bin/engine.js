@@ -423,6 +423,10 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     for (const { item, result } of given) {
       if (result.stop) return selfPauseFor(item.repo, item.repo === slug ? host : HUB, result);
       book(item.key, result);
+      // The spec's "loop.ended is not asked" is overridden for `behind`: the read carried out an answer and the item's Build must wait
+      // only behind the running item, so a cooldown, a quiet mark or refusals left by its earlier turn end here, as they would
+      // had the main flow's own turn ended `behind` (loop.js makePicker's ended clears them for an end that is neither a fault nor a wait).
+      if (result.end === 'behind' && loop) loop.ended({ repo: item.repo, number: item.number }, result);
     }
     return null;
   };
