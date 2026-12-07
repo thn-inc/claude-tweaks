@@ -13,3 +13,4 @@
 | 9 | build | SDD ruling — settings-issue added to word.js KNOWS: ratify or reverse at the Review Console (staged/sdd-ruling-7.md) | open | — |
 | 10 | build | SDD ruling — the body always lists exactly eight lines; RULE_TEXTS entries add paragraphs, the on-rule line shows the newes: ratify or reverse at the Review Console (staged/sdd-ruling-8.md) | open | — |
 | 11 | build | SDD ruling — the AC25 roster scan stays per file: ratify or reverse at the Review Console (staged/sdd-ruling-9.md) | open | — |
+| 12 | build/skill | dispatch-queue-exclusion-addition: plugin/skills/dispatch/queue-pull-script.md sat 17 B under RAIL_BYTES, so adding one drop to the fence meant moving whole clauses to queue-pull-notes.md first — the skill could name that headroom step | observation | Observation for wrap-up's Skills curation row |
