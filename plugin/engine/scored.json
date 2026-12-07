@@ -1,6 +1,6 @@
 {
   "note": "Scored on the replay set, not judged acceptable: a ritual gate, not a regression check. Rewrite it only by running node tools/engine-replay-score.js <replay set>.",
-  "hash": "2054af95cf11a0cc1a81d708b14c7167a0036baef3fb5a93b9297f9c5d7697e6",
+  "hash": "ec00ef32c3a5eed8434e4552f3e2306479e213fea1d29438620605068fab8702",
   "scored": [
     "docs/workers/hooks.md",
     "docs/workers/skill-text.md",
