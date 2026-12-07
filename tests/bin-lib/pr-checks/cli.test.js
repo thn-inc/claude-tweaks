@@ -20,6 +20,8 @@ before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
 after(() => { if (restoreGhCache) restoreGhCache(); });
 
 const HEAD = 'c'.repeat(40);
+// #6729: every envelope carries source; a read no hub answered is GitHub's, with no commit or time.
+const GITHUB_SOURCE = { from: 'github', commit: null, checkedAt: null };
 // #3468: the settle window reads the clock and the PR's createdAt. Ordinary fixtures model a PR created
 // long before the injected clock, so the window is closed and each keeps testing what it tested.
 const OLD_ISO = '2026-11-26T09:00:00Z';
@@ -815,7 +817,7 @@ test('characterization: --pr prints each state\'s envelope byte for byte', () =>
     const { main } = fixture(null);
     const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
     assert.equal(run(['--pr', '7'], h.deps), 0, state);
-    assert.equal(h.out.join(''), `${JSON.stringify(body)}\n`, state);
+    assert.equal(h.out.join(''), `${JSON.stringify({ ...body, source: GITHUB_SOURCE })}\n`, state);
   }
 });
 
@@ -826,7 +828,7 @@ test('characterization: --run prints each state\'s envelope byte for byte, plus 
     const { main, runDir } = fixture(state === 'no-pr' ? { status: 'active' } : { pr: { number: 7 } });
     const h = makeDeps(main, { integrationBranch: () => null, ...(STATE_OVERRIDES[state] || (() => ({})))() });
     assert.equal(run(['--run', runDir], h.deps), 0, state);
-    assert.equal(h.out.join(''), `${JSON.stringify({ ...body, logged: state !== 'green' && state !== 'red' })}\n`, state);
+    assert.equal(h.out.join(''), `${JSON.stringify({ ...body, source: GITHUB_SOURCE, logged: state !== 'green' && state !== 'red' })}\n`, state);
   }
 });
 
@@ -921,7 +923,81 @@ test('--pr without --run keeps the envelope byte-identical (no logged key)', () 
     const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
     assert.equal(run(['--pr', '7'], h.deps), 0, state);
     assert.equal(Object.prototype.hasOwnProperty.call(h.json(), 'logged'), false, state);
-    assert.equal(h.out.join(''), `${JSON.stringify(PR_LINES[state])}\n`, state);
+    assert.equal(h.out.join(''), `${JSON.stringify({ ...PR_LINES[state], source: GITHUB_SOURCE })}\n`, state);
+  }
+});
+
+// #6729: the envelope's `source` says whether the hub answered the pull, the check-runs and the workflow
+// runs. hubFor names the reads (by kind) the fake getter reports as hub-answered, at the given checkedAt.
+const PULL_KIND = (p) => /\/pulls\/\d+$/.test(p);
+const RUNS_KIND = (p) => p.includes('/check-runs?');
+const WF_KIND = (p) => p.includes('/actions/runs?');
+function detailedCache(kinds) {
+  return {
+    get() { throw new Error('not used'); },
+    getDetailedSync(apiPath, runCall) {
+      const body = runCall(['api', apiPath]);
+      const kind = Object.keys(kinds).find((k) => ({ pull: PULL_KIND, runs: RUNS_KIND, wf: WF_KIND })[k](apiPath));
+      if (!kind) return { body, from: 'github', commit: null, checkedAt: null, changedAt: null };
+      return { body, from: 'hub', commit: kind === 'runs' ? HEAD : null, checkedAt: kinds[kind], changedAt: null };
+    },
+  };
+}
+const ALL_HUB = { pull: '2026-12-06T09:14:10Z', runs: '2026-12-06T09:14:05Z', wf: '2026-12-06T09:14:08Z' };
+function greenPrLine(cache) {
+  const { main } = fixture(null);
+  const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES.green() });
+  if (cache) h.deps.ghCache = cache;
+  assert.equal(run(['--pr', '7'], h.deps), 0);
+  return h.json();
+}
+
+test('AC2.1: --pr with hub answers for the pull, check-runs and workflow-runs prints source.from hub and the oldest checkedAt', () => {
+  const j = greenPrLine(detailedCache(ALL_HUB));
+  assert.equal(j.state, 'green');
+  assert.deepEqual(j.source, { from: 'hub', commit: HEAD, checkedAt: '2026-12-06T09:14:05Z' });
+  assert.equal(Object.keys(j).at(-1), 'source');
+});
+
+test('AC2.2: any one of the three answered by GitHub prints source github with null commit and checkedAt', () => {
+  for (const missing of Object.keys(ALL_HUB)) {
+    const kinds = { ...ALL_HUB };
+    delete kinds[missing];
+    assert.deepEqual(greenPrLine(detailedCache(kinds)).source, GITHUB_SOURCE, `${missing} from GitHub`);
+  }
+});
+
+test('AC2.3: the statuses read answered by GitHub changes neither verdict', () => {
+  const viaHub = greenPrLine(detailedCache(ALL_HUB));
+  const viaGithub = greenPrLine(null);
+  const { source: s1, ...rest1 } = viaHub;
+  const { source: s2, ...rest2 } = viaGithub;
+  assert.equal(s1.from, 'hub');
+  assert.equal(s2.from, 'github');
+  assert.deepEqual(rest1, rest2);
+  assert.equal(rest1.state, 'green');
+});
+
+test('AC2.4: every key the envelope had before keeps its value and order, in both modes', () => {
+  const ADDED = ['source'];
+  const strip = (j) => Object.fromEntries(Object.entries(j).filter(([k]) => !ADDED.includes(k)));
+  for (const [state, body] of Object.entries(PR_LINES)) {
+    const { main } = fixture(null);
+    const h = prDeps(main, { integrationBranch: () => null, ...STATE_OVERRIDES[state]() });
+    assert.equal(run(['--pr', '7'], h.deps), 0, state);
+    const rest = strip(h.json());
+    assert.deepStrictEqual(rest, body, state);
+    assert.deepStrictEqual(Object.keys(rest), Object.keys(body), state);
+  }
+  for (const [state, body] of Object.entries(RUN_LINES)) {
+    const { main, runDir } = fixture(state === 'no-pr' ? { status: 'active' } : { pr: { number: 7 } });
+    const h = makeDeps(main, { integrationBranch: () => null, ...(STATE_OVERRIDES[state] || (() => ({})))() });
+    assert.equal(run(['--run', runDir], h.deps), 0, state);
+    const expected = { ...body, logged: state !== 'green' && state !== 'red' };
+    const rest = strip(h.json());
+    assert.deepStrictEqual(rest, expected, state);
+    assert.deepStrictEqual(Object.keys(rest), Object.keys(expected), state);
+    assert.deepStrictEqual(Object.keys(h.json()).slice(-2), ['source', 'logged'], `${state}: source sits right before logged`);
   }
 });
 

@@ -20,7 +20,7 @@
 //
 // Prints one JSON line: {state, failing:[{name,url,inherited?}], pending:[name],
 // held?:[{name,url,conclusion}] (checks whose newest run was cancelled, action_required or stale; state pending), awaitingReadyRun?:[workflow file], prEventSettle?:{until} (#3468: state pending inside the 60 s window for the pull_request run to appear; until null when the PR's createdAt or the head sha's first run / committer date could not be read), headRefOid, localHead, pr, reason?, baseBranch?, baseSha?, baseReason?,
-// headRunCount?, logged? (--run only)}. headRunCount is the number of workflow runs the
+// headRunCount?, source, logged? (--run only)}. source is {from: hub|github, commit, checkedAt}: hub only when the pull, check-runs and workflow-runs reads were all answered by the hub for headRefOid. headRunCount is the number of workflow runs the
 // head-runs read listed for headRefOid (one page of 100), present only when that read
 // succeeded -- drive.js's CI step reads it rather than listing the runs itself. state
 // is red | inherited-red | pending | stale | green | no-ci | read-failed | no-pr
@@ -72,11 +72,13 @@ const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification
 const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
 const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
 const { conditionalGetter, REFUSED_CODE } = require('./lib/gh-cache/conditional-get');
+const { recordingGetter, answerSource, GITHUB_SOURCE } = require('./lib/pr-checks/source');
 const { readPullRest, readRollupRest, readHeadRunsRest } = require('./lib/gh-cache/pr-state');
 
 const USAGE = 'usage: pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]\n'
   + '  --pr <n> classifies a PR by number with no run dir: local HEAD is not compared (the PR\'s own head stands in), localHead is null, never stale, never no-pr\n'
-  + '  prints {state, failing, pending, held?, awaitingReadyRun?, prEventSettle?, headRefOid, localHead, pr, reason?, baseBranch?, baseSha?, baseReason?, headRunCount?, logged? (--run only)};\n'
+  + '  prints {state, failing, pending, held?, awaitingReadyRun?, prEventSettle?, headRefOid, localHead, pr, reason?, baseBranch?, baseSha?, baseReason?, headRunCount?, source, logged? (--run only)};\n'
+  + '  source: {from: hub|github, commit, checkedAt} -- hub only when the pull, check-runs and workflow-runs reads were all answered by the hub for headRefOid;\n'
   + '  prEventSettle: {until} while a green push-only read is inside the 60 s window for the PR-event run to appear (until null: an anchor was unreadable);\n'
   + '  headRunCount: the head sha\'s workflow-run count, present only when the head-runs read succeeded;\n'
   + '  baseBranch: the branch compared on a red read -- the PR\'s own base, else the integration branch;\n'
@@ -203,6 +205,10 @@ function logGateEntry(deps, { runDir, section }, out) {
 // audit: { runDir, section } under --run, null under --pr (no write, no logged key).
 function report(deps, body, audit = null) {
   const out = { failing: [], pending: [], headRefOid: null, localHead: null, pr: null, ...body };
+  // #6729: where the answer came from; assigned before logged so logged stays last.
+  out.source = Array.isArray(deps.ghCache && deps.ghCache.records)
+    ? answerSource(deps.ghCache.records, { pr: out.pr, headRefOid: out.headRefOid })
+    : { ...GITHUB_SOURCE };
   if (audit) out.logged = logGateEntry(deps, audit, out);
   deps.stdout(`${JSON.stringify(out)}\n`);
   return 0;
@@ -309,8 +315,13 @@ function run(argv, overrides = {}) {
   // Built on first read (its key spawns git), so --help and a bad invocation never pay for it.
   if (!deps.ghCache) {
     let getter = null;
-    deps.ghCache = { get: (apiPath, runCall, opts) => (getter || (getter = conditionalGetter({ cwd: deps.cwd() }))).get(apiPath, runCall, opts) };
+    const lazy = () => getter || (getter = conditionalGetter({ cwd: deps.cwd() }));
+    deps.ghCache = {
+      get: (apiPath, runCall, opts) => lazy().get(apiPath, runCall, opts),
+      getDetailedSync: (apiPath, runCall, opts) => lazy().getDetailedSync(apiPath, runCall, opts),
+    };
   }
+  deps.ghCache = recordingGetter(deps.ghCache);
   const o = parseArgs(argv);
   if (o.error) { deps.stderr(`pr-checks.js: ${o.error}\n${USAGE}`); return 2; }
   if (o.help) { deps.stdout(USAGE); return 0; }
