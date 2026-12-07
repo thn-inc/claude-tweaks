@@ -13,9 +13,9 @@ const made = [];
 const folder = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'word-')); made.push(dir); return dir; };
 test.after(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
 const lines = (dir) => fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-const put = (dir, kind, ms) => fs.appendFileSync(path.join(dir, 'events.jsonl'), JSON.stringify(
+const put = (dir, kind, ms, version = files.engineVersion()) => fs.appendFileSync(path.join(dir, 'events.jsonl'), JSON.stringify(
   kind === 'word'
-    ? { v: 2, key: 'a'.repeat(16), at: new Date(ms).toISOString(), order: null, account: 'x', kind, repo: null, item: null, version: '1.0.0', knows: [] }
+    ? { v: 2, key: 'a'.repeat(16), at: new Date(ms).toISOString(), order: null, account: 'x', kind, repo: null, item: null, version, knows: [...KNOWS] }
     : { v: 2, key: 'b'.repeat(16), at: new Date(ms).toISOString(), order: null, account: 'x', kind }) + '\n');
 const say = (dir, nowMs, first = false) => sayWord({ dir, now: nowMs, account: 'acct', first });
 
@@ -64,6 +64,12 @@ test('AC7.2: first call with a word 30 s old writes none', () => {
   put(dir, 'word', T0 - 30000);
   assert.deepStrictEqual(say(dir, T0, true), { written: false });
   assert.strictEqual(lines(dir).length, 1);
+});
+test('AC7.4: first call with a word 30 s old from other code writes one (a restart onto a new version says it at once)', () => {
+  const dir = folder();
+  put(dir, 'word', T0 - 30000, '0.0.0-older');
+  assert.deepStrictEqual(say(dir, T0, true), { written: true });
+  assert.strictEqual(lines(dir)[1].version, files.engineVersion());
 });
 test('AC7.3: first call with a word exactly 60 s old writes one', () => {
   const dir = folder();

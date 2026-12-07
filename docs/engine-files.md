@@ -93,7 +93,7 @@ Names a part adds to `knows`, fixed so the hub can draw them:
 What the hub can rely on:
 
 - The time of a machine's last word is the `at` of its newest event of any kind; its version and its list are those of its newest `word` event.
-- A `word` event is written at the first pass of every `engine run` process, and the version and the list change only when the process is restarted onto other code, so the newest `word` event holds the running engine's version and list whatever was written after it.
+- A `word` event is written at the first pass of every `engine run` process unless a word under a minute old already carries the same version and list (a restart onto the same code within the minute adds no second word; a restart onto other code says its version at once), and the version and the list change only when the process is restarted onto other code, so the newest `word` event holds the running engine's version and list whatever was written after it.
 - Between turns, a running loop writes some event at least every 90 s.
 - During a worker turn of an engine whose list does not hold `answers-while-working`, there is no word until the turn returns; that engine reads answers between jobs.
 - One engine writes a folder's `events.jsonl` at a time, so the event needs no engine id.

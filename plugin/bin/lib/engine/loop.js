@@ -394,9 +394,6 @@ async function runLoop(args, deps, engine) {
       } finally { off(); }
       return by;
     };
-    // Whether a test command can read the engine's token, tried once for this process. Unless the sandbox denies it, the loop
-    // takes nothing: one setup wait, then it idles as the paused loop does (a signal, a new plugin version).
-    // A signal during the try is noted and answered once the try has settled, so the folder it made is cleaned up first.
     // The engine's word (#6807), said at the top of every pass: the first of this process is `first`, the rest wait for a quiet minute.
     let saidFirst = false;
     const say = () => {
@@ -404,6 +401,9 @@ async function runLoop(args, deps, engine) {
       saidFirst = true;
       word.sayWord({ dir, now: deps.now, account, first });
     };
+    // Whether a test command can read the engine's token, tried once for this process. Unless the sandbox denies it, the loop
+    // takes nothing: one setup wait, then it idles as the paused loop does (a signal, a new plugin version).
+    // A signal during the try is noted and answered once the try has settled, so the folder it made is cleaned up first.
     let triedBy = null;
     const offTry = deps.onSignal ? deps.onSignal((name) => { triedBy = name; }) : () => {};
     let tried;
