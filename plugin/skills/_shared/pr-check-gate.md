@@ -14,7 +14,10 @@ wrap-up are spent on top of it. Callers cite this file; neither restates it.
 already treats every failing check as red). This read adds one thing the merge gate does not need:
 `stale`, meaning the PR's `headRefOid` is not local HEAD, so nothing is concluded. StatusContext
 normalization (a failed StatusContext entry reads `red`, a passing one green) is shared with the merge
-gate, which normalizes the same way before its rules apply. The merge gate keeps its own read and stays the final
+gate, which normalizes the same way before its rules apply. A held check (newest run cancelled,
+action_required or stale) reads pending, except one named by an unexpanded `${{ … }}` matrix template
+once a strictly newer check's name expands it — the merge gate's same rule, code twin
+`supersededTemplateRows`. The merge gate keeps its own read and stays the final
 authority; this gate never replaces it. The reader also lists the workflow runs for the PR head
 (REST `actions/runs?head_sha={headRefOid}` through the conditional cache) and classifies them by the head-run cross-check in
 `_shared/pr-first-merge.md`'s Step 2.5 (a run not yet completed is pending, a failing one red), and a
