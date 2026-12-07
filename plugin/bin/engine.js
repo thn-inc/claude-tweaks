@@ -20,8 +20,8 @@
 //     itself. An item that waits for something else (`setup`, `questions`) ends its own run with one line, and the engine
 //     goes on with the rest; the exit code is then non-zero. An item queued behind another of its repository is tried again
 //     whenever an item ends, and an item named again by a request is tried again whatever it ended with. A held item with a
-//     question has its answers read on every start, once a minute while the process is up for another item and, since #6806,
-//     every half minute also while a worker, a test command or the minute's sleep of the process runs (lib/engine/answer-read.js:
+//     question has its answers read on every start and, since #6806, every half minute while the process is up, also while
+//     a worker, a test command or the minute's sleep of the process runs (lib/engine/answer-read.js:
 //     the answer is carried out up to the step that needs a worker or a test command); it does not keep the process up itself;
 //     it makes the exit code non-zero. A tested or reviewed item goes on only while it is at
 //     Merge; past it (waiting at Accept) it is never run again by this part: named again, it prints one line saying so.
