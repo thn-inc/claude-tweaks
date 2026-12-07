@@ -1,7 +1,6 @@
 {
+  "released": true,
   "runId": "2026-12-06T235141-spec-6773",
-  "sessionId": "2f5be303-cd40-41c1-9cc4-25beb26530fa",
-  "claimedAt": "2026-12-06T23:52:18.621Z",
-  "ttlHours": 72,
-  "host": "Thomass-MacBook-Pro-3376.local"
+  "reason": "abandoned — measurement rejected, record closed not planned",
+  "releasedAt": "2026-12-07T10:45:50.037Z"
 }
