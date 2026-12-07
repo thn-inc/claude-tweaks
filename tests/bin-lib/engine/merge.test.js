@@ -1579,7 +1579,8 @@ test('AC17.2: a green run ciSeen does not name is read, and the step goes on to 
   ciRun(w, { conclusion: 'success' });
   secondRun(w, 'failure');
   seenRuns(w, w.cp().commit, [RUN + 1]);
-  await go(w);
+  const r = await go(w);
+  assert.ok(r.end !== 'faulted' && r.end !== 'held', JSON.stringify(r));
   assert.strictEqual(kinds(w, 'sent-back').length, 0);
   assert.strictEqual(last(w), 'merge · clean-up');
   assert.ok(w.lines.some((l) => l.includes(`run ${RUN} green`)), w.lines.join(' | '));
