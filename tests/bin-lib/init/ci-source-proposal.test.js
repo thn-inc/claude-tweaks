@@ -70,6 +70,16 @@ test('an already-sourced suite whose job is gated on a job output is offered ciS
   assert.deepEqual(P({ ...over, ciSkipped: 'not-needed' }).ciSkipped, []);
 });
 
+test('draftPr is offered only with a ci source, no draftPr declared and a draft-skipping workflow a ci source names', () => {
+  const rows = rowsOf({ 'ci.yml': ALWAYS });
+  const over = { tests: { go: 'node tests/verify-suite.mjs go' }, ci: { go: { workflow: 'ci.yml', job: 'verify' } }, rows };
+  assert.equal(P({ ...over, draftSkipWithCiSource: true }).draftPr, true);
+  assert.equal(P(over).draftPr, false);
+  assert.equal(P({ ...over, draftSkipWithCiSource: true, draftPr: 'mark-ready' }).draftPr, false);
+  assert.equal(P({ tests: null, draftSkipWithCiSource: true }).draftPr, false, 'no ci source');
+  assert.equal(P({ tests: { go: 'node tests/verify-suite.mjs go' }, rows, draftSkipWithCiSource: true }).draftPr, true, 'a proposed source counts');
+});
+
 test('AC14.1: a suite that already has a ci source is never proposed or listed', () => {
   const rows = rowsOf({ 'ci.yml': ALWAYS });
   const r = P({ tests: { go: 'node tests/verify-suite.mjs go', zsh: 'node tests/verify-suite.mjs zsh' }, ci: { go: { workflow: 'ci.yml', job: 'verify' } }, rows });
@@ -81,7 +91,7 @@ test('AC14.1: a suite that already has a ci source is never proposed or listed',
 
 test('AC14.2: a tool-scoped checks.tests gives an empty proposal', () => {
   const r = P({ tests: 'vitest related {base}', toolScoped: true, rows: rowsOf({ 'ci.yml': ALWAYS }) });
-  assert.deepEqual(r, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [], prWorkflows: 1 });
+  assert.deepEqual(r, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], draftPr: false, unreadable: [], prWorkflows: 1 });
 });
 
 test('AC14.3: an unparsed PR workflow gives not judged for an unmatched suite and is listed in unreadable', () => {

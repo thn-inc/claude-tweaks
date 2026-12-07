@@ -52,7 +52,7 @@ A reply that does not match the format is re-prompted once (`_shared/subagent-ou
 
 The source check below only tests a source's shape — any word of seven or more hex letters passes as a sha. Before writing a claim, check its source exists and says what the claim says:
 
-- `#N` — `gh issue view {N} --json number,title` exits 0
+- `#N` — `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {N} --json number,title` exits 0
 - a sha — `git cat-file -t {sha}` prints `commit`
 - `path:line` — the file exists under `{repo root}` and has that line; read it. An absolute path is checked the same way under the absolute plugin root instead, and counts only there: the settings area's schema lives under `${CLAUDE_PLUGIN_ROOT}/bin/lib/` outside this plugin's own repository
 - a run folder — the directory exists under the main checkout's `.claude-tweaks/pipelines/`

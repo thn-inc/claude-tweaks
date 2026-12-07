@@ -527,7 +527,7 @@ function localVerdictBlock(text) {
   return hits[0];
 }
 
-const HEAD_RECHECK = 'then re-checks the head at merge time: `gh pr view {pr} --json headRefOid -q .headRefOid` must equal `reenter`\'s printed `head`';
+const HEAD_RECHECK = 'then re-checks the head at merge time: `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" pr {pr} --raw headRefOid --fresh` must equal `reenter`\'s printed `head`';
 
 function pinLocalVerdict(text) {
   const whole = localVerdictBlock(text);

@@ -34,7 +34,7 @@ fresh, as its own Bash call, immediately before it (never Step 1's copy: a faile
 Step 1 clears a pending label), with `{VERDICT_LABELS}` resolved per `_shared/session-tmp-root.md`:
 
 ```bash
-gh issue view {n} --json labels > "{VERDICT_LABELS}"
+node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh > "{VERDICT_LABELS}"
 ```
 
 Then, as its own Bash call, with `{verdict}` `approved` or `changes-requested`:

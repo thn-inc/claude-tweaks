@@ -185,8 +185,8 @@ above), not necessarily every phase this run actually completed.
    warn and proceed (Step 4.0 is the backstop); 4-5 and `gh-absent` log their own `SKIP`, 3
    needs one (`_shared/auto-decision-log.md`'s Degrade-trace rule).
 <!-- /when -->
-3. Read the record's current title (`gh issue view {n} --json title -q .title` for the
-   lowest-numbered record). If it no longer matches the PR's own title (the record was retitled
+3. Read the record's current title (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw title` for the
+   lowest-numbered record). If it no longer matches the PR's own title (retitled
    after PR creation), refresh it: `gh pr edit {pr-number} --repo {host}/{owner}/{repo} --title "{current record title} (#{n})"`.
 4. Log: `AUTO {time} — PR-early run lifecycle: refreshed PR #{number} title/checklist before merge. Reversibility: high (gh pr edit).`
 

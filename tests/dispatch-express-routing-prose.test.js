@@ -237,8 +237,8 @@ test('AC8.2: narrowing the definition to a list without item 7 goes red', () => 
 // The dispatcher-facing text of each template's section: from its heading to its fence.
 const preambleOf = (heading) => between(readText(EXPRESS_PROMPT), heading, '\n```\n');
 const HEADLESS_FACTS = [
-  [/decides whether to add the line `DISPATCH_HEADLESS=1` as its first line, above `Task scope:`/, 'headless marker decided by the dispatching session'],
-  [/omit it entirely \(no `\{headless-marker\}` placeholder/, 'no placeholder in the copied block'],
+  [/decides whether to pass `--headless`, which adds the line `DISPATCH_HEADLESS=1` just below the `\[dispatch-prompt: …\]` marker line, above `Task scope:`/, 'headless marker decided by the dispatching session'],
+  [/omit it entirely when a human typed the command directly/, 'omitted when a human typed the command'],
 ];
 const REVIEW_PREAMBLE_FACTS = [
   [/this session then runs that section's close-run for `\{minted-run-dir\}`/, 'the dispatching session closes the sampling run dir'],
