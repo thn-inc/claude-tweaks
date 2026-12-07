@@ -191,7 +191,7 @@ const whereOf = (cp) => {
 };
 const decidedEvent = (where, decision, extra = {}) => ({ kind: 'decided', ...where, decision, by: 'maintainer', ...extra });
 // What a decided event says of the comment it answers: its id, and the time GitHub gave it when it has one (#6806).
-const pickupOf = (s, c) => ({ answer: c.id, ...(typeof c.createdAt === 'string' ? { answeredAt: c.createdAt } : {}) });
+const pickupOf = (c) => ({ answer: c.id, ...(typeof c.createdAt === 'string' ? { answeredAt: c.createdAt } : {}) });
 // The `behind` of a change answer's decided event: the item is on its way to a step that runs a worker, and the caller
 // (deps.behind, a key "{owner}/{repo}#{N}") says the answer waited behind a running step. Read from the checkpoint the trip back wrote.
 function behindOf(s) {
@@ -424,7 +424,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   // An interrupted carry's answer already holds its carried reply under `c{id}`, which would swallow the refusal, so the
   // refusal of its re-run takes its own key and is posted beside it.
   const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
-  const pick = pickupOf(s, c);
+  const pick = pickupOf(c);
   const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse, pick };
   if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }, pick); }
   if (parsed.word === 'change') return carryChange(s, fresh, opts);

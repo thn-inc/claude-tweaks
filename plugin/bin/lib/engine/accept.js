@@ -370,7 +370,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     const { superseded, already } = otherReplies(reply, found, at);
     // a take-out answers the question on both of its paths: the revert cut, or the question asked once more, whose id is
     // past every answer of this read, so none of them is read again
-    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, answeredAt: pickupOf(s, c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
+    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, answeredAt: pickupOf(c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
     const replied = () => {
       reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
       superseded();
@@ -384,9 +384,9 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
       const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
       // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
       // count and any take-out record all come from it, and the trip back rewrites the item from it
-      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, pick: pickupOf(s, c) });
+      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, pick: pickupOf(c) });
     }
-    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id, pick: pickupOf(s, c) });
+    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id, pick: pickupOf(c) });
   }
   if (seen !== null) put(s, { lastAnswer: seen });
   const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, mine);

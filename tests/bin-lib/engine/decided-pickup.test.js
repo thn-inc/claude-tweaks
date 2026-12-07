@@ -52,9 +52,9 @@ test('the checkpoint accepts a pickup and a take-out with answeredAt, and reject
 });
 
 test('AC9.2: a comment whose createdAt is null gives answer and no answeredAt', () => {
-  assert.deepStrictEqual(answers.pickupOf({}, { id: 5, createdAt: null }), { answer: 5 });
-  assert.deepStrictEqual(answers.pickupOf({}, { id: 5 }), { answer: 5 });
-  assert.deepStrictEqual(answers.pickupOf({}, { id: 5, createdAt: '2026-12-07T21:14:05Z' }), { answer: 5, answeredAt: '2026-12-07T21:14:05Z' });
+  assert.deepStrictEqual(answers.pickupOf({ id: 5, createdAt: null }), { answer: 5 });
+  assert.deepStrictEqual(answers.pickupOf({ id: 5 }), { answer: 5 });
+  assert.deepStrictEqual(answers.pickupOf({ id: 5, createdAt: '2026-12-07T21:14:05Z' }), { answer: 5, answeredAt: '2026-12-07T21:14:05Z' });
 });
 
 // ---- a held item (Merge's facts step, a guarded file), over the engine world ----
