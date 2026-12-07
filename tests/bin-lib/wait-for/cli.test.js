@@ -586,7 +586,7 @@ test('realDeps.runner keys its getter on the repo: a repo call then a no-repo ca
   const seen = [];
   const key = require.resolve('../../../plugin/bin/wait-for.js');
   const saved = require.cache[key];
-  const env = { CT_GH_CACHE_DIR: scratchDir('ct-waitfor-store-'), XDG_CONFIG_HOME: scratchDir('ct-waitfor-xdg-') };
+  const env = { CT_GH_CACHE_DIR: scratchDir('ct-waitfor-store-'), XDG_CONFIG_HOME: scratchDir('ct-waitfor-xdg-'), GH_REPO: 'other/elsewhere' };
   const answer = 'HTTP/2.0 200 OK\r\nEtag: W/"x"\r\n\r\n{"status":"completed","conclusion":"success","id":5}';
   try {
     cp.execFileSync = (file, args) => { seen.push(args); return args.includes('-i') ? answer : '{"status":"completed","conclusion":"success","id":5}'; };
