@@ -36,7 +36,7 @@
 // poll returns { changed, state, extra } where `extra` is merged into the output.
 
 const { randomBytes } = require('crypto');
-const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE } = require('./marker');
+const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE, deadlineClosedWindows } = require('./marker');
 
 const DEFAULT_MAX_SECONDS = 100;
 const MAX_SECONDS_CAP = 150;
@@ -229,13 +229,7 @@ function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
     .filter((w) => (opts.target === 'agents' ? opts.ids.every((id) => w.ids.includes(id)) : w.key === key));
   if (joinable.length) return joinable[joinable.length - 1];
 
-  // A window counts toward `n` only when its first close is `deadline`: a joiner still
-  // running after a sibling closed the window `done` appends a later deadline close.
-  const firstClose = new Map();
-  for (const w of waits) if (w.kind === 'close' && !firstClose.has(w.window)) firstClose.set(w.window, w.reason);
-  const deadlineClosed = [...firstClose]
-    .filter(([id, reason]) => reason === 'deadline' && opens.has(id))
-    .filter(([id]) => opens.get(id).target === opts.target && opens.get(id).key === key);
+  const deadlineClosed = deadlineClosedWindows(waits, { target: opts.target, key });
   const openedAt = Math.floor(start / 1000);
   const record = {
     kind: 'open',

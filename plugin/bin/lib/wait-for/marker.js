@@ -201,8 +201,28 @@ function isFinalStop(stop) {
   return stop.blocked === false && stop.pending === 0;
 }
 
+// The earlier windows of one target and key that closed `deadline` first -> [{ open, close }],
+// close being that first close record. A window counts only when its FIRST close is
+// `deadline`: a joiner still running after a sibling closed the window `done` appends a
+// later deadline close that does not count. resolveWindow's `n` and stuckCount share it.
+function deadlineClosedWindows(waits, { target, key }) {
+  const opens = new Map();
+  const firstClose = new Map();
+  for (const w of waits) {
+    if (w.kind === 'open') opens.set(w.window, w);
+    else if (w.kind === 'close' && !firstClose.has(w.window)) firstClose.set(w.window, w);
+  }
+  const out = [];
+  for (const [id, close] of firstClose) {
+    const open = opens.get(id);
+    if (close.reason === 'deadline' && open && open.target === target && open.key === key) out.push({ open, close });
+  }
+  return out;
+}
+
 module.exports = {
   SESSION_ID_RE,
+  deadlineClosedWindows,
   stopsPath,
   waitsPath,
   formatStop,
