@@ -53,7 +53,7 @@ const {
 const { selectScope, inertDirtyPaths } = require('./lib/verify/scope');
 const { checkoutImpactContext } = require('./lib/verify/impact');
 const { substituteFile, describePath } = require('./lib/verify/file-template');
-const { fetchCiVerdict, reuseCiVerdict, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED } = require('./lib/verify/ci-source');
+const { fetchCiVerdict, createCiOnce, describeFallback, reuseCiVerdict, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED } = require('./lib/verify/ci-source');
 const { resolveTarget, writeStagedItem } = require('./lib/stage-item/write');
 const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
@@ -327,7 +327,7 @@ function noVerdictLines(attempt, sha) {
     ];
   }
   return [
-    `verify.js: no verdict yet for check "${attempt.suite}" — CI could not answer (${attempt.fallback}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`,
+    `verify.js: no verdict yet for check "${attempt.suite}" — CI could not answer (${describeFallback(attempt)}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`,
     '  Either push the branch (commit first if the tree is dirty) so HEAD is the head of an open PR, then re-run this command,',
     '  or re-run it with --local to run the check on this machine.',
   ];
@@ -1115,7 +1115,9 @@ async function main() {
   // (inertDirtyPaths, #5234) counts as clean for CI sourcing; the stamp still
   // records the real dirty state. #6607: under ciSkipped "not-needed" a skipped
   // declared job on a non-draft PR is CI's verdict — no suite runs here, and
-  // the entry carries notNeeded.
+  // the entry carries notNeeded. #5173: a draft-time skip names the PR and its
+  // remedy through describeFallback in every printed line, and `draftPr:
+  // "mark-ready"` lets fetchCiVerdict mark the PR ready once per invocation.
   const onRequest = Boolean(decl && decl.localRuns === 'on-request');
   const ciAttempts = [];
   const ciResults = [];
@@ -1127,6 +1129,8 @@ async function main() {
     let stopped = false;
     let announced = false;
     const sharedVerdicts = new Map();
+    // One guard per invocation (#5173): a draft PR is marked ready, or a cancelled run re-run, once, whichever suite asks first.
+    const ciOnce = createCiOnce();
     // Under an impact declaration scopeStatusRead is null, so this is a
     // fresh status read after impact.fetch (as for startDirtyPaths); it fails
     // closed.
@@ -1155,6 +1159,7 @@ async function main() {
       const prev = sharedVerdicts.get(sharedKey);
       const verdict = prev ? reuseCiVerdict(prev, suite, logDir) : await fetchCiVerdict({
         suite, source, headSha: startSha, logDir, localRoot: logCwd, cwd: parsed.cwd || process.cwd(), localRuns: decl.localRuns, ciSkipped: decl.ciSkipped,
+        draftPr: decl.draftPr, once: ciOnce, onNotice: (line) => process.stdout.write(`${line}\n`),
       });
       if (!prev) sharedVerdicts.set(sharedKey, verdict);
       verdict.ci.dirtyExempt = ciDirtyExempt;
@@ -1201,7 +1206,7 @@ async function main() {
   // any check starts. Held to this point so an exit-3 run never prints one.
   if (!onRequest) {
     for (const a of ciAttempts.filter(isCiNoAnswer)) {
-      process.stderr.write(`verify.js: CI could not answer check "${a.suite}" (${a.fallback}) — running it on this machine\n`);
+      process.stderr.write(`verify.js: CI could not answer check "${a.suite}" (${describeFallback(a)}) — running it on this machine\n`);
     }
   }
   flushStaleWarnings();
@@ -1808,7 +1813,7 @@ async function main() {
     }
     lines.push(a.used
       ? `CI: ${a.suite} — taken from ${a.workflow} / ${a.job} run ${a.runId} on HEAD (${a.conclusion}${a.runUrl ? `, ${a.runUrl}` : ''})`
-      : `CI: ${a.suite} — ran locally (${a.fallback})`);
+      : `CI: ${a.suite} — ran locally (${describeFallback(a)})`);
   }
   if (ciAttempts.length) lines.push('');
   lines.push('| Check | Status | Duration | CPU | Summary |', '|---|---|---|---|---|');

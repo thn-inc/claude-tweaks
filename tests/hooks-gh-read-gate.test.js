@@ -8,13 +8,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { runHookCli, hookEnv, HOOKS } = require('./helpers/hook-event');
 const { spawnCli } = require('./helpers/run-cli');
-const { startAgentProcess, tempDir, WIN32_SOCKET_REACH } = require('./helpers/agent-socket');
+const { startAgentProcess, tempDir, socketDirReason, WIN32_SOCKET_REACH } = require('./helpers/agent-socket');
 const { wireFixture } = require('./helpers/gh-cache');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { initRepo, fixtureGit, cleanGitEnv } = require('./helpers/git-fixtures');
 
 const wire = wireFixture();
-const SKIP = process.platform === 'win32' && !WIN32_SOCKET_REACH;
+const SKIP = (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason();
 const SESSION = wire.readAsk.session;
 
 const WIDGETS = scratchDir('ct-ghgate-hook-', { realpath: true });
@@ -34,8 +34,11 @@ function gateEnv(agent) {
 
 const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, session_id: SESSION, cwd: WIDGETS });
 
-async function hook(agent, command) {
-  const res = await runHookCli(['pre-tool-use'], { input: payload(command), cwd: WIDGETS, env: gateEnv(agent) });
+// Each call gets its own temp dir: a gh pr checks writes the hint's count file there (#6729), so the run leaves
+// nothing in the runner's TMPDIR and no call counts toward another's hint.
+async function hook(agent, command, extraEnv = {}) {
+  const tmp = scratchDir('ct-ghgate-hook-tmp-', { realpath: true });
+  const res = await runHookCli(['pre-tool-use'], { input: payload(command), cwd: WIDGETS, env: { ...gateEnv(agent), TMPDIR: tmp, TEMP: tmp, TMP: tmp, ...extraEnv } });
   return { code: res.code, json: res.stdout.trim() ? JSON.parse(res.stdout) : {} };
 }
 
@@ -60,19 +63,51 @@ test('AC15.1: readAnswerRefused denies gh issue view 5 with the answer text as t
   assert.deepEqual(agent.asks, [expectedAsk]);
 });
 
-test('AC15.2: readAnswerWatchRefused and a refused answer with no reason allow gh pr checks 5 --watch', { skip: SKIP, timeout: 30000 }, async (t) => {
-  const noReason = { ...wire.readAnswerRefused };
-  delete noReason.reason;
-  for (const answer of [wire.readAnswerWatchRefused, noReason]) {
-    const agent = await startAgentProcess({ dir: tempDir(), verdict: { ack: true, answer } });
+const WAIT = (target) => 'use the wait: node "/p/root/bin/wait-for.js" ' + target + ' waits for CI without polling GitHub';
+const PR_5 = 'https://api.github.com/repos/acme/widgets/pulls/5';
+
+test('AC12.1 AC12.2 AC12.5: readAnswerWatchRefused denies gh pr checks 5 --watch, --watch=true and gh run watch 77; the ask carries watch true', { skip: SKIP, timeout: 30000 }, async (t) => {
+  for (const [command, target, ask] of [
+    ['gh pr checks 5 --watch', 'ci --pr 5', { url: PR_5, api: 'graphql', detail: 'pr checks' }],
+    ['gh pr checks 5 --watch=true', 'ci --pr 5', { url: PR_5, api: 'graphql', detail: 'pr checks' }],
+    ['gh run watch 77', 'ci --run 77', { url: 'https://api.github.com/repos/acme/widgets/actions/runs/77', api: 'rest', detail: 'run watch' }],
+    ['gh run watch 5 -R acme/widgets', 'ci --run 5 --repo acme/widgets', { url: 'https://api.github.com/repos/acme/widgets/actions/runs/5', api: 'rest', detail: 'run watch' }],
+  ]) {
+    const agent = await startAgentProcess({ dir: tempDir(), verdict: { ack: true, answer: wire.readAnswerWatchRefused } });
     t.after(() => agent.close());
-    const { code, json } = await hook(agent, 'gh pr checks 5 --watch');
+    const { code, json } = await hook(agent, command, { CLAUDE_PLUGIN_ROOT: '/p/root' });
     assert.equal(code, 0);
-    assert.notEqual(decision(json), 'deny', JSON.stringify(answer));
-    assert.equal(json.systemMessage, undefined);
+    assert.equal(decision(json), 'deny', command);
+    assert.equal(json.hookSpecificOutput.permissionDecisionReason, WAIT(target), command);
+    assert.ok(json.hookSpecificOutput.permissionDecisionReason.includes(`wait-for.js" ${target}`));
     await settle(agent, 'asks', 1);
-    assert.equal(agent.asks.length, 1, 'the hook asked the agent');
-    assert.equal(agent.asks[0].detail, 'pr checks');
+    assert.deepEqual(agent.asks, [{ ...wire.readAskWatch, ...ask }], command);
+  }
+});
+
+test('AC12.3 AC12.5: gh pr checks 5 runs under readAnswerWatchRefused and its ask has no watch key', { skip: SKIP, timeout: 30000 }, async (t) => {
+  const agent = await startAgentProcess({ dir: tempDir(), verdict: { ack: true, answer: wire.readAnswerWatchRefused } });
+  t.after(() => agent.close());
+  const { code, json } = await hook(agent, 'gh pr checks 5', { CLAUDE_PLUGIN_ROOT: '/p/root' });
+  assert.equal(code, 0);
+  assert.notEqual(decision(json), 'deny');
+  assert.equal(json.hookSpecificOutput, undefined, 'the first gh pr checks carries no hint');
+  await settle(agent, 'asks', 1);
+  assert.deepEqual(agent.asks, [{ ...wire.readAsk, url: PR_5, api: 'graphql', origin: 'typed', fresh: false, session: SESSION, detail: 'pr checks' }]);
+});
+
+test('AC12.4: a go_ahead answer and a never-acknowledging agent let the watch commands run', { skip: SKIP, timeout: 30000 }, async (t) => {
+  for (const verdict of [{ ack: true, answer: wire.readAnswerGoAhead }, 'silent']) {
+    for (const command of ['gh pr checks 5 --watch', 'gh run watch 77']) {
+      const agent = await startAgentProcess({ dir: tempDir(), verdict });
+      t.after(() => agent.close());
+      const { code, json } = await hook(agent, command, { CLAUDE_PLUGIN_ROOT: '/p/root' });
+      assert.equal(code, 0);
+      assert.notEqual(decision(json), 'deny', `${command}: ${JSON.stringify(verdict)}`);
+      await settle(agent, 'asks', 1);
+      assert.equal(agent.asks.length, 1, 'the hook asked the agent');
+      assert.equal(agent.asks[0].watch, true);
+    }
   }
 });
 

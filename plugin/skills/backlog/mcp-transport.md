@@ -81,7 +81,7 @@ header above).
 
 ## Step 4 — bot:blocked probe and grant/re-authorize edit
 
-- `gh issue view "$ISSUE" --json labels` (bot:blocked probe) → `_shared/github-write-transport.md`'s
+- `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels` (bot:blocked probe) → `_shared/github-write-transport.md`'s
   "Get a single issue by number" row (`issue_read`, get mode), reading the returned labels the same
   way the `gh` form does.
 - `gh issue edit --remove-label bot:blocked --add-label auto:build` (re-authorize) and

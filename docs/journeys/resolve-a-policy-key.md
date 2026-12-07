@@ -7,7 +7,6 @@ files:
   - plugin/bin/lib/policy-file.js
   - plugin/bin/lib/policy-factory.js
   - plugin/bin/pr-early-open.js
-  - plugin/bin/hooks.sh
   - plugin/bin/lib/risk-path-globs.js
   - plugin/bin/lib/model-profiles/policy-fragment.js
   - plugin/bin/lib/merge-verification.js
@@ -58,7 +57,7 @@ files:
 - **URL:** `node -e "console.log(require('./plugin/bin/lib/policy.js').isWorktreeAlwaysOn(process.cwd()))"`
 - **Action:** Run it in a scratch checkout whose `.claude-tweaks/policy.yml` carries only the pre-#602 line `worktree.always: true`; then again with only `worktree-always: true`; then with both present and disagreeing.
 - **Should feel:** The same answer every time the intent is the same — how the line is spelled is not a behavioral lever.
-- **Should understand:** The PreToolUse worktree gate never calls `plugin/bin/resolve-policy.js` — it reads `policy.yml` directly through `resolveWorktreeAlways`, which consults the same `RENAMED_KEYS` table the CLI does and returns `{on, matchedKey}` rather than a bare boolean. The current name wins whenever it is present, in any file order; the retired spelling contributes only when the current one is absent. That precedence is what lets a `policy.yml` carry both lines during a migration without ambiguity. `session-start.js`'s unconditional SessionStart banner (`claude-tweaks: worktree-always: ON/OFF (matched key: {key})`) calls this same function, so its answer and the gate's answer can never disagree (`docs/incident-log.md` IL-133). One reader sits outside that function: when a session has no `node`, `plugin/bin/hooks.sh`'s `policy_verdict` reads the same two lines in shell, with the same current-name-wins precedence, to decide its PreToolUse deny. It is a copy of `parseFlatLines` and `resolveWorktreeAlways`, so a change to either needs the same change there; `tests/hooks-launcher.test.js`'s `hooks.sh AC9` differential pins the two to one verdict (#5392, `keep-hooks-running-when-node-is-not-on-path-5392.md`).
+- **Should understand:** The PreToolUse worktree gate never calls `plugin/bin/resolve-policy.js` — it reads `policy.yml` directly through `resolveWorktreeAlways`, which consults the same `RENAMED_KEYS` table the CLI does and returns `{on, matchedKey}` rather than a bare boolean. The current name wins whenever it is present, in any file order; the retired spelling contributes only when the current one is absent. That precedence is what lets a `policy.yml` carry both lines during a migration without ambiguity. `session-start.js`'s unconditional SessionStart banner (`claude-tweaks: worktree-always: ON/OFF (matched key: {key})`) calls this same function, so its answer and the gate's answer can never disagree (`docs/incident-log.md` IL-133). There is no shell copy: `plugin/bin/hooks.sh` once carried one for its no-node deny, and #6700 removed it (decision 0044).
 - **Red flags:** `worktree.always: true` on its own reading as policy-OFF — an un-migrated project would silently lose worktree enforcement with no error anywhere; the retired spelling winning over the current one when both are set.
 
 ### 6. Read a block-style key — `risk-path-globs`
@@ -106,7 +105,7 @@ files:
 - Step 3 updated during build of #5830 (`control-mode` policyOnly) — the key joins step 3's red-flag list of flat keys the `--run` overlay must never reach, in both directions: a run `config.yml` can no longer switch the human-in-control gate off, and the per-run opt-in to turn it on is dropped on purpose
 - Step 7 added during build of #4492 (policy locator falls back to the main checkout's `policy.yml` from a linked worktree); `files:` gains `plugin/bin/lib/policy-file.js` and `plugin/bin/pr-early-open.js`
 - Step 3 updated at the wrap-up of #5563 (`changelog-max-releases`) — the key is `policyOnly`, so step 3's red flag lists it among the flat keys the `--run` overlay must never reach
-- Step 5 updated at the wrap-up of #5392 (the `bin/hooks.sh` node launcher): with no `node` found, the launcher's own `worktree-always` read is a shell copy of `resolveWorktreeAlways`, so step 5 names it and `files:` gains `plugin/bin/hooks.sh`
+- Step 5 updated at the wrap-up of #5392 (the `bin/hooks.sh` node launcher) to name the launcher's shell copy of `resolveWorktreeAlways`; #6700 removed that copy and `plugin/bin/hooks.sh` left `files:`
 - Steps 1 and 3 updated during build of #5224 (driver lane bounds) — step 1 names `express-driver-max-lines` as a derived default over `auto-merge-max-lines`, and step 3's red flag lists the three new `policyOnly` keys
 - Step 3 updated during build of #6018 (express-driver-max-risk) — the key is policyOnly, so step 3's red flag lists it
 - Step 3 updated during build of #6019 (express-driver-protected-paths) — the key is policyOnly, so step 3's red flag lists it

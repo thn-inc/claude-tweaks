@@ -121,7 +121,7 @@ const REFINE_PINS = [
   ['sub-file Write', 'sub', writeSec, 'readRecord'],
   ['sub-file Write', 'sub', writeSec, "Step 5's Body pre-write reverify"],
   ['sub-file Write', 'sub', writeSec, 'logged, tallied and reported exactly as that rule states for a body'],
-  ['sub-file Write', 'sub', writeSec, 'gh issue view {n} --json body -q .body > "{tmp-risk-body}"'],
+  ['sub-file Write', 'sub', writeSec, 'node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw body --fresh > "{tmp-risk-body}"'],
   ['sub-file Write', 'sub', writeSec, 'cmp -s "{tmp-risk-snapshot}" "{tmp-risk-body}"'],
   ['sub-file Write', 'sub', writeSec, 'gh issue edit {n} --body-file "{tmp-risk-body}"'],
   ['sub-file Write', 'sub', writeSec, '`facets.unsynced === true`'],
@@ -142,7 +142,7 @@ const REFINE_PINS = [
 ];
 // Re-read, compare, confirm, write, refresh, log, in that order: the reverify precedes the
 // write, the snapshot is refreshed only after it, and a removal is logged last (finding 3).
-const ORDER = ['gh issue view {n} --json body -q .body', 'cmp -s "{tmp-risk-snapshot}"', CONFIRM_CALL, 'gh issue edit {n} --body-file', "Refresh Step 1's snapshot", LOG_CALL];
+const ORDER = ['node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw body --fresh', 'cmp -s "{tmp-risk-snapshot}"', CONFIRM_CALL, 'gh issue edit {n} --body-file', "Refresh Step 1's snapshot", LOG_CALL];
 function refineFailures(texts) {
   const out = missing(REFINE_PINS, texts);
   const s36 = texts.refine.indexOf('\n## Step 3.6');
@@ -474,14 +474,28 @@ test('Step 3.7 snippets: the refresh replaces the written record\'s Step 1 body,
     assert.ok(!localRow.body.includes('Risk-flags-unconfirmed'));
     assert.equal(rows.find((r) => r.number === 7).body, GITHUB_BODY, 'refreshing the local record leaves GitHub #7 alone');
 
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-refine-gh-'));
+    // The refresh reads #7 through gh-read.js: a plugin root whose bin/gh-read.js is a fake, the rest of bin/ the real one.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-refine-root-'));
     try {
-      const fakeGh = path.join(bin, 'gh');
-      fs.writeFileSync(fakeGh, `#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "issue view 7 --json body" ] || exit 9\nprintf '%s\\n' '{"body":"Risk-flags: auth\\n\\n## Current State\\n\\nWritten."}'\n`);
-      fs.chmodSync(fakeGh, 0o755); // root-safe: makes the fake gh executable, not a permission-denial simulation
-      sh(LIVE_SNIPPETS.refresh.split('"{ref}"').join('"7"'), { ...fx.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+      fs.mkdirSync(path.join(root, 'bin'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'lib'), path.join(root, 'bin', 'lib'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'session-tmp-resolve.js'), path.join(root, 'bin', 'session-tmp-resolve.js'));
+      fs.writeFileSync(path.join(root, 'bin', 'gh-read.js'), `if (process.argv.slice(2).join(' ') !== 'issue 7 --json body --fresh') process.exit(9);\nprocess.stdout.write(JSON.stringify({ body: 'Risk-flags: auth\\n\\n## Current State\\n\\nWritten.' }) + '\\n');\n`);
+      sh(LIVE_SNIPPETS.refresh.split('"{ref}"').join('"7"'), { ...fx.env, CLAUDE_PLUGIN_ROOT: root.split(path.sep).join('/') });
     } finally {
-      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    // A refused read (gh-read.js exit 4) makes the block exit 4, not the generic 1 the stale-snapshot fallback reads.
+    const refusedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-refine-refused-'));
+    try {
+      fs.mkdirSync(path.join(refusedRoot, 'bin'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'lib'), path.join(refusedRoot, 'bin', 'lib'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'session-tmp-resolve.js'), path.join(refusedRoot, 'bin', 'session-tmp-resolve.js'));
+      fs.writeFileSync(path.join(refusedRoot, 'bin', 'gh-read.js'), "process.stderr.write('refused\\n');\nprocess.exit(4);\n");
+      const refused = spawnSync(LIVE_SNIPPETS.refresh.split('"{ref}"').join('"7"'), { encoding: 'utf8', shell: 'bash', env: { ...fx.env, CLAUDE_PLUGIN_ROOT: refusedRoot.split(path.sep).join('/') }, windowsHide: true });
+      assert.equal(refused.status, 4, refused.stderr);
+    } finally {
+      fs.rmSync(refusedRoot, { recursive: true, force: true });
     }
     rows = JSON.parse(fs.readFileSync(fx.faceted, 'utf8'));
     assert.equal(rows.find((r) => r.number === 7).body, 'Risk-flags: auth\n\n## Current State\n\nWritten.');

@@ -6,8 +6,9 @@
 //       {"agentId":"…","at":<epoch seconds>,"blocked":<bool>,"pending":<int|null>}
 //   ct-agent-waits-{sessionId}.jsonl   one line per wait-record event:
 //       {"kind":"open","window","target","key","openedAt","deadline","n"[,"ids"]}
-//       {"kind":"close","window","reason":"deadline"|"done"}
+//       {"kind":"close","window","reason":"deadline"|"done"[,"head"]}   head: a ci --pr deadline close's last read commit
 //       {"kind":"delivered","agentId","stop","claim"}   claim: the appending call's random token
+//       {"kind":"first-read","window","at","head"?}   at: epoch seconds of a ci --pr window's first good read of head (the no-checks clock; a later record restarts it on a new head)
 //
 // Lines are appended and never rewritten. Nothing deletes either file — the OS
 // clears its temp directory. The stop line's field meanings are a contract
@@ -15,16 +16,16 @@
 // plugin/bin/lib/wait-for/index.js (the reader) — #5066 and #5543 edit the hook.
 //
 // The session id is interpolated into a file name, so it is validated against
-// SESSION_ID_RE; an id outside it yields no path. Both files are opened without
-// following a final-component symlink, and readers refuse anything that is not
-// a plain file before opening it (a FIFO would block the open).
+// SESSION_ID_RE; an id outside it yields no path. Both files are opened through
+// session-file/index.js: never following a final-component symlink, refusing a
+// file another user owns, and readers refuse anything that is not a plain file
+// before opening it (a FIFO would block the open). SESSION_ID_RE is re-exported
+// from there for this module's callers.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { lstatType } = require('../path-guard');
-
-const SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
+const { SESSION_ID_RE, readOwnedText, openOwned } = require('../session-file');
 
 class MarkerFileError extends Error {
   constructor(reason, filePath) {
@@ -51,23 +52,14 @@ function formatStop({ agentId, at, blocked, pending }) {
   return JSON.stringify({ agentId, at, blocked, pending }) + '\n';
 }
 
-// The file names are predictable and live in a temp dir another user may share,
-// so a file that user created first is refused on both sides: the reader would
-// take forged final-stop lines for ours, and the writer would hand ours to them.
-// A platform with no process.getuid (Windows) has per-user temp dirs and skips it.
-function foreignOwner(st) {
-  return typeof process.getuid === 'function' && BigInt(st.uid) !== BigInt(process.getuid());
-}
+// A refusal from session-file/index.js, thrown as this module's MarkerFileError.
+const refuseAs = (p) => (reason) => new MarkerFileError(reason, p);
 
-// One writeSync of one line to an append-only, no-follow fd. A missing
-// O_NOFOLLOW (Windows) contributes 0. O_NONBLOCK makes a FIFO with no reader
-// fail with ENXIO instead of hanging the caller; regular files ignore it.
+// One writeSync of one line to an append-only fd openOwned opened (no-follow,
+// non-blocking, owned by this user).
 function appendLine(p, line, constants) {
-  const flags =
-    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
-  const fd = fs.openSync(p, flags, 0o600);
+  const fd = openOwned(p, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT, { constants, refuse: refuseAs(p) });
   try {
-    if (foreignOwner(fs.fstatSync(fd))) throw new MarkerFileError('not-owned', p);
     fs.writeSync(fd, line);
   } finally {
     fs.closeSync(fd);
@@ -91,36 +83,8 @@ function appendWait(sessionId, record, { tmpDir, constants = fs.constants } = {}
 // 0-based line position (unparseable lines keep their position but are
 // omitted). `[]` when the file is missing.
 function readLines(p, constants) {
-  const leaf = lstatType(p);
-  if (leaf.type === 'missing') return [];
-  if (leaf.type === 'symlink') throw new MarkerFileError('symlink', p);
-  if (leaf.type === 'unreadable') throw new MarkerFileError('unreadable', p);
-  if (leaf.type !== 'file') throw new MarkerFileError('not-a-file', p);
-
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
-  let fd;
-  try {
-    fd = fs.openSync(p, flags);
-  } catch (err) {
-    throw new MarkerFileError(err && err.code === 'ELOOP' ? 'symlink' : 'unreadable', p);
-  }
-  let text;
-  try {
-    const opened = fs.fstatSync(fd, { bigint: true });
-    let current;
-    try {
-      current = fs.lstatSync(p, { bigint: true });
-    } catch (_err) {
-      throw new MarkerFileError('replaced', p);
-    }
-    if (!opened.isFile() || opened.dev !== current.dev || opened.ino !== current.ino) {
-      throw new MarkerFileError('replaced', p);
-    }
-    if (foreignOwner(opened)) throw new MarkerFileError('not-owned', p);
-    text = fs.readFileSync(fd, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
+  const text = readOwnedText(p, { constants, refuse: refuseAs(p) });
+  if (text === null) return [];
 
   const pieces = text.split(/\r?\n/);
   if (pieces.length && pieces[pieces.length - 1] === '') pieces.pop();
@@ -171,6 +135,8 @@ function validWait(v) {
       return isStr(v.window) && (v.reason === 'deadline' || v.reason === 'done');
     case 'delivered':
       return isNonEmptyStr(v.agentId) && Number.isInteger(v.stop) && v.stop >= 0;
+    case 'first-read':
+      return isStr(v.window) && Number.isInteger(v.at);
     default:
       return false;
   }
@@ -201,8 +167,28 @@ function isFinalStop(stop) {
   return stop.blocked === false && stop.pending === 0;
 }
 
+// The earlier windows of one target and key that closed `deadline` first -> [{ open, close }],
+// close being that first close record. A window counts only when its FIRST close is
+// `deadline`: a joiner still running after a sibling closed the window `done` appends a
+// later deadline close that does not count. resolveWindow's `n` and stuckCount share it.
+function deadlineClosedWindows(waits, { target, key }) {
+  const opens = new Map();
+  const firstClose = new Map();
+  for (const w of waits) {
+    if (w.kind === 'open') opens.set(w.window, w);
+    else if (w.kind === 'close' && !firstClose.has(w.window)) firstClose.set(w.window, w);
+  }
+  const out = [];
+  for (const [id, close] of firstClose) {
+    const open = opens.get(id);
+    if (close.reason === 'deadline' && open && open.target === target && open.key === key) out.push({ open, close });
+  }
+  return out;
+}
+
 module.exports = {
   SESSION_ID_RE,
+  deadlineClosedWindows,
   stopsPath,
   waitsPath,
   formatStop,

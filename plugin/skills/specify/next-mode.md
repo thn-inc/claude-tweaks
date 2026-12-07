@@ -328,7 +328,7 @@ Eligibility query snapshot (above) is stale by definition by the time
 Selection picks a winner:
 
 ```bash
-gh issue view {n} --json labels -q '[.labels[].name]'
+node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw labels --fresh
 ```
 
 If the re-read shows the record no longer eligible (now carries `ready`,
@@ -376,8 +376,8 @@ node -e "
 `capped` means this record is now excluded for the rest of this firing —
 return to the Eligibility query above for a fresh fetch and re-rank as
 usual. `retry` means retry immediately against a fresh fetch, same as
-before this cap existed. This is a different outcome from the `gh issue
-view` re-read command, or reading `$RUN_DIR` from this firing's resolved
+before this cap existed. This is a different outcome from the `gh-read.js
+issue` re-read command, or reading `$RUN_DIR` from this firing's resolved
 run-directory file (below), failing to run at all (network error, `gh`
 auth failure, malformed response, a non-zero exit, a missing/empty file)
 — that is a genuine infra failure, not an eligibility result, and ends the

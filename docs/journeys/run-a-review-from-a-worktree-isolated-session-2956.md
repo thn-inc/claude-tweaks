@@ -17,10 +17,10 @@ files:
 
 ### 1. Read the record's risk/size labels — worktree-isolated session
 - **URL:** `/claude-tweaks:review #{n}` with no effort token, Step 2.5 (Derive Review Effort), `work-backend: github-issues`
-- **Action:** the orchestrator mints `{ctx-dir}` with `build-review-context.js mint --print-dir`, then runs one command, `gh issue view {n} --json labels | node -e "…parseRecordFacets…"`, and reads the `{risk, size}` JSON line it prints.
+- **Action:** the orchestrator mints `{ctx-dir}` with `build-review-context.js mint --print-dir`, then runs `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh` into a shell variable (a refused read, exit 4, stops the review's turn rather than falling back to the diff tier), pipes it to a `parseRecordFacets` one-liner, and reads the `{risk, size}` JSON line it prints.
 - **Should feel:** a single read. No intermediate file, no refused redirect, and the label tier comes from the record's own labels rather than a fall-through to the diff heuristic alone (the diff tier still runs beside it, and the higher of the two resolves — `review-a-large-change-at-its-diff-tier-4221.md`).
-- **Should understand:** the labels pass through stdin, so nothing is written under `{ctx-dir}`. Under `--run`, `{ctx-dir}` is in the main checkout, where a worktree-isolated session is refused both a shell redirect and `Write`. The minted `{ctx-dir}` is still reused by Step 3's `build --dir {ctx-dir}`.
-- **Red flags:** a `gh issue view … > {ctx-dir}/record-{n}.json` redirect attempted (and refused); a labelled record whose tier silently fell through to the diff heuristic because the label read failed.
+- **Should understand:** the labels pass through a shell variable and stdin, so nothing is written under `{ctx-dir}`. Under `--run`, `{ctx-dir}` is in the main checkout, where a worktree-isolated session is refused both a shell redirect and `Write`. The minted `{ctx-dir}` is still reused by Step 3's `build --dir {ctx-dir}`.
+- **Red flags:** a `gh-read.js … > {ctx-dir}/record-{n}.json` redirect attempted (and refused); a labelled record whose tier silently fell through to the diff heuristic because the label read failed; a refused read (exit 4) that continues the review instead of ending the turn.
 
 ### 2. Categorise a lens reproduction pair — worktree-isolated session
 - **URL:** `/claude-tweaks:review #{n}` at `review-effort` `medium` or above, Step 3 reproduction dispatch
@@ -47,4 +47,5 @@ files:
 - Created during build of #2956. On plugin 6.133.0, an unattended `/claude-tweaks:flow` review step in a worktree-isolated session hit 3 refused tool calls (about 2 minutes) writing `{ctx-dir}/lens-*.json` under the main-checkout run directory, and only finished by writing the JSON elsewhere by hand. The fix moves the orchestrator-written inputs to per-review names in the session temp dir; `review-coordination.js` and `build-review-context.js` are unchanged.
 - Step 3 added during build of #3302. #2783's review hit the same refusal for the pre-dispatch status baseline, and the reviewer kept the baseline in its own scratchpad. `build-review-context.js build` now writes both baselines and reports them as `baselinePath`/`listenersPath`.
 - Step 1 added during build of #3744. #3302's whole-branch review found that `review-effort-derivation.md`'s Step 2.5 label read still hand-wrote `{ctx-dir}/record-{n}.json`, the same refusal. It now pipes `gh issue view {n} --json labels` straight into the `parseRecordFacets` one-liner.
+- Step 1 updated during build of #6728 (skill text uses the read path for named states): the label read is `gh-read.js issue {n} --json labels --fresh`, and a refused read (exit 4) ends the turn.
 - Related journeys: `confirm-coverage-findings-across-reproduction-pairs-3049.md` (the same reproduction pairs' matcher), `keep-review-lenses-from-running-suites-3001.md` (the same fan-out's leftover sweep).
