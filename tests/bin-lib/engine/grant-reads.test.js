@@ -44,8 +44,8 @@ function sitesOf(raw) {
   const blank = stripComments(raw, { literals: 'blank' });
   const verdicts = [['keep', keep], ['blank', blank]]
     .map(([mode, text]) => ({ mode, verdict: stripperVerdict(raw, text) }))
-    .filter((v) => v.verdict !== 'ok' && v.verdict.ok !== true)
-    .map((v) => ({ line: 0, text: `${STRIPPER_VERDICT_MESSAGES.misparsed} (${v.mode} mode)` }));
+    .filter((v) => v.verdict !== 'ok')
+    .map((v) => ({ line: 0, text: `${STRIPPER_VERDICT_MESSAGES[v.verdict]} (${v.mode} mode)` }));
   const lineText = (offset) => keep.split('\n')[lineOf(keep, offset) - 1];
   const includes = [];
   for (const m of blank.matchAll(/\.\s*includes\s*\(/g)) {

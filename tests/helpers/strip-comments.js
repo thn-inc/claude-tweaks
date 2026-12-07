@@ -5,7 +5,7 @@
 // `path-containment`, `path-guard`, `period`, `phase-exit-call-sites`, `plan-line-writer`, `porcelain-cwd-compare`, `post-merge`, `precondition`, `raw-markdown-read`, `recording-no-embed`, `relaunch`, `release-notes`, `repo-view-single-site`, `report`, `report-only-constant`, `risk-flags-writer`, `run`, `run-header`, `run-liveness-callers`, `settle`, `spawn-scan`, `staged-id-producers`,
 // `station-literal`, `statusline-no-shell`, `step-yield-report-shared-count`, `subprocess-timing`, `test-step`, `timeout-source`, `tmp-dir-cleanup`, `trust-policy-keys`, `wall-clock-budget`, `windows-hide-spawn` and `wrap-up-learned-skills-pr`. tests/strip-comments-callers-twin.test.js
 // pins this list to the tree. `raw-markdown-read` and `wall-clock-budget` (#3491),
-// `gh-host-seam` (#4505), `hooks-pre-tool-use` (#4578) and
+// `gh-host-seam` (#4505), `grant-reads`, `hooks-pre-tool-use` (#4578) and
 // `run-liveness-callers` also call it in `literals: 'blank'` mode. The implementation
 // lives in plugin/bin/lib/strip-comments.js (#3903) so plugin code can call the same
 // scanner; this file re-exports `stripComments` from it, so every test caller keeps its
