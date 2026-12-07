@@ -45,7 +45,8 @@ function ciGetter(options) {
 }
 
 // One conditional getter per working directory: its repository key spawns git, and every poll of a
-// wait shares the cwd, so the key is resolved once per process, not once per poll.
+// wait shares the cwd, so the key is resolved once per process, not once per poll. GH_REPO and an explicit
+// repo are in the key: each names a different repository's cache.
 const getters = new Map();
 function getterFor(cwd, env, repo) {
   const key = `${cwd}\0${env && env.CT_GH_CACHE_DIR}\0${env && env.GH_REPO}\0${repo || ''}`;
@@ -72,6 +73,8 @@ function runner(query, { cwd, env, timeoutMs, ghCache, now = () => performance.n
     if (left <= 0) throw new Error(`ci read: no time left of its ${timeoutMs} ms bound after a slowed wait`);
     return execFileSync('gh', args, ghOptions(args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(left, GH_TIMEOUT_MS), windowsHide: true }, injectedGhDeps({ env })));
   };
+  // An explicit --repo goes into the path itself (#6786): the getter's `repo` keys the cache but never rewrites
+  // the path, and gh expands a `{owner}/{repo}` placeholder from its own base repository, not the named one.
   const { status, conclusion } = JSON.parse((ghCache || getterFor(cwd, env, query.repo)).get(`${repoBase(query.repo)}/actions/runs/${encodeURIComponent(String(query.run))}`, run));
   return { status, conclusion };
 }
