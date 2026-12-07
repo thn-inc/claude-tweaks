@@ -18,7 +18,7 @@ A declared suite's full run can come from the CI job that already runs it on eve
 | `waitSeconds` | Positive integer, default 900: how long to wait for that job to finish on HEAD; a run that has not appeared by then gets one grace window of `min(waitSeconds, 300)` s more, so the worst case is about twice `waitSeconds`. |
 | `pollSeconds` | Positive integer, default 20: the interval between reads while waiting. |
 
-`/claude-tweaks:init` proposes this block from the PR workflow job that already runs the suite's command, and offers `localRuns` and `ciSkipped` with it (`init/bootstrap/step-06-6-verify-scope.md`; Update Mode's Verify-Scope Drift for an existing declaration).
+`/claude-tweaks:init` proposes this block from the PR workflow job that already runs the suite's command, and offers `localRuns`, `ciSkipped` and `draftPr` with it (`init/bootstrap/step-06-6-verify-scope.md`; Update Mode's Verify-Scope Drift for an existing declaration).
 
 With no `ci` block nothing changes: no `gh` call, and `report.json`, the pass stamp, `--stamp-status` and stdout are what they were. A plugin build older than the key ignores it.
 
@@ -28,7 +28,7 @@ Only a `--scope` run (not `--stamp-suite`, and not a `none` run) consults it, fo
 
 1. A clean tree at the start: CI never saw uncommitted edits. A tree dirty only in inert paths counts as clean: every dirty path (tracked, untracked, both sides of a rename) matches a declared `generated` glob, or its first matching rule has `suites: []`, `static: false` and no `impact`. A path no rule matches is never inert, and one non-inert path disqualifies the whole tree.
 2. HEAD is the head commit of an open PR on GitHub (`repos/{owner}/{repo}/commits/{sha}/pulls`). So the caller pushes before running verify.js.
-3. The declared job of the newest `workflow` run for exactly that sha has completed. While it has not, the runner polls in the foreground, up to `waitSeconds`.
+3. The declared job has completed in a `workflow` run for exactly that sha. The newest run is read first, but a job skipped in it does not hide a finished run of the same workflow at HEAD: the newest other run whose job concluded `success` or `failure` decides (§ A job CI skipped). While the declared job is still pending in any run at that sha, the runner polls in the foreground, up to `waitSeconds`.
 
 The job's log is downloaded into the suite's own `{log-dir}/{suite}.log`. Every line's timestamp prefix is stripped, and the runner's checkout root (`/home/runner/work/{repo}/{repo}`) is rewritten to the local one, so the failing region, counts, flaky retry and `--baseline` adjudication read it exactly as they read a local run:
 
@@ -63,7 +63,7 @@ The key declares that when this project's CI skips the declared job in a success
 2. The PR is not a draft.
 3. The run was created at or after the PR's last ready-for-review event (any run counts when the PR was never a draft).
 
-The suite then does not run here and counts as a CI-sourced pass. No job log is downloaded, and the suite's log file names the run. Under `localRuns: "on-request"` it is a verdict, not an exit 3. When any condition fails, the suite falls back with the reason in the table below. On a draft PR a skip is never a verdict, with or without the key.
+A skipped job in the newest run does not hide a finished run at HEAD: the runner takes the verdict from any run of the workflow at HEAD that ran the job, and a skip decides only when no such run exists. The suite then does not run here and counts as a CI-sourced pass. No job log is downloaded, and the suite's log file names the run. Under `localRuns: "on-request"` it is a verdict, not an exit 3. When any condition fails, the suite falls back with the reason in the table below. On a draft PR a skip is never a verdict, with or without the key.
 
 A matrix job that a job-level `if:` skipped is listed by GitHub under its unexpanded name, for example `Test (${{ matrix.package }})`. The reader matches such a skipped job to the declared `job` through the template's literal parts, so `Test (packages/core)` finds it. A skipped job whose listed name is an expression alone, with no literal text, is never matched. A declared name that fits no listed job is still `ci-job-not-found`.
 
@@ -80,7 +80,10 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `no-ci-run-within-wait` | No run of `workflow` for HEAD appeared within `waitSeconds`, nor within one grace window after it (`min(waitSeconds, 300)` s). Typical causes: the workflow did not trigger, or Actions is down. |
 | `ci-run-incomplete-within-wait` | The run did not finish within `waitSeconds`. |
 | `ci-job-not-found` | The completed run has no job named `job`, and no skipped job whose template name the declared name fits. |
-| `ci-job-skipped-on-draft` | The declared job was skipped and the PR is a draft. |
+| `ci-job-skipped-on-draft` | The declared job was skipped and the PR is a draft. stderr and stdout name the PR and the remedy: `PR #{n} is a draft and CI skips drafts — mark it ready (gh pr ready {n}) for a CI verdict, or declare "draftPr": "mark-ready"`; `report.json`'s `ci` entry carries `prNumber` and `draft: true`. Never a verdict, even under `ciSkipped`. |
+| `ci-ready-run-cancelled` | The PR is ready, but the pull-request run created after its last ready event was cancelled, so the job has no verdict. The line names the run: `re-run it: gh run rerun {id}`; `report.json`'s `ci` entry carries `cancelledRunId`. Under `draftPr` the runner re-runs it itself (its own section below). |
+| `ci-mark-ready-failed: …` | Under `draftPr`, `gh pr ready` failed, or the ready event could not be read back afterwards (`ready event unreadable: …`). `…` is the first line of `gh`'s stderr. Not retried: it is a state change. |
+| `ci-rerun-failed: …` | Under `draftPr`, `gh run rerun` of a cancelled ready run failed. `…` is the first line of `gh`'s stderr. Not retried. |
 | `ci-job-skipped-before-ready` | Under `ciSkipped`, the run was created before the PR was last marked ready, or the ready event could not be read. |
 | `ci-job-skipped` | The declared job was skipped and the skip is not a verdict: `ciSkipped` is absent, the run was not triggered by a pull request event, the run did not conclude `success`, or the PR's draft state could not be read. |
 | `ci-run-cancelled` | The job was cancelled, for example by a newer push. |
@@ -112,7 +115,17 @@ A skill paragraph that sends a local run (`--local`, or `/claude-tweaks:test ful
 
 ## CI that skips draft PRs
 
-The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration: with a job-level draft skip every verify falls back on `ci-job-skipped-on-draft` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` plus its grace window before `no-ci-run-within-wait`.
+The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`; the opt-in third, `draftPr`, is in the section below that marks a PR ready): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration unless the declaration opts in with `"draftPr": "mark-ready"`: with a job-level draft skip every verify falls back on `ci-job-skipped-on-draft` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` plus its grace window before `no-ci-run-within-wait`.
+
+## Marking a draft PR ready
+
+A project whose CI skips drafts and that still wants CI's verdict during the pipeline can let the runner mark the PR ready. It adds one top-level key, never inside the `ci` block. It takes one value; any other value, or the key with no `ci` block, fails validation with an error starting `draftPr:`. The key is top-level, so a plugin build older than it ignores it.
+
+```json
+"draftPr": "mark-ready"
+```
+
+With the key, the first verify that finds its PR a draft runs `gh pr ready {n}` once per invocation, reads the PR's ready event back (re-read a few times within the wait budget, since GitHub's timeline can lag the mark), and prints `CI: PR #{n} was a draft — marked it ready for a CI verdict (undo: gh pr ready {n} --undo)`. Marking a PR ready is an outward-facing change (reviewers and required checks see it), which is why it is opt-in. From then on only a pull-request run created at or after the last ready event decides (never inferred from run id or creation order), and the PR is read as not a draft. When that run was cancelled, the runner runs `gh run rerun {id}` once and polls the same run id (a rerun keeps the id and replaces its jobs), taking the verdict only once its attempt number has risen. Without the key no `gh pr ready` or `gh run rerun` call is ever made.
 
 ## What the CI pass does not cover
 

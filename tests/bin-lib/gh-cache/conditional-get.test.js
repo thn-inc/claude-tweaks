@@ -338,7 +338,7 @@ test('#6658: a non-304 error thrown under -i is rethrown with its stdout reduced
 // async path's agent is agentClient over a fake transport, the sync path's over a stub child. A
 // report goes through reportDetached on both paths, recorded by a stub spawn.
 const { wireFixture } = require('../../helpers/gh-cache');
-const { startAgent, tempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgent, tempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { agentClient } = require('../../../plugin/bin/lib/gh-cache/agent-ask');
 const {
   REFUSED_CODE, WAIT_TOTAL_MS, _resetWaitTotal,
@@ -695,7 +695,7 @@ test('AC8.1 (getter half): agent:false never calls the transport', async () => {
 
 // The default client, not only an injected one: with a real agent socket in the getter's env, an
 // omitted `agent` asks it (control), and `agent: false` never does.
-test('AC8.1 (getter half): agent:false never asks the machine\'s agent the default client would reach', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 15000 }, async (t) => {
+test('AC8.1 (getter half): agent:false never asks the machine\'s agent the default client would reach', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 15000 }, async (t) => {
   const agent = await startAgent({ dir: tempDir(), onAsk: () => ({ ack: true, answer: W.readAnswerHub }) });
   t.after(() => agent.close());
   // The default client's 200 ms ack bound can pass on a loaded machine (the read then goes to run),
@@ -804,4 +804,41 @@ test('an explicit repo is still asked in a clone with an upstream remote', async
   const r = await cwdAsks({ repo: 'o/r' }, cwdClone({ extra: [['upstream', 'https://github.com/canon/r.git']] }));
   assert.equal(r.asks, 2);
   assert.equal(r.runs, 0);
+});
+
+// getDetailedSync (#6729): the sync twin of getDetailed, which get is now the body of.
+const SYNC_SHA = '2dad666bbee3b9d86aceff21cc3ab970f41bf432';
+
+test('getDetailedSync: a hub answer carries from hub and the answer\'s commit, checkedAt, changedAt', () => {
+  const hubAnswer = { ...W.readAnswerHub, commit: SYNC_SHA, checkedAt: '2026-12-06T09:14:00Z', changedAt: '2026-12-06T09:10:00Z' };
+  const { g } = agentGetter(syncAgent(hubAnswer).agent);
+  const { run, calls } = fakeRun([]);
+  assert.deepEqual(g.getDetailedSync(ISSUE, run),
+    { body: hubAnswer.body, from: 'hub', commit: SYNC_SHA, checkedAt: '2026-12-06T09:14:00Z', changedAt: '2026-12-06T09:10:00Z' });
+  assert.equal(calls.length, 0);
+});
+
+test('getDetailedSync: a GitHub answer and a plain path carry from github and nulls', () => {
+  const { g } = agentGetter(syncAgent(W.readAnswerGoAhead).agent);
+  assert.deepEqual(g.getDetailedSync(ISSUE, fakeRun([issueOk]).run),
+    { body: '{"n":1}', from: 'github', commit: null, checkedAt: null, changedAt: null });
+  assert.deepEqual(g.getDetailedSync('rate_limit', () => 'raw'),
+    { body: 'raw', from: 'github', commit: null, checkedAt: null, changedAt: null });
+});
+
+test('get returns the bare body string, never the detail object, for a hub and a GitHub answer', () => {
+  const hubAnswer = { ...W.readAnswerHub, commit: SYNC_SHA };
+  const noRun = fakeRun([]);
+  assert.equal(agentGetter(syncAgent(hubAnswer).agent).g.get(ISSUE, noRun.run), hubAnswer.body);
+  assert.equal(noRun.calls.length, 0, 'a hub answer never calls gh');
+  assert.equal(agentGetter(syncAgent(W.readAnswerGoAhead).agent).g.get(ISSUE, fakeRun([issueOk]).run), '{"n":1}');
+});
+
+test('getDetailedSync passes fresh to the ask', () => {
+  const fresh = syncAgent(W.readAnswerHub);
+  agentGetter(fresh.agent).g.getDetailedSync(ISSUE, fakeRun([]).run, { fresh: true });
+  assert.equal(fresh.asks[0].fresh, true);
+  const stale = syncAgent(W.readAnswerHub);
+  agentGetter(stale.agent).g.getDetailedSync(ISSUE, fakeRun([]).run);
+  assert.equal(stale.asks[0].fresh, false);
 });

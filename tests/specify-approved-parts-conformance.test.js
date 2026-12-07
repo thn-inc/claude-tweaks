@@ -452,7 +452,7 @@ const T5_FACTS = {
   ],
   step4: [
     [/for each `filing\.writeBack` entry `\{ issue, waitsOn, line \}`, replace the entry's `line`, the exact text the earlier run wrote, in that issue's body with `Blocked by \{thisRepository\}#\{N\}`/, 'W1 the exact symbolic line is replaced by the sibling ref'],
-    [/`gh issue view \{n\} --repo \{owner\/name\} --json body` read and one `gh issue edit \{n\} --repo \{owner\/name\} --body-file` write per issue/, 'W2 gh read and write per issue'],
+    [/`node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/gh-read\.js" issue \{n\} --repo \{owner\/name\} --json body` read and one `gh issue edit \{n\} --repo \{owner\/name\} --body-file` write per issue/, 'W2 gh read and write per issue'],
     [/A line that is not there is left alone and named in Step 9's summary\./, 'W3 a missing line is named, not edited'],
     [/Under `local-files` there is no other repository's store to edit, so each entry is listed in Step 9's summary instead, with the `ready` it would restore\./, 'W4 local-files lists the entries'],
     [/once all its entries are replaced, add `ready` back only when `node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/ready-gate\.js"` exits 0 on the composed body \(written to a session temp file first\); on exit 1 `ready` stays off/, 'W5 ready comes back only when ready-gate.js exits 0 on the composed body'],

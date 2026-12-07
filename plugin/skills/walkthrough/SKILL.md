@@ -30,7 +30,7 @@ The acceptance packet's Recording does not come from this skill: wrap-up's `snap
 |---|---|---|
 | `<story-path>` | — | A direct path to a `stories/*.yaml` file; if it carries more than one story, ask which. |
 | `--story <name>` | — | Matches a `stories[].id` directly across every `stories/*.yaml` file. |
-| `#N` | — | Fetches record `N` via `gh issue view N --json body`, extracts Key Files with `extractKeyFiles`, collects any `docs/journeys/{name}.md` names the body cites, and calls `selectStories` over the parsed `stories/*.yaml` files. Zero matches: offer `/claude-tweaks:stories` and stop. More than one: one `AskUserQuestion` listing candidates by `id` and `matchedBy`. |
+| `#N` | — | Fetches record `N` via `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue N --json body`, extracts Key Files with `extractKeyFiles`, collects any `docs/journeys/{name}.md` names the body cites, and calls `selectStories` over the parsed `stories/*.yaml` files. Zero matches: offer `/claude-tweaks:stories` and stop. More than one: one `AskUserQuestion` listing candidates by `id` and `matchedBy`. |
 | *(none)* | — | Uses the current branch's changed files as the key-file set for the same `selectStories` call as `#N`; asks when ambiguous, never guesses. |
 | `--base` | **required** | The URL to run the story against. Stop with a one-line message when absent — this skill never auto-detects a dev server, since a walkthrough recorded against the wrong environment is silently wrong rather than obviously broken. |
 | `--budget-mb` | `8` | Maximum encoded GIF size, passed straight through to `walkthrough-encode.js`. |

@@ -29,7 +29,7 @@ const { DRIVER_ROLE_PROFILES } = require(path.join(LIB, 'driver', 'roles.js'));
 const { PROFILES } = require(path.join(LIB, 'model-profiles', 'profiles.js'));
 const { conditionalGetter } = require(path.join(LIB, 'gh-cache', 'conditional-get'));
 const { isolateGhCache, wireFixture } = require('../../helpers/gh-cache');
-const { startAgent, startAgentProcess, tempDir: agentTempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgent, startAgentProcess, tempDir: agentTempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { resolvePolicyKeys } = require(path.join(LIB, 'policy-schema.js'));
 
 const MAIN_NOW = new Date(2026, 10, 13, 9, 0, 0);
@@ -3919,7 +3919,7 @@ test('M2: a bare ctx.repo keys the cache on github.com under a GHE cwd origin, a
 // the step that decides a merge. Run in a real cache dir with the machine's agent socket in env (a run
 // under tools/run-tests.js switches both off, which would make "no asks" vacuous); the control is the
 // default getter, which does ask that socket.
-test('AC8.1 (merge half): the merge step\'s getter is built with agent false', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 20000 }, async (t) => {
+test('AC8.1 (merge half): the merge step\'s getter is built with agent false', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 20000 }, async (t) => {
   const agent = await startAgent({ dir: agentTempDir(), onAsk: () => ({ ack: true, answer: wireFixture().readAnswerHub }) });
   t.after(() => agent.close());
   const dir = cacheTmp();
@@ -3954,7 +3954,7 @@ test('AC8.1 (merge half): the merge step\'s getter is built with agent false', {
 // the cache dir and the agent socket are set there (and CT_GITHUB_GATE, which tools/run-tests.js sets to off,
 // deleted, or "no asks" would be vacuous). Its get asks through askSync's spawnSync, which blocks this process,
 // so the agent runs in a child process.
-test('AC8.1 (merge half): the merge step\'s ready-run read passes --direct and asks the agent nothing; without it, it asks', { skip: process.platform === 'win32' && !WIN32_SOCKET_REACH, timeout: 30000 }, async (t) => {
+test('AC8.1 (merge half): the merge step\'s ready-run read passes --direct and asks the agent nothing; without it, it asks', { skip: (process.platform === 'win32' && !WIN32_SOCKET_REACH) || socketDirReason(), timeout: 30000 }, async (t) => {
   const agent = await startAgentProcess({ dir: agentTempDir(), verdict: { ack: true, answer: wireFixture().readAnswerHub } });
   t.after(() => agent.close());
   const dir = cacheTmp();
