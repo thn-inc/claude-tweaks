@@ -31,7 +31,7 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, pickupOf, behindOf, interruptedCarry, otherReplies, refusalKey } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -257,7 +257,7 @@ function finish(s, verdict) {
 // then one move. A failed write is a fault of the setup at `accept · ask` before the move: no reply, the question kept and
 // `lastAnswer` where it was, so the next pass carries the same verdict again (each write is safe to repeat, the reply is
 // found by its marker).
-function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
+function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, pick = {} }) {
   // either verdict ends the item, and an end leaves no pull request of its own open: the folder holds its only record
   closeRevert(s, cp);
   if (verdict === 'accept') {
@@ -269,7 +269,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
     if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
   }
   replied();
-  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict));
+  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict, pick));
   return finish(s, verdict);
 }
 
@@ -283,7 +283,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
 // (`lastAnswer` past it), the question stays. A failed write otherwise is a fault of the setup at `accept · ask` before
 // any move: no reply, the answer read again next pass (the claim is adopted, the reopen and the label removal repeat
 // harmlessly, the reply is found by its marker). -> null: the loop goes on.
-async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse }) {
+async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse, pick }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const takes = takesLine(cp.question.offers);
@@ -327,10 +327,10 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
     material: () => ({ ...materialOf(s, cp), note }),
     patch: {
       branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null, squashedByEngine: null,
-      lastAnswer: id, takeOut: null,
+      lastAnswer: id, takeOut: null, pickup: pick,
     },
   });
-  mv(s, { question: null }, decidedEvent(ASK, 'change'));
+  mv(s, { question: null, pickup: null }, decidedEvent(ASK, 'change', { ...pick, ...behindOf(s) }));
   return out;
 }
 
@@ -370,7 +370,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     const { superseded, already } = otherReplies(reply, found, at);
     // a take-out answers the question on both of its paths: the revert cut, or the question asked once more, whose id is
     // past every answer of this read, so none of them is read again
-    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, others: () => { superseded(); already(); } });
+    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, answeredAt: pickupOf(s, c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
     const replied = () => {
       reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
       superseded();
@@ -384,9 +384,9 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
       const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
       // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
       // count and any take-out record all come from it, and the trip back rewrites the item from it
-      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });
+      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, pick: pickupOf(s, c) });
     }
-    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
+    return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id, pick: pickupOf(s, c) });
   }
   if (seen !== null) put(s, { lastAnswer: seen });
   const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, mine);

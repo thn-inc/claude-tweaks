@@ -157,7 +157,7 @@ const takeOutTitle = (s) => s.scrub(`Revert: ${commitMessage(s)}`);
 const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
 
 // The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
-async function cutRevert(s, cp, { answer, note, others }) {
+async function cutRevert(s, cp, { answer, answeredAt, note, others }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const baseRef = s.github.defaultBranch(s.slug);
@@ -171,7 +171,7 @@ async function cutRevert(s, cp, { answer, note, others }) {
   // the other answers of the read are replied to here, before `openRevert`'s later move puts `lastAnswer` at the take-out
   // answer and no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
   if (typeof others === 'function') others();
-  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
+  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof answeredAt === 'string' ? { answeredAt } : {}), ...(typeof note === 'string' ? { note } : {}) } });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
   if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });
   sayTakeOut(s, `the revert of ${sha7(cp.mergeCommit)} pushed on ${cut.branch}`);
@@ -199,7 +199,7 @@ async function openRevert(s, cp) {
     if (!made.ok) throw new SetupFault(`the revert pull request could not be opened: ${made.detail}`, ASK);
     pr = made;
   }
-  mv(s, { question: null, lastAnswer: t.answer, takeOut: { ...t, step: 'opened', pr: pr.number } }, decidedEvent(ASK, 'take-out'));
+  mv(s, { question: null, lastAnswer: t.answer, takeOut: { ...t, step: 'opened', pr: pr.number } }, decidedEvent(ASK, 'take-out', { answer: t.answer, ...(typeof t.answeredAt === 'string' ? { answeredAt: t.answeredAt } : {}) }));
   sayTakeOut(s, `pull request #${pr.number} ${reused ? 'open already' : 'opened'} from ${t.branch}`);
   return null;
 }

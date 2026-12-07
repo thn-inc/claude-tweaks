@@ -290,6 +290,7 @@ const FIELD_TYPES = Object.freeze({
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
     mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
+    answer: ['integer'], answeredAt: ['string'], behind: ['string'], mainMoved: ['boolean'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -416,6 +417,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   errors.push(...typeErrors('event', event));
+  errors.push(...timeErrors(event, ['answeredAt'].filter((k) => typeof event[k] === 'string')));
   // `repo` and `item` are present on every event but may be null: a null item is an event about a repository, and
   // a null repo is one about the machine, which has no item either.
   if (event.repo === null && event.item !== null && 'item' in event) errors.push('item must be null when repo is null');

@@ -189,7 +189,17 @@ const whereOf = (cp) => {
   const w = cp.question && cp.question.where ? cp.question.where : cp.last;
   return { station: w.station, step: w.step };
 };
-const decidedEvent = (where, decision) => ({ kind: 'decided', ...where, decision, by: 'maintainer' });
+const decidedEvent = (where, decision, extra = {}) => ({ kind: 'decided', ...where, decision, by: 'maintainer', ...extra });
+// What a decided event says of the comment it answers: its id, and the time GitHub gave it when it has one (#6806).
+const pickupOf = (s, c) => ({ answer: c.id, ...(typeof c.createdAt === 'string' ? { answeredAt: c.createdAt } : {}) });
+// The `behind` of a change answer's decided event: the item is on its way to a step that runs a worker, and the caller
+// (deps.behind, a key "{owner}/{repo}#{N}") says the answer waited behind a running step. Read from the checkpoint the trip back wrote.
+function behindOf(s) {
+  if (!s.deps.behind) return {};
+  const { checkpoint } = lazy();
+  const after = { ...checkpoint.readCheckpoint(s.itemDir), question: null };
+  return !after.held && !checkpoint.READ_PHASES.includes(checkpoint.phaseOf(after)) ? { behind: s.deps.behind } : {};
+}
 
 // -> reply(key, text): posts `text` (scrubbed) with its marker unless `all` (the issue's comments) holds the engine's own
 // comment with it already. A failed post is a fault of the setup at `where`.
@@ -244,9 +254,9 @@ function otherReplies(reply, found, at) {
 // The first move records `ending.eventDue` and the end's own move, which writes `stopped`, drops it: a repeat of the ending
 // that still finds it writes the `stopped` event a kill took between the two, held item or not. The question stays for
 // the end's move, which names its step and clears it.
-function stopItem(s, where, patch = {}) {
+function stopItem(s, where, patch = {}, extra = {}) {
   const { end, state } = lazy();
-  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true }, ...patch }, decidedEvent(where, 'stop'));
+  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true }, ...patch }, decidedEvent(where, 'stop', extra));
   return end.endFor(s, 'stop');
 }
 
@@ -299,7 +309,7 @@ function askedHashes(held) {
 }
 
 // In order: the branch's head checked, then the pull request closed, the push and `refs/engine/base`, the reply and the move.
-async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replied, refuse }) {
+async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replied, refuse, pick }) {
   const { checkpoint, shapes, merge, state, start } = lazy();
   const reasons = [...new Set([...(Array.isArray(cp.held.reasons) ? cp.held.reasons : []), cp.held.reason])].filter((r) => shapes.HELD_REASONS.includes(r));
   const allowed = { reasons, hashes: askedHashes(cp.held) };
@@ -308,7 +318,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   if (pr.state === 'open' && pulls.branchHead(s.github, s.slug, baseRef) === cp.ciOnMain) {
     replied();
-    state.mv(s, { ...answered, last: { ...shapes.STEPS.FACTS, try: 1 } }, decidedEvent(where, 'merge'));
+    state.mv(s, { ...answered, last: { ...shapes.STEPS.FACTS, try: 1 } }, decidedEvent(where, 'merge', pick));
     s.say(s.scrub(`answer carried out: merge; pull request #${cp.pr} is landed next`));
     return null;
   }
@@ -330,18 +340,18 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   }
   if (r.state === 'conflict') {
     replied();
-    state.mv(s, answered, decidedEvent(where, 'merge'));
+    state.mv(s, answered, decidedEvent(where, 'merge', { ...pick, mainMoved: true }));
     s.say('answer carried out: merge; the default branch moved and the branch conflicts with it');
     return merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where, tripBack, materialOf });
   }
   if (r.state === 'push-refused') return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
   replied();
-  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, ...(r.state === 'merged' ? { base: r.base } : {}), pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
+  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, ...(r.state === 'merged' ? { base: r.base } : {}), pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge', { ...pick, mainMoved: true }));
   s.say(s.scrub(`answer carried out: merge; the default branch moved, so ${cp.branch} is brought up to date at ${r.commit.slice(0, 7)} and CI runs once more`));
   return null;
 }
 
-function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied }) {
+function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied, pick }) {
   const { workspace, state, start } = lazy();
   state.closePullIfOpen(s, cp.pr, where);
   // Before Merge (a hold raised at Build or Test) the new visit keeps the recorded start, tree and card together
@@ -356,16 +366,16 @@ function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied }) 
   const out = tripBack(s, cp, {
     reason: 'change', where, tryNo: Math.max(1, cp.last.try || 1), ...from, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
-    patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null },
+    patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null, pickup: pick },
   });
-  state.mv(s, { question: null }, decidedEvent(where, 'change'));
+  state.mv(s, { question: null, pickup: null }, decidedEvent(where, 'change', { ...pick, ...behindOf(s) }));
   return out;
 }
 
 // A question with no hold and no ending: a change answer's trip back was written and a kill took its `decided` event,
 // which is written now.
 function finishDecided(s, cp) {
-  lazy().state.mv(s, { question: null }, decidedEvent(whereOf(cp), 'change'));
+  lazy().state.mv(s, { question: null, pickup: null }, decidedEvent(whereOf(cp), 'change', cp.pickup || {}));
 }
 
 // One held item's pass. -> null when an answer or a hand action moved it (the loop goes on), else a result: the held one,
@@ -414,8 +424,9 @@ async function carry(s, cp, { tripBack, materialOf }) {
   // An interrupted carry's answer already holds its carried reply under `c{id}`, which would swallow the refusal, so the
   // refusal of its re-run takes its own key and is posted beside it.
   const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
-  const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
-  if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
+  const pick = pickupOf(s, c);
+  const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse, pick };
+  if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }, pick); }
   if (parsed.word === 'change') return carryChange(s, fresh, opts);
   return carryMerge(s, fresh, opts);
 }
@@ -441,4 +452,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
