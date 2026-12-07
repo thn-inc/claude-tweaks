@@ -430,4 +430,4 @@ function checkGhReadGate(ctx, deps = {}) {
   }
 }
 
-module.exports = { typedReads, checkGhReadGate, waitTarget, waitLine, MAX_HOOK_HOLD_MS, TYPED_READS };
+module.exports = { typedReads, checkGhReadGate, waitTarget, waitLine, prThenChecks, MAX_HOOK_HOLD_MS, TYPED_READS };
