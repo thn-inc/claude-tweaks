@@ -689,17 +689,46 @@ test('AC2.1 AC2.2 AC2.3: under a card that guards nothing, a change to the engin
   }
 });
 
-test('AC3.1 AC4.1: a merge answer lets the engine\'s own file land and records it', async (t) => {
-  const FILE = 'plugin/engine/process.json';
-  const w = await opened(t, { file: FILE });
+// Held at facts for a file of the engine's own list under a card that guards nothing, answered merge after main moved: the branch
+// is brought up to date and the new pull request waits on CI, so the next facts pass reads the answer.
+async function engineFileAnswered(t, file) {
+  const w = await opened(t, { file });
   noCardGuards(w);
   ciRun(w);
   assert.strictEqual((await go(w)).reason, 'guarded-file');
+  trunkCommit(w);
   comment(w, '/answer merge');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  return w;
+}
+const newRunGreen = (w) => {
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+};
+
+test('AC3.1 AC4.1: after a merge answer the guarded fact passes as allowed by the answer, the engine\'s own file lands and is recorded', async (t) => {
+  const FILE = 'plugin/engine/process.json';
+  const w = await engineFileAnswered(t, FILE);
+  newRunGreen(w);
+  w.lines.length = 0;
   assert.strictEqual((await go(w)).end, 'merged');
+  assert.ok(w.lines.some((l) => /no guarded file\s+yes\s+\(allowed by your answer\)/.test(l)), w.lines.join('\n'));
   assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file']);
   assert.deepStrictEqual(w.cp().guardedTouched, [FILE]);
   assert.strictEqual(merges(w).length, 1);
+});
+
+test('AC3.2: a change to the same engine file after the merge answer is asked again, the hash covering the engine\'s list', async (t) => {
+  const FILE = 'plugin/engine/process.json';
+  const w = await engineFileAnswered(t, FILE);
+  // the file's patch changes before the next facts pass
+  w.pulls.get(w.cp().pr).files = [{ filename: FILE, patch: '@@ a different change', sha: null }];
+  newRunGreen(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+  assert.strictEqual(merges(w).length, 0);
+  assert.strictEqual(questions(w).length, 2);
 });
 
 test('guardedTouched is judged by the card before the merge: a change that edits the guarded list is not judged by its own edit', async (t) => {
@@ -709,7 +738,7 @@ test('guardedTouched is judged by the card before the merge: a change that edits
   comment(w, '/answer merge');
   const CARD = '.claude-tweaks/project-card.yml';
   // the merge brings the change's own edit of the card: no guarded glob is left on the default branch afterwards
-  w.onMerge = () => w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  w.onMerge = () => noCardGuards(w);
   assert.strictEqual((await go(w)).end, 'merged');
   assert.ok(w.files.get(CARD).text.includes('guarded: []'), 'the hook rewrote the card after the merge');
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
@@ -759,7 +788,7 @@ test('a kill between the merge call and land\'s move keeps the guarded list read
   assert.strictEqual(last(w), 'merge · facts', 'killed before the move');
   // the card on main is changed afterwards: the list is not read again
   const CARD = '.claude-tweaks/project-card.yml';
-  w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  noCardGuards(w);
   assert.strictEqual((await go(w)).end, 'merged');
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
   assert.strictEqual(w.cp().squashedByEngine, false, 'found merged already: not counted as the engine\'s (fail closed)');

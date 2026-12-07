@@ -142,9 +142,12 @@ test('AC1.1: no conflict fails for a conflict, and says unknown when GitHub has 
   assert.deepEqual(facts.noConflict({ mergeable: null, mergeableState: 'unknown' }), { ok: false, unknown: true, detail: 'GitHub has not worked out whether it conflicts' });
 });
 
-test('AC5.1: no guarded file passes when nothing matches the card or the engine\'s own list', () => {
+test('AC1.1: no guarded file passes when nothing matches the card', () => {
   const r = facts.noGuarded({ files: [F('src/a.js'), F('src/b.js')], guarded: ['.github/**'], allowed: null });
   assert.deepEqual(r, { ok: true, detail: '2 files, none match the project card on the default branch, or the engine\'s own guarded files' });
+});
+
+test('AC5.1: the pass detail names the card sha and the engine\'s own guarded files', () => {
   assert.equal(facts.noGuarded({ files: [F('src/a.js')], guarded: [], sha7: 'abc1234' }).detail, '1 file, none match the project card on the default branch, abc1234, or the engine\'s own guarded files');
 });
 
