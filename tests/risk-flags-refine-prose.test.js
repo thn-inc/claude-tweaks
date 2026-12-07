@@ -485,6 +485,18 @@ test('Step 3.7 snippets: the refresh replaces the written record\'s Step 1 body,
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+    // A refused read (gh-read.js exit 4) makes the block exit 4, not the generic 1 the stale-snapshot fallback reads.
+    const refusedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-refine-refused-'));
+    try {
+      fs.mkdirSync(path.join(refusedRoot, 'bin'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'lib'), path.join(refusedRoot, 'bin', 'lib'));
+      fs.symlinkSync(path.join(PLUGIN_ROOT, 'bin', 'session-tmp-resolve.js'), path.join(refusedRoot, 'bin', 'session-tmp-resolve.js'));
+      fs.writeFileSync(path.join(refusedRoot, 'bin', 'gh-read.js'), "process.stderr.write('refused\\n');\nprocess.exit(4);\n");
+      const refused = spawnSync(LIVE_SNIPPETS.refresh.split('"{ref}"').join('"7"'), { encoding: 'utf8', shell: 'bash', env: { ...fx.env, CLAUDE_PLUGIN_ROOT: refusedRoot.split(path.sep).join('/') }, windowsHide: true });
+      assert.equal(refused.status, 4, refused.stderr);
+    } finally {
+      fs.rmSync(refusedRoot, { recursive: true, force: true });
+    }
     rows = JSON.parse(fs.readFileSync(fx.faceted, 'utf8'));
     assert.equal(rows.find((r) => r.number === 7).body, 'Risk-flags: auth\n\n## Current State\n\nWritten.');
     assert.equal(rows.find((r) => r.path === line.path).body, localRow.body, 'refreshing #7 leaves the local row alone');

@@ -37,13 +37,14 @@ node -e "
   const row = rows.find((r) => String(r.number ?? r.path) === ref);
   if (row === undefined) throw new Error('no Step 1 snapshot row for ' + ref);
   const local = row.number === undefined || row.number === null;
-  row.body = local ? readRecord(row.path).body : JSON.parse(execFileSync(process.execPath, ['${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh'], { encoding: 'utf8', windowsHide: true })).body;
+  const read = () => { try { return execFileSync(process.execPath, ['${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js', 'issue', ref, '--json', 'body', '--fresh'], { encoding: 'utf8', windowsHide: true }); } catch (e) { if (e.status === 4) process.exit(4); throw e; } };
+  row.body = local ? readRecord(row.path).body : JSON.parse(read()).body;
   fs.writeFileSync(faceted + '.next', JSON.stringify(rows));
   fs.renameSync(faceted + '.next', faceted);
 " -- "$ST_BACKLOG_REFINE_FACETED" "{ref}"
 ```
 
-A non-zero exit from that block leaves the snapshot stale, so Step 5 skips this record's body writes as changed (fail closed): report it.
+A non-zero exit from that block leaves the snapshot stale, so Step 5 skips this record's body writes as changed (fail closed): report it. Exit 4 is the exception (the read was refused): it ends the turn, never a skip to the next record.
 6. **Log** each `removed` slug, only once step 4's write succeeded, as `shaping-mode-stamping.md`'s `### Risk flags` step 5 states (under `local-files`, its `logged: false` fallback covers `logFailures`), with `--site backlog` in place of `--site specify`: `node "${CLAUDE_PLUGIN_ROOT}/bin/risk-flags.js" log-removals --run "$PIPELINE_RUN_DIR" --site backlog --removed {removed}` when this run's run dir resolved. Under `github-issues` that step 5 always posts the comments, so a `logged: false` or a non-zero exit needs no fallback. A non-zero `log-removals` exit does not change the record's outcome (the write has landed). Under `local-files` with no run dir the Gotchas bullet is not logged here: step 4 already added it to the body file before its write. `--site backlog` logs under `/backlog`'s `Refine risk flags` step.
 
 ## Refused
