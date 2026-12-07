@@ -82,8 +82,10 @@ async function reportDirectRead(report, { transport, answerMs = ANSWER_MS, timer
   return undefined;
 }
 
-function buildAsk({ url, api, origin, fresh, session, detail }) {
+// `watch` is sent only as true (the wire's readAskWatch): an ask without it is not a watch.
+function buildAsk({ url, api, origin, fresh, session, detail, watch }) {
   const ask = { url, api, origin, fresh, session };
+  if (watch === true) ask.watch = true;
   if (detail !== undefined) ask.detail = detail;
   return ask;
 }
