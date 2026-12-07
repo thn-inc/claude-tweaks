@@ -1176,3 +1176,18 @@ test('AC10.4: a not-ready refusal of an own claim whose auto:build a non-admin t
   assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
   assert.ok(text(out).includes('#7  auto:build was taken off by intruder, who has no admin rights: not counted'), text(out));
 });
+
+test('AC10.4: a not-ready refusal of an own claim whose labeler\'s permission cannot be read keeps the claim and the refusal', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.READY);
+  w.events_.push({ id: 3, number: 7, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'ghost', type: 'User' }, created_at: '2026-12-01T09:00:00Z' }); // no permission is known for it
+  const before = w.blobs.get(CLAIM_BLOB).content;
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-ready']);
+  assert.deepStrictEqual(stops(w), []);
+  assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
+});

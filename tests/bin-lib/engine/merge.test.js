@@ -1598,10 +1598,11 @@ test('AC10.3: a non-admin taking auto:build off does not stop the item at a merg
   takenOff(w, 'drive-by', 'read');
   ciRun(w);
   w.lines.length = 0;
-  await go(w);
+  const r = await go(w);
+  assert.notStrictEqual(r.end, 'stopped', JSON.stringify(r));
   assert.deepStrictEqual(kinds(w, 'stopped'), []);
   assert.deepStrictEqual(w.lines.filter((l) => l.includes('not counted')), ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
-  assert.strictEqual(w.pulls.get(PR).state === 'closed' && merges(w).length === 0, false, 'the item went on');
+  assert.notStrictEqual(last(w), 'merge · open', 'a later Merge step was reached');
 });
 
 test('AC10.3: an admin taking auto:build off ends the item at the next merge step with grant-removed', async (t) => {
@@ -1624,3 +1625,18 @@ test('AC12.1: a labeler whose permission cannot be read stops the run at a merge
   assert.strictEqual(w.writes.length, writes);
   assert.ok(fs.existsSync(w.itemDir), 'the item stays at its checkpoint');
 });
+
+// an admin's removal ends the item at each of Merge's steps before the merge
+for (const phase of ['open', 'ci', 'facts', 'land']) {
+  test(`AC10.3: an admin taking auto:build off ends the item at merge · ${phase} with grant-removed`, async (t) => {
+    const w = phase === 'open' ? await reviewed(t) : await opened(t);
+    const before = { open: null, ci: { station: 'merge', step: 'open', try: 1 }, facts: { station: 'merge', step: 'ci', try: 1 }, land: { station: 'merge', step: 'facts', try: 1 } }[phase];
+    if (before && phase !== 'ci') fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: before }));
+    assert.strictEqual(merge.phaseOfMerge(w.cp()), phase);
+    takenOff(w, 'build-admin');
+    ciRun(w);
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+    assert.strictEqual(merges(w).length, 0);
+  });
+}

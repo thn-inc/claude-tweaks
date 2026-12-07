@@ -2136,3 +2136,11 @@ test('AC12.1: a labeler whose permission cannot be read makes the grant check th
   assert.strictEqual(w.writes.length, writes);
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'stopped'), []);
 });
+
+test('the not-counted line is said once for the process: a second turn (a fresh state) does not say it again', async (t) => {
+  const w = world(t);
+  grantHistory(w, 'serial-remover', 'read');
+  assert.strictEqual(grantStep(stateOf(w), {}), null);
+  assert.strictEqual(grantStep(stateOf(w), {}), null);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('serial-remover')), ['#7  auto:build was taken off by serial-remover, who has no admin rights: not counted']);
+});
