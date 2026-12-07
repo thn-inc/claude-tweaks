@@ -621,8 +621,9 @@ test('T8: a revert merged by hand while the engine waits on its CI run is read b
 });
 
 // A take-out whose revert run went red: held at `red` with its revert pull request open.
-async function redRevert(t) {
+async function redRevert(t, patch = null) {
   const got = await askedTakeOut(t);
+  if (patch) writeCp(got.w, patch);
   got.w.autoCi = false;
   answer(got.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(got.w)).end, 'waiting');
@@ -710,4 +711,38 @@ test('T10: pendingAccepts takes the checkpoints and events a caller read; a garb
     [{ item: 'acme/widgets#7', since: '2026-12-01T10:00:00.000Z', ageMs: 7200000 }]);
   assert.deepStrictEqual(accept.pendingAccepts({ dir, now, checkpoints: [{ item: 'acme/widgets#7', last, at: 'garbled' }], events: [] }),
     [{ item: 'acme/widgets#7', since: 'garbled', ageMs: null }]);
+});
+
+// ---- a red take-out's question and the one change after the merge (#6810) ----
+
+test('AC14.1: a red take-out\'s question on an item at count 1 still records change and accept', async (t) => {
+  const { w } = await redRevert(t, { changedAfterMerge: 1 });
+  assert.strictEqual(w.cp().changedAfterMerge, 1);
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'accept']);
+});
+
+test('AC14.2: a change carried out from a red take-out closes the revert, deletes its branch before the trip back, and raises the count to 2', async (t) => {
+  const { w, pr } = await redRevert(t, { changedAfterMerge: 1 });
+  answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.strictEqual(pr.state, 'closed');
+  assert.ok(w.writes.some(isRevertDelete), 'the revert branch deleted');
+  assert.strictEqual(w.remoteBranch('revert/7-1'), null);
+  assert.strictEqual(w.cp().takeOut, null);
+  assert.strictEqual(w.cp().changedAfterMerge, 2);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back').map((e) => e.reason), ['change']);
+});
+
+test('AC14.3: at count 2 the next Accept question offers accept and take-out with the changed-once line, and change gets the changed-once reply', async (t) => {
+  const { w } = await asked(t);
+  // the question of count 2 is the one the engine asks after the second change's build: here the checkpoint is put there
+  writeCp(w, { changedAfterMerge: 2, question: null });
+  await run(w);
+  assert.deepStrictEqual(w.cp().question.offers, ['accept', 'take-out']);
+  const lines = againQuestions(w)[0].body.split('\n');
+  assert.strictEqual(lines[lines.indexOf('Your verdict, as the first line of a comment on this issue:') - 1], 'Changed once after its merge. A further change is a new item.');
+  answer(w, '/answer change again');
+  await run(w);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]),
+    ['This item was changed once after its merge. A further change is a new item. This question takes: /answer accept, /answer take-out <note>.']);
 });

@@ -1028,3 +1028,103 @@ test('N2: a checkpoint recording a hand merge fails closed even when GitHub name
   answer(old.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(old.w)).end, 'stopped');
 });
+
+// ---- the one change after the merge (#6810) ----
+
+const CHANGED_ONCE_LINE = 'Changed once after its merge. A further change is a new item.';
+const CHANGED_ONCE_TAKES = 'This question takes: /answer accept, /answer take-out <note>.';
+const changedOnceReply = `This item was changed once after its merge. A further change is a new item. ${CHANGED_ONCE_TAKES}`;
+// The question asked again after one change: the count on disk is 1, so its offers are accept and take-out.
+async function askedAfterChange(t) {
+  const got = await toAccept(t);
+  writeCp(got.w, { changedAfterMerge: 1 });
+  await run(got.w);
+  assert.ok(got.w.cp().question, 'the question is asked');
+  return got;
+}
+
+test('AC1.1: a change at the question of an item with no key writes changedAfterMerge: 1 with the trip back', async (t) => {
+  const { w } = await asked(t);
+  assert.strictEqual(w.cp().changedAfterMerge, undefined);
+  answer(w, '/answer change fix it');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  const cp = w.cp();
+  assert.strictEqual(cp.changedAfterMerge, 1);
+  assert.deepStrictEqual(cp.last, { station: 'build', step: 'implement', try: 0 }, 'the trip back is in the same checkpoint');
+});
+
+test('AC1.2: that change writes one sent-back (reason change) and one decided (decision change)', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer change fix it');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.deepStrictEqual(sentBacks(w).map((e) => e.reason), ['change']);
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['change']);
+});
+
+test('AC2.1: the next question records offers accept and take-out', async (t) => {
+  const { w } = await askedAfterChange(t);
+  assert.deepStrictEqual(w.cp().question.offers, ['accept', 'take-out']);
+});
+
+test('AC2.2: its text holds accept and take-out, no change, and the changed-once line above the verdict line', async (t) => {
+  const { w } = await askedAfterChange(t);
+  const lines = questions(w)[0].body.split('\n');
+  const verdict = lines.indexOf('Your verdict, as the first line of a comment on this issue:');
+  assert.ok(verdict > 1, lines.join('\n'));
+  assert.strictEqual(lines[verdict - 1], CHANGED_ONCE_LINE);
+  const block = lines.slice(verdict);
+  assert.ok(block.some((l) => l.startsWith('  /answer accept')));
+  assert.ok(block.some((l) => l.startsWith('  /answer take-out <note>')));
+  assert.ok(!block.some((l) => l.includes('/answer change')), block.join('\n'));
+});
+
+test('AC3.1: at count 0 the question has no changed-once line and keeps all three offers', async (t) => {
+  const { w } = await asked(t);
+  assert.ok(!questions(w)[0].body.includes('Changed once'));
+  assert.deepStrictEqual(w.cp().question.offers, ['accept', 'change', 'take-out']);
+});
+
+test('AC4.1: an admin\'s change at the count-1 question gets exactly one changed-once reply', async (t) => {
+  const { w } = await askedAfterChange(t);
+  answer(w, '/answer change fix it');
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), [changedOnceReply]);
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.strictEqual(replies(w).length, 1, 'replied once');
+});
+
+test('AC4.2: that comment writes no sent-back and no decided, leaves the question and moves lastAnswer', async (t) => {
+  const { w } = await askedAfterChange(t);
+  const question = w.cp().question;
+  const c = answer(w, '/answer change fix it');
+  await run(w);
+  assert.strictEqual(sentBacks(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.deepStrictEqual(w.cp().question, question);
+  assert.strictEqual(w.cp().lastAnswer, c.id);
+  assert.strictEqual(w.cp().changedAfterMerge, 1);
+});
+
+test('AC8.3: at count 1 a non-admin\'s change gets notAdmin and an admin\'s edited one gets edited', async (t) => {
+  const { w } = await askedAfterChange(t);
+  w.permissions.dev = 'write';
+  answer(w, '/answer change fix it', { login: 'dev' });
+  answer(w, '/answer change fix it', { createdAt: ASKED_AT, updatedAt: AFTER });
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), [
+    'Only an account with admin rights on this repository can answer; this /answer was not carried out.',
+    `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${CHANGED_ONCE_TAKES}`,
+  ]);
+});
+
+test('AC8.4: only an admin\'s unedited change gets the changed-once reply', async (t) => {
+  const { w } = await askedAfterChange(t);
+  w.permissions.dev = 'write';
+  answer(w, '/answer change fix it', { login: 'dev' });
+  answer(w, '/answer change fix it', { createdAt: ASKED_AT, updatedAt: AFTER });
+  await run(w);
+  assert.ok(replies(w).every((c) => !c.body.includes('changed once')), 'the two refusals carry no changed-once text');
+  answer(w, '/answer change fix it');
+  await run(w);
+  assert.strictEqual(replies(w).filter((c) => c.body.includes('changed once')).length, 1);
+});

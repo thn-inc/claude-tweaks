@@ -40,6 +40,8 @@ const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againT
 const { ASK } = shapes.STEPS;
 const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
+// After one change a further change is a new item (#6810): the question no longer offers it.
+const CHANGED_ONCE_LINE = 'Changed once after its merge. A further change is a new item.';
 const counted = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 
@@ -92,7 +94,7 @@ function cardFields(text) {
 // The question, pure: every input is already scrubbed and, where a model wrote it, neutralized by the caller.
 // card: { did, changed, decided } | null; notes: the texts left as is; filed: the outside defects' issue numbers;
 // guarded: { touched: [paths], allowed } | { why }.
-function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
+function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded, offers = ACCEPT_OFFERS, changedOnce = false }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -111,7 +113,7 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, rout
   else if (guarded.touched.length === 0) guardedLine = 'Guarded files: none touched.';
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
-  const answerLines = ACCEPT_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
+  const answerLines = offers.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
   const body = [
     ...yesLines,
     ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : []),
@@ -123,6 +125,7 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, rout
     ...readingLine,
     guardedLine,
     '',
+    ...(changedOnce ? [CHANGED_ONCE_LINE] : []),
     'Your verdict, as the first line of a comment on this issue:',
     ...answerLines,
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
@@ -173,7 +176,9 @@ function gather(s, cp, ask) {
 function askAccept(s, cp) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
-  const text = s.scrub(questionText(gather(s, cp, n)));
+  const changedOnce = (cp.changedAfterMerge || 0) >= 1;
+  const offers = changedOnce ? ['accept', 'take-out'] : [...ACCEPT_OFFERS];
+  const text = s.scrub(questionText({ ...gather(s, cp, n), offers, changedOnce }));
   const marker = markerLine(repoName, s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -189,7 +194,7 @@ function askAccept(s, cp) {
   }
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
-  mv(s, { question: { id, kind: 'accept', offers: [...ACCEPT_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n },
+  mv(s, { question: { id, kind: 'accept', offers, where: { station: ASK.station, step: ASK.step } }, asked: n },
     { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
@@ -201,6 +206,7 @@ const REPLY_ACCEPT = Object.freeze({
   accepted: (n) => `Accepted. #${n} is done.`,
   approvedLabel: (n) => `${ACCEPT_APPROVED} was put on by an account with admin rights: taken as /answer accept. #${n} is done.`,
   changesLabel: `${ACCEPT_CHANGES_REQUESTED} was put on by an account with admin rights: the item ends as it stands, with the follow-up record v6 filed.`,
+  changedOnce: (takes) => `This item was changed once after its merge. A further change is a new item. ${takes}`,
   noteTooLong: (len, max) => `Your note is ${len.toLocaleString('en-US')} characters; a worker is handed at most ${max.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`,
 });
 const ENDED = Object.freeze({ accept: 'accepted: the item is done', 'changes-requested': `ended as it stands: ${ACCEPT_CHANGES_REQUESTED}` });
@@ -283,10 +289,10 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
 // (`lastAnswer` past it), the question stays. A failed write otherwise is a fault of the setup at `accept · ask` before
 // any move: no reply, the answer read again next pass (the claim is adopted, the reopen and the label removal repeat
 // harmlessly, the reply is found by its marker). -> null: the loop goes on.
-async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse }) {
+async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse, offers, inWindow }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
-  const takes = takesLine(cp.question.offers);
+  const takes = takesLine(offers);
   if (!issues.issueLabels(s.github, s.slug, s.number).includes(AUTO_BUILD)) {
     refuse(REPLY.notCarried(`the issue has no ${AUTO_BUILD} grant, so the engine does not build it again`, takes));
     put(s, { lastAnswer: self });
@@ -314,6 +320,10 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   }
   const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
+  if (inWindow) {
+    const approved = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
+    if (!approved.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be taken off: ${approved.detail}`, ASK);
+  }
   closeRevert(s, cp);
   if (await stopped(s.signal)) return interruptedEnd(s);
   const baseRef = s.github.defaultBranch(s.slug);
@@ -327,7 +337,8 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
     material: () => ({ ...materialOf(s, cp), note }),
     patch: {
       branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null, squashedByEngine: null,
-      lastAnswer: id, takeOut: null,
+      lastAnswer: id, takeOut: null, changedAfterMerge: (cp.changedAfterMerge || 0) + 1,
+      ...(inWindow ? { verdict: null, afterAccept: null } : {}),
     },
   });
   mv(s, { question: null }, decidedEvent(ASK, 'change'));
@@ -335,6 +346,10 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 }
 
 // ---- wait ----
+
+// A comment that is an `/answer change` to a question that does not offer it. Used only after readComment read the comment
+// as unusable, so the author and edit checks have passed.
+const changeNotOffered = (c, offers) => !offers.includes('change') && /^\/answer\s+change(\s|$)/.test(String(c.body ?? '').split(/\r?\n/)[0].trimStart());
 
 // A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a
 // held item's: a reply to each /answer that cannot be carried out, the newest usable answer of the read carried out, each
@@ -356,6 +371,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
+    else if (parsed.kind === 'unusable' && changeNotOffered(c, offers) && (cp.changedAfterMerge || 0) >= 1) reply(`c${c.id}`, REPLY_ACCEPT.changedOnce(takesLine(offers)));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') { found.push({ c, parsed }); continue; }
     seen = c.id;
@@ -384,7 +400,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
       const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
       // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
       // count and any take-out record all come from it, and the trip back rewrites the item from it
-      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });
+      return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, offers: cp.question.offers, inWindow: false });
     }
     return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
   }
