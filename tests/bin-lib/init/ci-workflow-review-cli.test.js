@@ -685,6 +685,20 @@ test('AC10.1: a missing workflows directory and a missing verify-scope.json are 
   assert.deepEqual(JSON.parse(c.stdout).findings.map((f) => f.check), ['draft-skip-with-ci-source']);
 });
 
+test('draftPr: mark-ready beside a ci block clears draft-skip-with-ci-source; without the key it is reported', () => {
+  const withKey = tmpRoot();
+  write(withKey, '.github/workflows/ci.yml', CLEAN);
+  write(withKey, '.claude-tweaks/verify-scope.json', JSON.stringify({ ...JSON.parse(CI_DECL), draftPr: 'mark-ready' }));
+  const a = runCli(withKey, ['--drift', '--json']);
+  assert.equal(a.status, 0, a.stderr);
+  assert.deepEqual(JSON.parse(a.stdout).findings, []);
+  const without = tmpRoot();
+  write(without, '.github/workflows/ci.yml', CLEAN);
+  write(without, '.claude-tweaks/verify-scope.json', CI_DECL);
+  const b = runCli(without, ['--drift', '--json']);
+  assert.deepEqual(JSON.parse(b.stdout).findings.map((f) => f.check), ['draft-skip-with-ci-source']);
+});
+
 test('AC10.2: a workflow or verify-scope.json symlinked outside the checkout is refused and never read', { skip: NO_SYMLINKS && 'symlink fixtures are POSIX-only' }, () => {
   const wf = fixture('workflow-outside');
   const res = runCli(wf.root, ['--drift', '--json']);

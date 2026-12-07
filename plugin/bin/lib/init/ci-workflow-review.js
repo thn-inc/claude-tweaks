@@ -62,12 +62,12 @@ function checkNoReadyForReview({ shape, draftSkipIds }) {
 
 // Check 2: a `ci` verification source names a workflow in which any job skips
 // drafts. The detail names each source's declared job beside the skipping ids.
-function checkCiSource({ entry, shape, draftSkipIds, ciSources }) {
-  if (ciSources === null || draftSkipIds.length === 0) return null;
+function checkCiSource({ entry, shape, draftSkipIds, ciSources, draftPr }) {
+  if (ciSources === null || draftSkipIds.length === 0 || draftPr === 'mark-ready') return null;
   const suites = [...new Set(ciSources.filter((s) => namesWorkflow(s.workflow, entry.workflow, shape.name))
     .map((s) => (typeof s.job === 'string' ? `${s.suite} (job ${s.job})` : s.suite)))];
   if (suites.length === 0) return null;
-  return `ci source ${suites.join(', ')} names this workflow; job(s) ${draftSkipIds.join(', ')} skip drafts`;
+  return `ci source ${suites.join(', ')} names this workflow; job(s) ${draftSkipIds.join(', ')} skip drafts; declare "draftPr": "mark-ready" to mark the PR ready for a CI verdict`;
 }
 
 // A reviewed, not-unparsed PR workflow with no filter, types that cover every PR
@@ -191,13 +191,13 @@ function ciSourceFindings({ sources, listRow, ciSkipped }) {
 // `workflows`: `{workflow, text}` or `{workflow, unreadable: reason}` entries,
 // `workflow` the repo-display ID. `ciSources`: the declared `ci` sources, or
 // null when no verify-scope.json was read (check 2 skipped). `ciSkipped`: the
-// declaration's `'not-needed'` or null.
+// declaration's `'not-needed'` or null. `draftPr`: its `'mark-ready'` or null (check 2 is then not reported).
 // Every shape is read first (through normalizeJobAnchors): check 3 looks across
 // the whole reviewed set. A row's `reasons` suppress every check;
 // `concurrencyReasons` only check 4; `stepAliasReasons` only check 5; a
 // `jobs not listed:` reason (named from listCiJobs' row) only the three
 // ci-source checks, which run after the five over listCiJobs, computed once.
-function reviewWorkflows({ workflows, ciSources, ciSkipped = null }) {
+function reviewWorkflows({ workflows, ciSources, ciSkipped = null, draftPr = null }) {
   const findings = [];
   const unparsed = [];
   const skipped = [];
@@ -237,7 +237,7 @@ function reviewWorkflows({ workflows, ciSources, ciSkipped = null }) {
     const draftSkipIds = shape.prTrigger
       ? shape.jobs.filter((j) => j.if !== null && classifyDraftCondition(j.if) === 'skip').map((j) => j.id)
       : [];
-    const ctx = { entry, shape, draftSkipIds, ciSources, row, rows };
+    const ctx = { entry, shape, draftSkipIds, ciSources, draftPr, row, rows };
     for (const [check, fn] of WORKFLOW_CHECKS) {
       const detail = fn(ctx);
       if (detail !== null) findings.push({ workflow: entry.workflow, check, remedy: CHECKS[check], detail });
@@ -342,7 +342,7 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
   const rootReal = canonicalRealpath(root, opts);
   if (rootReal === null) return { ok: false, errors: ['could not resolve --root'] };
   const leaf = resolveUnder(path.join(root, '.claude-tweaks', 'verify-scope.json'), path.join(root, '.claude-tweaks'), rootReal, fsImpl, opts);
-  if (isAbsent(leaf)) return { ok: true, ciSources: null, ciSkipped: null };
+  if (isAbsent(leaf)) return { ok: true, ciSources: null, ciSkipped: null, draftPr: null };
   if (leaf.state === 'outside') return { ok: false, errors: ['verify-scope.json: .claude-tweaks resolves outside the checkout — not read'] };
   if (leaf.state === 'dangling') {
     return { ok: false, errors: [`verify-scope.json: ${leaf.parent ? '.claude-tweaks is a dangling symlink' : 'dangling symlink'} — not read`] };
@@ -353,10 +353,11 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
   }
   const parsed = readDeclaration(leaf.path, fsImpl);
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
-  if (parsed.missing) return { ok: true, ciSources: null, ciSkipped: null };
+  if (parsed.missing) return { ok: true, ciSources: null, ciSkipped: null, draftPr: null };
   const ciSkipped = parsed.decl.ciSkipped === 'not-needed' ? 'not-needed' : null;
-  if (parsed.decl.ci === null) return { ok: true, ciSources: [], ciSkipped };
-  return { ok: true, ciSources: Object.entries(parsed.decl.ci).map(([suite, s]) => ({ suite, workflow: s.workflow, job: s.job })), ciSkipped };
+  const draftPr = parsed.decl.draftPr === 'mark-ready' ? 'mark-ready' : null;
+  if (parsed.decl.ci === null) return { ok: true, ciSources: [], ciSkipped, draftPr };
+  return { ok: true, ciSources: Object.entries(parsed.decl.ci).map(([suite, s]) => ({ suite, workflow: s.workflow, job: s.job })), ciSkipped, draftPr };
 }
 
 // The declaration file `--write` / `--apply` of init-verify-scope.js may touch,
