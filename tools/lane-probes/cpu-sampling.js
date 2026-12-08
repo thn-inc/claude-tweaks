@@ -3,7 +3,8 @@
 
 // cpu-sampling — does once-a-second process sampling see enough CPU? (#6853)
 // Runs a many-short-processes load, samples descendants' CPU each second, and
-// compares the sum with the operating system's own figure from the shell's
+// compares the sum (own CPU plus the OS's total for each process's finished
+// children, maximum over samples; the live-only own-CPU figure prints beside it) with the operating system's own figure from the shell's
 // `times` (plugin/bin/lib/test-cost/measure.js). The miss of a process that
 // starts and ends between samples is the measurement; it is not corrected.
 //
@@ -15,11 +16,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { prepare, parseTimes } = require('../../plugin/bin/lib/test-cost/measure');
-const { listProcesses, descendantsOf } = require('./proc-read');
+const { listProcesses, descendantsOf, childTotals } = require('./proc-read');
 
 const LOOP = 'i=0; while [ "$i" -lt 20000 ]; do i=$((i+1)); done';
 
-function formatResult(sampledCoreS, osCoreS) {
+function formatResult(sampledCoreS, osCoreS, liveOnlyCoreS) {
+  const base = formatBase(sampledCoreS, osCoreS);
+  if (liveOnlyCoreS === undefined) return base;
+  const m = osCoreS ? (((osCoreS - liveOnlyCoreS) / osCoreS) * 100).toFixed(1) + '%' : 'n/a';
+  return base + ' · live only ' + liveOnlyCoreS.toFixed(1) + ' core-s (missed ' + m + ')';
+}
+
+function formatBase(sampledCoreS, osCoreS) {
   const head = 'sampled ' + sampledCoreS.toFixed(1) + ' core-s · operating system ';
   if (!osCoreS) return head + 'n/a · missed n/a · verdict: fail';
   const missed = ((osCoreS - sampledCoreS) / osCoreS) * 100;
@@ -46,6 +54,7 @@ async function run(argv, deps = {}) {
   const out = deps.out || ((s) => process.stdout.write(s));
   const err = deps.err || ((s) => process.stderr.write(s));
   const list = deps.listProcesses || listProcesses;
+  const totals = deps.childTotals || childTotals;
   const spawn = deps.spawn || cp.spawn;
   const prep = deps.prepare || prepare;
   const intervalMs = deps.intervalMs || 1000;
@@ -67,9 +76,14 @@ async function run(argv, deps = {}) {
     }
     const child = spawn('/bin/sh', ['-c', prepared.command], { stdio: 'ignore' });
     const last = new Map();
+    let finishedMs = 0;
     const sample = () => {
       try {
-        for (const p of descendantsOf(child.pid, list())) last.set(p.pid, p.cpuMs);
+        const desc = descendantsOf(child.pid, list());
+        for (const p of desc) last.set(p.pid, p.cpuMs);
+        let sum = 0;
+        for (const v of totals(desc.map((p) => p.pid)).values()) sum += v.cpuMs + v.childCpuMs;
+        if (sum > finishedMs) finishedMs = sum;
       } catch (_e) { /* one failed sample is a miss, not a stop */ }
     };
     let done = false;
@@ -90,7 +104,7 @@ async function run(argv, deps = {}) {
       const t = parseTimes(fs.readFileSync(timesFile, 'utf8'));
       if (t) osCoreS = (t.cpuUserMs + t.cpuSystemMs) / 1000;
     } catch (_e) { /* no figure */ }
-    out(formatResult(sumMs / 1000, osCoreS) + '\n');
+    out(formatResult(finishedMs / 1000, osCoreS, sumMs / 1000) + '\n');
     return 0;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

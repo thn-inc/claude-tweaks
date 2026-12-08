@@ -27,7 +27,8 @@ function parsePsLine(line) {
   return { pid: Number(m[1]), ppid: Number(m[2]), cpuMs, command: m[4] || '' };
 }
 
-// /proc/<pid>/stat: fields after the last ")" — ppid is index 1, utime 11, stime 12.
+// /proc/<pid>/stat: fields after the last ")" — ppid is index 1, utime 11, stime 12,
+// cutime 13, cstime 14 (the finished, collected children). Too short for them: null.
 function parseProcStat(text, clkTck) {
   const s = String(text);
   const close = s.lastIndexOf(')');
@@ -35,8 +36,73 @@ function parseProcStat(text, clkTck) {
   const f = s.slice(close + 1).trim().split(/[ \t]+/);
   const ppid = Number(f[1]);
   const ticks = Number(f[11]) + Number(f[12]);
-  if (!Number.isFinite(ppid) || !Number.isFinite(ticks)) return null;
-  return { ppid, cpuMs: Math.round((ticks / clkTck) * 1000) };
+  const childTicks = Number(f[13]) + Number(f[14]);
+  if (!Number.isFinite(ppid) || !Number.isFinite(ticks) || !Number.isFinite(childTicks)) return null;
+  return { ppid, cpuMs: Math.round((ticks / clkTck) * 1000), childCpuMs: Math.round((childTicks / clkTck) * 1000) };
+}
+
+// JXA helper for macOS: proc_pid_rusage (flavor 1, RUSAGE_INFO_V1) per pid argument.
+// Output: line 1 the base64 mach_timebase_info struct, then "<pid> <rc> <base64 rusage_info_v1>".
+const RUSAGE_JXA = [
+  "ObjC.import('Foundation');",
+  "ObjC.bindFunction('proc_pid_rusage', ['int', ['int', 'int', 'void *']]);",
+  "ObjC.bindFunction('mach_timebase_info', ['int', ['void *']]);",
+  'function run(argv) {',
+  '  const tb = $.NSMutableData.dataWithLength(8); $.mach_timebase_info(tb.mutableBytes);',
+  '  const out = [tb.base64EncodedStringWithOptions(0).js];',
+  '  for (const a of argv) {',
+  '    const d = $.NSMutableData.dataWithLength(320);',
+  '    const r = $.proc_pid_rusage(parseInt(a, 10), 1, d.mutableBytes);',
+  "    out.push(a + ' ' + r + ' ' + d.base64EncodedStringWithOptions(0).js);",
+  '  }',
+  "  return out.join('\\n');",
+  '}',
+].join('\n');
+
+const RUSAGE_ROW = /^(\d+) (-?\d+) ([A-Za-z0-9+/=]{1,1024})$/;
+
+// Helper output -> Map<pid, { cpuMs, childCpuMs }>; rc != 0 or a short buffer is left out.
+function decodeRusage(text) {
+  const lines = String(text).split('\n');
+  const out = new Map();
+  const tb = Buffer.from(lines[0].trim(), 'base64');
+  if (tb.length < 8) return out;
+  const k = tb.readUInt32LE(0) / tb.readUInt32LE(4) / 1e6;
+  for (const line of lines.slice(1)) {
+    const m = RUSAGE_ROW.exec(line.trim());
+    if (!m || Number(m[2]) !== 0) continue;
+    const b = Buffer.from(m[3], 'base64');
+    if (b.length < 112) continue;
+    const u = (off) => Number(b.readBigUInt64LE(off));
+    out.set(Number(m[1]), { cpuMs: (u(16) + u(24)) * k, childCpuMs: (u(96) + u(104)) * k });
+  }
+  return out;
+}
+
+// Own and finished-children CPU per pid. Linux: /proc stat; macOS: one osascript call.
+function childTotals(pids, { platform = process.platform, execFile = cp.execFileSync, fs = nodeFs } = {}) {
+  const out = new Map();
+  if (!pids.length) return out;
+  if (platform === 'darwin') {
+    try {
+      const text = String(execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', RUSAGE_JXA, ...pids.map(String)], {
+        encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+      }));
+      return decodeRusage(text);
+    } catch (_e) { return out; }
+  }
+  let clk = 100;
+  try {
+    const n = Number(String(execFile('getconf', ['CLK_TCK'], { encoding: 'utf8' })).trim());
+    if (n > 0) clk = n;
+  } catch (_e) { /* default 100 */ }
+  for (const pid of pids) {
+    try {
+      const st = parseProcStat(fs.readFileSync('/proc/' + pid + '/stat', 'utf8'), clk);
+      if (st) out.set(pid, { cpuMs: st.cpuMs, childCpuMs: st.childCpuMs });
+    } catch (_e) { /* gone mid-read */ }
+  }
+  return out;
 }
 
 function listProcesses({ platform = process.platform, execFile = cp.execFileSync, fs = nodeFs } = {}) {
@@ -88,4 +154,4 @@ function descendantsOf(pid, list) {
   return out;
 }
 
-module.exports = { parsePsTime, parsePsLine, parseProcStat, listProcesses, childrenOf, descendantsOf };
+module.exports = { parsePsTime, parsePsLine, parseProcStat, decodeRusage, childTotals, listProcesses, childrenOf, descendantsOf };

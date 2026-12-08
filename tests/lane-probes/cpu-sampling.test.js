@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { formatResult, run } = require('../../tools/lane-probes/cpu-sampling');
-const { parsePsTime, parsePsLine, parseProcStat, descendantsOf, listProcesses } = require('../../tools/lane-probes/proc-read');
+const { parsePsTime, parsePsLine, parseProcStat, descendantsOf, listProcesses, decodeRusage, childTotals } = require('../../tools/lane-probes/proc-read');
 
 test('AC7.1: 7.5 against 10 core-s misses 25.0% and fails', () => {
   const r = formatResult(7.5, 10);
@@ -37,7 +37,7 @@ test('parsePsLine keeps a long command line whole', () => {
 });
 
 test('parseProcStat reads after the last paren', () => {
-  assert.deepStrictEqual(parseProcStat('1234 (my ) proc) S 77 0 0 0 -1 0 0 0 0 0 250 50 0 0', 100), { ppid: 77, cpuMs: 3000 });
+  assert.deepStrictEqual(parseProcStat('1234 (my ) proc) S 77 0 0 0 -1 0 0 0 0 0 250 50 0 0', 100), { ppid: 77, cpuMs: 3000, childCpuMs: 0 });
   assert.strictEqual(parseProcStat('garbage', 100), null);
 });
 
@@ -96,4 +96,54 @@ test('listProcesses on linux reads /proc, skips non-numeric and vanished entries
     { pid: 10, ppid: 1, cpuMs: 3000, command: 'node --flag x' },
     { pid: 20, ppid: 10, cpuMs: 1000, command: 'sh -c y' },
   ]);
+});
+
+test('parseProcStat reads finished-children CPU', () => {
+  assert.deepStrictEqual(parseProcStat('1234 (my ) proc) S 77 0 0 0 -1 0 0 0 0 0 250 50 100 20', 100), { ppid: 77, cpuMs: 3000, childCpuMs: 1200 });
+  assert.strictEqual(parseProcStat('1 (a) S 7 0 0 0 -1 0 0 0 0 0 250 50', 100), null);
+});
+
+function rusageBuf(own, child) {
+  const b = Buffer.alloc(320);
+  b.writeBigUInt64LE(BigInt(own[0]), 16); b.writeBigUInt64LE(BigInt(own[1]), 24);
+  b.writeBigUInt64LE(BigInt(child[0]), 96); b.writeBigUInt64LE(BigInt(child[1]), 104);
+  return b.toString('base64');
+}
+function helperOutput() {
+  const tb = Buffer.alloc(8); tb.writeUInt32LE(125, 0); tb.writeUInt32LE(3, 4);
+  return [tb.toString('base64'), '10 0 ' + rusageBuf([3e9, 1e9], [6e9, 3e9]), '11 -1 ' + rusageBuf([1, 1], [1, 1]), '12 0 AAAA'].join('\n');
+}
+
+test('decodeRusage converts mach units with the timebase', () => {
+  const m = decodeRusage(helperOutput());
+  assert.deepStrictEqual([...m.keys()], [10]);
+  assert.strictEqual(Math.round(m.get(10).cpuMs), 166667);
+  assert.strictEqual(Math.round(m.get(10).childCpuMs), 375000);
+});
+
+test('childTotals on linux reads cutime and cstime', () => {
+  const files = {
+    '/proc/10/stat': '10 (a) S 1 0 0 0 -1 0 0 0 0 0 250 50 100 20',
+    '/proc/20/stat': '20 (b) S 1 0 0 0 -1 0 0 0 0 0 10 0 0 0',
+  };
+  const fakeFs = { readFileSync: (p) => { if (p in files) return files[p]; throw new Error('ENOENT'); } };
+  const m = childTotals([10, 20, 30], { platform: 'linux', fs: fakeFs, execFile: () => '100\n' });
+  assert.deepStrictEqual([...m.entries()], [[10, { cpuMs: 3000, childCpuMs: 1200 }], [20, { cpuMs: 100, childCpuMs: 0 }]]);
+});
+
+test('childTotals on darwin makes one osascript call for all pids', () => {
+  const calls = [];
+  const m = childTotals([10, 12], { platform: 'darwin', execFile: (cmd, args) => { calls.push([cmd, args]); return helperOutput(); } });
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0][0], '/usr/bin/osascript');
+  assert.deepStrictEqual(calls[0][1].slice(0, 2), ['-l', 'JavaScript']);
+  assert.deepStrictEqual(calls[0][1].slice(-2), ['10', '12']);
+  assert.ok(m.has(10));
+  assert.strictEqual(childTotals([], { platform: 'darwin', execFile: () => { throw new Error('no call'); } }).size, 0);
+  assert.strictEqual(childTotals([1], { platform: 'darwin', execFile: () => { throw new Error('boom'); } }).size, 0);
+});
+
+test('formatResult judges the finished-children figure and prints live only beside it', () => {
+  assert.strictEqual(formatResult(9.0, 10, 0.6), 'sampled 9.0 core-s · operating system 10.0 core-s · missed 10.0% · verdict: pass · live only 0.6 core-s (missed 94.0%)');
+  assert.ok(formatResult(9, 0, 0.6).endsWith(' · live only 0.6 core-s (missed n/a)'));
 });
