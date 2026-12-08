@@ -1,0 +1,103 @@
+'use strict';
+// The deputy's day (#6815): the points its own calls and the trips they started cost today, and the two warnings over the
+// last 7 UTC days. Nothing here multiplies by a weight: points come from baseline.js' pointsOf, as report.js' do.
+//   isCall, blockPoints, pointsToday   what a call and a trip cost, per UTC day
+//   answersByCause                     the distinct items the deputy answered or passed on, by kind of hold and by failing test, and the warnings
+//   readWeights, readEvents            weights.json and this machine's events.jsonl, read as the report and the stand-in's day read them
+// Load order: report.js requires this module at its top and assigns module.exports at its end, so report is required inside
+// the functions that use it, never here at the top.
+const path = require('node:path');
+const baseline = require('./baseline');
+const files = require('./files');
+const shapes = require('./shapes');
+const { dayOf } = require('./stand-in');
+
+const KIND_WARNING = '! the same kind of hold in 3 or more items: look for one cause before more are answered';
+const FAILING_WARNING = '! the same failing test in 3 or more items: likely a defect in the setup, not in the items';
+const WARN_AT = 3;
+
+// A deputy call: its answer, the hold it passed on or failed on, or the call a restart cut off.
+const isCall = (e) => Boolean(e) && (
+  (e.kind === 'decided' && e.by === 'deputy')
+  || (e.kind === 'held' && e.deputy !== null && typeof e.deputy === 'object')
+  || (e.kind === 'interrupted' && e.station === 'deputy' && e.step === 'call'));
+
+// The points of one worker block; a block with no tokens, or a model nobody weighed, costs nothing.
+function blockPoints(worker, weights) {
+  if (worker === null || typeof worker !== 'object') return 0;
+  return baseline.pointsOf(require('./report').blockTokens(worker), weights);
+}
+
+const itemKey = (e) => `${e.repo}#${e.item}`;
+
+// events (every item's, in file order) -> { own, trips, total } of `today`'s UTC date. own: the worker blocks of the deputy's
+// calls. trips: every other worker block whose item's newest earlier `decided` is the deputy's, up to the next `decided`.
+function pointsToday({ events, weights, today }) {
+  let own = 0;
+  let trips = 0;
+  const lastBy = new Map();
+  for (const e of events) {
+    if (!e || typeof e !== 'object') continue;
+    const key = itemKey(e);
+    const call = isCall(e);
+    if (e.worker && typeof e.at === 'string' && dayOf(e.at) === today) {
+      if (call) own += blockPoints(e.worker, weights);
+      else if (lastBy.get(key) === 'deputy') trips += blockPoints(e.worker, weights);
+    }
+    if (e.kind === 'decided') lastBy.set(key, e.by);
+  }
+  return { own, trips, total: own + trips };
+}
+
+const firstLine = (list) => {
+  if (!Array.isArray(list) || typeof list[0] !== 'string') return null;
+  const line = list[0].split(/\r?\n/)[0].trim();
+  return line === '' ? null : line;
+};
+
+// events, `since`: an ISO time, a UTC date or epoch ms; every event of that UTC date or later counts.
+// byKind: the deputy's answers, by the hold's kind. byFailing: its answers, its passes and its refused run-agains, by the
+// first line of `failing`. Both are the number of distinct items.
+function answersByCause({ events, since }) {
+  const from = dayOf(typeof since === 'number' ? new Date(since).toISOString() : since);
+  const kinds = new Map();
+  const failing = new Map();
+  const add = (map, name, key) => { if (!map.has(name)) map.set(name, new Set()); map.get(name).add(key); };
+  for (const e of events) {
+    if (!e || typeof e !== 'object' || typeof e.at !== 'string') continue;
+    const day = dayOf(e.at);
+    if (day === null || from === null || day < from) continue;
+    const key = itemKey(e);
+    let list = null;
+    if (e.kind === 'decided' && e.by === 'deputy') {
+      if (typeof e.hold === 'string') add(kinds, e.hold, key);
+      list = e.failing;
+    } else if (e.kind === 'held' && e.deputy !== null && typeof e.deputy === 'object' && (e.deputy.outcome === 'passed' || e.deputy.outcome === 'refused')) {
+      list = e.deputy.failing;
+    } else continue;
+    const line = firstLine(list);
+    if (line !== null) add(failing, line, key);
+  }
+  const count = (map) => Object.fromEntries([...map].map(([k, items]) => [k, items.size]));
+  const byKind = count(kinds);
+  const byFailing = count(failing);
+  const warnings = [];
+  if (Object.values(byKind).some((n) => n >= WARN_AT)) warnings.push(KIND_WARNING);
+  if (Object.values(byFailing).some((n) => n >= WARN_AT)) warnings.push(FAILING_WARNING);
+  return { byKind, byFailing, warnings };
+}
+
+// weights.json of the engine's folder -> { ok: weights } | { missing: true } | { invalid: text }
+function readWeights(dir) {
+  const text = files.readText(path.join(dir, 'weights.json'));
+  if (text === null) return { missing: true };
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (err) { return { invalid: err.message }; }
+  const checked = shapes.validateWeights(parsed);
+  return checked.ok ? { ok: parsed } : { invalid: checked.errors.join('; ') };
+}
+
+// This machine's events.jsonl, every line that parses, in file order.
+const readEvents = (dir) => shapes.parseEventLines(files.readText(path.join(dir, 'events.jsonl')) || '').map((l) => l.event).filter(Boolean);
+
+module.exports = { KIND_WARNING, FAILING_WARNING, isCall, blockPoints, pointsToday, answersByCause, readWeights, readEvents };

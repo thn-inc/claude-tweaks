@@ -323,8 +323,8 @@ test('inputs: missing, invalid and valid files', () => {
 
 // AC5.1. Scope (spec Planning Decisions): plugin/bin/ and tools/. Recall limits: a name reached through a computed
 // property or a string-built require is not seen; the scan reads the names as words in stripped text.
-const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js']);
-const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js']);
+const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js', 'plugin/bin/lib/engine/deputy-day.js']);
+const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js', 'plugin/bin/lib/engine/deputy-day.js']);
 const ALLOWED = {
   'tools/engine-baseline.js': 'computes the baseline with the same weights (storyboard 15); its points still come from baseline.js pointsOf',
 };
@@ -383,6 +383,25 @@ test('AC5.1 go-red: the matcher flags a planted weights import and ignores a com
   assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'export const x = 1;').length, 1);
   assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = 1;').length, 0);
   assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = pointsOf;').length, 1);
+});
+
+// #6815 AC14: the deputy's day count is the one other reader of the weights and user of pointsOf; the scan above passes with it
+// added to both sets and nothing else.
+test('AC14.1: only report.js, shapes.js and deputy-day.js read the weights, and only report.js, baseline.js and deputy-day.js name pointsOf', () => {
+  assert.deepStrictEqual([...WEIGHTS_READERS].sort(), ['plugin/bin/lib/engine/deputy-day.js', 'plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js']);
+  assert.deepStrictEqual([...POINTS_USERS].sort(), ['plugin/bin/lib/engine/baseline.js', 'plugin/bin/lib/engine/deputy-day.js', 'plugin/bin/lib/engine/report.js']);
+  const raw = readText(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'deputy-day.js'));
+  assert.deepStrictEqual(scanPoints('plugin/bin/lib/engine/deputy-day.js', raw), []);
+  const mine = stripComments(raw);
+  assert.match(mine, /\bvalidateWeights\b/);
+  assert.match(mine, /\bpointsOf\b/);
+});
+
+test('AC14.2: a pointsOf call planted in deputy.js fails the scan', () => {
+  const raw = readText(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'deputy.js'));
+  assert.deepStrictEqual(scanPoints('plugin/bin/lib/engine/deputy.js', raw), []);
+  const planted = `${raw}\nconst planted = baseline.pointsOf(tokens, weights);\n`;
+  assert.deepStrictEqual(scanPoints('plugin/bin/lib/engine/deputy.js', planted), ['plugin/bin/lib/engine/deputy.js: names pointsOf']);
 });
 
 // ---- Task 3: the measure and the guards ----
