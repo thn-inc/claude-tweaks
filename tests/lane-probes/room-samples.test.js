@@ -44,6 +44,25 @@ test('--exclude drops a stretch and splits runs', () => {
   assert.ok(o.out.includes('runs of 41 s: 100.0% (15 of 15 start seconds)'));
 });
 
+test('--exclude accepts ISO-8601 start and end as well as epoch ms', () => {
+  const r = rows(100, () => 2);
+  const e = JSON.stringify({ start: new Date(r[45].t).toISOString(), end: new Date(r[49].t - 60000).toISOString() }) + '\n';
+  const o = cap({ s: jsonl(r), e });
+  assert.equal(run(['--report', 's', '--exclude', 'e'], o.deps), 0);
+  assert.ok(o.out.includes('runs of 41 s: 100.0% (15 of 15 start seconds)'));
+  assert.equal(o.err, '');
+});
+
+test('--exclude reports each unusable row by line number and still applies the rest', () => {
+  const r = rows(100, () => 2);
+  const good = JSON.stringify({ start: r[45].t, end: r[49].t - 60000 });
+  const e = [JSON.stringify({ start: 'not a time', end: r[49].t }), good, 'not json', JSON.stringify({ start: r[1].t })].join('\n') + '\n';
+  const o = cap({ s: jsonl(r), e });
+  assert.equal(run(['--report', 's', '--exclude', 'e'], o.deps), 0);
+  assert.ok(o.out.includes('runs of 41 s: 100.0% (15 of 15 start seconds)'));
+  assert.deepEqual(o.err.trim().split('\n').map((l) => /line (\d+)/.exec(l)[1]), ['1', '3', '4']);
+});
+
 test('idleCoresBetween sums per-core idle deltas', () => {
   assert.equal(idleCoresBetween([0, 1000], [500, 1900]), 1.4);
   assert.equal(idleCoresBetween([1000], [500]), 0);

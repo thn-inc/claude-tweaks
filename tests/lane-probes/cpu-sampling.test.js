@@ -167,13 +167,34 @@ test('run keeps the maximum over samples of the descendants finished-children su
   const samples = [[{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 103, ppid: 100, cpuMs: 100 }],
     [{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 101, ppid: 100, cpuMs: 200 }, { pid: 102, ppid: 101, cpuMs: 300 }]];
   let n = 0;
+  const calls = [];
   const lines = [];
   await run([], {
     prepare: () => ({ command: 'x' }),
     spawn: () => { const c = new EventEmitter(); c.pid = 100; setTimeout(() => c.emit('close'), 150); return c; },
     listProcesses: () => samples[Math.min(n++, 1)],
-    childTotals: (pids) => new Map(pids.map((p) => [p, { cpuMs: table[p][0], childCpuMs: table[p][1] }])),
+    childTotals: (pids, o) => { calls.push([pids, o]); return new Map(pids.map((p) => [p, { cpuMs: table[p][0], childCpuMs: table[p][1] }])); },
     intervalMs: 40, out: (s) => lines.push(s), err: () => {},
   });
   assert.strictEqual(lines.join(''), 'sampled 2.0 core-s · operating system n/a · missed n/a · verdict: fail · live only 0.6 core-s (missed n/a)\n');
+  const asked = calls.filter(([pids]) => pids.includes(102));
+  assert.ok(asked.length > 0);
+  assert.deepStrictEqual(asked[0][0], [101, 102]); // parent before child
+  assert.deepStrictEqual(asked[0][1].known.map((p) => p.pid), [101, 102]);
+  assert.deepStrictEqual(calls[0][0], [103]);
+});
+
+test('run counts readings that came back short of the pids asked and says so on stderr', async () => {
+  const { EventEmitter } = require('node:events');
+  const mk = (totals) => {
+    const errs = [];
+    return run([], {
+      prepare: () => ({ command: 'x' }),
+      spawn: () => { const c = new EventEmitter(); c.pid = 100; setTimeout(() => c.emit('close'), 100); return c; },
+      listProcesses: () => [{ pid: 100, ppid: 1, cpuMs: 1 }, { pid: 101, ppid: 100, cpuMs: 1 }, { pid: 102, ppid: 100, cpuMs: 1 }],
+      childTotals: totals, intervalMs: 40, out: () => {}, err: (s) => errs.push(s),
+    }).then(() => errs.join(''));
+  };
+  assert.match(await mk(() => new Map()), /cpu-sampling: \d+ of \d+ readings came back short/);
+  assert.strictEqual(await mk((pids) => new Map(pids.map((p) => [p, { cpuMs: 1, childCpuMs: 0 }]))), '');
 });

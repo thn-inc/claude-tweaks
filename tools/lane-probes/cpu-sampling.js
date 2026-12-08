@@ -4,9 +4,10 @@
 // cpu-sampling — does once-a-second process sampling see enough CPU? (#6853)
 // Runs a many-short-processes load, samples descendants' CPU each second, and
 // compares the sum (own CPU plus the OS's total for each process's finished
-// children, maximum over samples; the live-only own-CPU figure prints beside it) with the operating system's own figure from the shell's
-// `times` (plugin/bin/lib/test-cost/measure.js). The miss of a process that
-// starts and ends between samples is the measurement; it is not corrected.
+// children, maximum over samples) with the operating system's own figure from the shell's
+// `times` (plugin/bin/lib/test-cost/measure.js). The live-only own-CPU figure prints beside it:
+// it shows the miss of a process that starts and ends between samples, and the judged figure
+// recovers it through finished-children CPU (cutime/cstime, proc_pid_rusage).
 //
 // Usage: node tools/lane-probes/cpu-sampling.js [--command "<cmd>"] [--processes <n>]
 // Exit codes: 0 result printed, 2 usage error.
@@ -77,6 +78,8 @@ async function run(argv, deps = {}) {
     const child = spawn('/bin/sh', ['-c', prepared.command], { stdio: 'ignore' });
     const last = new Map();
     let finishedMs = 0;
+    let short = 0;
+    let readings = 0;
     const sample = () => {
       try {
         const desc = descendantsOf(child.pid, list());
@@ -84,7 +87,10 @@ async function run(argv, deps = {}) {
         let sum = 0;
         // pids in descendantsOf order (parent first); on Linux known = this sample's own read,
         // in ascending pid order — see childTotals for the wraparound double-count risk
-        for (const v of totals(desc.map((p) => p.pid), { known: desc }).values()) sum += v.cpuMs + v.childCpuMs;
+        const got = totals(desc.map((p) => p.pid), { known: desc });
+        readings++;
+        if (got.size < desc.length) short++;
+        for (const v of got.values()) sum += v.cpuMs + v.childCpuMs;
         if (sum > finishedMs) finishedMs = sum;
       } catch (_e) { /* one failed sample is a miss, not a stop */ }
     };
@@ -107,6 +113,7 @@ async function run(argv, deps = {}) {
       if (t) osCoreS = (t.cpuUserMs + t.cpuSystemMs) / 1000;
     } catch (_e) { /* no figure */ }
     out(formatResult(finishedMs / 1000, osCoreS, sumMs / 1000) + '\n');
+    if (short) err('cpu-sampling: ' + short + ' of ' + readings + ' readings came back short of the pids asked (a failed osascript call, an unreadable pid, or a process gone mid-read)\n');
     return 0;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

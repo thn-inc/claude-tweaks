@@ -1,7 +1,8 @@
 'use strict';
 
 // proc-read — shared process reader for the lane probes (#6853).
-// macOS: one `ps` call. Linux: /proc directly, so a node:20 container without
+// macOS: one `ps` call for the list, and childTotals makes one `osascript` call per
+// reading (proc_pid_rusage). Linux: /proc directly, so a node:20 container without
 // ps works. A process that vanishes mid-read is skipped.
 
 const cp = require('node:child_process');
@@ -94,7 +95,8 @@ function clkTck(execFile) {
 // Own and finished-children CPU per pid. Linux: a pid whose `known` entry (from this
 // sample's listProcesses) carries childCpuMs is not re-read, so a sample is one instant;
 // macOS: one osascript call, and the pids are read in the order given (descendantsOf's
-// breadth-first, parent before child), so a child reaped into its parent's cutime/cstime between reads cannot count twice. On
+// breadth-first, parent before child), so a child reaped into its parent's cutime/cstime
+// between reads cannot count twice. On
 // Linux the values come from listProcesses, read in ascending pid order: parent-before-child
 // holds only while a child's pid exceeds its parent's, and after pid wraparound a child read
 // first, then reaped into its parent's totals before the parent is read, counts twice in

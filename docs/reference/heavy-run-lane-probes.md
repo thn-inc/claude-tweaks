@@ -146,7 +146,7 @@ Method that passed, for Watcher (#6857): once a second the sampler lists the des
 
 - Reader per platform: Linux `/proc/<pid>/stat` fields 14/15 (utime/stime) and 16/17 (cutime/cstime), in clock ticks from `getconf CLK_TCK` (read once); macOS `ps -axww -o pid=,ppid=,time=,command=` with `LC_ALL=C` for the process list, and `proc_pid_rusage` (flavor `RUSAGE_INFO_V1`) for own and finished-children CPU.
 - How the macOS call is made: one `/usr/bin/osascript -l JavaScript -e <script> <pid> <pid> …` call per reading over all the run's pids, the script using `ObjC.bindFunction` for `proc_pid_rusage` and `mach_timebase_info` (to turn mach ticks into time), pids in descendantsOf's breadth-first order (parent before child) so a child reaped between reads cannot count twice; on Linux the values come from listProcesses in ascending-pid (readdirSync) order, so parent-before-child holds only while a child's pid exceeds its parent's, and after pid wraparound a child can be read before its parent and count twice in that sample (the max over samples keeps it, accepted: one sample stays one instant).
-- What one reading costs: measured on this Mac (20 calls each; the 3-pid set includes pid 1, which is not readable, so 2 were read), one osascript process started per reading; Linux starts no process per reading:
+- What one reading costs: measured on this Mac (20 calls each; the 3-pid set includes pid 1, which is not readable, so 2 were read; the 3-pid case appears twice because it was re-run after the 200-pid set), one osascript process started per reading; Linux starts no process per reading:
 
   ```text
   3 pids (2 read): 20 calls, median 35.5 ms, range 33.4-51.7 ms
@@ -156,7 +156,7 @@ Method that passed, for Watcher (#6857): once a second the sampler lists the des
 
 - What it still misses: a run's last second (work after the final sample), processes that outlive the shell (never waited for, so never in a parent's children figure), and work inside Docker (the container's processes are not descendants of the shell).
 
-Two small biases in the sampling tools: `room-samples` divides a second's idle time by a fixed 1000 ms, so an interval that drifts past 1 s reads slightly high (it barely moves the `>=` threshold); `cpu-sampling` keys CPU by pid, so a reused pid overwrites an earlier process's figure (negligible at 2000 processes).
+Two small biases in the sampling tools: `room-samples` divides a second's idle time by a fixed 1000 ms, so an interval that drifts past 1 s reads slightly high (it barely moves the `>=` threshold); `cpu-sampling` keys CPU by pid, so a reused pid overwrites an earlier process's figure (negligible at 2000 processes; it affects only the live-only figure, since the judged figure comes from the per-sample finished-children totals, not the by-pid map).
 
 The operating system's figure is the shell's `times` for the run. Bias: `times` counts only waited-for descendants, so the true CPU is at least the operating system figure and the true missed share at least the one printed.
 

@@ -19,6 +19,8 @@ function idleCoresBetween(prev, cur) {
   return Math.round((idle / 1000) * 1000) / 1000;
 }
 
+const toMs = (v) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Date.parse(v) : NaN);
+
 const parseLines = (text) => {
   const out = [];
   for (const line of String(text).split('\n')) {
@@ -107,8 +109,18 @@ function run(argv, d = {}) {
     let samples;
     try { samples = parseLines(deps.readFile(file)).filter((s) => s && Number.isFinite(s.t) && typeof s.idleCores === 'number'); } catch (e) { deps.stderr(`cannot read ${file}: ${e.message}\n`); return 1; }
     if (argv.includes('--exclude')) {
-      let ex;
-      try { ex = parseLines(deps.readFile(opt('--exclude'))).filter((r) => r && Number.isFinite(r.start) && Number.isFinite(r.end)); } catch (e) { deps.stderr(`cannot read exclude file: ${e.message}\n`); return 1; }
+      const ex = [];
+      let exText;
+      try { exText = deps.readFile(opt('--exclude')); } catch (e) { deps.stderr(`cannot read exclude file: ${e.message}\n`); return 1; }
+      String(exText).split('\n').forEach((line, i) => {
+        if (!line.trim()) return;
+        let r;
+        try { r = JSON.parse(line); } catch { r = null; }
+        const start = r ? toMs(r.start) : NaN;
+        const end = r ? toMs(r.end) : NaN;
+        if (Number.isFinite(start) && Number.isFinite(end)) ex.push({ start, end });
+        else deps.stderr(`exclude file line ${i + 1}: start/end is not epoch ms or an ISO-8601 time; row skipped\n`);
+      });
       samples = samples.filter((s) => !ex.some((r) => r.start <= s.t && s.t <= r.end + EXCLUDE_TAIL_MS));
     }
     deps.stdout(report(samples).join('\n') + '\n');
