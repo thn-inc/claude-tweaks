@@ -334,7 +334,7 @@ const os = require('node:os');
 const eventsModule = require(path.join(LIB, 'engine', 'events'));
 const VERSION = '6.192.0';
 const marker = (v) => `<!-- engine-settings ${v} -->`;
-const replyMark = (issue, id) => `<!-- engine-settings-reply ${SLUG}#${issue} c${id} -->`;
+const replyMark = (issue, id, verdict) => `<!-- engine-settings-reply ${SLUG}#${issue} c${id}${verdict === 'edited' ? ' edited' : ''} -->`;
 const bodyOf = (v) => renderText({ slug: SLUG, version: v });
 
 // A fake repository kept in memory: its issues, their comments, each login's permission, and every write that reached it.
@@ -511,7 +511,7 @@ test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its 
   const r = setup(t, w).run();
   assert.strictEqual(r.replied, 3);
   const replies = repliesOf(w);
-  assert.deepStrictEqual(replies.map((x) => x.body.split('\n').pop()), [replyMark(7, 1), replyMark(7, 2), replyMark(7, 3)]);
+  assert.deepStrictEqual(replies.map((x) => x.body.split('\n').pop()), [replyMark(7, 1), replyMark(7, 2), replyMark(7, 3, 'edited')]);
   assert.ok(/the rule is a whole number from 1 to 999|rule/.test(replies[0].body) && replies[0].body.includes('/set priority-first off'), replies[0].body);
   for (const line of ['/set clean-accepts on rule {n}', '/set clean-accepts off', '/set clean-accepts limit {n}', '/set deputy on rule {n}', '/set deputy off', '/set deputy points {x}', '/set priority-first on', '/set priority-first off']) {
     assert.ok(replies[0].body.includes(line), line);
@@ -733,6 +733,18 @@ test('AC10.4 and AC21: an edited line that is not the one in force for its setti
   const v = GOOD_ISSUE([comment(1, '/set deputy on rule 1'), comment(2, '/set deputy on rule 2', { updatedAt: '2026-12-02T10:00:00Z' })]);
   setup(t, v).run();
   assert.ok(repliesOf(v)[0].body.includes('back to its default until a new comment'), repliesOf(v)[0].body);
+});
+
+test('AC10: a line answered as unusable and then edited into a valid line gets the edited reply too', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy on rule 1'), comment(2, '/set deputy on rule 0')]);
+  const s = setup(t, w);
+  assert.strictEqual(s.run().replied, 1);
+  assert.ok(repliesOf(w)[0].body.includes('could not read this line'), repliesOf(w)[0].body);
+  Object.assign(w.comments[7][1], { body: '/set deputy on rule 2', updatedAt: '2026-12-02T10:00:00Z' });
+  assert.strictEqual(s.run().replied, 1);
+  const last = repliesOf(w).pop();
+  assert.ok(last.body.includes('back to its default until a new comment'), last.body);
+  assert.strictEqual(s.run().replied, 0, 'a third upkeep posts nothing more');
 });
 
 test('a comment from someone else that carries the reply marker does not suppress the engine\'s reply', (t) => {

@@ -226,7 +226,9 @@ const replyText = (j, inForce = true) => {
   if (j.verdict === 'unusable') return `The engine could not read this line (${j.parsed.why}), so it changed nothing. The lines it takes:\n\n${takenLines()}`;
   return REPLY_NOT_ADMIN;
 };
-const replyMarker = (slug, issue, id) => `<!-- engine-settings-reply ${slug}#${issue} c${id} -->`;
+// An edit can turn a line already answered as unusable into a valid one, which voids its setting: that reply carries its own
+// marker, so the edit is answered too.
+const replyMarker = (slug, issue, id, verdict) => `<!-- engine-settings-reply ${slug}#${issue} c${id}${verdict === 'edited' ? ' edited' : ''} -->`;
 // only the engine's own comments carry a reply marker that counts
 const hasLine = (comments, marker, isMine) => comments.some((c) => c.login && isMine(c.login) && c.body.split(/\r?\n/).some((l) => l.trim() === marker));
 
@@ -308,7 +310,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
     for (const j of judged) {
       if (!['not-user', 'not-admin', 'edited', 'unusable'].includes(j.verdict)) continue;
       if (j.verdict === 'unusable' && !readsAll) continue;
-      const line = replyMarker(slug, used, j.comment.id);
+      const line = replyMarker(slug, used, j.comment.id, j.verdict);
       if (hasLine(present, line, isMine)) continue;
       if (hasLine(pulls.comments(github, slug, used), line, isMine)) continue; // read again just before the post
       const posted = pulls.postComment(github, slug, used, `${replyText(j, from[j.parsed.setting] === j.comment.id)}\n\n${line}`);
