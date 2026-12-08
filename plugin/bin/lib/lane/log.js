@@ -15,22 +15,42 @@ const JSONL_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 /**
  * @typedef {Object} RunLine
  * @property {'run'} event
- * @property {string} at ISO
+ * @property {string} askedAt ISO
  * @property {string} machine
+ * @property {string} mode
+ * @property {string} repository
+ * @property {string} repositoryKey
+ * @property {string} worktree
+ * @property {string} asker
  * @property {string[]} commands each cut to COMMAND_CUT characters
- * @property {Array<{name:string}>} [perCommand] each name cut to COMMAND_CUT characters
+ * @property {number} weight
+ * @property {number} waitedMs
+ * @property {true} [startedWithoutRoom] present only when true
+ * @property {true} [measuring] present only when true
+ * @property {number} wallMs
+ * @property {number|null} cpuMs null on a watcher-gone line
+ * @property {Array<{name:string, cpuMs:number}>} [perCommand] each name cut to COMMAND_CUT characters
+ * @property {boolean} withRoom
+ * @property {boolean} startsDocker
+ * @property {'done'|'watcher-gone'|'not-started'} ended
  */
 /**
  * @typedef {Object} OutsideLoadLine
  * @property {'outside-load'} event
  * @property {string} at ISO
  * @property {string} machine
+ * @property {number} coresBusyOutside
+ * @property {number} laneWeight
  */
 /**
  * @typedef {Object} ClaimHeldLine
  * @property {'claim-held'} event
- * @property {string} askedAt ISO
+ * @property {string} at ISO
  * @property {string} machine
+ * @property {string} repository
+ * @property {string} repositoryKey
+ * @property {number} waitedMs
+ * @property {boolean} cleared
  */
 /**
  * @typedef {Object} ModeLine
@@ -109,7 +129,7 @@ function appendLine(home, line, { now } = {}) {
 
 function readLines(home, { from, to } = {}) {
   for (const [k, v] of [['from', from], ['to', to]]) {
-    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(dayMs(v))) {
       throw new TypeError(`readLines: ${k} must be a YYYY-MM-DD string`);
     }
   }

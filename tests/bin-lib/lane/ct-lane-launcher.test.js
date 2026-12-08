@@ -5,9 +5,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { scratchDir } = require('../../helpers/tmp-dir');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const LAUNCHER = path.join(ROOT, 'plugin', 'bin', 'ct-lane');
@@ -20,7 +20,7 @@ test('AC16.1: the launcher is tracked as mode 100755', POSIX, () => {
 });
 
 test('AC16.2: with no node found it prints the nothing-ran line and exits 127', POSIX, () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-lane-launcher-'));
+  const base = scratchDir('ct-lane-launcher-');
   const emptyBin = path.join(base, 'bin');
   const home = path.join(base, 'home');
   fs.mkdirSync(emptyBin);
@@ -36,7 +36,7 @@ test('AC16.2: with no node found it prints the nothing-ran line and exits 127', 
 });
 
 test('the launcher runs lane.js with node on PATH', POSIX, () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-lane-launcher-'));
+  const base = scratchDir('ct-lane-launcher-');
   const nodeBin = path.join(base, 'bin');
   fs.mkdirSync(nodeBin);
   fs.symlinkSync(process.execPath, path.join(nodeBin, 'node'));
@@ -44,7 +44,7 @@ test('the launcher runs lane.js with node on PATH', POSIX, () => {
     const env = { PATH: nodeBin, HOME: base, CT_LANE_HOME: path.join(base, 'lane'), CT_LANE_TMP: path.join(base, 'tmp') };
     const r = spawnSync('/bin/sh', [LAUNCHER, 'mode'], { env, encoding: 'utf8', windowsHide: true });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^off \(as shipped\)\. Nothing is recorded and nothing waits\./);
+    assert.equal(r.stdout, 'off (as shipped). Nothing is recorded and nothing waits. To record: ct-lane mode recording\n');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

@@ -89,6 +89,8 @@ test('AC14.6: readLines throws a TypeError for any other form', () => {
   assert.throws(() => readLines(home, { from: '2026-12-1', to: '2026-12-20' }), TypeError);
   assert.throws(() => readLines(home, { from: '2026-12-01', to: 20261220 }), TypeError);
   assert.throws(() => readLines(home, { from: '2026-12-01' }), TypeError);
+  assert.throws(() => readLines(home, { from: '2026-13-45', to: '2026-12-20' }), TypeError);
+  assert.throws(() => readLines(home, { from: '2026-12-01', to: '2026-02-30' }), TypeError);
 });
 
 test('AC14.7: readLines returns [] when the log folder is absent', () => {

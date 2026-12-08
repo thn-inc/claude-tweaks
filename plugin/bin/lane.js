@@ -15,7 +15,7 @@ const { execFileSync } = require('child_process');
 const { laneHome, machine } = require('./lib/lane/paths');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
-  LINUX_SWITCH_ALLOWED, ModeUnreadableError, readMode, writeMode, holdingPreview,
+  LINUX_SWITCH_ALLOWED, ModeUnreadableError, readMode, writeMode, holdingPreview, effectiveMode,
 } = require('./lib/lane/mode');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
@@ -33,12 +33,16 @@ function listSessionsWith({ runPs, readCwd, buildTimeMs }) {
     return { ok: false, reason: err && err.message ? err.message : String(err) };
   }
   const sessions = [];
+  let nonEmpty = 0;
+  let parsed = 0;
   for (const line of String(text).split('\n')) {
+    if (line.trim()) nonEmpty += 1;
     const words = line.trim().split(/\s+/);
     if (words.length < 7) continue;
     const pid = Number(words[0]);
     const startedMs = Date.parse(words.slice(1, 6).join(' '));
     if (!Number.isInteger(pid) || pid <= 0 || Number.isNaN(startedMs)) continue;
+    parsed += 1;
     const command = words.slice(6);
     if (path.basename(command[0]) !== 'claude' || command.some((w) => w.startsWith('--chrome-native-host'))) continue;
     if (startedMs >= builtMs) continue;
@@ -51,8 +55,16 @@ function listSessionsWith({ runPs, readCwd, buildTimeMs }) {
     }
     sessions.push({ pid, startedMs, name: name || `pid ${pid}` });
   }
+  if (nonEmpty > 0 && parsed === 0) return { ok: false, reason: 'could not read the start time of any running process' };
   sessions.sort((a, b) => a.startedMs - b.startedMs);
   return { ok: true, sessions };
+}
+
+// ps prints lstart in the caller's locale; Date.parse only reads the C-locale shape.
+function psRunner(env, exec = execFileSync) {
+  return () => exec('ps', ['-A', '-o', 'pid=,lstart=,command='], {
+    encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...env, LC_ALL: 'C', LANG: 'C' },
+  });
 }
 
 function readCwdOf(pid) {
@@ -88,9 +100,7 @@ const realDeps = {
   hostname: () => os.hostname(),
   cores: () => (typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length),
   listSessions: () => listSessionsWith({
-    runPs: () => execFileSync('ps', ['-A', '-o', 'pid=,lstart=,command='], {
-      encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024,
-    }),
+    runPs: psRunner(process.env),
     readCwd: readCwdOf,
     buildTimeMs: () => fs.statSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json')).mtimeMs,
   }),
@@ -111,6 +121,13 @@ function modeLine(stored) {
   if (stored.mode === 'holding') return `${head} No update changes it.`;
   return `${head} Nothing is recorded and nothing waits.`;
 }
+
+const OFF_WHY = {
+  ci: 'CI is set',
+  cloud: 'this is a cloud session (CLAUDE_CODE_REMOTE is set)',
+  windows: 'this is Windows',
+  linux: 'this is Linux',
+};
 
 const unavailable = (deps, err) => {
   deps.stderr(`ct-lane: the machine lane is unavailable (${(err && err.code) || 'ERROR'}: ${err && err.message ? err.message : String(err)}). Nothing changed.\n`);
@@ -137,6 +154,11 @@ function status(deps) {
     return unavailable(deps, err);
   }
   deps.stdout(`${modeLine(stored)}\n`);
+  if (stored.mode !== 'off') {
+    const eff = effectiveMode({ home: homeOf(deps), env: deps.env, platform: deps.platform });
+    const why = OFF_WHY[eff.offBecause];
+    if (eff.mode === 'off' && why) deps.stdout(`Here the lane behaves as off: ${why}.\n`);
+  }
   return 0;
 }
 
@@ -225,6 +247,6 @@ function run(argv, deps = realDeps) {
   return SUBCOMMANDS[argv[0]](argv.slice(1), deps);
 }
 
-module.exports = { run, realDeps, SUBCOMMANDS, USAGE, listSessionsWith };
+module.exports = { run, realDeps, SUBCOMMANDS, USAGE, listSessionsWith, psRunner };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);

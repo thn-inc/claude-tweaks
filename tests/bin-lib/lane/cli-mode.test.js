@@ -116,6 +116,39 @@ test('AC20.2: listSessionsWith names a session whose working folder cannot be re
   assert.deepStrictEqual(noBuild, { ok: false, reason: 'ENOENT: plugin.json' });
 });
 
+test('listSessionsWith: a locale ps whose start times cannot be read is a failure, never an empty success', () => {
+  const { listSessionsWith } = require(LANE);
+  const ps = '  101 Di. 8 Dez. 19:22:38 2026 claude --resume\n  102 Di. 8 Dez. 19:22:39 2026 claude\n';
+  const out = listSessionsWith({ runPs: () => ps, readCwd: () => '/w/x', buildTimeMs: () => Date.now() });
+  assert.deepStrictEqual(out, { ok: false, reason: 'could not read the start time of any running process' });
+  assert.deepStrictEqual(listSessionsWith({ runPs: () => '\n', readCwd: () => '', buildTimeMs: () => 0 }), { ok: true, sessions: [] });
+});
+
+test('psRunner runs ps with LC_ALL=C and LANG=C over the inherited environment', () => {
+  const { psRunner } = require(LANE);
+  let seen;
+  const exec = (cmd, args, opts) => { seen = { cmd, opts }; return ''; };
+  psRunner({ LC_ALL: 'de_DE.UTF-8', LANG: 'de_DE.UTF-8', KEEP: 'x' }, exec)();
+  assert.equal(seen.cmd, 'ps');
+  assert.equal(seen.opts.env.LC_ALL, 'C');
+  assert.equal(seen.opts.env.LANG, 'C');
+  assert.equal(seen.opts.env.KEEP, 'x');
+});
+
+test('status: a stored recording that CI forces to off prints the second line', () => {
+  const p = setup();
+  assert.strictEqual(lane(['mode', 'recording'], p).code, 0);
+  const r = lane(['mode'], p, {}, { CI: '1' });
+  assert.deepStrictEqual(lines(r.stdout), [RECORDING, 'Here the lane behaves as off: CI is set.']);
+});
+
+test('status: a stored recording with nothing forcing off prints no second line', () => {
+  const p = setup();
+  assert.strictEqual(lane(['mode', 'recording'], p).code, 0);
+  const r = lane(['mode'], p);
+  assert.deepStrictEqual(lines(r.stdout), [RECORDING]);
+});
+
 // Real fixture repositories for the holding preview; real readLimit.
 function previewFixture(names, { extraTables = [] } = {}) {
   const p = setup();
