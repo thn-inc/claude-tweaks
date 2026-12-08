@@ -44,6 +44,9 @@ const WORDS = freezeAll({
     accepting: 'the engine reverts the merge through a pull request, opens the issue again,\nremoves `ready`, and the item returns to Shape',
   },
 });
+// The step a run-again runs again, from the station its hold was raised at: one key for the question's text (holds.js
+// effectFor) and the carry (carryRunAgain), so the two never part.
+const runAgainStep = (station) => (station === 'test' ? 'test' : 'ci');
 
 const implement = loadProcess().stations.build.find((s) => s.step === 'implement');
 const NOTE_MAX = implement.material.note;
@@ -376,7 +379,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
 // ended before the reply and the move: a kill after it carries the answer out again (an unreplied answer, or interruptedCarry).
 function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
   const { state, start, workspace, shapes, merge } = lazy();
-  const atCi = where.station === 'merge';
+  const atCi = runAgainStep(where.station) === 'ci';
   let closed = false;
   const closePull = () => { if (!closed) { state.closePullIfOpen(s, cp.pr, where); closed = true; } };
   const r = start.bringUpToDate(s, cp, atCi ? { beforePush: closePull } : {});
@@ -525,4 +528,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
+module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };

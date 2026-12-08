@@ -3,7 +3,7 @@
 // fixed here, keyed by its `held` reason, and never written by a model. The question is posted under the engine's own
 // identity and ends in a marker line, so a repeat after a crash finds the comment it already posted instead of posting
 // a second one.
-const { WORDS, NOTE_MAX } = require('./answers');
+const { WORDS, NOTE_MAX, runAgainStep } = require('./answers');
 const question = require('./question');
 const pulls = require('./pulls');
 const { neutralize } = require('../driver/events');
@@ -96,7 +96,7 @@ const readingLine = (reading) => {
 // What an answer does, as the comment prints it (its newline kept); the block's rows hold the same text with spaces.
 // run-again names the step it runs again: Test's text at Test, else CI's.
 const effectFor = (pr, station) => (w) => {
-  if (w === 'run-again') return WORDS[w][station === 'test' ? 'test' : 'ci'];
+  if (w === 'run-again') return WORDS[w][runAgainStep(station)];
   return (pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
 };
 
