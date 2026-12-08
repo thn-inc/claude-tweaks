@@ -72,6 +72,7 @@ test('AC12.3: the standIn checkpoint key takes null, a yes and a no, and nothing
     { by: 'clean-accepts', answer: true, rule: 1, day: '2026-12-01', count: 0 },
     { by: 'clean-accepts', answer: true, rule: 1, day: '2026-12-01', count: 3, comment: 0 },
     { by: 'clean-accepts', answer: false, why: 'older-rule', handed: 0, runs: 2 },
+    { by: 'clean-accepts', answer: false, why: 'older-rule', handed: 1, runs: 0 },
     { by: 'clean-accepts', answer: false, why: 'over-limit', limit: -1 },
     { by: 'clean-accepts', answer: false, why: 'error', limit: 20 },
     { by: 'clean-accepts', answer: false, why: 'over-limit', handed: 1 },
