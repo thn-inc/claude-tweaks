@@ -1,0 +1,147 @@
+'use strict';
+// The machine lane's JSONL day log (order #6852), modelled on test-cost/log.js. One line is one
+// appendFileSync of under MAX_LINE_BYTES, so whole lines interleave on a local POSIX filesystem;
+// readers skip any unparseable line and any line whose `v` is not 1.
+const fs = require('node:fs');
+const path = require('node:path');
+const { logDir } = require('./paths');
+
+const RETENTION_DAYS = 90;
+const MAX_LINE_BYTES = 4096;
+const COMMAND_CUT = 300;
+const DAY_MS = 86400000;
+const JSONL_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+
+/**
+ * @typedef {Object} RunLine
+ * @property {'run'} event
+ * @property {string} at ISO
+ * @property {string} machine
+ * @property {string[]} commands each cut to COMMAND_CUT characters
+ * @property {Array<{name:string}>} [perCommand] each name cut to COMMAND_CUT characters
+ */
+/**
+ * @typedef {Object} OutsideLoadLine
+ * @property {'outside-load'} event
+ * @property {string} at ISO
+ * @property {string} machine
+ */
+/**
+ * @typedef {Object} ClaimHeldLine
+ * @property {'claim-held'} event
+ * @property {string} askedAt ISO
+ * @property {string} machine
+ */
+/**
+ * @typedef {Object} ModeLine
+ * @property {'mode'} event
+ * @property {string} at ISO
+ * @property {string} machine
+ * @property {string} mode
+ * @property {string|null} previous
+ */
+
+// A day string that round-trips through Date is a real calendar day; '2026-13-40' is not.
+function dayMs(day) {
+  const t = Date.parse(`${day}T00:00:00.000Z`);
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== day) return NaN;
+  return t;
+}
+
+// Age comes from the filename date, never mtime. 90 days old is kept; 91 is deleted.
+function pruneOld(dir, todayUtc) {
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (_) {
+    return;
+  }
+  const today = dayMs(todayUtc);
+  for (const name of names) {
+    const m = JSONL_RE.exec(name);
+    if (!m) continue;
+    const t = dayMs(m[1]);
+    if (Number.isNaN(t) || (today - t) / DAY_MS <= RETENTION_DAYS) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+    } catch (_) {
+      // A sibling pruned it first, or any other failure: retention is best effort.
+    }
+  }
+}
+
+const cut = (s) => (typeof s === 'string' ? s.slice(0, COMMAND_CUT) : s);
+
+function appendLine(home, line, { now } = {}) {
+  try {
+    const src = { ...(line || {}) };
+    delete src.v;
+    if (Array.isArray(src.commands)) src.commands = src.commands.map(cut);
+    if (Array.isArray(src.perCommand)) {
+      src.perCommand = src.perCommand.map((p) => (p && typeof p === 'object' ? { ...p, name: cut(p.name) } : p));
+    }
+    const stamp = src.at || src.askedAt;
+    const day = (stamp ? String(stamp) : new Date((now || Date.now)()).toISOString()).slice(0, 10);
+    const text = JSON.stringify({ v: 1, ...src }) + '\n';
+    // "Under 4 KB": a line of MAX_LINE_BYTES or more (newline included) is too big.
+    if (Buffer.byteLength(text) >= MAX_LINE_BYTES) return { written: false, reason: 'oversize' };
+
+    const dir = logDir(home);
+    const file = path.join(dir, `${day}.jsonl`);
+    fs.mkdirSync(dir, { recursive: true });
+    let created = false;
+    try {
+      fs.writeFileSync(file, '', { flag: 'wx' });
+      created = true;
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+    }
+    if (created) pruneOld(dir, day);
+    fs.appendFileSync(file, text);
+    return { written: true };
+  } catch (e) {
+    return { written: false, reason: (e && e.code) || (e && e.message) || 'error' };
+  }
+}
+
+function readLines(home, { from, to } = {}) {
+  for (const [k, v] of [['from', from], ['to', to]]) {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      throw new TypeError(`readLines: ${k} must be a YYYY-MM-DD string`);
+    }
+  }
+  const dir = logDir(home);
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (_) {
+    return [];
+  }
+  const files = names
+    .map((n) => ({ n, m: JSONL_RE.exec(n) }))
+    .filter((x) => x.m && !Number.isNaN(dayMs(x.m[1])) && x.m[1] >= from && x.m[1] <= to)
+    .sort((a, b) => (a.m[1] < b.m[1] ? -1 : a.m[1] > b.m[1] ? 1 : 0));
+  const out = [];
+  for (const { n } of files) {
+    let text;
+    try {
+      text = fs.readFileSync(path.join(dir, n), 'utf8');
+    } catch (_) {
+      continue;
+    }
+    for (const raw of text.split('\n')) {
+      if (!raw) continue;
+      let obj;
+      try {
+        obj = JSON.parse(raw);
+      } catch (_) {
+        continue;
+      }
+      if (!obj || typeof obj !== 'object' || obj.v !== 1) continue;
+      out.push(obj);
+    }
+  }
+  return out;
+}
+
+module.exports = { RETENTION_DAYS, MAX_LINE_BYTES, COMMAND_CUT, appendLine, readLines };
