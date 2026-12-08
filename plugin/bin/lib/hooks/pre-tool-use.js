@@ -2723,7 +2723,10 @@ function run(ctx, deps = {}) {
 // only routing, falling back to the guard normalizer. The routed command still goes through the
 // guard normalizer, so the call carries one combined updatedInput and never a permissionDecision.
 function withRouting(ctx, out, deps) {
-  if (out.json && out.json.hookSpecificOutput) return out;
+  const existing = out.json && out.json.hookSpecificOutput;
+  // A decision, or an input rewrite another gate already made, stands alone; an output carrying only
+  // context (the read gate's hint, #6729) still routes and takes the guard rewrite beside it.
+  if (existing && (existing.permissionDecision || existing.updatedInput)) return out;
   const input = ctx && ctx.input;
   if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input !== 'object') return withGuardRewrite(ctx, out);
   let result = null;
@@ -2741,7 +2744,7 @@ function withRouting(ctx, out, deps) {
     const routedInput = { ...input, tool_input: { ...input.tool_input, command: result.command } };
     const guarded = withGuardRewrite({ ...ctx, input: routedInput }, out);
     if (guarded !== out) return guarded;
-    const hookSpecificOutput = { hookEventName: 'PreToolUse', updatedInput: routedInput.tool_input };
+    const hookSpecificOutput = { ...existing, hookEventName: 'PreToolUse', updatedInput: routedInput.tool_input };
     return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput } };
   }
   return withGuardRewrite(ctx, out);

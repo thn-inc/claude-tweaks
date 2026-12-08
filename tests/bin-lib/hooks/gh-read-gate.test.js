@@ -612,18 +612,25 @@ test('AC14.1: every command AC13.1 returns a read for is reported run by shouldR
 
 test('AC14.2: gh --version, gh config list and ls are skip, and the prefilter loads neither gh-read-gate.js nor agent-ask.js for them', () => {
   const prefilter = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'hooks', 'bash-prefilter.js');
+  // #6630: a call that starts no test skips only on a declared-words cache hit, so the calls run in
+  // WIDGETS under a session whose cache holds that checkout with no declared words.
+  const { sessionFilePath, checkoutRoot } = require('../../../plugin/bin/lib/hooks/test-route');
+  const { env: cacheEnv } = hintEnv();
+  const root = checkoutRoot(WIDGETS);
+  const decl = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.writeFileSync(sessionFilePath('ac14-skip', cacheEnv), JSON.stringify({ v: 1, routing: 'on', declaredWords: { [root]: { root, decl, mtimeMs: null, size: null, words: [] } } }));
   const script = [
     "const { earlyGate } = require(process.argv[1]);",
     "const out = [];",
     "for (const command of ['gh --version', 'gh config list', 'ls']) {",
-    "  const r = earlyGate('pre-tool-use', () => JSON.stringify({ tool_name: 'Bash', tool_input: { command } }));",
+    "  const r = earlyGate('pre-tool-use', () => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: process.argv[2], session_id: 'ac14-skip' }));",
     "  out.push({ command, skip: r.skip });",
     "}",
     "const loaded = Object.keys(require.cache).map((p) => p.replace(/\\\\/g, '/'));",
     "out.push({ gate: loaded.some((p) => p.endsWith('/lib/hooks/gh-read-gate.js')), ask: loaded.some((p) => p.endsWith('/lib/gh-cache/agent-ask.js')), prefilter: loaded.some((p) => p.endsWith('/lib/hooks/bash-prefilter.js')) });",
     "process.stdout.write(JSON.stringify(out));",
   ].join('\n');
-  const r = spawnSync(process.execPath, ['-e', script, prefilter], { encoding: 'utf8', env: ENV, windowsHide: true, timeout: 30000 });
+  const r = spawnSync(process.execPath, ['-e', script, prefilter, WIDGETS], { encoding: 'utf8', env: cacheEnv, windowsHide: true, timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.deepEqual(out.slice(0, 3), [
@@ -708,6 +715,24 @@ test('AC13.1 through the hook: the third call returns hookSpecificOutput.additio
   assert.deepEqual(rewritten[0].json.hookSpecificOutput, { hookEventName: 'PreToolUse', updatedInput: { command: 'gh pr checks 5' } });
   const both = rewritten[2].json.hookSpecificOutput;
   assert.deepEqual(both.updatedInput, { command: 'gh pr checks 5' });
+  assert.match(both.additionalContext, wait);
+  assert.equal(both.permissionDecision, undefined);
+});
+
+test('AC13.1 through the hook: a call test routing rewrites on the third read keeps the hint beside its updatedInput', () => {
+  const { env } = hintEnv();
+  const wait = /^use the wait: node ".+\/bin\/wait-for\.js" ci --pr 5 waits for CI without polling GitHub$/;
+  const routeBash = () => ({ action: 'route', command: 'ROUTED gh pr checks 5' });
+  let clock = 1000000;
+  const agent = fakeAgent([1, 2, 3].map(() => wire.readAnswerGoAhead));
+  const out = [1, 2, 3].map(() => {
+    const { deps } = gateDeps(agent, { now: () => clock, testRoute: { routeBash } });
+    clock += 10000;
+    return preToolUse.run(gateCtx('gh pr checks 5', { env }), deps);
+  });
+  assert.deepEqual(out[0].json.hookSpecificOutput, { hookEventName: 'PreToolUse', updatedInput: { command: 'ROUTED gh pr checks 5' } });
+  const both = out[2].json.hookSpecificOutput;
+  assert.deepEqual(both.updatedInput, { command: 'ROUTED gh pr checks 5' });
   assert.match(both.additionalContext, wait);
   assert.equal(both.permissionDecision, undefined);
 });
