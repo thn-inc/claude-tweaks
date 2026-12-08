@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { readText } = require('../../helpers/read-skill');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const LAUNCHER = path.join(ROOT, 'plugin', 'bin', 'ct-lane');
@@ -51,6 +52,6 @@ test('the launcher runs lane.js with node on PATH', POSIX, () => {
 });
 
 test('gitattributes keeps ct-lane LF', POSIX, () => {
-  const text = fs.readFileSync(path.join(ROOT, 'plugin', '.gitattributes'), 'utf8');
-  assert.ok(text.split(/\r?\n/).includes('bin/ct-lane text eol=lf'));
+  const text = readText(path.join(ROOT, 'plugin', '.gitattributes'));
+  assert.ok(text.split('\n').includes('bin/ct-lane text eol=lf'));
 });
