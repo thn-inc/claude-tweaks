@@ -10,6 +10,7 @@ const loop = require(path.join(LIB, 'engine', 'loop'));
 const report = require(path.join(LIB, 'engine', 'report'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { readText } = require('../../helpers/read-skill');
 const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 
 const dirs = [];
@@ -38,7 +39,7 @@ const switchedOn = () => E('decided', {
   item: null, minutes: 0, station: 'accept', decision: 'set', setting: 'clean-accepts', value: 'on rule 1', by: 'maintainer', settingsIssue: 1, settingsComment: 2,
 });
 const scenario = () => { const l = [switchedOn()]; for (let k = 1; k <= 10; k++) l.push(...counted(k)); return l; };
-const measuredIn = (dir) => shapes.parseEventLines(fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8')).map((l) => l.event).filter((e) => e.kind === 'measured');
+const measuredIn = (dir) => shapes.parseEventLines(readText(path.join(dir, 'events.jsonl'))).map((l) => l.event).filter((e) => e.kind === 'measured');
 
 // A harness over one folder: a clock, a state, a recorder of printed lines, and the real reader unless one is handed in.
 const rig = (dir, extra = {}) => {
