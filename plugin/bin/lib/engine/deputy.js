@@ -153,6 +153,8 @@ const STAND_IN_TEXT = Object.freeze({
   error: 'the deputy could not answer: {cause}',
   'not-sure': 'the deputy passed this on to you',
 });
+// The placeholders of the deputy's texts: the question's, and the cause of an error.
+const STAND_IN_KEYS = Object.freeze([...question.STAND_IN_KEYS, 'cause']);
 // One fixed phrase for each cause of an error, never the cause's code.
 const ERROR_WORDS = Object.freeze({
   'settings-unread': 'it could not read the engine settings issue',
@@ -169,7 +171,7 @@ const pointsWord = (n) => (typeof n === 'number' && Number.isFinite(n) && Number
 function standInText(code, { repoName, handed, runs, limit, cause } = {}) {
   if (!Object.hasOwn(STAND_IN_TEXT, code)) return question.standInLine(code, { repoName, handed, runs, limit });
   const values = { repoName, handed, runs, limit: pointsWord(limit), cause: Object.hasOwn(ERROR_WORDS, cause) ? ERROR_WORDS[cause] : ERROR_WORDS['call-failed'] };
-  return STAND_IN_TEXT[code].replace(/\{(repoName|handed|runs|limit|cause)\}/g, (m, k) => (values[k] === undefined ? m : String(values[k])));
+  return question.standInLine(code, values, { table: STAND_IN_TEXT, keys: STAND_IN_KEYS });
 }
 
 // ---- the texts ----
