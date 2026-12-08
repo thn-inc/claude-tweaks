@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 21);
+  assert.strictEqual(parsed.length, 24);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -979,7 +979,7 @@ test('AC12.2: a missing QUESTION_REQUIRED field is rejected', () => {
 });
 
 test('AC12.3: standIn outside STAND_IN_REASONS is rejected', () => {
-  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit']);
+  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
   for (const v of Q.STAND_IN_REASONS) {
     const e = withQuestion((q) => { q.standIn = v; });
     assert.strictEqual(Q.validateEvent(e).ok, true, v);
@@ -1179,4 +1179,50 @@ test('AC15.2: the example file gains exactly a line event and a refused event wi
 test('LINE_PRIORITIES equals PRIORITIES of the record vocabulary (shapes.js imports nothing, so the copy is pinned here)', () => {
   const { PRIORITIES } = require(path.join(LIB, 'issues', 'record-vocabulary'));
   assert.deepStrictEqual([...LINE_PRIORITIES], PRIORITIES);
+});
+
+const DEPUTY_BASE = {
+  v: 2, key: 'k1', at: '2026-12-09T11:41:30.000Z', repo: 'thn-inc/claude-tweaks', item: 7002, order: null, account: 'a1',
+  kind: 'decided', decision: 'run-again', by: 'deputy', text: 'the deputy answered',
+};
+const DEPUTY_OBJ = { rule: 1, outcome: 'passed', cause: 'answered', reading: 'looks fine', points: 1.5, failing: ['a', 'b'] };
+
+test('AC18.1: validateEvent refuses a decided event whose by is outside maintainer, clean-accepts, deputy', () => {
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, by: 'x' }).ok, false);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, by: 'deputy' }).ok, true);
+});
+
+test('the deputy event fields validate and wrong types fail', () => {
+  const good = { hold: 'no-ci-run', note: 'n', why: 'w', quoted: 3, points: 2.5, failing: ['a'], deputy: DEPUTY_OBJ };
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, ...good }).ok, true);
+  const bad = { hold: 5, note: 5, why: 5, quoted: 'x', points: 'x', failing: 'x', deputy: 'x' };
+  for (const [k, v] of Object.entries(bad)) assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, [k]: v }).ok, false, k);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, failing: ['a', 'b', 'c', 'd'] }).ok, false);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, hold: 'nope' }).ok, false);
+  const withDeputy = (d) => Q.validateEvent({ ...DEPUTY_BASE, deputy: { ...DEPUTY_OBJ, ...d } }).ok;
+  assert.strictEqual(withDeputy({ outcome: 'maybe' }), false);
+  assert.strictEqual(withDeputy({ points: null }), false);
+  assert.strictEqual(withDeputy({ outcome: 'not-called', points: null, reading: null }), true);
+  assert.strictEqual(withDeputy({ outcome: 'not-called', points: 1 }), false);
+  assert.strictEqual(withDeputy({ outcome: 'failed', points: 0, reading: null }), true);
+  assert.strictEqual(withDeputy({ rule: 0 }), false);
+  assert.strictEqual(withDeputy({ failing: ['a', 'b', 'c', 'd'] }), false);
+});
+
+test('AC19.4: STAND_IN_REASONS includes not-sure', () => {
+  assert.ok(Q.STAND_IN_REASONS.includes('not-sure'));
+  assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused']);
+});
+
+test('AC18.1: validateEvent accepts the two new example lines', () => {
+  const answer = EVENTS.find((e) => e.kind === 'decided' && e.by === 'deputy');
+  const pass = EVENTS.find((e) => e.kind === 'held' && e.deputy && typeof e.deputy === 'object');
+  assert.ok(answer && pass, 'the examples hold a deputy answer and a deputy pass');
+  assert.deepStrictEqual(Q.validateEvent(answer), { ok: true, errors: [] });
+  assert.deepStrictEqual(Q.validateEvent(pass), { ok: true, errors: [] });
+  for (const key of ['hold', 'rule', 'comment', 'text', 'note', 'why', 'quoted', 'points', 'failing', 'worker']) assert.ok(key in answer, `the answer carries ${key}`);
+  assert.deepStrictEqual([pass.deputy.outcome, pass.question.standIn, typeof pass.worker], ['passed', 'not-sure', 'object']);
+  // neither is a loop item's, and the pass is closed by a later decided of its item: no report guard moves for them
+  for (const e of [answer, pass]) assert.ok(!EVENTS.some((p) => p.kind === 'planned' && p.item === e.item), String(e.item));
+  assert.ok(EVENTS.some((d) => d.kind === 'decided' && d.item === pass.item && Date.parse(d.at) > Date.parse(pass.at)));
 });

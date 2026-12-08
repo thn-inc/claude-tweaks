@@ -271,9 +271,11 @@ const MARK_REASONS = Object.freeze([
   'review-note', 'sensitive', 'not-read', 'guarded-file', 'guarded-not-recorded', 'screen-path', 'screen-not-recorded',
   'changed-after-merge', 'history-unread', 'deputy-answered', 'not-the-acceptance',
 ]);
-const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit']);
-// Who a `decided` event is by: the maintainer, or the stand-in "Clean accepts" (#6813). Add-only.
-const DECIDED_BY = Object.freeze(['maintainer', 'clean-accepts']);
+const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
+// Who a `decided` event is by: the maintainer, or a stand-in, "Clean accepts" (#6813) or the deputy (#6815). Add-only.
+const DECIDED_BY = Object.freeze(['maintainer', 'clean-accepts', 'deputy']);
+// How the deputy's call on a hold went (#6815): the `deputy` object on a `held` event names one. Add-only.
+const DEPUTY_OUTCOMES = Object.freeze(['not-called', 'passed', 'failed', 'refused']);
 const QUESTION_REQUIRED = Object.freeze([
   'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
 ]);
@@ -325,6 +327,8 @@ const FIELD_TYPES = Object.freeze({
     // the `line` event's own fields (#6816)
     orderBy: ['string'], line: ['array'], waiting: ['array'], setAside: ['array'], larger: ['integer'],
     wouldBe: ['array'], moved: ['integer'], note: ['string'], capped: ['boolean'], unread: ['array'],
+    // the deputy's own fields (#6815); `note` above is reused
+    hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
     // the `measured` event's own fields (#6814)
     reading: ['integer'], final: ['boolean'], merged: ['integer'], switchedOn: ['string'], unit: ['string'],
     questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
@@ -539,6 +543,26 @@ function lineEntryErrors(list, field, { taken }) {
   return errors;
 }
 
+// At most three strings: the failing tests a deputy call or a trip back names.
+const failingErrors = (list, label) => [
+  ...(list.length > 3 ? [`${label} must hold at most 3 strings`] : []),
+  ...list.flatMap((s, i) => (typeof s === 'string' ? [] : [`${label}[${i}] must be a string`])),
+];
+
+// The `deputy` object on a `held` event: how the deputy's call went. `points` is null exactly when no call was made.
+function deputyErrors(d) {
+  const errors = [];
+  if (!(isInt(d.rule) && d.rule >= 1)) errors.push('deputy.rule must be an integer of at least 1');
+  if (!DEPUTY_OUTCOMES.includes(d.outcome)) errors.push(`deputy.outcome ${JSON.stringify(d.outcome)} is not one of ${DEPUTY_OUTCOMES.join(', ')}`);
+  if (typeof d.cause !== 'string') errors.push('deputy.cause must be a string');
+  if (!(d.reading === null || typeof d.reading === 'string')) errors.push('deputy.reading must be a string or null');
+  if (!(d.points === null || (typeof d.points === 'number' && Number.isFinite(d.points)))) errors.push('deputy.points must be a number or null');
+  else if ((d.points === null) !== (d.outcome === 'not-called')) errors.push('deputy.points must be null exactly when outcome is not-called');
+  if (!Array.isArray(d.failing)) errors.push('deputy.failing must be an array');
+  else errors.push(...failingErrors(d.failing, 'deputy.failing'));
+  return errors;
+}
+
 function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (!isObject(event)) return result(['event must be an object']);
   const errors = [];
@@ -631,6 +655,9 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
   }
   if ('readings' in event) errors.push(...validateReadings(event.readings));
+  if (typeof event.hold === 'string' && !HELD_REASONS.includes(event.hold)) errors.push(`hold ${JSON.stringify(event.hold)} is not one of ${HELD_REASONS.join(', ')}`);
+  if (Array.isArray(event.failing)) errors.push(...failingErrors(event.failing, 'failing'));
+  if (isObject(event.deputy)) errors.push(...deputyErrors(event.deputy));
   if (event.kind === 'held' && 'question' in event) errors.push(...validateQuestion(event.question, event.reason));
   return result(errors);
 }
@@ -1087,7 +1114,7 @@ module.exports = {
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
-  MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
+  MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

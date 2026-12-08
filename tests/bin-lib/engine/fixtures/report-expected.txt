@@ -32,9 +32,18 @@ answered for you · last 7 days
 
 stand-ins measure · claude-tweaks: Clean accepts was never switched on here
 
+deputy · last 7 days
+  answered and passed, by kind of hold
+    none
+  by first failing line
+    none
+  points today
+    own calls 0.000 · trips 0.000 · total 0.000
+    limit in claude-tweaks                    0.10
+
 small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
 credential waits: not measured, the loop took no item under the hub's identity
 
-events read 21 · malformed 0 · of an unknown kind 0
+events read 24 · malformed 0 · of an unknown kind 0
 points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub

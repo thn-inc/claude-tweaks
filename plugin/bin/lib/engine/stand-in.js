@@ -10,6 +10,7 @@ const path = require('node:path');
 const checkpoint = require('./checkpoint');
 const files = require('./files');
 const shapes = require('./shapes');
+const question = require('./question');
 const { cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 
 const RULE = Object.freeze({
@@ -56,7 +57,7 @@ function usedToday({ dir, slug, number, now, checkpoints = null, events = null }
 }
 
 const markerLine = (repoName, number, ask) => `<!-- engine-accept ${repoName}#${number} q${ask} clean-accepts -->`;
-const noticeMarker = (handed, runs) => `<!-- engine-notice clean-accepts rule ${handed} to ${runs} -->`;
+const noticeMarker = (handed, runs) => question.noticeMarker(RULE.name, handed, runs);
 
 // The comment that is the answer; the caller passes it through holds.quiet and s.scrub as every posted text. `facts`: the
 // question's fact lines (route, what changed, review, readings, guarded files), without its answer rows.
