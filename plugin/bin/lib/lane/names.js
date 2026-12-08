@@ -56,14 +56,19 @@ function hasBareSubstitution(quoting) {
 // that opener stops at a segment that starts another compound command (an opener after it is that
 // command's). The walker also strips a `{` that starts a segment (`for((…)); { npm test; }`, or a
 // newline before the `{`), so a brace body can show no opener: then the header is taken to be the
-// `for((` piece and at most the two after it (its `;`-split shape), stopping early at a compound
-// start. Residual limits, invisible in the segments: a header split at `&&`, `||` or `|` and followed
-// by a stripped brace leaks its pieces after the second; a header with an empty piece (`for((;;))`,
-// whose empty pieces the walker hands as no segment) and a stripped brace loses up to two body commands.
+// `for((` piece and at most the two after it (its `;`-split shape) whose first word looks arithmetic
+// (it holds one of = < > + - * / % ! & | ^, or is all digits; a piece of assignments alone counts),
+// stopping early at a plain command word or a compound start. A header with an empty piece
+// (`for((;;))`, whose empty pieces the walker hands as no segment) thus names its body. Residual
+// limits, invisible in the segments: a header split at `&&`, `||` or `|` and followed by a stripped
+// brace leaks its pieces after the second, and a piece that is a bare name (`i` of `i|=1`) leaks; a
+// body command whose first word holds one of those characters (`./run.sh`, `docker-compose`) right
+// after a header with an empty piece and a stripped brace is skipped as a header piece.
 const ARITHMETIC_RE = /^(?:for)?\(\(/;
 const BODY_OPENERS = new Set(['do', '{']);
 const COMPOUND_STARTS = new Set(['if', 'while', 'until', ...HEADER_WORDS]);
 const HEADER_PIECES = 2;
+const ARITHMETIC_PIECE_RE = /[=<>+\-*/%!&|^]|^\d+$/;
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
 const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
@@ -111,6 +116,7 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     const bareFirst = first !== -1 && isBare(s.quoting.spanKinds[first]);
     s.opensBody = bareFirst && BODY_OPENERS.has(s.quoting.raw[first]);
     s.startsCompound = bareFirst && (COMPOUND_STARTS.has(s.quoting.raw[first]) || s.quoting.raw[first].startsWith('for(('));
+    s.looksArithmetic = first === -1 || (bareFirst && ARITHMETIC_PIECE_RE.test(s.quoting.raw[first]));
   }
   // nextBody[k]: the index of the first segment after k that opens a body, or -1 when none does before
   // a segment that starts another compound command (one backward pass).
@@ -123,7 +129,7 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
   let piecesLeft = 0; // header pieces still to skip when its body showed no opener
   for (const [k, s] of segments.entries()) {
     if (k < skipBefore) continue;
-    if (piecesLeft > 0 && !s.startsCompound) { piecesLeft -= 1; continue; }
+    if (piecesLeft > 0 && !s.startsCompound && s.looksArithmetic) { piecesLeft -= 1; continue; }
     piecesLeft = 0;
     const { t, effCwd, quoting } = s;
     let { kept, lead } = s;
