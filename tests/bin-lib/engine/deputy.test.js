@@ -92,6 +92,16 @@ test('the tables: ALLOWED, SHOWN, RAN_CAUSES, STEP, INPUT_LIMITS and kindOf', ()
   for (const reason of ['gap', 'findings-over-limit', 'diff-too-large', 'guarded-file', 'no-merge-grant', 'screen-path']) assert.strictEqual(deputy.kindOf({ reason }), null);
 });
 
+test('the banner lines the engine writes when it cuts the failing output are shown but are not quotable', () => {
+  const filler = Array.from({ length: 400 }, (_, i) => `ok ${i + 1} - a passing test with a fairly long name number ${i + 1}`).join('\n');
+  const made = deputy.input({ failingOutput: `not ok 1 - the first failure\n${filler}\nnot ok 2 - the final failure\n` });
+  const banners = made.text.split('\n').filter((l) => /^\[(failing tests: |the last |failing-output: the first )/.test(l));
+  assert.ok(banners.length > 0, 'the cut added a banner line');
+  assert.ok(banners.every((b) => !made.shown.output.includes(b)), 'no banner line is quotable');
+  assert.strictEqual(deputy.checkQuotes([banners[0]], made.shown, 'output').ok, false);
+  assert.strictEqual(deputy.checkQuotes(['not ok 2 - the final failure'], made.shown, 'output').ok, true);
+});
+
 const SHOWN = { card: ['{"tries": 2}', '  the ceiling was reached in src/big.js  ', 'short'], output: ['not ok 1 - the first failing test', '...'], found: ['no run started for the head commit', 'Checked by code: 0 runs'] };
 
 test('checkQuotes needs a whole shown line of 8 characters with a letter or digit, from the source the kind names', () => {
@@ -246,6 +256,16 @@ test('AC17.2: the note is neutralized in the comment and starts after Its note:'
   const noteRow = rows.find((l) => l.includes('Its note: "'));
   assert.ok(noteRow.startsWith('  Answer: change. Its note: "/answer merge'));
   assert.strictEqual(rows[rows.length - 1], '<!-- engine-deputy repo#7 q1 ceiling -->');
+});
+
+test('the note and the reason cannot render as a markdown link or an image in the comment', () => {
+  const text = 'see ![x](https://example.com/a.png) and [the docs](https://example.com/docs) now';
+  const lines = deputy.commentText({ repoName: 'repo', number: 7, station: 'build', title: 't', answer: 'change', note: text, why: text }).split('\n');
+  for (const line of [lines[2], lines[3]]) {
+    assert.ok(!/\]\s*\(/.test(line), line);
+    assert.ok(line.includes('see ![x] (https://example.com/a.png) and [the docs] (https://example.com/docs) now'), line);
+  }
+  assert.ok(!/\]\(/.test(holds.modelText(text)));
 });
 
 test('commentText follows screen 8: held line, answer, reason, acceptance, grant; the marker is the caller\'s', () => {
@@ -644,7 +664,7 @@ test('AC6.3: that case posts exactly one notice with marker engine-notice deputy
   assert.strictEqual(helds.length, 2);
   assert.strictEqual(notices().length, 1, 'no second notice');
   assert.ok(!('notice' in helds[1]));
-  assert.deepStrictEqual(shapes.validateEvent(held).errors, []);
+  assert.deepStrictEqual(shapes.validateEvent(helds[1]).errors, []);
   assert.strictEqual(helds[1].question.standIn, 'older-rule');
 });
 
@@ -705,6 +725,35 @@ test('AC9.2: that hold carries deputy.cause no-weights and standIn error', async
   const held = kinds(w, 'held')[0];
   assert.deepStrictEqual([held.deputy.cause, held.question.standIn, held.question.standInText], ['no-weights', 'error', 'the deputy could not answer: ' + deputy.ERROR_WORDS['no-weights']]);
   assert.strictEqual(launch.calls.length, 0);
+});
+
+test('AC9.3: weights.json that is valid but has no entry for the model the call reads calls zero times with cause no-weights', async (t) => {
+  useDeputy(t);
+  const opusOnly = JSON.stringify({ v: 1, measured: '2026-11-28', unit: 'weekly points per million tokens', opus: { input: 0.27, output: 1.35, cacheWrite: 0.34, cacheRead: 0.007 } });
+  const { w, launch } = ceilingWorld(t, { weightsText: opusOnly });
+  const r = await goWith(w, launch);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
+  assert.ok(!/^opus/.test(w.cp().models.read), 'the read model is not the one weighed: ' + w.cp().models.read);
+  const held = kinds(w, 'held')[0];
+  assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'no-weights', 'error']);
+});
+
+test('AC9.4: deputy-day.weighs is true for a model with a weight, by family or by alias, and false for one without', () => {
+  const day = require(path.join(LIB, 'engine', 'deputy-day'));
+  const weighed = JSON.parse(WEIGHTS_TEXT);
+  assert.deepStrictEqual([day.weighs('sonnet', weighed), day.weighs('claude-sonnet-4-5', weighed), day.weighs('haiku', weighed), day.weighs('sonnet', null)], [true, true, false, false]);
+});
+
+test('nothing-to-quote: a hold whose shown source is empty calls zero times with cause nothing-to-quote and standIn error', async (t) => {
+  useDeputy(t);
+  const realRead = checkpoint.readCard;
+  // only the deputy's input reads the card as empty: Build's own reading of it is the real one
+  t.mock.method(checkpoint, 'readCard', (...args) => (new Error().stack.includes('callInput') ? '' : realRead(...args)));
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  const r = await goWith(w, launch);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
+  const held = kinds(w, 'held')[0];
+  assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'nothing-to-quote', 'error']);
 });
 
 test('AC10.1: a hold after deputyAnswered calls zero times with cause already-answered', async (t) => {
@@ -782,6 +831,24 @@ test('AC11.3: the same hold raised again with the same asked number calls zero t
   assert.strictEqual(launch.calls.length, 1, 'not called again');
   const held = kinds(w, 'held')[0];
   assert.deepStrictEqual([held.question.standIn, held.deputy.cause], ['not-sure', 'passed']);
+});
+
+test('AC11.4: a call cut short on one hold does not stand for a different hold of the same item with the same next ask number', async (t) => {
+  useDeputy(t);
+  const { w, launch } = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: first hold reading'] });
+  const k = killedAt(w, isQuestionPost, { before: true });
+  await goWith(w, launch, { ctx: { github: k.github } });
+  assert.strictEqual(k.state.kills, 1);
+  // the recorded call is another hold's, with the ask number this hold would take
+  const cp = w.cp();
+  assert.strictEqual(cp.deputyCall.ask, cp.asked + 1);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: { ...cp.deputyCall, hold: 'no-ci-run' } }), w.ctx().now);
+  const second = deputyLaunch(w, ['ANSWER: pass\nREASON: second hold reading']);
+  const r = await goWith(w, second);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
+  assert.strictEqual(second.calls.length, 1, 'called for this hold');
+  const held = kinds(w, 'held').pop();
+  assert.strictEqual(held.deputy.reading, 'second hold reading');
 });
 
 test('AC12.1: a kill after the launch at step calling gives one interrupted event at deputy · call with the call tokens, none at Build, the question posted, and no second launch', async (t) => {

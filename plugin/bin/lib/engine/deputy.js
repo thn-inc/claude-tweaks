@@ -77,7 +77,7 @@ function input({ question: questionText, card, failingOutput, issue, found = [],
     ...(foundLines.length ? [section('What the engine found', foundLines.join('\n'))] : []),
     section("The item's own text", issueCut),
   ];
-  return { text: parts.join('\n\n'), shown: { card: lineList(cardText), output: lineList(outputText), found: foundLines.filter((l) => l.trim() !== '') } };
+  return { text: parts.join('\n\n'), shown: { card: lineList(cardText), output: lineList(outputText).filter((l) => !workerMaterial.isBannerLine(l)), found: foundLines.filter((l) => l.trim() !== '') } };
 }
 
 // ---- what it said ----
@@ -248,12 +248,12 @@ const repoOf = (s) => s.slug.split('/')[1];
 const no = (cause, extra = {}) => ({ call: false, cause, ...extra });
 const DONE_STEPS = ['passed', 'failed', 'refused'];
 
-// The call on this hold was made already: the call's ask is this hold's, or its question's post was withdrawn after a kill
+// The call on this hold was made already: the call's ask and hold are this hold's, or its question's post was withdrawn after a kill
 // that took the held move (the same hold, back with the next number). A later hold after a posted question is called again.
 function alreadyAsked(cp, reason) {
   const call = cp.deputyCall;
   if (!call || !DONE_STEPS.includes(call.step)) return false;
-  if (call.ask === (cp.asked || 0) + 1) return true;
+  if (call.ask === (cp.asked || 0) + 1 && call.hold === reason) return true;
   return call.posted !== true && call.hold === reason && call.ask === cp.asked;
 }
 
@@ -299,6 +299,9 @@ async function consider(s, cp, desc) {
   let weights = null;
   try { weights = day.readWeights(s.dir).ok || null; } catch { weights = null; }
   if (!weights) return no('no-weights');
+  const [model, effort] = String(cp.models.read).split('/');
+  // a model with no weight would cost 0 points, and the day's limit would never stop it: the same as no weights file
+  if (!day.weighs(model, weights)) return no('no-weights');
   // the hold's own repository's limit, against this machine's day across every repository (one events.jsonl)
   const limit = read.values['deputy-points'];
   try {
@@ -307,7 +310,6 @@ async function consider(s, cp, desc) {
   } catch { return no('call-failed'); }
   const made = callInput(s, cp, desc, kind);
   if (made.shown[SHOWN[kind]].length === 0) return no('nothing-to-quote');
-  const [model, effort] = String(cp.models.read).split('/');
   const picked = await require('./item-state').peekPick(s, model);
   if (!picked.ok) return no('no-account');
   // they go on the call's events, which leave this machine: a failing line can name a path of it
@@ -374,7 +376,7 @@ async function run(s, cp, desc) {
   const tally = `workers/${name}.tally.jsonl`;
   const base = { ask, hold: reason, tally, failing: c.failing };
   // the intent: a restart's sweep finds the process by the worker record, and resume() ends a call cut off here
-  state.put(s, { starts, deputyCall: { ...base, step: 'calling', standIn: null }, worker: { name, step: 'deputy.call', try: 1, tally }, ...state.running(s) });
+  state.put(s, { starts, deputyCall: { ...base, step: 'calling', standIn: null }, worker: { name, step: 'deputy.call', try: 1, tally, started: files.isoOf(s.ctx.now) }, ...state.running(s) });
   const r = await launch(s, checkpoint.readCheckpoint(s.itemDir), c, name);
   // a stop or a pause during the call: one `interrupted` event with its tokens, the call failed, and no question posted now;
   // the next run raises the hold again and `already-asked` posts it, as after a restart. A silence is a failed call.
