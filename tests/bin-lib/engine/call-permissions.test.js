@@ -336,7 +336,7 @@ test('editIssueBody sends PATCH repos/{slug}/issues/{n} with the body', () => {
   assert.ok(got.detail.includes('#7'), got.detail);
 });
 
-test('answers exports edited, and LABELS holds ENGINE_SETTINGS', () => {
+test('a comment counts as edited when its update time differs from its creation time or is missing, and the settings label has one spelling', () => {
   const { edited } = require(path.join(LIB, 'engine', 'answers'));
   assert.strictEqual(edited({ createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }), false);
   assert.strictEqual(edited({ createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' }), true);
