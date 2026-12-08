@@ -446,7 +446,7 @@ function verdictFromLabels({ events, labels, mine, since, admin }) {
 function labelVerdict(github, slug, number, cp, all, mine) {
   const labels = issues.issueLabels(github, slug, number);
   if (!labels.includes(ACCEPT_APPROVED) && !labels.includes(ACCEPT_CHANGES_REQUESTED)) return { labels, verdict: null };
-  const question = all.find((c) => c.id === cp.question.id);
+  const question = cp.question.id === null ? undefined : all.find((c) => c.id === cp.question.id);
   const verdict = verdictFromLabels({
     events: pulls.issueEvents(github, slug, number), labels, mine, since: question ? question.createdAt : null,
     admin: (actor) => whoseWord(github, slug, actor) === 'admin',
@@ -492,7 +492,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pi
     const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
     // `cp.question` is null when the stand-in answers (it asks no question); `past || null` stores null for 0, no answer read yet
-    const past = Math.max(cp.lastAnswer || 0, cp.question ? cp.question.id : 0, lastAnswer || 0, newest || 0);
+    const past = Math.max(cp.lastAnswer || 0, cp.question && Number.isInteger(cp.question.id) ? cp.question.id : 0, lastAnswer || 0, newest || 0);
     mv(s, { ...patch, question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past || null }, { ...(event || decidedEvent(ASK, verdict, pick)), openUntil: until, openTo: offers });
     workspace.removeCopy(s.itemDir);
     sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
@@ -656,7 +656,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   if (verdict !== null) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
-    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: () => reply(`q${cp.question.id}-${key}`, text) });
+    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: () => reply(`q${cp.question.id === null ? 0 : cp.question.id}-${key}`, text) });
   }
   if (!labels.includes(ACCEPT_PENDING)) {
     const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
