@@ -1,4 +1,4 @@
-Source: docs/skill-authoring.md sha256 66ea97c44826d29c9513964e652ba1c1af6074710e2ddc179e172e8f0395771b
+Source: docs/skill-authoring.md sha256 8660f6eb5bb5f2e3e6fe9746a756281ab1bbfe2e5fe6ad2e4e6d3b08d17609ac
 
 # Skill text: rules for a worker changing plugin/skills/**
 
