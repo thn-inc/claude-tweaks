@@ -120,7 +120,9 @@ test('#6630: a declared command inside a substitution is left with rewrite-unver
     'echo "it\'s" ; X=$(npm test)', 'echo "it\'s $(npm test)"', "echo $'a' ; X=$(npm test)",
     // A `#` comment is skipped to its line's end, so its apostrophe opens no quote; a `#` inside a word is no
     // comment (bash 3.2, bash 5 and zsh run npm for both rows).
-    "echo x # it's\nX=$(npm test)", 'echo a#b ; X=$(npm test)']) {
+    "echo x # it's\nX=$(npm test)", 'echo a#b ; X=$(npm test)',
+    // A `#` right after a substitution's `)` continues the word (all three shells print `#x` and run npm).
+    'echo $(true)#x ; X=$(npm test)']) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed);
     assert.equal(r.reason, 'rewrite-unverified', typed);
@@ -764,6 +766,9 @@ test('#6630: a shell script\'s declared command inside quotes or after a non-com
     ['echo "$(npm test)"', false],
     ['npm test', true], ['echo "it\'s"; npm test', true], ["# don't\nnpm test", true], ['echo "a" ; npm test', true],
     ['echo \\"; npm test', true], ['echo a#b; npm test', true], ['x=$(npm test)', true], ['if true; then npm test; fi', true],
+    // A `#` right after a substitution's closing `)` or backtick is part of the word, so the line goes on; after
+    // a subshell's `)` it starts a comment (bash 3.2, bash 5 and zsh run npm for the first three only).
+    ['echo $(true)#x ; npm test', true], ['echo $((1))#x ; npm test', true], ['echo `true`#x ; npm test', true], ['(true)#x ; npm test', false],
   ]);
 });
 

@@ -948,7 +948,9 @@ function shellCommandPosition(text, ls, at) {
 // `st.comment` (inside a `#` comment) current. true when `at` is plain shell text: outside every quote and
 // comment and not escaped. Called with `at` moving forward, so a whole scan reads each character once.
 // A substitution inside double quotes (`"$(npm test)"`) is not read: a hit there is allowed, the side a
-// deny takes on doubt.
+// deny takes on doubt. `st.parens` holds one entry per open unquoted `(`, true for a `$(` opener, so a `#`
+// directly after the `)` that closes a substitution (`echo $(true)#x`, a word) is no comment while one after a
+// subshell's `)` (`(true)#x`) is.
 function plainAt(text, st, at) {
   let i = st.pos;
   while (i < at) {
@@ -966,7 +968,9 @@ function plainAt(text, st, at) {
       i += 1;
     } else {
       if (c === "'" || c === '"') st.quote = c === "'" && text[i - 1] === '$' ? "$'" : c;
-      else if (c === '#' && (i === 0 || COMMENT_START.has(text[i - 1]))) st.comment = true;
+      else if (c === '(') st.parens.push(text[i - 1] === '$');
+      else if (c === ')') st.substitutionClose = st.parens.pop() === true ? i : -1;
+      else if (c === '#' && (i === 0 || (COMMENT_START.has(text[i - 1]) && st.substitutionClose !== i - 1))) st.comment = true;
       i += 1;
     }
   }
@@ -986,7 +990,7 @@ function shellRun(text, commands) {
     if (!words.length) continue;
     let ls = 0;
     let nextNl = text.indexOf('\n');
-    const st = { pos: 0, quote: '', comment: false };
+    const st = { pos: 0, quote: '', comment: false, parens: [], substitutionClose: -1 };
     for (let at = text.indexOf(words[0]); at >= 0; at = text.indexOf(words[0], at + 1)) {
       // Deliberately fails open: past the first `<<` nothing counts, so a here-string (`<<<`) or an
       // arithmetic shift (`$(( 1 << 2 ))`) also stops the scan and a later run is allowed.
@@ -1004,16 +1008,22 @@ function shellRun(text, commands) {
 }
 
 // The first declared `run` a command substitution (`$( … )` or a backtick pair) in the typed line starts,
-// read as a shell line (shellRun), else null. Single-quoted and `$'…'` text and anything past the first
-// heredoc opener (`<<`) are not read; inside double quotes a `'` is literal and a substitution still counts.
-// A `#` at a word start outside quotes (as plainAt reads it) starts a comment, skipped to its line's end. The shared walk reads a substitution as part of its word, so a declared
-// command there is never routed: this only finds it, so the route step can log it. Linear: each
-// substitution is skipped whole once read.
+// read as a shell line (shellRun), else null. How the line is read:
+// - A backslash escapes the next character.
+// - Single-quoted text (`'…'`) and an ANSI-C span (`$'…'`, its backslash escapes honoured) are skipped whole,
+//   outside double quotes only; inside double quotes a `'` is literal and a substitution still counts.
+// - A `#` starts a comment, skipped to its line's end, only outside quotes and at a word start: the line's
+//   start or after a blank, a newline or one of `; & | ( )` (COMMENT_START), but never directly after a
+//   substitution's closing `)` or backtick, which the word continues past (`echo $(true)#x` prints `#x`).
+// - Anything past the first heredoc opener (`<<`) is not read.
+// The shared walk reads a substitution as part of its word, so a declared command there is never routed:
+// this only finds it, so the route step can log it. Linear: each substitution is skipped whole once read.
 function substitutionRun(text, commands) {
   const heredoc = text.indexOf('<<');
   const end = heredoc < 0 ? text.length : heredoc;
   let i = 0;
   let doubleQuoted = false;
+  let spanEnd = -1; // the index just past the last substitution span: the word goes on there
   while (i < end) {
     const c = text[i];
     let inner = null;
@@ -1029,18 +1039,20 @@ function substitutionRun(text, commands) {
       const j = text.indexOf("'", i + 1);
       if (j < 0) return null;
       i = j + 1;
-    } else if (!doubleQuoted && c === '#' && (i === 0 || COMMENT_START.has(text[i - 1]))) {
+    } else if (!doubleQuoted && c === '#' && i !== spanEnd && (i === 0 || COMMENT_START.has(text[i - 1]))) {
       const nl = text.indexOf('\n', i);
       i = nl < 0 ? end : nl;
     } else if (c === '$' && text[i + 1] === '(') {
       const close = substitutionEnd(text, i);
       inner = text.slice(i + 2, close < 0 ? end : close - 1);
       i = close < 0 ? end : close;
+      spanEnd = i;
     } else if (c === '`') {
       let j = i + 1;
       while (j < end && text[j] !== '`') j += text[j] === '\\' ? 2 : 1;
       inner = text.slice(i + 1, Math.min(j, end));
       i = j + 1;
+      spanEnd = i;
     } else {
       i += 1;
     }
