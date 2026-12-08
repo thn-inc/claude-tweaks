@@ -1,19 +1,28 @@
 'use strict';
 // The deputy (#6815): an optional model stand-in that answers "run again" or "change" with a quoted cause on a few kinds of
-// held engine item. This part is the pure half: rule 1's tables, what the model is shown, the reply reader, the quote check,
-// and the texts the deputy writes. The call, the day's count and the fixed order of an answer are other parts.
-//   RULE, ALLOWED, SHOWN, STEP, INPUT_LIMITS   rule 1: a change to any of them, or to plugin/engine/deputy.md, is a new number
-//   kindOf, input, parseReply, checkQuotes     what a hold is, what the model is shown, what it said, whether it quoted what it was shown
-//   standInFor, standInText, ERROR_WORDS       why no answer was given, in the codes and the words of the question
+// held engine item, called from item-state's hold() before its question is posted. Its day's count is deputy-day.js.
+//   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, NOTE_HEADING
+//                                              rule 1: a change to any of the tables, or to plugin/engine/deputy.md, is a new number
+//   kindOf, input, parseReply, decide, checkQuotes
+//                                              what a hold is, what the model is shown, what it said, whether its kind allows it, and
+//                                              whether it quoted what it was shown
+//   standInFor, standInText, STAND_IN_TEXT, ERROR_WORDS
+//                                              why no answer was given, in the codes and the words of the question
 //   answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions
-//                                              the event, the comment and its marker, and the notice
+//                                              the event, the comment and its marker, the notice, the rule's text and the instructions
+//   consider, run, resume, unfinished          whether a hold is called on, the call and its fixed order, and the order resumed after a kill
 // Load order: settings.js and word.js require this module at their top, and item-state.js inside hold(), so only modules that
-// never require it are required here at the top; the rest (item-state) are required where they are used.
+// never require it are required here at the top; the rest (settings, item-state, worker, review, step-start, accept,
+// deputy-day, resume, account-pick) are required where they are used.
 const path = require('node:path');
 const files = require('./files');
+const checkpoint = require('./checkpoint');
 const holds = require('./holds');
 const question = require('./question');
 const answers = require('./answers');
+const baseTest = require('./base-test');
+const pulls = require('./pulls');
+const { dayOf } = require('./stand-in');
 const workerMaterial = require('./worker-material');
 
 const RULE = 1;
@@ -218,10 +227,267 @@ function answerEvent(where, call, commentId, text, scrub) {
 // The deputy's `decided` event, rebuilt from the checkpoint (cp.deputyCall at decided or commented, its question's id the comment's):
 // the carry's move and finishDecided after a kill write this one event. The worker block is read from the call's tally, which the
 // call's end closed; it is read through s.trips.tallyBlock and never closed again.
+// The note and the reason are a model's: each is made one line without a reference (holds.modelText) before answerEvent scrubs it.
 function eventFor(s, cp) {
+  if (!s.trips) throw new Error('deputy.eventFor needs s.trips, which runItem sets');
   const call = cp.deputyCall;
   const worker = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
-  return answerEvent(answers.whereOf(cp), { ...call, ...(worker ? { worker } : {}) }, cp.question.id, call.text, s.scrub);
+  const words = { ...(typeof call.note === 'string' ? { note: holds.modelText(call.note) } : {}), ...(typeof call.why === 'string' ? { why: holds.modelText(call.why) } : {}) };
+  return answerEvent(answers.whereOf(cp), { ...call, ...words, ...(worker ? { worker } : {}) }, cp.question.id, call.text, s.scrub);
+}
+
+// ---- the call (#6815) ----
+
+// Where the call's own events are: the `interrupted` event of a call a restart cut off.
+const CALL = Object.freeze({ station: 'deputy', step: 'call' });
+const repoOf = (s) => s.slug.split('/')[1];
+const no = (cause, extra = {}) => ({ call: false, cause, ...extra });
+const DONE_STEPS = ['passed', 'failed', 'refused'];
+
+// The call on this hold was made already: the call's ask is this hold's, or its question's post was withdrawn after a kill
+// that took the held move (the same hold, back with the next number). A later hold after a posted question is called again.
+function alreadyAsked(cp, reason) {
+  const call = cp.deputyCall;
+  if (!call || !DONE_STEPS.includes(call.step)) return false;
+  if (call.ask === (cp.asked || 0) + 1) return true;
+  return call.posted !== true && call.hold === reason && call.ask === cp.asked;
+}
+
+// What the model is shown for this hold: the question as it would be asked (without its marker), the card, the failing
+// output of a third trip back, the found and checked lines of a no-ci-run hold, and the issue body from admit.json. No issue
+// comment is ever part of it.
+function callInput(s, cp, desc, kind) {
+  const { reason, where, found = [], checked, reading = null, atFacts = false, pr = null, rule, cause = null } = desc;
+  const offers = holds.offersFor(reason, { atFacts, cause });
+  const asked = s.scrub(holds.questionText({ reason, station: where.station, repoName: repoOf(s), number: s.number, ask: (cp.asked || 0) + 1, found, checked, reading, offers, pr, rule, cause }));
+  let card = '';
+  try { card = checkpoint.readCard(s.itemDir) || ''; } catch { card = ''; }
+  let issue = '';
+  try { const plan = checkpoint.readAdmit(s.itemDir); issue = (plan && plan.issue && plan.issue.body) || ''; } catch { issue = ''; }
+  return input({
+    question: asked.split('\n').slice(0, -1).join('\n'), card, issue,
+    failingOutput: kind === 'third-trip-back' ? desc.failingOutput : '',
+    ...(kind === 'no-ci-run' ? { found, checked } : {}),
+  });
+}
+
+// The notice on the settings issue for a rule number this engine does not run (accept.js' settingsNotice, which says a
+// failure once and returns null).
+function noticeFor(s, issue, handed) {
+  const text = noticeText({ repoName: repoOf(s), handed, runs: RULE });
+  return require('./accept').settingsNotice(s, issue, { standIn: 'deputy', text, handed, runs: RULE });
+}
+
+// Whether the deputy is called on this hold, checked in this order. -> { call: true, kind, allowed, shown, text, weights,
+// pick, model, failing } | { call: false, cause, handed?, runs?, notice?, limit? }. Nothing here starts a wait or a call.
+async function consider(s, cp, desc) {
+  const kind = kindOf(desc);
+  if (kind === null) return no('not-handed-over');
+  if (cp.deputyAnswered) return no('already-answered');
+  if (alreadyAsked(cp, desc.reason)) return no('already-asked');
+  let read = null;
+  try { read = require('./settings').readSettings(s.github, s.slug); } catch { read = null; }
+  if (!read || read.ok !== true) return no('settings-unread');
+  const on = read.values.deputy;
+  if (!on || on.on !== true) return no('off');
+  if (on.rule !== RULE) return no('older-rule', { handed: on.rule, runs: RULE, notice: noticeFor(s, read.issue, on.rule) });
+  const day = require('./deputy-day');
+  let weights = null;
+  try { weights = day.readWeights(s.dir).ok || null; } catch { weights = null; }
+  if (!weights) return no('no-weights');
+  // the hold's own repository's limit, against this machine's day across every repository (one events.jsonl)
+  const limit = read.values['deputy-points'];
+  try {
+    const { total } = day.pointsToday({ events: day.readEvents(s.dir), weights, today: dayOf(files.isoOf(s.ctx.now)) });
+    if (total >= limit) return no('over-limit', { limit });
+  } catch { return no('call-failed'); }
+  const made = callInput(s, cp, desc, kind);
+  if (made.shown[SHOWN[kind]].length === 0) return no('nothing-to-quote');
+  const [model, effort] = String(cp.models.read).split('/');
+  const picked = await require('./item-state').peekPick(s, model);
+  if (!picked.ok) return no('no-account');
+  const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3) : [];
+  return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing };
+}
+
+// A model's reading as the event and the checkpoint keep it: one line without a reference, this machine's paths named.
+const readingOf = (s, text) => (typeof text === 'string' ? s.scrub(files.collapse(holds.modelText(text), 400)) : null);
+
+function noAnswer(s, { outcome, cause, block = null, reading = null, points = null, failing = [], handed, runs, limit, notice }) {
+  const standIn = standInFor(cause);
+  return {
+    answered: false, outcome, cause, standIn, standInText: standInText(standIn, { repoName: repoOf(s), handed, runs, limit, cause }),
+    block, reading, points, failing, ...(notice ? { notice } : {}),
+  };
+}
+
+// The call this hold already had, as it was recorded: its tokens from the closed tally, once (a call a restart cut off has no
+// tally here: its tokens are on its `interrupted` event).
+function repeated(s, call) {
+  const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
+  return noAnswer(s, { outcome: call.step, cause: call.cause, block, reading: call.reading === undefined ? null : call.reading, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [] });
+}
+
+// The launch: tools none, the model and effort of cp.models.read, the picked account, nothing to read. -> the launcher's result,
+// or null when the copy, the instructions or the launch failed.
+async function launch(s, cp, c, name) {
+  try {
+    require('./step-start').ensureCopy(s, cp);
+    const brief = instructions();
+    if (brief === null) return null;
+    const env = c.pick ? require('./account-pick').launchEnvFor(s.deps.env || process.env, c.pick) : s.deps.env;
+    const opts = {
+      step: STEP, worker: s.proc.worker, input: `${brief.trimEnd()}\n\n${c.text}\n`, model: c.model.model, account: c.pick ? c.pick.account : s.account, name,
+      workingCopy: s.workDir, outDir: s.outDir, settingsDir: s.settingsDir, readPaths: [], testCommand: null, signal: s.signal,
+      ...(c.model.effort ? { effort: c.model.effort } : {}), ...(env ? { env } : {}), ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
+    };
+    return await (s.deps.launchWorker || require('./worker').launchWorker)(opts, s.deps.workerDeps);
+  } catch {
+    return null;
+  }
+}
+
+// The deputy on one hold, in a fixed order, each step recorded before the next starts. -> { answered: true, result } (the
+// carry's result; null: the phase goes on) | { answered: false, outcome, cause, standIn, standInText, block, reading, points,
+// failing, notice? } (the question is posted as usual, with these).
+async function run(s, cp, desc) {
+  const c = await consider(s, cp, desc);
+  if (!c.call) return c.cause === 'already-asked' ? repeated(s, cp.deputyCall) : noAnswer(s, { outcome: 'not-called', ...c });
+  const state = require('./item-state');
+  const { reason, where } = desc;
+  const ask = (cp.asked || 0) + 1;
+  const starts = (checkpoint.readCheckpoint(s.itemDir).starts || 0) + 1;
+  const name = `deputy-${s.number}-${starts}`;
+  const tally = `workers/${name}.tally.jsonl`;
+  const base = { ask, hold: reason, tally, failing: c.failing };
+  // the intent: a restart's sweep finds the process by the worker record, and resume() ends a call cut off here
+  state.put(s, { starts, deputyCall: { ...base, step: 'calling', standIn: null }, worker: { name, step: 'deputy.call', try: 1, tally }, ...state.running(s) });
+  const r = await launch(s, checkpoint.readCheckpoint(s.itemDir), c, name);
+  const block = s.trips.tallyBlock(tally, r ? undefined : { outcome: 'died', reason: 'launch-error' });
+  const text = r && r.outcome === 'ended' ? require('./review').replyText(r.outputFile) : null;
+  let verdict = { cause: 'call-failed', reading: null };
+  if (text !== null) {
+    const reply = decide(parseReply(text), c.kind);
+    if (reply.answer === 'pass') verdict = { cause: reply.cause || 'passed', reading: reply.reading === undefined ? null : reply.reading };
+    else if (!checkQuotes(reply.quotes, c.shown, SHOWN[c.kind]).ok) verdict = { cause: 'no-quote', reading: reply.why };
+    else verdict = { reply };
+  }
+  if (!verdict.reply) {
+    // a failed call records 0 points (its tokens are on the event's worker block); a pass the points of its call
+    const failed = verdict.cause === 'call-failed';
+    const points = failed || !block ? 0 : require('./deputy-day').blockPoints(block, c.weights);
+    const reading = failed ? null : readingOf(s, verdict.reading);
+    const standIn = standInFor(verdict.cause);
+    state.put(s, { deputyCall: { ...base, step: failed ? 'failed' : 'passed', standIn, cause: verdict.cause, points, reading }, worker: null, engine: null });
+    return noAnswer(s, { outcome: failed ? 'failed' : 'passed', cause: verdict.cause, block, reading, points, failing: c.failing });
+  }
+  const { reply } = verdict;
+  const points = block ? require('./deputy-day').blockPoints(block, c.weights) : 0;
+  const lines = commentText({ repoName: repoOf(s), number: s.number, station: where.station, title: holds.HOLDS[reason].title, answer: reply.answer, note: reply.note, why: reply.why });
+  const comment = `${s.scrub(holds.quiet(lines))}\n${markerLine(repoOf(s), s.number, ask, reason)}`;
+  const kept = { where: { station: where.station, step: where.step }, found: desc.found, checked: desc.checked, ...(desc.cause ? { cause: desc.cause } : {}), ...(desc.pr ? { pr: desc.pr } : {}) };
+  state.put(s, {
+    deputyCall: {
+      ...base, step: 'decided', standIn: null, answer: reply.answer, ...(typeof reply.note === 'string' ? { note: reply.note } : {}), ...(typeof reply.why === 'string' ? { why: reply.why } : {}),
+      quotes: reply.quotes, points, text: comment, desc: kept,
+    },
+    deputyAnswered: { ask, hold: reason, decision: reply.answer },
+    held: { reason, text: files.collapse(s.scrub(desc.found[0]), 400) },
+    question: { id: null, kind: reason, offers: holds.offersFor(reason, { atFacts: desc.atFacts, cause: desc.cause }), where: kept.where },
+    asked: ask, asking: null, worker: null, engine: null,
+  });
+  return { answered: true, result: await carryOn(s) };
+}
+
+// From `decided`: the comment found by its marker among the engine's own, or posted; then its id and `commented` in one put.
+// A post that fails is a fault of the setup at the hold's step: the next pass finds `decided` and posts again.
+function postAnswer(s, cp) {
+  const call = cp.deputyCall;
+  const marker = markerLine(repoOf(s), s.number, call.ask, call.hold);
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
+  let id = mine ? mine.id : null;
+  if (id === null) {
+    const posted = pulls.postComment(s.github, s.slug, s.number, call.text);
+    const { SetupFault } = require('./item-state');
+    if (!posted.ok) throw new SetupFault(`the deputy's answer could not be posted: ${posted.detail}`, cp.question.where);
+    if (!Number.isInteger(posted.id)) throw new SetupFault("the deputy's answer could not be posted: GitHub reported no comment id", cp.question.where);
+    id = posted.id;
+  }
+  require('./item-state').put(s, { question: { ...cp.question, id }, deputyCall: { ...call, step: 'commented' } });
+}
+
+// The answer carried out from the checkpoint (never read back from the comment), by the moves a maintainer's answer takes, with
+// the deputy's event. A run-again the engine refuses (the branch moved, main conflicts) is replied to and goes to the maintainer.
+async function carryOn(s) {
+  let cp = checkpoint.readCheckpoint(s.itemDir);
+  if (cp.deputyCall.step === 'decided') {
+    postAnswer(s, cp);
+    cp = checkpoint.readCheckpoint(s.itemDir);
+  }
+  const call = cp.deputyCall;
+  const { id, where } = cp.question;
+  const event = eventFor(s, cp);
+  if (call.answer === 'change') {
+    return answers.changeTrip(s, cp, { id, note: [{ read: NOTE_HEADING, text: call.note }], where, tripBack: s.trips.tripBack, materialOf: s.trips.materialOf, event });
+  }
+  let refused = false;
+  const reply = answers.replier(s, pulls.comments(s.github, s.slug, s.number), answers.engineOf(s.github, s.slug), where);
+  const refuse = (text) => { refused = true; reply(`c${id}`, text); };
+  const out = await answers.carryRunAgain(s, cp, { id, self: id, where, replied: () => {}, refuse, event });
+  if (!refused) return out;
+  // the intent first: the usual question about to be posted; deputyAnswered stays, the deputy has answered once
+  const now = checkpoint.readCheckpoint(s.itemDir);
+  require('./item-state').put(s, {
+    deputyCall: { ...now.deputyCall, step: 'refused', standIn: 'error', cause: 'carry-refused', reading: null },
+    asking: { ask: (now.asked || 0) + 1, reason: call.hold },
+  });
+  return askRefused(s);
+}
+
+// The usual question after a refused run-again, with its offered answers and the call's tokens on its held event (no decided
+// event was written). holds.ask finds a question already posted by its marker, so it is posted once.
+function askRefused(s) {
+  const cp = checkpoint.readCheckpoint(s.itemDir);
+  const call = cp.deputyCall;
+  const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
+  const desc = { reason: call.hold, ...call.desc, standIn: 'error', standInText: standInText('error', { cause: 'carry-refused' }) };
+  const deputy = { rule: RULE, outcome: 'refused', cause: 'carry-refused', reading: null, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [] };
+  return require('./item-state').postHold(s, desc, { deputy, worker: block, posted: true });
+}
+
+// A call a restart cut off: its process killed and swept as a worker's is, one `interrupted` event at deputy · call with its
+// tally's tokens, and the call failed (no tally kept: its tokens are on that event). The phase then raises the hold again, and
+// `already-asked` posts the question. A live engine's call is left to resumePrelude's own check.
+async function resumeCall(s, cp) {
+  if (require('./resume').isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive }) !== true) return null;
+  const held = await s.trips.accountFor(s, cp, CALL, { all: true });
+  if (held) return held;
+  const { tally, ...call } = cp.deputyCall;
+  const block = typeof tally === 'string' ? s.trips.tallyBlock(tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
+  const state = require('./item-state');
+  state.mv(s, { deputyCall: { ...call, step: 'failed', standIn: 'error', cause: 'call-failed', points: 0, reading: null }, worker: null, engine: null },
+    { kind: 'interrupted', ...CALL, try: 1, reason: 'engine-restart', ...(block ? { worker: block } : {}) });
+  s.say(`${state.stepColumn(CALL)}the engine was stopped here; the call is counted as failed and the question goes to you`);
+  return null;
+}
+
+// An answer recorded and not yet carried out (its hold still set), or a refused run-again whose question is not yet moved.
+function unfinished(cp) {
+  const call = cp && cp.deputyCall;
+  if (!call) return false;
+  return ((call.step === 'decided' || call.step === 'commented') && Boolean(cp.held)) || (call.step === 'refused' && Boolean(cp.asking));
+}
+
+// The deputy's fixed order gone on with from its recorded step. -> null (go on) | a result. runItem asks it for a call at
+// `calling` in resumePrelude, before anything else of a resumed item, and for an unfinished answer in drive, after the pause
+// and the grant were asked; a paused engine (a caller's seam, as answers.carry reads it) carries nothing out.
+async function resume(s, cp) {
+  const call = cp && cp.deputyCall;
+  if (!call) return null;
+  if (call.step === 'calling') return resumeCall(s, cp);
+  if (!unfinished(cp) || s.ctx.paused === true) return null;
+  return call.step === 'refused' ? askRefused(s) : carryOn(s);
 }
 
 // The instructions the call is given (plugin/engine/deputy.md, outside briefs/ so the scoring stamp does not hash it), or null.
@@ -231,4 +497,5 @@ const instructions = () => files.readText(INSTRUCTIONS);
 module.exports = {
   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, STAND_IN_TEXT, ERROR_WORDS, NOTE_HEADING,
   kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions,
+  consider, run, resume, unfinished,
 };

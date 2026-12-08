@@ -225,6 +225,22 @@ async function pickGate(s, where, model) {
   return { gate: await waitSetup(s, `the account for this step could not be picked: ${got.fault}`, where), pick: null };
 }
 
+// The account a deputy call would run on (#6815), asked as pickGate asks it but read only: no wait is started, ended or
+// written. -> { ok: true, pick: { account, configDir } | null } | { ok: false } (no account has room, a picker fault, or the
+// allowance would wait).
+async function peekPick(s, model) {
+  const { picker } = s.deps;
+  try {
+    if (picker) {
+      const got = await askPicker(picker, model);
+      return got.account !== undefined ? { ok: true, pick: { account: got.account, configDir: got.configDir } } : { ok: false };
+    }
+    return allowanceWait({ dir: s.dir, now: s.ctx.now, account: s.who }) ? { ok: false } : { ok: true, pick: null };
+  } catch {
+    return { ok: false };
+  }
+}
+
 // ---- holds and faults ----
 
 // The event's text: the question, cut at a whole line when it is longer than this.
@@ -253,14 +269,37 @@ function printLine(s, line) {
   const shown = printable(line);
   s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
 }
+// The deputy (#6815) is asked first, after `asking` is written and before the question is posted: an answer it carries out
+// returns the carry's result (null: the phase goes on); otherwise the question is posted as usual, its stand-in the deputy's
+// and its held event carrying the `deputy` object (and, after a call, the call's worker block).
 async function hold(s, desc) {
-  const { reason, where = IMPLEMENT, found, extra = {} } = desc;
+  const { reason, where = IMPLEMENT } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const cp = checkpoint.readCheckpoint(s.itemDir);
   put(s, { asking: { ask: ((cp && cp.asked) || 0) + 1, reason } });
+  const deputy = require('./deputy');
+  let got;
+  try { got = await deputy.run(s, checkpoint.readCheckpoint(s.itemDir), { ...desc, where }); } catch (err) {
+    // as below: a hold that throws leaves no engine behind, except a deputy call under way, which resume() ends
+    try { const now = checkpoint.readCheckpoint(s.itemDir); if (!(now.deputyCall && now.deputyCall.step === 'calling')) put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+    throw err;
+  }
+  if (got.answered) return got.result;
+  const called = got.outcome !== 'not-called';
+  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText }, {
+    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing },
+    worker: got.block, notice: got.notice || null, posted: called,
+  });
+}
+
+// The question posted and the hold's move. `deputy`, `worker` and `notice` go on the held event; `posted` marks the deputy's
+// call as followed by its question (deputyCall.posted), so a later hold calls again.
+function postHold(s, desc, { deputy = null, worker = null, notice = null, posted = false } = {}) {
+  const { reason, where, found, extra = {} } = desc;
+  const cp = checkpoint.readCheckpoint(s.itemDir);
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
   let asked;
-  try { asked = holds.ask(s, cp, { ...desc, where }); } catch (err) {
+  try { asked = holds.ask(s, cp, desc); } catch (err) {
     try { put(s, { engine: null }); } catch { /* the put failure must not mask the error that matters */ }
     throw err;
   }
@@ -270,8 +309,9 @@ async function hold(s, desc) {
   }
   const one = collapse(s.scrub(found[0]), 400);
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null },
-    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question });
+  const call = posted && cp.deputyCall ? { deputyCall: { ...cp.deputyCall, posted: true } } : {};
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call },
+    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}) });
   s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
   const lines = asked.text.split('\n');
@@ -307,6 +347,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 
 module.exports = {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, pickGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
+  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, pickGate, peekPick, hold, postHold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
   pathScrubber,
 };

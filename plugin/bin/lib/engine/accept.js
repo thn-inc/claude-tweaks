@@ -287,10 +287,11 @@ function decideStandIn(s, cp, n) {
 // The notice on the settings issue when the maintainer handed over another rule number: found by its marker among the engine's
 // own comments, else posted (it passes holds.quiet before its marker line and s.scrub, as every posted text does). The `held`
 // event carries it when this pass posted it, or found it and no event of this machine names its comment yet. A notice that
-// cannot be made is said once and never stops the question.
-function noticeOnSettings(s, issue, handed, runs, rule) {
+// cannot be made is said once and never stops the question. `text` is the stand-in's notice, its marker its last line; the
+// deputy (#6815) posts its own through here with `standIn: 'deputy'`.
+function settingsNotice(s, issue, { standIn, text, handed, runs }) {
   if (!Number.isInteger(issue)) return null;
-  const lines = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs, rule }).split('\n');
+  const lines = text.split('\n');
   const marker = lines.pop();
   let found;
   let named = false;
@@ -302,11 +303,17 @@ function noticeOnSettings(s, issue, handed, runs, rule) {
     s.say(s.scrub(`the notice on the settings issue could not be looked for: ${e && e.message ? e.message : String(e)}`));
     return null;
   }
-  if (found) return named ? null : { standIn: 'clean-accepts', handed, runs, comment: found.id };
+  if (found) return named ? null : { standIn, handed, runs, comment: found.id };
   const posted = pulls.postComment(s.github, s.slug, issue, s.scrub(`${holds.quiet(lines.join('\n'))}\n${marker}`));
   if (!posted.ok) { s.say(s.scrub(`the notice on the settings issue could not be posted: ${posted.detail}`)); return null; }
   if (!Number.isInteger(posted.id)) { s.say('the notice on the settings issue could not be posted: GitHub reported no comment id'); return null; }
-  return { standIn: 'clean-accepts', handed, runs, comment: posted.id };
+  return { standIn, handed, runs, comment: posted.id };
+}
+
+// "Clean accepts"' notice.
+function noticeOnSettings(s, issue, handed, runs, rule) {
+  const text = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs, rule });
+  return settingsNotice(s, issue, { standIn: 'clean-accepts', text, handed, runs });
 }
 
 // A decision recorded as `older-rule` whose question was not moved yet (a kill between the put and the move): the notice is looked
@@ -755,5 +762,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict, settingsNotice,
 };

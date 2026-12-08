@@ -79,6 +79,7 @@ const { launchEnvFor } = require('./account-pick');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
+const deputy = require('./deputy');
 
 const { collapse, faultText, engineVersion } = require('./files');
 const findings = require('./findings');
@@ -119,8 +120,11 @@ function materialOf(s, cp) {
 async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
+    // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
+    let failingOutput = '';
+    try { const m = material()['failing-output']; failingOutput = typeof m === 'string' ? m : ''; } catch { failingOutput = ''; }
     return hold(s, {
-      reason: 'third-trip-back', where, cause: reason, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      reason: 'third-trip-back', where, cause: reason, failingOutput, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
       checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
     });
   }
@@ -201,8 +205,9 @@ async function admitPath(s) {
   // is written, so a failed read leaves nothing behind.
   const comments = pulls.comments(s.github, s.slug, s.number);
   const isMine = pulls.engineMatcher(s.github, s.slug);
-  const asked = highestAsk(comments, isMine, s.slug.split('/')[1], s.number);
-  const answeredBefore = deputyAnswered(comments, isMine, s.slug.split('/')[1], s.number);
+  const repoName = s.slug.split('/')[1];
+  const asked = highestAsk(comments, isMine, repoName, s.number);
+  const answeredBefore = deputyAnswered(comments, isMine, repoName, s.number);
   endWaits(s, 'repo', MACHINE, 'item');
   const { plan } = a;
   const run = workspace.nextRun(s.github.listBranches(s.slug, `item/${s.number}-`), s.number);
@@ -851,7 +856,11 @@ async function recoverRestart(s, cp) {
 }
 
 async function resumePrelude(s) {
-  const { checkpoint: cp } = checkpoint.replayPending({ dir: s.dir, itemDir: s.itemDir, now: s.ctx.now, account: s.account });
+  const { checkpoint: replayed } = checkpoint.replayPending({ dir: s.dir, itemDir: s.itemDir, now: s.ctx.now, account: s.account });
+  // a deputy call a restart cut off is ended first (#6815), before the item's hold is read and before recoverRestart
+  const resumed = replayed.deputyCall && replayed.deputyCall.step === 'calling' ? await deputy.resume(s, replayed) : null;
+  if (resumed) return resumed;
+  const cp = checkpoint.readCheckpoint(s.itemDir);
   if (cp.held || cp.reviewed || !cp.engine) return null;
   const kind = isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive });
   if (kind === 'live') return faulted(s, 'engine-running', `${s.where}: another engine process (pid ${cp.engine.pid}) is working on it; nothing was changed`);
@@ -869,6 +878,13 @@ async function drive(s) {
     // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
+    // the deputy's answer a kill cut off before it was carried out, or its refused question not yet posted (#6815): gone on
+    // with from the recorded step, after the pause and the grant were asked, as a maintainer's answer is carried after them
+    if (deputy.unfinished(cp)) {
+      const out = await deputy.resume(s, cp);
+      if (out) return { ...out, taken: true };
+      continue;
+    }
     // a question posted by a hold whose move a kill cut off, and no hold now: withdrawn in one line
     if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
     // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held;
@@ -974,8 +990,9 @@ async function runItem({ ctx, deps, signal }) {
     if (deps.print) deps.print(text);
     return { end: 'faulted', reason: 'item', text, taken: true };
   }
-  // what a carry outside this file needs of it: the trip back, the material, and a closed tally's block (deputy.eventFor)
-  s.trips = { tripBack, materialOf, tallyBlock: (tally) => closedTallyBlock(s, tally) };
+  // what a carry outside this file needs of it (deputy.js never requires this file): the trip back, the material, the sweep
+  // before a launch, and a tally's block, read when closed, or closed with `end` first (a call a restart cut off)
+  s.trips = { tripBack, materialOf, accountFor, tallyBlock: (tally, end) => (end ? tallyBlock(s, tally, end) : closedTallyBlock(s, tally)) };
   try {
     const waiting = credentialHold(s);
     if (waiting) return waiting;

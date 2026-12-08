@@ -2337,3 +2337,27 @@ test('the skip condition is exactly a sandbox-exec run refused for being inside 
     assert.throws(() => classifyProbe(bad), /unexpected way/, JSON.stringify(bad));
   }
 });
+
+// The deputy's call (#6815): tools [] start a CLI handed no tool and allowed none, its reads still kept to the working copy.
+const DEPUTY_STEP = require(path.join(LIB, 'engine', 'deputy')).STEP;
+function assertNoTools(r) {
+  const { args, settings } = r.spawns[0];
+  assert.strictEqual(args[args.indexOf('--tools') + 1], '');
+  const s = JSON.parse(settings);
+  assert.deepStrictEqual(s.permissions.allow, []);
+  assert.ok(s.permissions.deny.includes('Edit') && s.permissions.deny.includes('Write'));
+  assert.strictEqual(s.permissions.blockReadsOutsideWorkingDirectories, true);
+  assert.deepStrictEqual(s.sandbox.filesystem.allowRead, []);
+}
+
+test('launchWorker with tools [] passes --tools with an empty list and an empty allow list', POSIX, async () => {
+  const r = await launched({ options: { step: DEPUTY_STEP, testCommand: null } });
+  assertNoTools(r);
+  r.exit(0);
+  await r.done;
+  // the control: the same check on a launch with a tool fails, so it can tell the two apart
+  const control = await launched({ options: { step: { ...DEPUTY_STEP, tools: ['Read'] }, testCommand: null } });
+  assert.throws(() => assertNoTools(control));
+  control.exit(0);
+  await control.done;
+});

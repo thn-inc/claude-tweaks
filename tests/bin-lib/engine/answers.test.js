@@ -627,14 +627,6 @@ async function deputyHeld(t) {
   checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: call, deputyAnswered: { ask: cp.asked, hold: 'ceiling', decision: 'change' }, question: { ...cp.question, id } }), w.ctx().now);
   return w;
 }
-// The deputy's change carried out through changeTrip with its own event, as its carry will be: behind beforeStep, on the held item.
-const carryDeputy = (seen) => async (s, cp) => {
-  if (!cp.held || !cp.deputyCall) return null;
-  const event = deputy.eventFor(s, cp);
-  seen.push(event);
-  await answers.changeTrip(s, cp, { note: [{ read: deputy.NOTE_HEADING, text: cp.deputyCall.note }], where: cp.question.where, tripBack: s.trips.tripBack, materialOf: s.trips.materialOf, id: cp.question.id, event });
-  return { end: 'carried' };
-};
 // An event as written holds what was built, and the fields the log adds (time, key, repository, item).
 const holdsEvent = (written, built) => { for (const [k, v] of Object.entries(built)) assert.deepStrictEqual(written[k], v, k); };
 
@@ -652,9 +644,9 @@ test('carryChange through changeTrip with the default event is unchanged', async
   assert.deepStrictEqual(replies(w), ['Carried out: /answer change.']);
 });
 
+// The deputy's commented change is carried out by the real path: deputy.resume, before anything else of the resumed item.
 test('AC12.3: a kill between tripBack and the decided move writes one decided by deputy and no decided by maintainer', async (t) => {
   const w = await deputyHeld(t);
-  const seen = [];
   let dead = false;
   // the kill seam: once tripBack's sent-back move is whole, the next read of ctx.now is changeTrip's decided move (state.mv,
   // its event's time), so a throw there is a kill between the two moves
@@ -662,7 +654,7 @@ test('AC12.3: a kill between tripBack and the decided move writes one decided by
     if (!dead && kinds(w, 'sent-back').length === 1 && kinds(w, 'decided').length === 0 && !w.cp().pending) { dead = true; throw new Error('killed here'); }
     return new Date(w.now);
   };
-  await go(w, { ctx: { now }, deps: { beforeStep: carryDeputy(seen) } });
+  await go(w, { ctx: { now }, deps: { beforeStep: toBuild } });
   assert.ok(dead, 'killed after the trip back');
   assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'sent-back').length, w.cp().held], [0, 1, null]);
   const r = await go(w, { deps: { beforeStep: toBuild } });
@@ -670,8 +662,6 @@ test('AC12.3: a kill between tripBack and the decided move writes one decided by
   assert.strictEqual(kinds(w, 'decided').length, 1);
   assert.deepStrictEqual(kinds(w, 'decided').filter((e) => e.by === 'maintainer'), []);
   const [decided] = deputyDecideds(w);
-  // the event the restart rebuilt from the checkpoint is the one the carry would have written
-  holdsEvent(decided, seen[0]);
   holdsEvent(decided, { decision: 'change', by: 'deputy', hold: 'ceiling', rule: deputy.RULE, comment: w.cp().lastAnswer, note: DEPUTY_NOTE, why: DEPUTY_WHY, quoted: 1, points: 0.01, failing: [] });
   assert.deepStrictEqual(decided.worker.tokens, { input: 900, output: 40, cacheWrite: 0, cacheRead: 0 });
   assert.deepStrictEqual([w.cp().question, w.cp().pickup], [null, null]);
@@ -679,11 +669,10 @@ test('AC12.3: a kill between tripBack and the decided move writes one decided by
 
 test('AC12.4: after the carry move no second decided or sent-back event is written', async (t) => {
   const w = await deputyHeld(t);
-  const seen = [];
-  assert.strictEqual((await go(w, { deps: { beforeStep: carryDeputy(seen) } })).end, 'carried');
+  assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
   const counts = () => [kinds(w, 'decided').length, kinds(w, 'sent-back').length];
   assert.deepStrictEqual(counts(), [1, 1]);
-  holdsEvent(deputyDecideds(w)[0], seen[0]);
+  holdsEvent(deputyDecideds(w)[0], { decision: 'change', by: 'deputy', hold: 'ceiling', note: DEPUTY_NOTE, why: DEPUTY_WHY });
   // the deputy's note reaches the next Build worker as material, under its own heading; no pickup is written
   assert.deepStrictEqual(checkpoint.readMaterial(w.itemDir).note, [{ read: deputy.NOTE_HEADING, text: DEPUTY_NOTE }]);
   assert.deepStrictEqual([w.cp().question, w.cp().held, w.cp().pickup, w.cp().roundTrips], [null, null, null, 0]);
@@ -742,7 +731,9 @@ test('carry and answerWaits read no answer for a question whose id is null', asy
   checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: call, question: { ...cp.question, id: null } }), w.ctx().now);
   const pending = w.cp();
   assert.strictEqual(answers.answerWaits(w.github, SLUG, 7, pending), false);
-  const r = await go(w);
+  // a run resumes a decided call (deputy.resume) before drive could carry it, so carry's own guard is asked directly here
+  const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+  const r = await answers.carry(makeState({ ctx: w.ctx(), deps: w.deps() }), pending, { tripBack: () => assert.fail('no trip back'), materialOf: () => ({}) });
   assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
   assert.deepStrictEqual([replies(w), kinds(w, 'decided'), w.cp().lastAnswer, w.cp().question.id], [[], [], pending.lastAnswer, null]);
   assert.strictEqual(w.pulls.get(50).state, 'open');

@@ -56,12 +56,15 @@ const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atL
     && ((v.handed === undefined && v.runs === undefined) || v.why === 'older-rule'));
 const STEPS_DEPUTY = ['calling', 'passed', 'failed', 'decided', 'commented', 'refused'];
 const isHeld = (v) => HELD_REASONS.includes(v);
+// The hold's question as the deputy keeps it from `decided` on, so a refused run-again posts it after a restart.
+const isCallDesc = (v) => isObject(v) && isObject(v.where) && isStr(v.where.station) && isStr(v.where.step) && Array.isArray(v.found) && v.found.length > 0 && v.found.every(isStr)
+  && isStr(v.checked) && optional(isStr, v.cause) && optional(isObject, v.pr);
 const isDeputyCall = (v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && STEPS_DEPUTY.includes(v.step)
   && (v.standIn === null || STAND_IN_REASONS.includes(v.standIn))
   && optional(isStr, v.cause) && optional((a) => a === 'run-again' || a === 'change', v.answer) && optional(isStr, v.note) && optional(isStr, v.why)
   && optional((q) => Array.isArray(q) && q.every(isStr), v.quotes) && optional((p) => typeof p === 'number' && Number.isFinite(p), v.points)
   && optional(orNull(isStr), v.reading) && optional(isStr, v.tally) && optional((f) => Array.isArray(f) && f.length <= 3 && f.every(isStr), v.failing)
-  && optional(isStr, v.text) && optional((p) => p === true, v.posted);
+  && optional(isStr, v.text) && optional((p) => p === true, v.posted) && optional(isCallDesc, v.desc);
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -103,7 +106,7 @@ const ADDITIVE = Object.freeze({
   changedAfterMerge: [isCount, 'a non-negative integer'],
   afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
   standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, markText?, comment?} with rule, count and comment of 1 or more and markText a string, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
-  deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings and posted true'],
+  deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?, desc?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings, posted true and desc {where, found, checked, cause?, pr?}'],
   deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });

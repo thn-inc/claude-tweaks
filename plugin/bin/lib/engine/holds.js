@@ -59,12 +59,14 @@ const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoNa
 // engine's own question, accept, withdrawn and deputy markers already hold; `isMine` is the engine matcher.
 function highestAsk(comments, isMine, repoName, number) {
   const escaped = String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn|deputy) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
+  const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
+  // the deputy's marker by its own reader, so its grammar lives in deputy.js alone (required here: deputy.js requires this file)
+  const deputyRe = require('./deputy').markerPattern(repoName, number);
   let highest = 0;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
     for (const line of String(c.body).split(/\r?\n/)) {
-      const m = re.exec(line);
+      const m = re.exec(line) || deputyRe.exec(line);
       if (m) highest = Math.max(highest, Number(m[1]));
     }
   }
@@ -120,10 +122,11 @@ const effectFor = (pr, station) => (w) => {
 // `question.rule` both come from this one value (AC6).
 const ruleOf = (reason, rule, cause = null) => (rule === undefined ? ruleFor(reason, cause) : rule);
 
-// The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path.
-function holdBlock({ rule, offers, pr, mark, station }) {
+// The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path. `standIn` and
+// `standInText`, when given (the deputy's, #6815), stand in place of the held verdict's.
+function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
   return question.block({
-    rule, rows: question.answerRows(offers, effectFor(pr, station)), mark, ...question.heldVerdict(), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
+    rule, rows: question.answerRows(offers, effectFor(pr, station)), mark, ...question.heldVerdict(), ...(standIn ? { standIn, standInText } : {}), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
   });
 }
 
@@ -151,7 +154,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null } = desc;
+  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -159,7 +162,7 @@ function ask(s, cp, desc) {
   const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
-  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station });
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
   const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, cause, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
