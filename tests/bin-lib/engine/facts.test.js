@@ -37,8 +37,7 @@ test('AC1.1: granted to merge passes for an admin who put auto:merge on, on or a
   assert.deepEqual(r, { ok: true, detail: "auto:merge on the issue, put on by an account with admin rights on 2026-12-15, on or after the card's merge-grants-from" });
 });
 
-test('AC1.1: granted to merge fails without the label', () => {
-  assert.deepEqual(facts.grant(G({ labels: ['x'] })), { ok: false, detail: 'no auto:merge on the issue' });
+test('AC1.1: granted to merge fails with no label change at all', () => {
   assert.deepEqual(facts.grant(G({ events: [] })), { ok: false, detail: 'no auto:merge on the issue' });
 });
 
@@ -101,6 +100,46 @@ test('the deciding grant is the latest by time, whatever order the events come i
   assert.equal(facts.grant(G({ events: [{ ...unlabeled(t), id: 8 }, { ...labeled(t), id: 9 }] })).ok, true);
 });
 
+test('AC8.1: an admin put auto:merge on and a non-admin took it off: it passes, and says the take-out was not counted', () => {
+  // the issue no longer carries the label once it was taken off, so no label list is passed
+  const r = facts.grant(G({ labels: [], events: [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('dev'))], permissionOf: perms({ boss: 'admin', dev: 'write' }) }));
+  assert.deepEqual(r, { ok: true, detail: "auto:merge on the issue, put on by an account with admin rights on 2026-12-15, on or after the card's merge-grants-from; taken off since by an account without admin rights, not counted" });
+});
+
+test('AC8.2: an admin took auto:merge off last: it fails', () => {
+  const events = [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('boss2'))];
+  assert.deepEqual(facts.grant(G({ events, permissionOf: perms({ boss: 'admin', boss2: 'admin' }) })), { ok: false, detail: 'auto:merge was taken off by an account with admin rights' });
+});
+
+test('AC8.3: a non-admin put auto:merge on with no admin change: it fails with the account text', () => {
+  assert.deepEqual(facts.grant(G({ events: [labeled('2026-12-15T09:00:00Z', user('dev'))], permissionOf: perms({ dev: 'write' }) })), { ok: false, detail: 'auto:merge was put on by an account without admin rights' });
+});
+
+test('AC8.4 AC8.5: no change fails with the label text, an unreadable permission with its own', () => {
+  assert.deepEqual(facts.grant(G({ events: [] })), { ok: false, detail: 'no auto:merge on the issue' });
+  assert.deepEqual(facts.grant(G({ events: [unlabeled('2026-12-15T09:00:00Z', user('dev'))], permissionOf: perms({ dev: 'write' }) })), { ok: false, detail: 'no auto:merge on the issue' });
+  assert.deepEqual(facts.grant(G({ permissionOf: perms({}) })), { ok: false, detail: "the labeler's permission could not be read" });
+});
+
+test('an admin put auto:merge on and a login whose permission reads null took it off: it fails, the permission could not be read', () => {
+  const events = [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('ghost'))];
+  assert.deepEqual(facts.grant(G({ labels: [], events, permissionOf: perms({ boss: 'admin' }) })), { ok: false, detail: "the labeler's permission could not be read" });
+});
+
+test('a permissionOf that throws a defect is not read as an unreadable permission', () => {
+  assert.throws(() => facts.grant(G({ permissionOf: () => { throw new TypeError('defect'); } })), TypeError);
+});
+
+test('AC8.2: an admin take-out whose time is unreadable still counts as the last change', () => {
+  assert.deepEqual(facts.grant(G({ events: [unlabeled(null)] })), { ok: false, detail: 'auto:merge was taken off by an account with admin rights' });
+});
+
+test('AC8.6: the merge-grants-from date reads the counted put-on, not a later change that was not counted', () => {
+  const events = [labeled('2026-12-14T09:00:00Z'), labeled('2026-12-16T09:00:00Z', user('dev'))];
+  const r = facts.grant(G({ events, permissionOf: perms({ boss: 'admin', dev: 'write' }) }));
+  assert.deepEqual(r, { ok: false, detail: "auto:merge was put on 2026-12-14, before the card's merge-grants-from 2026-12-15" });
+});
+
 test('AC1.1: CI green passes for a completed run of this commit with the named job green', () => {
   assert.deepEqual(facts.ciGreen(C()), { ok: true, detail: 'run 99, job test, on this commit' });
 });
@@ -144,7 +183,29 @@ test('AC1.1: no conflict fails for a conflict, and says unknown when GitHub has 
 
 test('AC1.1: no guarded file passes when nothing matches the card', () => {
   const r = facts.noGuarded({ files: [F('src/a.js'), F('src/b.js')], guarded: ['.github/**'], allowed: null });
-  assert.deepEqual(r, { ok: true, detail: '2 files, none match the project card on the default branch' });
+  assert.deepEqual(r, { ok: true, detail: '2 files, none match the project card on the default branch, or the engine\'s own guarded files' });
+});
+
+test('AC5.1: the pass detail names the card sha and the engine\'s own guarded files', () => {
+  assert.equal(facts.noGuarded({ files: [F('src/a.js')], guarded: [], sha7: 'abc1234' }).detail, '1 file, none match the project card on the default branch, abc1234, or the engine\'s own guarded files');
+});
+
+test('AC1.1: ENGINE_GUARDED is the engine\'s four globs, and guardedGlobs adds them to an empty card list', () => {
+  const four = ['.claude-tweaks/project-card.yml', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/**', 'plugin/engine/**'];
+  assert.deepEqual(facts.ENGINE_GUARDED, four);
+  assert.ok(Object.isFrozen(facts.ENGINE_GUARDED));
+  assert.deepEqual(facts.guardedGlobs({ guarded: [] }), four);
+  assert.deepEqual(facts.guardedGlobs({}), four);
+  assert.deepEqual(facts.guardedGlobs({ guarded: 'docs/**' }), four);
+});
+
+test('AC1.2: guardedGlobs lists the card\'s globs first and each glob once', () => {
+  assert.deepEqual(facts.guardedGlobs({ guarded: ['docs/**', 'plugin/engine/**'] }), ['docs/**', 'plugin/engine/**', '.claude-tweaks/project-card.yml', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/**']);
+});
+
+test('check: the guarded fact reads the engine\'s own list under a card that guards nothing', () => {
+  const rows = facts.check(inputs({ card: { guarded: [], screens: [] }, files: [F('plugin/bin/lib/engine/facts.js')] }));
+  assert.deepEqual(rows[3], { name: 'no guarded file', ok: false, detail: '1 guarded file: `plugin/bin/lib/engine/facts.js`' });
 });
 
 test('AC1.1: no guarded file fails naming the guarded paths', () => {
@@ -166,6 +227,14 @@ test('a guarded file answered with merge is not asked again unless the guarded p
   // an answer for another reason, or without a hash, does not allow it
   assert.equal(facts.noGuarded({ files: before, guarded, allowed: { reasons: ['screen-path'], hashes: allowed.hashes } }).ok, false);
   assert.equal(facts.noGuarded({ files: before, guarded, allowed: { reasons: ['guarded-file'], hashes: {} } }).ok, false);
+});
+
+test('AC3.2: an answer covers the engine\'s own list, and a later change to the same file is asked again', () => {
+  const guarded = facts.guardedGlobs({ guarded: [] });
+  const before = [F('plugin/engine/process.json', 'one')];
+  const allowed = { reasons: ['guarded-file'], hashes: { 'guarded-file': facts.partHash(before, guarded) } };
+  assert.deepEqual(facts.noGuarded({ files: before, guarded, allowed }), { ok: true, detail: 'allowed by your answer' });
+  assert.equal(facts.noGuarded({ files: [F('plugin/engine/process.json', 'two')], guarded, allowed }).ok, false);
 });
 
 test('AC1.1: no screen path passes when nothing matches the card', () => {
@@ -226,10 +295,10 @@ function inputs(over = {}) {
 
 test('the guarded and screen pass texts carry the card sha when check is given one', () => {
   const rows = facts.check(inputs({ card: { guarded: ['.github/**'], screens: ['ui/**'], sha7: 'abc1234' } }));
-  assert.equal(rows[3].detail, '1 file, none match the project card on the default branch, abc1234');
+  assert.equal(rows[3].detail, '1 file, none match the project card on the default branch, abc1234, or the engine\'s own guarded files');
   assert.equal(rows[4].detail, '1 file, none match the project card on the default branch, abc1234');
   const none = facts.check(inputs({ card: { guarded: [], screens: [], sha7: null } }));
-  assert.equal(none[3].detail, '1 file, none match the project card on the default branch');
+  assert.equal(none[3].detail, '1 file, none match the project card on the default branch, or the engine\'s own guarded files');
 });
 
 test('check lists the six facts in order', () => {
@@ -242,9 +311,9 @@ test('check lists the six facts in order', () => {
 });
 
 test('check: a grant fact answered with no-merge-grant passes, and only that fact', () => {
-  const none = inputs({ grant: G({ labels: [] }), allowed: { reasons: ['no-merge-grant'], hashes: {} } });
+  const none = inputs({ grant: G({ events: [] }), allowed: { reasons: ['no-merge-grant'], hashes: {} } });
   const rows = facts.check(none);
   assert.deepEqual(rows[0], { name: 'granted to merge', ok: true, detail: 'allowed by your answer' });
-  assert.equal(facts.check(inputs({ grant: G({ labels: [] }) }))[0].ok, false);
+  assert.equal(facts.check(inputs({ grant: G({ events: [] }) }))[0].ok, false);
   assert.equal(facts.check({ ...none, ci: C({ headSha: 'zzz' }) })[1].ok, false);
 });

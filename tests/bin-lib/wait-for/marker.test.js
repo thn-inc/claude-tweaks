@@ -157,6 +157,16 @@ test('valid open and close waits lines round trip through appendWait', (t) => {
   assert.deepEqual(readWaits('s1', { tmpDir }), [{ ...open, index: 0 }, { ...close, index: 1 }]);
 });
 
+test('a first-read waits line round trips; one with a non-integer at or no window is skipped', (t) => {
+  const tmpDir = tmp(t);
+  const first = { kind: 'first-read', window: 'ci:pr:7:1', at: 1700000000 };
+  assert.equal(appendWait('s1', first, { tmpDir }), true);
+  appendWait('s1', { kind: 'first-read', window: 'ci:pr:7:1', at: 1.5 }, { tmpDir });
+  appendWait('s1', { kind: 'first-read', window: 'ci:pr:7:1', at: '1700000000' }, { tmpDir });
+  appendWait('s1', { kind: 'first-read', at: 1700000000 }, { tmpDir });
+  assert.deepEqual(readWaits('s1', { tmpDir }), [{ ...first, index: 0 }]);
+});
+
 test('isFinalStop is true only for an unblocked stop with nothing pending', () => {
   assert.equal(isFinalStop({ blocked: false, pending: 0 }), true);
   assert.equal(isFinalStop({ blocked: true, pending: 0 }), false);

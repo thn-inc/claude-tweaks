@@ -140,7 +140,7 @@ An empty `{}` means nothing to sweep — skip straight to Step 1. Otherwise, for
 
 1. Fetch its current state fresh and store it for bullet 3 to read:
    ```bash
-   gh issue view {number} --json state,closedAt,labels > "$ST_BACKLOG_GRANT_FRESH_STATE"
+   node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {number} --json state,closedAt,labels --fresh > "$ST_BACKLOG_GRANT_FRESH_STATE"
    ```
 2. Fetch the integration-branch git log via `_shared/trust-table.md`'s Fetch section (its own
    session-scoped cache applies here as it does for every other consumer of that section) and
@@ -171,7 +171,7 @@ An empty `{}` means nothing to sweep — skip straight to Step 1. Otherwise, for
      const { classifyWatchedRecord } = require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/merge-lane-breaker.js');
      const { parseGitLog } = require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/trust.js');
      const watched = require('$ST_BACKLOG_GRANT_WATCHED');
-     const fresh = require('$ST_BACKLOG_GRANT_FRESH_STATE');   // bullet 1's gh issue view result for this {number}
+     const fresh = require('$ST_BACKLOG_GRANT_FRESH_STATE');   // bullet 1's gh-read.js result for this {number}
      const entry = {
        number: {number},
        grantedAt: watched['{number}'].grantedAt,
@@ -396,7 +396,7 @@ posture has no human in the loop for this decision, so the conservative floor is
 merge trust on a re-authorization headlessly, full stop):
 
 ```bash
-if gh issue view "$ISSUE" --json labels -q '.labels[].name' | grep -qx bot:blocked; then
+LABELS=$(node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue "$ISSUE" --raw labels --fresh) || { RC=$?; [ "$RC" -eq 4 ] && exit 4; echo "#$ISSUE: labels unreadable" >&2; exit 1; }; if printf '%s\n' "$LABELS" | grep -qx bot:blocked; then
   gh issue edit "$ISSUE" --remove-label bot:blocked --add-label auto:build
 else
   gh issue edit "$ISSUE" --add-label auto:build
@@ -405,6 +405,8 @@ else
   fi
 fi
 ```
+
+A failed labels read (exit 1) grants nothing: report the row as unreadable and skip it.
 
 Unlike before #309, this step no longer seeds `merge-lane/watched.json` — a pending grant hasn't
 merged anything yet, so there is nothing for the circuit breaker to watch. That seed now happens

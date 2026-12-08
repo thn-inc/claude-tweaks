@@ -25,6 +25,9 @@
 //     ACTION_REQUIRED or STALE reads pending, not green — newest-per-check
 //     decides only this rule (red still wins on any failing row).
 //     tests/pr-check-gate-conformance.test.js pins HELD_CONCLUSIONS too.
+//   - `supersededTemplateRows` (#6659): a held row named by an unexpanded `${{ … }}`
+//     template is dropped from held/pending when a strictly newer row's name is an
+//     expansion of it (a cancelled matrix run whose expanded jobs ran later).
 //   - `prEventSettle` (#3468): inside 60 s of the PR's createdAt / the earliest
 //     head run, with no PR-event run yet, the verdict is pending — GitHub may not
 //     have created the `pull_request` run. Opt-in via the `now` input; red wins.
@@ -35,6 +38,8 @@
 // the integration-branch tip), and a failed base read leaves `red` — a
 // corroborating read's failure only touches verdicts it could change.
 'use strict';
+
+const { matchesJobTemplate } = require('../ci-job-template');
 
 const FAILING_CONCLUSIONS = Object.freeze(['FAILURE', 'TIMED_OUT', 'ERROR', 'STARTUP_FAILURE']);
 
@@ -108,6 +113,56 @@ function isHeldRow(row) {
   return row.status === 'COMPLETED' && HELD_CONCLUSIONS.includes(row.conclusion);
 }
 
+// The ordering key [start time, id] shared by heldChecks and supersededTemplateRows.
+function orderKey(raw) {
+  const startedAt = [raw.startedAt, raw.run_started_at, raw.createdAt, raw.created_at].find((v) => v !== undefined && v !== null && v !== '');
+  const at = Date.parse(startedAt);
+  const rawId = raw.databaseId ?? raw.id;
+  return [Number.isNaN(at) ? -Infinity : at, Number.isFinite(rawId) ? rawId : -Infinity];
+}
+
+const keyAfter = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+
+// The workflow name a row carries under either field, '' when it has none.
+function workflowOf(row) {
+  if (typeof row.workflow === 'string') return row.workflow;
+  if (typeof row.workflowName === 'string') return row.workflowName;
+  return '';
+}
+
+// #6659 — names of unexpanded `${{ … }}` template rows superseded by a strictly newer
+// row whose name is an expansion of them (matchesJobTemplate). Template-named rows
+// never supersede; two rows naming different non-empty workflows never pair. The result is
+// a Set of names, so callers drop by name: a template name superseded in workflow Y also drops a
+// same-named held row in workflow X (the name-only grouping heldChecks already uses).
+function supersededTemplateRows(rows) {
+  const out = new Set();
+  if (!Array.isArray(rows)) return out;
+  const items = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || typeof row.name !== 'string' || row.name === '') continue;
+    const key = Array.isArray(row.key) ? row.key : orderKey(row);
+    items.push({ name: row.name, key, workflow: workflowOf(row) });
+  }
+  const templates = new Map();
+  for (const it of items) {
+    if (!it.name.includes('${{')) continue;
+    const g = templates.get(it.name);
+    if (!g) templates.set(it.name, { max: it.key, rows: [it] });
+    else {
+      g.rows.push(it);
+      if (keyAfter(it.key, g.max)) g.max = it.key;
+    }
+  }
+  for (const [name, g] of templates) {
+    const hit = items.some((r) => r.name !== name && !r.name.includes('${{') && keyAfter(r.key, g.max)
+      && matchesJobTemplate(name, r.name)
+      && g.rows.some((t) => !(t.workflow && r.workflow && t.workflow !== r.workflow)));
+    if (hit) out.add(name);
+  }
+  return out;
+}
+
 // #3467 — checks whose newest row is held. Rows from the rollup and the head
 // runs share one ordering key [start time, id]; the first present of startedAt,
 // run_started_at, createdAt, created_at is the time, `databaseId ?? id` the id,
@@ -120,6 +175,7 @@ function heldChecks(rollup, headRuns) {
   ];
   const groups = new Map();
   const namelessHeld = [];
+  const flat = [];
   for (const [rows, normalize] of sources) {
     for (const raw of rows) {
       if (!raw || typeof raw !== 'object') continue;
@@ -129,17 +185,18 @@ function heldChecks(rollup, headRuns) {
         if (isHeldRow(row)) namelessHeld.push({ name: null, url: row.url, conclusion: row.conclusion });
         continue;
       }
-      const startedAt = [raw.startedAt, raw.run_started_at, raw.createdAt, raw.created_at].find((v) => v !== undefined && v !== null && v !== '');
-      const at = Date.parse(startedAt);
-      const rawId = raw.databaseId ?? raw.id;
-      const key = [Number.isNaN(at) ? -Infinity : at, Number.isFinite(rawId) ? rawId : -Infinity];
+      const key = orderKey(raw);
+      const workflow = typeof raw.workflowName === 'string' ? raw.workflowName : raw.workflow;
+      flat.push({ name: row.name, key, workflow });
       if (!groups.has(row.name)) groups.set(row.name, []);
       groups.get(row.name).push({ row, key });
     }
   }
   const held = [];
-  for (const entries of groups.values()) {
-    const max = entries.reduce((m, e) => (e.key[0] > m[0] || (e.key[0] === m[0] && e.key[1] > m[1]) ? e.key : m), [-Infinity, -Infinity]);
+  const superseded = supersededTemplateRows(flat);
+  for (const [name, entries] of groups) {
+    if (superseded.has(name)) continue;
+    const max = entries.reduce((m, e) => (keyAfter(e.key, m) ? e.key : m), [-Infinity, -Infinity]);
     const top = entries.filter((e) => e.key[0] === max[0] && e.key[1] === max[1]);
     const hit = top.find((e) => isHeldRow(e.row));
     if (hit) held.push({ name: hit.row.name, url: hit.row.url, conclusion: hit.row.conclusion });
@@ -247,6 +304,31 @@ function classifyRollup({ rollup, headRefOid, localHead, hasPrCi, headRuns, read
   return result('green', headRefOid);
 }
 
+// How many distinct checks the head carries and how many of them still run, over the rollup and
+// the head's workflow runs. A red verdict returns before pending is computed, so the counts are
+// their own read. Null when the rollup is not a list.
+function checkCounts({ rollup, headRuns } = {}) {
+  if (!Array.isArray(rollup)) return null;
+  const checks = [];
+  for (const [rows, normalize] of [[rollup, normalizeEntry], [Array.isArray(headRuns) ? headRuns : [], normalizeHeadRun]]) {
+    for (const raw of rows) {
+      if (!raw || typeof raw !== 'object') continue;
+      const e = normalize(raw);
+      if (e.name) checks.push({ ...e, key: orderKey(raw), workflow: workflowOf(raw) });
+    }
+  }
+  // A template row the classification drops as superseded (#6659) is not a check here either.
+  const superseded = supersededTemplateRows(checks);
+  const running = new Set();
+  const all = new Set();
+  for (const e of checks) {
+    if (superseded.has(e.name)) continue;
+    all.add(e.name);
+    if (e.status !== 'COMPLETED') running.add(e.name);
+  }
+  return { total: all.size, finished: all.size - running.size, running: running.size };
+}
+
 // Only the newest run of a workflow counts at the base tip: `gh run list --commit`
 // returns every run for the sha, so a failure a later run of the same workflow
 // superseded would otherwise mark a real PR failure inherited (check-runs and
@@ -288,4 +370,4 @@ function applyBaseComparison(verdict, base) {
   return { ...verdict, state, failing, baseSha: base.sha };
 }
 
-module.exports = { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, heldChecks, PR_EVENTS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, normalizeEntry, normalizeHeadRun, readyRunVerdict, classifyRollup, failingNamesAt, applyBaseComparison };
+module.exports = { FAILING_CONCLUSIONS, HELD_CONCLUSIONS, HEAD_RUN_FIELDS, heldChecks, supersededTemplateRows, PR_EVENTS, PR_EVENT_SETTLE_MS, prEventSettle, headCommittedAtArgs, normalizeEntry, normalizeHeadRun, readyRunVerdict, classifyRollup, checkCounts, failingNamesAt, applyBaseComparison };

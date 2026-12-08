@@ -17,7 +17,7 @@ Lifecycle: `/claude-tweaks:init` → **`/claude-tweaks:capture`** → `/superpow
 - "We should probably..." or "Don't forget to..." moments
 - Anything that would otherwise be lost or forgotten
 
-> **Backlog vs parked:** Use `/claude-tweaks:capture` for new ideas and half-formed features — these land as fresh backlog records: no stage label under `work-backend: github-issues`, no `stage:` frontmatter under `work-backend: local-files`. Work deferred from an active build/review goes through `/claude-tweaks:tidy`'s Defer action instead — the existing record gains the `parked` label (`github-issues`) or `stage: parked` frontmatter (`local-files`) plus a trigger. `/claude-tweaks:wrap-up`'s leftover routing is the other producer of `parked` records: it stages a *new* record for each unfinished spec section, which the Review Console creates on approval. Either way a deferred record carries origin context, file references, and a timing trigger that a fresh backlog record doesn't have. See `_shared/work-record.md` for the full stage vocabulary (backlog / parked / ready).
+> **Backlog vs parked:** Use `/claude-tweaks:capture` for new ideas and half-formed features — a person's stub capture lands `parked` (an owner capture, below), a producer's lands as a fresh backlog record: no stage label under `work-backend: github-issues`, no `stage:` frontmatter under `work-backend: local-files`. Work deferred from an active build/review goes through `/claude-tweaks:tidy`'s Defer action instead — the existing record gains the `parked` label (`github-issues`) or `stage: parked` frontmatter (`local-files`) plus a trigger. `/claude-tweaks:wrap-up`'s leftover routing is the other producer of `parked` records: it stages a *new* record per unfinished spec section, created on Review Console approval. See `_shared/work-record.md` for the full stage vocabulary (backlog / parked / ready).
 
 ## Input
 
@@ -44,7 +44,7 @@ When `$ARGUMENTS` is empty, prompt the user for the idea body.
 |------|------|
 | 1 | Add the record — GitHub issue via `recordPayload`, or a `specs/{id}-{slug}.md` record via `local-store.js`, per Backend Selection below; a spec-shaped `$BODY` takes the Shaped-body branch (files scored + `ready`, skips the cap and the chain); under the born-ready condition, chains `/claude-tweaks:specify #{n} --chained` immediately after the record exists — see Backend Selection. **Pre-empted by the headless bar** (`routing.md`'s Headless bar): an agent-driven filing that qualifies to absorb never reaches this step at all — it absorbs into the candidate directly and files nothing. |
 | 2 | Route per `--route` arg, or via the Routing Prompt below. |
-| 3 | Commit (when this is a standalone invocation; component-skill callers commit themselves). `work-backend: local-files` captures always have something to commit — the new record file, or, under route `absorb:N`, the edited/deleted target record file. `work-backend: github-issues` captures have nothing new to commit unless the failure fallback wrote a local `specs/{id}-{slug}.md` record — its `absorb:N` route edits the target issue via `gh` CLI only (see Route execution below), so no local file is touched. |
+| 3 | Commit (when this is a standalone invocation; component-skill callers commit themselves). `work-backend: local-files` captures always have something to commit — the new record file, or, under route `absorb:N`, the edited/deleted target record file. `work-backend: github-issues` captures have nothing to commit unless the failure fallback wrote a local `specs/{id}-{slug}.md` record (its `absorb:N` route edits the target issue via `gh` only). |
 
 **Worktree.** A `work-backend: github-issues` capture routed `keep` or `absorb:N` writes only
 through `gh`, so `_shared/worktree-setup.md`'s "Forge-API-only invocations need no worktree"
@@ -61,7 +61,9 @@ Read the `work-backend` field from the project's CLAUDE.md (under a `## Work rec
 
 `$TITLE`/`$BODY`/`$TYPE` below are the same fields Entry Format and Adding an Entry (further down) have always asked for: `$BODY` is the `**Related:**`/`Context:`/`Scope:` block assembled per Entry Format; `$TYPE` is the guessed-then-confirmed Type from Adding an Entry.
 
-Apply `by:capture`, the Type expression, and `needs:definition` (only when `$NEEDS_DEFINITION` is `true` — see Judging Definition below) and nothing else — that is the whole of this skill's permission-matrix row in `_shared/work-record.md`. Never stamp a scoring, `parked`, `auto:*`, or `bot:*` label on a fresh **stub** capture; a new record carries no stage label at all (the stage vocabulary is backlog / parked / ready, and `/claude-tweaks:tidy` and `/claude-tweaks:specify` are what move a record along it) — with three exceptions below: the ceiling-gated chained shaping, the Shaped-body branch's scored, born-`ready` filing (its own section below), and absorb's raise-only `size:` on the target record.
+Apply `by:capture`, the Type expression, `needs:definition` (only when `$NEEDS_DEFINITION` is `true` — see Judging Definition below) and, for an owner capture (below), `parked` — nothing else; that is the whole of this skill's permission-matrix row in `_shared/work-record.md`. Never stamp a scoring, `auto:*`, or `bot:*` label on a fresh **stub** capture; any other stub carries no stage label (`/claude-tweaks:tidy` and `/claude-tweaks:specify` move a record along the backlog / parked / ready vocabulary) — with three exceptions below: the ceiling-gated chained shaping, the Shaped-body branch's scored, born-`ready` filing (its own section below), and absorb's raise-only `size:` on the target record.
+
+**Owner capture (born `parked`).** A **stub** filing with no producer signal — no `--source` other than `intake`, no `--origin=`, no `Origin:` line, no `--defer-reason=`, no `Defer-reason:` line — is a person's idea: filed `parked` with no trigger (headless shaping skips it) until a person runs `/claude-tweaks:specify #N`. Any signal leaves it unstaged; the Shaped-body branch is unchanged.
 
 **One exception, off by default.** Under `autonomy: trusted` or higher, and only when the
 `producer:capture` class carries a `clean` trust verdict, a fresh capture is chained straight into
@@ -73,12 +75,10 @@ and `ready` under specify's own authority — able to pass `/claude-tweaks:backl
 opted in, this never fires and the paragraph above holds unchanged. A filing that took the
 Shaped-body branch (below) never chains either — there is nothing left to shape.
 
-**Skip entirely when this filing carries `needs:definition`** (`$NEEDS_DEFINITION` is `true` —
-see Judging Definition below). A record naming a genuine open choice cannot be born-ready by
-construction: `ready` means agent-sized and unambiguous, and an undecided record is neither. Skip
-before the `gh issue list`/git-log round-trip below, not just its conclusion — spending that
-round-trip on a record that structurally cannot be born-ready is wasted work, not just a display
-bug. File plain (no chain) and proceed straight to Backend Selection's filing step.
+**Skip entirely for an owner capture** (it is born `parked`; nothing to chain) **and when this filing carries `needs:definition`** (`$NEEDS_DEFINITION` is `true` —
+see Judging Definition below). A record naming a genuine open choice cannot be born-ready:
+`ready` means agent-sized and unambiguous. Skip before the `gh issue list`/git-log round-trip
+below, not just its conclusion. File plain (no chain) and proceed straight to Backend Selection's filing step.
 
 Resolve it as a **single decision, before filing**, and only under `work-backend: github-issues`
 (the trust table reads acceptance labels, which do not exist on the `local-files` driver). Resolve
@@ -92,7 +92,7 @@ Substitute the second, third and fourth lines' literal values (the resolved
 for `{resolved-window}`, `{resolved-eval-window}` and `{resolved-follow-up-rate}` below. If the
 `gh` call, the `git log`
 call, or the node block fails for any reason, skip the chain — the record stays a plain capture:
-this path fails toward the default, never toward the grant (unchanged from before this sub-issue). The three values reach the
+this path fails toward the default, never toward the grant. The three values reach the
 script as `process.argv` args after `--`, never spliced into the JS source — a value containing a
 quote character would otherwise break out of the string literal, the same reason
 `code-health/focus-mode.md`'s F1 block passes its own values that way.
@@ -116,9 +116,8 @@ its value for `{integration-branch}` below. The git-log dump follows the same se
 freshness rule as the record snapshot (`_shared/record-queue-fetch.md`'s Session-scoped record
 snapshot section) — reuse `/tmp/ct-gitlog-{session-id}.txt`
 (`record-snapshot.js`'s `gitLogPath($CLAUDE_CODE_SESSION_ID)`) when fresh, else regenerate it.
-The destination this fence writes to is this run's own session-scoped path
-(`_shared/session-tmp-root.md`) — distinct from the `$COMMITLOG` cache-freshness path below, which
-is a session-wide snapshot rather than this skill's own working copy. Resolve it as its own call and
+This fence's destination is this run's own session-scoped path
+(`_shared/session-tmp-root.md`), distinct from the session-wide `$COMMITLOG` cache below. Resolve it as its own call and
 paste the printed path for `{tmp-capture-commit-log}` — the worktree guard refuses a redirect onto
 a runtime-variable path in a call that names `git` (`_shared/scratch-worktree.md` §7):
 
@@ -188,6 +187,8 @@ toward the grant.
    ```
 
    When the project's `work-types` key reads `labels`, also bootstrap the guessed `type:{t}` label the same way — its triple lives in `record.js`'s `TYPE_LABELS` (e.g. `['type:bug', 'Type: a defect in existing behavior', 'D73A4A']` when the guess is `bug`).
+
+   For an owner capture, also bootstrap `parked` — its triple lives in `_shared/label-bootstrap.md`.
 
    When `$NEEDS_DEFINITION` is `true`, also bootstrap `needs:definition` the same way — its triple
    lives in `_shared/label-bootstrap.md`'s `LABELS_JSON` (`["needs:definition", "Undecided idea —
@@ -281,7 +282,7 @@ toward the grant.
    ```
 
    Append `--label needs:definition` to whichever `gh issue create` call above ran, when
-   `$NEEDS_DEFINITION` is `true`.
+   `$NEEDS_DEFINITION` is `true`. Append `--label parked` for an owner capture — the stub payload is unchanged.
 
    **Recent-commit overlap check.** Immediately after the `gh issue create` call above succeeds, run `_shared/health-recent-commit-check.md` and apply it in full (`title: "$TITLE"`) — it screens the just-filed record against recently-merged commits and, on a strong match, posts a triage comment rather than blocking or reopening anything.
 
@@ -326,7 +327,7 @@ node -e "const fs=require('fs');
 
 Add `needsDefinition: true` to the `facets` object literal above, parallel to `type`/`origin`, when
 `$NEEDS_DEFINITION` is `true` — the local-files mirror of the `github-issues` branch's
-`--label needs:definition`.
+`--label needs:definition`. Add `stage: 'parked'` there for an owner capture; a gh-failure fallback local `createRecord` (`unsynced: true`) carries it too.
 
 `{slug}` is derived from the title by `local-store.js`'s `deriveSlug(title, existingSlugs)` — lowercase, collapse runs of non-alphanumeric characters to a single `-`, trim leading/trailing `-`, truncate to 60 characters, dedupe against `existingSlugs` with a numeric suffix (`-2`, `-3`, ...). One deterministic implementation, not a hand-executed algorithm — see `bin/lib/issues/local-store.js` and its tests in `tests/bin-lib/issues/local-store.test.js`. `createRecord('specs', { slug, ... })` allocates the numeric `{id}` prefix atomically as part of the same call — do not call `allocateId` separately when creating a brand-new record.
 
@@ -382,7 +383,7 @@ Scope: Rough sense of what it might involve (can be vague)
 
 ### Hard cap: ~400 characters per entry
 
-Measured over the `Context:` + `Scope:` field content combined (the prose after each label, not the labels themselves, not `**Related:**`) — a character budget, not a line count. Line count is gameable: a long paragraph wrapped or packed onto exactly 5 lines is not shorter than the same words spread across ten, and a naive line-count cap lets it through uncapped. Roughly 400 characters matches the two one-line "Good entries" examples below.
+Measured over the `Context:` + `Scope:` field content combined (the prose after each label, not `**Related:**`) — a character budget, not a line count, which a long packed paragraph games. Roughly 400 characters matches the two one-line "Good entries" examples below.
 
 When the combined content exceeds the budget, it's past the raw-capture stage — branch on what kind of "past raw-capture" it is:
 
@@ -409,7 +410,7 @@ When `--type=<value>` is supplied, skip this entirely and use it as `$TYPE` — 
 | `add`, `support`, `enable`, `new`, `allow`, `feature` | `feature` |
 | none of the above | `task` |
 
-The guess rides in the existing "Added: '{title}' (Type: {t})" presentation (see Immediate Routing below) — no new question is added. In interactive mode, the user can still override via free text in the next message even after a guess; `--type=` is the deterministic override for auto/headless invocation, where there is no next message.
+The guess rides in the existing "Added: '{title}' (Type: {t})" presentation (see Immediate Routing below) — no new question is added. In interactive mode the user can still override via free text in the next message; `--type=` is the deterministic override for auto/headless invocation.
 
 ### Judging Definition
 
@@ -449,7 +450,7 @@ This skill is a **component skill** — directly invoked by `/claude-tweaks:buil
 
 Parent invocation of `/capture` is signaled by `$PIPELINE_RUN_DIR` being set in the environment. Direct invocation may pass `--source <parent-skill>` (e.g. `--source build`, `--source intake`) as an explicit fallback when ambiguity exists (rare; `$PIPELINE_RUN_DIR` is the primary signal) — prose-trusted. This fallback matters here specifically: a standalone (non-`/flow`) design-mode `/build` invocation never resolves a run dir of its own (per `_shared/run-dir-resolution.md`'s resolution order, the record-mode materialization exception and the standalone-auto allowlist both exclude design-mode `/build` — confirmed by `build/SKILL.md`'s own "Auto mode (including a standalone `auto` invocation with no pipeline run dir)" language). Standalone `/reflect` likewise has no run dir of its own to forward. When invoked from within a parent's workflow (via either signal), omit the `## Next Actions` block — the parent owns the handoff. When invoked directly by a user (neither signal present), render Next Actions as shown above.
 
-**Side effect of `$PIPELINE_RUN_DIR`-based detection:** if a user invokes `/capture` directly while an active `/flow` pipeline is running, Next Actions are suppressed because the env var is set. This is intentional — pipeline-mid-flow handoff suggestions would conflict with the orchestrator's flow; same for `--source intake`.
+**Side effect of `$PIPELINE_RUN_DIR`-based detection:** if a user invokes `/capture` directly while an active `/flow` pipeline is running, Next Actions are suppressed because the env var is set. This is intentional — mid-flow handoff suggestions would conflict with the orchestrator's flow; same for `--source intake`.
 
 ## Anti-Patterns
 

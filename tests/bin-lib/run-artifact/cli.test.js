@@ -142,6 +142,43 @@ test('the real binary runs end to end', (t) => {
   assert.equal(fs.readFileSync(path.join(singleDir, NAME), 'utf8'), 'AC sample\nline two\n');
 });
 
+test('#4671: --evidence writes a free name under artifacts/ and it reads back; delete is idempotent', (t) => {
+  const { singleDir, worktree, src } = fixture(t);
+  const { deps, out } = fakeDeps(worktree);
+  assert.equal(run(['--run', singleDir, '--name', 'it-output.txt', '--file', src, '--evidence'], deps), 0);
+  const file = path.join(singleDir, 'artifacts', 'it-output.txt');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'AC sample\nline two\n');
+  assert.ok(out.join('').includes(path.join(fs.realpathSync(singleDir), 'artifacts', 'it-output.txt')));
+  assert.ok(!fs.existsSync(path.join(singleDir, 'it-output.txt')), 'not written top-level');
+  assert.equal(run(['--run', singleDir, '--name', 'it-output.txt', '--delete', '--evidence'], fakeDeps(worktree).deps), 0);
+  assert.ok(!fs.existsSync(file));
+  const again = fakeDeps(worktree);
+  assert.equal(run(['--run', singleDir, '--name', 'it-output.txt', '--delete', '--evidence'], again.deps), 0);
+  assert.match(again.out.join(''), /already absent/);
+});
+
+test('#4671: --evidence refuses separators, "..", hidden and empty names and writes nothing', (t) => {
+  const bad = ['../x.txt', 'a/b.txt', 'a\\b.txt', '..', '.hidden', 'x..y', '/abs.txt', 'artifacts/x.txt'];
+  for (const name of bad) {
+    const { singleDir, main, worktree, src } = fixture(t);
+    const { deps, err } = fakeDeps(worktree);
+    assert.equal(run(['--run', singleDir, '--name', name, '--file', src, '--evidence'], deps), 2, name);
+    assert.match(err.join(''), /bare file name/);
+    assert.deepEqual(fs.readdirSync(singleDir), [], `nothing written for ${name}`);
+    assert.ok(!fs.existsSync(path.join(singleDir, 'artifacts')), 'no artifacts dir created');
+    assert.ok(!fs.existsSync(path.join(path.dirname(singleDir), 'x.txt')));
+    assert.ok(!fs.existsSync(path.join(main, 'x.txt')));
+  }
+});
+
+test('#4671: without --evidence a free name is still refused, and the allowlisted names stay top-level', (t) => {
+  const { singleDir, worktree, src } = fixture(t);
+  assert.equal(run(['--run', singleDir, '--name', 'it-output.txt', '--file', src], fakeDeps(worktree).deps), 2);
+  assert.ok(!fs.existsSync(path.join(singleDir, 'artifacts')));
+  assert.equal(run(['--run', singleDir, '--name', NAME, '--file', src], fakeDeps(worktree).deps), 0);
+  assert.ok(fs.existsSync(path.join(singleDir, NAME)));
+});
+
 test('#3496: a worktree-isolated session writes sdd-final-review.md into the anchored run dir', (t) => {
   const { singleDir, worktree, shadow, src } = fixture(t);
   const { deps, out } = fakeDeps(worktree);

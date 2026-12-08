@@ -446,6 +446,7 @@ function S2() {
     ghRecord(9001, { body: withBody(9001) }),
     ghRecord(9030, { body: withBody(9030) }),
     ghRecord(9031, { body: `Blocked by acme-corp/other#12\n\n${withBody(9031)}` }),
+    ghRecord(9032, { body: withBody(9032), labels: ['auto:build', 'ready', 'engine-settings'] }), // #6811: dropped before every later pass
   ];
   const repo = { nameWithOwner: REPO_SLUG };
   const nativeNode = (number, blockers) => ({ number, repository: repo, blockedBy: { nodes: blockers.map((n) => ({ number: n, state: 'OPEN', repository: repo })) } });
@@ -456,7 +457,7 @@ function S2() {
     foreign: { 'acme-corp/other#12': 'OPEN' },
     gh: [
       { argv: QUEUE_ARGV, stdout: JSON.stringify(records) + '\n' },
-      { argv: OPEN_NUMBERS_ARGV, stdout: JSON.stringify([9001, 9030, 9031, 8100].map((number) => ({ number }))) + '\n' },
+      { argv: OPEN_NUMBERS_ARGV, stdout: JSON.stringify([9001, 9030, 9031, 9032, 8100].map((number) => ({ number }))) + '\n' },
       // resolve-foreign-blockers.js's lookup of acme-corp/other#12, aliased c0.
       { graphql: 'foreign', aliases: { c0: { issue: { state: 'OPEN' } } } },
       // resolve-blockers.js (over 9001 and 9030), then preflight-records.js's native read inside

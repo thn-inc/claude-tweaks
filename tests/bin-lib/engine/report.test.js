@@ -120,6 +120,41 @@ test('real writer: events written by appendEvent read back valid', () => {
   assert.strictEqual(report.itemFacts(out.events).now, iso(T0 + MIN));
 });
 
+const wordEv = (minutes, fields = {}) => ev('word', { repo: null, item: null, version: '6.200.0', knows: [], at: at(minutes), ...fields });
+const wordApart = () => [
+  ev('waiting', { repo: null, item: null, reason: 'no-allowance', at: at(0) }),
+  ev('started', { station: 'build', step: 'implement', try: 1, due: at(20), at: at(10) }),
+];
+
+test('AC12.1: word events stay out of readEvents events', () => {
+  const base = wordApart();
+  const plain = read(base);
+  const withWords = read([...base, wordEv(1), wordEv(2), wordEv(3)]);
+  assert.deepStrictEqual(withWords.events, plain.events);
+  assert.strictEqual(withWords.words, 3);
+  assert.strictEqual(plain.words, 0);
+  assert.deepStrictEqual(withWords.unknown, []);
+  assert.deepStrictEqual(withWords.malformed, []);
+  assert.strictEqual(withWords.read, 5);
+});
+
+test('AC12.1: a word with no version is malformed, not counted as a word', () => {
+  const out = read([wordEv(1, { version: undefined })]);
+  assert.strictEqual(out.words, 0);
+  assert.strictEqual(out.malformed.length, 1);
+  assert.deepStrictEqual(out.events, []);
+});
+
+test('AC12.2: the time split, now and the unknown-kind line are unchanged by words', async () => {
+  const lines = (list) => runOnce(exampleFolder({ 'events.jsonl': text(list) })).then((r) => r.text.split('\n'));
+  const plain = await lines(wordApart());
+  const withWords = await lines([...wordApart(), wordEv(1), wordEv(2), wordEv(3)]);
+  const readLine = (l) => l.startsWith('events read ');
+  assert.deepStrictEqual(withWords.filter((l) => !readLine(l)), plain.filter((l) => !readLine(l)));
+  assert.ok(withWords.some((l) => l.includes('of an unknown kind 0')), withWords.join('\n'));
+  assert.ok(withWords.includes('events read 5 · malformed 0 · of an unknown kind 0'));
+});
+
 test('CRLF reads as LF', () => {
   const lf = fs.readFileSync(path.join(ROOT, 'plugin', 'engine', 'examples', 'events.jsonl'), 'utf8');
   const a = report.readEvents(lf, { process: proc });
@@ -152,6 +187,12 @@ test('the period ends at the 21st loop item', () => {
   assert.strictEqual(f.loop[20].inPeriod, false);
   assert.ok(f.loop.slice(0, 20).every((x) => x.inPeriod));
   assert.strictEqual(f.period.end, iso(T0 + 20 * MIN));
+});
+
+test('AC18.1: a held item whose hold a run-again decided is not held now', () => {
+  const list = [planned(1, 0), ev('held', { item: 1, station: 'merge', step: 'ci', at: iso(T0 + MIN) }), ev('decided', { item: 1, station: 'merge', step: 'ci', decision: 'run-again', at: iso(T0 + 2 * MIN) })];
+  assert.strictEqual(facts(list).items.get('o/r#1').heldNow, false);
+  assert.strictEqual(facts(list.slice(0, 2)).items.get('o/r#1').heldNow, true);
 });
 
 test('the period ends at 28 days', () => {
@@ -573,6 +614,16 @@ test('time split: a machine-scope token wait ends at the next non-waiting event 
     planned(1, 0), ev('waiting', { repo: null, item: null, reason: 'tokens', at: at(0) }),
     ev('waiting', { item: 7, reason: 'setup', at: at(10) }),
     ev('refused', { repo: 'x/y', item: 5, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
+test('AC14.1: a decided set event in a repository does not end that repository\'s token wait', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { item: null, reason: 'tokens', at: at(0) }),
+    ev('decided', { item: null, decision: 'set', by: 'maintainer', setting: 'deputy', value: 'off', settingsIssue: 7, settingsComment: 9, at: at(10) }),
+    ev('refused', { item: 5, reason: 'blocked', at: at(20) }), land(1, 40),
   ]);
   assert.strictEqual(f.guards.time.waitingForTokens, 50);
   assert.strictEqual(f.guards.time.nothingToTake, 50);

@@ -10,13 +10,13 @@ When this run's spec has a materialized header (`{run-dir}/wrap-up-pack.json`'s 
 non-empty — see `skills/flow/materialize.md` for the header; when the pack file is absent, fall
 back to `cleanup-procedures-execution.md`'s Section C step 2 worktree-mirror glob instead) AND
 EITHER the issue's **live**
-labels carry `auto:build` together with `auto:merge` or `auto:merge-pending` (re-fetch via `gh issue view --json labels` —
+labels carry `auto:build` together with `auto:merge` or `auto:merge-pending` (re-fetch via `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh` —
 the header's `grants:` field is a snapshot for audit only) OR `manifesto-authorized-merge.md`'s
 applicability check passes (the `merge-authorization` lever, #715), check the two-layer gate below
 — the single-record version of `skills/dispatch/SKILL.md`'s own group-scoped "Auto-merge gate,"
 whether or not `/claude-tweaks:dispatch` was involved:
 
-The Authorization layer below always reads **live** labels (`gh issue view --json labels`), never the fact pack: a Phase 3 snapshot is minutes old by the time this gate runs, and a grant that was revoked in between must not authorize a merge (#1930). `pack.recordLabels` in `{run-dir}/wrap-up-pack.json` is the console's **audit snapshot** of those same labels — render it beside the live verdict so a mid-run change is visible, and never substitute it for the live read. When the pack file is absent, or its field is `ok: false` (`gh-absent`, `no-forge`, a failed query), omit the snapshot line entirely; the live fetch is unaffected, and a failure of *that* read is still the "Any layer fails" outcome below: proceed to render the console normally, exactly as an `auto:build`-only record would.
+The Authorization layer below always reads **live** labels (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh`), never the fact pack: a Phase 3 snapshot is minutes old by the time this gate runs, and a grant that was revoked in between must not authorize a merge (#1930). `pack.recordLabels` in `{run-dir}/wrap-up-pack.json` is the console's **audit snapshot** of those same labels — render it beside the live verdict so a mid-run change is visible, and never substitute it for the live read. When the pack file is absent, or its field is `ok: false` (`gh-absent`, `no-forge`, a failed query), omit the snapshot line entirely; the live fetch is unaffected, and a failure of *that* read is still the "Any layer fails" outcome below: proceed to render the console normally, exactly as an `auto:build`-only record would.
 
 1. **Authorization** — one of three ways to clear:
    - `auto:build` and `auto:merge` are both present on the live-fetched labels — clears immediately (`already-mature` by construction). A leftover `auto:merge` with no live `auto:build` does not clear (a merge grant counts only together with a live build grant).

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // bin/dispatch-prompt.js — renders one /claude-tweaks:dispatch Task() prompt (#4589).
-//   node bin/dispatch-prompt.js --call first|second --run <run-dir> --issues N[,M...]
+//   node bin/dispatch-prompt.js --call first|second|express --run <run-dir> --issues N[,M...]
+//   (#4735: `express` renders skills/dispatch/express-prompt.md's express call for exactly one issue,
+//   with the same placeholder fill, failure exits and registry as the other calls; --headless adds
+//   its DISPATCH_HEADLESS=1 line; --next-steps and --resume-verdict are refused.)
 //        [--out <file>] [--next-steps <value>] [--headless] [--resume-verdict <file>]
 //        [--selected-at <ISO|unknown>] [--help]
 // The dispatching session used to hand-substitute the fenced templates in
@@ -48,8 +51,9 @@ const {
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
 const TEMPLATE_PATH = path.join(PLUGIN_ROOT, 'skills', 'dispatch', 'task-prompt.md');
+const EXPRESS_TEMPLATE_PATH = path.join(PLUGIN_ROOT, 'skills', 'dispatch', 'express-prompt.md');
 const POLICY_KEYS = ['autonomy', 'integration-model', 'merge-verification', 'risk-floor', 'size-floor'];
-const USAGE = 'usage: dispatch-prompt.js --call first|second --run <run-dir> --issues N[,M...] [--out <file>]\n'
+const USAGE = 'usage: dispatch-prompt.js --call first|second|express --run <run-dir> --issues N[,M...] [--out <file>]\n'
   + '       [--next-steps <value>] [--headless] [--resume-verdict <file>] [--selected-at <ISO|unknown>] [--help]\n';
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
@@ -143,17 +147,22 @@ function run(argv, deps = {}) {
   if (wantsHelp(argv)) { d.stdout(USAGE); return 0; }
   const o = parseArgs(argv);
   if (o.error) return usageError(o.error);
-  if (o.call !== 'first' && o.call !== 'second') return usageError('--call first|second is required');
+  if (o.call !== 'first' && o.call !== 'second' && o.call !== 'express') return usageError('--call first|second|express is required');
   if (!o.run) return usageError('--run <run-dir> is required');
   if (!o.issues) return usageError('--issues N[,M...] is required');
   const parsedIssues = parseIssues(o.issues);
   if (parsedIssues.error) return usageError(parsedIssues.error);
   const issues = parsedIssues.issues;
   const call = o.call;
+  if (call === 'express') {
+    if (issues.length !== 1) return usageError('--call express needs exactly one issue');
+    if (o.nextSteps !== null) return usageError('--next-steps does not apply to the express call');
+    if (o.resumeVerdict) return usageError('--resume-verdict does not apply to the express call');
+  }
   if (o.selectedAt !== null && o.selectedAt !== 'unknown' && !ISO_RE.test(o.selectedAt)) {
     return usageError('--selected-at must be an ISO timestamp or "unknown"');
   }
-  if (o.headless && call !== 'first') return usageError('--headless applies to the first call only');
+  if (o.headless && call === 'second') return usageError('--headless applies to the first call only (or the express call)');
   if (o.resumeVerdict) {
     if (call !== 'first') return usageError('--resume-verdict applies to the first call only');
     if (issues.length !== 1) return usageError('--resume-verdict needs exactly one issue');
@@ -195,17 +204,23 @@ function run(argv, deps = {}) {
 
   let text;
   try { text = d.readFile(TEMPLATE_PATH); } catch (err) { return fail(1, `template ${TEMPLATE_PATH} unreadable: ${err && err.message}`); }
+  let expressText;
+  if (call === 'express') {
+    try { expressText = d.readFile(EXPRESS_TEMPLATE_PATH); } catch (err) {
+      return fail(1, `template ${EXPRESS_TEMPLATE_PATH} unreadable: ${err && err.message}`);
+    }
+  }
   let rendered;
   let profile;
   let profileName;
   let selectedAt;
   try {
-    profileName = profileForCall(text, call);
+    profileName = profileForCall(text, call, expressText);
     const policyValues = d.resolvePolicyValues(cwd, { env: d.env, stderr: d.stderr });
     profile = d.resolveProfile(profileName, { unattended: o.headless, cwd });
     selectedAt = o.selectedAt !== null ? o.selectedAt : d.selectedAt(d.env);
     rendered = renderDispatchPrompt(text, {
-      call, issues, runDir, pluginRoot: PLUGIN_ROOT, policyValues, selectedAt,
+      call, issues, runDir, pluginRoot: PLUGIN_ROOT, policyValues, selectedAt, expressText,
       headless: o.headless, stepToken: stepToken || undefined, resume: resume || undefined,
       effortLine: profile.effortLine,
     });

@@ -17,13 +17,42 @@ const WIN32_SOCKET_REACH = false;
 
 const MAX_SOCKET_PATH_BYTES = 103;
 
-// A short dir for a socket. tools/run-tests.js points TMPDIR at a long per-run directory, so when
-// os.tmpdir() would push the socket path over the limit, fall back to /tmp (win32 never binds one
-// here: its round-trip tests are skipped while WIN32_SOCKET_REACH is false). close() removes it.
-function tempDir() {
+// A short dir for a socket. tools/run-tests.js points TMPDIR at a long per-run directory, so the
+// system temp dir is tried only when the socket path fits under it, then /tmp (win32 never binds one
+// here: its round-trip tests are skipped while WIN32_SOCKET_REACH is false). A sandbox can refuse
+// /tmp too (#6781): then there is no socket dir, and the reason says why instead of a throw.
+// Returns { dir, reason }: one of them null. The parameters exist for tests; defaults are the real ones.
+function socketDir({ tmpdir = os.tmpdir(), fallback = '/tmp', mkdtemp = fs.mkdtempSync, platform = process.platform } = {}) {
   const room = MAX_SOCKET_PATH_BYTES - Buffer.byteLength('/gg-XXXXXX/cc/github-gate.sock');
-  const base = process.platform !== 'win32' && Buffer.byteLength(os.tmpdir()) > room ? '/tmp' : os.tmpdir();
-  return fs.mkdtempSync(path.join(base, 'gg-'));
+  const fits = platform === 'win32' || Buffer.byteLength(tmpdir) <= room;
+  const candidates = platform === 'win32' ? [tmpdir] : fits ? [tmpdir, fallback] : [fallback];
+  const refused = [];
+  for (const base of candidates) {
+    try {
+      return { dir: mkdtemp(path.join(base, 'gg-')), reason: null };
+    } catch (e) {
+      refused.push(`${base} (${e.code || e.message})`);
+    }
+  }
+  const tooLong = fits ? '' : `the temp dir ${tmpdir} is too long for a ${MAX_SOCKET_PATH_BYTES}-byte socket path; `;
+  return { dir: null, reason: `no socket directory here: ${tooLong}mkdtemp refused in ${refused.join(', ')}` };
+}
+
+// The dir, or null when there is none (socketDirReason() says why). close() removes it.
+function tempDir(opts) {
+  return socketDir(opts).dir;
+}
+
+// False when a socket dir can be made here, else the reason: a test that needs one passes it as
+// { skip: reason }. False, not null: node:test skips a test whose skip option is null. The default
+// probe runs once per process and leaves nothing behind.
+let defaultReason;
+function socketDirReason(opts) {
+  if (!opts && defaultReason !== undefined) return defaultReason;
+  const { dir, reason } = socketDir(opts);
+  if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  if (!opts) defaultReason = reason || false;
+  return reason || false;
 }
 
 // onAsk(ask) -> 'silent' | 'ack-only' | 'garbage' | 'close' | { ack: true, answer: object }
@@ -146,7 +175,7 @@ async function startAgentProcess({ dir, verdict = 'silent' }) {
   };
 }
 
-module.exports = { startAgent, startAgentProcess, tempDir, WIN32_SOCKET_REACH, MAX_SOCKET_PATH_BYTES };
+module.exports = { startAgent, startAgentProcess, tempDir, socketDirReason, WIN32_SOCKET_REACH, MAX_SOCKET_PATH_BYTES };
 
 if (require.main === module && process.argv[2] === '--serve') {
   const verdict = JSON.parse(process.argv[4]);

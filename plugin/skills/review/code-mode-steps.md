@@ -282,7 +282,7 @@ After Step 3.5, every finding has a final bucket — `confirmed`, `unconfirmed`,
 
 ### Step 3.7: Tiebreak (every tier)
 
-Read `step3-tiebreak.md` in this skill's directory and run it after Step 3's reproduction, Cross-Lens Corroboration, and Steps 3.5-3.6, before Step 3 Routing: every `unconfirmed` or `contested` finding gets one independent agent verdict. Only its `confirmed` results join routing.
+Read `step3-tiebreak.md` in this skill's directory and run it after Step 3's reproduction, Cross-Lens Corroboration, and Steps 3.5-3.6, before Step 3 Routing: every `unconfirmed` or `contested` finding gets one independent agent verdict. Only its `confirmed` results join routing. Settle every verdict before any fix wave edits a cited file (`step3-tiebreak.md`'s `Settle before the fix wave`).
 
 ### Step 3 Routing — Code Review Findings
 

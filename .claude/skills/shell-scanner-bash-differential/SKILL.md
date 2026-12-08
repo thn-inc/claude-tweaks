@@ -1,6 +1,6 @@
 ---
 name: shell-scanner-bash-differential
-description: Use when changing or reviewing the write gate's shell scanner in `plugin/bin/lib/hooks/git-command.js` (heredoc stripping, quoting and nesting spans, the segment and cwd walk, `fileWriteTargets`/`gitTargets`/`mkdirTargets`) or the prefilter that shares it, or `plugin/bin/hooks.sh`'s shell copies of JS parsers (`policy_verdict`, `main_root`) — judge each case against real bash 3.2 and 5, check base for regressions, fuzz differentially, time adversarial shapes through the real hook, and prove every rule with a mutant. Keywords - shell scanner, heredoc, stripHeredocBodies, forEachShellSegment, bash 3.2, bash 5, differential, fuzz, mutant, fail closed, spurious deny, leak, step budget, cwd cap, routine table, hooks.sh, policy_verdict, dash, mawk, gawk.
+description: Use when changing or reviewing the write gate's shell scanner in `plugin/bin/lib/hooks/git-command.js` (heredoc stripping, quoting and nesting spans, the segment and cwd walk, `fileWriteTargets`/`gitTargets`/`mkdirTargets`) or the prefilter that shares it, or a shell copy of a JS parser such as `tools/direct-test-run-guard.sh`'s `direct_test_run_guard_needs_node` — judge each case against real bash 3.2 and 5, check base for regressions, fuzz differentially, time adversarial shapes through the real hook, and prove every rule with a mutant. Keywords - shell scanner, heredoc, stripHeredocBodies, forEachShellSegment, bash 3.2, bash 5, differential, fuzz, mutant, fail closed, spurious deny, leak, step budget, cwd cap, routine table, shell mirror, direct-test-run-guard, dash, mawk, gawk.
 ---
 
 # Shell scanner: judge it against real bash
@@ -319,7 +319,7 @@ Orphaned oracle shells: `pgrep -lf '[r]unBash-'` lists every bash a driver run l
 
 ## Shell mirror of a JS oracle
 
-`plugin/bin/hooks.sh` carries shell copies of JS parsers, because its no-node branch runs where no node exists: `policy_verdict` mirrors `resolveWorktreeAlways`/`parseFlatLines`, and `main_root` mirrors `mainCheckoutRoot`. A copy like that drifts silently unless the differential covers four axes (#5392):
+`tools/direct-test-run-guard.sh` is the shell copy of JS logic that remains: `direct_test_run_guard_needs_node` decides in sh, before any node starts, whether a call can skip node. (`plugin/bin/hooks.sh` once carried parser copies for its no-node deny; #6700 removed them, decision 0044.) A copy like that drifts silently unless the differential covers these axes (#5392):
 
 - **Every shell and every awk.** Run the shell side under each POSIX shell found on PATH (sh, dash, bash) and each awk (BWK awk on macOS, mawk on Debian/Ubuntu, gawk on Fedora/Arch and in Git Bash). A variant that is absent, or that cannot be measured on a platform, is skipped with a named reason, never dropped silently.
 - **Bytes, not characters.** JS `\s` matches non-ASCII whitespace. awk under a UTF-8 locale behaves differently across implementations, so run awk with `LC_ALL=C` and spell each non-ASCII whitespace character as its UTF-8 byte sequence (`\302\240` for U+00A0, and so on).
@@ -327,7 +327,7 @@ Orphaned oracle shells: `pgrep -lf '[r]unBash-'` lists every bash a driver run l
 - **An oracle-drift guard.** Each fixture states its expected verdict. Assert the JS oracle still returns it before comparing the shell, so a change to the JS side fails as `oracle drift`, not as a confusing shell mismatch.
 - **Go-red controls per pinned literal.** For each literal the copy depends on (a whitespace member such as `\r`, an alias key), copy the script, mutate that one literal, and assert the parity check fails on the fixture that pins it.
 
-Worked example: `tests/hooks-launcher.test.js`, `AC9_FIXTURES` with `assertPolicyParity` (the `perShell` and `perAwk` `hooks.sh AC9` tests and the `\r` go-red).
+Worked example: `tests/direct-test-run-guard.test.js` against `tools/direct-test-run-guard.sh`; the next section says what that twin needs beyond parity. The earlier parity-fixture example in `tests/hooks-launcher.test.js` was deleted with the shell copies it pinned (#6700) and survives in git history.
 
 ### Superset prefilter twin
 
