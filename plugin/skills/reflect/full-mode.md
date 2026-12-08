@@ -246,7 +246,9 @@ differently than an 8-task record with 8 stops), never against a hardcoded numbe
 harness-worktree-isolation`, report the count split by `actor`: `session` is the operator's own,
 `agent` a dispatched agent's (still the run's friction, usually traceable to the dispatch prompt the
 run wrote). Name every `variant: worktree-gone` event individually: the refused actor's isolation worktree
-was removed under it — lost isolation, not a command-shape refusal. An event with no `actor`/`variant`
+was removed under it — lost isolation, not a command-shape refusal. Name every `variant: isolation-lost`
+event the same way: the agent's isolation context was lost (#4525), so the command would have run in the
+parent's directory. An event with no `actor`/`variant`
 (logged before #3819) counts as `actor: session`, `variant: guard`. **Known limitation:** an agent
 refusal from its own still-live isolation worktree lands in an ad-hoc dir keyed to that worktree,
 which `friction-events.js` merges only once that worktree is removed (`findAdHocRunsBySessionId`); a
