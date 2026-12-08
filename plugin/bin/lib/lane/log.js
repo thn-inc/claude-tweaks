@@ -81,7 +81,10 @@ function appendLine(home, line, { now } = {}) {
       src.perCommand = src.perCommand.map((p) => (p && typeof p === 'object' ? { ...p, name: cut(p.name) } : p));
     }
     const stamp = src.at || src.askedAt;
-    const day = (stamp ? String(stamp) : new Date((now || Date.now)()).toISOString()).slice(0, 10);
+    const claimed = stamp ? String(stamp).slice(0, 10) : '';
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(claimed) && !Number.isNaN(dayMs(claimed))
+      ? claimed
+      : new Date((now || Date.now)()).toISOString().slice(0, 10);
     const text = JSON.stringify({ v: 1, ...src }) + '\n';
     // "Under 4 KB": a line of MAX_LINE_BYTES or more (newline included) is too big.
     if (Buffer.byteLength(text) >= MAX_LINE_BYTES) return { written: false, reason: 'oversize' };

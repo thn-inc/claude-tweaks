@@ -2,12 +2,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { scratchDir } = require('../../helpers/tmp-dir');
 const { appendLine, readLines, MAX_LINE_BYTES, COMMAND_CUT, RETENTION_DAYS } = require('../../../plugin/bin/lib/lane/log');
 
 function tmpHome() {
-  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-log-')), 'home');
+  return path.join(scratchDir('lane-log-'), 'home');
 }
 const logOf = (home, name) => path.join(home, 'log', name);
 const mode = (at) => ({ event: 'mode', at, machine: 'm', mode: 'heavy', previous: 'normal' });
@@ -32,6 +32,16 @@ test('the day comes from askedAt, else from now()', () => {
   appendLine(home, { event: 'claim-held', askedAt: '2026-12-05T10:00:00.000Z' });
   appendLine(home, { event: 'run' }, { now: () => Date.parse('2026-12-06T01:00:00.000Z') });
   assert.deepStrictEqual(fs.readdirSync(path.join(home, 'log')).sort(), ['2026-12-05.jsonl', '2026-12-06.jsonl']);
+});
+
+test('appendLine falls back to now() for an at that is not an ISO day', () => {
+  const home = tmpHome();
+  const now = () => Date.parse('2026-12-06T01:00:00.000Z');
+  appendLine(home, { event: 'run', at: 'abc' }, { now });
+  appendLine(home, { event: 'run', at: '../../x' }, { now });
+  appendLine(home, { event: 'run', at: '2026-13-40T00:00:00Z' }, { now });
+  assert.deepStrictEqual(fs.readdirSync(path.join(home, 'log')), ['2026-12-06.jsonl']);
+  assert.strictEqual(fs.readFileSync(logOf(home, '2026-12-06.jsonl'), 'utf8').trim().split('\n').length, 3);
 });
 
 test('AC14.2: a commands string is cut to 300 characters and the line stays under 4096 bytes', () => {
