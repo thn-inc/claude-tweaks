@@ -1281,3 +1281,29 @@ test('a launcher that ended while the engine\'s signal was aborted is still answ
   assert.deepStrictEqual([held.deputy.outcome, held.deputy.cause], ['passed', 'passed']);
   assert.ok(held.worker, 'the call\'s tokens are on its held event');
 });
+
+// A stop the launcher's own end does not show: a launch that threw (no end) or a silence, each while the signal is aborted.
+for (const [label, make] of [
+  ['a launch that throws', (w, ac) => async (o, deps) => {
+    if (!String(o.name).startsWith('deputy-')) return w.launch(o, deps);
+    ac.abort('stop');
+    throw new Error('the launch failed');
+  }],
+  ['a silence', (w, ac) => {
+    const inner = deputyLaunch(w, [{ reply: '', outcome: 'interrupted', reason: 'silence' }]);
+    return async (o, deps) => { if (String(o.name).startsWith('deputy-')) ac.abort('stop'); return inner(o, deps); };
+  }],
+]) {
+  test(label + ' while the engine is stopped is the stop: one interrupted event at deputy · call, the call failed, no question posted', async (t) => {
+    useDeputy(t);
+    const { w } = ceilingWorld(t);
+    const ac = new AbortController();
+    const r = await goWith(w, make(w, ac), { signal: ac.signal });
+    assert.strictEqual(r.end, 'interrupted', JSON.stringify(r));
+    const cut = kinds(w, 'interrupted');
+    assert.deepStrictEqual(cut.map((e) => [e.station, e.step, e.reason]), [['deputy', 'call', 'engine-restart']]);
+    assert.deepStrictEqual(shapes.validateEvent(cut[0]).errors, []);
+    assert.deepStrictEqual([kinds(w, 'held'), questionComments(w)], [[], []]);
+    assert.deepStrictEqual([w.cp().deputyCall.step, w.cp().deputyCall.cause, w.cp().engine], ['failed', 'call-failed', null]);
+  });
+}
