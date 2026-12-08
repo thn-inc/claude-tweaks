@@ -512,7 +512,7 @@ test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its 
   assert.strictEqual(r.replied, 3);
   const replies = repliesOf(w);
   assert.deepStrictEqual(replies.map((x) => x.body.split('\n').pop()), [replyMark(7, 1), replyMark(7, 2), replyMark(7, 3, 'edited')]);
-  assert.ok(/the rule is a whole number from 1 to 999|rule/.test(replies[0].body) && replies[0].body.includes('/set priority-first off'), replies[0].body);
+  assert.ok(replies[0].body.includes('the rule is a whole number from 1 to 999') && replies[0].body.includes('/set priority-first off'), replies[0].body);
   for (const line of ['/set clean-accepts on rule {n}', '/set clean-accepts off', '/set clean-accepts limit {n}', '/set deputy on rule {n}', '/set deputy off', '/set deputy points {x}', '/set priority-first on', '/set priority-first off']) {
     assert.ok(replies[0].body.includes(line), line);
   }
