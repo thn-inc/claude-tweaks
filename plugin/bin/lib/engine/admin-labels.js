@@ -64,19 +64,20 @@ function labelState(events, label, permissionOf, isEngine = () => false) {
   };
 }
 
-const unreadableError = (slug, number, login) => new GithubError(`the ${BUILD_LABEL} grant of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
+// `what` names the label's role in the text: the grant by default.
+const unreadableError = (slug, number, login, what = `${BUILD_LABEL} grant`) => new GithubError(`the ${what} of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
 
 // The state of one label on one issue (labelState), read from its events. `permissions` (a Map of login -> permission) caches
 // reads across issues; a null is cached too, so a login is asked once. A labeler whose permission cannot be read sets `unreadable`;
-// nothing is thrown for it.
-function issueLabelState({ github, slug, number, label, permissions = new Map() }) {
-  const events = pulls.issueEvents(github, slug, number);
+// nothing is thrown for it. `events`: the issue's events when the caller has read them already (pulls.issueEvents), so one read serves
+// every label asked about the issue.
+function issueLabelState({ github, slug, number, label, permissions = new Map(), events = pulls.issueEvents(github, slug, number) }) {
   return labelState(events, label, cachedPermission(github, slug, permissions), pulls.engineMatcher(github, slug));
 }
 
 // The state of `auto:build` on one issue. Throws GithubError when the labeler's permission cannot be read.
-function buildGrant({ github, slug, number, permissions = new Map() }) {
-  const state = issueLabelState({ github, slug, number, label: BUILD_LABEL, permissions });
+function buildGrant({ github, slug, number, permissions = new Map(), events }) {
+  const state = issueLabelState({ github, slug, number, label: BUILD_LABEL, permissions, events });
   if (state.unreadable !== null) throw unreadableError(slug, number, state.unreadable);
   return state;
 }
@@ -162,4 +163,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, issueLabelState, buildGrant, grantStates, grantVerdict, noticeNotCounted };
+module.exports = { labelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted };

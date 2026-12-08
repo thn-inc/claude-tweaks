@@ -714,10 +714,11 @@ test('AC7.1a: a counted set-aside refuses with reason set-aside and its text, an
   assert.strictEqual(eventLines(w).length, 1, 'a repeat writes no second event');
 });
 
-test('AC7.2: nothing is claimed and the claims branch is untouched', () => {
+test('AC7.2: a set-aside refuses before the claim, the card or any file is read (run-item.js covers that nothing is claimed)', () => {
   const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
   assert.strictEqual(run(w).refused, 'set-aside');
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), []);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), [], 'no claim read, no write');
+  assert.deepStrictEqual(w.reads.filter((x) => x.startsWith('file ')), [], 'no file of the repository read');
 });
 
 test('AC5.4a: a set-aside put on only by a non-admin does not refuse', () => {
