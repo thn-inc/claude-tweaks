@@ -33,22 +33,23 @@ function build(p) {
   return line;
 }
 
-async function main() {
-  const log = process.env.LANE_PROBE_LOG;
+async function main(deps) {
+  const log = deps.env.LANE_PROBE_LOG;
   if (!log) return;
   let raw = '';
-  for await (const c of process.stdin) raw += c;
+  for await (const c of deps.stdin) raw += c;
   const p = JSON.parse(raw);
   if (!p || typeof p !== 'object') return;
   const append = (l) => fs.appendFileSync(log, JSON.stringify(l) + '\n');
   const line = build(p);
   append(line);
-  if (p.hook_event_name !== 'PreToolUse') return;
-  if (process.env.LANE_PROBE_CLAIM === '1') {
-    try {
+  if (p.hook_event_name === 'PreToolUse' && deps.env.LANE_PROBE_CLAIM === '1') {
+    if (!deps.env.CLAUDE_PID || typeof line.cmd !== 'string') {
+      append({ t: Date.now(), ev: 'shell-claim', callId: line.id, shellPid: null, error: deps.env.CLAUDE_PID ? 'no command' : 'no CLAUDE_PID' });
+    } else try {
       const child = spawn(process.execPath, [
         path.join(__dirname, 'shell-claim.js'),
-        '--session', String(process.env.CLAUDE_PID || ''),
+        '--session', String(deps.env.CLAUDE_PID),
         '--call', String(line.id),
         '--text', String(line.cmd),
         '--log', log,
@@ -58,8 +59,17 @@ async function main() {
       child.unref();
     } catch (_) { /* swallowed */ }
   }
-  if (typeof line.cmd === 'string' && line.cmd.includes('SLOWMARK')) await new Promise((r) => setTimeout(r, 20000));
+  if (p.hook_event_name === 'PreToolUse' && typeof line.cmd === 'string' && line.cmd.includes('SLOWMARK')) await new Promise((r) => setTimeout(r, 20000));
   append({ ...line, t: Date.now(), phase: 'end' });
 }
 
-main().catch(() => {}).finally(() => { process.exitCode = 0; });
+// Always resolves 0: every error is swallowed and nothing is printed.
+function run(deps = {}) {
+  return main({ env: process.env, stdin: process.stdin, ...deps }).catch(() => {}).then(() => 0);
+}
+
+module.exports = { run, build };
+
+if (require.main === module) {
+  run().then((c) => { process.exitCode = c; });
+}

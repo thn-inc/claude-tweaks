@@ -55,7 +55,11 @@ async function selfTest(d) {
   const log = path.join(dir, 'log.jsonl');
   const claimDir = path.join(dir, 'claims');
   const text = 'sleep 3; echo IDENTICAL';
-  const shells = [0, 1].map(() => spawn('/bin/sh', ['-c', text], { stdio: 'ignore' }));
+  const shells = [0, 1].map(() => {
+    const s = spawn('/bin/sh', ['-c', text], { stdio: 'ignore' });
+    s.on('error', () => {});
+    return s;
+  });
   const t = Date.now();
   for (const id of ['self-1', 'self-2']) {
     fs.appendFileSync(log, JSON.stringify({ t, phase: 'start', ev: 'PreToolUse', id, cmd: text, agent: null }) + '\n');
@@ -82,7 +86,7 @@ async function run(argv, deps = {}) {
   const append = (shellPid, error) => {
     const l = { t: d.now(), ev: 'shell-claim', callId: o.call, shellPid };
     if (error) l.error = error;
-    d.fs.appendFileSync(o.log, JSON.stringify(l) + '\n');
+    try { d.fs.appendFileSync(o.log, JSON.stringify(l) + '\n'); } catch (_) { /* unwritable log: nothing to report to */ }
   };
   try { d.fs.mkdirSync(o['claim-dir'], { recursive: true }); } catch (e) { append(null, e.code || 'ERROR'); return 0; }
   const deadline = d.now() + d.maxMs;
@@ -111,5 +115,5 @@ async function run(argv, deps = {}) {
 module.exports = { isShellCommand, run };
 
 if (require.main === module) {
-  run(process.argv.slice(2)).then((c) => { process.exitCode = c; });
+  run(process.argv.slice(2)).then((c) => { process.exitCode = c; }, () => { process.exitCode = 0; });
 }
