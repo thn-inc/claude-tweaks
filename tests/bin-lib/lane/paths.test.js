@@ -47,6 +47,13 @@ test('AC15.2: the entries folder is created through ensureOwnDir naming CT_LANE_
   if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 });
 
+test('AC15.2: ensureOwnDir itself names CT_LANE_TMP for a symlinked entries folder', { skip: process.platform === 'win32' }, () => {
+  const tmp = scratchDir('ct-lane-');
+  const real = scratchDir('ct-lane-real-');
+  fs.symlinkSync(real, path.join(tmp, 'entries'));
+  assert.throws(() => P.ensureEntriesDir(tmp, {}), /set CT_LANE_TMP to a directory this user owns/);
+});
+
 test('tableFile names the table by the first 16 hex characters of sha256(repositoryKey)', () => {
   const want = path.join('/h', 'weights', crypto.createHash('sha256').update('/r/.git').digest('hex').slice(0, 16) + '.json');
   assert.equal(P.tableFile('/h', '/r/.git'), want);

@@ -45,14 +45,14 @@ function laneTmp(env, tmpdir) {
 const entriesDir = (tmp) => path.join(tmp, 'entries');
 
 function ensureEntriesDir(tmp, env) {
-  void env;
+  void env; // kept for the Interfaces contract (later callers pass it); do not delete
   const dir = entriesDir(tmp);
   try {
     ensureOwnDir(dir, TMP_VAR);
   } catch (err) {
     // mkdir -p on a plain file throws EEXIST before ensureOwnDir's own message; name the way out.
     if (err && err.code === 'EEXIST') {
-      throw new Error(`${dir} is not a directory owned by this user — remove it and re-run, or set ${TMP_VAR} to a directory this user owns.`);
+      throw new Error(`${dir} is not a directory owned by this user — remove it and re-run, or set ${TMP_VAR} to a directory this user owns.`, { cause: err });
     }
     throw err;
   }
