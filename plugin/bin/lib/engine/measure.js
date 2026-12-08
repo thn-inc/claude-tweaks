@@ -262,12 +262,11 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
   const newest = facts.events.reduce((m, e) => Math.max(m, ms(e)), -Infinity);
   const perDay = [];
   if (Number.isFinite(newest)) {
-    const loopRecords = records;
     for (let i = 6; i >= 0; i--) {
       const date = dateOf(newest - i * DAY_MS);
       let spend = 0;
       let mergedCount = 0;
-      for (const r of loopRecords) {
+      for (const r of records) {
         for (const w of r.workers) if (dateOf(w.at) === date) spend += w.value;
         if (r.land !== null && dateOf(r.land) === date) mergedCount += 1;
       }
