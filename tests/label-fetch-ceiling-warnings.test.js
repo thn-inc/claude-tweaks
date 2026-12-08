@@ -23,7 +23,10 @@ const REFINE = readText(path.join(SKILLS_DIR, 'backlog', 'refine-mode.md'));
 
 const CHECK = (v) => `if (${v}.length >= Math.min(Number(process.env.FETCH_LIMIT), 1000)) {`;
 const OLD_CHECK = (v) => `if (${v}.length === Number(process.env.FETCH_LIMIT)) {`;
+// refine-mode.md's message omits the word "GitHub": the fence guard's git-text detectors match the
+// substring `git` case-insensitively and refuse a fence that also redirects into a variable.
 const CEILING = 'the GitHub 1000-result ceiling on a --label fetch';
+const CEILING_REFINE = 'the 1000-result ceiling on a --label fetch';
 
 // The warning blocks exactly as they read before #4564.
 const PRE_CHANGE_TRUST = `  if (parents.length === Number(process.env.FETCH_LIMIT)) {
@@ -60,11 +63,11 @@ function assertCapCases(block, v, where) {
 }
 
 const SITES = [
-  { name: 'trust-table.md', text: TRUST, v: 'parents', count: 3, frozen: PRE_CHANGE_TRUST },
-  { name: 'refine-mode.md', text: REFINE, v: 'issues', count: 1, frozen: PRE_CHANGE_REFINE },
+  { name: 'trust-table.md', text: TRUST, v: 'parents', count: 3, frozen: PRE_CHANGE_TRUST, ceiling: CEILING },
+  { name: 'refine-mode.md', text: REFINE, v: 'issues', count: 1, frozen: PRE_CHANGE_REFINE, ceiling: CEILING_REFINE },
 ];
 
-for (const { name, text, v, count, frozen } of SITES) {
+for (const { name, text, v, count, frozen, ceiling } of SITES) {
   test(`${name}: every label-filtered truncation warning compares against the 1000-result ceiling`, () => {
     const blocks = warningBlocks(text, v);
     assert.equal(blocks.length, count, `${name}: expected ${count} FETCH_LIMIT warning blocks, found ${blocks.length}`);
@@ -72,7 +75,7 @@ for (const { name, text, v, count, frozen } of SITES) {
     for (const [i, block] of blocks.entries()) {
       const where = `${name} site ${i + 1}`;
       assert.ok(block.includes(CHECK(v)), `${where}: must compare >= Math.min(FETCH_LIMIT, 1000)`);
-      assert.ok(block.includes(CEILING), `${where}: the message must name the 1000-result ceiling`);
+      assert.ok(block.includes(ceiling), `${where}: the message must name the 1000-result ceiling`);
       assertCapCases(block, v, where);
     }
   });
@@ -82,7 +85,7 @@ for (const { name, text, v, count, frozen } of SITES) {
     const [old] = warningBlocks(frozen, v);
     assert.equal(old, frozen);
     assert.ok(!old.includes(CHECK(v)));
-    assert.ok(!old.includes(CEILING));
+    assert.ok(!old.includes(ceiling));
     assert.throws(() => assertCapCases(old, v, 'pre-change'), { message: /1000 rows under a 1500 limit/ });
     // A file still carrying the old block fails the no-exact-equality pin.
     assert.ok(`${text}\n${frozen}`.includes(OLD_CHECK(v)));

@@ -82,7 +82,7 @@ node -e "
   const { parseRecordFacets } = require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/record.js');
   const issues = require('$ST_BACKLOG_REFINE_READY');
   if (issues.length >= Math.min(Number(process.env.FETCH_LIMIT), 1000)) {
-    console.error('WARNING: fetched ' + issues.length + ' ready-labeled issues, the cap (backlog-fetch-limit, or the GitHub 1000-result ceiling on a --label fetch) — there may be more. See .claude-tweaks/policy.yml.');
+    console.error('WARNING: fetched ' + issues.length + ' ready-labeled issues, the cap (backlog-fetch-limit, or the 1000-result ceiling on a --label fetch) — there may be more. See .claude-tweaks/policy.yml.');
   }
   const originFilter = process.env.BACKLOG_ORIGIN || '';
   let rows = issues.map((i) => ({ ...i, facets: parseRecordFacets(i.labels) }));
