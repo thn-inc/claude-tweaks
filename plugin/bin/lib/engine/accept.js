@@ -110,7 +110,7 @@ function cardFields(text) {
 // guarded: { touched: [paths], allowed } | { why }; block: the event's `question` block (its lines go after the guarded line).
 // The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files), shared with the
 // stand-in's comment: `head` goes before the lines about the merge, `tail` after them.
-function factLines({ routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
+function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -130,7 +130,7 @@ function factLines({ routeLine: route, yes = [], readings = null, card = null, n
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   return {
     head: [...yesLines, ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : [])],
-    tail: [route, ...changed, `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine],
+    tail: [route ?? 'The route could not be read.', ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine],
   };
 }
 
@@ -176,19 +176,20 @@ function modelLine(s, text) {
 function gather(s, cp, ask) {
   // a read of the mark's inputs that throws fails the mark closed (#6813): the question is still composed, as "needs reading"
   let unread = false;
-  const readOr = (fn, fallback) => { try { return fn(); } catch { unread = true; return fallback; } };
-  const events = readOr(() => itemEvents(s.dir, s.slug, s.number), []);
+  const failed = new Set();
+  const readOr = (fn, fallback, name) => { try { return fn(); } catch { unread = true; failed.add(name); return fallback; } };
+  const events = readOr(() => itemEvents(s.dir, s.slug, s.number), [], 'events');
   const read = events.filter((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read' && e.readings && typeof e.readings === 'object').pop();
   const said = read ? read.readings : null;
   const isYes = (r) => Boolean(r && r.yes === true);
   const yes = said ? ['instruction', 'sensitive'].filter((k) => isYes(said[k])).map((kind) => ({ kind, why: modelLine(s, said[kind].why) })) : [];
-  const cardText = readOr(() => checkpoint.readCard(s.itemDir), null);
+  const cardText = readOr(() => checkpoint.readCard(s.itemDir), null, 'card');
   let card = null;
   if (cardText !== null) {
     const f = cardFields(cardText);
     card = { did: modelLine(s, f.did), changed: modelLine(s, f.changed), decided: modelLine(s, f.decided) };
   }
-  const doc = readOr(() => findings.readFindings(s.itemDir), null);
+  const doc = readOr(() => findings.readFindings(s.itemDir), null, 'findings');
   const all = (doc && doc.findings) || [];
   // every listed inside finding is a note, one whose text cannot be shown included: the mark fails closed on the count
   const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text) ?? NO_TEXT);
@@ -230,7 +231,8 @@ function gather(s, cp, ask) {
   });
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
-    routeLine: routeLine(events), yes, readings, card, notes, filed, guarded, mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, guarded, mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 
@@ -240,6 +242,7 @@ function gather(s, cp, ask) {
 // that cannot be read, a mark that cannot be read and a count that cannot be made each fail closed: the question is asked.
 // There is no `await` between the count and the write, so one decision is never interleaved with another's.
 function decideStandIn(s, cp, n) {
+  // `s.standInRule` is a test-only seam (a test sets it to run another rule number); production never sets it
   const rule = s.standInRule || standInModule.RULE;
   let settings = { unreadable: true };
   let issue = null;
@@ -257,9 +260,15 @@ function decideStandIn(s, cp, n) {
     const { mark, block } = gather(s, cp, n);
     markText = block.markText;
     needsReading = !(mark && typeof mark === 'object' && typeof mark.needsReading === 'boolean') || mark.needsReading;
-  } catch { needsReading = true; }
+  } catch (e) {
+    s.say(s.scrub(`the mark could not be read, so the question is asked: ${e && e.message ? e.message : String(e)}`));
+    needsReading = true;
+  }
   let used = 0;
-  try { used = standInModule.usedToday({ dir: s.dir, slug: s.slug, number: s.number, now: s.ctx.now }); } catch { settings = { unreadable: true }; }
+  try { used = standInModule.usedToday({ dir: s.dir, slug: s.slug, number: s.number, now: s.ctx.now }); } catch (e) {
+    s.say(s.scrub(`the day's count of the stand-in's answers could not be read, so the question is asked: ${e && e.message ? e.message : String(e)}`));
+    settings = { unreadable: true };
+  }
   const d = standInModule.decide({ settings, needsReading, used, rule });
   const notice = d.why === 'older-rule' ? noticeOnSettings(s, issue, d.handed, d.runs, rule) : null;
   const standIn = d.answer
@@ -473,6 +482,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pi
   if (verdict === 'accept') {
     const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
+    // `cp.question` is null when the stand-in answers (it asks no question); `past || null` stores null for 0, no answer read yet
     const past = Math.max(cp.lastAnswer || 0, cp.question ? cp.question.id : 0, lastAnswer || 0, newest || 0);
     mv(s, { ...patch, question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past || null }, { ...(event || decidedEvent(ASK, verdict, pick)), openUntil: until, openTo: offers });
     workspace.removeCopy(s.itemDir);

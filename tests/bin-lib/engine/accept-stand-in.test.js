@@ -15,6 +15,7 @@ const settings = require(path.join(LIB, 'engine', 'settings'));
 const standInMod = require(path.join(LIB, 'engine', 'stand-in'));
 const questionMod = require(path.join(LIB, 'engine', 'question'));
 const files = require(path.join(LIB, 'engine', 'files'));
+const events = require(path.join(LIB, 'engine', 'events'));
 const findings = require(path.join(LIB, 'engine', 'findings'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG, MACHINE_ID } = require('./engine-world');
@@ -191,6 +192,13 @@ test('AC4.5: a kill after the event was appended and before pending was cleared 
   const ev = decideds(w).filter((e) => e.by === 'clean-accepts')[0];
   writeCp(w, { pending: ev });
   assert.strictEqual(usedFor(w), 1);
+  const comments = w.comments.length;
+  const events = w.events().length;
+  await run(w);
+  assert.strictEqual(usedFor(w), 1);
+  assert.strictEqual(decideds(w).filter((e) => e.by === 'clean-accepts').length, 1);
+  assert.strictEqual(w.events().length, events, 'the event is not appended a second time');
+  assert.strictEqual(w.comments.length, comments, 'no second comment');
 });
 
 // ---- the stand-in does not answer ----
@@ -273,15 +281,26 @@ test('AC6.3: a kill after the decision and before the question\'s move: the limi
   assert.ok(!body.includes('30 answers'), body); // not '30': a commit sha in the body can hold it
 });
 
-test('AC7: a mark that cannot be worked out is asked as needs-reading, never accepted (a throw on the first read, a throw on every read, no mark, a non-boolean needsReading)', async (t) => {
+test('AC7: a mark that cannot be worked out is asked as needs-reading, never accepted (a throw on the first read only, a throw on every read, no mark, a non-boolean needsReading)', async (t) => {
   const cases = [
     ['gather\'s reads throw on every call', (tt) => tt.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); })],
     ['readCard throws on every call', (tt) => tt.mock.method(checkpoint, 'readCard', () => { throw new Error('unreadable'); }), ['not-read']],
-    ['the events read of gather throws on every call', (tt) => {
+    ['gather\'s findings read throws on its first call only', (tt) => {
+      const real = findings.readFindings;
+      let calls = 0;
+      tt.mock.method(findings, 'readFindings', (...a) => { calls += 1; if (calls === 1) throw new Error('unreadable'); return real(...a); });
+    }],
+    ['the events read right after the settings read throws once (the question then reads them again)', (tt) => {
+      // the settings are read first, then gather reads the item's events: that one read throws, usedToday's after it does not
       const real = files.readText;
-      // only gather's own read (itemEvents) throws: usedToday reads the same file
-      tt.mock.method(files, 'readText', (p, ...rest) => { if (String(p).endsWith('events.jsonl') && new Error().stack.includes('itemEvents')) throw new Error('unreadable'); return real(p, ...rest); });
-    }, ['not-read']],
+      const readSettings = settings.readSettings;
+      let armed = false;
+      tt.mock.method(settings, 'readSettings', (...a) => { armed = true; return readSettings(...a); });
+      tt.mock.method(files, 'readText', (p, ...rest) => {
+        if (armed && String(p).endsWith('events.jsonl')) { armed = false; throw new Error('unreadable'); }
+        return real(p, ...rest);
+      });
+    }],
     ['markOf throws on every call', (tt) => tt.mock.method(questionMod, 'markOf', () => { throw new Error('no'); })],
     ['markOf gives no mark', (tt) => tt.mock.method(questionMod, 'markOf', () => undefined)],
     ['markOf gives a non-boolean needsReading', (tt) => tt.mock.method(questionMod, 'markOf', () => ({ needsReading: 'no', why: [] }))],
@@ -303,6 +322,35 @@ test('AC7: a mark that cannot be worked out is asked as needs-reading, never acc
       assert.strictEqual(decideds(w).length, 0);
     });
   }
+});
+
+test('AC7: a findings read that throws is said in the question, not shown as a review with no note', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  t.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); });
+  await run(w);
+  const body = w.comments.filter((c) => c.body.includes('<!-- engine-accept widgets#7 q1 -->'))[0].body;
+  assert.ok(body.includes('Review: the review\'s findings could not be read.'), body);
+  assert.ok(!body.includes('no note left'), body);
+});
+
+test('AC7: a route that could not be read is said so in the question, not shown as a route of no stations', () => {
+  const text = accept.questionText({ repoName: 'widgets', number: 7, ask: 1, host: 'github.com', slug: SLUG, pr: 50, mergeCommit: 'abcdef0123456789', routeLine: null, guarded: { touched: [], allowed: false } });
+  assert.ok(text.includes('The route could not be read.'), text);
+  assert.ok(!text.includes('stations'), text);
+});
+
+test('AC7: a count that cannot be made is asked as error, never accepted, and said once', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  t.mock.method(standInMod, 'usedToday', () => { throw new Error('no count'); });
+  const said = [];
+  await run(w, { deps: { print: (l) => said.push(l) } });
+  assert.strictEqual(w.cp().standIn.why, 'error');
+  assert.strictEqual(w.cp().standIn.answer, false);
+  assert.strictEqual(standIns(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.strictEqual(said.filter((l) => /count of the stand-in's answers could not be read, so the question is asked: no count/.test(l)).length, 1);
 });
 
 test('AC7: settings that are not ok, or that throw, are asked as error with no notice comment', async (t) => {
@@ -634,7 +682,21 @@ test('AC9: a failed notice post is said once and the question is still asked, wi
   assert.strictEqual(noticesOf(w).length, 0);
   assert.strictEqual(helds(w).at(-1).question.standIn, 'older-rule');
   assert.strictEqual(helds(w).at(-1).notice, undefined);
-  assert.strictEqual(said.filter((l) => /notice/.test(l)).length, 1);
+  assert.strictEqual(said.filter((l) => /notice on the settings issue could not be posted: /.test(l)).length, 1);
+});
+
+test('AC4.6: the stand-in\'s comment post faulting once leaves a setup wait, and the pass that accepts ends it', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  const setupWaits = () => Object.keys(events.readWaiting(w.dir)).filter((k) => k.startsWith('setup:'));
+  w.commentsDown = true;
+  const first = await runOn(w);
+  assert.strictEqual(first.end, 'waiting', JSON.stringify(first));
+  assert.strictEqual(setupWaits().length, 1);
+  w.commentsDown = false;
+  const second = await runOn(w);
+  assert.strictEqual(second.end, 'accepted', JSON.stringify(second));
+  assert.deepStrictEqual(setupWaits(), []);
 });
 
 test('AC9: no notice when the settings have no issue', async (t) => {
