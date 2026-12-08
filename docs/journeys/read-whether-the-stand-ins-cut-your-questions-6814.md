@@ -49,7 +49,7 @@ files:
 - **Should feel:** a check on trust. An overrule count above zero is a reason to read the rule again.
 - **Should understand:**
   - The waiting share is machine-wide: it is the whole loop's time on this machine, not this repository's alone.
-  - The time from an answer to its effect counts only answers read from a comment.
+  - The time from an answer to its effect counts only answers read from a comment, on this repository's loop items.
 - **Red flags:**
   - An overrule counted against your own acceptance.
 
@@ -59,17 +59,20 @@ files:
 - **Should feel:** sober. A reading above the bound reads `over the bound {b}: before {x}` in place of `before {x} · bound {b}`.
 - **Should understand:**
   - The split always follows: trips after a Change of yours at a hold, trips after an overrule or a take-out, and the rest.
-  - The 7 days end on the date of the newest event, of any kind.
+  - The 7 days end on the date of the newest event other than the engine's own `measured` events.
+  - A before item taken out or stopped after the switch-on counts in the before figure only.
+  - A zero spend per item before gives a bound of 0: any spend after reads over it.
   - Without a weights file the figures are tokens and the block says `spend in tokens: no weights file`.
 - **Red flags:**
   - A spend line with no split under it.
   - A tokens figure labelled points.
 
 ### 5. Know when a reading is final and what was left out
-- **URL:** the third column of each `reaching you` line, and `left out: {n} items …`
+- **URL:** the third column of each `reaching you` line, `not counted yet: {n} merged items …`, and `left out: {n} items …`
 - **Action:** treat a reading as settled only when it reads `final`: 7 days after the last of its items was accepted. Until then it reads `not final until {date}`, or `not final: {n} not accepted yet`.
 - **Should feel:** patient. The 7 days are the window in which any acceptance can still be overruled.
 - **Should understand:**
+  - `not counted yet` counts merged items not asked the Accept question yet; each joins a reading or `left out` once it is asked.
   - `left out` counts the items this machine took with an engine that does not read stand-ins; the hub adds up the other machines.
   - The engine loop publishes each reading as a `measured` event (`docs/engine-files.md`), at most once every 10 minutes and only when it changed, so the hub can show the same numbers; a fault in working them out prints one line and the loop keeps building.
 - **Red flags:**
