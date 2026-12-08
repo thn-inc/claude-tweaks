@@ -275,7 +275,7 @@ test('AC18.10: mergeLabelNames keeps set-aside when it removes another label', (
 });
 
 test('the label catalog carries set-aside, and LABEL_BOOTSTRAP_VERSION was bumped past 13 with it, so a repository stamped at 13 creates the label', () => {
-  const bootstrap = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'skills', '_shared', 'label-bootstrap.md'), 'utf8');
+  const bootstrap = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'skills', '_shared', 'label-bootstrap.md'));
   assert.match(bootstrap, /\["set-aside",\s*"[^"]+",\s*"C5DEF5"\]/);
   const m = bootstrap.match(/current value: `(\d+)`/);
   assert.ok(m, 'LABEL_BOOTSTRAP_VERSION current-value literal not found');
