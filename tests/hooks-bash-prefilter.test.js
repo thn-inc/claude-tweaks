@@ -949,6 +949,15 @@ test('the cache is read and each miss sends the call full', () => {
   fs.mkdirSync(path.join(absent.root, '.claude-tweaks'), { recursive: true });
   fs.writeFileSync(path.join(absent.root, '.claude-tweaks', 'verify-scope.json'), '{}');
   assert.strictEqual(run('make build', absent), true, 'declaration created after an absent entry');
+  // An entry for the cwd's checkout whose shape is wrong is a miss: not a plain object, or a decl that is no string.
+  const { checkoutRoot } = require('../plugin/bin/lib/hooks/test-route');
+  for (const [label, bad] of [['entry not a plain object', 'x'], ['entry an array', []], ['decl not a string', { decl: 5, mtimeMs: null, size: null, words: [] }]]) {
+    const odd = corpusFixtureWithWords([]);
+    assert.strictEqual(run('ls -la', odd), false, `control: the well-formed entry hits (${label})`);
+    const key = checkoutRoot(odd.root);
+    fs.writeFileSync(sessionFilePath(odd.sid, CACHE_ENV), JSON.stringify({ declaredWords: { [key]: bad } }));
+    assert.strictEqual(run('ls -la', odd), true, label);
+  }
   // A cd may reach an uncached checkout.
   assert.strictEqual(run('cd sub && make build', hit), true, 'cd');
   assert.strictEqual(run('pushd sub', hit), true, 'pushd');

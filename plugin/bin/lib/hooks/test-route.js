@@ -1004,20 +1004,27 @@ function shellRun(text, commands) {
 }
 
 // The first declared `run` a command substitution (`$( … )` or a backtick pair) in the typed line starts,
-// read as a shell line (shellRun), else null. Single-quoted text and anything past the first heredoc
-// opener (`<<`) are not read. The shared walk reads a substitution as part of its word, so a declared
+// read as a shell line (shellRun), else null. Single-quoted and `$'…'` text and anything past the first
+// heredoc opener (`<<`) are not read; inside double quotes a `'` is literal and a substitution still counts. The shared walk reads a substitution as part of its word, so a declared
 // command there is never routed: this only finds it, so the route step can log it. Linear: each
 // substitution is skipped whole once read.
 function substitutionRun(text, commands) {
   const heredoc = text.indexOf('<<');
   const end = heredoc < 0 ? text.length : heredoc;
   let i = 0;
+  let doubleQuoted = false;
   while (i < end) {
     const c = text[i];
     let inner = null;
     if (c === '\\') {
       i += 2;
-    } else if (c === "'" && (i === 0 || text[i - 1] !== '$')) {
+    } else if (c === '"') {
+      doubleQuoted = !doubleQuoted;
+      i += 1;
+    } else if (!doubleQuoted && c === '$' && text[i + 1] === "'") {
+      i = ansiQuotedEnd(text, i + 1);
+      if (i < 0) return null;
+    } else if (!doubleQuoted && c === "'") {
       const j = text.indexOf("'", i + 1);
       if (j < 0) return null;
       i = j + 1;

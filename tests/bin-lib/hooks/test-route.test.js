@@ -114,7 +114,10 @@ test('a declared command the placement cannot prove is left with rewrite-unverif
 // npm for any row left with nothing logged (`X=$(ct-test-run -- npm test)` runs ct-test-run, already routed).
 test('#6630: a declared command inside a substitution is left with rewrite-unverified, and its line is not routed', () => {
   const fx = fixture();
-  for (const typed of ['X=$(npm test)', 'echo `npm test`', 'echo "$(npm test)"', 'echo "`npm test`"', 'npm test a; X=$(npm test b)']) {
+  // A `'` inside double quotes is literal and `$'…'` is one span, so neither hides a later substitution
+  // (bash 3.2, bash 5 and zsh run npm for each of these three rows too).
+  for (const typed of ['X=$(npm test)', 'echo `npm test`', 'echo "$(npm test)"', 'echo "`npm test`"', 'npm test a; X=$(npm test b)',
+    'echo "it\'s" ; X=$(npm test)', 'echo "it\'s $(npm test)"', "echo $'a' ; X=$(npm test)"]) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed);
     assert.equal(r.reason, 'rewrite-unverified', typed);
