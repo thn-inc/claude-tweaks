@@ -163,9 +163,9 @@ test('formatResult judges the finished-children figure and prints live only besi
 
 test('run keeps the maximum over samples of the descendants finished-children sums, wrapper excluded', async () => {
   const { EventEmitter } = require('node:events');
-  const table = { 100: [9000, 9000], 101: [500, 500], 102: [250, 250], 103: [1500, 500] };
+  const table = { 100: [9000, 9000], 103: [1500, 500], 120: [500, 500], 105: [250, 250] };
   const samples = [[{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 103, ppid: 100, cpuMs: 100 }],
-    [{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 101, ppid: 100, cpuMs: 200 }, { pid: 102, ppid: 101, cpuMs: 300 }]];
+    [{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 120, ppid: 100, cpuMs: 200 }, { pid: 105, ppid: 120, cpuMs: 300 }]];
   let n = 0;
   const calls = [];
   const lines = [];
@@ -177,10 +177,10 @@ test('run keeps the maximum over samples of the descendants finished-children su
     intervalMs: 40, out: (s) => lines.push(s), err: () => {},
   });
   assert.strictEqual(lines.join(''), 'sampled 2.0 core-s · operating system n/a · missed n/a · verdict: fail · live only 0.6 core-s (missed n/a)\n');
-  const asked = calls.filter(([pids]) => pids.includes(102));
+  const asked = calls.filter(([pids]) => pids.includes(105));
   assert.ok(asked.length > 0);
-  assert.deepStrictEqual(asked[0][0], [101, 102]); // parent before child
-  assert.deepStrictEqual(asked[0][1].known.map((p) => p.pid), [101, 102]);
+  assert.deepStrictEqual(asked[0][0], [120, 105]); // parent before child, child pid lower
+  assert.deepStrictEqual(asked[0][1].known.map((p) => p.pid), [120, 105]);
   assert.deepStrictEqual(calls[0][0], [103]);
 });
 
