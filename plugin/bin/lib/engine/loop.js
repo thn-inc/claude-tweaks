@@ -179,7 +179,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
     if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); continue; }
     const entry = entryOf(i, s);
     if (s.get(LABELS.SET_ASIDE).on) {
-      const cp = claimed(i) ? held(i) : null;
+      const cp = held(i);
       facts.setAside.push(cp && cp.last ? { ...entry, taken: cp.last.station } : entry);
       continue;
     }
@@ -203,8 +203,8 @@ function unreadLine(repo, numbers) {
 // -> { items, notes, unread, repos, lines, settingsNumbers }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
 // this time, a Map<repo, line> of the repositories where some issue's grant state could not be read (those issues are not listed;
 // the repository's others are), and the repositories.json list read. `lines`: Map<repo, { priorityFirst, note } | { priorityFirst, facts }>,
-// one flat value per repository whose card or backlog was read (a card note included; `facts` is candidatesOf's), absent for a failed read,
-// a credential refusal and a repository in `skip`; `priorityFirst` is `settingsOf(repo)`, asked inside the same `try` as candidatesOf, and
+// one flat value per repository whose card or backlog was read (a card note included, with `priorityFirst: null`: its settings are not read; `facts` is candidatesOf's), absent for a failed read,
+// a credential refusal and a repository in `skip`; `priorityFirst` is `settingsOf(repo)`, asked only for a repository with no note (a failure of it reads as off, never as a backlog note), and
 // the order switch of that repository's items (orderCandidates). `checkpointOf(item)`: this engine's checkpoint of "owner/repo#N" or null
 // (candidatesOf). `settingsNumbers`: Map<repo, number[]>, the caller's, which `settingsOf` fills; handed back as it is.
 // One repository's failure is its note; the others go on. A damaged
@@ -222,19 +222,28 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
   for (const repo of repos) {
     if (skip.has(repo)) continue;
     let r;
-    let priorityFirst;
+    let priorityFirst = null; // null: the settings were not read this pass
+    let read = true;
     if (!permissions.has(repo)) permissions.set(repo, new Map());
+    // by name, as run-item.js's failure tells it: a module loaded twice still matches
+    const refused = (err) => err && err.name === 'NoCredentialError' && credential(repo, err);
     try {
       r = candidatesOf(github, repo, { permissions: permissions.get(repo), checkpointOf });
-      priorityFirst = settingsOf(repo) === true;
     } catch (err) {
-      // by name, as run-item.js's failure tells it: a module loaded twice still matches
-      if (err && err.name === 'NoCredentialError' && credential(repo, err)) continue;
+      if (refused(err)) continue;
+      read = false;
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
+    }
+    // a repository with a note costs no settings read; one whose settings cannot be read has the switch off, its backlog kept
+    if (!r.note) {
+      try { priorityFirst = settingsOf(repo) === true; } catch (err) {
+        if (refused(err)) continue;
+        priorityFirst = false;
+      }
     }
     if (r.note) {
       notes.set(repo, r.note);
-      if (priorityFirst !== undefined) lines.set(repo, { priorityFirst, note: r.note });
+      if (read) lines.set(repo, { priorityFirst: null, note: r.note });
     } else {
       all.push(...r.items);
       for (const c of r.facts.candidates) priorities.set(`${repo}#${c.number}`, c.priority);

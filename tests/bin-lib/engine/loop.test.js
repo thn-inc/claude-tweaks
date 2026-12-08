@@ -3199,7 +3199,7 @@ test('AC6.1-AC6.2: an issue in a failed grant-history batch, or whose set-aside 
   const A = ORDER_A;
   const dir = engineDir(t, [A]);
   const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) }, failHistoryCalls: [2] });
-  const { facts, } = loop.listCandidates({ github: failed.github, dir }).lines.get(A);
+  const { facts } = loop.listCandidates({ github: failed.github, dir }).lines.get(A);
   assert.deepStrictEqual(facts.unread, Array.from({ length: 10 }, (_, i) => 51 + i));
   assert.strictEqual(facts.candidates.length, 50);
   assert.deepStrictEqual([facts.waiting, facts.setAside], [[], []]);
@@ -3308,4 +3308,42 @@ test('AC16.1: one ready list call and one Engine settings list call per reposito
   assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
   const listed = (label) => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes(`labels:["${label}"]`))).length;
   assert.deepStrictEqual([listed('ready'), listed('engine-settings')], [1, 1], textOf(c.out));
+});
+
+test('a repository with a card note costs no settings read: no engine-settings list, no comment read, priorityFirst null, and no settingsNumbers entry', (t) => {
+  const A = ORDER_A;
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const f = fakeGithub({ cards: { [A]: CARD, [B]: CARD_OFF }, issues: { [A]: [iss(1, SHAPED)], [B]: [iss(99, ['engine-settings']), iss(2, SHAPED)] } });
+  const base = f.github.api;
+  const commentReads = [];
+  f.github.api = (args, call) => { if (/\/comments/.test(String(args[0]))) commentReads.push(args[0]); return base(args, call); };
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: noGate });
+  const settingsListsOf = (slug) => f.listedFor(slug).filter((a) => a.some((x) => String(x).includes('labels:["engine-settings"]'))).length;
+  assert.deepStrictEqual([settingsListsOf(A), settingsListsOf(B)], [1, 0]);
+  assert.deepStrictEqual(commentReads.filter((p) => String(p).includes(B)), []);
+  assert.deepStrictEqual(pass.list.lines.get(B), { priorityFirst: null, note: `switched off in ${B}: nothing new is taken` });
+  assert.deepStrictEqual([...pass.list.settingsNumbers.keys()], [A]);
+});
+
+test('a settings read that throws turns the order switch off and keeps the backlog result, with no note', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  const r = loop.listCandidates({ github, dir, settingsOf: () => { throw new GithubError('the settings issue', 'boom'); } });
+  assert.strictEqual(r.notes.size, 0);
+  assert.deepStrictEqual([r.lines.get(A).priorityFirst, r.items.map((i) => i.number)], [false, [1, 2, 3, 4]]);
+});
+
+test('AC12: a set-aside issue this engine holds a checkpoint for carries taken even when it has no bot:in-progress label', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(7, [...SHAPED, 'set-aside']), iss(8, [...SHAPED, 'set-aside'])] },
+    history: { [A]: { 7: [row('auto:build', '08:00'), row('set-aside', '09:00')], 8: [row('auto:build', '08:00'), row('set-aside', '09:00')] } },
+  });
+  writeItemCheckpoint({ dir, now: Date.now() }, A, 7);
+  const { facts } = loop.listPass({ github, dir, tokenGate: noGate }).list.lines.get(A);
+  assert.deepStrictEqual(facts.setAside.map((e) => [e.number, e.taken]), [[7, 'build'], [8, undefined]]);
 });
