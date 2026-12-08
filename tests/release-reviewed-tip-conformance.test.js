@@ -111,8 +111,8 @@ const FACTS = [
     /Every failure in this step is `failed`, reported as `stopped before the merge: \{reason\}`\. Step 3's `stopped before the console` lines are not reused, because the console has already rendered/],
   ['block', 'the branch is asserted before the pull: anything but {branch} is `failed`, reports the current branch, prints no `switch` command, pulls nothing',
     /First assert the anchor is still on the integration branch: `git -C "\$RUN_ROOT" rev-parse --abbrev-ref HEAD` must equal `\{branch\}`\. Anything else is `failed`: report the current branch and stop, print no `switch` command, and pull nothing\. `\$RUN_ROOT` is the shared main checkout, and a sibling session owns its checkout state/],
-  ['block', 'nothing outside run dirs may have changed locally since the reviewed tip, or nothing is pulled',
-    /assert nothing outside run dirs changed locally since the reviewed tip: `git -C "\$RUN_ROOT" diff --quiet \{reviewed-tip\} HEAD -- ':!\.claude-tweaks\/pipelines'`\. Non-zero is `failed` and nothing is pulled, because a sibling's local shipped commits must not be rebased/],
+  ['block', 'nothing outside run dirs may be local-only (vs origin, after a fetch), or nothing is pulled',
+    /assert nothing outside run dirs is local-only, that is, carried by `HEAD` and not by origin: `git -C "\$RUN_ROOT" fetch origin \{branch\}`, then `git -C "\$RUN_ROOT" diff --quiet origin\/\{branch\}\.\.\.HEAD -- ':!\.claude-tweaks\/pipelines'`\. Pushed commits that reconcile merged into local `\{branch\}` are on origin, so they never trip it\. A non-zero exit from either call is `failed` and nothing is pulled, because a sibling's local shipped commits must not be rebased/],
   ['block', 'a rebase that refuses is `failed` with git\'s stderr verbatim',
     /A rebase that refuses is `failed` with git's stderr verbatim\./],
   ['block', 'a rebase that stops mid-way is aborted before `failed`, so the shared checkout is never left mid-rebase',
@@ -339,8 +339,51 @@ test('placement: the branch and local-change assertions precede the pull', () =>
     return i;
   };
   assert.ok(at('rev-parse --abbrev-ref HEAD` must equal `{branch}`') < at('pull --rebase --no-autostash origin {branch}'), 'the branch assertion must precede the pull');
-  assert.ok(at("diff --quiet {reviewed-tip} HEAD -- ':!.claude-tweaks/pipelines'") < at('pull --rebase --no-autostash origin {branch}'), 'the local-change assertion must precede the pull');
+  assert.ok(at("diff --quiet origin/{branch}...HEAD -- ':!.claude-tweaks/pipelines'") < at('pull --rebase --no-autostash origin {branch}'), 'the local-change assertion must precede the pull');
   assert.ok(at('rebase --abort') > at('pull --rebase --no-autostash origin {branch}'), 'the abort belongs to the pull');
+});
+
+test('#4667: the local-only guard passes a merged-in pushed commit and stops a local-only file outside run dirs', () => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-4667-'));
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd, stdio: 'pipe' }).toString();
+  const commit = (cwd, file, msg) => {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), msg + Math.random());
+    git(cwd, 'add', '-A');
+    git(cwd, 'commit', '-m', msg);
+  };
+  // the guard exactly as the block prints it, branch = main
+  const guard = (cwd) => {
+    git(cwd, 'fetch', 'origin', 'main');
+    return spawnSync('git', ['diff', '--quiet', 'origin/main...HEAD', '--', ':!.claude-tweaks/pipelines'], { cwd }).status;
+  };
+  try {
+    const origin = path.join(tmp, 'origin.git');
+    execFileSync('git', ['init', '--bare', '-b', 'main', origin]);
+    const seed = path.join(tmp, 'seed');
+    execFileSync('git', ['clone', origin, seed], { stdio: 'pipe' });
+    git(seed, 'checkout', '-B', 'main');
+    commit(seed, 'a.txt', 'base');
+    git(seed, 'push', 'origin', 'main');
+    const local = path.join(tmp, 'local');
+    execFileSync('git', ['clone', origin, local], { stdio: 'pipe' });
+    commit(seed, 'b.txt', 'pushed-after-review');
+    git(seed, 'push', 'origin', 'main');
+    commit(local, '.claude-tweaks/pipelines/run1/x.md', 'archive run');
+    git(local, 'fetch', 'origin', 'main');
+    git(local, 'merge', 'origin/main', '-m', 'Merge remote-tracking branch origin/main');
+    commit(seed, 'c.txt', 'pushed-again');
+    git(seed, 'push', 'origin', 'main');
+    assert.equal(guard(local), 0, 'run-dir-only local commits with pushed commits merged in must pass');
+    assert.notEqual(spawnSync('git', ['diff', '--quiet', 'HEAD~1', 'HEAD', '--', ':!.claude-tweaks/pipelines'], { cwd: local }).status, 0, 'sanity: the old shape (reviewed-tip vs HEAD) reports a difference on this state');
+    commit(local, 'src/local-only.js', 'unpushed sibling work');
+    assert.equal(guard(local), 1, 'a local-only commit outside run dirs must stop');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('Step 5 has no `stopped before the console` line: the console has rendered by then', () => {

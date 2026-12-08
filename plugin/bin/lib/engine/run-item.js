@@ -59,8 +59,6 @@ const identity = require('./identity');
 const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
-const issuesMod = require('./issues');
-const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
@@ -68,19 +66,20 @@ const shapes = require('./shapes');
 const tries = require('./tries');
 const judgeTry = require('./judge-try');
 const { isRestart, sweepLeftovers } = require('./resume');
-const { closeTally } = require('./tally');
+const { closeTally, readTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
-const { modelWords, highestAsk } = require('./holds');
+const { modelWords, highestAsk, deputyAnswered } = require('./holds');
 const pulls = require('./pulls');
 const { launchEnvFor } = require('./account-pick');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
+const deputy = require('./deputy');
 
 const { collapse, faultText, engineVersion } = require('./files');
 const findings = require('./findings');
@@ -118,11 +117,14 @@ function materialOf(s, cp) {
 // check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
 // belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
-function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
+async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
+    // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
+    let failingOutput = '';
+    try { const m = material()['failing-output']; failingOutput = typeof m === 'string' ? m : ''; } catch { failingOutput = ''; }
     return hold(s, {
-      reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      reason: 'third-trip-back', where, cause: reason, failingOutput, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
       checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
     });
   }
@@ -158,7 +160,7 @@ function endUnheld(s, lacksGrant = null) {
   if (seen.state !== 'own') return null;
   if (lacksGrant) {
     let granted;
-    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch (err) {
+    try { granted = buildGrantOf(s).on; } catch (err) {
       if (err && err.name === 'NoCredentialError') throw err;
       return null;
     }
@@ -179,13 +181,13 @@ function grantStep(s, cp) {
   if (cp.ending) return endMod.endFor(s, cp.ending.reason);
   const mergePhase = merge.phaseOfMerge(cp);
   if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
-  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endMod.endFor(s, 'grant-removed');
+  if (!buildGrantOf(s).on) return endMod.endFor(s, 'grant-removed');
   return null;
 }
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker, say: s.sayLine, permissions: s.permissions });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
@@ -199,8 +201,13 @@ async function admitPath(s) {
     const scope = a.waiting === 'no-allowance' ? MACHINE : a.waiting === 'tokens' ? 'item' : 'repo';
     return waitFor(s, a.waiting, a.text, { scope, taken: false, ...(a.waiting === 'tokens' ? { where: IMPLEMENT } : {}) });
   }
-  // The question count continues from this issue's earlier admissions: read before anything is written, so a failed read leaves nothing behind.
-  const asked = highestAsk(pulls.comments(s.github, s.slug, s.number), pulls.engineMatcher(s.github, s.slug), s.slug.split('/')[1], s.number);
+  // The question count, and the deputy's one answer (#6815), continue from this issue's earlier admissions: read before anything
+  // is written, so a failed read leaves nothing behind.
+  const comments = pulls.comments(s.github, s.slug, s.number);
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const repoName = s.slug.split('/')[1];
+  const asked = highestAsk(comments, isMine, repoName, s.number);
+  const answeredBefore = deputyAnswered(comments, isMine, repoName, s.number);
   endWaits(s, 'repo', MACHINE, 'item');
   const { plan } = a;
   const run = workspace.nextRun(s.github.listBranches(s.slug, `item/${s.number}-`), s.number);
@@ -218,7 +225,7 @@ async function admitPath(s) {
   const first = {
     v: 1, item: s.where, process: plan.process, route: plan.route, card: plan.card, branch, models: plan.models, commit: '', pushed: false,
     last: { ...CLAIM, try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null, at: new Date(s.now()).toISOString(),
-    starts: 0, ends: [], engine: null, asked,
+    starts: 0, ends: [], engine: null, asked, deputyAnswered: answeredBefore,
   };
   checkpoint.move({ dir: s.dir, itemDir: s.itemDir, checkpoint: first, event: admitMod.plannedEvent({ plan, slug: s.slug, number: s.number }), now: ctx.now, account: s.account });
   if (s.deps.onTaken) s.deps.onTaken();
@@ -374,6 +381,12 @@ async function implementPhase(s, cp) {
 function tallyBlock(s, tally, end) {
   const file = path.join(s.itemDir, tally);
   return lstatType(file).type === 'file' ? workerBlock(closeTally(file, end)) : null;
+}
+
+// The worker block of a tally its worker's end already closed, read and never closed again (deputy.eventFor, through s.trips).
+function closedTallyBlock(s, tally) {
+  const file = path.join(s.itemDir, tally);
+  return lstatType(file).type === 'file' ? workerBlock(readTally(file).block) : null;
 }
 
 // The readings as the `finished` event carries them: the reviewer's text is a model's and leaves this machine with the
@@ -543,7 +556,7 @@ async function checksPhase(s, cp) {
   return commit(s, cp, chk.tree);
 }
 
-function conventionTrip(s, cp, chk) {
+async function conventionTrip(s, cp, chk) {
   const material = { ...materialOf(s, cp) };
   const read = (rel) => { const file = s.github.fileAtMain(s.slug, rel); return file === null ? null : file.text; };
   const got = build.tripConventions({ material, missing: chk.missingConventions, read, limit: s.step.material.convention });
@@ -746,7 +759,7 @@ async function reviewPhase(s, cp) {
 }
 
 // The open findings over what a worker can be handed: one question (holds.js), at review · read.
-function findingsOver(s, size, limit) {
+async function findingsOver(s, size, limit) {
   return hold(s, {
     reason: 'findings-over-limit', where: READ, checked: "the open findings' size in findings.json against the limit a worker can be handed",
     found: [`the open findings are ${size} characters; the limit a worker can be handed is ${limit}`],
@@ -843,7 +856,11 @@ async function recoverRestart(s, cp) {
 }
 
 async function resumePrelude(s) {
-  const { checkpoint: cp } = checkpoint.replayPending({ dir: s.dir, itemDir: s.itemDir, now: s.ctx.now, account: s.account });
+  const { checkpoint: replayed } = checkpoint.replayPending({ dir: s.dir, itemDir: s.itemDir, now: s.ctx.now, account: s.account });
+  // a deputy call a restart cut off is ended first (#6815), before the item's hold is read and before recoverRestart
+  const resumed = replayed.deputyCall && replayed.deputyCall.step === 'calling' ? await deputy.resume(s, replayed) : null;
+  if (resumed) return resumed;
+  const cp = checkpoint.readCheckpoint(s.itemDir);
   if (cp.held || cp.reviewed || !cp.engine) return null;
   const kind = isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive });
   if (kind === 'live') return faulted(s, 'engine-running', `${s.where}: another engine process (pid ${cp.engine.pid}) is working on it; nothing was changed`);
@@ -861,6 +878,15 @@ async function drive(s) {
     // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
+    // the deputy's answer a kill cut off before it was carried out, or its refused question not yet posted (#6815): gone on
+    // with from the recorded step, after the pause and the grant were asked, as a maintainer's answer is carried after them
+    if (deputy.unfinished(cp)) {
+      const out = await deputy.resume(s, cp);
+      // the item moved past a fault of the setup (a comment post that failed), or ended: its setup wait ends, as a phase's does
+      if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup');
+      if (out) return { ...out, taken: true };
+      continue;
+    }
     // a question posted by a hold whose move a kill cut off, and no hold now: withdrawn in one line
     if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
     // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held;
@@ -875,8 +901,9 @@ async function drive(s) {
     }
     // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
     if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
-    // an /answer posted after the question was answered draws one already-answered reply
-    if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
+    // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
+    // acceptance, where Accept reads the answers itself (#6810)
+    if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);
     const mergePhase = merge.phaseOfMerge(cp);
     // an admin's merge or close by hand, before every merge step up to land
     if (['open', 'ci', 'facts', 'land'].includes(mergePhase)) {
@@ -896,7 +923,7 @@ async function drive(s) {
     else if (phase === 'review') out = await reviewPhase(s, cp);
     else if (phase === 'route') out = await routePhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || ['held', 'merged', 'stopped'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
+    if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended (accepted: the stand-in's or the maintainer's accept); a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }
@@ -965,6 +992,9 @@ async function runItem({ ctx, deps, signal }) {
     if (deps.print) deps.print(text);
     return { end: 'faulted', reason: 'item', text, taken: true };
   }
+  // what a carry outside this file needs of it (deputy.js never requires this file): the trip back, the material, the sweep
+  // before a launch, and a tally's block, read when closed, or closed with `end` first (a call a restart cut off)
+  s.trips = { tripBack, materialOf, accountFor, tallyBlock: (tally, end) => (end ? tallyBlock(s, tally, end) : closedTallyBlock(s, tally)) };
   try {
     const waiting = credentialHold(s);
     if (waiting) return waiting;

@@ -507,6 +507,37 @@ test('AC9.4: an unknown key inside a ci source still fails (#6607)', () => {
   assert.ok(r.errors.some((e) => e.startsWith('ci.tests: unknown key(s) "ciSkipped"')), r.errors.join('\n'));
 });
 
+test('AC7.1: draftPr "mark-ready" beside a ci block parses (#5173)', () => {
+  const r = readJson({ ...EXAMPLE, ci: LOCAL_RUNS_CI, draftPr: 'mark-ready' });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.decl.draftPr, 'mark-ready');
+});
+
+test('AC7.2: any other draftPr value fails naming the key (#5173)', () => {
+  for (const bad of ['ready', true, 1, null, '']) {
+    const r = readJson({ ...EXAMPLE, ci: LOCAL_RUNS_CI, draftPr: bad });
+    assert.strictEqual(r.ok, false, JSON.stringify(bad));
+    assert.deepStrictEqual(r.errors, [`draftPr: must be "mark-ready" when present, got ${JSON.stringify(bad)}`], JSON.stringify(bad));
+  }
+});
+
+test('AC7.2: draftPr without a ci block fails naming the key (#5173)', () => {
+  const r = readJson({ ...EXAMPLE, draftPr: 'mark-ready' });
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(r.errors, ['draftPr: needs a ci block — "mark-ready" marks a draft PR ready for a CI verdict, and no suite declares a ci source']);
+});
+
+test('AC7.1: an absent draftPr parses to null (#5173)', () => {
+  assert.strictEqual(readJson({ ...EXAMPLE, ci: LOCAL_RUNS_CI }).decl.draftPr, null);
+  assert.strictEqual(readJson(EXAMPLE).decl.draftPr, null);
+});
+
+test('AC7.3: draftPr inside a ci source is an unknown key (#5173)', () => {
+  const r = readJson({ ...EXAMPLE, ci: { tests: { workflow: 'test.yml', job: 'test', draftPr: 'mark-ready' } } });
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.some((e) => e.startsWith('ci.tests: unknown key(s) "draftPr"')), r.errors.join('\n'));
+});
+
 test('AC6.1: a declaration without subsetLaneSuites parses with subsetLaneSuites [] (#5368)', () => {
   const r = readDeclaration('/d.json', fakeFs({ '/d.json': JSON.stringify(EXAMPLE) }));
   assert.strictEqual(r.ok, true);
@@ -707,7 +738,7 @@ test('a duplicate run is judged only against valid earlier runs, and a clean tes
 test('the parsed decl key set is pinned (#6626)', () => {
   const r = trRead(undefined);
   assert.deepStrictEqual(Object.keys(r.decl).sort(), [
-    'checks', 'suites', 'toolScoped', 'retry', 'rules', 'flaky', 'preExisting', 'generated', 'impact', 'ci', 'localRuns', 'ciSkipped', 'subsetLaneSuites', 'concurrency', 'testRuns',
+    'checks', 'suites', 'toolScoped', 'retry', 'rules', 'flaky', 'preExisting', 'generated', 'impact', 'ci', 'localRuns', 'ciSkipped', 'draftPr', 'subsetLaneSuites', 'concurrency', 'testRuns',
   ].sort());
 });
 

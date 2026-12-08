@@ -43,7 +43,7 @@ A must-decline pin proves its bail condition only when every other check accepts
 
 ### Wire it lazily at both sites, and let a deny win
 
-Two sites emit it. `bash-prefilter.js`'s `earlyGate` covers the skip path (a Bash call no covered word sends to the full handler), and `bin/hooks.js` prints its `json` with `fs.writeSync` before `process.exit(0)` so the exit cannot truncate it. `pre-tool-use.js`'s `withGuardRewrite` covers the full path. Both `require('./guard-rewrite')` inside a `try`, so a load fault costs only the rewrite, never the module carrying every deny gate. `withGuardRewrite` returns the outcome untouched when it already holds a `hookSpecificOutput` (today only a deny does), so a deny always wins over a rewrite. `guard-rewrite.js` requires only `path`, `../path-guard` and `../shared-primitives` (whose top level requires only `path` and `./path-guard`) and keeps every scan linear in the command length, because it loads on every skip-path Bash call.
+Two sites emit it. `bash-prefilter.js`'s `earlyGate` covers the skip path (a Bash call no covered word sends to the full handler), and `bin/hooks.js` prints its `json` with `fs.writeSync` before `process.exit(0)` so the exit cannot truncate it. `pre-tool-use.js`'s `withGuardRewrite` covers the full path. Both `require('./guard-rewrite')` inside a `try`, so a load fault costs only the rewrite, never the module carrying every deny gate. `withGuardRewrite` returns the outcome untouched when its `hookSpecificOutput` already holds a `permissionDecision` or an `updatedInput`, so a deny always wins over a rewrite; an output carrying only `additionalContext` (the read gate's hint, #6729) takes the rewrite merged in beside it. `guard-rewrite.js` requires only `path`, `../path-guard` and `../shared-primitives` (whose top level requires only `path` and `./path-guard`) and keeps every scan linear in the command length, because it loads on every skip-path Bash call.
 
 ### Order is load-bearing
 
@@ -81,7 +81,7 @@ node tools/run-tests.js tests/hooks-bash-prefilter.test.js tests/hooks-pre-tool-
 | Proving a rule under bash only | An unquoted spaced value splits in bash and not in zsh ("equivalence harness discriminates"), so a bash-only proof certifies a different command than the one zsh runs |
 | Emitting `permissionDecision: 'allow'` with the rewrite | Skips the prompt for text the user never approved, and buys nothing: the guard re-checks the rewrite |
 | A top-level `require('./guard-rewrite')` in `pre-tool-use.js` | A load fault in the normalizer would take down every deny gate with it |
-| A new gate emitting a non-deny `hookSpecificOutput` (`ask`, `additionalContext`) | `withGuardRewrite` treats any existing `hookSpecificOutput` as a decision and skips the rewrite, so the gate silently disables normalization for every call it answers |
+| A new gate emitting a non-deny `permissionDecision` (`ask`, `allow`) | `withGuardRewrite` treats any decision as final and skips the rewrite, so the gate silently disables normalization for every call it answers. An `additionalContext`-only output is safe since #6729: the rewrite merges in beside it (`tests/bin-lib/hooks/gh-read-gate.test.js`'s AC13.1 case) |
 | Flipping a section 7 row to "passes" because the normalizer handles it | The guard still refuses it wherever the normalizer is absent, declines, or the cwd is not a linked worktree |
 
 ## Reference

@@ -13,11 +13,17 @@
 //     `conclusion` is null where gh prints ""; `name` is the workflow's name, which gh run list prints
 //     as both `name` and `workflowName`.
 // Not reproduced: a CheckRun's `workflowName` (GraphQL's checkSuite.workflowRun.workflow.name). A check
-// run carries only `check_suite.id`, so the name needs another read; no classify.js rule reads it on a
-// rollup entry, so the entry leaves the key out rather than invent a value.
+// run carries only `check_suite.id`, so the name needs another read; the entry leaves the key out rather
+// than invent a value. With no workflowName on a REST rollup entry, classify.js's supersededTemplateRows
+// treats the workflow as unnamed, so its same-workflow restriction does not apply on pr-checks.js's REST path.
 //
 // Each reader takes the caller's getter (conditional-get.js's `{ get(apiPath, run) }`) and its gh runner
 // `run`; it spawns nothing itself. A failed call or an unparseable answer throws.
+//
+// Every read passes `opts.read`, a tag naming what it reads: `{ kind, pr }` for the pull, `{ kind, sha }`
+// for the others, with `kind` one of READ_KINDS. A caller that records its reads (lib/pr-checks/source.js's
+// recordingGetter) tells them apart by the tag, so no reader of the records re-spells these paths. Every
+// page of a paged list carries its first page's tag. conditional-get.js reads only `fresh` and ignores it.
 //
 // A caller whose cwd is not the PR's repository passes `repo` ('owner/name' or 'HOST/owner/name', what
 // `--repo` takes): the paths then name that repository literally and never carry the host. The host is
@@ -25,8 +31,12 @@
 // Without `repo` the paths keep gh's {owner}/{repo} placeholders, which gh expands from the cwd.
 'use strict';
 
+const { REFUSED_CODE } = require('./conditional-get');
+
 const SHA = /^[0-9a-f]{40}$/;
 const GO_ZERO_TIME = '0001-01-01T00:00:00Z';
+
+const READ_KINDS = Object.freeze({ PULL: 'pull', CHECK_RUNS: 'check-runs', STATUSES: 'statuses', WORKFLOW_RUNS: 'workflow-runs' });
 
 const REPO_PART = /^[A-Za-z0-9_.-]+$/;
 const REPO_HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
@@ -90,7 +100,7 @@ function mapPull(p, pr) {
 
 function readPullRest({ getter, run, pr, repo, fresh = false }) {
   if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
-  return mapPull(readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`, { fresh }), pr);
+  return mapPull(readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`, { fresh, read: { kind: READ_KINDS.PULL, pr } }), pr);
 }
 
 function checkRunEntry(c) {
@@ -125,8 +135,9 @@ const MAX_PAGES = 10;
 // through the getter and so its own cache key. A first page that cannot be read throws, as any read
 // does; after it, a page that fails, is malformed or comes back short before total_count is reached
 // returns null, and so does a list longer than MAX_PAGES pages (1,000 entries): never a partial list.
-function readAllPages(getter, run, path, key) {
-  const first = readObject(getter, run, path);
+// A refused page (REFUSED_CODE, the machine's read gate) is rethrown: a refusal is not a failed read.
+function readAllPages(getter, run, path, key, opts) {
+  const first = readObject(getter, run, path, opts);
   if (!Array.isArray(first[key])) throw new Error(`${path}: ${key} is not an array`);
   const items = [...first[key]];
   let page = first[key];
@@ -134,10 +145,11 @@ function readAllPages(getter, run, path, key) {
     if (!(first.total_count > items.length)) return items;
     if (page.length < PER_PAGE || n > MAX_PAGES) return null;
     try {
-      const body = readObject(getter, run, `${path}&page=${n}`);
+      const body = readObject(getter, run, `${path}&page=${n}`, opts);
       if (!Array.isArray(body[key])) return null;
       page = body[key];
-    } catch {
+    } catch (err) {
+      if (err && err.code === REFUSED_CODE) throw err;
       return null;
     }
     items.push(...page);
@@ -150,9 +162,9 @@ function readAllPages(getter, run, path, key) {
 function readRollupRest({ getter, run, sha, repo }) {
   requireSha(sha);
   const base = repoBase(repo);
-  const checkRuns = readAllPages(getter, run, `${base}/commits/${sha}/check-runs?per_page=${PER_PAGE}`, 'check_runs');
+  const checkRuns = readAllPages(getter, run, `${base}/commits/${sha}/check-runs?per_page=${PER_PAGE}`, 'check_runs', { read: { kind: READ_KINDS.CHECK_RUNS, sha } });
   if (checkRuns === null) return null;
-  const statuses = readAllPages(getter, run, `${base}/commits/${sha}/status?per_page=${PER_PAGE}`, 'statuses');
+  const statuses = readAllPages(getter, run, `${base}/commits/${sha}/status?per_page=${PER_PAGE}`, 'statuses', { read: { kind: READ_KINDS.STATUSES, sha } });
   if (statuses === null) return null;
   return [...checkRuns.map(checkRunEntry), ...statuses.map(statusContextEntry)];
 }
@@ -161,7 +173,7 @@ function readRollupRest({ getter, run, sha, repo }) {
 // (classify.js's HEAD_RUN_FIELDS): one page of 100, as gh's --limit 100 lists.
 function readHeadRunsRest({ getter, run, sha, repo }) {
   requireSha(sha);
-  const page = readObject(getter, run, `${repoBase(repo)}/actions/runs?head_sha=${sha}&per_page=100`);
+  const page = readObject(getter, run, `${repoBase(repo)}/actions/runs?head_sha=${sha}&per_page=100`, { read: { kind: READ_KINDS.WORKFLOW_RUNS, sha } });
   if (!Array.isArray(page.workflow_runs)) throw new Error('actions/runs: workflow_runs is not an array');
   return page.workflow_runs.map((w) => {
     const r = w && typeof w === 'object' ? w : {};
@@ -179,4 +191,4 @@ function readHeadRunsRest({ getter, run, sha, repo }) {
   });
 }
 
-module.exports = { splitRepo, repoBase, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest };
+module.exports = { READ_KINDS, splitRepo, repoBase, parseObject, mapPull, readPullRest, readRollupRest, readHeadRunsRest };

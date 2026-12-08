@@ -1,0 +1,31 @@
+# Evidence — Slice 3 hands on the floor
+Status: done
+
+- Slice 2's design put "Hub actions (priority, grant, hold, answer), the controls form and any deputy" outside its order: there the hub shows a hold and the answer is given on the issue — source: docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/design.md:26
+- Slice 2's design also left out the engine holding a hub credential or calling the hub — source: docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/design.md:43
+- In slice 2 a merge is held only by facts, and every hold is one question to the maintainer, asked and answered on the issue and shown on the hub — source: docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/design.md:16
+- Slice 2 left the readiness step for a later slice: a worker that meets a design-level gap does not guess, the item is held with the question — source: docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/design.md:25
+- The Merge station posts one question per hold as a comment on the issue, and only an `/answer` comment from an account with admin rights resolves it — source: #6386, 7a1005b6e8
+- The Accept station asks on the merged, closed issue and carries out three answers (`accept`, `change <note>`, `take-out <note>`); its record says "No hub action: the hub shows the question, the answer is given on the issue" — source: #6387, b633987931
+- `engine status`, `engine pause`, `engine pause --now` and `engine resume` are typed on the machine; the record says "No hub action", and stopping one item is done by removing its grant — source: #6388, e1d71ab7bb
+- The engine's held reasons are `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run` and `accept` — source: docs/engine-files.md:95
+- Each hold kind has a fixed title, a fixed rule sentence that already names the usual answer (for example `third-trip-back`: "stop."; `gap`: "change, with the worker's own suggested reading as the note"), and a fixed list of offered answers; none of that text is written by a model — source: plugin/bin/lib/engine/holds.js:13
+- The answer words are `merge`, `change <note>`, `stop`, `accept` and `take-out <note>`, and a question's offers limit which of them it takes — source: plugin/bin/lib/engine/answers.js:15
+- An `/answer` counts only when its author is a User account with admin permission on the repository; any other author is refused, and an edited comment is refused — source: plugin/bin/lib/engine/answers.js:92, plugin/bin/lib/engine/answers.js:171
+- Whatever is done under the Dispatch app's login (the engine itself, the hub, a run the hub started) never counts as an answer or a grant; to answer or stop an item the maintainer acts under their own login — source: docs/engine-setup.md:52
+- The merge grant is the `auto:merge` label, last put on by a User account with admin rights, on or after the card's `merge-grants-from`; a label put on by a bot or a deleted account fails the grant — source: plugin/bin/lib/engine/facts.js:49
+- The engine reads an answer from the issue's comments and, at Accept, from a v6 verdict label an admin put on; that is the only way an answer reaches it — source: plugin/bin/lib/engine/answers.js:175
+- The newest `/answer` in a read is the one carried out, and older waiting answers are told they were replaced — source: #6573, f3c6be4918
+- An engine process that ends while items wait on questions writes no event, so a reader of the event log cannot tell a stopped engine from an idle one; with the loop up, answers are read once a minute — source: #6584
+- The engine acts on GitHub as the Dispatch app's bot, with a token the hub mints; the order that built this settled that an answer or a grant counts only from an admin account — source: #6454
+- The engine's controls are fixed values in one file shipped with the plugin: 2 round trips, 5 questions waiting for the maintainer, 600 seconds of worker silence, 20,000 characters of command output, and per-step tier, turns and tries — source: plugin/engine/process.json:5
+- The Test step's install and test commands take their silence limit from that file's `worker.silence` — source: plugin/bin/lib/engine/test-step.js:75
+- A failing item test run is compared with the base on the same machine: a red base is a setup wait that counts no trip back, a green base trips the item as before — source: #6572, e240fe1d4b
+- The engine's test command runs in a macOS sandbox with a four-variable environment; running it in the Linux test container is an open record — source: #6652
+- The project card says `engine: on`, counts merge grants from 2026-12-05, and since 2026-12-06 guards `plugin/skills/**` and `plugin/agents/**` at Merge — source: .claude-tweaks/project-card.yml:2, .claude-tweaks/project-card.yml:26, d23f68ea0a
+- The settings file sets `autonomy: unattended`, lets the v6 pipeline originate its own grants (`grant-origination-enabled: true`) and caps them at 3 a day — source: .claude-tweaks/policy.yml:5, .claude-tweaks/policy.yml:6, .claude-tweaks/policy.yml:7
+- `planning-decisions: asked-classes` is on: a rule file settles every planning gap outside design-level, hard-to-undo and contradiction questions, and the settled calls are listed in the acceptance packet — source: .claude-tweaks/policy.yml:24
+- `engine-takes-small: on` is set: the engine, not the v6 driver, takes small ready granted records — source: .claude-tweaks/policy.yml:40, a51850b524
+- The human-in-control record (open) gives the human exactly two decisions, intent and acceptance; between them the machine resolves a question by policy or carries it forward to one of the two — source: #4608
+- The engine's one-time comparison against v6's merge check judged none of its merged pull requests, because it looks for the pull request through a closing commit the engine never makes — source: #6743
+- An item whose fix is already on the default branch is held as `no-valid-card`, a hold whose rule is stop, so the worker's finding never reaches the maintainer as such — source: #6744

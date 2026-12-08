@@ -16,7 +16,10 @@
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
-// lastAnswer, mergeCommit, allowed, asked, updating, asking; and restarts as a map of "station.step" (plus "silences") to a
+// lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
+// afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
+// standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
+// and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
@@ -28,17 +31,40 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isStr = (v) => typeof v === 'string';
 const orNull = (check) => (v) => v === null || check(v);
-const ANSWERS = ['merge', 'change', 'stop', 'accept', 'take-out'];
+const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
 // the labels come off while the issue is still closed.
 const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened', 'red']);
+// The window an accept verdict opened: {until, offers}.
+const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
+  && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
+// The stand-in's decision (#6813): a yes carries the rule, the day and the day's count; a no carries why no stand-in answered.
+const atLeast = (min) => (v) => Number.isInteger(v) && v >= min;
+const optional = (check, v) => v === undefined || check(v);
+const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atLeast(1), v.comment) && (v.answer === true
+  ? atLeast(1)(v.rule) && isStr(v.day) && atLeast(1)(v.count) && optional(isStr, v.markText)
+  : v.answer === false && STAND_IN_REASONS.includes(v.why)
+    && optional(atLeast(1), v.handed) && optional(atLeast(1), v.runs) && optional(atLeast(0), v.limit)
+    && (v.limit === undefined || v.why === 'over-limit')
+    && ((v.handed === undefined && v.runs === undefined) || v.why === 'older-rule'));
+const STEPS_DEPUTY = ['calling', 'passed', 'failed', 'decided', 'commented', 'refused'];
+const isHeld = (v) => HELD_REASONS.includes(v);
+// The hold's question as the deputy keeps it from `decided` on, so a refused run-again posts it after a restart.
+const isCallDesc = (v) => isObject(v) && isObject(v.where) && isStr(v.where.station) && isStr(v.where.step) && Array.isArray(v.found) && v.found.every(isStr)
+  && isStr(v.checked) && optional(isStr, v.cause) && optional(isObject, v.pr);
+const isDeputyCall = (v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && STEPS_DEPUTY.includes(v.step)
+  && (v.standIn === null || STAND_IN_REASONS.includes(v.standIn))
+  && optional(isStr, v.cause) && optional((a) => a === 'run-again' || a === 'change', v.answer) && optional(isStr, v.note) && optional(isStr, v.why)
+  && optional((q) => Array.isArray(q) && q.every(isStr), v.quotes) && optional((p) => typeof p === 'number' && Number.isFinite(p), v.points)
+  && optional(orNull(isStr), v.reading) && optional(isStr, v.tally) && optional((f) => Array.isArray(f) && f.length <= 3 && f.every(isStr), v.failing)
+  && optional(isStr, v.text) && optional((p) => p === true, v.posted) && optional(isCallDesc, v.desc);
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -60,21 +86,29 @@ const ADDITIVE = Object.freeze({
     && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)),
   'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
   ciOnMain: [orNull(isStr), 'a string or null'],
-  question: [orNull((v) => isObject(v) && Number.isInteger(v.id) && v.id >= 1 && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
-    && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from merge, change, stop, accept, take-out and a where of {station, step}'],
+  question: [orNull((v) => isObject(v) && (v.id === null || (Number.isInteger(v.id) && v.id >= 1)) && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
+    && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from run-again, merge, change, stop, accept, take-out and a where of {station, step}'],
   lastAnswer: [orNull((v) => Number.isInteger(v) && v >= 1), 'an integer of 1 or more or null'],
   mergeCommit: [orNull(isStr), 'a string or null'],
   allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
   takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
-    && (v.note === undefined || isStr(v.note)) && (v.pr === undefined || Number.isInteger(v.pr)) && (v.mergeCommit === undefined || isStr(v.mergeCommit)) && (v.probed === undefined || isStr(v.probed))),
-  'null or {step, branch, commit, answer, note?, pr?, mergeCommit?, probed?} with a step from the take-out steps, string branch, commit, note, mergeCommit and probed, an integer answer of 1 or more and an integer pr'],
+    && (v.note === undefined || isStr(v.note)) && (v.pr === undefined || Number.isInteger(v.pr)) && (v.mergeCommit === undefined || isStr(v.mergeCommit)) && (v.probed === undefined || isStr(v.probed)) && (v.answeredAt === undefined || isStr(v.answeredAt))),
+  'null or {step, branch, commit, answer, answeredAt?, note?, pr?, mergeCommit?, probed?} with a string answeredAt, a step from the take-out steps, string branch, commit, note, mergeCommit and probed, an integer answer of 1 or more and an integer pr'],
+  pickup: [orNull((v) => isObject(v) && Number.isInteger(v.answer) && v.answer >= 1 && (v.answeredAt === undefined || isStr(v.answeredAt))), 'null or {answer, answeredAt?} with an integer answer of 1 or more and a string answeredAt'],
   verdict: [orNull((v) => v === 'accept' || v === 'changes-requested'), 'null, accept or changes-requested'],
   guardedTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
+  screenTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
   squashedByEngine: [orNull((v) => typeof v === 'boolean'), 'null or a boolean'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
+  changedAfterMerge: [isCount, 'a non-negative integer'],
+  afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
+  standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, markText?, comment?} with rule, count and comment of 1 or more and markText a string, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
+  deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?, desc?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings, posted true and desc {where, found, checked, cause?, pr?}'],
+  deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
+  ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
 function checkpointErrors(checkpoint) {
@@ -82,6 +116,10 @@ function checkpointErrors(checkpoint) {
   if (!isObject(checkpoint)) return errors;
   for (const [key, [check, what]] of Object.entries(ADDITIVE)) {
     if (key in checkpoint && !check(checkpoint[key])) errors.push(`${key} must be ${what}`);
+  }
+  // A `question` with a null id is the deputy's, asked before its comment has an id: only beside a decided call.
+  if (isObject(checkpoint.question) && checkpoint.question.id === null && !(isObject(checkpoint.deputyCall) && checkpoint.deputyCall.step === 'decided')) {
+    errors.push('question.id may be null only while deputyCall.step is decided');
   }
   if (isObject(checkpoint.restarts)) {
     for (const [k, v] of Object.entries(checkpoint.restarts)) {
@@ -169,10 +207,8 @@ function move({ dir, itemDir: item, checkpoint, patch = {}, event, now, account,
 // folder whose checkpoint cannot be read is not in the list, its name goes into `damaged` for a caller that must say it. A
 // folder with no checkpoint is skipped. Reads only.
 function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
-  let names;
-  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
   const out = [];
-  for (const name of names) {
+  for (const name of itemFolders(dir)) {
     try { const cp = readCheckpoint(path.join(dir, 'items', name)); if (cp && accept(cp)) out.push(cp); } catch { damaged.add(name); }
   }
   return out;
@@ -180,6 +216,14 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
+
+// The folder names under dir/items (hidden names skipped), sorted; none when there is no items folder yet.
+function itemFolders(dir) {
+  try { return fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+}
+
+// The items/{name} folder name that holds an item's checkpoint: "owner/repo#N" -> "repo-N". A checkpoint in another folder is another run's.
+const folderNameOf = (key) => key.slice(key.indexOf('/') + 1).replace('#', '-');
 
 // A take-out under way: the engine's own work at Accept, whatever `question` still holds (the question stays until the
 // revert pull request is opened). A red one is a question again.
@@ -220,6 +264,9 @@ function phaseOf(cp) {
   if (is(CLEAN_UP)) return 'accept';
   return 'unknown';
 }
+
+// The phases (phaseOf values) that start no worker or test command: the half-minute /answer read may run only there (#6806).
+const READ_PHASES = Object.freeze(['route', 'open', 'ci', 'facts', 'land', 'clean-up', 'accept']);
 
 // Every resume calls this first. -> { replayed, written, checkpoint } (checkpoint null when the item has none).
 function replayPending({ dir, itemDir: item, now, account, validate }) {
@@ -262,6 +309,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

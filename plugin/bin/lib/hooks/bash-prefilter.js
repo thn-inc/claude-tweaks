@@ -32,8 +32,16 @@
 // Known limit: a program name produced by command substitution (`$(echo git)
 // push`) is not reached, and the handler cannot resolve it either.
 //
+// A pre-tool-use call that may start a test (#6630) also runs the full handler: test-route-gate.js's
+// mayStartTest tests the words against its trigger words and the session's declared-words cache, and
+// any cache miss runs it. `deps.env` only locates that session file; bin/hooks.js passes its own
+// environment, and a call with none sends every such call full (mayStartTest reads a missing env as true).
+//
 // Dependency-light by contract: fs, git-command.js (which requires only path)
-// and harness-refusal.js (which requires nothing), plus guard-rewrite.js (path,
+// and harness-refusal.js (which requires nothing), plus test-route-gate.js (fs, path and
+// ./test-route-session, whose top level requires fs, path and ../session-tmp; ../path-guard and
+// ../session-file only when it reads the declared-words cache), loaded on every pre-tool-use Bash call
+// with no other covered word — never test-route.js, the decision module — and guard-rewrite.js (path,
 // ../path-guard and ../shared-primitives, whose top level requires only path and
 // ./path-guard), loaded only on a pre-tool-use skip. Adding a heavier require here
 // moves cost onto EVERY Bash call. The same holds for user-prompt-submit: it fires
@@ -134,7 +142,7 @@ function caseInsensitiveWordsFor(event) {
   return Object.prototype.hasOwnProperty.call(CASE_INSENSITIVE_WORDS_BY_EVENT, event) ? CASE_INSENSITIVE_WORDS_BY_EVENT[event] : null;
 }
 
-function shouldRunFull(event, input) {
+function shouldRunFull(event, input, deps = {}) {
   const covered = wordsFor(event);
   if (!covered) return true;
   const folded = caseInsensitiveWordsFor(event);
@@ -158,8 +166,11 @@ function shouldRunFull(event, input) {
   // targets, never runs in post-tool-use's handler, so checking there would be
   // pure cost.
   if (event === 'pre-tool-use' && hasFileRedirection(command)) return true;
-  return readings.some((c) => {
-    const present = commandWords(c);
+  // #6630: a call that may start a test (a trigger word, a script path, a cd, a declared word, or a
+  // declared-words cache miss) reaches the test-route handler; test-route-gate.js's mayStartTest decides.
+  const presents = readings.map((c) => commandWords(c));
+  if (event === 'pre-tool-use' && require('./test-route-gate').mayStartTest(input, { env: deps.env, lstat: deps.lstat, words: presents, commandWords })) return true;
+  return presents.some((present) => {
     // #6143: pre-tool-use only, `gh pr ready|merge` (the in-flight-run merge gate). All three words must
     // appear, so other gh calls keep the skip path; a superset of ghPrLifecycleCalls.
     if (event === 'pre-tool-use' && [...present].some((word) => word.toLowerCase() === GH_PR_LIFECYCLE.program) && present.has(GH_PR_LIFECYCLE.group)
@@ -177,7 +188,8 @@ function shouldRunFull(event, input) {
 // only acts on the harness worktree-isolation refusal, whose text always carries
 // one of these phrases (harness-refusal.js's REFUSAL_SIGNATURES, the tails of
 // post-tool-use-failure.js's HARNESS_ISOLATION_REFUSAL_RE; #3819 added the
-// worktree-gone one). The gate mirrors the matcher's start anchor (#4523): the parsed
+// worktree-gone one), or a `ct-test-run: not found` failure (#6630, failureIsMissingTestRun).
+// The gate mirrors the matcher's start anchor (#4523): the parsed
 // `error` must begin with a noun and carry a signature (a JSON-escaped spelling is
 // decoded in `error`).
 // Unparseable input skips: the handler does nothing with it either.
@@ -186,6 +198,14 @@ function failureCarriesRefusal(input) {
   const { error } = input;
   return (error.startsWith(SESSION_NOUN) || error.startsWith(AGENT_NOUN))
     && REFUSAL_SIGNATURES.some((signature) => error.includes(signature));
+}
+
+// #6630: a routed call whose `ct-test-run` is not found fails with that text in `error`; the handler
+// turns routing off for the session. The matcher lives in the session leaf (test-route-session.js) and
+// loads only when the error names the program, so an ordinary failure pays no module load.
+function failureIsMissingTestRun(input) {
+  if (!input || typeof input !== 'object' || typeof input.error !== 'string' || !input.error.includes('ct-test-run')) return false;
+  return require('./test-route-session').TEST_RUN_NOT_FOUND_RE.test(input.error);
 }
 
 // Reads stdin once — the caller must hand `raw` on to the full handler, since
@@ -207,12 +227,12 @@ function earlyGate(event, readRaw = () => fs.readFileSync(0, 'utf8'), deps = {})
   try { input = JSON.parse(raw); } catch { input = null; }
   if (isFailure) {
     let carries = true;
-    try { carries = failureCarriesRefusal(input); } catch { carries = true; }
+    try { carries = failureCarriesRefusal(input) || failureIsMissingTestRun(input); } catch { carries = true; }
     return { raw, skip: !carries };
   }
   // stdin is already drained, so `raw` must survive even if the decision throws.
   let skip = false;
-  try { skip = !shouldRunFull(event, input); } catch { skip = false; }
+  try { skip = !shouldRunFull(event, input, { env: deps.env }); } catch { skip = false; }
   if (!skip || event !== 'pre-tool-use') return { raw, skip };
   // #4028: a skipped Bash call still gets the guard normalizer — its shapes
   // (`node -e '…' "$A"`, `ls /a\ b`, `cd <cwd> && …`) rarely carry a covered word.

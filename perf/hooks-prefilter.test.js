@@ -3,12 +3,12 @@
 // Run with: npm run test:perf
 //
 // hooks.json registers ONE unconditional Bash handler per tool-use event, so
-// EVERY Bash tool call now spawns `sh bin/hooks.sh` -> `exec node bin/hooks.js`
-// twice (pre + post; the launcher #5392 finds node, then execs hooks.js). What keeps
-// that affordable is the skip path: bash-prefilter.js decides before
-// bin/hooks.js's heavy requires load. This pins that the skip path stays a thin
-// layer over bare Node startup. Lives outside tests/ for the same reason
-// perf/statusline-render.test.js does (wall-clock under sibling-suite load).
+// EVERY Bash tool call spawns `node bin/hooks.js` twice (pre + post; the exec-form
+// registration, #6700). What keeps that affordable is the skip path:
+// bash-prefilter.js decides before bin/hooks.js's heavy requires load. This pins
+// that the skip path stays a thin layer over bare Node startup. Lives outside
+// tests/ for the same reason perf/statusline-render.test.js does (wall-clock
+// under sibling-suite load).
 'use strict';
 
 const { test, after } = require('node:test');
@@ -24,31 +24,62 @@ const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-perf-prefilter-'));
 // hook evaluate the commit, but nothing is committed. Never the claude-tweaks repo.
 const REPO = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-perf-prefilter-repo-'));
 execFileSync('git', ['init', '-q', REPO]);
+// #6630: a folder in no git checkout, where a call that starts no test is a cache hit with no session file.
+const NOGIT = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-perf-prefilter-nogit-'));
 
 after(() => {
   fs.rmSync(SANDBOX, { recursive: true, force: true });
   fs.rmSync(REPO, { recursive: true, force: true });
+  fs.rmSync(ROUTE_REPO, { recursive: true, force: true });
+  fs.rmSync(NOGIT, { recursive: true, force: true });
 });
 
-const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: REPO });
-const SKIP_PAYLOAD = payload('echo hi');
+// #6630: a call that starts no test skips only on a declared-words cache hit, so the session's file holds
+// an entry for REPO's checkout (no declaration there, cached as absent).
+const SESSION_ENV = { TMPDIR: SANDBOX, TEMP: SANDBOX };
+{
+  const { sessionFilePath, checkoutRoot } = require('../plugin/bin/lib/hooks/test-route');
+  const root = checkoutRoot(REPO);
+  const decl = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.writeFileSync(sessionFilePath('perf', SESSION_ENV), JSON.stringify({ declaredWords: { [root]: { root, decl, mtimeMs: null, size: null, words: [] } } }));
+}
+
+const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: REPO, session_id: 'perf' });
+const SKIP_PAYLOAD = payload('ls -la');
 const FULL_PAYLOAD = payload('git commit -m x');
+const NOGIT_SKIP_PAYLOAD = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls -la' }, cwd: NOGIT, session_id: 'perfnogit' });
 
-const { findOnPath } = require('../tests/helpers/path-stub');
-
-const SH = findOnPath('sh');
-// The spelling every registration uses: the launcher path always ends in /bin/hooks.sh.
-const LAUNCHER = path.join(__dirname, '..', 'plugin') + '/bin/hooks.sh';
-const hookOpts = (input) => ({
-  input, cwd: REPO, env: { ...process.env, PIPELINE_RUN_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'],
+// A declaring checkout with the permission rule, and a session whose routing is on, so `npm test a.test.js` takes
+// the real routing path (decide, the rewrite, the printed updatedInput).
+const ROUTE_REPO = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-perf-prefilter-route-'));
+execFileSync('git', ['init', '-q', ROUTE_REPO]);
+fs.mkdirSync(path.join(ROUTE_REPO, '.claude-tweaks'));
+fs.writeFileSync(path.join(ROUTE_REPO, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({
+  checks: { tests: { unit: 'npm test' } },
+  rules: [{ match: '**', suites: ['unit'], static: true }],
+  testRuns: { commands: [{ run: 'npm test' }], files: ['*.test.js'], ignore: [] },
+}));
+fs.mkdirSync(path.join(ROUTE_REPO, '.claude'));
+fs.writeFileSync(path.join(ROUTE_REPO, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ct-test-run:*)'] } }));
+{
+  const { sessionFilePath } = require('../plugin/bin/lib/hooks/test-route');
+  fs.writeFileSync(sessionFilePath('perfroute', SESSION_ENV), JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+}
+const ROUTE_PAYLOAD = JSON.stringify({
+  tool_name: 'Bash', tool_input: { command: 'npm test a.test.js' }, cwd: ROUTE_REPO, session_id: 'perfroute', permission_mode: 'default',
 });
 
-// The control stays bare node, so both assertions below include the launcher's cost.
+// CLAUDE_CONFIG_DIR names an empty fixture folder, so the routed call's permission rule comes from ROUTE_REPO's
+// settings alone, never the developer's own user settings.
+const CONFIG_DIR = path.join(SANDBOX, 'claude-config');
+fs.mkdirSync(CONFIG_DIR);
+const hookOpts = (input) => ({
+  input, cwd: REPO, env: { ...process.env, ...SESSION_ENV, CLAUDE_CONFIG_DIR: CONFIG_DIR, PIPELINE_RUN_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'],
+});
+
 const runControl = () => execFileSync('node', ['-e', ''], { cwd: REPO });
-// What a registration spawns: sh -> exec node hooks.js.
-const runHook = (input) => execFileSync(SH, [LAUNCHER, 'pre-tool-use'], hookOpts(input));
-// hooks.js without the launcher; reported only, so a breach shows the launcher's share.
-const runDirect = (input) => execFileSync('node', [HOOKS, 'pre-tool-use'], hookOpts(input));
+// What an exec-form registration spawns: node hooks.js pre-tool-use.
+const runHook = (input, cwd = REPO) => execFileSync('node', [HOOKS, 'pre-tool-use'], { ...hookOpts(input), cwd });
 
 const time = (fn) => {
   const start = process.hrtime.bigint();
@@ -67,27 +98,57 @@ test('bin/hooks.js skip path is a thin layer: well under the full path, under an
   // min of per-attempt differences would let one slow control sample go negative). If the
   // early exit is disabled, skip pays the heavy requires too and skip ~ full, which
   // fails the ratio. The absolute ceiling (60ms) only catches a gross regression.
-  // Through the launcher (#5392; measured once, separate run; macOS darwin, Node v26.13.1, idle, best of 15):
-  // control 26.4ms, skip 35.6ms, full 51.5ms, direct (node hooks.js, no launcher)
-  // 33.2ms, so the launcher's own share is ~2.4ms and skipCost 9.2 < fullCost 25.1 / 2.
-  assert.ok(SH, 'sh not found on PATH: the launcher timing spawns sh bin/hooks.sh');
   let control = Infinity;
   let skip = Infinity;
   let full = Infinity;
-  let direct = Infinity;
   for (let i = 0; i < 15; i += 1) {
     control = Math.min(control, time(runControl));
     skip = Math.min(skip, time(() => runHook(SKIP_PAYLOAD)));
     full = Math.min(full, time(() => runHook(FULL_PAYLOAD)));
-    direct = Math.min(direct, time(() => runDirect(SKIP_PAYLOAD)));
   }
   const skipCost = skip - control;
   const fullCost = full - control;
-  const launcherShare = `launcher share (skip - direct) ${(skip - direct).toFixed(1)}ms; control ${control.toFixed(1)}ms, direct ${direct.toFixed(1)}ms`;
   assert.ok(
     skipCost < fullCost / 2,
     `skip path cost ${skipCost.toFixed(1)}ms is not under half the full path cost ${fullCost.toFixed(1)}ms `
-    + `- the early exit may no longer be skipping the heavy requires (${launcherShare})`,
+    + `- the early exit may no longer be skipping the heavy requires`,
   );
-  assert.ok(skipCost < 60, `skip path cost ${skipCost.toFixed(1)}ms above bare Node exceeds the 60ms ceiling (${launcherShare})`);
+  assert.ok(skipCost < 60, `skip path cost ${skipCost.toFixed(1)}ms above bare Node exceeds the 60ms ceiling`);
+});
+
+test('#6630: a call that starts no test in a folder outside any git checkout takes the skip path', () => {
+  // Same ratio as the skip-path test above: a cwd in no checkout is a declared-words cache hit with no words,
+  // so `ls -la` there must skip the heavy requires too. If the cache read missed there, skip ~ full.
+  const { checkoutRoot } = require('../plugin/bin/lib/hooks/test-route');
+  assert.strictEqual(checkoutRoot(NOGIT), null, 'precondition: NOGIT sits in no git checkout');
+  let control = Infinity;
+  let skip = Infinity;
+  let full = Infinity;
+  for (let i = 0; i < 15; i += 1) {
+    control = Math.min(control, time(runControl));
+    skip = Math.min(skip, time(() => runHook(NOGIT_SKIP_PAYLOAD, NOGIT)));
+    full = Math.min(full, time(() => runHook(FULL_PAYLOAD)));
+  }
+  const skipCost = skip - control;
+  const fullCost = full - control;
+  assert.ok(skipCost < fullCost / 2, `non-git skip cost ${skipCost.toFixed(1)}ms is not under half the full path cost ${fullCost.toFixed(1)}ms`);
+});
+
+test('AC11.2: a routed call through the launcher stays under the full path\'s absolute ceiling', () => {
+  // A routed call (`npm test a.test.js` in a declaring checkout) loads the full handler plus the declaration
+  // reader, so it is judged against an absolute ceiling above bare Node, with the rewritten command asserted.
+  // Budget basis (machine-specific: Apple M2 Max Mac14,6, Node 26.13.1, best of 15, 2026-12-08): bare
+  // `node -e ""` 29.6ms, routed call 35.5ms above it (the full path, `git commit -m x`, was 34.9ms above it
+  // in the same run). The 250ms ceiling is about 7x that, so only a gross regression (a super-linear read, a
+  // spawned process per call) fails it.
+  let control = Infinity;
+  let routed = Infinity;
+  for (let i = 0; i < 15; i += 1) {
+    control = Math.min(control, time(runControl));
+    routed = Math.min(routed, time(() => runHook(ROUTE_PAYLOAD, ROUTE_REPO)));
+  }
+  const out = runHook(ROUTE_PAYLOAD, ROUTE_REPO).toString();
+  assert.ok(out.includes('ct-test-run -- npm test a.test.js'), `the call was not routed: ${out}`);
+  const routedCost = routed - control;
+  assert.ok(routedCost < 250, `routed call cost ${routedCost.toFixed(1)}ms above bare Node exceeds the 250ms ceiling`);
 });

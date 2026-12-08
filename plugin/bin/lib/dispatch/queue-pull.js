@@ -84,7 +84,7 @@ const { writeReleaseTimes, readReleaseTimes } = require('./shipped-releases');
 const { GRAPHQL_INT_MAX } = require('./unlanded-blockers');
 const { buildFreshnessSignal, cacheUsable, composeOrderBlob } = require('./queue-order');
 const { aliasMcpTimestamps } = require('../issues/mcp-issue-shape');
-const { parseRecordFacets, parseDependencies, partitionByOpenBodyBlockers, openBlockerRefs } = require('../issues/record');
+const { parseRecordFacets, normalizeLabelNames, parseDependencies, partitionByOpenBodyBlockers, openBlockerRefs } = require('../issues/record');
 const { bodyForeignBlockers } = require('../issues/cross-repo-states');
 const { shapeGate } = require('../issues/materialize-format');
 const { namedTarget } = require('../issues/named-target');
@@ -667,6 +667,7 @@ function runBlocked(ctx) {
     });
     const eligiblePreDep = issues
       .map((i) => ({ ...i, facets: parseRecordFacets(i.labels) }))
+      .filter((i) => !normalizeLabelNames(i.labels).includes('engine-settings')) // #6811: the settings issue is never a record
       .filter((i) => (i.facets.grants.build || state.typedNumbers.has(i.number)) && !i.facets.bot.inProgress && !i.facets.bot.blocked && !i.facets.bot.parked);
     // '--limit 200' can truncate the open-issues pull: a dependency absent from it is
     // unresolved, not closed, and is checked live below. #5311: a number outside inLiveCheckRange

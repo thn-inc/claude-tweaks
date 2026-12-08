@@ -271,3 +271,36 @@ test('ci-source.md § Declaration points at init\'s proposal', () => {
   const section = sectionOf(readText(CI_SOURCE), '## Declaration');
   assert.match(section, /step-06-6-verify-scope\.md/);
 });
+
+// #5173: the opt-in `draftPr` key is the third shape, and the new fallback reasons are listed.
+const DRAFTPR_COEXISTENCE_FACTS = [
+  [/CI skips drafts plus a `ci` declaration with `"draftPr": "mark-ready"`/, 'convention: the third shape'],
+  [/a misconfiguration only without that key/, 'convention: a misconfiguration only without the key'],
+];
+const draftPrCoexistenceMissing = missingFactsOf(DRAFTPR_COEXISTENCE_FACTS);
+
+test('#5173: § Coexistence states the draftPr shape and that the combination is a misconfiguration only without it', () => {
+  assert.deepEqual(draftPrCoexistenceMissing(coexistenceSection()), [], '§ Coexistence must state the draftPr shape (#5173)');
+});
+
+test('#5173: each § Coexistence draftPr fact can go red', () => {
+  assertEachPatternGoesRed(coexistenceSection(), DRAFTPR_COEXISTENCE_FACTS, draftPrCoexistenceMissing);
+});
+
+const DRAFTPR_CI_SOURCE_FACTS = [
+  [/\| `ci-ready-run-cancelled` \|/, 'ci-source: ci-ready-run-cancelled row'],
+  [/\| `ci-mark-ready-failed: …` \|/, 'ci-source: ci-mark-ready-failed row'],
+  [/\| `ci-rerun-failed: …` \|/, 'ci-source: ci-rerun-failed row'],
+  [/## Marking a draft PR ready/, 'ci-source: the draftPr section'],
+  [/```json\n"draftPr": "mark-ready"\n```/, 'ci-source: the draftPr declaration'],
+  [/gh pr ready \{n\} --undo/, 'ci-source: the undo command'],
+];
+const draftPrCiSourceMissing = missingFactsOf(DRAFTPR_CI_SOURCE_FACTS);
+
+test('#5173: ci-source.md lists the three new fallback reasons and documents draftPr with its undo', () => {
+  assert.deepEqual(draftPrCiSourceMissing(readText(CI_SOURCE)), [], 'ci-source.md must document draftPr (#5173)');
+});
+
+test('#5173: each ci-source.md draftPr fact can go red', () => {
+  assertEachPatternGoesRed(readText(CI_SOURCE), DRAFTPR_CI_SOURCE_FACTS, draftPrCiSourceMissing);
+});

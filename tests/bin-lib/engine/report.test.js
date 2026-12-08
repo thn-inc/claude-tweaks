@@ -106,7 +106,16 @@ test('events are put in time order', () => {
   const older = ev('planned', { item: 1, at: iso(T0) });
   const out = read([newer, older]);
   assert.deepStrictEqual(out.events.map((e) => e.item), [1, 2]);
-  assert.deepStrictEqual(out.events.map((e) => e.line), [2, 1]);
+  assert.deepStrictEqual(out.events.map((e) => e.fileLine), [2, 1]);
+});
+
+test('a read line event keeps its own line array; the file line is under fileLine', () => {
+  const lineEvent = ev('line', { item: null, orderBy: 'grant', line: [], waiting: [], setAside: [], larger: 0 });
+  const out = read([ev('planned'), lineEvent]);
+  assert.deepStrictEqual(out.malformed, []);
+  const got = out.events.find((e) => e.kind === 'line');
+  assert.deepStrictEqual(got.line, [], 'the line array is not the file line number');
+  assert.strictEqual(got.fileLine, 2);
 });
 
 test('real writer: events written by appendEvent read back valid', () => {
@@ -118,6 +127,41 @@ test('real writer: events written by appendEvent read back valid', () => {
   assert.deepStrictEqual(out.malformed, []);
   assert.strictEqual(out.events.length, 2);
   assert.strictEqual(report.itemFacts(out.events).now, iso(T0 + MIN));
+});
+
+const wordEv = (minutes, fields = {}) => ev('word', { repo: null, item: null, version: '6.200.0', knows: [], at: at(minutes), ...fields });
+const wordApart = () => [
+  ev('waiting', { repo: null, item: null, reason: 'no-allowance', at: at(0) }),
+  ev('started', { station: 'build', step: 'implement', try: 1, due: at(20), at: at(10) }),
+];
+
+test('AC12.1: word events stay out of readEvents events', () => {
+  const base = wordApart();
+  const plain = read(base);
+  const withWords = read([...base, wordEv(1), wordEv(2), wordEv(3)]);
+  assert.deepStrictEqual(withWords.events, plain.events);
+  assert.strictEqual(withWords.words, 3);
+  assert.strictEqual(plain.words, 0);
+  assert.deepStrictEqual(withWords.unknown, []);
+  assert.deepStrictEqual(withWords.malformed, []);
+  assert.strictEqual(withWords.read, 5);
+});
+
+test('AC12.1: a word with no version is malformed, not counted as a word', () => {
+  const out = read([wordEv(1, { version: undefined })]);
+  assert.strictEqual(out.words, 0);
+  assert.strictEqual(out.malformed.length, 1);
+  assert.deepStrictEqual(out.events, []);
+});
+
+test('AC12.2: the time split, now and the unknown-kind line are unchanged by words', async () => {
+  const lines = (list) => runOnce(exampleFolder({ 'events.jsonl': text(list) })).then((r) => r.text.split('\n'));
+  const plain = await lines(wordApart());
+  const withWords = await lines([...wordApart(), wordEv(1), wordEv(2), wordEv(3)]);
+  const readLine = (l) => l.startsWith('events read ');
+  assert.deepStrictEqual(withWords.filter((l) => !readLine(l)), plain.filter((l) => !readLine(l)));
+  assert.ok(withWords.some((l) => l.includes('of an unknown kind 0')), withWords.join('\n'));
+  assert.ok(withWords.includes('events read 5 · malformed 0 · of an unknown kind 0'));
 });
 
 test('CRLF reads as LF', () => {
@@ -152,6 +196,12 @@ test('the period ends at the 21st loop item', () => {
   assert.strictEqual(f.loop[20].inPeriod, false);
   assert.ok(f.loop.slice(0, 20).every((x) => x.inPeriod));
   assert.strictEqual(f.period.end, iso(T0 + 20 * MIN));
+});
+
+test('AC18.1: a held item whose hold a run-again decided is not held now', () => {
+  const list = [planned(1, 0), ev('held', { item: 1, station: 'merge', step: 'ci', at: iso(T0 + MIN) }), ev('decided', { item: 1, station: 'merge', step: 'ci', decision: 'run-again', at: iso(T0 + 2 * MIN) })];
+  assert.strictEqual(facts(list).items.get('o/r#1').heldNow, false);
+  assert.strictEqual(facts(list.slice(0, 2)).items.get('o/r#1').heldNow, true);
 });
 
 test('the period ends at 28 days', () => {
@@ -273,8 +323,8 @@ test('inputs: missing, invalid and valid files', () => {
 
 // AC5.1. Scope (spec Planning Decisions): plugin/bin/ and tools/. Recall limits: a name reached through a computed
 // property or a string-built require is not seen; the scan reads the names as words in stripped text.
-const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js']);
-const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js']);
+const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js', 'plugin/bin/lib/engine/deputy-day.js']);
+const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js', 'plugin/bin/lib/engine/deputy-day.js']);
 const ALLOWED = {
   'tools/engine-baseline.js': 'computes the baseline with the same weights (storyboard 15); its points still come from baseline.js pointsOf',
 };
@@ -333,6 +383,23 @@ test('AC5.1 go-red: the matcher flags a planted weights import and ignores a com
   assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'export const x = 1;').length, 1);
   assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = 1;').length, 0);
   assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = pointsOf;').length, 1);
+});
+
+// #6815 AC14: the deputy's day count is the one other reader of the weights and user of pointsOf; the scan above passes with it
+// added to both sets and nothing else.
+test('AC14.1: only report.js, shapes.js and deputy-day.js read the weights, and only report.js, baseline.js and deputy-day.js name pointsOf', () => {
+  const raw = readText(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'deputy-day.js'));
+  assert.deepStrictEqual(scanPoints('plugin/bin/lib/engine/deputy-day.js', raw), []);
+  const mine = stripComments(raw);
+  assert.match(mine, /\bvalidateWeights\b/);
+  assert.match(mine, /\bpointsOf\b/);
+});
+
+test('AC14.2: a pointsOf call planted in deputy.js fails the scan', () => {
+  const raw = readText(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'deputy.js'));
+  assert.deepStrictEqual(scanPoints('plugin/bin/lib/engine/deputy.js', raw), []);
+  const planted = `${raw}\nconst planted = baseline.pointsOf(tokens, weights);\n`;
+  assert.deepStrictEqual(scanPoints('plugin/bin/lib/engine/deputy.js', planted), ['plugin/bin/lib/engine/deputy.js: names pointsOf']);
 });
 
 // ---- Task 3: the measure and the guards ----
@@ -578,6 +645,16 @@ test('time split: a machine-scope token wait ends at the next non-waiting event 
   assert.strictEqual(f.guards.time.nothingToTake, 50);
 });
 
+test('AC14.1: a decided set event in a repository does not end that repository\'s token wait', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { item: null, reason: 'tokens', at: at(0) }),
+    ev('decided', { item: null, decision: 'set', by: 'maintainer', setting: 'deputy', value: 'off', settingsIssue: 7, settingsComment: 9, at: at(10) }),
+    ev('refused', { item: 5, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
 test('header day counts from period start, capped at 28', () => {
   assert.strictEqual(fig([planned(1, 0), land(1, 2 * 24 * 60 + 60)]).header.day, 3);
   assert.strictEqual(fig([planned(1, 0)]).header.day, 1);
@@ -663,7 +740,7 @@ const reportDeps = (dir, github) => {
   return {
     out, calls,
     deps: {
-      env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s),
+      env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s), now: () => new Date('2026-12-31T00:00:00.000Z'),
       createGithub: ({ host }) => { calls.push({ host }); return { api: (args, call) => { calls.push({ args }); return api(args); } }; },
     },
   };
@@ -679,6 +756,58 @@ test('AC1.1: the report computed from the example events matches the checked-in 
   const r = await runOnce(exampleFolder());
   assert.strictEqual(r.code, 0);
   assert.strictEqual(r.text, readText(EXPECTED));
+});
+
+// ---- Task 5 (#6816): the order-change lines and the time split ----
+const lineEv = (repo, orderBy, minutes) => ({ repo, item: null, kind: 'line', orderBy, line: [], waiting: [], setAside: [], larger: 0, minutes });
+// A folder whose events.jsonl the real writer wrote; each entry's `minutes` (from T0) is its time.
+const writtenFolder = (list) => {
+  const dir = engineFolder();
+  for (const { minutes, ...event } of list) events.appendEvent({ dir, event, now: () => new Date(T0 + minutes * MIN), account: 'a1' });
+  return dir;
+};
+const startedAt = (item, minutes) => ({ repo: 'o/r', item, kind: 'started', station: 'build', step: 'implement', try: 1, due: iso(T0 + 60 * MIN), minutes });
+const planAt = (item, minutes) => ({ repo: 'o/r', item, kind: 'planned', ...KIND_FIELDS.planned, minutes });
+const orderLines = (t) => t.split('\n').filter((l) => / the line takes /.test(l));
+
+test('AC17.1: one line per change of orderBy, naming the repository, the new order and the UTC date of its first event', async () => {
+  const r = await runOnce(writtenFolder([
+    planAt(1, 0), lineEv('o/r', 'grant', 1), lineEv('o/r', 'priority', 2), lineEv('o/r', 'priority', 3),
+    { ...lineEv('o/r', 'grant', 4), minutes: 24 * 60 + 5 }, lineEv('x/y', 'grant', 6), { ...lineEv('x/y', 'priority', 7), minutes: 2 * 24 * 60 },
+  ]));
+  assert.deepStrictEqual(orderLines(r.text), [
+    'o/r: the line takes priority first since 2026-12-01',
+    'o/r: the line takes the oldest grant first again since 2026-12-02',
+    'x/y: the line takes priority first since 2026-12-03',
+  ]);
+  const all = r.text.split('\n');
+  assert.ok(all[all.indexOf(orderLines(r.text)[2]) + 1].startsWith('events read '));
+});
+
+test('AC17.2: a first line event with priority prints a line', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), lineEv('o/r', 'priority', 1)]));
+  assert.deepStrictEqual(orderLines(r.text), ['o/r: the line takes priority first since 2026-12-01']);
+});
+
+test('AC17.3: a first line event with grant prints none', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), lineEv('o/r', 'grant', 1), lineEv('o/r', 'grant', 2)]));
+  assert.deepStrictEqual(orderLines(r.text), []);
+});
+
+test('AC17.4: no line events, no such line', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), startedAt(1, 5)]));
+  assert.deepStrictEqual(orderLines(r.text), []);
+});
+
+test('AC17.5: line events do not end a repository-level tokens wait: same split as without them, none of an unknown kind', async () => {
+  const base = [planAt(1, 0), { repo: 'o/r', item: null, kind: 'waiting', reason: 'tokens', minutes: 10 }];
+  const tail = [startedAt(1, 40), { repo: 'o/r', item: 1, kind: 'stopped', minutes: 50 }];
+  const withLines = await runOnce(writtenFolder([...base, lineEv('o/r', 'grant', 15), lineEv('o/r', 'grant', 20), ...tail]));
+  const without = await runOnce(writtenFolder([...base, ...tail]));
+  const split = (t) => t.split('\n').find((l) => l.startsWith("  the loop's time"));
+  assert.ok(split(without.text).includes('waiting for tokens'));
+  assert.strictEqual(split(withLines.text), split(without.text));
+  assert.ok(withLines.text.includes('of an unknown kind 0'));
 });
 
 test('AC6.1: the report writes nothing to GitHub', async () => {
@@ -1051,4 +1180,120 @@ test('credential measure: the keychain identity (no chosenAt) measures nothing',
   const events = [planned(1, 0), planned(2, 20), credWait(15, 'ok')];
   const r = await runOnce(engineFolder({ 'events.jsonl': text(events) }));
   assert.ok(r.text.includes(NOT_MEASURED), r.text);
+});
+
+// ---- #6815: the deputy in the report ----
+const deputyDay = require(path.join(LIB, 'engine', 'deputy-day'));
+// A worker block of `points` weekly points, as cache reads (sonnet cache reads weigh 0.004 per million; `work`'s are output tokens).
+const cacheWorker = (points) => worker({ tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: Math.round((points / 0.004) * M) }, rewritten: 0 });
+const DEPUTY_HELD = (item, minutes, fields = {}) => ev('held', {
+  item, at: at(minutes), station: 'build', step: 'implement', reason: 'ceiling',
+  deputy: { rule: 1, outcome: 'passed', cause: 'no-quote', reading: null, points: 0.05, failing: [] }, ...fields,
+});
+const DEPUTY_DECIDED = (item, minutes, fields = {}) => ev('decided', {
+  item, at: at(minutes), station: 'build', step: 'implement', decision: 'change', by: 'deputy', hold: 'ceiling', failing: [], ...fields,
+});
+
+test('a held event with a deputy object and a worker block, and an interrupted event at deputy · call, change neither itemFacts nor timeSplit', () => {
+  const plain = [planned(1, 0), ev('started', { item: 1, station: 'build', step: 'implement', try: 1, due: at(30), at: at(1) }), work(1, 0.1, 5), ev('held', { item: 1, at: at(10), station: 'build', step: 'implement', reason: 'ceiling' }), ev('decided', { item: 1, at: at(20), station: 'build', step: 'implement', decision: 'change', by: 'maintainer' })];
+  const withDeputy = [
+    plain[0], plain[1], plain[2],
+    ev('interrupted', { item: 1, at: at(8), station: 'deputy', step: 'call', worker: cacheWorker(0.2) }),
+    DEPUTY_HELD(1, 10, { worker: cacheWorker(0.1) }), plain[4],
+  ];
+  assert.deepStrictEqual(read(withDeputy).malformed, []);
+  const [a, b] = [plain, withDeputy].map((list) => facts(list));
+  const shape = (f) => [...f.items.values()].map(({ events: _events, ...rest }) => rest);
+  assert.deepStrictEqual(shape(b), shape(a));
+  assert.deepStrictEqual([b.period, b.now], [a.period, a.now]);
+  const split = (f) => report.timeSplit(f.events, Date.parse(f.period.start), Date.parse(at(40)));
+  assert.deepStrictEqual(split(b), split(a));
+});
+
+test('the same events stay out of dearestStep and every byKind row and stay in totalSpend and dearestItem', () => {
+  const calls = [DEPUTY_HELD(1, 3, { worker: cacheWorker(0.5) }), DEPUTY_DECIDED(1, 4, { worker: cacheWorker(0.25) }), ev('interrupted', { item: 1, at: at(5), station: 'deputy', step: 'call', worker: cacheWorker(0.125) })];
+  const list = [planned(1, 0), work(1, 0.3, 1), ...calls, land(1, 6)];
+  assert.deepStrictEqual(read(list).malformed, []);
+  const withCalls = fig(list);
+  const without = fig([planned(1, 0), work(1, 0.3, 1), land(1, 6)]);
+  const spent = 0.5 + 0.25 + 0.125;
+  near(withCalls.guards.dearestStep, 0.3);
+  assert.deepStrictEqual(withCalls.guards.byKind, without.guards.byKind);
+  near(withCalls.guards.totalSpend, 0.3 + spent);
+  near(withCalls.guards.dearestItem.points, 0.3 + spent);
+  // a worker event of a step that is not a call is still counted by its step: the calls are the only thing left out
+  const both = fig([planned(1, 0), work(1, 0.3, 1), work(1, 0.2, 2), DEPUTY_DECIDED(1, 3, { worker: cacheWorker(9) }), land(1, 6)]);
+  near(both.guards.dearestStep, 0.5);
+});
+
+const limitRow = (name, value) => `${`    limit in ${name}`.padEnd(46)}${value}`; // the row's label column is 46 wide
+const deputyBlock = (t) => { const lines = t.split('\n'); const i = lines.indexOf('deputy · last 7 days'); return i < 0 ? null : lines.slice(i, lines.indexOf('', i)); };
+const DAY_AT = (day, hh = '10') => `2026-12-${day}T${hh}:00:00.000Z`;
+const deputyRun = (list, files = {}) => runOnce(engineFolder({
+  'events.jsonl': text(list), 'weights.json': readText(path.join(EXAMPLES, 'weights.json')), 'baseline.json': baselineText(), ...files,
+}));
+
+test('the Deputy section prints after the answered-for-you block, before the lane line, with both warnings when they hold', async () => {
+  const answers = [11, 12, 13].map((item) => DEPUTY_DECIDED(item, 0, { at: DAY_AT(30), failing: ['not ok 1 - same test'] }));
+  const r = await deputyRun([planned(1, 0), work(1, 0.1, 1), land(1, 2), ...answers, DEPUTY_HELD(14, 0, { at: DAY_AT(30, '11'), reason: 'no-ci-run' })]);
+  const block = deputyBlock(r.text);
+  assert.deepStrictEqual(block, [
+    'deputy · last 7 days',
+    '  answered and passed, by kind of hold',
+    '    ceiling: answered 3 items · passed 0 items',
+    '    no-ci-run: answered 0 items · passed 1 item',
+    '  by first failing line',
+    '    not ok 1 - same test: 3 items',
+    '  points today',
+    '    own calls 0.000 · trips 0.000 · total 0.000',
+    limitRow('r', '0.10 (default)'),
+    '  ! the same kind of hold in 3 or more items: look for one cause before more are answered',
+    '  ! the same failing test in 3 or more items: likely a defect in the setup, not in the items',
+  ]);
+  const lines = r.text.split('\n');
+  const at = (prefix) => lines.findIndex((l) => l.startsWith(prefix));
+  assert.ok(at('answered for you') < at('deputy · last 7 days') && at('deputy · last 7 days') < at('small items merged in the period'));
+  assert.strictEqual(lines[at('small items merged in the period') - 1], '');
+});
+
+test('the Deputy section says none, and prints no warning, when the deputy did nothing in the last 7 days', async () => {
+  const r = await deputyRun([planned(1, 0), work(1, 0.1, 1), land(1, 2), DEPUTY_DECIDED(11, 0, { at: DAY_AT(22) })]);
+  assert.deepStrictEqual(deputyBlock(r.text), [
+    'deputy · last 7 days', '  answered and passed, by kind of hold', '    none', '  by first failing line', '    none', '  points today',
+    '    own calls 0.000 · trips 0.000 · total 0.000',
+  ]);
+});
+
+test('points today are this machine\'s own: calls and trips across every repository, and one limit row per repository', async () => {
+  const today = '2026-12-31T00:00:00.000Z';
+  const list = [
+    planned(1, 0), work(1, 0.1, 1), land(1, 2),
+    DEPUTY_DECIDED(11, 0, { at: today, worker: cacheWorker(0.5) }),
+    ev('finished', { item: 11, at: today, station: 'build', step: 'implement', try: 1, outcome: 'passed', worker: cacheWorker(0.25) }),
+    ev('held', { item: 7, repo: 'o/other', at: today, station: 'build', step: 'implement', reason: 'ceiling', deputy: { rule: 1, outcome: 'passed', cause: 'no-quote', reading: null, points: 0.125, failing: [] }, worker: cacheWorker(0.125) }),
+    ev('decided', { item: null, at: DAY_AT(30), decision: 'set', by: 'maintainer', setting: 'deputy-points', value: '0.25', settingsIssue: 1, settingsComment: 2 }),
+    ev('decided', { item: null, repo: 'o/other', at: DAY_AT(29), decision: 'set', by: 'maintainer', setting: 'deputy-points', value: '0.5', settingsIssue: 1, settingsComment: 2 }),
+    ev('decided', { item: null, repo: 'o/other', at: DAY_AT(30), decision: 'set', by: 'maintainer', setting: 'deputy-points', value: '0.75', settingsIssue: 1, settingsComment: 2 }),
+    ev('line', { item: null, repo: 'o/third', at: DAY_AT(30), orderBy: 'grant', line: [], waiting: [], setAside: [], larger: 0 }),
+  ];
+  const block = deputyBlock((await deputyRun(list)).text);
+  assert.ok(block.includes('    own calls 0.625 · trips 0.250 · total 0.875'), block.join('\n'));
+  const limits = block.filter((l) => l.startsWith('    limit in '));
+  assert.deepStrictEqual(limits.map((l) => l.trim().replace(/\s+/g, ' ')), ['limit in other 0.75', 'limit in r 0.25', 'limit in third 0.10 (default)']);
+});
+
+test('with no weights file the Deputy section counts tokens and says so', async () => {
+  const today = '2026-12-31T00:00:00.000Z';
+  const list = [planned(1, 0), work(1, 0.1, 1), land(1, 2), DEPUTY_HELD(11, 0, { at: today, worker: worker({ tokens: { input: 1000, output: 200, cacheWrite: 0, cacheRead: 30 } }) })];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(list), 'baseline.json': baselineText() }));
+  const block = deputyBlock(r.text);
+  assert.deepStrictEqual(block.slice(-4), ['  tokens today', '    own calls 1,230 · trips 0 · total 1,230', limitRow('r', '0.10 (default)'), '  tokens only: no weights file']);
+});
+
+test('a deputy-points setting dated after the report\'s now is not the limit in force', async () => {
+  const set = (value, at) => ev('decided', { item: null, at, decision: 'set', by: 'maintainer', setting: 'deputy-points', value, settingsIssue: 1, settingsComment: 2 });
+  const base = [planned(1, 0), work(1, 0.1, 1), land(1, 2), DEPUTY_DECIDED(11, 0, { at: DAY_AT(30) })];
+  const limitOf = async (list) => deputyBlock((await deputyRun(list)).text).find((l) => l.startsWith('    limit in '));
+  assert.strictEqual(await limitOf([...base, set('0.25', DAY_AT(29)), set('0.9', '2027-01-05T10:00:00.000Z')]), limitRow('r', '0.25'));
+  assert.strictEqual(await limitOf([...base, set('0.9', '2027-01-05T10:00:00.000Z')]), limitRow('r', '0.10 (default)'));
 });

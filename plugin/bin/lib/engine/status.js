@@ -255,6 +255,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   for (const cp of cps) {
     const it = itemOf(cp.item);
     const name = label(it);
+    if (cp.verdict === 'accept' && cp.afterAccept) continue; // accepted, its window open: nothing for the maintainer, nothing running
     if (checkpoint.takingOut(cp) && !cp.verdict) { // a take-out under way: the engine's own work, not a question
       working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`));
       continue;
@@ -269,8 +270,10 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
     if (((cp.tested === true || cp.reviewed === true) && !atMerge(cp)) || tokenItems.has(cp.item)) continue;
     const ours = live.running && cp.engine && live.owner && cp.engine.pid === live.owner.pid && lock.sameBoot(cp.engine.bootId, live.owner.bootId);
     if (cp.worker && ours) {
-      const started = lastOf(log, 'started', it);
-      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
+      // the deputy's call writes no `started` event: its own start is on the worker record, and it has no due time
+      const own = cp.worker.step === 'deputy.call';
+      const started = own ? { at: cp.worker.started } : lastOf(log, 'started', it);
+      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
     } else if (ours) {
       working.push(row(name, 'test · affected', 'running'));
     } else {

@@ -53,9 +53,9 @@ test('AC6.1, AC6.2, AC6.3: resolveSource matches a template, a matrix job, and n
   assert.deepEqual(resolveSource({ workflow: 'absent.yml', job: 'x' }, rows), { workflows: [], jobs: [] });
 });
 
-test('AC6.4: matchesJobTemplate has one definition under plugin/', () => {
+test('AC7.1: matchesJobTemplate has one definition under plugin/', () => {
   const hits = execFileSync('git', ['grep', '-n', '-E', 'function matchesJobTemplate\\(', '--', 'plugin'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }).trim().split('\n');
-  assert.deepEqual(hits.map((h) => h.split(':')[0]), ['plugin/bin/lib/verify/ci-source.js']);
+  assert.deepEqual(hits.map((h) => h.split(':')[0]), ['plugin/bin/lib/ci-job-template.js']);
 });
 
 test('gates: the dispatch shape gives needs-output behind a draft-reading job, with alias-step jobs marked', () => {

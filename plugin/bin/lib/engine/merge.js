@@ -6,8 +6,8 @@
 //   last merge·facts                                     -> land      squash merge, pinned to the commit CI ran and facts checked
 //   last merge·land                                      -> clean-up  the working copy, the branch, the claim
 //   last merge·clean-up                                  -> accept    (the acceptance part goes on from here)
-// Before each of the first four steps the issue's labels are read: an item without `auto:build` ends without a merge
-// (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
+// Before each of the first four steps the build grant is read (buildGrantOf, the admin test for labels): an item whose
+// counted `auto:build` state is off ends without a merge (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
 // removed grant ends nothing there.
 //
 // The pull request. It is opened when the item reaches Merge, kept open while the item is held here, and closed whenever
@@ -35,12 +35,9 @@ const { releaseClaim } = require('./claim');
 const { MAX_AGE_MS } = require('./allowance');
 const { FINDINGS_FILE } = require('./findings');
 const { ensureCopy } = require('./step-start');
-const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
-
-const { LABELS } = require('../issues/record-vocabulary');
+const { buildGrantOf, at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
 
 const { OPEN, CI, FACTS, LAND, CLEAN_UP } = shapes.STEPS;
-const AUTO_BUILD = LABELS.AUTO_BUILD;
 // The holds the facts step raises, in the order the first failing one names the question.
 const HOLD_FACTS = [['no guarded file', 'guarded-file'], ['no screen path', 'screen-path'], ['granted to merge', 'no-merge-grant']];
 // The facts that are not a question: failing, they are a fault of the setup (CI was green at the ci step; Review passed).
@@ -113,13 +110,26 @@ function closedByOther(s, cp, pr) {
   return `pull request #${cp.pr} was closed, not by the engine and not by an account with admin rights; the engine does not go on from it`;
 }
 
+// The card workflow's runs of the item's commit: what the CI and facts steps read, and what a run-again at CI records as seen.
+const commitRuns = (s, cp, workflow) => pulls.runsFor(s.github, s.slug, { workflow, headSha: cp.commit });
+// A run-again at CI records the ids of this commit's runs (`ciSeen`) before its new pull request opens; both steps leave them
+// out through unseenRuns (never a time comparison).
+function seenRuns(s, cp) {
+  const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
+  return { commit: cp.commit, runs: commitRuns(s, cp, ci.workflow).map((r) => r.id) };
+}
+const unseenRuns = (cp, runs) => {
+  const seen = cp.ciSeen && cp.ciSeen.commit === cp.commit ? cp.ciSeen.runs : [];
+  return runs.filter((r) => !seen.includes(r.id));
+};
+
 async function ciStep(s, cp, { tripBack, materialOf }) {
   const began = s.now();
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   const other = closedByOther(s, cp, pr);
   if (other) return waitSetup(s, other, CI);
   const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
-  const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit });
+  const runs = commitRuns(s, cp, ci.workflow);
   // A run started by a push is a fault of the setup, not a wait: the engine reads only the run its pull request started
   // (the card's `starts-on: pull-request`), and a workflow that starts on every push is the repository's to change, which
   // no Build worker can mend (spec Non-Goals: no change to any workflow file).
@@ -127,7 +137,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     return waitFor(s, 'setup', PUSH_WAIT, { scope: 'repo' });
   }
-  const run = latest(runs.filter((r) => r.event === 'pull_request'));
+  const run = latest(unseenRuns(cp, runs).filter((r) => r.event === 'pull_request'));
   if (!run) {
     // GitHub starts no pull_request run for a pull request that conflicts with its base: a conflict is the conflict trip
     // facts takes, not a missing run (a mergeability GitHub has not worked out yet waits as before). A closed pull request
@@ -233,14 +243,15 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   }
   const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
   const events = pulls.issueEvents(s.github, s.slug, s.number);
-  const run = latest(pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit }).filter((r) => r.event === 'pull_request'));
+  const run = latest(unseenRuns(cp, commitRuns(s, cp, card.ci.workflow)).filter((r) => r.event === 'pull_request'));
   const jobs = run && run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
   const rows = facts.check({
-    grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => pulls.permissionOf(s.github, s.slug, login) },
+    // facts.grant takes no engine login: this wrap keeps the engine's own auto:merge change from counting (criterion 19); admin-labels' isEngine argument does the same for the other readers
+    grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => (pulls.isEngine(s.github, s.slug, login) ? 'none' : pulls.permissionOf(s.github, s.slug, login)) },
     ci: { run, jobs, job: card.ci.job, headSha: pr.headSha },
     conflict: { mergeable: pr.mergeable, mergeableState: pr.mergeableState },
     files: diff,
-    card: { guarded: card.guarded, screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
+    card: { guarded: facts.guardedGlobs(card), screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
     itemDir: s.itemDir,
     allowed: cp.allowed || null,
   });
@@ -263,7 +274,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
       // the guarded and screen parts of the diff the question was asked about: a part that changes since is asked again
       extra: {
         reasons: failing.map(([, reason]) => reason),
-        hashes: { 'guarded-file': facts.partHash(diff, card.guarded), 'screen-path': facts.partHash(diff, card.screens) },
+        hashes: { 'guarded-file': facts.partHash(diff, facts.guardedGlobs(card)), 'screen-path': facts.partHash(diff, card.screens) },
       },
     });
   }
@@ -277,7 +288,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
 // from the default branch's head, with the earlier change as its material. The old branch is kept. `tripBack` and
 // `materialOf` are run-item's (this file does not load run-item); a caller hands over the same two runMerge is handed.
 // -> null | a result (the third trip back holds instead).
-function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
+async function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
   closePullIfOpen(s, cp.pr, where);
   const patch ={ pr: null, ciOnMain: null, allowed: null };
   if (cp.roundTrips >= s.proc.roundTrips) {
@@ -301,23 +312,26 @@ function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf })
 
 // ---- land ----
 
-// The diff's files that match the card's guarded globs, as the "no guarded file" fact reads them (`paths.matching`): what Accept
-// shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
+// The diff's files that match the card's guarded globs and its screens globs, as the "no guarded file" and "no screen path"
+// facts read them (`paths.matching`): what Accept shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
 // a merge answer goes on to land without a facts pass of its own, so the list is read here, not carried from the facts pass.
 // Called before the merge call only: afterwards the default branch's card is the one the change itself may have edited.
-// null when the card or the diff cannot be read: Accept then says the list was not recorded. A read GitHub fails is said in
+// Both lists come from one card read and one files read; each is null when the card or the diff cannot be read: Accept then says
+// the list was not recorded. A read GitHub fails is said in
 // one line naming it; any other throw is a fault of the code and goes on up.
-function guardedOf(s, cp) {
+const NOT_RECORDED = Object.freeze({ guarded: null, screens: null });
+function touchedOf(s, cp) {
   let what = 'the project card';
   try {
     const got = cardNow(s);
-    if (got.bad) return null;
+    if (got.bad) return NOT_RECORDED;
     what = `the files of pull request #${cp.pr}`;
-    return pathGlobs.matching(pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path), got.card.guarded || []);
+    const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
+    return { guarded: pathGlobs.matching(paths, facts.guardedGlobs(got.card)), screens: pathGlobs.matching(paths, got.card.screens || []) };
   } catch (err) {
     if (!(err && err.name === 'GithubError')) throw err;
-    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files were not recorded`);
-    return null;
+    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files and screen paths were not recorded`);
+    return NOT_RECORDED;
   }
 }
 
@@ -326,10 +340,11 @@ async function landStep(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   let mergeCommit = null;
   // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
-  // (after it, a change that edits the card's guarded list would be judged by its own edit), and recorded before it, so a
-  // kill between the merge and its move keeps the list. Merged by hand since the facts step: main holds the change already,
-  // so nothing is read, and Accept says the list was not recorded unless this land recorded it before a call of its own.
+  // (after it, a change that edits the card's guarded or screens list would be judged by its own edit), and recorded before it, so a
+  // kill between the merge and its move keeps the lists. Merged by hand since the facts step: main holds the change already,
+  // so nothing is read, and Accept says the lists were not recorded unless this land recorded them before a call of its own.
   let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
+  let screenTouched = Array.isArray(cp.screenTouched) ? cp.screenTouched : null;
   // who made the squash, for a take-out at Accept: a pull request found merged already is not counted as the engine's, even
   // after a kill between its own merge call and this move (fail closed: a take-out then asks rather than guess)
   let squashedByEngine = false;
@@ -337,25 +352,25 @@ async function landStep(s, cp) {
   else {
     if (pr.headSha !== cp.commit) {
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved since the facts were checked; they are checked again`);
-      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null, screenTouched: null });
       return null;
     }
-    guardedTouched = guardedOf(s, cp);
-    put(s, { guardedTouched });
+    ({ guarded: guardedTouched, screens: screenTouched } = touchedOf(s, cp));
+    put(s, { guardedTouched, screenTouched });
     const r = pulls.squashMerge(s.github, s.slug, cp.pr, { sha: cp.commit, title: titleOf(s) });
     if (!r.ok && r.conflict) {
       // GitHub's 409: the head moved during the call. A head that reads the same still is no move: a fault of the setup,
       // never a loop of merge calls.
       if (pulls.pull(s.github, s.slug, cp.pr).headSha === cp.commit) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved; the facts are checked again`);
-      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null, screenTouched: null });
       return null;
     }
     if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
     mergeCommit = r.sha;
     squashedByEngine = true;
   }
-  mv(s, { mergeCommit, guardedTouched, squashedByEngine, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
+  mv(s, { mergeCommit, guardedTouched, screenTouched, squashedByEngine, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
   return null;
 }
@@ -396,7 +411,7 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   const merged = phase === 'land' && pulls.pull(s.github, s.slug, cp.pr).merged;
   if (phase !== 'clean-up' && !merged) {
     labels = s.github.issue(s.slug, s.number).labels || [];
-    if (!labels.includes(AUTO_BUILD)) return end.endFor(s, 'grant-removed');
+    if (!buildGrantOf(s).on) return end.endFor(s, 'grant-removed');
   }
   if (phase === 'open') return openStep(s, cp);
   if (phase === 'ci') return ciStep(s, cp, { tripBack, materialOf });
@@ -405,4 +420,4 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   return cleanUpStep(s, cp);
 }
 
-module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip };
+module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip, seenRuns };

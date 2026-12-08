@@ -9,10 +9,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
+const { runItem, grantStep, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
-const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
-const { PUSH_REFUSED_SUFFIX, pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
+const { HOLDS, RAN_RULE } = require(path.join(LIB, 'engine', 'holds'));
+const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
+const { PUSH_REFUSED_SUFFIX, pathScrubber, makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const { cut } = require('./cut-text');
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
@@ -22,9 +23,9 @@ const { go, edit, sig, seq, kinds, secondEngine, SETUP_SCOPE } = require('./run-
 
 // A hold is one question: the held event carries it with the row's rule, it is posted once on the issue with its marker,
 // and the checkpoint names it, its held.text one line.
-function assertAsked(w, reason) {
+function assertAsked(w, reason, rule = HOLDS[reason].rule) {
   const held = w.events().find((e) => e.kind === 'held');
-  assert.ok(held.text.includes(`The rule for this kind of hold: ${HOLDS[reason].rule}`), held.text);
+  assert.ok(held.text.includes(`The rule for this kind of hold: ${rule}`), held.text);
   const marker = `<!-- engine-question widgets#7 q1 ${reason} -->`;
   const posted = w.comments.filter((c) => c.number === 7 && c.body.includes('<!-- engine-question'));
   assert.strictEqual(posted.length, 1);
@@ -202,6 +203,33 @@ test('AC6.1: a comments read that fails at admission claims nothing and creates 
   assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
   assert.deepStrictEqual(Object.keys(events.readWaiting(w.dir)), [scope], 'the repo wait is still open: the read comes before endWaits');
   assert.strictEqual(w.events().length, before, 'nothing written by the failed admission');
+});
+
+const asideRow = (event = 'labeled') => ({ id: 9000, number: 7, event, label: { name: 'set-aside' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-05T09:00:00Z' });
+
+test('AC7.1: engine once on a set-aside item with no checkpoint ends refused with reason set-aside; nothing is claimed (AC7.2)', async (t) => {
+  const w = world(t);
+  w.events_.push(asideRow());
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['refused', 'set-aside']);
+  assert.deepStrictEqual(seq(w), ['refused:schedule.admit:set-aside']);
+  await go(w);
+  assert.strictEqual(w.events().length, 1, 'the same refusal is written once');
+  assert.strictEqual(w.blobs.size, 0, 'no claim');
+  assert.strictEqual(w.writes.length, 0, 'no write of any kind');
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
+});
+
+test('AC7.3: an item with a checkpoint goes on to its next step when the label comes on; no refusal and no event about the label', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  w.events_.push(asideRow());
+  secondEngine(w);
+  w.queue.push(edit('after the label'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
+  assert.ok(!JSON.stringify(w.events()).includes('set-aside'));
 });
 
 test('a claim lost to another run is a refused event with reason claimed and no planned event; a transport failure is one line and no state', async (t) => {
@@ -487,7 +515,11 @@ test('AC4.2: a third trip back holds the item; tries reset per visit; trips are 
   assert.ok(w.launches[2].input.includes('SKILL TEXT RULES'), 'the document is handed on the trip back');
   assert.deepStrictEqual(seq(w).filter((s) => /sent-back|held/.test(s)), ['sent-back:build.implement#2:convention-not-read', 'sent-back:test.affected#1:tests-failed', 'held:test.affected:third-trip-back']);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
-  const held = assertAsked(w, 'third-trip-back');
+  const held = assertAsked(w, 'third-trip-back', RAN_RULE);
+  // #6809: a third trip from failing tests offers run-again, with the run rule and the Test effect on the event's block
+  assert.strictEqual(held.question.rule, RAN_RULE);
+  assert.deepStrictEqual(held.question.answers[0], { word: 'run-again', usage: '/answer run-again', effect: WORDS['run-again'].test });
+  assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
   assert.ok(held.text.startsWith('Held at Test · widgets #7 · a third trip back to Build would be needed\n'), held.text);
   assert.ok(held.text.includes('Checked by code: the item has made 2 of its 2 trips back (tests-failed would be the next)'), held.text);
   const cp = w.cp();
@@ -523,7 +555,7 @@ test('a third trip back whose question cannot be posted or read waits and leaves
     const again = await go(w);
     assert.deepStrictEqual([again.end, again.reason], ['held', 'third-trip-back'], down);
     assert.ok(!kinds(w).includes('interrupted'), seq(w).join('\n'));
-    assertAsked(w, 'third-trip-back');
+    assertAsked(w, 'third-trip-back', RAN_RULE);
   }
 });
 
@@ -2097,4 +2129,88 @@ test('a same wait whose event a kill kept from the log is said when it is append
   await go(w, { deps: { quietWaits: true } });
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'appended once');
   assert.ok(w.lines.some((l) => l.includes('waiting (setup): ')), w.lines.join(' | '));
+});
+
+// ---- #6812: the grant check before each step counts auto:build only from an admin ----
+
+function stateOf(w) { return makeState({ ctx: w.ctx(), deps: w.deps(), signal: new AbortController().signal }); }
+function grantEvents(w, by, permission) {
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== 'auto:build');
+  w.events_.push(
+    { id: 3, number: 7, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
+    { id: 4, number: 7, event: 'unlabeled', label: { name: 'auto:build' }, actor: { login: by, type: 'User' }, created_at: '2026-12-02T09:00:00Z' },
+  );
+  if (permission !== undefined) w.permissions[by] = permission;
+}
+
+test('AC10.1: a non-admin taking auto:build off ends nothing, and the engine says so once across two steps', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'drive-by', 'read');
+  const s = stateOf(w);
+  assert.strictEqual(grantStep(s, {}), null);
+  assert.strictEqual(grantStep(s, {}), null);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('not counted')), ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'stopped'), []);
+});
+
+test('AC10.2: an admin taking auto:build off ends the item with grant-removed', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'build-admin');
+  const r = grantStep(stateOf(w), {});
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+});
+
+test('AC12.1: a labeler whose permission cannot be read makes the grant check throw GithubError, with nothing written', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'ghost');
+  const writes = w.writes.length;
+  assert.throws(() => grantStep(stateOf(w), {}), (err) => err.name === 'GithubError');
+  assert.strictEqual(w.writes.length, writes);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'stopped'), []);
+});
+
+test('the not-counted line is said once for the process: a second turn (a fresh state) does not say it again', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'serial-remover', 'read');
+  assert.strictEqual(grantStep(stateOf(w), {}), null);
+  assert.strictEqual(grantStep(stateOf(w), {}), null);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('serial-remover')), ['#7  auto:build was taken off by serial-remover, who has no admin rights: not counted']);
+});
+
+// ---- #6815: the deputy's one answer survives a stop and a new admission ----
+
+test('AC10.2: after a stop and a new admission the checkpoint holds deputyAnswered seeded from the engine-deputy marker', async (t) => {
+  const deputy = require(path.join(LIB, 'engine', 'deputy'));
+  const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  // the deputy's answer, as the engine posted it: its comment ends in the real marker
+  const text = deputy.commentText({ repoName: 'widgets', number: 7, station: 'build', title: HOLDS.ceiling.title, answer: 'change', note: 'read the top part', why: 'the card says so' });
+  w.comments.push({ number: 7, id: 10, login: 'engine-bot', type: 'Bot', body: `${text}\n${deputy.markerLine('widgets', 7, 1, 'ceiling')}` });
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const SEEDED = { ask: 1, hold: 'ceiling', decision: 'change' };
+  assert.deepStrictEqual(w.cp().deputyAnswered, SEEDED);
+  assert.strictEqual(w.cp().asked, 2, 'the question after the deputy answer is q2');
+  // the maintainer stops it: the item folder and its checkpoint are gone
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.ok(!fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the stop removed the checkpoint');
+  // made ready again and admitted again: the new checkpoint is seeded from the marker, not from the old checkpoint
+  w.issues.get(7).labels.push(LABELS.READY);
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const again = await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.ok(first, `admitted again: ${JSON.stringify(again)}`);
+  assert.deepStrictEqual([first.deputyAnswered, first.asked], [SEEDED, 2]);
+});
+
+test('AC10.2: an admission with no engine-deputy marker seeds deputyAnswered null', async (t) => {
+  const w = world(t);
+  w.comments.push({ number: 7, id: 10, login: 'someone', type: 'User', body: '<!-- engine-deputy widgets#7 q1 ceiling -->' });
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.deepStrictEqual([first.deputyAnswered, first.asked], [null, 0]);
 });

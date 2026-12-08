@@ -67,7 +67,7 @@ item runs the Auto path with that line and sha.
    (`_shared/session-tmp-root.md`).
 2. **Re-read live, then repair** — immediately before the write, never from the scan's snapshot
    (`_shared/reverify-before-write.md`):
-   - `github-issues`: `gh issue view {n} --json body,labels,state > "{live-json}"` (gh absent: the
+   - `github-issues`: `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json body,labels,state --fresh > "{live-json}"` (gh absent: the
      `issue_read` row of `_shared/github-write-transport.md`, saved as the same three fields), then
      `node "${CLAUDE_PLUGIN_ROOT}/bin/release-note-repair.js" repair --driver github-issues --ref {n} --live-json "{live-json}" --expect-sha {sha} --line-file "{line-file}" --out "{repaired-body}" {dest}`.
    - `local-files`: `node "${CLAUDE_PLUGIN_ROOT}/bin/release-note-repair.js" repair --driver local-files --ref {id} --record-file {path} --expect-sha {sha} --line-file "{line-file}" {dest}`,
@@ -121,12 +121,12 @@ item runs the Auto path with that line and sha.
      than looping on it. Report the record as a Yours **review** row plus the SKIP entry.
 4. **Write and verify** (`github-issues`; the local call already did both in Step 3):
    `gh issue edit {n} --body-file "{repaired-body}"` (gh absent: `issue_write` update mode, same
-   body). A failed edit call itself: re-read the live body (`gh issue view {n} --json body`).
+   body). A failed edit call itself: re-read the live body (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json body --fresh`).
    Unchanged from `{live-json}`'s body: a repair failure — Yours **review** row noting the retry,
    plus the SKIP entry. Changed (the edit landed despite the reported failure): continue below —
    the verify call below catches any real mismatch.
 
-   `gh issue view {n} --json body,labels,state > "{after-json}"` and
+   `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json body,labels,state --fresh > "{after-json}"` and
    `node "${CLAUDE_PLUGIN_ROOT}/bin/release-note-repair.js" verify --ref {n} --before-json "{live-json}" --after-json "{after-json}" --line-file "{line-file}" [--run "{run-dir}"]`.
    Exit 0: the live body passes `compose-record.js --check`, its Release Note is the composed
    line, and its label set equals the pre-write read. Never restore automatically on either

@@ -117,7 +117,7 @@ writes a `config.yml` policy lever (`--run <run-dir> --key <lever> --value <valu
 refs #1376/#1580) the same way, and `bin/set-verify-expectations.js` writes or updates
 `verify-expectations.json` (`--run <run-dir>` plus `--deferred`/`--issues`/`--oversight-exempt`/`--file`,
 refs #2764), and `bin/write-run-artifact.js` writes an allowlisted top-level run-dir artifact
-(`--run <run-dir> --name <artifact> --file <src>`, or `--delete`, refs #3044) — none of the five are
+(`--run <run-dir> --name <artifact> --file <src>`, or `--delete`, refs #3044; add `--evidence` to store any other bare-named evidence file under the run dir's `artifacts/` subdirectory, refs #4671 — files there are evidence, never one of the allowlisted names a consumer reads by path) — none of the five are
 subject to this tool-level pinning, and all work identically from a worktree session or the
 main checkout. Reach for `bin/set-config.js` rather than a hand-rolled `sed -i` on `config.yml`
 even from a Bash call: a `sed -i` target built from a shell variable set in an earlier command

@@ -401,6 +401,52 @@ The checks it owes:
   builders the same record had just collapsed. A project skill is prose in the same repo and goes
   stale the same way.
 
+## A hot-path split for a module the prefilter requires
+
+When `bash-prefilter.js` (or any code on every Bash call's path) requires a large decision module
+only to ask a cheap question, split the cheap half into a leaf (#6630, commit 1820972870:
+`test-route.js`'s session store and prefilter gate moved to `test-route-session.js` and
+`test-route-gate.js`):
+
+- **No back-require.** The leaf never requires `bash-prefilter.js`. The prefilter passes in what
+  the leaf needs (its already-scanned words), so the two modules no longer require each other
+  lazily.
+- **Re-export from the original.** The heavy module keeps exporting every moved name, so its other
+  callers and tests are unchanged.
+- **Pin the load, not only the behavior.** A child-process test reads `require.cache` after a
+  skip-path call and asserts the leaf is loaded and the heavy module is not
+  (`tests/hooks-bash-prefilter.test.js`, "a pre-tool-use call that starts no test loads the gate,
+  never test-route.js"). A mutation restoring the heavy require must turn it red.
+
+## Hoisting lazy requires into a module that sits in a load-time cycle
+
+A module can be in a cycle without any split: its callers require it, and it calls back into them. #6815's
+`plugin/bin/lib/engine/deputy.js` is called from `item-state.js`, `holds.js` and `answers.js`, and calls back into
+`item-state` and `answers`. It first reached them through about 14 `require` calls inside its functions, and the
+review flagged the hub shape (`a45d004cf9` hoisted them). Three rules made the hoist safe:
+
+- **Only one caller loads the hub at load time.** `run-item.js` requires `deputy.js` at its top. The low-level
+  modules that call it (`item-state.js`, `answers.js`) still require it lazily inside the one function that uses it.
+- **Read a cycle partner through its module object, never by destructuring.** `const state = require('./item-state')`
+  and `state.put(...)` at call time work even when `item-state` is still loading. `const { put } = require('./item-state')`
+  copies `undefined` from a partly loaded module, and Node prints a warning instead of failing.
+- **Pure tables the low-level modules need go in a leaf.** `settings.js`, `word.js` and `holds.js` needed only the
+  rule text and the marker grammar, and requiring `deputy.js` for them pulled in its whole graph (`54d2a35fff`). They
+  now live in `deputy-rule.js`, which requires only `./question` and never loads `deputy.js`.
+
+Pin it with a fresh child process per neighbour, because one process can test only one load order
+(`tests/bin-lib/engine/deputy-load-order.test.js`):
+
+- For each module that can be loaded first (`settings`, `word`, `holds`, `item-state`, `answers`, `accept`,
+  `run-item`, `loop`, `deputy`), spawn `node -e`, require that module, then the hub.
+- Assert that no hub export is `undefined`, and that every member the hub reads from each module it requires is defined
+  (a `READS` table per module).
+- Collect `process.on('warning')` and treat any warning as a failure. Node's "Accessing non-existent property ... inside
+  circular dependency" warning is the only sign of a partly loaded read. Print the result from `setImmediate`, after the
+  warnings have been emitted.
+- For the leaf, require it alone and assert the hub is not in `require.cache`. This is the load-check form from the
+  leaf section above. The requires-nothing scan does not fit a leaf that requires a sibling.
+
 ## Update `docs/plugin-structure.md`
 
 The `plugin/bin/lib/{family}/` line there is the single module-family entry (for #2805, the

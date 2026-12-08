@@ -166,6 +166,34 @@ test('readReadyRun: no ready event (never a draft, or still a draft) → no requ
   assert.equal(resolveReadyRun(h.deps, ARGS).state, 'not-applicable');
 });
 
+// #6729: pr-checks.js polls this read every 10 s; requirementFirst spares the uncached GraphQL timeline read
+// when the local workflows have nothing to wait on, and changes nothing else.
+test('readReadyRun requirementFirst: local workflows with no requirement skip the timeline read; otherwise the read is as without it', () => {
+  const isGraphql = (a) => a[1] === 'graphql';
+  const bare = harness({ files: { '.github/workflows/test.yml': BARE_PR } });
+  const skipped = readReadyRun(bare.deps, { ...ARGS, requirementFirst: true });
+  assert.deepEqual(skipped.readySince, null);
+  assert.deepEqual(skipped.headRuns, []);
+  assert.deepEqual(skipped.workflows.map((w) => w.file), ['.github/workflows/test.yml']);
+  assert.deepEqual(bare.ghCalls, [], 'no timeline read, no runs read');
+  assert.equal(readyRunState(skipped).state, 'not-applicable');
+
+  // A workflow to wait on: the timeline is read, the local files once, and the answer matches the default order.
+  const runs = [restRun(CI, { created: AFTER })];
+  const req = harness({ files: { [CI]: DRAFT_SKIP_READY }, gh: { runs } });
+  const withOpt = readReadyRun(req.deps, { ...ARGS, requirementFirst: true });
+  assert.deepEqual(withOpt, readReadyRun(harness({ files: { [CI]: DRAFT_SKIP_READY }, gh: { runs } }).deps, ARGS));
+  assert.equal(withOpt.readySince, READY);
+  assert.equal(req.ghCalls.filter(isGraphql).length, 1);
+  assert.equal(req.gitCalls.filter((a) => a[0] === 'ls-tree').length, 1, 'the local read is made once');
+
+  // Local objects unreadable: the timeline decides, and no ready event is still no requirement.
+  const noLocal = harness({ git: throwingGit, gh: { ready: [] } });
+  assert.deepEqual(readReadyRun(noLocal.deps, { ...ARGS, requirementFirst: true }), { readySince: null, workflows: [], headRuns: [] });
+  assert.equal(noLocal.ghCalls.filter(isGraphql).length, 1);
+  assert.equal(noLocal.gitCalls.length, 1);
+});
+
 test('readReadyRun: the last ready event wins, and a body on a failed exit is still read', () => {
   const two = harness({ files: { [CI]: BARE_PR }, gh: { ready: [{ createdAt: BEFORE }, { createdAt: READY }] } });
   assert.equal(readReadyRun(two.deps, ARGS).readySince, READY);

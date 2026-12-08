@@ -31,7 +31,7 @@ Regardless of `auto` state, these always require explicit user input — or, for
 - Ops-acknowledgment, when ops items exist — except `opsAckAutoAcknowledge` (`unattended` only)
 - Memory file writes (`/wrap-up`'s Memory curation row, `M#`) — folded into the Review Console's "Approve all" at `supervised`/`trusted`, auto-resolved under `consoleAutoResolve` at `unattended` — see the contract's tiered stance
 - Upstream feedback filing (`/claude-tweaks:feedback`, `U#`) — folded into the Review Console's "Approve all" at `supervised`/`trusted`, auto-resolved under `consoleAutoResolve` at `unattended` — see the contract's tiered stance
-- Marking records `parked`
+- Marking records `parked` (except an owner capture, which `/capture` files `parked` itself)
 - `/init` Phase 4/8/9 and its scope-selection gate
 - HARD-GATE / BLOCKED / STOP conditions (spec compliance, test gate, design-doc rejection, plan validation, plan-audit hard-fails, plan-review needs-human spec gap)
 - Any skill's own local-files Preflight-stop or equivalent explicit authorization gate

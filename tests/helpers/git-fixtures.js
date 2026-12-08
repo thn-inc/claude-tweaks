@@ -249,8 +249,14 @@ function cleanGitEnv(base = process.env) {
 
 // The complete environment a hooks.js test hands `runCli`/`spawnCli`: the runner's minus the four git-location
 // variables, with the ambient run dir neutralized (#1130), plus the caller's keys (which win).
+//
+// TMPDIR/TEMP point at one scratch folder per test process unless the caller passes its own: a Bash call
+// with a session_id leaves the test-route session file (claude-tweaks-test-route-<id>.json) in the
+// event's envTmpdir, and that must not be the real tmpdir (#6630).
+let hookTmp = null;
 function hookEnv(extra = {}) {
-  return { ...cleanGitEnv(), PIPELINE_RUN_DIR: '', ...extra };
+  if (hookTmp === null) hookTmp = scratchDir('ct-hook-env-tmp-');
+  return { ...cleanGitEnv(), PIPELINE_RUN_DIR: '', TMPDIR: hookTmp, TEMP: hookTmp, ...extra };
 }
 
 // A fresh repository with one commit of `file` (content `${prefix}\n`, so two repos built with distinct

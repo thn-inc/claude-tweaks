@@ -241,8 +241,18 @@ test('every GATE_COVERAGE.bashRedirections entry reaches the pre-tool-use full h
     assert.strictEqual(runsFull('post-tool-use', `cmd ${op} a.txt`), false,
       `${op}: post-tool-use never consumes fileWriteTargets, so widening its prefilter for this op would be pure cost`);
   }
+  // #6630: a call starts no test only on a declared-words cache hit, so the skip path runs in a checkout whose
+  // session cache holds it.
+  const tmp = scratchDir('ct-gate-coverage-cache-', { realpath: true });
+  const root = path.join(tmp, 'repo');
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+  const env = { TMPDIR: tmp, TEMP: tmp };
+  const { sessionFilePath } = require('../plugin/bin/lib/hooks/test-route');
+  const decl = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.writeFileSync(sessionFilePath('s1', env), JSON.stringify({ declaredWords: { [root]: { root, decl, mtimeMs: null, size: null, words: [] } } }));
   for (const command of ['cmd 2>&1', 'cmd > /dev/null', 'cmd 1>/dev/stdout']) {
-    assert.strictEqual(runsFull('pre-tool-use', command), false, `${command} must stay on the skip path`);
+    const input = { tool_name: 'Bash', tool_input: { command }, cwd: root, session_id: 's1' };
+    assert.strictEqual(shouldRunFull('pre-tool-use', input, { env }), false, `${command} must stay on the skip path`);
   }
 });
 
@@ -315,7 +325,7 @@ test('PostToolUse carries an EnterWorktree matcher group for the post-tool-use E
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', 'hooks', 'hooks.json'), 'utf8'));
   const group = hooks.hooks.PostToolUse.find((e) => e.matcher === 'EnterWorktree');
   assert.ok(group, 'PostToolUse has no EnterWorktree matcher group — stampAdHocRunDir (#500) and the staleness backstop (#307) never run');
-  assert.ok(group.hooks.some((h) => typeof h.command === 'string' && h.command.includes('post-tool-use')),
+  assert.ok(group.hooks.some((h) => h.command === 'node' && Array.isArray(h.args) && h.args[0] === '${CLAUDE_PLUGIN_ROOT}/bin/hooks.js' && h.args[1] === 'post-tool-use'),
     'the EnterWorktree PostToolUse group must invoke hooks.js post-tool-use');
 });
 
@@ -328,7 +338,7 @@ test('PostToolUse carries an ExitWorktree matcher group for the post-teardown re
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', 'hooks', 'hooks.json'), 'utf8'));
   const group = hooks.hooks.PostToolUse.find((e) => e.matcher === 'ExitWorktree');
   assert.ok(group, 'PostToolUse has no ExitWorktree matcher group — the post-teardown re-anchor backstop (#703) never runs for ExitWorktree');
-  assert.ok(group.hooks.some((h) => typeof h.command === 'string' && h.command.includes('post-tool-use')),
+  assert.ok(group.hooks.some((h) => h.command === 'node' && Array.isArray(h.args) && h.args[0] === '${CLAUDE_PLUGIN_ROOT}/bin/hooks.js' && h.args[1] === 'post-tool-use'),
     'the ExitWorktree PostToolUse group must invoke hooks.js post-tool-use');
 });
 
