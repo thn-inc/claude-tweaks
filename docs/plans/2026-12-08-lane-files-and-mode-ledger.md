@@ -9,3 +9,4 @@
 | 5 | build | SDD ruling — updateEntry race with takeForRemoval stays deferred: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
 | 6 | build | SDD ruling (procedural) carried as audit, not staged: One more targeted fix for the AC 18-shaped residual | observation | — |
 | 7 | build | updateEntry can recreate an entry another process took between its read and rename (plugin/bin/lib/lane/entries.js); safe while only the owner updates or removes its live entry | deferred | Defer-reason: blocked-dependency — who removes an entry when is the Watcher part (#6857); staged as SDD ruling sdd-ruling-4 |
+| 8 | build/docs | FAIL_CLOSED_KEYS lists outside this diff omit stationEvent (#5902) and listSessions (#6854): .claude/skills/gh-api-module-pattern/cli-wrapper-contract.md and docs/journeys/call-a-plugin-bin-cli-in-process-from-a-test-5374.md | fixed | Fixed in 0aefe6e29d — both lists now name stationEvent and listSessions |
