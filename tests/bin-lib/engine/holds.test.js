@@ -481,3 +481,43 @@ test('AC4.1 AC4.2 AC4.3: the run-again line names the step it runs again, before
   assert.ok(!RAN_RULE.includes('@'));
   assert.strictEqual(RAN_LINE, `The rule for this kind of hold: ${RAN_RULE}`);
 });
+
+// ---- #6815: the deputy's marker ----
+
+const deputyMod = require(path.join(LIB, 'engine', 'deputy'));
+// A deputy answer's comment as the engine posts it: the text, then the real marker line.
+const deputyComment = (ask, hold = 'ceiling', login = 'engine-bot', number = 7) => cmt(`Answered for you · widgets #${number} · by the deputy (a model)\n${deputyMod.markerLine('widgets', number, ask, hold)}`, login);
+
+test('AC13.1: highestAsk returns the q of an engine-deputy marker when it is the highest', () => {
+  const { highestAsk } = require(path.join(LIB, 'engine', 'holds'));
+  assert.strictEqual(highestAsk([cmt(qn('ceiling', 1)), deputyComment(2)], mineLogin, 'widgets', 7), 2);
+  assert.strictEqual(highestAsk([deputyComment(4, 'no-ci-run')], mineLogin, 'widgets', 7), 4);
+  // a deputy marker below a question's does not lower it; another issue's, or one not by the engine, is not counted
+  assert.strictEqual(highestAsk([deputyComment(1), cmt(qn('gap', 3))], mineLogin, 'widgets', 7), 3);
+  assert.strictEqual(highestAsk([cmt(qn('ceiling', 1)), deputyComment(5, 'ceiling', 'someone'), deputyComment(6, 'ceiling', 'engine-bot', 8)], mineLogin, 'widgets', 7), 1);
+});
+
+test('AC13.2: a question asked after a deputy answer takes the next number', (t) => {
+  const { w, s } = seeded(t);
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  w.comments.push({ number: 7, id: 5, type: 'Bot', ...deputyComment(2) });
+  const asked = holds.highestAsk(w.comments, mineLogin, 'widgets', 7);
+  assert.strictEqual(asked, 2);
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  const a = holds.ask(s, { ...cp, asked }, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(a.ask, 3);
+  assert.ok(a.text.endsWith('<!-- engine-question widgets#7 q3 gap -->'), a.text);
+});
+
+test('deputyAnswered reads the newest engine-deputy marker of the engine own comments only', () => {
+  const { deputyAnswered } = require(path.join(LIB, 'engine', 'holds'));
+  assert.strictEqual(deputyAnswered([], mineLogin, 'widgets', 7), null);
+  assert.strictEqual(deputyAnswered([cmt(qn('ceiling', 1))], mineLogin, 'widgets', 7), null);
+  assert.deepStrictEqual(deputyAnswered([deputyComment(1)], mineLogin, 'widgets', 7), { ask: 1, hold: 'ceiling', decision: 'change' });
+  // the newest of the engine's own, its decision the one rule 1 allows the hold; another login's and another issue's are not read
+  const list = [deputyComment(1), deputyComment(2, 'no-ci-run'), deputyComment(3, 'no-valid-card', 'someone'), deputyComment(4, 'ceiling', 'engine-bot', 8)];
+  assert.deepStrictEqual(deputyAnswered(list, mineLogin, 'widgets', 7), { ask: 2, hold: 'no-ci-run', decision: 'run-again' });
+  assert.strictEqual(deputyAnswered([deputyComment(3, 'no-valid-card', 'someone')], mineLogin, 'widgets', 7), null);
+  // a marker counts only as a whole line
+  assert.strictEqual(deputyAnswered([cmt(`see ${deputyMod.markerLine('widgets', 7, 1, 'ceiling')} above`)], mineLogin, 'widgets', 7), null);
+});

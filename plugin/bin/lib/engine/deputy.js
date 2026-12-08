@@ -5,7 +5,8 @@
 //   RULE, ALLOWED, SHOWN, STEP, INPUT_LIMITS   rule 1: a change to any of them, or to plugin/engine/deputy.md, is a new number
 //   kindOf, input, parseReply, checkQuotes     what a hold is, what the model is shown, what it said, whether it quoted what it was shown
 //   standInFor, standInText, ERROR_WORDS       why no answer was given, in the codes and the words of the question
-//   answerEvent, commentText, markerLine, noticeText, noticeMarker, ruleText, instructions   the event, the comment and the notice
+//   answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions
+//                                              the event, the comment and its marker, and the notice
 // Load order: settings.js and word.js require this module at their top, and item-state.js inside hold(), so only modules that
 // never require it are required here at the top; the rest (item-state) are required where they are used.
 const path = require('node:path');
@@ -164,6 +165,8 @@ function standInText(code, { repoName, handed, runs, limit, cause } = {}) {
 // ---- the texts ----
 
 const markerLine = (repoName, number, ask, hold) => `<!-- engine-deputy ${repoName}#${number} q${ask} ${hold} -->`;
+// markerLine's reader, for one issue: a whole line -> [, ask, hold]. The repository name is matched literally.
+const markerPattern = (repoName, number) => new RegExp(`^<!-- engine-deputy ${String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}#${number} q(\\d+) ([a-z-]+) -->$`);
 const noticeMarker = (handed, runs) => `<!-- engine-notice deputy rule ${handed} to ${runs} -->`;
 
 // Storyboard screen 9's paragraph, without its "Rule 1 of the deputy: " prefix (the settings issue's renderText adds it).
@@ -212,11 +215,20 @@ function answerEvent(where, call, commentId, text, scrub) {
   return event;
 }
 
+// The deputy's `decided` event, rebuilt from the checkpoint (cp.deputyCall at decided or commented, its question's id the comment's):
+// the carry's move and finishDecided after a kill write this one event. The worker block is read from the call's tally, which the
+// call's end closed; it is read through s.trips.tallyBlock and never closed again.
+function eventFor(s, cp) {
+  const call = cp.deputyCall;
+  const worker = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
+  return answerEvent(answers.whereOf(cp), { ...call, ...(worker ? { worker } : {}) }, cp.question.id, call.text, s.scrub);
+}
+
 // The instructions the call is given (plugin/engine/deputy.md, outside briefs/ so the scoring stamp does not hash it), or null.
 const INSTRUCTIONS = path.join(__dirname, '..', '..', '..', 'engine', 'deputy.md');
 const instructions = () => files.readText(INSTRUCTIONS);
 
 module.exports = {
   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, STAND_IN_TEXT, ERROR_WORDS, NOTE_HEADING,
-  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, commentText, markerLine, noticeText, noticeMarker, ruleText, instructions,
+  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions,
 };

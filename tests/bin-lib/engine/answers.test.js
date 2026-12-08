@@ -596,3 +596,153 @@ test('a word in a question\'s offers that carry does not carry out is refused, n
   assert.strictEqual(w.cp().lastAnswer, id);
   unchanged(w, cp.question.id);
 });
+
+// ---- #6815: the deputy's answers through the existing moves ----
+
+const deputy = require(path.join(LIB, 'engine', 'deputy'));
+const { edit } = require('./run-item-harness');
+const DEPUTY_NOTE = 'read only the top part of src/a.js; the rest is generated';
+const DEPUTY_WHY = 'the card says one large file filled the context';
+const TALLY = 'workers/deputy-1-3.tally.jsonl';
+const TALLY_LINES = [
+  { v: 1, model: 'claude-test', effort: 'default', account: 'primary' },
+  { id: 'm1', model: 'claude-test', main: true, u: { input: 900, output: 40, cacheWrite: 0, cacheRead: 0 } },
+  { closed: true, outcome: 'passed', reason: 'replied' },
+];
+const deputyDecideds = (w) => kinds(w, 'decided').filter((e) => e.by === 'deputy');
+
+// Held at Build's ceiling, then as the deputy's commented step leaves it: its comment posted with its marker, deputyCall at
+// commented, deputyAnswered set, the question's id the comment's, and the call's tally closed on disk.
+async function deputyHeld(t) {
+  const w = world(t, { ghCap: GH_CAP });
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const cp = w.cp();
+  const text = `${deputy.commentText({ repoName: 'widgets', number: 7, station: 'build', title: 'two tries ended at a ceiling or with a partial card', answer: 'change', note: DEPUTY_NOTE, why: DEPUTY_WHY })}\n${deputy.markerLine('widgets', 7, cp.asked, 'ceiling')}`;
+  const id = ++w.commentIds;
+  w.comments.push({ number: 7, id, login: 'engine-bot', type: 'Bot', body: text });
+  fs.writeFileSync(path.join(w.itemDir, TALLY), TALLY_LINES.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const call = { ask: cp.asked, hold: 'ceiling', step: 'commented', standIn: null, answer: 'change', note: DEPUTY_NOTE, why: DEPUTY_WHY, quotes: ['STATUS: partial'], points: 0.01, tally: TALLY, failing: [], text, posted: true };
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: call, deputyAnswered: { ask: cp.asked, hold: 'ceiling', decision: 'change' }, question: { ...cp.question, id } }), w.ctx().now);
+  return w;
+}
+// The deputy's change carried out through changeTrip with its own event, as its carry will be: behind beforeStep, on the held item.
+const carryDeputy = (seen) => (s, cp) => {
+  if (!cp.held || !cp.deputyCall) return null;
+  const event = deputy.eventFor(s, cp);
+  seen.push(event);
+  answers.changeTrip(s, cp, { note: [{ read: deputy.NOTE_HEADING, text: cp.deputyCall.note }], where: cp.question.where, tripBack: s.trips.tripBack, materialOf: s.trips.materialOf, id: cp.question.id, event });
+  return { end: 'carried' };
+};
+// An event as written holds what was built, and the fields the log adds (time, key, repository, item).
+const holdsEvent = (written, built) => { for (const [k, v] of Object.entries(built)) assert.deepStrictEqual(written[k], v, k); };
+
+test('carryChange through changeTrip with the default event is unchanged', async (t) => {
+  const w = await held(t);
+  const id = comment(w, '/answer change read the top part only');
+  const r = await go(w, { deps: { beforeStep: toBuild } });
+  assert.strictEqual(r.end, 'at-build', JSON.stringify(r));
+  const [decided] = kinds(w, 'decided');
+  holdsEvent(decided, { kind: 'decided', station: 'merge', step: 'facts', decision: 'change', by: 'maintainer', answer: id });
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.reason, e.station, e.step]), [['change', 'merge', 'facts']]);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.question, cp.held, cp.pickup, cp.lastAnswer, cp.roundTrips, cp.pr], [null, null, null, id, 0, null]);
+  assert.strictEqual(checkpoint.readMaterial(w.itemDir).note, 'read the top part only');
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer change.']);
+});
+
+test('AC12.3: a kill between tripBack and the decided move writes one decided by deputy and no decided by maintainer', async (t) => {
+  const w = await deputyHeld(t);
+  const seen = [];
+  let dead = false;
+  // the clock is read first by a move's event: a throw once tripBack's move is whole is a kill before the decided move
+  const now = () => {
+    if (!dead && kinds(w, 'sent-back').length === 1 && kinds(w, 'decided').length === 0 && !w.cp().pending) { dead = true; throw new Error('killed here'); }
+    return new Date(w.now);
+  };
+  await go(w, { ctx: { now }, deps: { beforeStep: carryDeputy(seen) } });
+  assert.ok(dead, 'killed after the trip back');
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'sent-back').length, w.cp().held], [0, 1, null]);
+  const r = await go(w, { deps: { beforeStep: toBuild } });
+  assert.strictEqual(r.end, 'at-build', JSON.stringify(r));
+  assert.strictEqual(kinds(w, 'decided').length, 1);
+  assert.deepStrictEqual(kinds(w, 'decided').filter((e) => e.by === 'maintainer'), []);
+  const [decided] = deputyDecideds(w);
+  // the event the restart rebuilt from the checkpoint is the one the carry would have written
+  holdsEvent(decided, seen[0]);
+  holdsEvent(decided, { decision: 'change', by: 'deputy', hold: 'ceiling', rule: deputy.RULE, comment: w.cp().lastAnswer, note: DEPUTY_NOTE, why: DEPUTY_WHY, quoted: 1, points: 0.01, failing: [] });
+  assert.deepStrictEqual(decided.worker.tokens, { input: 900, output: 40, cacheWrite: 0, cacheRead: 0 });
+  assert.deepStrictEqual([w.cp().question, w.cp().pickup], [null, null]);
+});
+
+test('AC12.4: after the carry move no second decided or sent-back event is written', async (t) => {
+  const w = await deputyHeld(t);
+  const seen = [];
+  assert.strictEqual((await go(w, { deps: { beforeStep: carryDeputy(seen) } })).end, 'carried');
+  const counts = () => [kinds(w, 'decided').length, kinds(w, 'sent-back').length];
+  assert.deepStrictEqual(counts(), [1, 1]);
+  holdsEvent(deputyDecideds(w)[0], seen[0]);
+  // the deputy's note reaches the next Build worker as material, under its own heading; no pickup is written
+  assert.deepStrictEqual(checkpoint.readMaterial(w.itemDir).note, [{ read: deputy.NOTE_HEADING, text: DEPUTY_NOTE }]);
+  assert.deepStrictEqual([w.cp().question, w.cp().held, w.cp().pickup, w.cp().roundTrips], [null, null, null, 0]);
+  assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
+  assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
+  assert.deepStrictEqual(counts(), [1, 1]);
+});
+
+test('carryRunAgain with opts.event writes that event', async (t) => {
+  const w = world(t, { ghCap: GH_CAP });
+  w.queue.push(edit());
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 1 - adds\n' } });
+  // two trips already made: Test's failure is the third trip back, held with run-again offered
+  const twoTrips = (s, cp) => { if (cp.roundTrips !== 2 && !cp.held) checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { roundTrips: 2 }), w.ctx().now); return null; };
+  const r = await go(w, { deps: { beforeStep: twoTrips } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  const seen = [];
+  const carryRun = (s, cp) => {
+    if (!cp.held) return { end: 'carried' };
+    const event = deputy.answerEvent(cp.question.where, { answer: 'run-again', hold: 'third-trip-back', why: 'a flaky test', quotes: ['not ok 1 - adds'], points: 0.01, failing: ['not ok 1 - adds'] }, cp.question.id, 'the deputy answered', s.scrub);
+    seen.push(event);
+    answers.carryRunAgain(s, cp, { id: cp.question.id, self: cp.question.id, where: cp.question.where, replied: () => {}, refuse: () => assert.fail('refused'), event });
+    return { end: 'carried' };
+  };
+  assert.strictEqual((await go(w, { deps: { beforeStep: carryRun } })).end, 'carried');
+  const decideds = kinds(w, 'decided');
+  assert.strictEqual(decideds.length, 1);
+  holdsEvent(decideds[0], seen[0]);
+  assert.deepStrictEqual([decideds[0].by, decideds[0].decision, decideds[0].station], ['deputy', 'run-again', 'test']);
+  assert.deepStrictEqual([w.cp().held, w.cp().question, w.cp().roundTrips], [null, null, 2]);
+  // and at CI: the merge facts hold turned into a no-ci-run hold at merge · ci, its pull request open
+  const m = await held(t);
+  const cp = m.cp();
+  const where = { station: 'merge', step: 'ci' };
+  checkpoint.writeCheckpoint(m.itemDir, checkpoint.bump(cp, { last: { station: 'merge', step: 'ci', try: 1 }, held: { reason: 'no-ci-run', text: 'no CI run started' }, question: { ...cp.question, kind: 'no-ci-run', offers: RAN, where } }), m.ctx().now);
+  const ciSeen = [];
+  const carryCi = (s, c) => {
+    if (!c.held) return { end: 'carried' };
+    const event = deputy.answerEvent(where, { answer: 'run-again', hold: 'no-ci-run', why: 'no run started', quotes: ['no CI run started'], points: 0.01, failing: [] }, c.question.id, 'the deputy answered', s.scrub);
+    ciSeen.push(event);
+    answers.carryRunAgain(s, c, { id: c.question.id, self: c.question.id, where, replied: () => {}, refuse: () => assert.fail('refused'), event });
+    return { end: 'carried' };
+  };
+  assert.strictEqual((await go(m, { deps: { beforeStep: carryCi } })).end, 'carried');
+  assert.strictEqual(kinds(m, 'decided').length, 1);
+  holdsEvent(kinds(m, 'decided')[0], ciSeen[0]);
+  assert.deepStrictEqual([m.cp().held, m.cp().pr, m.pulls.get(50).state], [null, null, 'closed']);
+});
+
+test('carry and answerWaits read no answer for a question whose id is null', async (t) => {
+  const w = await held(t);
+  const cp = w.cp();
+  comment(w, '/answer stop');
+  assert.strictEqual(answers.answerWaits(w.github, SLUG, 7, cp), true, 'the same answer is read under a posted question');
+  const call = { ask: cp.asked, hold: 'guarded-file', step: 'decided', standIn: null, answer: 'change', note: 'n', why: 'w', quotes: [], points: 0 };
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: call, question: { ...cp.question, id: null } }), w.ctx().now);
+  const pending = w.cp();
+  assert.strictEqual(answers.answerWaits(w.github, SLUG, 7, pending), false);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+  assert.deepStrictEqual([replies(w), kinds(w, 'decided'), w.cp().lastAnswer, w.cp().question.id], [[], [], pending.lastAnswer, null]);
+  assert.strictEqual(w.pulls.get(50).state, 'open');
+});

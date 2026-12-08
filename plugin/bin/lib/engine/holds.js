@@ -56,10 +56,10 @@ const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoNa
 // Question numbers continue across admissions of one issue: `asked` is seeded at admission from the issue's
 // comments (run-item.js admitPath), because a checkpoint does not outlive its admission and a repeated number
 // would find an earlier admission's question comment and post nothing. This reads the highest number the
-// engine's own question, accept and withdrawn markers already hold; `isMine` is the engine matcher.
+// engine's own question, accept, withdrawn and deputy markers already hold; `isMine` is the engine matcher.
 function highestAsk(comments, isMine, repoName, number) {
   const escaped = String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
+  const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn|deputy) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
   let highest = 0;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
@@ -69,6 +69,22 @@ function highestAsk(comments, isMine, repoName, number) {
     }
   }
   return highest;
+}
+// The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
+// comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
+// `asked`, so a new grant never earns a second deputy answer. deputy.js requires this file at its top: it is required here.
+function deputyAnswered(comments, isMine, repoName, number) {
+  const deputy = require('./deputy');
+  const re = deputy.markerPattern(repoName, number);
+  let found = null;
+  for (const c of comments) {
+    if (!isMine(c.login)) continue;
+    for (const line of String(c.body).split(/\r?\n/)) {
+      const m = re.exec(line);
+      if (m && Object.hasOwn(deputy.ALLOWED, m[2])) found = { ask: Number(m[1]), hold: m[2], decision: deputy.ALLOWED[m[2]] };
+    }
+  }
+  return found;
 }
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
@@ -169,4 +185,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, deputyAnswered, withdrawnLine };

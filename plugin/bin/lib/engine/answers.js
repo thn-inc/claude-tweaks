@@ -151,7 +151,7 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 const lazy = () => ({
   checkpoint: require('./checkpoint'), shapes: require('./shapes'), files: require('./files'),
   merge: require('./merge'), end: require('./end'), workspace: require('./workspace'),
-  state: require('./item-state'), start: require('./step-start'),
+  state: require('./item-state'), start: require('./step-start'), deputy: require('./deputy'),
 });
 
 const REPLY = Object.freeze({
@@ -194,7 +194,8 @@ function readComment(github, slug, c, offers) {
 // engine's own account, the comments or the labels throws (GithubError); a permission that cannot be read is not an answer,
 // as in carry. accept.js is required when first called: it loads this file.
 function answerWaits(github, slug, number, cp) {
-  if (!cp || !cp.question || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
+  // a question whose id is null is a deputy answer not yet commented (#6815): no comment is read as an answer to it
+  if (!cp || !cp.question || cp.question.id === null || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
   const mine = engineOf(github, slug);
   const all = pulls.comments(github, slug, number);
   if (answerBatch(all, cp, mine).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer')) return true;
@@ -377,7 +378,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
 // When main had not moved the new pull request's commit is the old one's: the ids of that commit's runs are recorded first
 // (`ciSeen`, a read that fails before the reply), and the CI step never reads them. A no-ci-run hold's repository wait is
 // ended before the reply and the move: a kill after it carries the answer out again (an unreplied answer, or interruptedCarry).
-function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
+function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event }) {
   const { state, start, workspace, shapes, merge } = lazy();
   const atCi = runAgainStep(where.station) === 'ci';
   let closed = false;
@@ -406,7 +407,7 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
       lastAnswer: id, held: null, question: null, updating: null, pr: null, ciOnMain: null, ciSeen,
       ...(merged ? { commit: r.commit, base: r.base, pushed: true } : {}),
       last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 },
-    }, decidedEvent(where, 'run-again', pick));
+    }, event || decidedEvent(where, 'run-again', pick));
     s.say(s.scrub(`answer carried out: run-again; CI runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
     return null;
   }
@@ -416,12 +417,15 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
     lastAnswer: id, held: null, question: null, updating: null, baseRed: null,
     ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}),
   };
-  state.mv(s, patch, decidedEvent(where, 'run-again', { ...pick, ...behindOf(s, patch) }));
+  state.mv(s, patch, event || decidedEvent(where, 'run-again', { ...pick, ...behindOf(s, patch) }));
   s.say(s.scrub(`answer carried out: run-again; Test runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
   return null;
 }
 
-function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied, pick }) {
+// The trip of a change answer: the pull request closed, the start chosen, `replied` (the maintainer's carried reply; the deputy has
+// none), tripBack with resetTrips, then the `decided` move. `event` is that move's event: the maintainer's by default (#6815: the
+// deputy passes its own, and no `pick`, so no `pickup` is written). A deputy note is a list of one item under deputy.NOTE_HEADING.
+function changeTrip(s, cp, { id, note, where, tripBack, materialOf, replied = () => {}, pick, event }) {
   const { workspace, state, start } = lazy();
   state.closePullIfOpen(s, cp.pr, where);
   // Before Merge (a hold raised at Build or Test) the new visit keeps the recorded start, tree and card together
@@ -436,16 +440,22 @@ function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied, pi
   const out = tripBack(s, cp, {
     reason: 'change', where, tryNo: Math.max(1, cp.last.try || 1), ...from, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
-    patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null, pickup: pick },
+    patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null, ...(pick === undefined ? {} : { pickup: pick }) },
   });
-  state.mv(s, { question: null, pickup: null }, decidedEvent(where, 'change', { ...pick, ...behindOf(s) }));
+  state.mv(s, { question: null, pickup: null }, event || decidedEvent(where, 'change', { ...pick, ...behindOf(s) }));
   return out;
 }
 
 // A question with no hold and no ending: a change answer's trip back was written and a kill took its `decided` event,
-// which is written now.
+// which is written now: the deputy's, rebuilt from the checkpoint, when the deputy's commented change is the question's answer
+// (its ask is the item's last), else the maintainer's.
+const deputyChange = (cp) => {
+  const call = cp.deputyCall;
+  return Boolean(call) && call.step === 'commented' && call.answer === 'change' && call.ask === cp.asked;
+};
 function finishDecided(s, cp) {
-  lazy().state.mv(s, { question: null, pickup: null }, decidedEvent(whereOf(cp), 'change', cp.pickup || {}));
+  const { state, deputy } = lazy();
+  state.mv(s, { question: null, pickup: null }, deputyChange(cp) ? deputy.eventFor(s, cp) : decidedEvent(whereOf(cp), 'change', cp.pickup || {}));
 }
 
 // One held item's pass. -> null when an answer or a hand action moved it (the loop goes on), else a result: the held one,
@@ -460,6 +470,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const hand = handAction(s, cp);
   if (hand.taken) return hand.out;
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question
+  if (cp.question.id === null) return heldOut(); // a deputy answer not yet commented (#6815): nothing on the issue answers it
   const where = whereOf(cp);
   const mine = engineOf(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
@@ -497,7 +508,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const pick = pickupOf(c);
   const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse, pick };
   if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }, pick); }
-  if (parsed.word === 'change') return carryChange(s, fresh, opts);
+  if (parsed.word === 'change') return changeTrip(s, fresh, opts);
   if (parsed.word === 'run-again') return carryRunAgain(s, fresh, opts);
   if (parsed.word === 'merge') return carryMerge(s, fresh, opts);
   // a word of WORDS this path does not carry out (accept and take-out are Accept's): refused, never merged; the question stays open
@@ -528,4 +539,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, edited };
+module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, changeTrip, carryRunAgain, whereOf, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, edited };
