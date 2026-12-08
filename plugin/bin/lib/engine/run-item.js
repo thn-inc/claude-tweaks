@@ -895,7 +895,7 @@ async function drive(s) {
     else if (phase === 'review') out = await reviewPhase(s, cp);
     else if (phase === 'route') out = await routePhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || ['held', 'merged', 'stopped'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
+    if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended (accepted: the stand-in's or the maintainer's accept); a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }
