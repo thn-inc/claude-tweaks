@@ -18,7 +18,9 @@ const files = require(path.join(LIB, 'engine', 'files'));
 const findings = require(path.join(LIB, 'engine', 'findings'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG, MACHINE_ID } = require('./engine-world');
-const { toAccept, asked, run, writeCp, answer, helds, decideds, replies, killedAfter, isReplyPost, ACCEPTED_END } = require('./accept-fixture');
+const {
+  toAccept, asked, run, writeCp, answer, helds, decideds, replies, killedAfter, isReplyPost, ACCEPTED_END, atAccept, edit, sentBacks, runOn, runOut, closings,
+} = require('./accept-fixture');
 
 const MARKER = '<!-- engine-accept widgets#7 q1 clean-accepts -->';
 const FIRST_LINE = 'Accepted for you · widgets #7 · by the stand-in "Clean accepts"';
@@ -444,8 +446,6 @@ test('AC16: B, carried out by the half-minute read while A\'s worker runs, is de
 });
 
 // ---- a change at Accept clears the stand-in's decision (#6813) ----
-
-const { atAccept, edit, sentBacks, runOn, runOut, closings } = require('./accept-fixture');
 
 // The stand-in accepted, an admin answered /answer change inside the window, and the item was built again and merged to where Accept begins.
 async function rebuiltAfterChange(t, word = 'change fix the empty list') {

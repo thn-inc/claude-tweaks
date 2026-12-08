@@ -157,10 +157,11 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, offe
 // The mark, or the fail-closed one when it cannot be worked out: a throw from `markOf`, or a result that is no mark, never stops
 // the question (#6813); the stand-in reads it as "needs reading" and the question shows it as not read.
 const isMark = (m) => m !== null && typeof m === 'object' && typeof m.needsReading === 'boolean' && Array.isArray(m.why) && m.why.every((c) => question.MARK_TEXT[c] !== undefined);
+const failedMark = () => ({ needsReading: true, why: ['not-read'] });
 function markOfFailClosed(inputs) {
   let mark = null;
   try { mark = question.markOf(inputs); } catch { mark = null; }
-  return isMark(mark) ? mark : { needsReading: true, why: ['not-read'] };
+  return isMark(mark) ? mark : failedMark();
 }
 
 // A model's text as the question shows it, or null when nothing of it is left to read.
@@ -209,7 +210,7 @@ function gather(s, cp, ask) {
   let changedAfterMerge = false;
   if (changeCount > 0 || answeredChange) changedAfterMerge = true;
   else if (!events.some((e) => e.kind === 'planned')) changedAfterMerge = null;
-  const mark = unread ? { needsReading: true, why: ['not-read'] } : markOfFailClosed({
+  const mark = unread ? failedMark() : markOfFailClosed({
     // a findings file that could not be read gives null, never 0: the mark fails closed on a note count nobody read
     accepting: true, heldReasons: [], notes: doc === null ? null : notes.length, readings,
     // a checkpoint written before this release has no guardedTouched/screenTouched key: that reads as not recorded
