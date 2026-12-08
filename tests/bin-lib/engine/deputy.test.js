@@ -261,13 +261,16 @@ test('AC17.2: the note is neutralized in the comment and starts after Its note:'
 });
 
 test('the note and the reason cannot render as a markdown link or an image in the comment', () => {
-  const text = 'see ![x](https://example.com/a.png) and [the docs](https://example.com/docs) now';
+  const text = 'see ![x](https://example.com/a.png) and [the docs](https://example.com/docs) now <img src="https://evil.example/p.png"> <a href="https://evil.example">the docs</a>';
   const lines = deputy.commentText({ repoName: 'repo', number: 7, station: 'build', title: 't', answer: 'change', note: text, why: text }).split('\n');
   for (const line of [lines[2], lines[3]]) {
     assert.ok(!/\]\(/.test(line), line);
     assert.ok(line.includes('see ![x] (https://example.com/a.png) and [the docs] (https://example.com/docs) now'), line);
+    assert.ok(!line.includes('<'), 'no raw HTML tag: ' + line);
+    assert.ok(line.includes('&lt;img src=') && line.includes('&lt;a href='), line);
   }
   assert.ok(!/\]\(/.test(holds.modelText(text)));
+  assert.strictEqual(holds.modelText(holds.modelText(text)), holds.modelText(text), 'a second pass changes nothing');
 });
 
 test('commentText follows screen 8: held line, answer, reason, acceptance, grant; the marker is the caller\'s', () => {

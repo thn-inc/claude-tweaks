@@ -100,8 +100,8 @@ const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
 // What a model wrote, before it goes into the question: the driver's neutralize (not a list of our own), which removes
 // every reference GitHub would link or backlink (#N, GH-N, owner/repo#N, an owner/repo/issues/N path, an issue or pull
 // request URL, a closing keyword) and escapes a comment opener. It makes the text one line. A link or an image written in
-// markdown (`[text](url)`, `![x](url)`) gets a space between its `]` and its `(`, so it renders as plain text. quiet still runs over the whole.
-const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (');
+// markdown (`[text](url)`, `![x](url)`) gets a space between its `]` and its `(`, and a `<` becomes `&lt;` (no raw HTML tag), so it renders as plain text. quiet still runs over the whole.
+const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (').replace(/</g, '&lt;');
 // modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
 // a caller chooses its fallback from what neutralize left, not from the raw text.
 const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
