@@ -55,8 +55,8 @@ Status: done
 Status: done
 
 ### A. The hook waits, and a watcher holds
-The design the storyboard shows. The plugin's Bash hook waits before a heavy call starts and never changes the call. A small watcher process per heavy call follows the call's shell, owns the held weight, reads the CPU of the call's processes about once a second and writes the closing log line. Everything else is files: live entries, a log, a weights table per repository. Nothing runs between calls.
-Gives up: exact CPU (a sampled reading misses processes that live under a second, and work inside Docker); a certain owner (the watcher has to find the call's shell among the session's processes); independence from the platform (it rests on a hook's wait not counting against the call's time limit and not holding up other calls, probed in a main session and not yet in a subagent); and any view of load the lane does not own.
+The design the storyboard shows. The plugin's Bash hook waits before a heavy call starts and never changes the call. A small watcher process per heavy call follows the call's shell, owns the held weight, reads the CPU of the call's processes about once a second (each process's own CPU plus the operating system's running total for its finished children) and writes the closing log line. Everything else is files: live entries, a log, a weights table per repository. Nothing runs between calls.
+Gives up: exact CPU (the reading misses a run's last second and work inside Docker; a process that lives under a second is counted through its parent's total for finished children); a certain owner (the watcher has to find the call's shell among the session's processes); independence from the platform (it rests on a hook's wait not counting against the call's time limit and not holding up other calls, probed in a main session and not yet in a subagent); and any view of load the lane does not own.
 Bears on it: the probes of 2026-12-07 (probe-hook-wait.jsonl, probe-shell-process.txt); notes 2.5, 2.17 and 2.21, which it answers by leaving the call alone; notes 2.11 and 4.16 on ownership; the Docker finding from the mac-debugging session.
 
 ### B. An entry process runs the heavy command
@@ -93,7 +93,7 @@ Waiting
 - When the lane cannot be read or written, the hook lets the call start. The session-start line the plugin already prints, and `ct-lane`, say that the lane is unavailable.
 
 The watcher
-- When the hook lets a heavy call start, or a call that holds a command being measured, it starts a detached watcher process. The watcher finds the call's shell among the session process's children by the call's text, follows it until it ends, owns the entry that holds the weight, and reads the CPU of the call's processes about once a second, per command, by the process each command starts.
+- When the hook lets a heavy call start, or a call that holds a command being measured, it starts a detached watcher process. The watcher finds the call's shell among the session process's children by the call's text, follows it until it ends, owns the entry that holds the weight, and reads the CPU of the call's processes about once a second, per command, by the process each command starts. The reading is each live process's own CPU plus the operating system's running total for the children it has finished and collected (`/proc/<pid>/stat` fields 14 to 17 on Linux; libproc's `proc_pid_rusage` on macOS, called through `/usr/bin/osascript`, which is part of macOS), so a process that starts and ends between two readings is counted once its parent collects it. A call's cost is the highest total read over its processes.
 - If no shell appears within 30 seconds, the watcher gives the weight back; if the call starts later it is counted from then.
 - When the shell ends, the watcher removes its entry and writes the run's closing line to the log. If the watcher is gone, the next reader of the lane removes the entry and writes the line marked watcher-gone. Removing an entry succeeds for one process only, and only that process writes the line.
 - While any heavy run is in flight, the watchers log once a minute how many cores are busy outside the lane.
@@ -264,7 +264,7 @@ What each part owns ("The chosen way, in full" under Approaches says what is bui
 
 ## Approval
 Status: done
-Approved: 2026-12-08 — digest sha256:811359603695d60b5be087a0df0ae73acfe5de16794176f0fbdf1ebc20c965ce
+Approved: 2026-12-08 — digest sha256:0d32231495de3cc4f6987671e70aad8bbd2aed752ab6a39591ba84e4faf2a09a
 
 ## Filing
 Status: done
@@ -344,3 +344,4 @@ Plan at specify: on
 - 2026-12-08 — plan-at-specify restored after filing — by: model
 - 2026-12-08 — no part was planned at filing, although the filing ran with plan-at-specify on: a stored plan stays valid only while none of the files it edits changes on main (plugin/bin/lib/plan-store/check.js), every part edits docs/plugin-structure.md, and all but the first wait for parts that merge before them, so each plan would be discarded at build. Each part is planned by its own build — by: model
 - 2026-12-08 — #6853 to #6865 carry `ready` (each body passes the ready gate with no open question). The two reminders, #6866 and #6867, are left without `ready` and without a build grant, so nothing treats them as buildable — by: model
+- 2026-12-08 — the short-process probe failed: reading live processes once a second missed 94.4% and 81.5% of a build's CPU (#6853). The reading is replaced by each process's own CPU plus the operating system's running total for its finished children (`/proc/<pid>/stat` fields 14 to 17 on Linux; `proc_pid_rusage` on macOS through `/usr/bin/osascript`), which missed 5.1% on macOS and 9.2% on Linux on a 160-process load of the same kind. The 20% bound and what a miss above it means stay as they were; Lane probes re-runs both rows with the new reading — by: model, under the maintainer's delegation of 2026-12-08
