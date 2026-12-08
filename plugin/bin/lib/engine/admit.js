@@ -23,6 +23,7 @@ const path = require('node:path');
 const files = require('./files');
 const { GithubError, readClaim } = require('./claim');
 const { allowanceWait } = require('./allowance');
+const { buildGrant, noticeNotCounted } = require('./admin-labels');
 const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
@@ -220,7 +221,7 @@ function modelsFor(proc, policy) {
 
 // { github, slug, number, host, machine, dir, process, account, now, policy, named, checkAllowance }
 // `checkAllowance` false: the allowance file is not read (#6556: with cc-router each worker step picks its own account).
-function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true }) {
+function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true, say = null, permissions = new Map(), noticed }) {
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
   const ctx = { slug, number };
   const where = `${slug}#${number}`;
@@ -234,7 +235,9 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
 
   if (!hasLabel(issue, SMALL)) return refusal(ctx, 'not-small', `${where} is not labelled ${SMALL}`);
   if (!hasLabel(issue, LABELS.READY)) return refusal(ctx, 'not-ready', `${where} is not labelled ${LABELS.READY}`);
-  if (!hasLabel(issue, LABELS.AUTO_BUILD)) return refusal(ctx, 'not-granted', `${where} has no ${LABELS.AUTO_BUILD} grant`);
+  const grant = buildGrant({ github, slug, number, permissions }); // GithubError when a labeler's permission cannot be read
+  if (say) noticeNotCounted(say, number, LABELS.AUTO_BUILD, grant, noticed);
+  if (!grant.on) return refusal(ctx, 'not-granted', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`);
   if (issue.parent !== null || issue.subIssues > 0) {
     return refusal(ctx, 'part-of-an-order', issue.parent !== null ? `${where} is a part of order #${issue.parent}` : `${where} is the parent of ${issue.subIssues} part(s)`);
   }

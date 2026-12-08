@@ -40,6 +40,7 @@ const paths = require('../plugin/bin/lib/engine/paths');
 const shapes = require('../plugin/bin/lib/engine/shapes');
 const pulls = require('../plugin/bin/lib/engine/pulls');
 const issues = require('../plugin/bin/lib/engine/issues');
+const { grantStates } = require('../plugin/bin/lib/engine/admin-labels');
 const workspace = require('../plugin/bin/lib/engine/workspace');
 const { collapse } = require('../plugin/bin/lib/engine/files');
 const { claimsBranchExists } = require('../plugin/bin/lib/issues/claim-store');
@@ -455,7 +456,11 @@ const GROUPS = [
       await c.step('reopen an issue', () => gotOrThrow('issue', pulls.reopenIssue(github, slug, c.v.issueB)));
       await c.step('close an issue', () => closeProofIssue(github, slug, c.v.issueB));
       await c.step('list open issues', () => issues.listOpenIssues(github, slug, { limit: 1 }));
-      c.v.grant = await c.step('read the grant history', () => issues.grantHistory(github, slug, [n], LABEL).get(n));
+      // every change on the proof's label is the engine's own: read as such here, so ownActs alone judges the spellings
+      const asEngine = Object.create(github);
+      asEngine.isEngine = () => true;
+      asEngine.engineMatcher = () => () => true; // the grant readers compare through engineMatcher
+      c.v.grant = await c.step('read the grant history', () => grantStates({ github: asEngine, slug, numbers: [n], labels: [LABEL] }).get(n).get(LABEL));
       await c.step('find the pull request of a commit', () => pulls.closingPull(github, slug, n));
       await c.step('find a merged pull request', () => {
         const list = pulls.json('pull requests', pulls.must(github, 'pull requests', [`repos/${slug}/pulls?state=closed&head=${enc(`${c.owner}:${green.branch}`)}&per_page=100`], 'find a merged pull request'));
@@ -498,7 +503,8 @@ async function ownActs(c) {
   try {
     for (const x of pulls.comments(github, slug, c.v.issue)) if (x.id === c.v.comment) note('comment', x.login);
     for (const e of pulls.issueEvents(github, slug, c.v.issue)) if (e.event === 'labeled' && e.label === LABEL && e.actor) note('labeled event', e.actor.login);
-    if (c.v.grant) note('grant', c.v.grant.by);
+    // the engine's own change is never counted, so it is the newest change that was not counted
+    if (c.v.grant && c.v.grant.notCounted.length) note('grant', c.v.grant.notCounted[c.v.grant.notCounted.length - 1].by);
     const closed = pulls.issueEvents(github, slug, c.v.issueB).filter((e) => e.event === 'closed' && e.actor);
     if (closed.length) note('close', closed[closed.length - 1].actor.login);
   } catch (err) {

@@ -6,8 +6,8 @@
 //   last merge·facts                                     -> land      squash merge, pinned to the commit CI ran and facts checked
 //   last merge·land                                      -> clean-up  the working copy, the branch, the claim
 //   last merge·clean-up                                  -> accept    (the acceptance part goes on from here)
-// Before each of the first four steps the issue's labels are read: an item without `auto:build` ends without a merge
-// (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
+// Before each of the first four steps the build grant is read (buildGrantOf, the admin test for labels): an item whose
+// counted `auto:build` state is off ends without a merge (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
 // removed grant ends nothing there.
 //
 // The pull request. It is opened when the item reaches Merge, kept open while the item is held here, and closed whenever
@@ -35,12 +35,9 @@ const { releaseClaim } = require('./claim');
 const { MAX_AGE_MS } = require('./allowance');
 const { FINDINGS_FILE } = require('./findings');
 const { ensureCopy } = require('./step-start');
-const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
-
-const { LABELS } = require('../issues/record-vocabulary');
+const { buildGrantOf, at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
 
 const { OPEN, CI, FACTS, LAND, CLEAN_UP } = shapes.STEPS;
-const AUTO_BUILD = LABELS.AUTO_BUILD;
 // The holds the facts step raises, in the order the first failing one names the question.
 const HOLD_FACTS = [['no guarded file', 'guarded-file'], ['no screen path', 'screen-path'], ['granted to merge', 'no-merge-grant']];
 // The facts that are not a question: failing, they are a fault of the setup (CI was green at the ci step; Review passed).
@@ -249,11 +246,12 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   const run = latest(unseenRuns(cp, commitRuns(s, cp, card.ci.workflow)).filter((r) => r.event === 'pull_request'));
   const jobs = run && run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
   const rows = facts.check({
-    grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => pulls.permissionOf(s.github, s.slug, login) },
+    // facts.grant takes no engine login: this wrap keeps the engine's own auto:merge change from counting (criterion 19); admin-labels' isEngine argument does the same for the other readers
+    grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => (pulls.isEngine(s.github, s.slug, login) ? 'none' : pulls.permissionOf(s.github, s.slug, login)) },
     ci: { run, jobs, job: card.ci.job, headSha: pr.headSha },
     conflict: { mergeable: pr.mergeable, mergeableState: pr.mergeableState },
     files: diff,
-    card: { guarded: card.guarded, screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
+    card: { guarded: facts.guardedGlobs(card), screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
     itemDir: s.itemDir,
     allowed: cp.allowed || null,
   });
@@ -276,7 +274,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
       // the guarded and screen parts of the diff the question was asked about: a part that changes since is asked again
       extra: {
         reasons: failing.map(([, reason]) => reason),
-        hashes: { 'guarded-file': facts.partHash(diff, card.guarded), 'screen-path': facts.partHash(diff, card.screens) },
+        hashes: { 'guarded-file': facts.partHash(diff, facts.guardedGlobs(card)), 'screen-path': facts.partHash(diff, card.screens) },
       },
     });
   }
@@ -329,7 +327,7 @@ function touchedOf(s, cp) {
     if (got.bad) return NOT_RECORDED;
     what = `the files of pull request #${cp.pr}`;
     const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
-    return { guarded: pathGlobs.matching(paths, got.card.guarded || []), screens: pathGlobs.matching(paths, got.card.screens || []) };
+    return { guarded: pathGlobs.matching(paths, facts.guardedGlobs(got.card)), screens: pathGlobs.matching(paths, got.card.screens || []) };
   } catch (err) {
     if (!(err && err.name === 'GithubError')) throw err;
     say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files and screen paths were not recorded`);
@@ -413,7 +411,7 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   const merged = phase === 'land' && pulls.pull(s.github, s.slug, cp.pr).merged;
   if (phase !== 'clean-up' && !merged) {
     labels = s.github.issue(s.slug, s.number).labels || [];
-    if (!labels.includes(AUTO_BUILD)) return end.endFor(s, 'grant-removed');
+    if (!buildGrantOf(s).on) return end.endFor(s, 'grant-removed');
   }
   if (phase === 'open') return openStep(s, cp);
   if (phase === 'ci') return ciStep(s, cp, { tripBack, materialOf });
