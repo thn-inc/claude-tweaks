@@ -106,7 +106,16 @@ test('events are put in time order', () => {
   const older = ev('planned', { item: 1, at: iso(T0) });
   const out = read([newer, older]);
   assert.deepStrictEqual(out.events.map((e) => e.item), [1, 2]);
-  assert.deepStrictEqual(out.events.map((e) => e.line), [2, 1]);
+  assert.deepStrictEqual(out.events.map((e) => e.fileLine), [2, 1]);
+});
+
+test('a read line event keeps its own line array; the file line is under fileLine', () => {
+  const lineEvent = ev('line', { item: null, orderBy: 'grant', line: [], waiting: [], setAside: [], larger: 0 });
+  const out = read([ev('planned'), lineEvent]);
+  assert.deepStrictEqual(out.malformed, []);
+  const got = out.events.find((e) => e.kind === 'line');
+  assert.deepStrictEqual(got.line, [], 'the line array is not the file line number');
+  assert.strictEqual(got.fileLine, 2);
 });
 
 test('real writer: events written by appendEvent read back valid', () => {

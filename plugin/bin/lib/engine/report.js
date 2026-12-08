@@ -42,11 +42,11 @@ function readEvents(text, { process: proc } = {}) {
         out.malformed.push({ line: entry.line, error: `planned mode "${entry.event.mode}" is neither loop nor named` });
       } else if (checked.ok && entry.event.kind === 'word') {
         out.words += 1;
-      } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
+      } else if (checked.ok) out.events.push({ ...entry.event, fileLine: entry.line }); // the file line under its own key: a `line` event's own `line` array stays
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
   }
-  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.line - b.line));
+  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.fileLine - b.fileLine));
   return out;
 }
 

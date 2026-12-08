@@ -7,7 +7,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
-  LINE_ORDER_BY, REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  LINE_ORDER_BY, LINE_PRIORITIES, REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
@@ -1173,4 +1173,9 @@ test('AC15.2: the example file gains exactly a line event and a refused event wi
   assert.strictEqual(EVENTS.filter((e) => e.kind === 'refused').length, 2);
   assert.strictEqual(lineEvent().item, null);
   assert.strictEqual(typeof lineEvent().repo, 'string');
+});
+
+test('LINE_PRIORITIES equals PRIORITIES of the record vocabulary (shapes.js imports nothing, so the copy is pinned here)', () => {
+  const { PRIORITIES } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  assert.deepStrictEqual([...LINE_PRIORITIES], PRIORITIES);
 });

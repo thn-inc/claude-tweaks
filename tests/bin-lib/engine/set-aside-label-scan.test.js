@@ -91,6 +91,22 @@ function mergeRemoveSites(code) {
   return out;
 }
 
+// Every removeLabel( call or definition in code (compliant ones included): the floor counts these.
+function removeLabelCallUses(code) {
+  return [...code.matchAll(/\bremoveLabel\s*\(/g)].map((m) => site(code, m.index));
+}
+// The engine's own removal shape, pulls.removeLabel(github, slug, n, label): a call whose last argument is the label.
+// A label reached through a variable (take-out.js's `label`) is not seen: the limit this file states above.
+function removeLabelCallSites(code) {
+  const out = [];
+  const re = new RegExp(',\\s*[`\'"]?' + SET_ASIDE_ARG + '[`\'"]?\\s*,?\\s*$');
+  for (const m of code.matchAll(/\bremoveLabel\s*\(/g)) {
+    const args = callArgs(code, m.index + m[0].length - 1);
+    if (re.test(args)) out.push(site(code, m.index));
+  }
+  return out;
+}
+
 // A PUT on an issues/{n}/labels path replaces every label on the issue.
 function putLabelsSites(code) {
   const out = [];
@@ -155,6 +171,7 @@ function useCount(matcher) {
 // Counts on today's tree, compliant sites included. A lower count means the matchers stopped matching.
 const FLOOR_REMOVE_LABEL_USES = 8;
 const FLOOR_DELETE_LABEL_USES = 4;
+const FLOOR_REMOVE_LABEL_CALL_USES = 9;
 
 test('AC18.3: every .js file under plugin/bin is read through the shared comment stripper', () => {
   const bad = [];
@@ -167,6 +184,10 @@ test('AC18.3: every .js file under plugin/bin is read through the shared comment
 
 test('AC18.4: no --remove-label argument followed by set-aside or LABELS.SET_ASIDE', () => {
   assert.deepStrictEqual(offendersIn(removeLabelSites), []);
+});
+
+test('AC18.4b: no removeLabel( call takes set-aside or LABELS.SET_ASIDE as its label', () => {
+  assert.deepStrictEqual(offendersIn(removeLabelCallSites), []);
 });
 
 test('AC18.5: no DELETE on a path ending /labels/set-aside or built with LABELS.SET_ASIDE', () => {
@@ -192,7 +213,9 @@ test('AC18.9: the walk matches files, and each matcher goes red on a planted sha
   assert.ok(MD_FILES.length > 0, 'no .md file was walked under plugin/skills');
   const removes = useCount(removeLabelUses);
   const deletes = useCount(deleteUses);
-  t.diagnostic('remove-label uses ' + removes + ', label DELETE uses ' + deletes);
+  const calls = useCount(removeLabelCallUses);
+  t.diagnostic('remove-label uses ' + removes + ', label DELETE uses ' + deletes + ', removeLabel( uses ' + calls);
+  assert.ok(calls >= FLOOR_REMOVE_LABEL_CALL_USES, 'found ' + calls + ' removeLabel( sites, below ' + FLOOR_REMOVE_LABEL_CALL_USES + ': a lower count means the matcher stopped matching');
   assert.ok(removes >= FLOOR_REMOVE_LABEL_USES, 'found ' + removes + ' --remove-label sites, below ' + FLOOR_REMOVE_LABEL_USES + ': a lower count means the matchers stopped matching');
   assert.ok(deletes >= FLOOR_DELETE_LABEL_USES, 'found ' + deletes + ' label DELETE sites, below ' + FLOOR_DELETE_LABEL_USES + ': a lower count means the matchers stopped matching');
 
@@ -208,6 +231,13 @@ test('AC18.9: the walk matches files, and each matcher goes red on a planted sha
   zero(removeLabelSites, "// gh(['issue', 'edit', '1', '--remove-label', 'set-aside']);\nconst x = 1;"); // a commented-out site: the stripper hides it
   zero(removeLabelSites, "/* gh(['issue', 'edit', '1', '--remove-label', 'set-aside']); */");
   assert.equal(scanSource("gh(['--remove-label', 'bot:blocked']);", removeLabelUses).sites.length, 1);
+  // pulls.removeLabel(github, slug, n, label): the engine's own removal call
+  one(removeLabelCallSites, "pulls.removeLabel(github, slug, number, LABELS.SET_ASIDE);");
+  one(removeLabelCallSites, "const off = pulls.removeLabel(s.github, s.slug, s.number, 'set-aside');");
+  zero(removeLabelCallSites, "pulls.removeLabel(github, slug, number, LABELS.READY);");
+  zero(removeLabelCallSites, "pulls.removeLabel(github, slug, number, 'set-aside-x');");
+  zero(removeLabelCallSites, "// pulls.removeLabel(github, slug, number, LABELS.SET_ASIDE);\nconst x = 1;");
+  assert.equal(scanSource("pulls.removeLabel(github, slug, number, LABELS.READY);", removeLabelCallUses).sites.length, 1);
   // DELETE: literal path, constant, encodeURIComponent form, path before the method
   one(deleteSites, "api(['--method', 'DELETE', '" + slug + "1/labels/set-aside']);");
   one(deleteSites, "api(['--method', 'DELETE', `" + slug + "${n}/labels/${LABELS.SET_ASIDE}`]);");
