@@ -2,7 +2,7 @@
 
 Local paths are replaced with placeholders, cuts in quoted output are marked with `...` or `…`, and terminal-screen lines are as captured (spaces lost).
 
-**Result: four of the six measured probes pass and two fail — `subagent-interactive`, `repl-mode`, `identical-calls` and `bang-command` pass; `short-process-build` and `linux` fail.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. Once-a-second sampling of a call's processes misses most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout), so `short-process-build` goes back to the maintainer; the Linux run fails on the same sampling miss (97.6%), while its `/proc` reader itself worked (the shell-claim self-test passed, and a single long process was sampled within 16.5%). The `linux` row's pass rule requires `cpu-sampling.js` to pass, so the platform-independent short-process miss fails Linux too; it is not a Linux reader fault, and the verdict stays fail per the spec's rule so the maintainer can decide before Lane files and mode reads the row. The `room-rule` row is pending until the sampling window ends.
+**Result: all six measured probes pass — `subagent-interactive`, `repl-mode`, `identical-calls`, `short-process-build`, `bang-command` and `linux`.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. The first runs of `short-process-build` and `linux` failed: once-a-second sampling of only the live processes missed most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout, 97.6% on Linux). The reading was changed to also read each process's finished-children CPU, and on the re-run it missed 3.4% of the default load, 1.3% of `npm test` and 1.9% on Linux. The `room-rule` row is pending until the sampling window ends.
 
 - **Date measured:** 2026-12-08
 - **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)` before the runs and `2.1.339 (Claude Code)` after them: an auto-update landed mid-run, and every probe session's banner shows `v2.1.339`, so the session probes ran on 2.1.339. The sampling and Docker runs started no Claude Code session.
@@ -38,9 +38,9 @@ The REPL-mode file has `"1"` and adds a second PreToolUse hook, `printenv > <scr
 | subagent-interactive | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
 | repl-mode | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
 | identical-calls | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| short-process-build | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | macOS (Darwin 27.2.0) | fail |
+| short-process-build | 2026-12-08 (re-run with finished-children CPU) | 2.1.339 (Claude Code); no session ran | macOS (Darwin 27.2.0) | pass |
 | bang-command | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| linux | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | Linux (`node:20` under Docker on macOS) | fail |
+| linux | 2026-12-08 (re-run with finished-children CPU) | 2.1.339 (Claude Code); no session ran | Linux (`node:20` under Docker on macOS) | pass |
 | room-rule | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | macOS (Darwin 27.2.0) | pending — sampling until 2026-12-09 04:32 UTC |
 
 ## subagent-interactive
@@ -121,21 +121,37 @@ Method that passed: each PreToolUse spawns a detached claimer that polls every 5
 
 ## short-process-build
 
-Fail. Consequence: goes back to the maintainer.
+Pass, on the re-run with finished-children CPU (2026-12-08, `claude --version` `2.1.339 (Claude Code)`).
 
-- default build (`node tools/lane-probes/cpu-sampling.js`, folder `<worktree>`): missed 94.4% — fail
-- real build (`node tools/lane-probes/cpu-sampling.js --command "npm test"`, folder `<worktree>`): missed 81.5% — fail
+- default build (`node tools/lane-probes/cpu-sampling.js`, folder `<worktree>`): missed 3.4% — pass
+- real build (`node tools/lane-probes/cpu-sampling.js --command "npm test"`, folder `<worktree>`): missed 1.3% — pass
+
+```text
+sampled 130.6 core-s · operating system 135.3 core-s · missed 3.4% · verdict: pass · live only 4.9 core-s (missed 96.4%)
+sampled 1468.5 core-s · operating system 1487.3 core-s · missed 1.3% · verdict: pass · live only 243.0 core-s (missed 83.7%)
+```
+
+Why the reading changed: the first run (same day, live processes only) failed, missing 94.4% of the default load and 81.5% of `npm test`:
 
 ```text
 sampled 8.0 core-s · operating system 144.5 core-s · missed 94.4% · verdict: fail
 sampled 296.9 core-s · operating system 1607.8 core-s · missed 81.5% · verdict: fail
 ```
 
-No dispatch worktree on this machine has a pnpm workspace with a `web` package (the `web` packages found are plain `next build` apps in another project's `/flow` worktrees with no workspace root), so the real build is `npm test` in this checkout. As a check that the sampler is not broken, the same script on one long busy process came within 3.0%, and on two within 5.9% (`sampled 1.3 core-s · operating system 1.4 core-s · missed 3.0% · verdict: pass`; `sampled 4.7 … 5.0 core-s · missed 5.9%`): the miss is processes that start and end between samples.
+The same script on one long busy process came within 3.0%, and on two within 5.9%: the miss was processes that start and end between samples. The `live only` figure on the re-run shows the same miss (96.4%, 83.7%); the verdict is judged on the finished-children figure.
+
+No dispatch worktree on this machine has a pnpm workspace with a `web` package (the `web` packages found are plain `next build` apps in another project's `/flow` worktrees with no workspace root), so the real build is `npm test` in this checkout.
+
+Method that passed, for Watcher (#6857): once a second the sampler lists the run's descendants and, for each, reads its own CPU plus the CPU of its finished, waited-for children, and sums each process's growth (the largest value seen per pid).
+
+- Reader per platform: Linux `/proc/<pid>/stat` fields 14/15 (utime/stime) and 16/17 (cutime/cstime), in clock ticks from `getconf CLK_TCK` (read once); macOS `ps -axww -o pid=,ppid=,time=,command=` with `LC_ALL=C` for the process list, and `proc_pid_rusage` (flavor `RUSAGE_INFO_V1`) for own and finished-children CPU.
+- How the macOS call is made: one `/usr/bin/osascript -l JavaScript -e <script> <pid> <pid> …` call per reading over all the run's pids, the script using `ObjC.bindFunction` for `proc_pid_rusage` and `mach_timebase_info` (to turn mach ticks into time), pids in parent-before-child order so a child reaped between reads cannot count twice.
+- What one reading costs: measured on this Mac, 20 calls over three pids, median 30.7 ms (29.1–36.4) and in a second batch 32.1 ms (30.0–39.4); one osascript process is started per reading. Linux starts no process per reading.
+- What it still misses: a run's last second (work after the final sample), processes that outlive the shell (never waited for, so never in a parent's children figure), and work inside Docker (the container's processes are not descendants of the shell).
 
 Two small biases in the sampling tools: `room-samples` divides a second's idle time by a fixed 1000 ms, so an interval that drifts past 1 s reads slightly high (it barely moves the `>=` threshold); `cpu-sampling` keys CPU by pid, so a reused pid overwrites an earlier process's figure (negligible at 2000 processes).
 
-Method: the sampler reads the run's descendants once a second with the per-platform reader above and sums each process's CPU growth; the operating system's figure is the shell's `times` for the run. Bias: `times` counts only waited-for descendants, so the true CPU is at least the operating system figure and the true missed share at least the one printed.
+The operating system's figure is the shell's `times` for the run. Bias: `times` counts only waited-for descendants, so the true CPU is at least the operating system figure and the true missed share at least the one printed.
 
 ## bang-command
 
@@ -156,17 +172,23 @@ Theecho BANGMARKcommandranandprintedBANGMARKwithnoerrors.Whatwouldyouliketodonex
 
 ## linux
 
-Fail. Consequence: switching the lane on is refused on Linux. This covers a `node:20` container under Docker on this Mac (a Linux kernel in Docker's VM), not a Linux host.
+Pass, on the re-run with finished-children CPU (2026-12-08). This covers a `node:20` container under Docker on this Mac (a Linux kernel in Docker's VM), not a Linux host.
 
-- `docker run --rm -v <worktree>:/repo:ro node:20 node /repo/tools/lane-probes/cpu-sampling.js`: missed 97.6% — fail
+- `docker run --rm -v <worktree>:/repo:ro node:20 node /repo/tools/lane-probes/cpu-sampling.js`: missed 1.9% — pass
 - `docker run --rm -v <worktree>:/repo:ro node:20 node /repo/tools/lane-probes/shell-claim.js --self-test`: `yes` — pass
 
 ```text
-sampled 1.7 core-s · operating system 70.2 core-s · missed 97.6% · verdict: fail
+sampled 37.1 core-s · operating system 37.8 core-s · missed 1.9% · verdict: pass · live only 0.3 core-s (missed 99.2%)
 identical-calls: 2 calls, 2 shells, each shell claimed once: yes
 ```
 
-The `/proc` reads work in the container: the same sampler on one 6 s busy process printed `sampled 5.0 core-s · operating system 6.0 core-s · missed 16.5% · verdict: pass`. The failure is the platform-independent short-process miss `short-process-build` also shows on macOS, not a Linux reader fault: the spec's pass rule for this row requires `cpu-sampling.js` to pass, so the verdict stays fail, and the maintainer can decide whether that rule should hold before Lane files and mode reads the row.
+Why the reading changed: the first run (same day, live processes only) failed on the platform-independent short-process miss `short-process-build` also showed, not a Linux reader fault:
+
+```text
+sampled 1.7 core-s · operating system 70.2 core-s · missed 97.6% · verdict: fail
+```
+
+The `/proc` reads worked then too: the same sampler on one 6 s busy process printed `sampled 5.0 core-s · operating system 6.0 core-s · missed 16.5% · verdict: pass`.
 
 ## room-rule
 
