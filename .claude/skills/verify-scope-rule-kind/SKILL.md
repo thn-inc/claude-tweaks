@@ -92,6 +92,15 @@ A top-level scalar that changes how `verify.js` behaves rather than which suites
    `plugin/skills` and `.claude/skills` for `verify.js`, "full suite" and "whole set", and decide
    each site's flags. A conformance test's retirement sweep pins retired phrases. It cannot find a
    site that never used one.
+5. **`/init`'s offer and `--apply` path, when `/init` should offer the key.** `ciSkipped` and
+   #5173's `draftPr` each landed in `plugin/bin/init-verify-scope.js` (`APPLY_KEYS`, `USAGE`),
+   `plugin/bin/lib/init/declaration-apply.js` (`CI_DEPENDENT_KEYS` for a key that needs a `ci`
+   block, `KEY_VALUES`), `plugin/bin/lib/init/ci-source-proposal.js` (carries the declared value),
+   `plugin/bin/lib/init/verify-scope-starter.js` (`composeStarter`'s `apply` branch) and
+   `plugin/skills/init/bootstrap/step-06-6-verify-scope.md` (the question and the `auto` line). A key
+   that is the project's claim or changes state outside this machine (`draftPr` marks a PR ready)
+   is offered only on a matching finding, never written without a yes; `auto` logs a `SKIP` line
+   naming the `--apply` command instead.
 
 ## Adding a declared suite
 

@@ -97,8 +97,9 @@ function establish(s, cp) {
 // A branch deleted on GitHub fails the head read (`pulls.branchHead` throws a GithubError), so the item is not re-pushed; that is
 // how both callers meet it.
 // -> { state: 'moved' } | { state: 'current', commit } | { state: 'merged', commit, base } | { state: 'conflict', files }
-//    | { state: 'push-refused', detail }. `beforeMerge` runs once the head is known to be ours, before any merge.
-function bringUpToDate(s, cp, { beforeMerge } = {}) {
+//    | { state: 'push-refused', detail }. `beforeMerge` runs once the head is known to be ours, before any merge; `beforePush` runs
+//    just before a merge of main is pushed, so an update that conflicts, or finds the branch current, never reaches it.
+function bringUpToDate(s, cp, { beforeMerge, beforePush } = {}) {
   const head = pulls.branchHead(s.github, s.slug, cp.branch);
   if (head !== cp.commit && !(typeof cp.updating === 'string' && head === cp.updating)) return { state: 'moved' };
   // a kill after `beforePush` recorded the merge: the head says whether its push went out
@@ -118,7 +119,7 @@ function bringUpToDate(s, cp, { beforeMerge } = {}) {
   }
   // a base run a kill cut off leaves the copy detached at the base, and a kill after the merge an unpushed merge at HEAD
   ensureCopy(s, cp);
-  const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => put(s, { updating: c }) });
+  const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => { if (beforePush) beforePush(); put(s, { updating: c }); } });
   if (r.state === 'current') { put(s, { updating: null }); return { state: 'current', commit: r.commit }; }
   if (r.state === 'conflict') return { state: 'conflict', files: r.files };
   if (r.pushed !== true) return { state: 'push-refused', detail: r.detail || null };

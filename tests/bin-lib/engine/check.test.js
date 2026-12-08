@@ -14,6 +14,7 @@ const LIB = path.join(BIN, 'lib');
 const engine = require(path.join(BIN, 'engine.js'));
 const check = require(path.join(LIB, 'engine', 'check'));
 const issuesModule = require(path.join(LIB, 'engine', 'issues'));
+const adminLabels = require(path.join(LIB, 'engine', 'admin-labels'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
@@ -61,13 +62,16 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
         if (query.includes('timelineItems')) {
           const repository = {};
           for (const m of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
-            const events = history[Number(m[2])];
-            repository[`i${m[1]}`] = events === undefined ? null : {
-              timelineItems: { nodes: events.map((e) => ({
-                ...(query.includes('createdAt') ? { createdAt: e.at } : {}),
-                ...(/actor\s*\{/.test(query) ? { actor: { login: e.by } } : {}),
-                ...(/label\s*\{/.test(query) ? { label: { name: e.name } } : {}),
-              })) },
+            const n = Number(m[2]);
+            const given = history[n];
+            // an issue that carries auto:build and has no row of its own for it was labeled by an admin; null: GitHub has no such issue
+            const carried = w.issues.get(n);
+            const synth = carried && carried.labels.includes('auto:build') && !(given || []).some((e) => e.name === 'auto:build' && e.event !== 'unlabeled') ? [{ at: '2026-12-01T08:00:00Z', by: 'maintainer', name: 'auto:build' }] : [];
+            repository[`i${m[1]}`] = given === null ? null : {
+              timelineItems: {
+                nodes: [...synth, ...(given || [])].map((e) => ({ __typename: e.event === 'unlabeled' ? 'UnlabeledEvent' : 'LabeledEvent', createdAt: e.at, actor: { __typename: 'User', login: e.by }, label: { name: e.name } })),
+                pageInfo: { hasPreviousPage: false },
+              },
             };
           }
           return { stdout: JSON.stringify({ data: { repository } }), failure: null, status: null };
@@ -100,6 +104,7 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
 function fixture(t, { policy = null, card = null, issues = ISSUES, history = HISTORY, bodyless = true, listed = true } = {}) {
   const w = world(t);
   w.permissions['engine-bot'] = 'write'; // engine check's identity block reads the engine's own permission (#6458)
+  w.permissions.maintainer = 'admin'; // the account whose label changes the fixture history counts
   if (listed) paths.addRepository(w.dir, SLUG);
   w.issues = new Map(issues.map((i) => [i.number, i]));
   if (policy !== null) w.files.set(POLICY, { text: policy, sha7: 'bbbbbbb' });
@@ -130,7 +135,7 @@ const V6 = (n, m) => `the v6 driver's own check admits ${n} of these issues on t
 
 // ---- the count path ----
 
-test('AC6.1: the count path makes one list call and label-history reads for the merge-granted only, and reads no issue body', async (t) => {
+test('AC6.1: the count path makes one list call and one grant-history call for the small ready issues, and reads no issue body', async (t) => {
   const { w, f } = fixture(t);
   const r = await runCli(w, f, ['check']);
   const lists = f.listCalls();
@@ -139,7 +144,7 @@ test('AC6.1: the count path makes one list call and label-history reads for the 
   assert.ok(!/\bbody\b/.test(lists[0].join(' ')), 'the list query names no body');
   assert.strictEqual(timelines.length, 1);
   const named = [...timelines[0].join(' ').matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)].map((m) => Number(m[2]));
-  assert.deepStrictEqual(named, [11, 12]);
+  assert.deepStrictEqual(named.sort((a, b) => a - b), [10, 11, 12, 13], 'the small, ready, unclaimed issues; the claimed #17 is not read');
   assert.ok(!/\bbody\b/.test(timelines[0].join(' ')), 'the history query names no body');
   assert.deepStrictEqual(f.calls.filter((a) => a.some((x) => /\/issues\/\d+$/.test(String(x)))), [], 'no issue endpoint was read');
   assert.strictEqual(r.code, 0);
@@ -175,6 +180,22 @@ test('each open single issue lands in one count row', async (t) => {
   ]);
 });
 
+test('AC13.2: engine check\'s rows count an engine-settings issue in no row and the singles count excludes it', async (t) => {
+  const { w, f } = fixture(t, { issues: [...ISSUES, issue(30, [...SHAPED, 'auto:build', 'engine-settings'])] });
+  const { lines } = direct(w, f);
+  assert.deepStrictEqual(lines, direct(fixture(t).w, fixture(t).f).lines);
+  assert.strictEqual(lines[0], `${SLUG}: 8 open single issues`);
+  assert.ok(lines.includes(row(3, 'small, ready and granted', '(each is checked in full when its turn comes)')), 'the row an auto:build issue would reach does not count it');
+});
+
+test('AC13.2: an engine-settings issue is dropped before the limit, so it takes no slot from the singles counted', async (t) => {
+  const g = (n) => issue(n, [...SHAPED, 'auto:build']);
+  const { w, f } = fixture(t, { policy: 'backlog-fetch-limit: 3\n', issues: [issue(30, [...SHAPED, 'auto:build', 'engine-settings']), g(31), g(32), g(33)] });
+  const { lines } = direct(w, f);
+  assert.ok(lines[0].startsWith(`${SLUG}: 3 open single issues`), lines[0]);
+  assert.ok(lines.includes(row(3, 'small, ready and granted', '(each is checked in full when its turn comes)')), lines.join('\n'));
+});
+
 test('a bot:in-progress issue the engine holds a checkpoint for is no claimed-by-a-session row', async (t) => {
   const { w, f } = fixture(t);
   const item = path.join(w.dir, 'items', 'widgets-17');
@@ -194,8 +215,42 @@ test('a merge grant before merge-grants-from is listed to be asked at Merge, one
   assert.deepStrictEqual(direct(after.w, after.f).lines.filter((l) => /of them granted to merge|^ {10}#/.test(l)), []);
 });
 
-test('a merge grant whose history cannot be read is listed to be asked at Merge', async (t) => {
-  const { w, f } = fixture(t, { history: { 11: [{ at: '2027-01-01T00:00:00Z', by: 'maintainer', name: 'auto:merge' }] } }); // #12: GitHub answers null
+test('AC14.1: an issue whose grant cannot be read is in neither row and is counted in one line after the rows', async (t) => {
+  const { w, f } = fixture(t, { history: { ...HISTORY, 12: null } }); // #12: GitHub answers null
+  const { lines } = direct(w, f);
+  assert.deepStrictEqual(lines.slice(1, 9), [
+    row(2, 'small, ready and granted', '(each is checked in full when its turn comes)'),
+    '        1 of them granted to merge before 2026-12-15, so each will be asked at Merge:',
+    '          #11 Thing 11',
+    row(1, 'small and ready, not granted', '(grant them to add supply)'),
+    row(1, 'not shaped'),
+    row(2, 'medium or large', '(no route yet)'),
+    row(1, 'claimed by a session'),
+    '1 issues whose grant could not be read this time',
+  ]);
+  const clean = fixture(t);
+  assert.ok(!direct(clean.w, clean.f).lines.some((l) => l.includes('could not be read')), 'no line when every grant reads');
+});
+
+test('AC14.1: a label an admin put on and a non-admin took off still counts as granted, and one only a non-admin put on is not granted', async (t) => {
+  const { w, f } = fixture(t, { history: {
+    10: [{ at: '2026-12-02T09:00:00Z', by: 'drive-by', name: 'auto:build', event: 'unlabeled' }], // an admin's put-on (the default row), taken off by a non-admin
+    13: [{ at: '2026-12-02T09:00:00Z', by: 'maintainer', name: 'auto:build' }, { at: '2026-12-03T09:00:00Z', by: 'maintainer', name: 'auto:build', event: 'unlabeled' }],
+    11: [{ at: '2026-12-02T09:00:00Z', by: 'drive-by', name: 'auto:build' }], // only a non-admin put it on
+  } });
+  w.permissions['drive-by'] = 'read';
+  // #10 and #12 stay granted (an admin put the label on); #11's only history is a non-admin's; an admin took #13's off
+  const lines = direct(w, f).lines;
+  assert.ok(lines.includes(row(2, 'small, ready and granted', '(each is checked in full when its turn comes)')), lines.join('\n'));
+  assert.ok(lines.includes(row(2, 'small and ready, not granted', '(grant them to add supply)')), lines.join('\n'));
+});
+
+test('AC14.2: the granted-to-merge-before line reads the counted auto:merge put-on time, not a later change that was not counted', async (t) => {
+  const { w, f } = fixture(t, { history: {
+    11: [{ at: '2026-12-20T09:00:00Z', by: 'maintainer', name: 'auto:merge' }, { at: '2026-12-22T09:00:00Z', by: 'drive-by', name: 'auto:merge', event: 'unlabeled' }],
+    12: [{ at: '2026-12-01T09:00:00Z', by: 'maintainer', name: 'auto:merge' }, { at: '2026-12-20T09:00:00Z', by: 'drive-by', name: 'auto:merge' }],
+  } });
+  w.permissions['drive-by'] = 'read';
   const { lines } = direct(w, f);
   assert.deepStrictEqual(lines.filter((l) => /^ {10}#/.test(l)), ['          #12 Thing 12']);
 });
@@ -208,6 +263,12 @@ test('over the backlog-fetch-limit the header says N of at least M counted', asy
   assert.strictEqual(lines[1], row(3, 'small, ready and granted', '(each is checked in full when its turn comes)'));
   const whole = fixture(t);
   assert.ok(!direct(whole.w, whole.f).lines[0].includes('counted'));
+});
+
+test('AC13.2: with the settings issue among exactly backlog-fetch-limit singles, the header does not say counted', async (t) => {
+  const g = (n) => issue(n, [...SHAPED, 'auto:build']);
+  const { w, f } = fixture(t, { policy: 'backlog-fetch-limit: 3\n', issues: [issue(30, [...SHAPED, 'auto:build', 'engine-settings']), g(31), g(32), g(33)] });
+  assert.strictEqual(direct(w, f).lines[0], `${SLUG}: 3 open single issues`);
 });
 
 test('the limit bounds the fetch: pages stop once backlog-fetch-limit issues are in hand, and the list is asked for newest first', async (t) => {
@@ -339,6 +400,16 @@ test('engine check #N: would be taken, with the guarded-file note (a key file un
   assert.strictEqual(w.blobs.size, 0);
 });
 
+test('AC6.1: engine check #N: a key file of the engine\'s own list is guarded under a card that guards nothing', async (t) => {
+  const { w, f } = fixture(t, { issues: [goodIssue({ body: 'A body.\n\n### Key Files\n\n- `plugin/bin/lib/engine/loop.js`\n' })], bodyless: false });
+  const card = w.files.get(CARD);
+  w.files.set(CARD, { ...card, text: card.text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  assert.ok(w.files.get(CARD).text.includes('guarded: []'));
+  const r = await runCli(w, f, ['check', '7']);
+  assert.deepStrictEqual(r.lines, [`${SLUG} #7: would be taken · its key files include a guarded file, so you will be asked at Merge`]);
+  assert.strictEqual(r.code, 0);
+});
+
 test('engine check #N: refused · medium (no route yet), and large', async (t) => {
   const { w, f } = fixture(t, { issues: [goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }), goodIssue({ number: 9, labels: ['ready', 'size:high', 'auto:build'] })], bodyless: false });
   const medium = await runCli(w, f, ['check', '#8']);
@@ -352,7 +423,7 @@ test('engine check #N: refused · medium (no route yet), and large', async (t) =
 test('engine check #N: another refusal names its reason and the admit text; a gone issue its own text', async (t) => {
   const { w, f } = fixture(t, { issues: [goodIssue({ number: 9, labels: ['ready', 'size:low'] }), goodIssue({ number: 5, state: 'CLOSED' })], bodyless: false });
   const refused = await runCli(w, f, ['check', '#9']);
-  assert.deepStrictEqual(refused.lines, [`${SLUG} #9: refused · not-granted: ${SLUG}#9 has no auto:build grant`]);
+  assert.deepStrictEqual(refused.lines, [`${SLUG} #9: refused · not-granted: ${SLUG}#9 has no auto:build grant from an account with admin rights`]);
   assert.strictEqual(refused.code, 1);
   const gone = await runCli(w, f, ['check', '#5']);
   assert.deepStrictEqual(gone.lines, [`${SLUG} #5: ${SLUG}#5 is closed`]);
@@ -553,65 +624,19 @@ test('every GraphQL query the engine sends is well formed: braces and parenthese
   const g = grantApi(() => answerOf({ issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }));
   issuesModule.listOpenIssues(g, SLUG);
   issuesModule.listOpenIssues(g, SLUG, { labels: ['ready', 'size:{x}'] });
-  issuesModule.grantHistory(g, SLUG, [3, 5], 'auto:merge');
+  adminLabels.grantStates({ github: { api: g.api, isEngine: () => false, engineMatcher: () => () => false }, slug: SLUG, numbers: [3, 5], labels: ['auto:build', 'auto:merge'] });
   const all = [...queriesIn(sent), ...queriesIn(g.calls)];
   assert.strictEqual(all.length, 4, all.join('\n'));
   for (const q of all) assert.ok(balanced(q), q);
 });
 
-// ---- grantHistory ----
+// ---- the query builders' text ----
 
 const grantApi = (answer) => {
   const calls = [];
   return { calls, api: (args, call) => { calls.push(args); return answer(args, calls.length); } };
 };
 const answerOf = (repository) => ({ stdout: JSON.stringify({ data: { repository } }), failure: null, status: null });
-const event = (at, name, login = 'maintainer') => ({ createdAt: at, actor: login === null ? null : { login }, label: { name } });
-
-test('grantHistory: the last LabeledEvent of the label per issue, null when there is none or GitHub has no such issue', () => {
-  const g = grantApi(() => answerOf({
-    i1: { timelineItems: { nodes: [event('2026-01-01T00:00:00Z', 'auto:merge', 'a'), event('2026-02-01T00:00:00Z', 'auto:merge', 'b'), event('2026-03-01T00:00:00Z', 'auto:build', 'c')] } },
-    i2: { timelineItems: { nodes: [event('2026-03-01T00:00:00Z', 'auto:build')] } },
-    i3: null,
-    i4: { timelineItems: { nodes: [event('2026-04-01T00:00:00Z', 'auto:merge', null), {}] } },
-  }));
-  const map = issuesModule.grantHistory({ api: g.api }, SLUG, [1, 2, 3, 4, 5], 'auto:merge');
-  assert.deepStrictEqual([...map.entries()], [[1, { at: '2026-02-01T00:00:00Z', by: 'b' }], [2, null], [3, null], [4, { at: '2026-04-01T00:00:00Z', by: null }], [5, null]]);
-  assert.strictEqual(g.calls.length, 1);
-  const text = g.calls[0].find((a) => a.startsWith('query='));
-  assert.ok(text.includes('i1: issue(number:1){ timelineItems(itemTypes:[LABELED_EVENT], last:100){ nodes{ ... on LabeledEvent{ createdAt actor{ login } label{ name } } } } }'), text);
-  assert.ok(!/\bbody\b/.test(text));
-  assert.ok(g.calls[0].includes('owner=acme') && g.calls[0].includes('name=widgets'));
-});
-
-test('grantHistory: fifty per call, and a number that is not an integer never reaches the query text', () => {
-  const g = grantApi(() => answerOf({}));
-  const numbers = Array.from({ length: 120 }, (_, i) => i + 1);
-  const map = issuesModule.grantHistory({ api: g.api }, SLUG, numbers, 'auto:merge');
-  assert.strictEqual(g.calls.length, 3);
-  assert.deepStrictEqual(g.calls.map((c) => (c.find((a) => a.startsWith('query=')).match(/\bi\d+: issue/g) || []).length), [50, 50, 20]);
-  assert.strictEqual(map.size, 120);
-  for (const bad of ['7){x}', 1.5, 0, -3, NaN, 2 ** 31]) {
-    const h = grantApi(() => answerOf({}));
-    assert.throws(() => issuesModule.grantHistory({ api: h.api }, SLUG, [3, bad], 'auto:merge'), /not an issue number/, String(bad));
-    assert.strictEqual(h.calls.length, 0);
-  }
-});
-
-test('grantHistory: a failed or unreadable call gives null for its numbers and does not stop the next batch', () => {
-  const g = grantApi((args, n) => {
-    if (n === 1) return { stdout: '', failure: 'network-failure', status: null, error: 'boom' };
-    return answerOf(Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`i${51 + i}`, { timelineItems: { nodes: [event('2026-05-01T00:00:00Z', 'auto:merge')] } }])));
-  });
-  const map = issuesModule.grantHistory({ api: g.api }, SLUG, Array.from({ length: 55 }, (_, i) => i + 1), 'auto:merge');
-  assert.strictEqual(g.calls.length, 2);
-  assert.strictEqual(map.get(1), null);
-  assert.strictEqual(map.get(50), null);
-  assert.deepStrictEqual(map.get(55), { at: '2026-05-01T00:00:00Z', by: 'maintainer' });
-  const text = issuesModule.grantHistory({ api: () => ({ stdout: 'not json', failure: null, status: null }) }, SLUG, [1], 'auto:merge');
-  assert.strictEqual(text.get(1), null);
-  assert.strictEqual(issuesModule.grantHistory({ api: () => { throw new Error('never called'); } }, SLUG, [], 'auto:merge').size, 0);
-});
 
 // ---- the two admissions, as data ----
 

@@ -621,6 +621,21 @@ test('AC1.1 (#5315): a record whose labels is a string is excluded as malformed-
   assert.equal(r.store.written.length, 0);
 });
 
+test('AC18.1: the eligible-pre-dep step drops an engine-settings issue that carries auto:build, ready and small, and keeps a sibling with the same labels', () => {
+  const SHAPED = ['auto:build', 'ready', 'size:low'];
+  const r = pull(withQueue(SMalformed('labels'), [
+    ghRecord(9001, { body: withBody(9001) }),
+    ghRecord(9040, { body: withBody(9040), labels: [...SHAPED, 'engine-settings'] }),
+    ghRecord(9041, { body: withBody(9041), labels: SHAPED }),
+  ]));
+  assert.equal(r.thrown, null);
+  assert.doesNotMatch(r.stderr, /queue-pull:/);
+  assert.deepEqual(r.json('dispatch-eligible-pre-dep.json').map((c) => c.number), [9001, 9041]);
+  assert.deepEqual(r.json('dispatch-eligible.json').map((c) => c.number), [9001, 9041]);
+  assert.deepEqual(groupNumbers(r).flat(), [9001, 9041]);
+  assert.deepEqual(r.json('dispatch-exclusions.json'), [], 'the drop is silent: no exclusion entry names it');
+});
+
 test('#5315 Review Focus: null labels stay silent and write back; object and number labels are excluded; omit keeps the screen but drops the entry; a typed string-labels record is excluded; an all-malformed queue yields empty groups', () => {
   const q = (labels) => withQueue(SMalformed('labels'), [ghRecord(9001, { body: withBody(9001) }), { ...ghRecord(9020, { body: withBody(9020) }), labels }]);
 

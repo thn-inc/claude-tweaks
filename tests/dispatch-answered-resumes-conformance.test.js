@@ -334,7 +334,7 @@ test('resume.md order controls: swapping Step 2/2a or Step 2a/3 goes red; Step 2
 });
 
 const STEP_7_FACTS = [
-  [/when the record still carries `needs:answer` \(`gh issue view \{N\} --json labels`\), remove it with `gh issue edit \{N\} --remove-label needs:answer`/, 'Step 7 removes a remaining needs:answer'],
+  [/when the record still carries `needs:answer` \(`node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/gh-read\.js" issue \{N\} --json labels`\), remove it with `gh issue edit \{N\} --remove-label needs:answer`/, 'Step 7 removes a remaining needs:answer'],
   [/pass `--headless` \(`DISPATCH_HEADLESS=1 `\) only for a sweep-originated resume \(`answered-resumes\.md`\) in a headless firing/, 'resume.md names the sweep exception'],
   [/a typed resume never passes it/, 'a typed resume never passes --headless (resume.md)'],
 ];

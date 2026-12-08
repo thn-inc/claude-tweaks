@@ -25,7 +25,7 @@ const isLand = (e) => e.kind === 'finished' && e.station === 'merge' && e.step =
 // and named. They would fit in validateEvent; they are kept here so the shared validator's verdict on files other
 // readers and the writer already rely on does not change.
 function readEvents(text, { process: proc } = {}) {
-  const out = { events: [], malformed: [], unknown: [], read: 0 };
+  const out = { events: [], words: 0, malformed: [], unknown: [], read: 0 };
   for (const entry of shapes.parseEventLines(text)) {
     out.read += 1;
     if (entry.error !== undefined) {
@@ -40,6 +40,8 @@ function readEvents(text, { process: proc } = {}) {
         out.malformed.push({ line: entry.line, error: 'at is not a date' });
       } else if (checked.ok && entry.event.kind === 'planned' && entry.event.mode !== 'loop' && entry.event.mode !== 'named') {
         out.malformed.push({ line: entry.line, error: `planned mode "${entry.event.mode}" is neither loop nor named` });
+      } else if (checked.ok && entry.event.kind === 'word') {
+        out.words += 1;
       } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
@@ -207,7 +209,7 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && inScope(x))]);
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);

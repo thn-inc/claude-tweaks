@@ -10,7 +10,7 @@ const path = require('path');
 const { spawnSync, spawn } = require('child_process');
 const A = require('../../../plugin/bin/lib/gh-cache/agent-ask');
 const { socketPath, defaultTransport } = require('../../../plugin/bin/lib/gh-cache/agent-transport');
-const { startAgent, tempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgent, tempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { wireFixture } = require('../../helpers/gh-cache');
 
 const wire = wireFixture();
@@ -204,7 +204,7 @@ test('reportDetached does not spawn when the socket file is missing or the gate 
   }
 });
 
-const rt = { skip: SKIP_ROUND_TRIP, timeout: 15000 };
+const rt = { skip: SKIP_ROUND_TRIP || socketDirReason(), timeout: 15000 };
 
 test('child end-to-end: stdin ask -> agent answers readAnswerGoAhead -> one JSON line on stdout', rt, async (t) => {
   const agent = await startAgent({ dir: tempDir(), onAsk: () => ({ ack: true, answer: wire.readAnswerGoAhead }) });

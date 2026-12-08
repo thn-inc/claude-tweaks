@@ -29,4 +29,6 @@ Every branch is computable here from `$ARGUMENTS` and Phase 1's existence check 
 | `ci-source-job-skipped-on-job-output` | `_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source |
 | `draft-skip-behind-job-output` | `_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source |
 
+`draft-skip-with-ci-source` is not reported when the declaration carries top-level `"draftPr": "mark-ready"` (the finding's detail names that key); the remedy is the same section.
+
 **What this step never does.** It never writes, edits or regenerates a workflow or any other file, in any mode, `auto` included. It never reviews the plugin's generated `track-issue-fixes.yml` while it is the current or an earlier generated version (Step 16 classifies it); a hand-modified copy is reviewed like any project workflow. It never reads CI systems other than GitHub Actions, or run history.

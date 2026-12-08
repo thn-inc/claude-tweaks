@@ -63,7 +63,7 @@ not share a log destination:
 
 Immediately after each record's write lands — the `gh issue edit`/`writeRecord` call above, for that record specifically, before moving to the next record in the batch — re-fetch the record fresh (never trust the write call's own response) and assert it landed correctly:
 
-- **`work-backend: github-issues`:** `gh issue view {n} --json labels,body`.
+- **`work-backend: github-issues`:** `node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels,body --fresh`.
 - **`work-backend: local-files`:** `readRecord(path)` (`bin/lib/issues/local-store.js`), re-reading from disk.
 
 <!-- plan-at-specify:start -->

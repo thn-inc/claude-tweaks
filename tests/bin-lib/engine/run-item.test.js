@@ -9,10 +9,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
+const { runItem, grantStep, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
-const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
-const { PUSH_REFUSED_SUFFIX, pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
+const { HOLDS, RAN_RULE } = require(path.join(LIB, 'engine', 'holds'));
+const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
+const { PUSH_REFUSED_SUFFIX, pathScrubber, makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const { cut } = require('./cut-text');
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
@@ -22,9 +23,9 @@ const { go, edit, sig, seq, kinds, secondEngine, SETUP_SCOPE } = require('./run-
 
 // A hold is one question: the held event carries it with the row's rule, it is posted once on the issue with its marker,
 // and the checkpoint names it, its held.text one line.
-function assertAsked(w, reason) {
+function assertAsked(w, reason, rule = HOLDS[reason].rule) {
   const held = w.events().find((e) => e.kind === 'held');
-  assert.ok(held.text.includes(`The rule for this kind of hold: ${HOLDS[reason].rule}`), held.text);
+  assert.ok(held.text.includes(`The rule for this kind of hold: ${rule}`), held.text);
   const marker = `<!-- engine-question widgets#7 q1 ${reason} -->`;
   const posted = w.comments.filter((c) => c.number === 7 && c.body.includes('<!-- engine-question'));
   assert.strictEqual(posted.length, 1);
@@ -487,7 +488,11 @@ test('AC4.2: a third trip back holds the item; tries reset per visit; trips are 
   assert.ok(w.launches[2].input.includes('SKILL TEXT RULES'), 'the document is handed on the trip back');
   assert.deepStrictEqual(seq(w).filter((s) => /sent-back|held/.test(s)), ['sent-back:build.implement#2:convention-not-read', 'sent-back:test.affected#1:tests-failed', 'held:test.affected:third-trip-back']);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
-  const held = assertAsked(w, 'third-trip-back');
+  const held = assertAsked(w, 'third-trip-back', RAN_RULE);
+  // #6809: a third trip from failing tests offers run-again, with the run rule and the Test effect on the event's block
+  assert.strictEqual(held.question.rule, RAN_RULE);
+  assert.deepStrictEqual(held.question.answers[0], { word: 'run-again', usage: '/answer run-again', effect: WORDS['run-again'].test });
+  assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
   assert.ok(held.text.startsWith('Held at Test · widgets #7 · a third trip back to Build would be needed\n'), held.text);
   assert.ok(held.text.includes('Checked by code: the item has made 2 of its 2 trips back (tests-failed would be the next)'), held.text);
   const cp = w.cp();
@@ -523,7 +528,7 @@ test('a third trip back whose question cannot be posted or read waits and leaves
     const again = await go(w);
     assert.deepStrictEqual([again.end, again.reason], ['held', 'third-trip-back'], down);
     assert.ok(!kinds(w).includes('interrupted'), seq(w).join('\n'));
-    assertAsked(w, 'third-trip-back');
+    assertAsked(w, 'third-trip-back', RAN_RULE);
   }
 });
 
@@ -2097,4 +2102,50 @@ test('a same wait whose event a kill kept from the log is said when it is append
   await go(w, { deps: { quietWaits: true } });
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'appended once');
   assert.ok(w.lines.some((l) => l.includes('waiting (setup): ')), w.lines.join(' | '));
+});
+
+// ---- #6812: the grant check before each step counts auto:build only from an admin ----
+
+function stateOf(w) { return makeState({ ctx: w.ctx(), deps: w.deps(), signal: new AbortController().signal }); }
+function grantEvents(w, by, permission) {
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== 'auto:build');
+  w.events_.push(
+    { id: 3, number: 7, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
+    { id: 4, number: 7, event: 'unlabeled', label: { name: 'auto:build' }, actor: { login: by, type: 'User' }, created_at: '2026-12-02T09:00:00Z' },
+  );
+  if (permission !== undefined) w.permissions[by] = permission;
+}
+
+test('AC10.1: a non-admin taking auto:build off ends nothing, and the engine says so once across two steps', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'drive-by', 'read');
+  const s = stateOf(w);
+  assert.strictEqual(grantStep(s, {}), null);
+  assert.strictEqual(grantStep(s, {}), null);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('not counted')), ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'stopped'), []);
+});
+
+test('AC10.2: an admin taking auto:build off ends the item with grant-removed', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'build-admin');
+  const r = grantStep(stateOf(w), {});
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+});
+
+test('AC12.1: a labeler whose permission cannot be read makes the grant check throw GithubError, with nothing written', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'ghost');
+  const writes = w.writes.length;
+  assert.throws(() => grantStep(stateOf(w), {}), (err) => err.name === 'GithubError');
+  assert.strictEqual(w.writes.length, writes);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'stopped'), []);
+});
+
+test('the not-counted line is said once for the process: a second turn (a fresh state) does not say it again', async (t) => {
+  const w = world(t);
+  grantEvents(w, 'serial-remover', 'read');
+  assert.strictEqual(grantStep(stateOf(w), {}), null);
+  assert.strictEqual(grantStep(stateOf(w), {}), null);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('serial-remover')), ['#7  auto:build was taken off by serial-remover, who has no admin rights: not counted']);
 });
