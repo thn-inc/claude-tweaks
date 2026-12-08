@@ -173,18 +173,21 @@ function modelLine(s, text) {
 // Everything the question is made of, read from the item's folder and the checkpoint (never the card on main as it is now:
 // the merged change may itself have edited its guarded list).
 function gather(s, cp, ask) {
-  const events = itemEvents(s.dir, s.slug, s.number);
+  // a read of the mark's inputs that throws fails the mark closed (#6813): the question is still composed, as "needs reading"
+  let unread = false;
+  const readOr = (fn, fallback) => { try { return fn(); } catch { unread = true; return fallback; } };
+  const events = readOr(() => itemEvents(s.dir, s.slug, s.number), []);
   const read = events.filter((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read' && e.readings && typeof e.readings === 'object').pop();
   const said = read ? read.readings : null;
   const isYes = (r) => Boolean(r && r.yes === true);
   const yes = said ? ['instruction', 'sensitive'].filter((k) => isYes(said[k])).map((kind) => ({ kind, why: modelLine(s, said[kind].why) })) : [];
-  const cardText = checkpoint.readCard(s.itemDir);
+  const cardText = readOr(() => checkpoint.readCard(s.itemDir), null);
   let card = null;
   if (cardText !== null) {
     const f = cardFields(cardText);
     card = { did: modelLine(s, f.did), changed: modelLine(s, f.changed), decided: modelLine(s, f.decided) };
   }
-  const doc = findings.readFindings(s.itemDir);
+  const doc = readOr(() => findings.readFindings(s.itemDir), null);
   const all = (doc && doc.findings) || [];
   // every listed inside finding is a note, one whose text cannot be shown included: the mark fails closed on the count
   const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text) ?? NO_TEXT);
@@ -206,7 +209,7 @@ function gather(s, cp, ask) {
   let changedAfterMerge = false;
   if (changeCount > 0 || answeredChange) changedAfterMerge = true;
   else if (!events.some((e) => e.kind === 'planned')) changedAfterMerge = null;
-  const mark = markOfFailClosed({
+  const mark = unread ? { needsReading: true, why: ['not-read'] } : markOfFailClosed({
     // a findings file that could not be read gives null, never 0: the mark fails closed on a note count nobody read
     accepting: true, heldReasons: [], notes: doc === null ? null : notes.length, readings,
     // a checkpoint written before this release has no guardedTouched/screenTouched key: that reads as not recorded

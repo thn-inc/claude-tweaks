@@ -181,6 +181,15 @@ test('AC4.4: a kill inside the move, after the checkpoint with pending is writte
   assert.strictEqual(w.events().length, events);
 });
 
+test('AC4.5: a kill after the event was appended and before pending was cleared counts the answer once', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  await run(w);
+  const ev = decideds(w).filter((e) => e.by === 'clean-accepts')[0];
+  writeCp(w, { pending: ev });
+  assert.strictEqual(usedFor(w), 1);
+});
+
 // ---- the stand-in does not answer ----
 
 test('AC5: with the stand-in off the question is asked as today, and switching it on later never accepts that item', async (t) => {
@@ -206,10 +215,14 @@ test('AC5: with the stand-in off the question is asked as today, and switching i
 test('AC5: an item asked before the stand-in existed (no standIn on its checkpoint) is never accepted by it after switch-on', async (t) => {
   const { w } = await asked(t);
   writeCp(w, { standIn: undefined });
-  useSettings(t);
+  const box = useSettings(t);
+  assert.ok(w.cp().question);
   const comments = w.comments.length;
   await run(w);
+  await run(w);
+  assert.strictEqual(box.reads, 0, 'the decision is never made again');
   assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(standIns(w).length, 0);
   assert.strictEqual(w.cp().verdict, undefined);
   assert.strictEqual(w.cp().standIn, undefined);
 });
@@ -259,7 +272,7 @@ test('AC6.3: a kill after the decision and before the question\'s move: the limi
 
 test('AC7: a mark that cannot be worked out is asked as needs-reading, never accepted (a throw on the first read, a throw on every read, no mark, a non-boolean needsReading)', async (t) => {
   const cases = [
-    ['gather throws on its first call', (tt) => tt.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); }, { times: 1 })],
+    ['gather\'s reads throw on every call', (tt) => tt.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); })],
     ['markOf throws on every call', (tt) => tt.mock.method(questionMod, 'markOf', () => { throw new Error('no'); })],
     ['markOf gives no mark', (tt) => tt.mock.method(questionMod, 'markOf', () => undefined)],
     ['markOf gives a non-boolean needsReading', (tt) => tt.mock.method(questionMod, 'markOf', () => ({ needsReading: 'no', why: [] }))],
@@ -327,7 +340,7 @@ test('AC4: with no comment found and its composition throwing, the pass is a set
   const { w } = await toAccept(t);
   const standIn = { by: 'clean-accepts', answer: true, rule: 1, day: todayOf(w).slice(0, 10), count: 1 };
   writeCp(w, { standIn });
-  t.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); }, { times: 1 });
+  t.mock.method(questionMod, 'block', () => { throw new Error('unreadable'); }, { times: 1 });
   await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask');
   assert.deepStrictEqual(w.cp().standIn, standIn);
   assert.strictEqual(standIns(w).length, 0);
@@ -388,6 +401,7 @@ test('AC16: B, carried out by the half-minute read while A\'s worker runs, is de
   const gate = new Promise((r) => { release = r; });
   const begun = new Promise((r) => { started = r; });
   w.queue.push({ act: async ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// A\n'); started(); await gate; }, card: cardText('done') });
+  // machine-id: without B's claim machine id the engine is not the claim's holder and B's clean-up waits, so B never reaches Accept
   // the engine is this machine: B's claim, made by the first run, is its own
   fs.writeFileSync(path.join(w.dir, 'machine-id'), MACHINE_ID + '\n');
   const c = cliDeps(w, { answerReadMs: 20 });

@@ -38,17 +38,19 @@ function decide({ settings, needsReading, used, rule = RULE }) {
 const dayOf = (at) => { const ms = Date.parse(at); return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : null; };
 
 // A checkpoint's decision to answer whose event is not appended yet: no verdict, or the stand-in's own event still pending.
-const openDecision = (cp) => !cp.verdict || Boolean(cp.pending && cp.pending.by === 'clean-accepts');
+// A pending event already in events.jsonl (a kill after the append, before `pending` was cleared) is counted by the event, as replayPending's append skips it.
+const openDecision = (cp, keys) => !cp.verdict || Boolean(cp.pending && cp.pending.by === 'clean-accepts' && !keys.has(cp.pending.key));
 
 // `checkpoints` and `events` (every item's, in file order), when given, are what the caller read already.
 function usedToday({ dir, slug, number, now, checkpoints = null, events = null }) {
   const day = dayOf(files.isoOf(now));
   const all = events || shapes.parseEventLines(files.readText(path.join(dir, 'events.jsonl')) || '').map((l) => l.event);
   let used = all.filter((e) => e && e.kind === 'decided' && e.by === 'clean-accepts' && e.repo === slug && typeof e.at === 'string' && dayOf(e.at) === day).length;
+  const keys = new Set(all.filter((e) => e && typeof e.key === 'string').map((e) => e.key));
   for (const cp of checkpoints || checkpoint.readItems(dir)) {
     const it = checkpoint.itemOf(cp.item);
     if (!it || it.repo !== slug || it.number === number) continue;
-    if (cp.standIn && cp.standIn.answer === true && cp.standIn.day === day && openDecision(cp)) used += 1;
+    if (cp.standIn && cp.standIn.answer === true && cp.standIn.day === day && openDecision(cp, keys)) used += 1;
   }
   return used;
 }
