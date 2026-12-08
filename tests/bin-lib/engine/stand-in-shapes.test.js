@@ -88,6 +88,11 @@ test('the three new reasons are on STAND_IN_REASONS and each has a text, in the 
   assert.deepStrictEqual(Object.keys(q.STAND_IN_TEXT), [...shapes.STAND_IN_REASONS]);
 });
 
+test('every reason the stand-in decides with (WHY) is on STAND_IN_REASONS', () => {
+  const standIn = require(path.join(LIB, 'stand-in'));
+  for (const why of standIn.WHY) assert.ok(shapes.STAND_IN_REASONS.includes(why), why);
+});
+
 test('standInLine fills every placeholder it is given', () => {
   assert.ok(q.standInLine('over-limit', { repoName: 'r', limit: 20 }).includes('used its 20 answers'));
   const older = q.standInLine('older-rule', { repoName: 'r', handed: 1, runs: 2 });

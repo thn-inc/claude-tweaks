@@ -76,13 +76,20 @@ test('AC2.1: usedToday counts today\'s stand-in events of the repository, and th
     decided({ at: '2026-12-07T23:59:59.000Z' }),
     decided({ repo: 'thn-inc/other' }),
     decided({ by: 'maintainer' }),
-    decided(),
+    decided({ item: 12 }),                                       // item 12's own event: counted through it
     decided({ at: `${TODAY}T00:00:00.000Z` }),
   ]);
   putItem(dir, 11, { standIn: standInKey });                   // decided, no verdict yet: counts
   putItem(dir, 12, { standIn: standInKey, verdict: 'accept' });  // verdict, event written: the event counts
   putItem(dir, 13, { standIn: standInKey });                   // the current item's own: not counted
   assert.strictEqual(standIn.usedToday({ dir, slug: SLUG, number: 13, now: NOW }), 3);
+});
+
+test('AC2.1: an open decision in a checkpoint of another repository is not counted', () => {
+  const dir = world([]);
+  putItem(dir, 11, { standIn: standInKey });
+  putItem(dir, 14, { item: 'thn-inc/other#14', standIn: standInKey }, 'other');
+  assert.strictEqual(standIn.usedToday({ dir, slug: SLUG, number: 99, now: NOW }), 1);
 });
 
 test('AC2.2: a checkpoint with a verdict and a pending event by clean-accepts counts', () => {
