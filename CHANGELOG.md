@@ -80,6 +80,25 @@ Three conventions follow from how this repo works, and all are visible below:
 * bin/hooks.sh: shell-form hook registration adds two… ([#6700](https://github.com/thn-inc/claude-tweaks/issues/6700)) ([0fcda08](https://github.com/thn-inc/claude-tweaks/commit/0fcda08bb84e66876ae980be240a6395cc95b355))
 * Recovery line names the repository for the release hook… ([#6786](https://github.com/thn-inc/claude-tweaks/issues/6786)) ([6383c1d](https://github.com/thn-inc/claude-tweaks/commit/6383c1de0d66bd7c2f46e4ea3d105fe57f0a33f3))
 
+### Highlights
+* Added the deputy, an optional model stand-in that answers "run again" or "change" with a quoted cause on a few kinds of held engine item, within a daily points limit.
+* Measured how Claude Code hooks and the operating system behave for heavy local runs, ahead of a machine-wide lane for them; no user-visible change.
+* Added routing of declared test commands through `ct-test-run` in the plugin's Bash hook, with a logged reason for every test call left as typed.
+* Added a stand-ins measure to the engine report: questions that reach the maintainer per merged item by kind and by who answered, with spend split by cause, over the first 30 merged items after switching Clean accepts on and the 30 before. The engine loop also publishes each reading as a new `measured` event in `events.jsonl`; this is a new event kind, so readers that check event kinds need to accept it.
+* Added the stand-in "Clean accepts", off until switched on: it accepts a merged item for the maintainer when the engine marked the acceptance as needing no reading, within a daily limit, and lists each answer in the engine report.
+* Added a set-aside label that keeps a small item out of the engine's line, an off-by-default switch to take high-priority items first, and a published view of each engine's line for the hub.
+* The engine now keeps an "Engine settings" issue in each repository and reads the maintainer's typed `/set` lines on it, the switches for the coming stand-ins and the order of the line.
+* The engine now always asks the maintainer before merging a change to its own code or its project card, and counts a grant label only from the last change a repository admin made to it.
+* Added a "Run again" answer for engine holds caused by failing tests, red CI or a CI run that never started: the engine runs that step again on the branch brought up to date with main, with no worker and no trip counted.
+* The engine now reads answers every half minute, also while it builds or tests another item, and carries out a merge, an acceptance, a stop or a take-out right away.
+* An engine item now gets one change after its merge, and stays open to Change and Take out for 7 days after it is accepted.
+* Engine questions now say which answers they take and what each does, the usual answer, whether the change needs reading, and why no stand-in answered, both on the issue and in the engine's events.
+* Engines now say, once a minute when they have nothing else to say, which version they run and what they know, so the hub can show each machine's last word.
+* The release skill's recovery line for a still-running release hook names the repository explicitly, so it reads the right repository in a fork layout.
+* Kept a person's captured ideas parked until they run /claude-tweaks:specify on them instead of shaping them automatically; an existing backlog parks its unstaged records once with the command in the One-time step section.
+* Changed the plugin's skill steps to read issues, pull requests and their checks through the plugin's own read commands instead of typed `gh` calls.
+* Run the per-tool-call hooks as node directly instead of through a shell, which cuts a shell process from every tool call and ends the MSYS kernel-token leak on Windows.
+
 ## [6.192.0](https://github.com/thn-inc/claude-tweaks/compare/v6.191.0...v6.192.0) (2026-12-07)
 
 
