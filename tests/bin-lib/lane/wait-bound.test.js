@@ -12,6 +12,12 @@ test('AC7.1: waitBoundMs is min(max(20, 2u), 270 − u) seconds up to 250 s and 
   assert.deepEqual([W.MIN_WAIT_MS, W.FIT_LIMIT_MS, W.FIT_MAX_RUN_MS, W.NO_FIT_WAIT_MS], [20000, 270000, 250000, 240000]);
 });
 
+test('waitBoundMs treats a non-finite usual run time as none yet', () => {
+  assert.equal(W.waitBoundMs(NaN), 20000);
+  assert.equal(W.waitBoundMs(undefined), 20000);
+  assert.equal(W.waitBoundMs(Infinity), 20000);
+});
+
 test('AC8.1: usualRunMs is the nearest-rank 90th percentile of the last 20 runs (the 18th smallest of 20)', () => {
   const twenty = secs([7, 3, 19, 1, 12, 20, 5, 16, 9, 2, 14, 18, 6, 11, 4, 17, 8, 13, 10, 15]);
   assert.equal(W.usualRunMs(twenty), 18000);

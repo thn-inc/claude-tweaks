@@ -10,7 +10,7 @@ const FIT_MAX_RUN_MS = 250000;
 const NO_FIT_WAIT_MS = 240000;
 
 function waitBoundMs(usualRunMs) {
-  if (usualRunMs === null || usualRunMs === undefined || !Number.isFinite(usualRunMs)) return MIN_WAIT_MS;
+  if (!Number.isFinite(usualRunMs)) return MIN_WAIT_MS;
   if (usualRunMs > FIT_MAX_RUN_MS) return NO_FIT_WAIT_MS;
   return Math.min(Math.max(MIN_WAIT_MS, 2 * usualRunMs), FIT_LIMIT_MS - usualRunMs);
 }
