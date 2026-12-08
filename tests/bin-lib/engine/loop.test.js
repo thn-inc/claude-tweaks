@@ -3690,3 +3690,37 @@ test('an entry keeps the entry table\'s key order however its keys came, without
   assert.deepStrictEqual(keysOf({ taken: 'build', counted: [], notCounted: [], merge: false, grantedAt: null, priority: null, number: 1 }),
     ['number', 'priority', 'merge', 'grantedAt', 'counted', 'taken']);
 });
+
+// ---- the stand-ins measure (#6814) ----
+const measureSeed = (w) => {
+  const T = Date.parse('2026-12-01T10:00:00.000Z');
+  const put = (minutes, event) => eventsModule.appendEvent({ dir: w.dir, event: { repo: W.SLUG, ...event }, now: () => new Date(T + minutes * 60000), account: 'a1' });
+  put(0, { item: null, kind: 'decided', station: 'accept', decision: 'set', setting: 'clean-accepts', value: 'on rule 1', by: 'maintainer', settingsIssue: 1, settingsComment: 2 });
+  for (let k = 1; k <= 10; k++) {
+    const lm = 10 + 10 * k;
+    put(lm - 5, { item: 100 + k, kind: 'planned', process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop' });
+    put(lm, { item: 100 + k, kind: 'finished', station: 'merge', step: 'land', try: 1, outcome: 'passed' });
+    put(lm + 2, { item: 100 + k, kind: 'decided', station: 'accept', decision: 'accept', by: 'clean-accepts', rule: 1, count: k, comment: 900 + k, text: 'Accepted for you' });
+  }
+};
+
+test('AC17.1 (engine run): a switched-on repository gets one measured line from one cycle of the loop', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  measureSeed(w);
+  const c = loopCli(w, { onSleep: () => 'stop' });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const got = w.events().filter((e) => e.kind === 'measured');
+  assert.strictEqual(got.length, 1);
+  assert.strictEqual(got[0].reading, 10);
+  assert.strictEqual(got[0].repo, W.SLUG);
+});
+
+test('Reading B (engine run): a throwing measure stops nothing', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  measureSeed(w);
+  const c = loopCli(w, { measuredEventsOf: () => { throw new TypeError('boom'); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2);
+  assert.strictEqual(c.out.filter((l) => l === 'the stand-ins measure could not be worked out: boom\n').length, 1, textOf(c.out));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'measured').length, 0);
+});
