@@ -47,18 +47,20 @@ async function main(deps) {
   if (p.hook_event_name === 'PreToolUse' && deps.env.LANE_PROBE_CLAIM === '1') {
     if (!deps.env.CLAUDE_PID || typeof line.cmd !== 'string') {
       append({ t: Date.now(), ev: 'shell-claim', callId: line.id, shellPid: null, error: deps.env.CLAUDE_PID ? 'no command' : 'no CLAUDE_PID' });
-    } else try {
-      const child = spawn(process.execPath, [
-        path.join(__dirname, 'shell-claim.js'),
-        '--session', String(deps.env.CLAUDE_PID),
-        '--call', String(line.id),
-        '--text', String(line.cmd),
-        '--log', log,
-        '--claim-dir', path.join(path.dirname(log), 'claims'),
-      ], { detached: true, stdio: 'ignore' });
-      child.on('error', () => {});
-      child.unref();
-    } catch (_) { /* swallowed */ }
+    } else {
+      try {
+        const child = spawn(process.execPath, [
+          path.join(__dirname, 'shell-claim.js'),
+          '--session', String(deps.env.CLAUDE_PID),
+          '--call', String(line.id),
+          '--text', String(line.cmd),
+          '--log', log,
+          '--claim-dir', path.join(path.dirname(log), 'claims'),
+        ], { detached: true, stdio: 'ignore' });
+        child.on('error', () => {});
+        child.unref();
+      } catch (_) { /* swallowed */ }
+    }
   }
   if (p.hook_event_name === 'PreToolUse' && typeof line.cmd === 'string' && line.cmd.includes('SLOWMARK')) await new Promise((r) => setTimeout(r, 20000));
   append({ ...line, t: Date.now(), phase: 'end' });

@@ -19,7 +19,11 @@ function idleCoresBetween(prev, cur) {
   return Math.round((idle / 1000) * 1000) / 1000;
 }
 
-const toMs = (v) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Date.parse(v) : NaN);
+function toMs(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim()) return Date.parse(v);
+  return NaN;
+}
 
 const parseLines = (text) => {
   const out = [];
@@ -90,15 +94,18 @@ function run(argv, d = {}) {
         const cur = deps.cpus().map((c) => c.times.idle);
         const idleCores = idleCoresBetween(prev, cur);
         prev = cur;
+        const stop = (code) => {
+          if (typeof timer === 'object' && timer) clearInterval(timer);
+          resolve(code);
+        };
         try {
           deps.appendFile(out, JSON.stringify({ t: now, idleCores }) + '\n');
         } catch (e) {
           deps.stderr(`cannot write ${out}: ${e.message}\n`);
-          if (typeof timer === 'object' && timer) clearInterval(timer);
-          resolve(1);
+          stop(1);
           return;
         }
-        if (now >= end) { if (typeof timer === 'object' && timer) clearInterval(timer); resolve(0); }
+        if (now >= end) stop(0);
       }, 1000);
     });
   }
