@@ -7,6 +7,7 @@
 'use strict';
 const { test, after } = require('node:test');
 const assert = require('node:assert');
+const { readText } = require('./helpers/read-skill');
 const {
   commandWords, shouldRunFull, earlyGate, hasFileRedirection,
 } = require('../plugin/bin/lib/hooks/bash-prefilter');
@@ -1038,7 +1039,7 @@ test('#6630: a failure naming ct-test-run without the not-found text skips witho
 
 test('#6630: the gate never requires bash-prefilter.js; a call without the prefilter\'s words or word reader reads as may-start', () => {
   const gatePath = path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'hooks', 'test-route-gate.js');
-  assert.doesNotMatch(fs.readFileSync(gatePath, 'utf8'), /require\(\s*['"]\.\/bash-prefilter/);
+  assert.doesNotMatch(readText(gatePath), /require\(\s*['"]\.\/bash-prefilter/);
   const { mayStartTest } = require('../plugin/bin/lib/hooks/test-route-gate');
   const input = cached('ls -la');
   const words = [commandWords('ls -la')];
