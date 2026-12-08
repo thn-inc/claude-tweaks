@@ -1348,13 +1348,7 @@ const STEPS = Object.freeze([
 // The checkout a segment runs in: the one every visit's cwd sits in, or null when it is unknown.
 function segmentCheckout(seg, s) {
   if (s.walk.lost || seg.cwdGuessed) return null;
-  let root;
-  for (const visit of seg.visits) {
-    const r = cwdCheckout(visit.effCwd, s);
-    if (r === null || (root !== undefined && r !== root)) return null;
-    root = r;
-  }
-  return root === undefined ? null : root;
+  return visitsCheckout(seg, s);
 }
 
 // The decision for one PreToolUse payload (see the header). `deps.env` is required; `deps.homeDir`

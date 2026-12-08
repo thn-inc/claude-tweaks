@@ -18,7 +18,7 @@ const {
 const BASE = { checks: { tests: { unit: 'npm test' } }, rules: [{ match: '**', suites: ['unit'], static: true }] };
 const DECL = {
   ...BASE,
-  testRuns:{ commands: [{ run: 'npm test' }], files: ['tests/**/*.test.js'], ignore: ['npx vitest --version'] },
+  testRuns: { commands: [{ run: 'npm test' }], files: ['tests/**/*.test.js'], ignore: ['npx vitest --version'] },
 };
 
 // A checkout with a `.git` directory, a `sub/` folder and (unless `decl` is null) a verify declaration

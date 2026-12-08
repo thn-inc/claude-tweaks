@@ -108,15 +108,19 @@ function notFoundFixture() {
   return { tmp, repo, env, file: path.join(tmp, `claude-tweaks-test-route-${NOT_FOUND_SID}.json`) };
 }
 
-function failEvent(fx, error) {
-  const input = JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'ct-test-run -- npm test' }, error, session_id: NOT_FOUND_SID, cwd: fx.repo, is_interrupt: false });
+function failEvent(fx, error, command = 'ct-test-run -- npm test') {
+  const input = JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command }, error, session_id: NOT_FOUND_SID, cwd: fx.repo, is_interrupt: false });
   return runHookCli(['post-tool-use-failure'], { input, cwd: fx.repo, env: fx.env });
+}
+
+function seedRoutingOn(fx) {
+  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
 }
 
 test('AC9.1: command not found for ct-test-run turns routing off and prints the one line', async () => {
   for (const [shell, error] of Object.entries(NOT_FOUND_ERRORS)) {
     const fx = notFoundFixture();
-    fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+    seedRoutingOn(fx);
     const res = await failEvent(fx, error);
     assert.strictEqual(res.code, 0, shell);
     assert.deepStrictEqual(JSON.parse(res.stdout), { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: failure.NOT_FOUND_LINE } }, shell);
@@ -130,7 +134,7 @@ test('AC9.1: command not found for ct-test-run turns routing off and prints the 
 
 test('AC9.2: the next declared test call in that session is left and reported routing-off', async () => {
   const fx = notFoundFixture();
-  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+  seedRoutingOn(fx);
   await failEvent(fx, NOT_FOUND_ERRORS.bash);
   const root = scratchDir('ct-6630-nf-root-', { realpath: true });
   fs.mkdirSync(path.join(root, '.git'));
@@ -147,27 +151,23 @@ test('AC9.2: the next declared test call in that session is left and reported ro
 
 test('a failing command that only quotes the not-found text leaves routing on', async () => {
   const fx = notFoundFixture();
-  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
-  const input = JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'node --test x' }, error: NOT_FOUND_ERRORS.bash, session_id: NOT_FOUND_SID, cwd: fx.repo, is_interrupt: false });
-  const res = await runHookCli(['post-tool-use-failure'], { input, cwd: fx.repo, env: fx.env });
+  seedRoutingOn(fx);
+  const res = await failEvent(fx, NOT_FOUND_ERRORS.bash, 'node --test x');
   assert.strictEqual(res.stdout, '');
   assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'on');
 });
 
 test('#6630: only a ct-test-run at a command position counts, a cd-prefixed routed line included', async () => {
-  const failWith = (fx, command) => runHookCli(['post-tool-use-failure'], {
-    input: JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command }, error: NOT_FOUND_ERRORS.bash, session_id: NOT_FOUND_SID, cwd: fx.repo, is_interrupt: false }),
-    cwd: fx.repo, env: fx.env,
-  });
+  const failWith = (fx, command) => failEvent(fx, NOT_FOUND_ERRORS.bash, command);
   for (const command of ['grep -r ct-test-run x', "echo 'x ct-test-run -- y'"]) {
     const fx = notFoundFixture();
-    fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+    seedRoutingOn(fx);
     const res = await failWith(fx, command);
     assert.strictEqual(res.stdout, '', command);
     assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'on', command);
   }
   const fx = notFoundFixture();
-  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+  seedRoutingOn(fx);
   const res = await failWith(fx, 'cd sub && ct-test-run -- npm test');
   assert.deepStrictEqual(JSON.parse(res.stdout), { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: failure.NOT_FOUND_LINE } });
   assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'off');
@@ -181,7 +181,7 @@ test('a first not-found failure with no session file writes the v: 1 shape', asy
 
 test('an ordinary failure leaves routing on and prints nothing', async () => {
   const fx = notFoundFixture();
-  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+  seedRoutingOn(fx);
   for (const error of ['Exit code 1\nnpm ERR! test failed', 'Exit code 127\nbash: other-tool: command not found']) {
     const res = await failEvent(fx, error);
     assert.strictEqual(res.stdout, '', error);
