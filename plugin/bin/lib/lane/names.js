@@ -53,6 +53,7 @@ function hasBareSubstitution(quoting) {
 // An arithmetic command word: `((…))`, or the C-style loop header `for((…`. The walker splits a
 // header's `;` into segments of their own, so the segments after `for((` up to its `do` are no command.
 const ARITHMETIC_RE = /^(?:for)?\(\(/;
+const BODY_OPENERS = new Set(['do', '{']);
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
 const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
@@ -92,21 +93,24 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     return [{ name: displayName(folder, words), folder, words }];
   }
   const out = [];
-  let inLoopHeader = false;
+  let headerPiecesLeft = 0; // the `;`-split pieces of a `for((…))` header still to skip
   for (const { t, effCwd, quoting } of segments) {
     let kept = dropRedirections(t.map((_, i) => i), quoting);
     let lead = 0;
     while (lead < kept.length && isLeadAssignment(quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
-    if (lead < kept.length) {
-      const first = quoting.raw[kept[lead]];
-      const bare = isBare(quoting.spanKinds[kept[lead]]);
-      if (inLoopHeader && !(bare && first === 'do')) continue;
-      inLoopHeader = false;
-      if (bare && ARITHMETIC_RE.test(first)) { inLoopHeader = first.startsWith('for'); continue; }
+    if (headerPiecesLeft > 0) {
+      // A header holds at most two `;`; its pieces end early at the body's opener (empty pieces are not handed).
+      const opensBody = lead < kept.length && isBareIn(BODY_OPENERS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]]);
+      if (!opensBody) { headerPiecesLeft -= 1; continue; }
+      headerPiecesLeft = 0;
     }
     while (lead < kept.length && isBareIn(OPENER_WORDS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
     kept = kept.slice(lead);
     if (kept.length === 0 || LEAD_DIRECTORY_WORDS.has(t[kept[0]])) continue;
+    if (isBare(quoting.spanKinds[kept[0]]) && ARITHMETIC_RE.test(quoting.raw[kept[0]])) {
+      if (quoting.raw[kept[0]].startsWith('for')) headerPiecesLeft = 2;
+      continue;
+    }
     if (isBareIn(HEADER_WORDS, quoting.raw[kept[0]], quoting.spanKinds[kept[0]])) continue;
     if (kept.every((i) => isBareIn(CLOSER_WORDS, quoting.raw[i], quoting.spanKinds[i]))) continue;
     const isPathPiece = (w, first) => !first && !w.startsWith('-') && (w.includes('/') || w.includes('.'))
