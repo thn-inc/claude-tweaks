@@ -150,15 +150,17 @@ function median(numbers) {
 }
 
 // Every derived field from row.runs, never incrementally.
+const numberedRuns = (row) => row.runs.filter((r) => isPlain(r) && isCount(r.cpuMs));
+
 function recompute(row) {
-  const costs = row.runs.filter((r) => isCount(r.cpuMs)).map((r) => r.cpuMs);
+  const costs = numberedRuns(row).map((r) => r.cpuMs);
   row.usualRunMs = usualRunMs(row.runs);
   row.costMedianMs = costs.length === 0 ? null : Math.round(median(costs));
   row.startsDocker = row.runs.some((r) => isPlain(r) && r.startsDocker === true);
 }
 
 function judge(row, now) {
-  const numbered = row.runs.filter((r) => isCount(r.cpuMs));
+  const numbered = numberedRuns(row);
   const before = row.state;
   if (median(numbered.map((r) => r.cpuMs)) < HEAVY_COST_MS) Object.assign(row, { state: 'not-heavy', reason: 'under-cost' });
   else {
@@ -173,13 +175,13 @@ function judge(row, now) {
 function recordMeasurement(home, key, name, run, { now = Date.now(), waitMs, read } = {}) {
   checkNow(now);
   if (!isPlain(run) || !isCount(run.wallMs)) throw new TypeError('run.wallMs must be a finite non-negative number of milliseconds');
-  const entry = { at: run.at, wallMs: run.wallMs, cpuMs: isCount(run.cpuMs) ? run.cpuMs : null, withRoom: run.withRoom === true, startsDocker: run.startsDocker === true, workers: null, exitCode: null };
+  const entry = { at: Number.isFinite(Date.parse(run.at)) ? run.at : new Date(now).toISOString(), wallMs: run.wallMs, cpuMs: isCount(run.cpuMs) ? run.cpuMs : null, withRoom: run.withRoom === true, startsDocker: run.startsDocker === true, workers: null, exitCode: null };
   return updateTable(home, key, { now, waitMs, read }, (table) => {
     const row = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
     if (!isPlain(row) || row.source === 'declared' || row.source === 'gate') return null;
-    row.runs = [...row.runs, entry].slice(-RECENT);
+    row.runs = [...row.runs.filter(isPlain), entry].slice(-RECENT);
     recompute(row);
-    const numbered = row.runs.filter((r) => isCount(r.cpuMs)).length;
+    const numbered = numberedRuns(row).length;
     if ((row.state === 'measuring' && numbered >= JUDGE_AFTER) || (row.state === 'heavy' && numbered > 0)) judge(row, now);
     return row;
   });

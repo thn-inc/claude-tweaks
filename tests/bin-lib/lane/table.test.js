@@ -324,3 +324,18 @@ test('a NaN, Infinity or negative cpuMs is stored as null and judged as no readi
   }
   assert.throws(() => T.recordMeasurement(home(), KEY, BUILD, run(1000, undefined, true), { now: NOW }), TypeError);
 });
+test('a stored null or primitive run is dropped on the next measurement, on a measuring and on a heavy row', () => {
+  for (const state of ['measuring', 'heavy']) {
+    const h = home();
+    put(h, table({ [BUILD]: row({ state, runs: [null, 5] }) }));
+    const r = T.recordMeasurement(h, KEY, BUILD, run(11300, 8200, true), { now: NOW });
+    assert.deepEqual([r.runs.length, r.usualRunMs, r.costMedianMs], [1, 8200, 11300], state);
+  }
+});
+test('a missing or unparseable run.at is stored as now', () => {
+  for (const at of [undefined, 'not a date']) {
+    const h = home();
+    T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
+    assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true, { at }), { now: NOW + 5 }).runs[0].at, iso(NOW + 5), String(at));
+  }
+});
