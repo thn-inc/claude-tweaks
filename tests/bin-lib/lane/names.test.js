@@ -108,6 +108,25 @@ test('a quoted word holding blanks is always split: an existing path with a spac
   assert.deepEqual(names('pnpm vitest run "src/a.ts src/b.ts"', has('src/a.ts', 'src/b.ts')), ['. · pnpm vitest run <files>']);
 });
 
+test('compound keywords: a loop header and its closer are no command, do runs its body', () => {
+  assert.deepEqual(names('for f in a b; do npm test; done'), ['. · npm test']);
+  assert.deepEqual(names('while pnpm build; do sleep 1; done'), ['. · pnpm build', '. · sleep <n>']);
+});
+test('compound keywords: if and then are dropped, fi is no command', () => {
+  assert.deepEqual(names('if true; then npm test; fi'), ['. · true', '. · npm test']);
+});
+test('compound keywords: a quoted do is a word, not a keyword', () => {
+  assert.deepEqual(names('echo "do" x'), ['. · echo do x']);
+  assert.deepEqual(names('"do" x'), ['. · do x']);
+});
+test('a call of one empty quoted word is no command', () => assert.deepEqual(names('""'), []));
+test('a quoted first word holding blanks keeps its pieces as words', () => {
+  assert.deepEqual(names('"./my script" arg'), ['. · ./my script arg']);
+});
+test('an all-path quoted word merges with a neighbouring plain path word into one <files>', () => {
+  assert.deepEqual(names('vitest run src/a.ts "src/b.ts src/c.ts"', has('src/a.ts', 'src/b.ts', 'src/c.ts')), ['. · vitest run <files>']);
+});
+
 test('names.js loads no plugin/bin module but the walker', () => {
   const NAMES_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/names.js');
   const r = spawnSync(process.execPath, ['-e',

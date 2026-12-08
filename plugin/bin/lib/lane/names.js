@@ -5,7 +5,7 @@
 // every Bash call, so it starts no process and requires only fs, path and the shell walker.
 const fs = require('fs');
 const path = require('path');
-const { forEachShellSegment, dropRedirections } = require('../hooks/git-command');
+const { forEachShellSegment, dropRedirections, COMPOUND_KEYWORDS } = require('../hooks/git-command');
 
 const SEPARATOR = ' \u00b7 ';
 const OUTSIDE = '<outside>';
@@ -16,6 +16,11 @@ const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const DIGITS_RE = /\d+/g;
 const BLANKS_RE = /\s+/;
 const LEAD_DIRECTORY_WORDS = new Set(['cd', 'pushd', 'popd']);
+// Compound-command structure words, built from the walker's own list: a leading opener is dropped,
+// a loop or case header is no command, and a segment of closers alone is no command.
+const HEADER_WORDS = new Set(['for', 'case', 'select']);
+const CLOSER_WORDS = new Set([...COMPOUND_KEYWORDS.filter((w) => ['done', 'fi', 'esac', 'in'].includes(w)), '}', ')']);
+const OPENER_WORDS = new Set([...COMPOUND_KEYWORDS.filter((w) => !CLOSER_WORDS.has(w) && !HEADER_WORDS.has(w)), '!', '{', '(']);
 
 function displayName(folder, words) {
   return folder + SEPARATOR + words.join(' ');
@@ -44,6 +49,9 @@ function hasBareSubstitution(quoting) {
   }
   return false;
 }
+
+const isBare = (kinds) => [...kinds].every((k) => k === 'b');
+const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
 function isLeadAssignment(raw, kinds) {
   const m = ASSIGNMENT_RE.exec(raw);
@@ -85,8 +93,11 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     let kept = dropRedirections(t.map((_, i) => i), quoting);
     let lead = 0;
     while (lead < kept.length && isLeadAssignment(quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
+    while (lead < kept.length && isBareIn(OPENER_WORDS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
     kept = kept.slice(lead);
     if (kept.length === 0 || LEAD_DIRECTORY_WORDS.has(t[kept[0]])) continue;
+    if (isBareIn(HEADER_WORDS, quoting.raw[kept[0]], quoting.spanKinds[kept[0]])) continue;
+    if (kept.every((i) => isBareIn(CLOSER_WORDS, quoting.raw[i], quoting.spanKinds[i]))) continue;
     const isPathPiece = (w, first) => !first && !w.startsWith('-') && (w.includes('/') || w.includes('.'))
       && effCwd !== null && exists(pathImpl.resolve(effCwd, w));
     const words = [];
@@ -100,6 +111,7 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
       if (one === FILES && words[words.length - 1] === FILES) continue;
       words.push(one);
     }
+    if (words.length === 0) continue;
     const final = words.map(numbered);
     const folder = folderOf(effCwd, worktreeRoot, pathImpl);
     out.push({ name: displayName(folder, final), folder, words: final });

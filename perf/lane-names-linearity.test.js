@@ -3,11 +3,15 @@
 // Run with: npm run test:perf
 //
 // commandsOf (plugin/bin/lib/lane/names.js) names every command of a Bash call in the hook before
-// the call runs, on text no caller bounds. The walker it reads was probed linear on these shapes
-// (2026-12-08: 20000 segments 83 ms, a 200000-digit word 63 ms, 20000 unclosed $( 41 ms, 20000
-// path words 31 ms); no super-linear shape was found in names.js's own work. Each test asserts the
-// verdict as well as the time, so a fix that changes the answer is caught. Lives outside tests/
-// because a wall-clock assertion flakes under sibling-suite load.
+// the call runs, on text no caller bounds. No super-linear shape was found; each shape below with
+// this file's measured time (one run under tools/run-tests.js, 2026-12-08):
+//   'npm test; ' x 20000 (20000 segments)                     149 ms
+//   'echo ' + one 200000-digit word                             76 ms
+//   'echo ' + '$(a ' x 20000 (unclosed substitutions)           96 ms
+//   'pnpm vitest run ' + 20000 existing path words             108 ms
+//   'bash -c "' + 'a/b ' x 50000 + '"' (pieces of one word)     40 ms
+// Each test asserts the verdict as well as the time, so a fix that changes the answer is caught.
+// Lives outside tests/ because a wall-clock assertion flakes under sibling-suite load.
 'use strict';
 
 const { test } = require('node:test');
