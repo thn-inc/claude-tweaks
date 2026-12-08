@@ -56,7 +56,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of thirteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of fourteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -73,6 +73,7 @@ The closed set of thirteen kinds. A line of `events.jsonl` is one JSON object wi
 | `paused` | `by`, `text` |
 | `resumed` | `by`, `text` |
 | `word` | `version`, `knows` |
+| `line` | `orderBy`, `line`, `waiting`, `setAside`, `larger` |
 
 A `word` event is the engine's own word: it says which engine version runs and what that engine knows, and is not a move.
 
@@ -112,7 +113,7 @@ Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kin
 
 A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
 
-Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, `conventions-too-long`, `claimed`, `not-small`, `not-ready`, `not-granted`
+Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, `conventions-too-long`, `claimed`, `not-small`, `not-ready`, `not-granted`, `set-aside`
 
 Waiting reasons: `tokens`, `no-allowance`, `questions`, `setup`
 
@@ -137,6 +138,36 @@ Stand-in reasons: `needs-reading`, `off`, `not-handed-over`
 A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before. A `held` event may carry a `question` block, optional, holding only the engine's own words: `rule` is the rule text the hold was raised with; `answers` lists the answers the question takes, in the engine's order, each as `word`, `usage` and `effect`, equal to the comment's `/answer` lines (an `effect` printed over two lines is one line here, the newline made a space); `usual` is `null` or `accept`, `accept` only on an `accept` hold that needs no reading, and `usualWhy` is then `null` and otherwise `null` or the engine's words for there being no usual answer; `needsReading` says whether the change needs a reading, and `why` lists its Mark reasons, empty exactly when `needsReading` is `false`; `markText` is the engine's one line for the mark; `standIn` is one of Stand-in reasons, why no stand-in answered, and `standInText` the engine's words for it, which a reader that meets a `standIn` code it does not know draws instead; `noteMax` is the longest note an answer may carry, counted in UTF-16 code units (JavaScript's `note.length`), so a reader counts a note the same way before it sends one. Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note. A `waiting` event may carry `cause`, one of Waiting causes, and `agent`, one of Waiting agent; `agent` is allowed only beside `cause`, and a `waiting` event with neither validates as before.
 
 A `decided` event with `decision` `set` says the engine took a line of the Engine settings issue. It is about a repository (`item` is null) and `by` is `maintainer`. It carries four optional fields: `setting`, one of Setting names; `value`, a string holding the line's words after the setting name (`on rule 1`, `off`, `20`, `0.10`; for a setting an edit voided, the words of its default); `settingsIssue`, the issue's number; and `settingsComment`, an integer, the id of the comment in force. A decided event without these fields validates as before.
+
+## The line event
+
+A `line` event is the engine's line for one repository: the items it will take, in the order it takes them, and those it holds back. It is about a repository, so `repo` is set and `item` is null; a `line` event with a null `repo` or a non-null `item` fails. It is written once after each start and again whenever the line changes (a label, a title or a setting); a pass that reads nothing new writes none, and a pass whose read fails keeps the last one standing (#6816).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `orderBy` | string, `grant` or `priority` | `grant`: the oldest grant first, merge grants before build grants. `priority`: the `priority-first` setting is on |
+| `line` | array of entries | The candidates of this repository, in the order the picker walks them |
+| `waiting` | array of entries | Small, ready, single, unclaimed issues with no counted build grant and no counted `set-aside`, by issue number |
+| `setAside` | array of entries | Small, ready, single issues whose counted `set-aside` is on, granted or not, by issue number. An issue claimed by a session or another engine is left out |
+| `larger` | integer, not negative | Open single `ready` issues labelled `size:medium` or `size:high` |
+| `wouldBe` | array of integers, optional | Only with `orderBy` `grant`: the repository's candidates sorted with priority on |
+| `moved` | integer, optional, not negative | Only with `wouldBe`: the number of positions where `wouldBe` and `line` differ |
+| `note` | string, optional | The loop's note when the repository's card is missing, invalid or off; the lists are then empty and `larger` is 0 |
+| `capped` | boolean, optional | `true` when the list stopped at its limit with more `ready` issues on GitHub |
+| `unread` | array of integers, optional | Small, single `ready` issues whose label states could not be read this pass |
+
+An entry of `line`, `waiting` or `setAside`, every field checked:
+
+| Field | Type |
+|---|---|
+| `number` | integer |
+| `title` | string, cut to 100 characters |
+| `priority` | `high`, `medium`, `low` or `null` (the counted priority; `null` when none counts) |
+| `merge` | boolean (counted `auto:merge` on) |
+| `grantedAt` | string or `null` (when `merge`, the counted put-on time of `auto:merge`, else of `auto:build`) |
+| `counted` | array of `{label, on, at, by}`: `label` and `at` strings, `on` a boolean, `by` a string or `null`; the counted change of each label the engine goes by that has one |
+| `notCounted` | optional array of the same shape: the changes listed after the counted one |
+| `taken` | optional string, only on a `setAside` entry: the station of this engine's checkpoint for the item |
 
 ## The Engine settings issue
 
@@ -269,7 +300,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of thirteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word` that checks `kind` rejects a `word` event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
+- The event kinds are a closed set of fourteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word` or `line` that checks `kind` rejects a `word` or `line` event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

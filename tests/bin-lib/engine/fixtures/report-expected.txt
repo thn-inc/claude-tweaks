@@ -14,7 +14,7 @@ items the loop took since its first on 2026-12-09 · 1 of 20 · day 1 of 28
 guards · read these with the bar; none of them is in the median
   total spend ÷ merged items                  —        every worker and try, held and stopped items included
   questions asked of you per merged item      —        every hold and every acceptance question
-  refused at admit                            1 of 2 small, ready, granted: not small 1
+  refused at admit                            2 of 3 small, ready, granted: not small 1 · set aside 1
   the loop's time                             working 2% · waiting for you 0% · waiting for tokens 50% · paused 0% · nothing to take 48%
   dearest item · dearest single step          0.052 (#7001, 1 trip back) · 0.033
   worker starts per merged item               —
@@ -31,5 +31,5 @@ small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
 credential waits: not measured, the loop took no item under the hub's identity
 
-events read 18 · malformed 0 · of an unknown kind 0
+events read 20 · malformed 0 · of an unknown kind 0
 points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub

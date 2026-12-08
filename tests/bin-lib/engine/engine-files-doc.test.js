@@ -68,6 +68,11 @@ function lineNames(text, heading, prefix) {
   return ticked(line.slice(prefix.length));
 }
 
+const COUNT_WORDS = {
+  9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen',
+  17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty',
+};
+
 function assertDocMatchesCode(text) {
   const kindRows = tableRows(text, 'Event kinds');
   const kinds = kindRows.map((r) => strip(r[0]));
@@ -134,7 +139,6 @@ function assertDocMatchesCode(text) {
     section(text, 'Versions and change').join('\n').includes('a `finished` event for a step the process data does not know passes'),
     'the document states the unknown-step rule',
   );
-  const COUNT_WORDS = { 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen' };
   assert.ok(
     section(text, 'Versions and change').join('\n').includes(`closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`),
     `the document states the closed set is ${S.EVENT_KINDS.length} kinds (${COUNT_WORDS[S.EVENT_KINDS.length]})`,
@@ -218,7 +222,7 @@ test('the pin goes red when a kind or field drifts', () => {
       .map((l) => (l.startsWith('| `question` |') ? l.replace(', `noteMax`', '') : l)).join('\n'),
     'effect removed from the question answer row': text.split('\n')
       .map((l) => (l.startsWith('| `question answer` |') ? l.replace(', `effect`', '') : l)).join('\n'),
-    'the kind count changed': text.replace('are a closed set of thirteen kinds', 'are a closed set of nine kinds'),
+    'the kind count changed': text.replace(`are a closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`, 'are a closed set of nine kinds'),
     'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),
