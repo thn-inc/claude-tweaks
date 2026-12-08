@@ -315,7 +315,9 @@ function finish(s, verdict) {
 // An accept opens the window instead of ending the item: one move records `verdict` and `afterAccept` (until, offers),
 // then only the working copy is removed, the checkpoint stays. `lastAnswer` is past everything this read saw, so a later
 // window pass reads nothing from before the acceptance. `newest` is the newest comment id of the read.
-function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pick = {} }) {
+// `patch` is a caller's own checkpoint keys, laid under the move's (it never overrides them); `event` replaces the usual decided
+// event as the base the window's `openUntil`/`openTo` are added to (the stand-in's, which has no question to read an answer from).
+function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pick = {}, patch = {}, event = null }) {
   // either verdict leaves no pull request of its own open: the folder holds its only record
   closeRevert(s, cp);
   if (verdict === 'accept') {
@@ -330,13 +332,13 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pi
   if (verdict === 'accept') {
     const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
-    const past = Math.max(cp.lastAnswer || 0, cp.question.id, lastAnswer || 0, newest || 0);
-    mv(s, { question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past }, { ...decidedEvent(ASK, verdict, pick), openUntil: until, openTo: offers });
+    const past = Math.max(cp.lastAnswer || 0, cp.question ? cp.question.id : 0, lastAnswer || 0, newest || 0);
+    mv(s, { ...patch, question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past || null }, { ...(event || decidedEvent(ASK, verdict, pick)), openUntil: until, openTo: offers });
     workspace.removeCopy(s.itemDir);
     sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
     return acceptedEnd();
   }
-  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict, pick));
+  mv(s, { ...patch, question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, event || decidedEvent(ASK, verdict, pick));
   return finish(s, verdict);
 }
 
@@ -597,5 +599,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };
