@@ -3335,6 +3335,13 @@ test('a settings read that throws turns the order switch off and keeps the backl
   assert.deepStrictEqual([r.lines.get(A).priorityFirst, r.items.map((i) => i.number)], [false, [1, 2, 3, 4]]);
 });
 
+test('a settings read that throws something other than a GithubError is not swallowed', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  assert.throws(() => loop.listCandidates({ github, dir, settingsOf: () => { throw new TypeError('not a GitHub fault'); } }), TypeError);
+});
+
 test('AC12: a set-aside issue this engine holds a checkpoint for carries taken even when it has no bot:in-progress label', (t) => {
   const A = ORDER_A;
   const dir = engineDir(t, [A]);

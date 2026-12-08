@@ -238,6 +238,7 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
     if (!r.note) {
       try { priorityFirst = settingsOf(repo) === true; } catch (err) {
         if (refused(err)) continue;
+        if (!(err instanceof claim.GithubError)) throw err; // a bug is not a failed read
         priorityFirst = false;
       }
     }
