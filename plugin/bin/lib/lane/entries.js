@@ -53,6 +53,8 @@ function readEntries(dir, { isPidAlive = suiteSlot.isPidAlive } = {}) {
   return rows;
 }
 
+// Only the entry's owner calls this, and only while its entry is live: an update racing another
+// process's takeForRemoval would recreate the file.
 function updateEntry(file, patch) {
   const current = JSON.parse(fs.readFileSync(file, 'utf8'));
   const next = { ...current, ...patch, v: current.v, id: current.id };
@@ -60,17 +62,19 @@ function updateEntry(file, patch) {
   return next;
 }
 
-function takeForRemoval(file) {
+function takeForRemoval(file, deps = {}) {
+  const { readFileSync = fs.readFileSync, renameSync = fs.renameSync, unlinkSync = fs.unlinkSync } = deps;
   const mine = `${file}.removing-${process.pid}`;
   try {
-    renameWithRetry(file, mine);
+    renameWithRetry(file, mine, { rename: renameSync });
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
     throw err;
   }
   let entry = null;
-  try { entry = JSON.parse(fs.readFileSync(mine, 'utf8')); } catch { /* winner of an unreadable file: still removes it */ }
-  try { fs.unlinkSync(mine); } catch { /* ENOENT ignored */ }
+  // An unparseable file was never a valid entry, so the winner removes it and no closing line is owed.
+  try { entry = JSON.parse(readFileSync(mine, 'utf8')); } catch { /* removed below, returns null */ }
+  try { unlinkSync(mine); } catch { /* ENOENT ignored */ }
   return entry;
 }
 

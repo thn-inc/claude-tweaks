@@ -136,3 +136,19 @@ test('AC12.1: takeForRemoval from 8 child processes at once hands the entry to e
   assert.equal(outs.filter((o) => o === null).length, 7);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test("AC12.3: a competing taker inside the winner's read gets null", () => {
+  const dir = scratchDir('ct-ent-');
+  const e = mk();
+  const p = E.writeEntry(dir, e);
+  let inner;
+  let calls = 0;
+  const readFileSync = (...a) => {
+    if (++calls === 1) inner = E.takeForRemoval(p);
+    return fs.readFileSync(...a);
+  };
+  const outer = E.takeForRemoval(p, { readFileSync });
+  assert.equal(inner, null);
+  assert.deepEqual(outer, e);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
