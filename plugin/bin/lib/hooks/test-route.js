@@ -1005,7 +1005,8 @@ function shellRun(text, commands) {
 
 // The first declared `run` a command substitution (`$( … )` or a backtick pair) in the typed line starts,
 // read as a shell line (shellRun), else null. Single-quoted and `$'…'` text and anything past the first
-// heredoc opener (`<<`) are not read; inside double quotes a `'` is literal and a substitution still counts. The shared walk reads a substitution as part of its word, so a declared
+// heredoc opener (`<<`) are not read; inside double quotes a `'` is literal and a substitution still counts.
+// A `#` at a word start outside quotes (as plainAt reads it) starts a comment, skipped to its line's end. The shared walk reads a substitution as part of its word, so a declared
 // command there is never routed: this only finds it, so the route step can log it. Linear: each
 // substitution is skipped whole once read.
 function substitutionRun(text, commands) {
@@ -1028,6 +1029,9 @@ function substitutionRun(text, commands) {
       const j = text.indexOf("'", i + 1);
       if (j < 0) return null;
       i = j + 1;
+    } else if (!doubleQuoted && c === '#' && (i === 0 || COMMENT_START.has(text[i - 1]))) {
+      const nl = text.indexOf('\n', i);
+      i = nl < 0 ? end : nl;
     } else if (c === '$' && text[i + 1] === '(') {
       const close = substitutionEnd(text, i);
       inner = text.slice(i + 2, close < 0 ? end : close - 1);

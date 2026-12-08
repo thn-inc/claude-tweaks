@@ -117,13 +117,16 @@ test('#6630: a declared command inside a substitution is left with rewrite-unver
   // A `'` inside double quotes is literal and `$'…'` is one span, so neither hides a later substitution
   // (bash 3.2, bash 5 and zsh run npm for each of these three rows too).
   for (const typed of ['X=$(npm test)', 'echo `npm test`', 'echo "$(npm test)"', 'echo "`npm test`"', 'npm test a; X=$(npm test b)',
-    'echo "it\'s" ; X=$(npm test)', 'echo "it\'s $(npm test)"', "echo $'a' ; X=$(npm test)"]) {
+    'echo "it\'s" ; X=$(npm test)', 'echo "it\'s $(npm test)"', "echo $'a' ; X=$(npm test)",
+    // A `#` comment is skipped to its line's end, so its apostrophe opens no quote; a `#` inside a word is no
+    // comment (bash 3.2, bash 5 and zsh run npm for both rows).
+    "echo x # it's\nX=$(npm test)", 'echo a#b ; X=$(npm test)']) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed);
     assert.equal(r.reason, 'rewrite-unverified', typed);
     assert.equal(r.spelling, 'npm test', typed);
   }
-  for (const typed of ["echo '$(npm test)'", 'X=$(ct-test-run -- npm test)', 'echo $(echo npm test)']) {
+  for (const typed of ["echo '$(npm test)'", 'X=$(ct-test-run -- npm test)', 'echo $(echo npm test)', 'echo x # $(npm test)']) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed);
     assert.equal(r.reason, undefined, typed);
