@@ -5,6 +5,7 @@ files:
   - plugin/bin/lib/engine/issues.js
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/check.js
+  - plugin/bin/lib/engine/report.js
   - plugin/bin/lib/dispatch/queue-pull.js
   - tests/bin-lib/engine/settings.test.js
 ---
@@ -23,6 +24,7 @@ files:
 - **Action:** open the Engine settings issue. With none open, the loop creates the label and files the issue on its next cycle.
 - **Should feel:** self-explanatory. The body lists the eight lines the engine takes for the five settings, with their defaults, and says how a line counts.
 - **Should understand:**
+  - Each rule a stand-in runs is printed as a paragraph, for example `Rule 1 of "Clean accepts": it accepts when review left no note, …`; `/set clean-accepts on rule 1` hands over exactly that rule (journey `let-the-stand-in-accept-a-clean-item-6813`).
   - Defaults: clean-accepts off, its limit 20 a day, the deputy off, its points 0.10 a day, "Take priority first" off.
   - The body ends in a marker `<!-- engine-settings {version} -->`. A newer engine rewrites the body. An older engine leaves it alone.
   - When two open issues carry the label, the one with the lower number counts. The loop prints a line naming both numbers.
@@ -39,8 +41,10 @@ files:
   - Only the first line counts. A comment whose first line does not start with `/set` is not a setting.
   - The newest line for a setting wins. A line for one setting leaves the others as they were.
   - Only an admin's line counts. A line from someone else or from a bot changes nothing, either way.
+  - `/set priority-first on` changes the order the loop takes a repository's items in: `priority:high` before medium (and no priority) before `priority:low`, then today's order. `off` puts today's order back. The next `line` event in `events.jsonl` says `orderBy: priority` (or `grant`), and `engine report` names the day; see `set-an-item-aside-and-take-priority-first-6816.md`.
 - **Red flags:**
   - A setting taken from a non-admin's or a bot's line.
+  - `/set priority-first on` taken but the next `line` event still saying `orderBy: grant`.
   - A line for one setting changing another.
 
 ### 3. Read the reply to a line that was not taken
@@ -72,3 +76,5 @@ files:
 ## Origin
 
 - Created during the build of #6811 (run `2026-12-07T160942-spec-6811`).
+- Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says each rule a stand-in runs is printed as `Rule {n} of {stand-in}: …`.
+- Updated during the build of #6816 (run `2026-12-08T064654-spec-6816`): step 2 says `priority-first` now changes the order the loop takes items in, and where to see it. `files:` adds `plugin/bin/lib/engine/report.js`.

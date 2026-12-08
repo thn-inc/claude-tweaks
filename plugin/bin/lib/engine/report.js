@@ -11,6 +11,7 @@ const lock = require('./lock');
 const paths = require('./paths');
 const period = require('./period');
 const identity = require('./identity');
+const measureLib = require('./measure');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -42,11 +43,11 @@ function readEvents(text, { process: proc } = {}) {
         out.malformed.push({ line: entry.line, error: `planned mode "${entry.event.mode}" is neither loop nor named` });
       } else if (checked.ok && entry.event.kind === 'word') {
         out.words += 1;
-      } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
+      } else if (checked.ok) out.events.push({ ...entry.event, fileLine: entry.line }); // the file line under its own key: a `line` event's own `line` array stays
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
   }
-  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.line - b.line));
+  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.fileLine - b.fileLine));
   return out;
 }
 
@@ -56,7 +57,8 @@ function itemFacts(events, { since = null } = {}) {
   const items = new Map();
   let now = null;
   for (const e of events) {
-    if (now === null || Date.parse(e.at) > Date.parse(now)) now = e.at;
+    // a `measured` event is the engine's own publication, written after the fact: it never moves the period's now
+    if (e.kind !== 'measured' && (now === null || Date.parse(e.at) > Date.parse(now))) now = e.at;
     if (e.item === null || e.item === undefined) continue;
     const key = `${e.repo}#${e.item}`;
     if (!items.has(key)) {
@@ -192,7 +194,8 @@ const countBy = (list) => {
 //  - working: a `started` event, ended by the same item's next finished, interrupted, sent-back, held or stopped;
 //  - waiting for you: a `held` event, ended by the same item's next decided or stopped;
 //  - waiting for tokens: a `waiting` event for tokens or allowance, ended by the next event that is not a `waiting`
-//    one in its scope (the item's, the repository's when it names no item, any when it names no repository).
+//    one in its scope (the item's, the repository's when it names no item, any when it names no repository); a `line`
+//    event is skipped as well, so a repository's line never ends the wait, and so is a `measured` event.
 function timeSplit(events, start, now) {
   const empty = { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null };
   if (start === null || now === null || now <= start) return empty;
@@ -209,7 +212,7 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && x.kind !== 'measured' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);
@@ -342,6 +345,16 @@ function verdictFigures(facts, verdicts, comparison) {
   return out;
 }
 
+// The decided events the maintainer did not give (the stand-in's answers), from the last 7 days up to `nowMs`, newest first.
+const STAND_IN_DAYS = 7;
+const STAND_IN_TITLES = { 'clean-accepts': 'Clean accepts' };
+function standInAnswers(events, nowMs) {
+  if (nowMs === null || nowMs === undefined) return [];
+  return events
+    .filter((e) => e.kind === 'decided' && e.by !== 'maintainer' && Date.parse(e.at) > nowMs - STAND_IN_DAYS * DAY_MS && Date.parse(e.at) <= nowMs)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
 function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, valueOf, workerEvents, totalOf }, proc, verdictOf) {
   const workers = shapes.workerSteps(proc);
   const loopEvents = loop.flatMap((f) => f.events);
@@ -407,7 +420,8 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   let answered = 0;
   let withoutChange = 0;
   for (const f of loop) {
-    const decisions = f.events.filter((e) => e.kind === 'decided');
+    // the stand-in's answer is not the maintainer's: it counts as neither an answered item nor an acceptance without a change
+    const decisions = f.events.filter((e) => e.kind === 'decided' && e.by === 'maintainer');
     const atAccept = decisions.filter((e) => e.station === 'accept');
     if (!atAccept.length) continue;
     answered += 1;
@@ -431,6 +445,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
     firstTurn,
     fixedLoad: proc.fit ? proc.fit.fixedLoad ?? null : null,
     accepted: { withoutChange, answered, waiting: loop.filter((f) => f.waitingAccept).length },
+    standIn: standInAnswers(facts.events, nowMs),
     gap: { held: loop.filter((f) => f.events.some((e) => e.kind === 'held' && e.reason === 'gap')).length, of: loop.length },
   };
 }
@@ -455,13 +470,28 @@ function laneFigures({ facts, period, inWindow, totalOf }) {
   return { named, engineMerged, engineLoopMerged };
 }
 
+// -> [{ repo, switchOn, result }], one per slug of `repos`, sorted by slug; `switchOn` and `result` are null when the
+// repository's Clean accepts was never switched on. The readings are measure.js's; this only hands it the report's own
+// weighing, `isLand` and `timeSplit`.
+function standsFigures({ facts, weighed, now, repos }) {
+  return [...repos].sort().map((repo) => {
+    const switchOn = measureLib.switchOnOf(facts.events, repo);
+    const result = switchOn ? measureLib.readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) : null;
+    return { repo, switchOn, result };
+  });
+}
+
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
 // `baseline` are readInputs' tagged results. No text in it but the notices.
-function figures({ facts, weighed, weights, baseline: base, process: proc, verdicts = null, comparison = null }) {
+function figures({ facts, weighed, weights, baseline: base, process: proc, verdicts = null, comparison = null, now }) {
   const input = decode({ facts, weighed, weights, baseline: base });
   const { measure, verdictOf } = measureFigures(input);
   const guards = { ...guardFigures(input, proc, verdictOf), ...verdictFigures(facts, verdicts, comparison) };
-  return { header: headerFigures(input), measure, guards, ...laneFigures(input) };
+  // one measure block per repository the period's events name; with no period yet, none
+  const repos = input.period ? [...new Set(facts.events.filter((e) => e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
+    .map((e) => e.repo))] : [];
+  const stands = standsFigures({ facts, weighed, now, repos });
+  return { header: headerFigures(input), measure, guards, stands, ...laneFigures(input) };
 }
 
 // ---- the render ----
@@ -502,7 +532,29 @@ function credentialMeasure({ events, facts, chosenAt }) {
   return out;
 }
 
-function render({ figures: fig, readResult, unweighted = [], lanes, credential = { reachable: 0, unreachable: 0, taken: 0 } }) {
+// Per repository, one row for each `line` event whose orderBy differs from the one before it; the order before a
+// repository's first line event is `grant`, so a first `grant` is no change. `events` is in time order.
+function orderChanges(events) {
+  const previous = new Map();
+  const rows = [];
+  for (const e of events) {
+    if (e.kind !== 'line') continue;
+    if (e.orderBy !== (previous.get(e.repo) || 'grant')) rows.push({ repo: e.repo, orderBy: e.orderBy, date: e.at.slice(0, 10) });
+    previous.set(e.repo, e.orderBy);
+  }
+  return rows;
+}
+
+// 5 s, 3 min 5 s, 2 h 4 min
+function duration(t) {
+  if (t === null || t === undefined) return DASH;
+  const s = Math.round(t / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+function render({ figures: fig, readResult, unweighted = [], lanes, credential = { reachable: 0, unreachable: 0, taken: 0 }, machine = null }) {
   const { header, measure, guards, named } = fig;
   const inputs = readResult.inputs || {};
   const tokensOnly = measure.unit === 'tokens';
@@ -595,18 +647,104 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   }
   out.push('');
 
+  out.push('answered for you · last 7 days');
+  const answers = guards.standIn;
+  if (!answers.length) out.push('  "Clean accepts": none');
+  const titleOf = (by) => (Object.hasOwn(STAND_IN_TITLES, by) ? STAND_IN_TITLES[by] : safe(String(by), 40));
+  const groups = [...new Set(answers.map((a) => JSON.stringify([a.by, a.rule])))].map((k) => JSON.parse(k))
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : b[1] - a[1]));
+  for (const [by, rule] of groups) {
+    const mine = answers.filter((a) => a.by === by && a.rule === rule);
+    out.push(`  "${titleOf(by)}", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
+    for (const a of mine) {
+      out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  accept · answer ${a.count} of the day`);
+    }
+  }
+  out.push('');
+
+  const stands = fig.stands || [];
+  const shortName = (s) => String(s.repo).split('/').pop();
+  for (const stand of stands) {
+    const full = stands.some((o) => o !== stand && shortName(o) === shortName(stand));
+    standLines({ stand, out, value, count, safe, machine, tokens: tokensOnly, full });
+  }
+
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
   if (credential.taken === 0) out.push("credential waits: not measured, the loop took no item under the hub's identity");
   else out.push(`credential waits with the hub reachable: ${credential.reachable} (with the hub unreachable: ${credential.unreachable}; items the loop took under the hub's identity: ${credential.taken})`);
   out.push('');
 
+  for (const c of orderChanges(readResult.events)) {
+    out.push(`${safe(c.repo, 60)}: the line takes ${c.orderBy === 'priority' ? 'priority first' : 'the oldest grant first again'} since ${c.date}`);
+  }
   out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
   for (const m of readResult.malformed) out.push(`  line ${m.line}: ${files.collapse(m.error, 160)}`);
   for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${safe(u.kind, 60)} is not one the report knows`);
   for (const k of unweighted) out.push(`  no weight for ${safe(k)}`);
   out.push("points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub");
   return `${out.join('\n')}\n`;
+}
+
+// One repository's stand-ins measure block (#6814), its lines pushed on `out`, then a blank line. Every text read from
+// an event goes through `safe`; numbers go through the render's own `count` (questions) and `value` (spend).
+function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
+  const { repo, switchOn, result } = stand;
+  const name = safe(full ? String(repo) : String(repo).split('/').pop(), 60);
+  if (!switchOn) {
+    out.push(`stand-ins measure · ${name}: Clean accepts was never switched on here`);
+    out.push('');
+    return;
+  }
+  const changes = switchOn.changes.map((c) => {
+    const date = String(c.at).slice(0, 10);
+    return c.value === 'off' ? ` · off on ${date}` : ` · ${safe(c.value, 40)} on ${date}`;
+  }).join('');
+  const heading = `stand-ins measure · ${name}`;
+  const rule = switchOn.rule === null ? '' : `, rule ${switchOn.rule}`;
+  out.push(`${heading} · Clean accepts on since ${String(switchOn.at).slice(0, 10)}${rule}${changes}`);
+  const latest = result.readings[result.readings.length - 1];
+  if (!latest) out.push(`  no reading yet: ${result.merged} of ${measureLib.READING_SIZES[0]} merged items since it was switched on`);
+  const kinds = (questions, merged) => measureLib.kindsLargestFirst(questions).map((k) => [measureLib.KIND_LABEL[k], count(questions[k] / merged)]);
+  for (const r of result.readings) {
+    let fin = 'final';
+    if (!r.final) fin = r.finalOn ? `not final until ${r.finalOn}` : `not final: ${r.notAccepted} not accepted yet`;
+    out.push(cols(`  reaching you per merged item, at ${r.reading} items`, count(r.perItem), fin));
+    for (const [label, v] of kinds(r.questions, r.merged)) out.push(row(`    ${label}`, v));
+  }
+  const b = result.before;
+  const inline = kinds(b.questions, b.merged).map(([label, v]) => `${label} ${v}`).join(' · ');
+  out.push(cols(`  the ${b.merged} merged items before`, count(b.perItem), b.merged === 0 ? 'none' : inline));
+  if (latest) {
+    const by = Object.keys(latest.answers).filter((k) => !Object.hasOwn(measureLib.ANSWER_BY, k)).sort()
+      .map((k) => [safe(String(k), 40), latest.answers[k]]);
+    const parts = [...Object.entries(measureLib.ANSWER_BY).map(([k, title]) => [title, latest.answers[k] || 0]), ...by]
+      .map(([title, n]) => `${title} ${count(n / latest.merged)}`);
+    out.push(row('  answers per merged item, by who', parts.join(' · ')));
+    out.push(row('  stand-in answers overruled', `${latest.overruled} of ${latest.answers['clean-accepts'] || 0}`));
+    const m = result.marked;
+    out.push(row('  acceptances asked since marking began', `${m.asked} · needs no reading ${m.marked}, you accepted ${m.acceptedClean} with nothing changed · needs reading ${m.notMarked}`));
+    const e = result.answerToEffect;
+    out.push(row('  time from an answer to its effect', `median ${duration(e.medianMs)} · most ${duration(e.mostMs)} · ${plural(e.count, 'answer', 'answers')}`));
+    out.push(row("  the loop's time waiting for you", `${pct(latest.waitingForYou)} · before ${pct(b.waitingForYou)} · machine-wide`));
+  }
+  for (const r of result.readings) {
+    const before = value(r.before.perMerged);
+    let bound = `before ${before} · bound ${value(r.bound)}`;
+    if (r.bound === null) bound = `before ${before} · bound ${DASH}`;
+    else if (r.overBound) bound = `over the bound ${value(r.bound)}: before ${before}`;
+    out.push(cols(`  spend per merged item, at ${r.reading} items`, value(r.perMerged), bound));
+    for (const c of measureLib.CAUSES) out.push(row(`    ${measureLib.CAUSE_LABEL[c]}`, value(r.spend[c] / r.merged)));
+  }
+  const days = result.perDay;
+  const avg = (key) => (days.length ? days.reduce((s, x) => s + x[key], 0) / days.length : null);
+  out.push(row('  spend per day, last 7 days', `${value(avg('spend'))} ${tokens ? 'tokens' : 'points'} a day · ${count(avg('merged'))} merged items a day`));
+  if (tokens) out.push('  spend in tokens: no weights file');
+  if (result.pending >= 1) out.push(`  not counted yet: ${plural(result.pending, 'merged item', 'merged items')} not asked the Accept question yet`);
+  if (result.leftOut >= 1) {
+    out.push(`  left out: ${result.leftOut} items this machine took with an engine that does not read stand-ins ${machine ? `(machine ${safe(machine.slice(0, 4), 8)}…)` : '(machine id not recorded)'}`);
+  }
+  out.push('');
 }
 
 // A repository as `owner/name`: the slug comes from events.jsonl and goes into an API path, so a `..` or any other
@@ -675,7 +813,8 @@ async function runReport(args, deps) {
   const facts = itemFacts(readResult.events, { since: inputs.period.ok ? period.sinceOf(inputs.period.ok) : null });
   const weightsOk = inputs.weights.ok || null;
   const weighed = weigh(readResult.events, weightsOk);
-  const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc, verdicts: inputs.verdicts, comparison: inputs.comparison });
+  const now = typeof deps.now === 'function' ? deps.now : () => new Date();
+  const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc, verdicts: inputs.verdicts, comparison: inputs.comparison, now: now() });
   let lanes = { v6: null };
   if (facts.period && facts.now !== null) {
     const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
@@ -696,8 +835,26 @@ async function runReport(args, deps) {
     }
   }
   const credential = credentialMeasure({ events: readResult.events, facts, chosenAt: identity.read(dir).chosenAt });
-  deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes, credential }));
+  deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes, credential, machine: lock.readMachineId(dir) }));
   return 0;
 }
 
-module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+// -> the `measured` event bodies to publish: one per reached reading of every repository Clean accepts was ever switched on
+// in (not only the period's), by repository then reading; [] when there are none. Reads the engine's folder, never GitHub,
+// and writes nothing. `now` is the clock the readings' finality is judged by.
+function measuredEventsOf(dir, { now } = {}) {
+  const inputs = readInputs(dir);
+  const read = readEvents(inputs.eventsText, { process: shapes.loadProcess() });
+  const facts = itemFacts(read.events);
+  const weighed = weigh(read.events, inputs.weights.ok || null);
+  const repos = [...new Set(read.events.filter((e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'clean-accepts'
+    && typeof e.repo === 'string').map((e) => e.repo))];
+  const bodies = [];
+  for (const { repo, switchOn, result } of standsFigures({ facts, weighed, now, repos })) {
+    if (!result) continue;
+    for (const reading of result.readings) bodies.push(measureLib.measuredEvent(repo, result, reading, switchOn));
+  }
+  return bodies;
+}
+
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

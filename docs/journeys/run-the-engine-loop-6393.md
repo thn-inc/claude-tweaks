@@ -11,6 +11,8 @@ files:
   - plugin/bin/lib/engine/word.js
   - plugin/bin/lib/engine/settings.js
   - plugin/bin/lib/engine/admin-labels.js
+  - plugin/bin/lib/engine/admit.js
+  - plugin/bin/lib/engine/shapes.js
   - tests/bin-lib/engine/loop.test.js
 ---
 
@@ -40,11 +42,11 @@ files:
 ### 2. Let it take items by itself
 - **URL:** the lines `#{N}  admitted · claimed · branch item/{N}-{run}` and the `planned` events in `events.jsonl`
 - **Action:** grant items (`auto:build`, and `auto:merge` for those that may merge) and wait. When nothing is admissible the loop polls every 30 seconds.
-- **Should feel:** orderly. Items granted to merge go first, oldest counted grant first, then items granted only to build; ties go by issue number; the order is one order across repositories.
+- **Should feel:** orderly. Items granted to merge go first, oldest counted grant first, then items granted only to build; ties go by issue number; the order is one order across repositories. A repository with priority first on puts its `priority:high` items ahead of that.
 - **Should understand:**
   - Each cycle, before its turn, the loop keeps each repository's Engine settings issue: it opens the issue, rewrites the body when its own engine is newer, replies once to each `/set` line it did not take, and publishes each line it took as a `decided` event. A repository with a note (card off, missing or invalid, or a backlog that could not be read) gets no upkeep that cycle; see `change-an-engine-setting-with-a-set-line-6811.md`.
   - One item at a time per repository; different repositories take turns in the same loop.
-  - A grant counts only as the last change an account with admin rights made to the label, on or off (#6812). The loop lists the repository's open `size:low` issues and reads each label's history: an item whose `auto:build` only a non-admin put on is not taken, and one whose admin grant a non-admin took off is still taken, its grant time the admin's put-on. An issue whose label history cannot be read on a pass is not taken on that pass and is read again on the next; the loop prints `{owner/name}: could not read who granted #N; it is not taken this pass` once, not every 30 seconds.
+  - A grant counts only as the last change an account with admin rights made to the label, on or off (#6812). The loop lists the repository's open `size:low` issues that carry `ready` and reads each label's history: an item whose `auto:build` only a non-admin put on is not taken, and one whose admin grant a non-admin took off is still taken, its grant time the admin's put-on. An issue whose label history cannot be read on a pass is not taken on that pass and is read again on the next; the loop prints `{owner/name}: could not read who granted #N; it is not taken this pass` once, not every 30 seconds.
   - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.
   - A candidate admit refuses (blocked, claimed, body too long) sits out 30 minutes, then longer each time it is refused again (up to a day), so it neither starves its repository nor prints its line every poll.
   - An item the engine already holds sits out the same way when its step ends in a wait the loop does not stay up for (a fault of the setup) or a fault that does not pause the engine: it is not run again, nor a worker launched for it, every 30 seconds. A held item with an open question is still read for its answers every cycle.
@@ -53,8 +55,12 @@ files:
   - A card switched off prints `switched off in {owner/name}: nothing new is taken` once; the items the engine holds there still have their answers carried out.
   - A worker that cannot log in (its account is signed out) uses no try: the item waits on that account with `waiting (setup): the worker could not log in on account {account}: ...`, and the loop prints `not admitting new items: a worker could not log in on account {account}; that item is tried again, at most every 30 minutes` once and admits nothing new, in any repository, while that wait stands. The item is tried again on the next cycle, then a minute later, two, and so on up to every 30 minutes, without its waiting line printed again. Once the account is signed in again (`claude`, then `/login`), the next try resumes the item at the try it was on, with no `/answer`, and the loop admits again. A named hand-over (`engine once #N`) is still taken during the wait.
   - When the measured period ends, the loop asks the old merge check once between turns (see `answer-the-end-of-the-engine-period-6395.md`). Its wait for the allowance prints `the old merge check waits for the allowance: it runs when there is room` once per wait. With `cc-router` on the engine's `PATH`, it waits for an account instead, printing `the old merge check waits for an account: {text}` once per change of text (see `run-the-engine-across-accounts-with-cc-router-6556.md`). Neither wait counts as an attempt. A failed attempt prints its reason with `attempt {k} of 3`, and after the third this engine process does not ask it again.
+  - An item an admin put `set-aside` on is not taken (`admit` refuses it with reason `set-aside`); once the engine holds an item the label has no effect. With `/set priority-first on` in a repository, `priority:high` items go first there, then medium and no priority, then low, each by the order above (#6816); see `set-an-item-aside-and-take-priority-first-6816.md`.
+  - Each repository's `line` event in `events.jsonl` (items in line, waiting for a grant, set aside, count of larger ready items) is written when it changes, not every poll.
+  - At most once every 10 minutes the loop works out the stand-ins measure and writes each repository's reading at 10, 20 or 30 merged items as a `measured` event when it changed since the last write; a new start writes every reading once more. A fault in working it out or writing it prints one line (`the stand-ins measure could not be worked out: …`, `a stand-ins reading could not be written: …`) once, and the loop keeps taking items; see `read-whether-the-stand-ins-cut-your-questions-6814.md`.
 - **Red flags:**
-  - A build-only item taken before a merge-granted one, or a newer grant before an older one.
+  - A build-only item taken before a merge-granted one, or a newer grant before an older one, while priority first is off.
+  - A `line` event written on every pass of an unchanged backlog.
   - An item taken on a grant a non-admin, a bot or a deleted account put on.
   - Two items of one repository worked at once.
   - The same `waiting`, `held` or `refused` line printed every 30 seconds.
@@ -121,3 +127,5 @@ files:
 - Updated during the build of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says the loop counts a grant only as an admin's last change to the label and lists by size, so a non-admin's take-off does not drop an item. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.
 - Updated during the build of #6807 (run `2026-12-07T150709-spec-6807`): step 5 says the loop writes a `word` event (version and what it knows) at its first pass and at most once a minute when quiet, and `engine once` writes none. `files:` adds `plugin/bin/lib/engine/word.js`.
 - Updated during the build of #6811 (run `2026-12-07T160942-spec-6811`): step 2 says the loop keeps each repository's Engine settings issue once per cycle. `files:` adds `plugin/bin/lib/engine/settings.js`.
+- Updated during the build of #6816 (run `2026-12-08T064654-spec-6816`): step 2 says the loop lists `ready` issues, skips an item an admin set aside, takes `priority:high` first where priority first is on, and writes a `line` event per repository when its line changes. `files:` adds `plugin/bin/lib/engine/admit.js` and `plugin/bin/lib/engine/shapes.js`.
+- Updated at wrap-up of #6814 (run `2026-12-08T124653-spec-6814`): step 2 says the loop writes each repository's stand-ins reading as a `measured` event at most once every 10 minutes, only when it changed, and prints a fault in it once without stopping.

@@ -12,6 +12,7 @@ const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
+const settings = require(path.join(LIB, 'engine', 'settings'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { runWith, cardText } = require('./engine-world');
@@ -1343,6 +1344,8 @@ test('AC6.3: the block\'s answers are the comment\'s /answer lines, effect for e
 
 test('AC7.3 AC8.3: a checkpoint from before screenTouched is marked yes: no usual answer, needs reading is why', async (t) => {
   const { w } = await toAccept(t);
+  // the stand-in is on, so the reason the question came to him is the mark's (with it off, "off" comes first)
+  t.mock.method(settings, 'readSettings', () => ({ ok: true, issue: 7, values: { 'clean-accepts': { on: true, rule: 1 }, 'clean-accepts-limit': 20 }, from: {} }));
   writeCp(w, { screenTouched: undefined });
   await run(w);
   const body = questions(w)[0].body;

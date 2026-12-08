@@ -401,6 +401,23 @@ The checks it owes:
   builders the same record had just collapsed. A project skill is prose in the same repo and goes
   stale the same way.
 
+## A hot-path split for a module the prefilter requires
+
+When `bash-prefilter.js` (or any code on every Bash call's path) requires a large decision module
+only to ask a cheap question, split the cheap half into a leaf (#6630, commit 1820972870:
+`test-route.js`'s session store and prefilter gate moved to `test-route-session.js` and
+`test-route-gate.js`):
+
+- **No back-require.** The leaf never requires `bash-prefilter.js`. The prefilter passes in what
+  the leaf needs (its already-scanned words), so the two modules no longer require each other
+  lazily.
+- **Re-export from the original.** The heavy module keeps exporting every moved name, so its other
+  callers and tests are unchanged.
+- **Pin the load, not only the behavior.** A child-process test reads `require.cache` after a
+  skip-path call and asserts the leaf is loaded and the heavy module is not
+  (`tests/hooks-bash-prefilter.test.js`, "a pre-tool-use call that starts no test loads the gate,
+  never test-route.js"). A mutation restoring the heavy require must turn it red.
+
 ## Update `docs/plugin-structure.md`
 
 The `plugin/bin/lib/{family}/` line there is the single module-family entry (for #2805, the

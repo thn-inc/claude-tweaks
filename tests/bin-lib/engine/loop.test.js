@@ -259,7 +259,7 @@ test('AC1.1: a repository whose card says engine: off gives no candidate and one
   assert.deepStrictEqual([...notes.entries()], [[B, `switched off in ${B}: nothing new is taken`]]);
   assert.strictEqual(f.listedFor(B).length, 0, 'its issues are not listed');
   assert.strictEqual(f.listedFor(A).length, 1);
-  assert.ok(f.listedFor(A)[0].some((a) => a.includes('labels:["size:low"]')), 'the list asks for size:low issues only');
+  assert.ok(f.listedFor(A)[0].some((a) => a.includes('labels:["ready"]')), 'the list asks for ready issues only');
 });
 
 test('a card that is missing, invalid, or a list call that fails skips that repository with a note; the other repository still gives candidates', (t) => {
@@ -379,6 +379,25 @@ test('AC13.5: an issue in a failed batch, or with a full window and no counted c
     full: { [A]: [5, 6, 7] },
   });
   assert.deepStrictEqual(keys(loop.listCandidates({ github: f.github, dir }).items), [`${A}#6 merge ${at('09:30')}`], 'a full window with a counted change of each label is listed; #7 has a counted auto:merge and a full auto:build window with no counted change, so it is not');
+});
+
+test('an unread issue this engine holds stays in the line event\'s unread list but is not named in the printed line', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const labelled = Array.from({ length: 60 }, (_, i) => iss(i + 1, i + 1 === 55 ? [...SHAPED, claimModule.IN_PROGRESS_LABEL] : SHAPED));
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: labelled }, failHistoryCalls: [2] });
+  const r = loop.listCandidates({ github: failed.github, dir, checkpointOf: (item) => (item === `${A}#55` ? { item, last: null } : null) });
+  assert.deepStrictEqual([...r.unread.entries()], [[A, `${A}: could not read who granted #51, #52, #53, #54, #56, #57, #58, #59, #60; they are not taken this pass`]]);
+  assert.ok(r.lines.get(A).facts.unread.includes(55), 'the event keeps it');
+});
+
+test('an unread issue this engine holds without the claim label is not named in the printed line either', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) }, failHistoryCalls: [2] });
+  const r = loop.listCandidates({ github: failed.github, dir, checkpointOf: (item) => (item === `${A}#55` ? { item, last: null } : null) });
+  assert.deepStrictEqual([...r.unread.entries()], [[A, `${A}: could not read who granted #51, #52, #53, #54, #56, #57, #58, #59, #60; they are not taken this pass`]]);
+  assert.ok(r.lines.get(A).facts.unread.includes(55), 'the event keeps it');
 });
 
 test('AC13.5: the issues of a failed grant-history batch are named once in a line, not every pass, and are not listed', async (t) => {
@@ -786,7 +805,7 @@ test('AC4.1: the loop touches the liveness file every 30 seconds', async (t) => 
   w.tick(30000);
   c.every[0].fn();
   assert.strictEqual(mtime(w.dir), W.START + 30000);
-  assert.deepStrictEqual(w.events().filter((e) => e.kind !== 'word'), [], 'a touch writes no event');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind !== 'word' && e.kind !== 'line'), [], 'a touch writes no event');
   assert.strictEqual(w.events().filter((e) => e.kind === 'word').length, 1, 'one word: the clock stands still');
 });
 
@@ -1418,6 +1437,16 @@ test('AC1.1 AC1.2: under an admin fixed token the loop takes nothing in the repo
   assert.strictEqual(waits[0].text, loop.adminWaitText(W.SLUG));
   assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${loop.adminWaitText(W.SLUG)}\n`).length, 1, textOf(c.out));
   assert.strictEqual(permReads(w), 1);
+});
+
+test('AC16: a repository the admin gate refuses makes no Engine settings list call in the pass (runLoop hands the gate to listPass)', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const listed = (label) => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes(`labels:["${label}"]`))).length;
+  // mutation: drop `may: gateMay` from runLoop's listPass call -> one settings list per cycle here
+  assert.deepStrictEqual([listed('ready'), listed('engine-settings')], [2, 0], textOf(c.out));
 });
 
 test('AC2.1 AC2.2: under a write token the loop takes items as before and reads the permission once', async (t) => {
@@ -2890,6 +2919,20 @@ test('AC12.1: the loop runs upkeep once per cycle for each repository mayTake al
   assert.strictEqual(w.upkeepCalls[0].dir, w.dir);
 });
 
+test('one pass with the real upkeep reads the settings issue\'s comments once per repository, and applies what it read', async (t) => {
+  const w = upkeepWorld(t);
+  w.issues.set(50, W.goodIssue({ number: 50, title: 'Engine settings', body: 'text', labels: ['engine-settings'] }));
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 50, id: 1, login: 'boss', type: 'User', body: '/set priority-first on' });
+  const commentReads = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a) === `repos/${W.SLUG}/issues/50/comments`) && !x.args.includes('--method')).length;
+  const reads = [];
+  await linePasses(w, 2, () => reads.push(commentReads()));
+  reads.push(commentReads());
+  assert.deepStrictEqual(reads, [1, 2], 'one read of the comments in each pass, not two');
+  assert.deepStrictEqual(linesOf(w).map((e) => e.orderBy), ['priority'], 'the switch read from them is applied');
+  assert.ok(w.events().some((e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'priority-first'), 'the upkeep judged the same comments and published the line');
+});
+
 test('AC12.1: a repository mayTake refuses gets no upkeep, and engine once makes none', async (t) => {
   const refused = upkeepWorld(t, { granted: false });
   refused.permissions['engine-bot'] = 'admin';
@@ -3057,4 +3100,629 @@ test('AC10.1: an event the engine wrote itself counts', async (t) => {
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(c.state.slept.length, 3);
   assert.strictEqual(wordsOf(w).length, 1, 'the pass at 65 s writes no word: the turn\'s own event, 10 s old, explains the silence');
+});
+
+// ---- the ready list, six label states, set aside, the order switch and the cap (#6816) ----
+
+const row = (name, hhmm, extra = {}) => ({ at: at(hhmm), name, ...extra });
+const numbersOf = (entries) => entries.map((e) => e.number);
+const noGate = { pass: () => new Set(), refused: () => false };
+// one pick per cycle, a new picker each cycle, until nothing is left: the keys in the order they were handed out
+function handedOut(items) {
+  const handed = [];
+  for (;;) {
+    const picker = loop.makePicker({ items, cooldown: new Map(), waited: new Set(), now: () => new Date(0) });
+    const got = picker.pick((key) => !handed.includes(key));
+    if (!got) return handed;
+    handed.push(keyOf(got));
+  }
+}
+const keyOf = (i) => `${i.repo}#${i.number}`;
+// the fixture of the order tests: A holds #1 granted to merge with priority:low (the oldest grant), #2 build-only priority:high,
+// #3 build-only with no priority, #4 build-only priority:medium
+const ORDER_A = 'acme/widgets';
+const orderIssues = [
+  iss(1, [...SHAPED, 'auto:merge', 'priority:low']), iss(2, [...SHAPED, 'priority:high']), iss(3, SHAPED), iss(4, [...SHAPED, 'priority:medium']),
+];
+const orderHistory = {
+  1: [row('auto:build', '06:00'), row('priority:low', '06:30'), row('auto:merge', '07:00')],
+  2: [row('auto:build', '08:00'), row('priority:high', '08:10')],
+  3: [row('auto:build', '08:30')],
+  4: [row('auto:build', '09:00'), row('priority:medium', '09:10')],
+};
+
+test('AC6.2: a full window with an admin\'s set-aside inside it sets the issue aside; a full window with no change of set-aside or priority leaves it in line at rank medium; an unreadable permission on its set-aside change makes it unread', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, SHAPED), iss(2, SHAPED), iss(3, SHAPED)] },
+    // a full window needs a counted auto:merge change too (an unseen grant label is unread): put on, taken off
+    history: { [A]: {
+      1: [row('auto:build', '08:00'), row('auto:merge', '08:10'), row('auto:merge', '08:20', { event: 'unlabeled' }), row('set-aside', '09:00')],
+      2: [row('auto:merge', '08:10'), row('auto:merge', '08:20', { event: 'unlabeled' })],
+      3: [row('auto:build', '08:00'), row('auto:merge', '08:10'), row('auto:merge', '08:20', { event: 'unlabeled' }), row('set-aside', '09:00', { by: 'ghost' })],
+    } },
+    full: { [A]: [1, 2, 3] },
+  });
+  const r = loop.listCandidates({ github, dir });
+  const { facts } = r.lines.get(A);
+  assert.deepStrictEqual([numbersOf(facts.setAside), numbersOf(facts.candidates), facts.unread], [[1], [2], [3]]);
+  assert.strictEqual(facts.candidates[0].priority, null, 'no change of a priority in a full window reads as no priority');
+  assert.deepStrictEqual(keys(r.items), [`${A}#2 ${at('00:00')}`]);
+  assert.deepStrictEqual([...r.unread.keys()], [A]);
+});
+
+test('AC1.1: priority-first false, or a readSettings that fails, gives the order of orderCandidates without options', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [...orderIssues, iss(99, ['engine-settings'])] }, history: { [A]: orderHistory } });
+  const plain = loop.listCandidates({ github: f.github, dir, settingsOf: () => false });
+  assert.deepStrictEqual(plain.items.map((i) => i.number), [1, 2, 3, 4], 'merge grant first, then the oldest grant');
+  assert.deepStrictEqual(plain.items, loop.orderCandidates(plain.items));
+  // the settings issue exists and its comments cannot be read: ok:false, so the switch is off
+  const base = f.github.api;
+  f.github.api = (args, call) => (/issues\/99\/comments/.test(String(args[0])) ? { stdout: '', failure: 'network-failure', status: null, error: 'boom' } : base(args, call));
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: noGate });
+  assert.deepStrictEqual(pass.list.items, plain.items);
+  assert.strictEqual(pass.list.lines.get(A).priorityFirst, false);
+});
+
+test('AC2.1-AC2.3: priority-first true hands out priority:high first in A, then no priority and priority:medium by today\'s order, then priority:low', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  const r = loop.listCandidates({ github, dir, settingsOf: () => true });
+  assert.deepStrictEqual(handedOut(r.items), [`${A}#2`, `${A}#3`, `${A}#4`, `${A}#1`]);
+  assert.strictEqual(r.lines.get(A).priorityFirst, true);
+});
+
+test('AC3.1-AC3.3: A on and B off: B keeps today\'s order among itself, every item of B sorts as medium, and one pick cycle hands out at most one item per repository', (t) => {
+  const A = ORDER_A;
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD, [B]: CARD },
+    issues: { [A]: orderIssues.slice(0, 2), [B]: [iss(11, [...SHAPED, 'priority:high']), iss(12, [...SHAPED, 'auto:merge', 'priority:low'])] },
+    history: { [A]: orderHistory, [B]: { 11: [row('auto:build', '05:00'), row('priority:high', '05:10')], 12: [row('auto:build', '06:00'), row('priority:low', '06:10'), row('auto:merge', '07:00')] } },
+  });
+  const r = loop.listCandidates({ github, dir, settingsOf: (repo) => repo === A });
+  assert.deepStrictEqual(r.items.map(keyOf), [`${A}#2`, `${B}#12`, `${B}#11`, `${A}#1`], 'B#12 (merge) stays before B#11 although B#11 says high; A#1 (low) comes last');
+  const picker = loop.makePicker({ items: r.items, cooldown: new Map(), waited: new Set(), now: () => new Date(0) });
+  assert.deepStrictEqual([picker.pick(() => true), picker.pick(() => true), picker.pick(() => true)].map((x) => x && keyOf(x)), [`${A}#2`, `${B}#12`, null]);
+});
+
+test('AC4.1-AC4.3: priority comes from the counted states: the highest counted one wins, a label only a non-admin put on or no row at all does not count', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, [...SHAPED, 'priority:high']), iss(2, SHAPED), iss(3, SHAPED)] },
+    history: { [A]: {
+      1: [row('auto:build', '08:00')], // the label list says high, no admin ever put it on
+      2: [row('auto:build', '08:00'), row('priority:low', '08:10'), row('priority:medium', '08:20'), row('priority:high', '08:30'), row('priority:low', '08:40', { event: 'unlabeled' })],
+      3: [row('auto:build', '07:00'), row('priority:high', '08:10', { by: 'drive-by' })],
+    } },
+    permissions: { maintainer: 'admin', 'drive-by': 'write' },
+  });
+  const r = loop.listCandidates({ github, dir, settingsOf: () => true });
+  const byNumber = Object.fromEntries(r.lines.get(A).facts.candidates.map((e) => [e.number, e]));
+  assert.deepStrictEqual([byNumber[1].priority, byNumber[2].priority, byNumber[3].priority], [null, 'high', null]);
+  assert.deepStrictEqual(byNumber[3].notCounted, [{ label: 'priority:high', on: true, at: at('08:10'), by: 'drive-by' }]);
+  assert.deepStrictEqual(r.items.map((i) => i.number), [2, 3, 1], 'only #2 moves; #3 (oldest grant) and #1 keep today\'s order');
+});
+
+test('AC5.1-AC5.4: set aside follows the counted state of set-aside', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, [...SHAPED, 'set-aside']), iss(2, SHAPED), iss(3, [...SHAPED, 'set-aside']), iss(4, SHAPED), iss(5, ['ready', 'size:low', 'set-aside'])] },
+    history: { [A]: {
+      1: [row('auto:build', '08:00'), row('set-aside', '09:00')],
+      2: [row('auto:build', '08:00'), row('set-aside', '09:00'), row('set-aside', '10:00', { event: 'unlabeled', by: 'drive-by' })],
+      3: [row('auto:build', '08:00'), row('set-aside', '09:00', { by: 'drive-by' })],
+      5: [row('set-aside', '09:00')],
+    } },
+    permissions: { maintainer: 'admin', 'drive-by': 'read' },
+  });
+  const r = loop.listCandidates({ github, dir });
+  const { facts } = r.lines.get(A);
+  assert.deepStrictEqual(numbersOf(facts.setAside), [1, 2, 5], 'an admin put it on: set aside, granted or not; a non-admin\'s removal does not undo it');
+  assert.deepStrictEqual(numbersOf(facts.candidates), [3, 4], 'in number order; only a non-admin put it on, or no admin changed it: in line');
+  assert.deepStrictEqual(facts.waiting, []);
+  assert.deepStrictEqual(r.items.map((i) => i.number), [4, 3], '#4 has the older grant (no row: put on at 00:00)');
+  assert.deepStrictEqual(handedOut(r.items), [`${A}#4`, `${A}#3`]);
+  assert.deepStrictEqual(facts.setAside[1].notCounted, [{ label: 'set-aside', on: false, at: at('10:00'), by: 'drive-by' }]);
+  assert.strictEqual(facts.setAside[0].notCounted, undefined, 'no uncounted change: no notCounted');
+  assert.deepStrictEqual(facts.setAside[0].counted, [{ label: 'auto:build', on: true, at: at('08:00'), by: 'maintainer' }, { label: 'set-aside', on: true, at: at('09:00'), by: 'maintainer' }]);
+});
+
+test('an admin\'s set-aside that an admin took off again puts the item back in line, not in setAside', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, SHAPED), iss(2, [...SHAPED, 'set-aside'])] },
+    history: { [A]: {
+      1: [row('auto:build', '08:00'), row('set-aside', '09:00'), row('set-aside', '10:00', { event: 'unlabeled' })],
+      2: [row('auto:build', '08:00'), row('set-aside', '09:00')],
+    } },
+    permissions: { maintainer: 'admin' },
+  });
+  const { facts } = loop.listCandidates({ github, dir }).lines.get(A);
+  assert.deepStrictEqual([numbersOf(facts.candidates), numbersOf(facts.setAside)], [[1], [2]], 'the admin\'s own removal undoes it');
+});
+
+test('AC6.1-AC6.2: an issue in a failed grant-history batch, or whose set-aside labeler cannot be read, is no candidate, in no list, and unread', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) }, failHistoryCalls: [2] });
+  const { facts } = loop.listCandidates({ github: failed.github, dir }).lines.get(A);
+  assert.deepStrictEqual(facts.unread, Array.from({ length: 10 }, (_, i) => 51 + i));
+  assert.strictEqual(facts.candidates.length, 50);
+  assert.deepStrictEqual([facts.waiting, facts.setAside], [[], []]);
+  const ghost = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(1, SHAPED), iss(2, SHAPED)] }, history: { [A]: { 2: [row('auto:build', '08:00'), row('set-aside', '09:00', { by: 'ghost' })] } } });
+  const g2 = loop.listCandidates({ github: ghost.github, dir }).lines.get(A).facts;
+  assert.deepStrictEqual([g2.unread, numbersOf(g2.candidates), g2.setAside], [[2], [1], []]);
+});
+
+test('AC10.2a: an item with a counted auto:merge and no counted auto:build is in waiting, not in line', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(1, ['ready', 'size:low', 'auto:merge']), iss(2, SHAPED)] }, history: { [A]: { 1: [row('auto:merge', '09:00')] } } });
+  const r = loop.listCandidates({ github, dir });
+  const { facts } = r.lines.get(A);
+  assert.deepStrictEqual([numbersOf(facts.waiting), numbersOf(facts.candidates), r.items.map((i) => i.number)], [[1], [2], [2]]);
+  assert.deepStrictEqual([facts.waiting[0].merge, facts.waiting[0].grantedAt, facts.waiting[0].title], [true, at('09:00'), 'Thing 1']);
+});
+
+test('AC10.5a: larger counts the single ready size:medium and size:high issues, and no others', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [
+    iss(1, ['ready', 'size:medium']), iss(2, ['ready', 'size:high', 'bot:in-progress']), iss(3, SHAPED), iss(4, ['ready', 'size:medium'], { parent: 40 }), iss(5, ['ready', 'size:medium'], { subIssues: 2 }), iss(6, ['ready', 'size:medium', 'engine-settings']), iss(7, ['size:medium']),
+  ] } });
+  assert.strictEqual(loop.listCandidates({ github, dir }).lines.get(A).facts.larger, 2);
+});
+
+test('AC10.4a: an issue carrying bot:in-progress reaches setAside with taken when this engine holds its checkpoint, and is left out when it does not', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const claimedAside = [...SHAPED, 'bot:in-progress', 'set-aside'];
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(7, claimedAside), iss(8, claimedAside), iss(9, [...SHAPED, 'bot:in-progress'])] },
+    history: { [A]: { 7: [row('auto:build', '08:00'), row('set-aside', '09:00')], 8: [row('auto:build', '08:00'), row('set-aside', '09:00')] } },
+  });
+  writeItemCheckpoint({ dir, now: Date.now() }, A, 7);
+  writeItemCheckpoint({ dir, now: Date.now() }, A, 9);
+  const { facts } = loop.listPass({ github, dir, tokenGate: noGate }).list.lines.get(A);
+  assert.deepStrictEqual(facts.setAside.map((e) => [e.number, e.taken]), [[7, 'build']]);
+  assert.deepStrictEqual([facts.candidates, facts.waiting, facts.unread], [[], [], []], 'a claimed item that is not set aside is in no list; #8 is another run\'s');
+});
+
+// the paging fake of the fetch-limit test: a hundred a page, totalCount as given, every issue small, granted and ready
+function pagedGithub(count, totalCount = count) {
+  const all = Array.from({ length: count }, (_, i) => iss(i + 1, SHAPED));
+  const f = fakeGithub({ cards: { [ORDER_A]: CARD }, issues: { [ORDER_A]: all } });
+  const base = f.github.api;
+  f.github.api = (args, call) => {
+    const query = (args.find((a) => String(a).startsWith('query=')) || '');
+    if (call !== 'list open issues' || !query.includes('labels:["ready"]')) return base(args, call);
+    const cursor = args.find((a) => String(a).startsWith('endCursor='));
+    const from = cursor ? Number(cursor.slice('endCursor='.length)) : 0;
+    const nodes = all.slice(from, from + 100).map((i) => ({ number: i.number, title: 't', labels: { nodes: i.labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
+    const more = from + 100 < count;
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount, pageInfo: { hasNextPage: more, endCursor: String(from + 100) }, nodes } } } }), failure: null, status: null };
+  };
+  return f;
+}
+
+test('AC13.1-AC13.3a: 1,001 ready issues read 1,000, the candidates come from those and capped is true; under the cap it is false', (t) => {
+  const dir = engineDir(t, [ORDER_A]);
+  const over = loop.listCandidates({ github: pagedGithub(1001).github, dir }).lines.get(ORDER_A).facts;
+  assert.strictEqual(over.candidates.length, 1000);
+  assert.ok(!numbersOf(over.candidates).includes(1001));
+  assert.strictEqual(over.capped, true);
+  const under = loop.listCandidates({ github: pagedGithub(1000).github, dir }).lines.get(ORDER_A).facts;
+  assert.deepStrictEqual([under.candidates.length, under.capped], [1000, false]);
+  // an issue that closed after the first page: the first page's totalCount still says 1,001, the last page says no more
+  const closed = loop.listCandidates({ github: pagedGithub(1000, 1001).github, dir }).lines.get(ORDER_A).facts;
+  assert.deepStrictEqual([closed.candidates.length, closed.capped], [1000, false], 'capped follows the last page, not the first page\'s total');
+});
+
+test('AC16.2: sixty small single ready issues make exactly 2 read the grant history calls, six labels or two', (t) => {
+  const dir = engineDir(t, [ORDER_A]);
+  const f = fakeGithub({ cards: { [ORDER_A]: CARD }, issues: { [ORDER_A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) } });
+  assert.strictEqual(loop.listCandidates({ github: f.github, dir }).items.length, 60);
+  assert.strictEqual(f.timelineCalls.length, 2);
+  assert.strictEqual(f.calls.filter((a) => Array.isArray(a) && a[0] === 'graphql' && a.some((x) => x.includes('labels:["ready"]'))).length, 1);
+});
+
+test('listPass lists the Engine settings issues once per repository and reads priority-first from them; a failed list leaves the repository out of settingsNumbers', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [...orderIssues, iss(99, ['engine-settings'])] }, history: { [A]: orderHistory } });
+  const base = f.github.api;
+  const iso = '2026-12-01T09:00:00Z';
+  f.github.api = (args, call) => (/issues\/99\/comments/.test(String(args[0]))
+    ? { stdout: JSON.stringify({ id: 1, user: { login: 'maintainer', type: 'User' }, body: '/set priority-first on', created_at: iso, updated_at: iso }), failure: null, status: null }
+    : base(args, call));
+  const settingsLists = () => f.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('labels:["engine-settings"]'))).length;
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: noGate });
+  assert.strictEqual(settingsLists(), 1);
+  assert.deepStrictEqual([...pass.list.settingsNumbers.entries()], [[A, [99]]]);
+  assert.strictEqual(pass.list.lines.get(A).priorityFirst, true);
+  assert.deepStrictEqual(pass.list.items.map((i) => i.number), [2, 3, 4, 1]);
+  // a failed settings list: no numbers kept, the switch off, the candidates still listed
+  const failing = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  const api = failing.github.api;
+  failing.github.api = (args, call) => (Array.isArray(args) && args.some((x) => String(x).includes('labels:["engine-settings"]')) ? { stdout: '', failure: 'network-failure', status: null, error: 'boom' } : api(args, call));
+  const bad = loop.listPass({ github: failing.github, dir, tokenGate: noGate });
+  assert.strictEqual(bad.list.settingsNumbers.size, 0);
+  assert.deepStrictEqual([bad.list.lines.get(A).priorityFirst, bad.list.items.length], [false, 4]);
+});
+
+test('a repository the gate refuses this pass gets no Engine settings list call, no settingsNumbers entry and priorityFirst null; the taken one keeps its one call', (t) => {
+  const A = ORDER_A;
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const f = fakeGithub({
+    cards: { [A]: CARD, [B]: CARD },
+    issues: { [A]: [iss(2, SHAPED)], [B]: [iss(98, ['engine-settings']), iss(3, SHAPED)] },
+  });
+  const settingsListsOf = (slug) => f.listedFor(slug).filter((a) => a.some((x) => String(x).includes('labels:["engine-settings"]'))).length;
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: noGate, may: (repo) => repo === A });
+  // mutation: ask settingsOf without the gate -> B's list call appears here
+  assert.deepStrictEqual([settingsListsOf(A), settingsListsOf(B)], [1, 0]);
+  assert.deepStrictEqual([...pass.list.settingsNumbers.keys()], [A]);
+  assert.strictEqual(pass.list.lines.get(B).priorityFirst, null);
+  assert.ok(pass.list.lines.get(B).facts, 'its backlog is still read');
+});
+
+test('a line value with facts and priorityFirst null keeps the last order written, and walks its line by it', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  const { facts } = loop.listCandidates({ github, dir, settingsOf: () => true }).lines.get(A);
+  const kept = loop.lineEventOf(A, { priorityFirst: null, facts }, { noteOrderBy: 'priority' });
+  const on = loop.lineEventOf(A, { priorityFirst: true, facts });
+  assert.strictEqual(kept.orderBy, 'priority');
+  assert.deepStrictEqual(kept.line.map((e) => e.number), on.line.map((e) => e.number));
+  assert.ok(!('wouldBe' in kept));
+  const off = loop.lineEventOf(A, { priorityFirst: null, facts });
+  assert.strictEqual(off.orderBy, 'grant');
+  assert.ok('wouldBe' in off);
+});
+
+test('AC16.1: one ready list call and one Engine settings list call per repository per pass, the settings numbers shared by the read and the upkeep', async (t) => {
+  const w = loopWorld(t);
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 0 ? 'stop' : null) });
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
+  const listed = (label) => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes(`labels:["${label}"]`))).length;
+  assert.deepStrictEqual([listed('ready'), listed('engine-settings')], [1, 1], textOf(c.out));
+});
+
+test('a repository with a card note costs no settings read: no engine-settings list, no comment read, priorityFirst null, and no settingsNumbers entry', (t) => {
+  const A = ORDER_A;
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const f = fakeGithub({ cards: { [A]: CARD, [B]: CARD_OFF }, issues: { [A]: [iss(1, SHAPED)], [B]: [iss(99, ['engine-settings']), iss(2, SHAPED)] } });
+  const base = f.github.api;
+  const commentReads = [];
+  f.github.api = (args, call) => { if (/\/comments/.test(String(args[0]))) commentReads.push(args[0]); return base(args, call); };
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: noGate });
+  const settingsListsOf = (slug) => f.listedFor(slug).filter((a) => a.some((x) => String(x).includes('labels:["engine-settings"]'))).length;
+  assert.deepStrictEqual([settingsListsOf(A), settingsListsOf(B)], [1, 0]);
+  assert.deepStrictEqual(commentReads.filter((p) => String(p).includes(B)), []);
+  assert.deepStrictEqual(pass.list.lines.get(B), { priorityFirst: null, note: `switched off in ${B}: nothing new is taken` });
+  assert.deepStrictEqual([...pass.list.settingsNumbers.keys()], [A]);
+});
+
+test('a settings read that throws turns the order switch off and keeps the backlog result, with no note', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  const r = loop.listCandidates({ github, dir, settingsOf: () => { throw new GithubError('the settings issue', 'boom'); } });
+  assert.strictEqual(r.notes.size, 0);
+  assert.deepStrictEqual([r.lines.get(A).priorityFirst, r.items.map((i) => i.number)], [false, [1, 2, 3, 4]]);
+});
+
+test('a settings read that throws something other than a GithubError is not swallowed', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  assert.throws(() => loop.listCandidates({ github, dir, settingsOf: () => { throw new TypeError('not a GitHub fault'); } }), TypeError);
+});
+
+test('a settings read that fails with a NoCredentialError that is no token refusal turns the switch off and keeps the backlog', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  // mutation: rethrow it again (the GithubError-only catch) -> the NoCredentialError escapes here
+  const r = loop.listCandidates({ github, dir, settingsOf: () => { throw new claimModule.NoCredentialError(null, { text: 'no token' }); } });
+  assert.strictEqual(r.notes.size, 0);
+  assert.deepStrictEqual([r.lines.get(A).priorityFirst, r.items.map((i) => i.number)], [false, [1, 2, 3, 4]]);
+});
+
+test('AC12: a set-aside issue this engine holds a checkpoint for carries taken even when it has no bot:in-progress label', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(7, [...SHAPED, 'set-aside']), iss(8, [...SHAPED, 'set-aside'])] },
+    history: { [A]: { 7: [row('auto:build', '08:00'), row('set-aside', '09:00')], 8: [row('auto:build', '08:00'), row('set-aside', '09:00')] } },
+  });
+  writeItemCheckpoint({ dir, now: Date.now() }, A, 7);
+  const { facts } = loop.listPass({ github, dir, tokenGate: noGate }).list.lines.get(A);
+  assert.deepStrictEqual(facts.setAside.map((e) => [e.number, e.taken]), [[7, 'build'], [8, undefined]]);
+});
+
+// ---- the line event (#6816): its text, its write rule, the cap line ----
+
+const settingsModule = require(path.join(LIB, 'engine', 'settings'));
+const linesOf = (w, repo = W.SLUG) => w.events().filter((e) => e.kind === 'line' && e.repo === repo);
+// `passes` passes of the loop over a world that picks nothing; `between(n)` changes the world after the n-th pass
+async function linePasses(w, passes, between = () => {}, extra = {}) {
+  const c = loopCli(w, { ...extra, onSleep: (_c, n) => { if (n >= passes) return 'stop'; between(n); return null; } });
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
+  return c;
+}
+const lineOf = (t, { cards, issues, history = {}, settingsOf = () => false, checkpointOf = () => null, permissions }) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: cards || { [A]: CARD }, issues: { [A]: issues }, history: { [A]: history }, ...(permissions ? { permissions } : {}) });
+  return { r: loop.listCandidates({ github, dir, settingsOf, checkpointOf }), A };
+};
+
+test('AC10.1, AC10.6, AC11.1-AC11.3: line is the picker\'s walk of the repository; orderBy follows the switch; wouldBe and moved only with grant', (t) => {
+  const grant = lineOf(t, { issues: orderIssues, history: orderHistory });
+  const e = loop.lineEventOf(grant.A, grant.r.lines.get(grant.A));
+  assert.deepStrictEqual([e.kind, e.repo, e.item, e.orderBy], ['line', grant.A, null, 'grant']);
+  assert.deepStrictEqual(numbersOf(e.line), grant.r.items.map((i) => i.number), 'the picker\'s walk');
+  assert.deepStrictEqual(numbersOf(e.line), [1, 2, 3, 4]);
+  assert.deepStrictEqual(e.wouldBe, [2, 3, 4, 1], 'the same candidates sorted with priority on');
+  assert.strictEqual(e.moved, 4, 'every position differs');
+  assert.ok(e.line.every((x) => !('repo' in x)), 'the repository is stripped from the entries');
+  const prio = lineOf(t, { issues: orderIssues, history: orderHistory, settingsOf: () => true });
+  const p = loop.lineEventOf(prio.A, prio.r.lines.get(prio.A));
+  assert.strictEqual(p.orderBy, 'priority');
+  assert.deepStrictEqual(numbersOf(p.line), [2, 3, 4, 1]);
+  assert.deepStrictEqual(numbersOf(p.line), prio.r.items.map((i) => i.number));
+  assert.ok(!('wouldBe' in p) && !('moved' in p), 'neither with orderBy priority');
+  const same = lineOf(t, { issues: [iss(2, SHAPED), iss(3, SHAPED)], history: { 2: [row('auto:build', '08:00')], 3: [row('auto:build', '09:00')] } });
+  assert.strictEqual(loop.lineEventOf(same.A, same.r.lines.get(same.A)).moved, 0, 'nothing moves');
+});
+
+test('AC11.4: an empty line gives wouldBe [] and moved 0', (t) => {
+  const g = lineOf(t, { issues: [] });
+  const e = loop.lineEventOf(g.A, g.r.lines.get(g.A));
+  assert.deepStrictEqual([e.line, e.wouldBe, e.moved, e.larger], [[], [], 0, 0]);
+});
+
+test('AC10.2-AC10.5, AC12: waiting, setAside and larger, a claimed issue with no checkpoint, and taken only on an entry this engine holds', (t) => {
+  const claimedAside = [...SHAPED, 'bot:in-progress', 'set-aside'];
+  const g = lineOf(t, {
+    issues: [iss(9, ['ready', 'size:low']), iss(1, [...SHAPED, 'set-aside']), iss(2, ['ready', 'size:low', 'set-aside']), iss(3, SHAPED), iss(7, claimedAside), iss(8, claimedAside), iss(5, ['ready', 'size:medium']), iss(6, ['ready', 'size:high'])],
+    history: { 1: [row('auto:build', '08:00'), row('set-aside', '09:00')], 2: [row('set-aside', '09:00')], 7: [row('auto:build', '08:00'), row('set-aside', '09:00')], 8: [row('auto:build', '08:00'), row('set-aside', '09:00')] },
+    checkpointOf: (item) => (item === `${ORDER_A}#8` ? { last: { station: 'review' } } : null),
+  });
+  const e = loop.lineEventOf(g.A, g.r.lines.get(g.A));
+  assert.deepStrictEqual(numbersOf(e.line), [3]);
+  assert.deepStrictEqual(numbersOf(e.waiting), [9], 'no counted build grant');
+  assert.deepStrictEqual(numbersOf(e.setAside), [1, 2, 8], 'granted or not, in number order; #7 is claimed by another and left out');
+  assert.strictEqual(e.larger, 2);
+  assert.deepStrictEqual(e.setAside.map((x) => x.taken), [undefined, undefined, 'review'], 'taken only for the item this engine holds');
+  assert.ok(!('taken' in e.setAside[0]));
+  assert.ok(!('capped' in e) && !('unread' in e));
+});
+
+test('a title over 100 characters is cut in the event, the same cut the canonical text uses', (t) => {
+  const g = lineOf(t, { issues: [iss(1, SHAPED)] });
+  const v = g.r.lines.get(g.A);
+  v.facts.candidates[0].title = `${'x'.repeat(60)}   ${'y'.repeat(80)}`;
+  const e = loop.lineEventOf(g.A, v);
+  assert.strictEqual(e.line[0].title.length, 100);
+  assert.ok(e.line[0].title.endsWith('...'));
+  assert.ok(loop.canonicalLine(e).includes(JSON.stringify(e.line[0].title)));
+  assert.strictEqual(loop.canonicalLine({ ...e, line: [{ ...e.line[0], title: v.facts.candidates[0].title }] }), loop.canonicalLine(e), 'cut either way');
+});
+
+test('capped and unread are in the event only when set', (t) => {
+  const over = pagedGithub(1001);
+  const dir = engineDir(t, [ORDER_A]);
+  const e = loop.lineEventOf(ORDER_A, loop.listCandidates({ github: over.github, dir }).lines.get(ORDER_A));
+  assert.strictEqual(e.capped, true);
+  const under = loop.lineEventOf(ORDER_A, loop.listCandidates({ github: pagedGithub(5).github, dir }).lines.get(ORDER_A));
+  assert.ok(!('capped' in under), 'under the cap capped is absent');
+  const bad = lineOf(t, { issues: [iss(1, SHAPED), iss(2, SHAPED)], history: { 2: [row('auto:build', '08:00'), row('set-aside', '09:00', { by: 'ghost' })] } });
+  assert.deepStrictEqual(loop.lineEventOf(bad.A, bad.r.lines.get(bad.A)).unread, [2]);
+});
+
+test('AC8.1: the write rule compares canonical text: the same facts handed in another order give the same text', (t) => {
+  const entry = (n, extra = {}) => ({ number: n, title: `T${n}`, priority: null, merge: false, grantedAt: at('08:00'), counted: [{ label: 'auto:build', on: true, at: at('08:00'), by: 'maintainer' }, { label: 'size:low', on: true, at: at('07:00'), by: 'maintainer' }], ...extra });
+  const counted = [{ label: 'set-aside', on: true, at: at('09:00'), by: 'maintainer' }];
+  const notCounted = [{ label: 'set-aside', on: false, at: at('10:00'), by: 'x' }, { label: 'priority:high', on: true, at: at('09:30'), by: 'y' }, { label: 'priority:high', on: false, at: at('09:10'), by: 'y' }];
+  const a = { orderBy: 'grant', line: [entry(1), entry(2)], waiting: [entry(3), entry(4)], setAside: [entry(5, { notCounted, taken: 'build' }), entry(6)], larger: 1, wouldBe: [2, 1], moved: 2, unread: [8, 9] };
+  const shuffled = {
+    unread: [9, 8], moved: 2, wouldBe: [2, 1], larger: 1, orderBy: 'grant',
+    setAside: [{ taken: 'build', notCounted: [...notCounted].reverse(), ...entry(5), counted: [...entry(5).counted].reverse() }, entry(6)].reverse(),
+    waiting: [entry(4), entry(3)], line: [{ ...entry(1), counted: [...entry(1).counted].reverse() }, entry(2)],
+  };
+  assert.strictEqual(loop.canonicalLine(shuffled), loop.canonicalLine(a));
+  assert.notStrictEqual(loop.canonicalLine({ ...a, line: [entry(2), entry(1)] }), loop.canonicalLine(a), 'the walk itself is part of the text');
+  assert.notStrictEqual(loop.canonicalLine({ ...a, setAside: [entry(5, { notCounted, taken: 'review' }), entry(6)] }), loop.canonicalLine(a));
+});
+
+test('AC8.2-AC8.5: the first pass writes exactly one line event, repo set, item null; an unchanged second pass none; a label change one; a title change one', async (t) => {
+  const first = loopWorld(t);
+  await linePasses(first, 1);
+  const one = linesOf(first);
+  assert.strictEqual(first.events().filter((e) => e.kind === 'line').length, 1);
+  assert.deepStrictEqual([one[0].repo, one[0].item, one[0].orderBy], [W.SLUG, null, 'grant']);
+  assert.deepStrictEqual(numbersOf(one[0].line), [7]);
+
+  const same = loopWorld(t);
+  await linePasses(same, 3);
+  assert.strictEqual(linesOf(same).length, 1, 'three passes over an unchanged backlog and setting');
+
+  const label = loopWorld(t);
+  await linePasses(label, 3, (n) => { if (n === 2) label.issues.get(7).labels = label.issues.get(7).labels.filter((l) => l !== 'size:low'); });
+  assert.deepStrictEqual(linesOf(label).map((e) => numbersOf(e.line)), [[7], []], 'one label change, one event');
+
+  const title = loopWorld(t);
+  await linePasses(title, 3, (n) => { if (n === 2) title.issues.get(7).title = 'Renamed thing'; });
+  assert.deepStrictEqual(linesOf(title).map((e) => e.line[0].title), ['Do a thing', 'Renamed thing'], 'only a title changed, one event');
+});
+
+test('AC8.6: a pass with a new permission cache that gives the same states writes none', async (t) => {
+  const w = loopWorld(t);
+  const permissionReads = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => /\/permission$/.test(String(a)))).length;
+  const reads = [];
+  await linePasses(w, 3, () => reads.push(permissionReads()));
+  reads.push(permissionReads());
+  assert.ok(reads[2] > reads[0], `each pass reads its permissions again: ${reads}`);
+  assert.strictEqual(linesOf(w).length, 1);
+});
+
+test('AC9.1: a card that is off writes one line event with the note, empty lists and larger 0, and no second while the note stays', async (t) => {
+  const w = loopWorld(t);
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  await linePasses(w, 3);
+  const got = linesOf(w);
+  assert.strictEqual(got.length, 1);
+  assert.deepStrictEqual([got[0].note, got[0].line, got[0].waiting, got[0].setAside, got[0].larger, got[0].orderBy], [`switched off in ${W.SLUG}: nothing new is taken`, [], [], [], 0, 'grant']);
+  w.files.set(CARD_PATH, { text: 'engine: [', sha7: '3fa9c02' });
+  await linePasses(w, 1);
+  assert.strictEqual(linesOf(w).length, 2, 'a changed note is one more');
+  assert.match(linesOf(w)[1].note, /project card/);
+  w.files.delete(CARD_PATH);
+  await linePasses(w, 2);
+  const missing = linesOf(w);
+  assert.strictEqual(missing.length, 3, 'a missing card is one more, and no second while it stays');
+  assert.deepStrictEqual([missing[2].note, missing[2].line, missing[2].waiting, missing[2].setAside, missing[2].larger], [`${W.SLUG}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here`, [], [], [], 0]);
+});
+
+// the world's list of ready issues, made to fail or to report more issues than it returns
+function tweakList(w, { fail = () => false, more = () => false } = {}) {
+  const exec = w.exec;
+  w.exec = (file, args, o) => {
+    const isList = file === 'gh' && args.some((a) => typeof a === 'string' && a.includes('labels:["ready"]'));
+    if (isList && fail()) return { code: 1, signal: null, stdout: '', stderr: 'gh: boom', error: 'exited with 1' };
+    const r = exec(file, args, o);
+    if (isList && more() && !args.some((a) => String(a).startsWith('endCursor='))) { // a full window of 1,000 whose last page says there is another
+      const j = JSON.parse(r.stdout);
+      const list = j.data.repository.issues;
+      for (let i = list.nodes.length; i < 1000; i++) list.nodes.push({ number: 10000 + i, title: 'pad', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 } });
+      list.pageInfo = { hasNextPage: true, endCursor: 'more' };
+      return { ...r, stdout: JSON.stringify(j) };
+    }
+    return r;
+  };
+  w.github = w.makeGithub();
+}
+
+test('AC9.2, AC9.3: a failed list read writes no line event that pass, and its last one stands', async (t) => {
+  const w = loopWorld(t);
+  let failing = false;
+  tweakList(w, { fail: () => failing });
+  await linePasses(w, 4, (n) => { failing = n === 1 || n === 2; });
+  assert.strictEqual(linesOf(w).length, 1, 'pass 1 wrote it; the two failed passes none; the unchanged fourth none');
+});
+
+test('AC10.4 at run time and the note line: a card that goes off after the switch was on keeps orderBy priority, and a note line never flips the order on its own', async (t) => {
+  const w = loopWorld(t);
+  let on = true;
+  t.mock.method(settingsModule, 'readSettings', () => ({ ok: true, values: { 'priority-first': on } }));
+  const upkeep = () => null;
+  await linePasses(w, 3, (n) => {
+    if (n === 1) w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+    if (n === 2) on = false;
+  }, { upkeep });
+  assert.deepStrictEqual(linesOf(w).map((e) => [e.orderBy, e.note === undefined ? null : 'note']), [['priority', null], ['priority', 'note']], 'the note line carries the last order written; the switch is not read for it');
+  const fresh = loopWorld(t);
+  fresh.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  await linePasses(fresh, 1);
+  assert.strictEqual(linesOf(fresh)[0].orderBy, 'grant', 'no line written before: grant');
+});
+
+test('AC13.2, AC13.3: the cap line is printed once and again only after a pass without the cap; capped is in the event only while capped', async (t) => {
+  const w = loopWorld(t);
+  const capped = [true, true, false, true];
+  let n0 = 0;
+  tweakList(w, { more: () => capped[n0] });
+  const c = await linePasses(w, 4, (n) => { n0 = n; });
+  const said = `${W.SLUG}: more than 1000 ready issues; the oldest were not read this pass\n`;
+  assert.strictEqual(c.out.filter((l) => l === said).length, 2, textOf(c.out));
+  assert.deepStrictEqual(linesOf(w).map((e) => e.capped), [true, undefined, true]);
+});
+
+test('a restarted engine seeds the note line\'s order from the events already in the folder, and republishes its line', async (t) => {
+  const w = loopWorld(t);
+  const prior = { v: 2, key: 'k'.repeat(16), at: '2026-12-01T09:00:00.000Z', order: null, account: 'x', kind: 'line', repo: W.SLUG, item: null, orderBy: 'priority', line: [], waiting: [], setAside: [], larger: 0 };
+  fs.writeFileSync(path.join(w.dir, 'events.jsonl'), `${JSON.stringify(prior)}\n`);
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  await linePasses(w, 1);
+  const got = linesOf(w);
+  assert.deepStrictEqual(got.map((e) => [e.orderBy, e.note === undefined ? null : 'note']), [['priority', null], ['priority', 'note']], 'a new process republishes; the note keeps the order of the last line');
+});
+
+test('AC9.2: a repository the token gate leaves out gets no line event that pass, and its last one stands', async (t) => {
+  const w = loopWorld(t);
+  let refuse = false;
+  const c = loopCli(w, { onSleep: (_c, n) => { if (n >= 3) return 'stop'; refuse = n >= 1; if (refuse) w.issues.get(7).title = `Changed ${n}`; return null; } });
+  const make = c.deps.createGithub;
+  c.deps.createGithub = (o) => {
+    const g = make(o);
+    return Object.assign(Object.create(g), { fileAtMain: (...a) => { if (refuse) throw new claimModule.NoCredentialError(null, { text: 'refused', refused: true }); return g.fileAtMain(...a); } });
+  };
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
+  assert.strictEqual(linesOf(w).length, 1, 'pass 1 wrote it; the refused passes none');
+});
+
+test('an entry keeps the entry table\'s key order however its keys came, without an empty notCounted or an invented title', () => {
+  const keysOf = (e) => Object.keys(JSON.parse(loop.canonicalLine({ orderBy: 'grant', line: [e], waiting: [], setAside: [], larger: 0 })).line[0]);
+  // given in a scrambled order: the written order is the table's
+  assert.deepStrictEqual(keysOf({ taken: 'build', counted: [], notCounted: [], merge: false, title: 'x', grantedAt: null, priority: null, number: 1 }),
+    ['number', 'title', 'priority', 'merge', 'grantedAt', 'counted', 'taken']);
+  // no title given: none is written; an empty notCounted is not written
+  assert.deepStrictEqual(keysOf({ taken: 'build', counted: [], notCounted: [], merge: false, grantedAt: null, priority: null, number: 1 }),
+    ['number', 'priority', 'merge', 'grantedAt', 'counted', 'taken']);
+});
+
+// ---- the stand-ins measure (#6814) ----
+const measureSeed = (w) => {
+  const T = Date.parse('2026-12-01T10:00:00.000Z');
+  const put = (minutes, event) => eventsModule.appendEvent({ dir: w.dir, event: { repo: W.SLUG, ...event }, now: () => new Date(T + minutes * 60000), account: 'a1' });
+  put(0, { item: null, kind: 'decided', station: 'accept', decision: 'set', setting: 'clean-accepts', value: 'on rule 1', by: 'maintainer', settingsIssue: 1, settingsComment: 2 });
+  for (let k = 1; k <= 10; k++) {
+    const lm = 10 + 10 * k;
+    put(lm - 5, { item: 100 + k, kind: 'planned', process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop' });
+    put(lm, { item: 100 + k, kind: 'finished', station: 'merge', step: 'land', try: 1, outcome: 'passed' });
+    put(lm + 2, { item: 100 + k, kind: 'decided', station: 'accept', decision: 'accept', by: 'clean-accepts', rule: 1, count: k, comment: 900 + k, text: 'Accepted for you' });
+  }
+};
+
+test('AC17.1 (engine run): a switched-on repository gets one measured line from one cycle of the loop', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  measureSeed(w);
+  const c = loopCli(w, { onSleep: () => 'stop' });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const got = w.events().filter((e) => e.kind === 'measured');
+  assert.strictEqual(got.length, 1);
+  assert.strictEqual(got[0].reading, 10);
+  assert.strictEqual(got[0].repo, W.SLUG);
+});
+
+test('Reading B (engine run): a throwing measure stops nothing', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  measureSeed(w);
+  let reads = 0;
+  const c = loopCli(w, { measuredEventsOf: () => { reads += 1; throw new TypeError('boom'); }, onSleep: (_c, n) => { if (n > 1) return 'stop'; w.tick(11 * 60000); return null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2);
+  assert.strictEqual(reads, 2, 'read at both cycles, the same line printed once');
+  assert.strictEqual(c.out.filter((l) => l === 'the stand-ins measure could not be worked out: boom\n').length, 1, textOf(c.out));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'measured').length, 0);
 });

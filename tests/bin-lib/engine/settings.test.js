@@ -6,6 +6,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const settings = require(path.join(LIB, 'engine', 'settings'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const standInRule = require(path.join(LIB, 'engine', 'stand-in'));
 
 const { parseSetLine, defaultWords, readSettings, renderText, versionOf, judge, DEFAULTS } = settings;
 const SLUG = 'acme/widgets';
@@ -98,7 +99,7 @@ test('AC2.2: a /set line that cannot be read is unusable, with a reason', () => 
 test('AC3.1: no settings issue gives exactly the defaults', () => {
   const w = world({ issues: [] }); // the query filters on the label, so a repository with none answers an empty list
   const r = readSettings(w, SLUG);
-  assert.deepStrictEqual(r, { ok: true, issue: null, values: DEFAULTS, from: Object.fromEntries(shapes.SETTING_NAMES.map((n) => [n, null])) });
+  assert.deepStrictEqual(r, { ok: true, issue: null, values: DEFAULTS, from: Object.fromEntries(shapes.SETTING_NAMES.map((n) => [n, null])), judged: [] });
   assert.deepStrictEqual(DEFAULTS, {
     'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null }, 'deputy-points': 0.1, 'priority-first': false,
   });
@@ -110,6 +111,7 @@ test('AC3.2: an issue with no /set comments gives the defaults', () => {
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.issue, 7);
   assert.deepStrictEqual(r.values, DEFAULTS);
+  assert.deepStrictEqual(r.judged.map((j) => [j.comment.id, j.verdict]), [[1, 'skipped'], [2, 'skipped']], 'what it read, judged, for the upkeep to use');
 });
 
 test('the lowest-numbered open issue with the label is the one read, through the label filter', () => {
@@ -289,8 +291,8 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
   assert.ok(plain.split('\n')[0].includes(SLUG) && plain.split('\n')[0].includes('6.192.0'));
   const lineCount = plain.split('\n').filter((l) => l.startsWith('- `/set ')).length;
   assert.strictEqual(lineCount, 8);
-  assert.deepStrictEqual(settings.RULE_TEXTS, []);
-  assert.strictEqual(renderText({ slug: SLUG, version: '6.192.0', rules: [] }), plain);
+  assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }]);
+  assert.ok(!renderText({ slug: SLUG, version: '6.192.0', rules: [] }).includes('\nRule '));
   const rules = [{ standIn: 'clean-accepts', number: 4, text: 'Accept an item whose checks are green.' }, { standIn: 'deputy', number: 2, text: 'Answer a merge question.' }];
   const text = renderText({ slug: SLUG, version: '6.192.0', rules });
   assert.ok(text.includes('/set clean-accepts on rule 4'));
@@ -300,6 +302,15 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
   assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
   assert.ok(text.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.deepStrictEqual(versionOf(text), { major: 6, minor: 192, patch: 0 });
+});
+
+test('AC15.1: the shipped RULE_TEXTS print Rule 1 of "Clean accepts" with the rule text; a deputy entry prints Rule 1 of the deputy', () => {
+  const plain = renderText({ slug: SLUG, version: '6.192.0' });
+  assert.ok(plain.split('\n').includes('Rule 1 of "Clean accepts": ' + standInRule.RULE.text));
+  assert.ok(plain.includes('/set clean-accepts on rule 1') && plain.includes('/set deputy on rule {n}'));
+  const withDeputy = renderText({ slug: SLUG, version: '6.192.0', rules: [{ standIn: 'deputy', number: 1, text: 'Answer a merge question.' }] });
+  assert.ok(withDeputy.split('\n').includes('Rule 1 of the deputy: Answer a merge question.'));
+  assert.ok(!plain.includes('(clean-accepts)'));
 });
 
 test('defaultWords gives each default in the words of a line, the same words a parsed line carries', () => {
@@ -690,6 +701,32 @@ test('a commenter whose permission cannot be read stops the upkeep with nothing 
   const r = s.run();
   assert.ok(r.failure);
   assert.deepStrictEqual(w.writes, []);
+});
+
+test('a handed read whose commenter permission cannot be read stops the upkeep exactly as without it: no reply, no publish', (t) => {
+  const make = () => repoWorld({ issues: [setIssue(7)], comments: { 7: [comment(1, '/set deputy off', { login: 'nobody' })] } });
+  const handed = make();
+  const read = readSettings(handed, SLUG, { numbers: [7] });
+  assert.strictEqual(read.ok, false);
+  const s = setup(t, handed);
+  const r = s.run({ numbers: [7], read });
+  assert.deepStrictEqual(r.failure && r.failure.write, 'read a permission');
+  assert.deepStrictEqual([handed.writes, s.decided().length, repliesOf(handed).length], [[], 0, 0]);
+  const plain = make();
+  const p = setup(t, plain).run({ numbers: [7] });
+  assert.deepStrictEqual(p.failure, r.failure, 'the same failure without a handed read');
+});
+
+test('a handed read of another issue than the one the upkeep uses is not used: the upkeep reads the comments itself', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy off')]);
+  const reads = [];
+  const api = w.api;
+  w.api = (args, call) => { if (/\/issues\/\d+\/comments$/.test(args[0]) && !args.includes('--method')) reads.push(args[0]); return api(args, call); };
+  const s = setup(t, w);
+  const r = s.run({ numbers: [7], read: { ok: true, issue: 99, judged: [] } });
+  assert.strictEqual(r.failure, undefined);
+  assert.ok(reads.length >= 1, 'it read the comments of #7 itself');
+  assert.strictEqual(s.decided().length, 1, 'and published the line it found there');
 });
 
 test('M5: a change back to an earlier in-force line is published again: A, then B, then B deleted, makes three events', (t) => {
