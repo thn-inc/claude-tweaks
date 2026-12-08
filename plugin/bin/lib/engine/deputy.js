@@ -102,6 +102,14 @@ function parseReply(text) {
   return { answer: 'change', note, why, quotes, reading: null };
 }
 
+// reply (parseReply's result), kind (kindOf's) -> the reply, or a pass with cause 'not-allowed' when the answer is not the one the
+// kind allows. A pass is returned unchanged.
+function decide(reply, kind) {
+  if (reply.answer === 'pass') return reply;
+  if (kind !== null && kind !== undefined && Object.hasOwn(ALLOWED, kind) && ALLOWED[kind] === reply.answer) return reply;
+  return { answer: 'pass', cause: 'not-allowed', reading: reply.why === undefined ? null : reply.why };
+}
+
 const quotable = (s) => s.length >= QUOTE_MIN && /[\p{L}\p{N}]/u.test(s);
 
 // quotes, shown ({ card, output, found } as input gives them), need (the source the kind names) -> { ok, missing }.
@@ -189,7 +197,8 @@ function noticeText({ repoName, handed, runs }) {
 
 // #6813's stand-in event with the deputy's own fields. `call` is the deputyCall at its decided step, with the call's `failing` and
 // `worker` block; `scrub` is the item's s.scrub for the model-written fields.
-function answerEvent(where, call, commentId, text, scrub = (s) => s) {
+function answerEvent(where, call, commentId, text, scrub) {
+  if (typeof scrub !== 'function') throw new TypeError('answerEvent needs the item\'s scrub for the model-written fields');
   const { cutAtLine, HELD_EVENT_MAX } = require('./item-state');
   const event = {
     kind: 'decided', ...where, decision: call.answer, by: 'deputy', hold: call.hold, rule: RULE, comment: commentId, text: cutAtLine(text, HELD_EVENT_MAX),
@@ -209,5 +218,5 @@ const instructions = () => files.readText(INSTRUCTIONS);
 
 module.exports = {
   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, STAND_IN_TEXT, ERROR_WORDS, NOTE_HEADING,
-  kindOf, input, parseReply, checkQuotes, standInFor, standInText, answerEvent, commentText, markerLine, noticeText, noticeMarker, ruleText, instructions,
+  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, commentText, markerLine, noticeText, noticeMarker, ruleText, instructions,
 };

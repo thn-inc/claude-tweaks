@@ -8,20 +8,32 @@ const question = require('../../../plugin/bin/lib/engine/question');
 const shapes = require('../../../plugin/bin/lib/engine/shapes');
 const standIn = require('../../../plugin/bin/lib/engine/stand-in');
 
+const ident = (s) => s;
 const reply = (...lines) => lines.join('\n');
 
-test('AC3.1: run-again on a ceiling hold parses but is not the answer the kind allows', () => {
-  const r = deputy.parseReply(reply('ANSWER: run-again', 'REASON: the file is large', 'QUOTE: the card says so here'));
-  assert.strictEqual(r.answer, 'run-again');
-  assert.strictEqual(deputy.ALLOWED.ceiling, 'change');
-  assert.notStrictEqual(r.answer, deputy.ALLOWED.ceiling);
+test('AC3.1: run-again on a ceiling hold is not the answer the kind allows: it counts as pass', () => {
+  const text = reply('ANSWER: run-again', 'REASON: the file is large', 'QUOTE: the card says so here');
+  assert.strictEqual(deputy.parseReply(text).answer, 'run-again');
+  assert.deepStrictEqual(deputy.decide(deputy.parseReply(text), 'ceiling'), { answer: 'pass', cause: 'not-allowed', reading: 'the file is large' });
+  assert.strictEqual(deputy.decide(deputy.parseReply(text), 'no-valid-card').answer, 'pass');
 });
 
-test('AC3.2: change on a third trip for failing tests is not the answer the kind allows', () => {
-  const r = deputy.parseReply(reply('ANSWER: change', 'NOTE: read the other part', 'REASON: x', 'QUOTE: FAIL tests/a.test.js'));
-  assert.strictEqual(r.answer, 'change');
-  assert.strictEqual(deputy.ALLOWED['third-trip-back'], 'run-again');
-  assert.notStrictEqual(r.answer, deputy.ALLOWED['third-trip-back']);
+test('AC3.2: change on a third trip for failing tests is not the answer the kind allows: it counts as pass', () => {
+  const text = reply('ANSWER: change', 'NOTE: read the other part', 'REASON: x', 'QUOTE: FAIL tests/a.test.js');
+  const out = deputy.decide(deputy.parseReply(text), deputy.kindOf({ reason: 'third-trip-back', cause: 'tests-failed' }));
+  assert.deepStrictEqual(out, { answer: 'pass', cause: 'not-allowed', reading: 'x' });
+  assert.strictEqual(deputy.decide(deputy.parseReply(text), 'no-ci-run').answer, 'pass');
+  assert.strictEqual(deputy.decide(deputy.parseReply(text), null).answer, 'pass');
+});
+
+test('decide lets an allowed answer and a pass through unchanged', () => {
+  const change = deputy.parseReply(reply('ANSWER: change', 'NOTE: n', 'REASON: r', 'QUOTE: abcdefghij'));
+  assert.strictEqual(deputy.decide(change, 'ceiling'), change);
+  const again = deputy.parseReply(reply('ANSWER: run-again', 'REASON: r', 'QUOTE: abcdefghij'));
+  assert.strictEqual(deputy.decide(again, 'no-ci-run'), again);
+  assert.strictEqual(deputy.decide(again, 'third-trip-back'), again);
+  const pass = deputy.parseReply('ANSWER: pass\nREASON: unsure');
+  assert.strictEqual(deputy.decide(pass, 'ceiling'), pass);
 });
 
 test('AC3.3: merge, accept, take-out and stop each parse as pass', () => {
@@ -184,18 +196,23 @@ const WHERE = { repo: 'o/repo', item: 7, station: 'build', step: 'implement' };
 const CALL = { ask: 1, hold: 'ceiling', step: 'decided', answer: 'change', note: 'read src/big.js', why: 'the card names the file', quotes: ['the ceiling was reached in src/big.js'], points: 0.02, failing: [], worker: { model: 'sonnet', effort: 'medium', turns: 2, firstTurn: 100, rewritten: 0, tokens: { input: 1, output: 2, cacheWrite: 3, cacheRead: 4 } } };
 
 test('answerEvent is a decided event by the deputy with its own fields, and validates', () => {
-  const e = deputy.answerEvent(WHERE, CALL, 4711, 'the comment text');
+  const e = deputy.answerEvent(WHERE, CALL, 4711, 'the comment text', ident);
   assert.deepStrictEqual(e, {
     kind: 'decided', ...WHERE, decision: 'change', by: 'deputy', hold: 'ceiling', rule: 1, comment: 4711, text: 'the comment text',
     note: 'read src/big.js', why: 'the card names the file', quoted: 1, points: 0.02, failing: [], worker: CALL.worker,
   });
   const full = { v: 2, key: 'a'.repeat(16), at: '2026-12-08T10:00:00.000Z', order: null, account: 'x', ...e };
   assert.deepStrictEqual(shapes.validateEvent(full), { ok: true, errors: [] });
-  const again = deputy.answerEvent(WHERE, { ...CALL, answer: 'run-again', hold: 'no-ci-run', note: undefined, failing: ['not ok 1 - a'] }, 9, 't');
+  const again = deputy.answerEvent(WHERE, { ...CALL, answer: 'run-again', hold: 'no-ci-run', note: undefined, failing: ['not ok 1 - a'] }, 9, 't', ident);
   assert.ok(!('note' in again));
   assert.strictEqual(again.decision, 'run-again');
   assert.deepStrictEqual(again.failing, ['not ok 1 - a']);
   assert.deepStrictEqual(shapes.validateEvent({ v: 2, key: 'b'.repeat(16), at: '2026-12-08T10:00:00.000Z', order: null, account: 'x', ...again }), { ok: true, errors: [] });
+});
+
+test('answerEvent without a scrub function throws, so the scrub is never skipped silently', () => {
+  assert.throws(() => deputy.answerEvent(WHERE, CALL, 1, 'text'), TypeError);
+  assert.throws(() => deputy.answerEvent(WHERE, CALL, 1, 'text', null), TypeError);
 });
 
 test('answerEvent runs the model-written fields through the scrub it is handed', () => {
@@ -206,7 +223,7 @@ test('answerEvent runs the model-written fields through the scrub it is handed',
 
 test('answerEvent and standInEvent share one key set but for the deputy\'s own fields and the stand-in\'s count', () => {
   const theirs = standIn.standInEvent(WHERE, { rule: 1, count: 1, comment: 5, text: 't' });
-  const mine = deputy.answerEvent(WHERE, CALL, 5, 't');
+  const mine = deputy.answerEvent(WHERE, CALL, 5, 't', ident);
   const deputyOnly = ['hold', 'note', 'why', 'quoted', 'points', 'failing', 'worker'];
   assert.deepStrictEqual(Object.keys(mine).filter((k) => !deputyOnly.includes(k)).sort(), Object.keys(theirs).filter((k) => k !== 'count').sort());
   for (const k of ['kind', 'repo', 'item', 'station', 'step', 'rule', 'comment', 'text']) assert.deepStrictEqual(mine[k], theirs[k], k);
