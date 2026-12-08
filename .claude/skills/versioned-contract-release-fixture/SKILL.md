@@ -24,9 +24,9 @@ A shape that other repositories copy (the engine's event, checkpoint, findings, 
 | Required lists (`assertListsOnlyShrink`) | drop a required field | add a required field: a release-1 file lacks it |
 | `FIELD_TYPES` (`assertTypesUnchanged`) | add a new field | change a known field's types, or drop a shape |
 | Closed value sets (`assertValueSetsKept`) | add a value | drop a value a release-1 file may hold |
-| Event kinds | nothing: the set is pinned equal | add or drop a kind without a contract change and release note |
+| Event kinds (`assertKindsKept`) | add a kind | drop a kind a release-1 file may hold |
 
-These pins check one direction: today's validators accept every frozen release's files. A validator copied into another repository from an earlier release reading today's files is a different direction. The release-note rule in `docs/engine-files.md` covers it (a new kind is rejected by an older copy until it re-copies), not this test. A dropped required field or a new value passes the pins but can still break such a copy, so a change like that needs a release note.
+These pins check one direction: today's validators accept every frozen release's files. A validator copied into another repository from an earlier release reading today's files is a different direction. The release-note rule in `docs/engine-files.md` covers it (a new kind is rejected by an older copy until it re-copies), not this test. A dropped required field, a new value or a new event kind passes the pins but can still break such a copy (#6807's `word` kind), so a change like that needs a release note. A new kind is also a contract change: it updates `docs/engine-files.md`'s kind count in both places it is stated, which `engine-files-doc.test.js` pins.
 
 ### Before and after the release ships
 
@@ -44,7 +44,7 @@ These pins check one direction: today's validators accept every frozen release's
 | `AFTER_RELEASE_1 lists {f}…` | Remove the stale name: the example was renamed or deleted |
 | `{f} is frozen in release 1 and also listed in AFTER_RELEASE_1` | A new example was copied into `release-1/`: delete that copy and keep the name listed |
 | `release-1 file {f} has no validator in the example table` | A frozen file lost its `EXAMPLE_TABLE` row: restore the row, since today's validators must still read every release-1 file |
-| The closed set of kinds | A contract change: a release note, and `docs/engine-files.md`'s twelve-kind line |
+| `a release-1 event kind was removed: {kind}` | Keep the kind in `EVENT_KINDS`; a new kind goes beside it, never in its place |
 
 ## Project Conventions
 

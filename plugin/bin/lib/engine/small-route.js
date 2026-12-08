@@ -1,5 +1,5 @@
 'use strict';
-// The small route's predicate (#6395), shared by the engine's loop and v6's queue pull: a record is on the small route when it
+// The small route's predicate (#6395), used by v6's queue pull (the engine's loop reads each grant's counted state instead): a record is on the small route when it
 // is a single issue (no parent, no sub-issues) labelled small, ready and granted to build. Pure: it requires nothing that spawns.
 // It does not test the claim label; each caller keeps its own claim filter.
 const { LABELS, TIERS, normalizeLabelNames } = require('../issues/record-vocabulary');

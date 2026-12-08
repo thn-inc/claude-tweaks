@@ -42,7 +42,7 @@ gh label list --search "claude-tweaks:bootstrapped-v{LABEL_BOOTSTRAP_VERSION}" -
   | grep -qx "claude-tweaks:bootstrapped-v{LABEL_BOOTSTRAP_VERSION}" && SKIP_BOOTSTRAP=true || SKIP_BOOTSTRAP=false
 ```
 
-`{LABEL_BOOTSTRAP_VERSION}` is the literal integer below — **current value: `12`**. Bump it (and
+`{LABEL_BOOTSTRAP_VERSION}` is the literal integer below — **current value: `13`**. Bump it (and
 this literal) whenever a label is added to or removed from the canonical `LABELS_JSON` array
 below, **or whenever an existing label's description or color changes** (#1873 — a color-only
 convention update is exactly this case). A marker stamped under the old version no longer matches
@@ -119,7 +119,7 @@ rows, per the note below the array):
   ["size:high",         "Scoring: large change — consider decomposition before building", "5319E7"],
   ["ceremony:fast-lane", "Ceremony: small/clean record — proportionately fewer review & wrap-up steps", "FEF2C0"],
   ["ceremony:standard",  "Ceremony: default depth — full review & wrap-up ceremony applies", "FEF2C0"],
-  ["parked",            "Stage: deliberately on hold until its trigger fires (milestone due or watched path change)", "2EA44F"],
+  ["parked",            "Stage: deliberately on hold — wakes on its trigger, or with none waits for /specify #N", "2EA44F"],
   ["ready",             "Stage: spec-shaped and agent-sized — in the authorization gate's worklist", "2EA44F"],
   ["auto:build",        "Grant: agents may build this record autonomously (human-granted; machinery only removes)", "1D76DB"],
   ["auto:merge",        "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)", "1D76DB"],
@@ -148,6 +148,7 @@ rows, per the note below the array):
   ["priority:medium",   "Priority: dispatch picks after priority:high", "FBCA04"],
   ["priority:low",      "Priority: dispatch picks last among prioritized records", "C2E0C6"],
   ["digest",            "Container: rolling digest for below-floor deferred findings (see _shared/materiality-floor.md)", "EEEEEE"],
+  ["engine-settings",   "Container: the engine's settings issue — its /set lines change the engine, never a record", "EEEEEE"],
   ["release-block",     "Release gate: releases stop while this is open — close the record or remove this label to clear", "B4006E"]
 ]
 ```

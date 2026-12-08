@@ -934,8 +934,8 @@ Development-sidebar link names), within the 10-minute reopen window after `merge
   already archived is never reached by it. `postMergeOne` (exported from `post-merge.js`) is the
   same guarded path (setup, marker check, merged check, claim, Steps 4.0 and 4.0b, marker last) for
   one named dir, an `archive/{run-id}` dir included, and `bin/post-merge-run.js --run <dir>` runs it.
-  `wrap-up/merge-mode.md`'s Already merged section calls it when its Preconditions' `gh pr view
-  --json state` finds the PR `MERGED`, and routes on the printed entry. Inside `MERGE_GRACE_MS` it runs under
+  `wrap-up/merge-mode.md`'s Already merged section calls it when its Preconditions' `gh-read.js pr {pr}
+  --json state --fresh` read finds the PR `MERGED`, and routes on the printed entry. Inside `MERGE_GRACE_MS` it runs under
   the claim with the in-session parameters instead of deferring; an unreadable `mergedAt` skips
   `merged-at-unreadable` with no claim, where the pass defers it as `merge-grace`. The marker and the claim keep it
   and the reconciler from running the steps twice: whichever starts second reads `already-done` or

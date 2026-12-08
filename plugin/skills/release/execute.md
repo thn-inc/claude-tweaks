@@ -319,7 +319,8 @@ The last three are partial states:
 
 ```
 PARTIAL: v{version} is tagged and released but the release: published hook failed; recover: gh run rerun {databaseId} --repo {owner}/{repo}
-PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: gh run watch {databaseId} --repo {owner}/{repo}
+PARTIAL: v{version} is tagged and released but the release: published hook is still running; recover: node "${CLAUDE_PLUGIN_ROOT}/bin/wait-for.js" ci --run {databaseId} --repo {owner}/{repo}
+  operator, outside a Claude session: gh run view {databaseId} --repo {owner}/{repo}
 PARTIAL: v{version} is tagged and released but the release: published hook did not run; recover: check the workflow's release: published trigger, then gh run list --event release --repo {owner}/{repo} --limit 20
 ```
 

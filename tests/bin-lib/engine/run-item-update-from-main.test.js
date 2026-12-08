@@ -315,3 +315,176 @@ test('a green base while baseRed is set trips the item back, and the trip clears
   assert.deepStrictEqual([cp.baseRed, cp.roundTrips], [null, 1]);
 });
 
+// ---- #6809: /answer run-again at Test ----
+
+const comment = (w, body, login = 'boss', type = 'User') => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login, type, body }); return id; };
+const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply')).map((c) => c.body.split('\n')[0]);
+const questions = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-question'));
+const decided = (w) => w.events().filter((e) => e.kind === 'decided');
+const RAN = ['run-again', 'change', 'stop'];
+const TAKES = 'This question takes: /answer run-again, /answer change <note>, /answer stop.';
+
+// Held at Test with 2 of 2 trips used: the item's tests fail while its base passes, so a third trip back would be needed.
+async function heldAtTest(t) {
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  w.queue.push(edit('v1'));
+  const atTest = (s, cp) => (checkpoint.phaseOf(cp) === 'test' ? { end: 'at-test', reason: null } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atTest } })).end, 'at-test');
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { roundTrips: 2 }), w.ctx().now);
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  return w;
+}
+
+test('AC5.1 AC5.2 AC5.3 AC5.4 AC5.5 AC5.6: run-again at Test runs the tests once more with no worker and no trip', async (t) => {
+  const w = await heldAtTest(t);
+  assert.deepStrictEqual(w.cp().question.offers, RAN);
+  const launches = w.launches.length;
+  const testRuns = w.testRuns.length;
+  const sentBack = kinds(w).filter((k) => k === 'sent-back').length;
+  comment(w, '/answer run-again');
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.strictEqual(w.launches.length, launches, 'no worker');
+  assert.strictEqual(kinds(w).filter((k) => k === 'sent-back').length, sentBack, 'no trip');
+  const cp = w.cp();
+  assert.strictEqual(cp.roundTrips, 2);
+  assert.deepStrictEqual([cp.held, cp.question], [null, null]);
+  const d = decided(w);
+  assert.strictEqual(d.length, 1, JSON.stringify(d));
+  assert.deepStrictEqual([d[0].decision, d[0].by, d[0].station, d[0].step], ['run-again', 'maintainer', 'test', 'affected']);
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer run-again.']);
+  assert.strictEqual(w.testRuns.length, testRuns + 1);
+});
+
+test('AC6.1 AC6.2: run-again after main moved pushes one merge, records it before Test runs, and a pass goes on to Review', async (t) => {
+  const w = await heldAtTest(t);
+  const branch = w.cp().branch;
+  const old = w.cp().commit;
+  const trunk = trunkCommit(w, 't.txt', 'from main\n');
+  const pushes = itemPushes(w, branch).length;
+  let atRun = null;
+  w.testQueue.push({ act: () => { atRun = w.cp(); } });
+  comment(w, '/answer run-again');
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.strictEqual(itemPushes(w, branch).length - pushes, 1, 'one push');
+  const cp = w.cp();
+  assert.notStrictEqual(cp.commit, old);
+  assert.strictEqual(w.remoteBranch(branch), cp.commit);
+  assert.strictEqual(w.sh(w.workDir, 'rev-parse', `${cp.commit}^2`), trunk);
+  assert.deepStrictEqual([atRun.commit, atRun.base, atRun.pushed, atRun.updating, atRun.baseRed], [cp.commit, trunk, true, null, null]);
+  assert.strictEqual(atRun.startTree, w.sh(w.workDir, 'rev-parse', `${cp.commit}^{tree}`));
+  const after = seq(w).slice(seq(w).indexOf('decided:test.affected'));
+  assert.ok(after.includes('finished:test.affected#1=passed') && !after.some((e) => e.startsWith('sent-back')), seq(w).join('\n'));
+  assert.ok(w.lines.some((l) => l.includes('answer carried out: run-again; Test runs again on') && l.includes(cp.commit.slice(0, 7))), w.lines.join(' | '));
+});
+
+test('AC7.1 AC7.2: a run-again whose tests fail again holds the item again with a new question that offers run-again', async (t) => {
+  const w = await heldAtTest(t);
+  const first = w.cp();
+  const asked = questions(w).length;
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  comment(w, '/answer run-again');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  const cp = w.cp();
+  assert.strictEqual(cp.asked, first.asked + 1);
+  assert.strictEqual(questions(w).length, asked + 1, 'a new question comment');
+  assert.notStrictEqual(cp.question.id, first.question.id);
+  assert.ok(cp.question.offers.includes('run-again'), JSON.stringify(cp.question));
+  assert.strictEqual(cp.roundTrips, 2);
+});
+
+test('AC10.1 AC10.2 AC10.3: a run-again on a branch moved by another hand is refused once and the hold stays', async (t) => {
+  const w = await heldAtTest(t);
+  const before = w.cp();
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'by hand');
+  w.sh(w.seed, 'push', 'origin', `+HEAD:refs/heads/${before.branch}`);
+  const id = comment(w, '/answer run-again');
+  const testRuns = w.testRuns.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  const rs = replies(w);
+  assert.strictEqual(rs.length, 1, JSON.stringify(rs));
+  assert.ok(rs[0].startsWith('This /answer could not be carried out: the branch moved on GitHub since the facts were checked, and not by the engine.'), rs[0]);
+  const cp = w.cp();
+  assert.strictEqual(cp.lastAnswer, id);
+  assert.ok(cp.held);
+  assert.deepStrictEqual(cp.question, before.question);
+  assert.deepStrictEqual([decided(w).length, w.testRuns.length], [0, testRuns]);
+});
+
+test('AC11.1 AC11.2 AC11.3 AC11.4: a run-again that meets a conflict with main is refused: no push, no worker, no trip', async (t) => {
+  const w = await heldAtTest(t);
+  const before = w.cp();
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  const pushes = itemPushes(w, before.branch).length;
+  const launches = w.launches.length;
+  const sentBack = kinds(w).filter((k) => k === 'sent-back').length;
+  const id = comment(w, '/answer run-again');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  assert.strictEqual(itemPushes(w, before.branch).length, pushes, 'nothing pushed');
+  assert.strictEqual(w.launches.length, launches, 'no worker');
+  assert.strictEqual(kinds(w).filter((k) => k === 'sent-back').length, sentBack, 'no trip');
+  assert.strictEqual(decided(w).length, 0);
+  const cp = w.cp();
+  assert.strictEqual(cp.roundTrips, 2);
+  assert.deepStrictEqual(replies(w), [`This /answer could not be carried out: main conflicts with the branch, so the step cannot run again on it; answer change to have a build settle the conflict. The question is still open. ${TAKES}`]);
+  assert.strictEqual(cp.lastAnswer, id);
+  assert.ok(cp.held);
+  assert.strictEqual(cp.question.id, before.question.id);
+  assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'HEAD'), before.commit, 'the merge was aborted');
+});
+
+test('AC12.1: a kill after the run-again reply and before its move carries it out once', async (t) => {
+  const w = await heldAtTest(t);
+  const branch = w.cp().branch;
+  trunkCommit(w, 't.txt', 'from main\n');
+  const pushes = itemPushes(w, branch).length;
+  comment(w, '/answer run-again');
+  // a kill after the carried reply, before the move that records it (the move's first clock read)
+  let dead = false;
+  const now = () => { if (!dead && replies(w).length === 1 && decided(w).length === 0) { dead = true; throw new Error('killed here'); } return new Date(w.now); };
+  await goTest(w, { ctx: { now } });
+  assert.ok(dead, 'killed after the reply');
+  assert.ok(w.cp().held, 'the move did not run');
+  secondEngine(w);
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer run-again.']);
+  assert.strictEqual(itemPushes(w, branch).length - pushes, 1, 'one push');
+  assert.strictEqual(w.cp().commit, w.remoteBranch(branch));
+  assert.strictEqual(decided(w).length, 1);
+  assert.strictEqual(w.cp().roundTrips, 2);
+});
+
+test('a run-again clears baseRed in its move: the Test it sets running finds none', async (t) => {
+  const w = await heldAtTest(t);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { baseRed: { base: w.cp().base, command: 'npm test' } }), w.ctx().now);
+  let atRun = null;
+  w.testQueue.push({ act: () => { atRun = w.cp(); } });
+  comment(w, '/answer run-again');
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.strictEqual(atRun.baseRed, null);
+});
+
+test('the pickup on a run-again at Test: answer and answeredAt from the comment, behind only when deps.behind is set', async (t) => {
+  const WHEN = '2026-12-16T10:00:00Z';
+  const pickedUp = (w) => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login: 'boss', type: 'User', body: '/answer run-again', createdAt: WHEN }); return id; };
+  const plain = await heldAtTest(t);
+  const plainId = pickedUp(plain);
+  await goTest(plain);
+  const [p] = decided(plain);
+  assert.deepStrictEqual([p.decision, p.answer, p.answeredAt, 'behind' in p], ['run-again', plainId, WHEN, false]);
+  const behind = await heldAtTest(t);
+  const behindId = pickedUp(behind);
+  await goTest(behind, { deps: { behind: 'acme/widgets#8' } });
+  const [b] = decided(behind);
+  assert.deepStrictEqual([b.decision, b.answer, b.answeredAt, b.behind], ['run-again', behindId, WHEN, 'acme/widgets#8']);
+});

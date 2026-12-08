@@ -229,7 +229,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed',
+  'refused', 'paused', 'resumed', 'word',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -245,6 +245,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   refused: Object.freeze(['reason']),
   paused: Object.freeze(['by', 'text']),
   resumed: Object.freeze(['by', 'text']),
+  word: Object.freeze(['version', 'knows']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
@@ -262,7 +263,20 @@ const HELD_REASONS = Object.freeze([
   'guarded-file', 'no-merge-grant', 'screen-path', 'findings-over-limit', 'third-trip-back', 'gap', 'ceiling',
   'no-valid-card', 'diff-too-large', 'no-ci-run', 'accept',
 ]);
+// The question block on a `held` event (#6808): why a question needs reading and why no stand-in answered it. Both lists
+// are add-only: a new code is a contract change with a release note.
+const MARK_REASONS = Object.freeze([
+  'review-note', 'sensitive', 'not-read', 'guarded-file', 'guarded-not-recorded', 'screen-path', 'screen-not-recorded',
+  'changed-after-merge', 'history-unread', 'deputy-answered', 'not-the-acceptance',
+]);
+const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over']);
+const QUESTION_REQUIRED = Object.freeze([
+  'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
+]);
+const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
+// The five settings the engine's settings issue carries; a `decided` set event names one.
+const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
 const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
@@ -270,6 +284,7 @@ const EVENT_VOCABULARY = Object.freeze({
   waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
+  decided: { setting: SETTING_NAMES },
 });
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
@@ -290,6 +305,10 @@ const FIELD_TYPES = Object.freeze({
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
     mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
+    answer: ['integer'], answeredAt: ['string'], behind: ['string'], mainMoved: ['boolean'],
+    setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
+    version: ['string'], knows: ['array'], question: ['object'],
+    openUntil: ['string'], openTo: ['array'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -401,6 +420,60 @@ function stepIndex(proc) {
   }
 }
 
+// The block a `held` event may carry; `reason` is the event's own, which decides whether a usual answer can exist.
+function validateQuestion(q, reason) {
+  if (!isObject(q)) return ['question must be an object'];
+  const errors = [];
+  for (const key of QUESTION_REQUIRED) {
+    if (!(key in q)) errors.push(`question.${key} is required`);
+  }
+  for (const key of ['rule', 'markText', 'standInText']) {
+    if (key in q && !isNonEmptyString(q[key])) errors.push(`question.${key} must be a non-empty string`);
+  }
+  if ('answers' in q) {
+    if (!Array.isArray(q.answers) || q.answers.length === 0) {
+      errors.push('question.answers must be a non-empty array');
+    } else {
+      q.answers.forEach((a, i) => {
+        if (!isObject(a)) { errors.push(`question.answers[${i}] must be an object`); return; }
+        for (const key of QUESTION_ANSWER_REQUIRED) {
+          if (!(key in a)) errors.push(`question.answers[${i}].${key} is required`);
+          else if (!isNonEmptyString(a[key])) errors.push(`question.answers[${i}].${key} must be a non-empty string`);
+        }
+      });
+    }
+  }
+  if ('needsReading' in q && typeof q.needsReading !== 'boolean') errors.push('question.needsReading must be a boolean');
+  if ('usual' in q) {
+    if (q.usual !== null && q.usual !== 'accept') {
+      errors.push('question.usual must be null or "accept"');
+    } else if (q.usual === 'accept' && (reason !== 'accept' || q.needsReading !== false)) {
+      errors.push('question.usual may be "accept" only on an accept hold that needs no reading');
+    }
+  }
+  if ('usualWhy' in q) {
+    if (q.usual !== null && q.usual !== undefined && q.usualWhy !== null) errors.push('question.usualWhy must be null while usual is not null');
+    else if (q.usualWhy !== null && typeof q.usualWhy !== 'string') errors.push('question.usualWhy must be null or a string');
+  }
+  if ('why' in q) {
+    if (!Array.isArray(q.why)) {
+      errors.push('question.why must be an array');
+    } else {
+      for (const code of q.why) {
+        if (!MARK_REASONS.includes(code)) errors.push(`question.why ${JSON.stringify(code)} is not one of ${MARK_REASONS.join(', ')}`);
+      }
+      if (typeof q.needsReading === 'boolean' && (q.why.length > 0) !== q.needsReading) {
+        errors.push('question.why must be empty exactly when needsReading is false');
+      }
+    }
+  }
+  if ('standIn' in q && !STAND_IN_REASONS.includes(q.standIn)) {
+    errors.push(`question.standIn ${JSON.stringify(q.standIn)} is not one of ${STAND_IN_REASONS.join(', ')}`);
+  }
+  if ('noteMax' in q && !(isInt(q.noteMax) && q.noteMax > 0)) errors.push('question.noteMax must be a positive integer');
+  return errors;
+}
+
 function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (!isObject(event)) return result(['event must be an object']);
   const errors = [];
@@ -416,12 +489,30 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   errors.push(...typeErrors('event', event));
+  errors.push(...(typeof event.answeredAt === 'string' ? timeErrors(event, ['answeredAt']) : []));
   // `repo` and `item` are present on every event but may be null: a null item is an event about a repository, and
   // a null repo is one about the machine, which has no item either.
   if (event.repo === null && event.item !== null && 'item' in event) errors.push('item must be null when repo is null');
   // A refusal is about one item, so a refused event names both.
   if (event.kind === 'refused' && 'repo' in event && 'item' in event && (event.repo === null || event.item === null)) {
     errors.push('refused event requires a non-null repo and item');
+  }
+  if (event.kind === 'word') {
+    // A word is about the machine: no repository, no item. `knows` is an open list of named rules.
+    if ((event.repo !== undefined && event.repo !== null) || (event.item !== undefined && event.item !== null)) {
+      errors.push('word event requires a null repo and item');
+    }
+    if (event.version === '') errors.push('version must not be empty');
+    if (Array.isArray(event.knows)) {
+      const seen = new Set();
+      event.knows.forEach((k, i) => {
+        if (!isObject(k)) { errors.push(`knows[${i}] must be an object`); return; }
+        if (typeof k.name !== 'string' || !/^[a-z][a-z0-9-]*$/.test(k.name)) errors.push(`knows[${i}].name must match ^[a-z][a-z0-9-]*$`);
+        else if (seen.has(k.name)) errors.push(`knows[${i}].name ${k.name} appears twice`);
+        else seen.add(k.name);
+        if ('rule' in k && !(Number.isInteger(k.rule) && k.rule >= 1)) errors.push(`knows[${i}].rule must be an integer of at least 1`);
+      });
+    }
   }
   for (const [field, list] of Object.entries(EVENT_VOCABULARY[event.kind] || {})) {
     if (typeof event[field] === 'string' && !list.includes(event[field])) {
@@ -447,6 +538,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
   }
   if ('readings' in event) errors.push(...validateReadings(event.readings));
+  if (event.kind === 'held' && 'question' in event) errors.push(...validateQuestion(event.question, event.reason));
   return result(errors);
 }
 
@@ -901,7 +993,8 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
+  MARK_REASONS, STAND_IN_REASONS, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

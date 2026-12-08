@@ -48,11 +48,27 @@ test('pending/stale pass with a caveat and an AUTO line', () => {
   assert.match(p, /--status AUTO/);
 });
 
-test('no-pr / gh-absent / no-ci / read-failed fail open with a SKIP trace', () => {
-  const f = section(GATE, /\*\*`no-pr`\*\*/, /\n- \*\*|\n## /);
-  for (const s of ['`gh-absent`', '`no-ci`', '`read-failed`']) assert.ok(f.includes(s), `fail-open bullet names ${s}`);
+// The fail-open bullet's assertions, factored so a go-red check can run them on a mutated bullet.
+function assertFailOpen(f) {
+  for (const s of ['`gh-absent`', '`no-ci`', '`read-failed`', '`read-refused`']) assert.ok(f.includes(s), `fail-open bullet names ${s}`);
+  assert.match(f, /\*\*`read-failed`\*\*,? or \*\*`read-refused`\*\*/);
   assert.match(f, /--status SKIP/);
   assert.match(f, /_shared\/auto-decision-log\.md/);
+}
+
+test('no-pr / gh-absent / no-ci / read-failed / read-refused fail open with a SKIP trace', () => {
+  const f = section(GATE, /\*\*`no-pr`\*\*/, /\n- \*\*|\n## /);
+  assertFailOpen(f);
+  // Go-red: the bullet without read-refused must fail the same assertions.
+  assert.throws(() => assertFailOpen(f.replace(' or **`read-refused`**', '')));
+  assert.throws(() => assertFailOpen(f.replaceAll('read-refused', 'read-other')));
+});
+
+test('every state pr-checks.js logs as a SKIP degrade trace is named in the fail-open bullet (code twin of DEGRADED)', () => {
+  const { DEGRADED } = require('../plugin/bin/pr-checks');
+  const f = section(GATE, /\*\*`no-pr`\*\*/, /\n- \*\*|\n## /);
+  assert.ok(DEGRADED.length >= 5, 'DEGRADED lists the degrade states');
+  for (const s of DEGRADED) assert.ok(f.includes(`**\`${s}\`**`), `fail-open bullet names ${s}`);
 });
 
 test('/test pipeline behavior cites the shared gate', () => {
@@ -93,6 +109,26 @@ test('AC2.1: HELD_CONCLUSIONS equals the merge gate held-bullet prose list (code
   assert.deepEqual(heldTokens(line), [...HELD_CONCLUSIONS]);
   // go-red control: a prose list missing STALE no longer matches
   assert.notDeepEqual(heldTokens(line.replace('`STALE`', '')), [...HELD_CONCLUSIONS]);
+});
+
+test('AC4 twin: both gate prose files state template supersession and name its code twin', () => {
+  const line = heldLine(MERGE);
+  const needles = ['supersededTemplateRows', 'strictly newer', 'expands a held'];
+  for (const n of needles) assert.ok(line.includes(n), `the merge gate held bullet states ${n}`);
+  const gate = GATE.replace(/\s+/g, ' ');
+  assert.ok(gate.includes('supersededTemplateRows') && gate.includes('strictly newer'), 'pr-check-gate.md states the rule and names its code twin');
+  assert.equal(typeof require('../plugin/bin/lib/pr-checks/classify').supersededTemplateRows, 'function');
+  // go-red control: the held line without the code-twin name fails the includes
+  const mutated = line.split('supersededTemplateRows').join('');
+  assert.equal(needles.every((n) => mutated.includes(n)), false);
+});
+
+test('the merge-gate held re-read requests startedAt and calls supersededTemplateRows', () => {
+  const m = /\*\*Bounded watch \([^\n]*\n[\s\S]*?```bash\r?\n([\s\S]*?DEADLINE=[\s\S]*?)\r?\n```/.exec(MERGE);
+  assert.ok(m, 'bounded-watch fence found');
+  const lines = m[1].split('\n');
+  assert.ok(lines.some((l) => l.includes('--json name,state,startedAt,workflow')), 'the --json re-read requests startedAt and workflow');
+  assert.ok(lines.some((l) => l.includes('HELD_CONCLUSIONS') && l.includes('supersededTemplateRows(')), 'the HELD_CONCLUSIONS line calls supersededTemplateRows(');
 });
 
 test('AC2.1: FAILING_CONCLUSIONS and HELD_CONCLUSIONS are disjoint', () => {

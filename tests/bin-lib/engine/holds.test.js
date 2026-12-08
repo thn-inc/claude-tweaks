@@ -8,10 +8,11 @@ const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { HOLDS, offersFor, questionText } = require(path.join(LIB, 'engine', 'holds'));
+const { HOLDS, offersFor, questionText, ruleFor, RAN_RULE } = require(path.join(LIB, 'engine', 'holds'));
 const { makeState, hold, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
 const { world, SLUG } = require('./engine-world');
 
 // The fixed rule texts, written out here so a change to the table is a change to this test.
@@ -57,6 +58,8 @@ test('AC2.1: the guarded-file question is the storyboard 11 question', () => {
 Checked by code: tests passed · CI green · no conflict · this is the only guarded file in the diff
 The reviewer's reading, a model's and not a check: "The diff changes only node-version, as the issue asks."
 The rule for this kind of hold: merge, if the diff is what you asked for. Nobody has judged that for you.
+Needs reading: yes (a guarded file)
+A note is at most 2,000 characters; a longer one is not carried out and the question stays open.
 
 Answer as the first line of a comment on this issue:
   /answer merge            merge it. If main has moved since CI ran, the branch is brought up to date and CI runs once more first.
@@ -95,8 +98,9 @@ test('a reviewer\'s reading made only of references says so instead of an empty 
 test('merge is offered only at the facts step, for the three facts that hold', () => {
   for (const reason of Object.keys(HOLDS)) {
     const fact = ['guarded-file', 'no-merge-grant', 'screen-path'].includes(reason);
-    assert.deepStrictEqual(offersFor(reason, { atFacts: true }), fact ? ['merge', 'change', 'stop'] : ['change', 'stop'], reason);
-    assert.deepStrictEqual(offersFor(reason, { atFacts: false }), ['change', 'stop'], reason);
+    const unmerged = reason === 'no-ci-run' ? ['run-again', 'change', 'stop'] : ['change', 'stop'];
+    assert.deepStrictEqual(offersFor(reason, { atFacts: true }), fact ? ['merge', 'change', 'stop'] : unmerged, reason);
+    assert.deepStrictEqual(offersFor(reason, { atFacts: false }), unmerged, reason);
   }
   assert.throws(() => offersFor('accept', { atFacts: true }), /no row/);
 });
@@ -330,4 +334,150 @@ test('highestAsk: a marker counts only as a whole line, and the repository name 
   assert.strictEqual(highestAsk([cmt('<!-- engine-question myXrepo#7 q9 gap -->')], mineLogin, 'my.repo', 7), 0);
   assert.strictEqual(highestAsk([cmt('<!-- engine-question my.repo#7 q5 gap -->')], mineLogin, 'my.repo', 7), 5);
   assert.strictEqual(highestAsk([cmt('<!-- engine-accept widgets#7 q6 -->\r\nmore')], mineLogin, 'widgets', 7), 6);
+});
+
+// #6808: every hold says its mark and its answers, and its `held` event carries the block.
+const answerRowsOf = (body) => {
+  const all = body.split('\n');
+  const rows = [];
+  for (const line of all.slice(all.indexOf('Answer as the first line of a comment on this issue:') + 1)) {
+    if (line.startsWith('Your answer is carried out')) break;
+    const m = /^  (\/answer \S+(?: <note>)?)\s+(.*)$/.exec(line);
+    if (m) rows.push({ word: m[1].replace('/answer ', '').replace(' <note>', ''), usage: m[1], effect: m[2] });
+    else rows[rows.length - 1].effect += ` ${line.trim()}`;
+  }
+  return rows;
+};
+const heldOf = (w) => w.events().filter((e) => e.kind === 'held').pop();
+const NOTE_LINE = 'A note is at most 2,000 characters; a longer one is not carried out and the question stays open.';
+
+test('AC5.1: every hold reason raises a held event whose block needs reading, with the why AC4 gives', (t) => {
+  const { NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
+  for (const reason of Object.keys(HOLDS)) {
+    const { w, s } = seeded(t);
+    hold(s, desc({ reason }));
+    const q = heldOf(w).question;
+    assert.strictEqual(q.needsReading, true, reason);
+    assert.deepStrictEqual(q.why, ['guarded-file', 'screen-path'].includes(reason) ? [reason] : ['not-the-acceptance'], reason);
+    assert.strictEqual(q.noteMax, NOTE_MAX, reason);
+    assert.strictEqual(shapes.validateEvent(heldOf(w)).ok, true, reason);
+  }
+  const { w, s } = seeded(t);
+  hold(s, desc({ reason: 'no-merge-grant', atFacts: true, extra: { reasons: ['screen-path', 'no-merge-grant', 'guarded-file'] } }));
+  assert.deepStrictEqual(heldOf(w).question.why, ['guarded-file', 'screen-path']);
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes('Needs reading: yes (a guarded file · a screen path)'), lines.join('\n'));
+});
+
+test('AC6.1: question.rule is the rule the comment prints, from the table or from a passed rule', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({ reason: 'gap' }));
+  hold(s, desc({ reason: 'third-trip-back', rule: 'the rule this run passed.' }));
+  const posted = questions(w).map((c) => c.body);
+  const ruleLine = (body) => body.split('\n').find((l) => l.startsWith('The rule for this kind of hold: ')).slice('The rule for this kind of hold: '.length);
+  const events = w.events().filter((e) => e.kind === 'held');
+  assert.strictEqual(events[0].question.rule, ruleLine(posted[0]));
+  assert.strictEqual(events[0].question.rule, RULES.gap);
+  assert.strictEqual(events[1].question.rule, 'the rule this run passed.');
+  assert.strictEqual(events[1].question.rule, ruleLine(posted[1]));
+});
+
+test('AC6.1: a passed rule holding a machine path reaches question.rule scrubbed, equal to the comment\'s rule line', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({ reason: 'third-trip-back', rule: `stop, and read ${w.dir}/notes first.` }));
+  const posted = questions(w)[0].body;
+  const line = posted.split('\n').find((l) => l.startsWith('The rule for this kind of hold: ')).slice('The rule for this kind of hold: '.length);
+  const q = w.events().find((e) => e.kind === 'held').question;
+  assert.ok(line.includes('<engine folder>/notes') && !line.includes(w.dir), line);
+  assert.strictEqual(q.rule, line);
+});
+
+test('AC6.2: question.answers are the comment\'s /answer rows, with and without a pull request', (t) => {
+  for (const pr of [null, { number: 52, open: true }]) {
+    const { w, s } = seeded(t);
+    hold(s, desc({ reason: 'guarded-file', atFacts: true, pr }));
+    assert.deepStrictEqual(heldOf(w).question.answers, answerRowsOf(questions(w)[0].body));
+    assert.strictEqual(heldOf(w).question.answers.length, 3);
+  }
+  const withPr = seeded(t); hold(withPr.s, desc({ pr: { number: 52, open: true } }));
+  const without = seeded(t); hold(without.s, desc());
+  const stop = (x) => heldOf(x.w).question.answers.find((r) => r.word === 'stop').effect;
+  assert.notStrictEqual(stop(withPr), stop(without));
+});
+
+test('AC7.2, AC8.2, AC10.2: a hold has no usual answer, no stand-in, and the note limit under its rule', (t) => {
+  const { STAND_IN_TEXT } = require(path.join(LIB, 'engine', 'question'));
+  const { w, s } = seeded(t);
+  hold(s, desc());
+  const q = heldOf(w).question;
+  assert.deepStrictEqual([q.usual, q.usualWhy, q.standIn, q.standInText], [null, null, 'not-handed-over', STAND_IN_TEXT['not-handed-over']]);
+  const body = questions(w)[0].body;
+  assert.ok(!body.includes('It came to you because') && !/usual answer/i.test(body));
+  const lines = body.split('\n');
+  const at = lines.indexOf(`The rule for this kind of hold: ${RULES.gap}`);
+  assert.strictEqual(lines[at + 1], 'Needs reading: yes (not the acceptance question)');
+  assert.strictEqual(lines[at + 2], NOTE_LINE);
+  assert.strictEqual(lines[at + 3], '');
+  assert.ok(lines.includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), 'column width kept');
+});
+
+test('AC15.2: the block holds no reading, found or checked text', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({ found: ['FOUNDMARK line'], checked: 'CHECKEDMARK', reading: 'READINGMARK' }));
+  const strings = [];
+  JSON.stringify(heldOf(w).question, (k, v) => { if (typeof v === 'string') strings.push(v); return v; });
+  assert.ok(strings.length > 5);
+  for (const text of strings) assert.ok(!/FOUNDMARK|CHECKEDMARK|READINGMARK/.test(text), text);
+});
+
+test('a question found already posted still returns its block', (t) => {
+  const { w, s } = seeded(t);
+  const holdsMod = require(path.join(LIB, 'engine', 'holds'));
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  const a = holdsMod.ask(s, cp, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  const b = holdsMod.ask(s, cp, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(b.id, a.id);
+  assert.ok(b.question && b.question.needsReading === true);
+  assert.deepStrictEqual(b.question, a.question);
+});
+
+// ---- #6809: run-again ----
+const RAN = ['run-again', 'change', 'stop'];
+const RAN_LINE = 'The rule for this kind of hold: stop, unless the failures are not the change\'s own; then run again once their cause is gone.';
+
+test('AC1.1 AC1.2 AC1.3: run-again is offered by cause', () => {
+  for (const cause of ['tests-failed', 'ci-red']) assert.deepStrictEqual(offersFor('third-trip-back', { cause }), RAN, cause);
+  assert.deepStrictEqual(offersFor('no-ci-run'), RAN);
+  assert.deepStrictEqual(offersFor('third-trip-back'), ['change', 'stop']);
+  for (const cause of ['finding', 'conflict', 'convention-not-read']) assert.deepStrictEqual(offersFor('third-trip-back', { cause }), ['change', 'stop'], cause);
+});
+
+test('AC3.2: no offer set holds both merge and run-again', () => {
+  for (const reason of Object.keys(HOLDS)) {
+    for (const cause of [null, 'tests-failed', 'ci-red', 'finding', 'conflict', 'convention-not-read']) {
+      for (const atFacts of [false, true]) {
+        const offers = offersFor(reason, { atFacts, cause });
+        assert.ok(!(offers.includes('merge') && offers.includes('run-again')), `${reason} ${cause} ${atFacts}`);
+      }
+    }
+  }
+});
+
+test('AC4.1 AC4.2 AC4.3: the run-again line names the step it runs again, before change, under the run rule', () => {
+  const at = (station, cause) => questionText(input('third-trip-back', { station, cause, offers: offersFor('third-trip-back', { cause }) })).split('\n');
+  const test_ = at('test', 'tests-failed');
+  const i = test_.findIndex((l) => l.startsWith('  /answer run-again'));
+  assert.ok(i >= 0 && test_[i].endsWith(WORDS['run-again'].test), test_.join('\n'));
+  assert.ok(i < test_.findIndex((l) => l.startsWith('  /answer change')));
+  assert.ok(test_.includes(RAN_LINE));
+  const ci = at('merge', 'ci-red');
+  assert.ok(ci.find((l) => l.startsWith('  /answer run-again')).endsWith(WORDS['run-again'].ci));
+  const finding = at('review', 'finding');
+  assert.ok(!finding.some((l) => l.includes('/answer run-again')));
+  assert.ok(finding.includes('The rule for this kind of hold: stop.'));
+  assert.strictEqual(ruleFor('third-trip-back', 'finding'), 'stop.');
+  assert.strictEqual(ruleFor('no-ci-run'), 'stop.');
+  assert.strictEqual(ruleFor('third-trip-back', 'ci-red'), RAN_RULE);
+  assert.ok(!RAN_RULE.includes('@'));
+  assert.strictEqual(RAN_LINE, `The rule for this kind of hold: ${RAN_RULE}`);
 });

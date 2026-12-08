@@ -7,12 +7,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { socketPath, defaultTransport } = require('../../../plugin/bin/lib/gh-cache/agent-transport');
-const { startAgent, tempDir, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
+const { startAgent, tempDir, socketDirReason, WIN32_SOCKET_REACH } = require('../../helpers/agent-socket');
 const { wireFixture } = require('../../helpers/gh-cache');
 
 const wire = wireFixture();
 const SKIP_ROUND_TRIP = process.platform === 'win32' && !WIN32_SOCKET_REACH;
-const opts = { skip: SKIP_ROUND_TRIP, timeout: 5000 };
+const NO_SOCKET_DIR = socketDirReason();
+const opts = { skip: SKIP_ROUND_TRIP || NO_SOCKET_DIR, timeout: 5000 };
 
 async function withAgent(t, onAsk) {
   const agent = await startAgent({ dir: tempDir(), onAsk });
@@ -31,7 +32,7 @@ test('AC18.1: an ask round-trips the acknowledgement then readAnswerHub as one l
   assert.deepEqual(agent.asks, [wire.readAsk]);
 });
 
-test('AC18.2: no socket file at the path rejects acknowledged with code NO_GATE', async () => {
+test('AC18.2: no socket file at the path rejects acknowledged with code NO_GATE', { skip: NO_SOCKET_DIR }, async () => {
   const dir = tempDir();
   try {
     const transport = defaultTransport({ env: { XDG_CONFIG_HOME: dir }, platform: process.platform });
@@ -57,7 +58,7 @@ test('AC18.4: the round-trip tests are skipped on win32 only while WIN32_SOCKET_
   assert.equal(SKIP_ROUND_TRIP, process.platform === 'win32');
 });
 
-test('a regular file at the socket path rejects with NO_GATE', async () => {
+test('a regular file at the socket path rejects with NO_GATE', { skip: NO_SOCKET_DIR }, async () => {
   const dir = tempDir();
   try {
     fs.mkdirSync(path.join(dir, 'cc'));

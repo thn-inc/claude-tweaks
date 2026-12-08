@@ -2,10 +2,8 @@
 
 // Conformance pins for the dispatch-prompt CLI wiring (#4589): SKILL.md Step 5 renders each Task
 // prompt with bin/dispatch-prompt.js instead of filling task-prompt.md by hand; task-prompt.md,
-// continuation-call.md, two-call-gate.md and resume.md name the CLI; express-prompt.md stays
-// hand-substituted; a first call that never dispatched skips its claim release (#4589).
-//
-// Waived AC1.2: express-lane prompt out of scope by Decision 2 (#4735).
+// continuation-call.md, two-call-gate.md and resume.md name the CLI; express-prompt.md's express
+// call is rendered by it too (#4735); a first call that never dispatched skips its claim release (#4589).
 //
 // Reads the live prose: these files are the declared contract, so updating them together with this
 // suite is the intended response to a change (skill-prose-conformance-tests). Go-red controls:
@@ -177,11 +175,16 @@ test('resume.md Step 7 renders the first call with --resume-verdict', () => {
   assert.throws(() => assertResumeStep7(`**Step 7 — Dispatch the two calls.** ${FROZEN_RESUME_STEP7}`), /missing|substitute/);
 });
 
-test('express-prompt.md says its placeholders stay hand-substituted', () => {
+test('#4735: express-prompt.md and SKILL.md render the express call with dispatch-prompt.js', () => {
   const line3 = EXPRESS.split('\n').find((l) => l.startsWith('Referenced by'));
   assert.ok(line3, 'express-prompt.md line 3 missing');
-  assertIncludesAll(line3, ['substituted by hand', '#4735'], 'express-prompt.md line 3');
-  assert.throws(() => assertIncludesAll(line3.split('substituted by hand').join('x'), ['substituted by hand'], 'control'));
+  assertIncludesAll(line3, ['dispatch-prompt.js --call express', '#4735'], 'express-prompt.md line 3');
+  assertIncludesAll(EXPRESS, ['bin/dispatch-prompt.js" --call express --run "{minted-run-dir}" --issues {n}'], 'express-prompt.md');
+  assert.ok(!/Substitute `\{issue\}`, `\{minted-run-dir\}`/.test(EXPRESS), 'express call must not tell the session to substitute by hand');
+  const lane = SKILL.split('\n').find((l) => l.startsWith('**Express lane (#4025).**'));
+  assert.ok(lane, 'SKILL.md Express lane paragraph missing');
+  assertIncludesAll(lane, ['--call express', 'two-call-gate.md'], 'SKILL.md Express lane paragraph');
+  assert.throws(() => assertIncludesAll(lane.split('--call express').join('x'), ['--call express'], 'control'));
 });
 
 // A first call that never dispatched ran no /flow Step 2.8, so its teardown must not release a claim.
