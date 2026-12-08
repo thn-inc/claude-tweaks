@@ -120,7 +120,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard,
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     return hold(s, {
-      reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      reason: 'third-trip-back', where, cause: reason, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
       checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
     });
   }

@@ -139,6 +139,10 @@ test('an old checkpoint without the merge keys loads', () => {
   const old = { id: 12, kind: 'gap', offers: ['change', 'stop'] };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: old }), NOW);
   assert.deepStrictEqual(cp.readCheckpoint(i).question, old);
+  // #6809: a question may offer run-again
+  const ran = { id: 12, kind: 'third-trip-back', offers: ['run-again', 'change', 'stop'] };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: ran }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).question, ran);
 });
 
 test('updating, asking, a question\'s where and an ending\'s eventDue and superseded round trip; a wrong one is refused with the key named', () => {
@@ -172,6 +176,18 @@ test('baseRed round trips as {base, command} or null; a wrong one is refused wit
   assert.strictEqual(cp.readCheckpoint(i).baseRed, null);
   for (const bad of [5, { base: 'a' }, { command: 'b' }, { base: 1, command: 'b' }, 'a']) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { baseRed: bad }), NOW), /baseRed must be/, JSON.stringify(bad));
+  }
+});
+
+test('ciSeen round trips as {commit, runs} or null; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  const seen = { commit: 'a'.repeat(40), runs: [11, 12] };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ciSeen: seen }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).ciSeen, seen);
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ciSeen: null }), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).ciSeen, null);
+  for (const bad of [{ commit: 5, runs: [] }, { commit: 'a'.repeat(40), runs: ['x'] }, 'a'.repeat(40)]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ciSeen: bad }), NOW), /ciSeen must be/, JSON.stringify(bad));
   }
 });
 
