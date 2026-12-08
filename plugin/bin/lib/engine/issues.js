@@ -60,6 +60,7 @@ function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
   const [owner, name] = slug.split('/');
   const issues = [];
   let total = 0;
+  let more = false;
   let cursor = null;
   for (let first = true; ; first = false) {
     const r = github.api(['graphql', '-f', `query=${OPEN_ISSUES_QUERY(labels)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'list open issues');
@@ -82,12 +83,13 @@ function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
       });
     }
     const info = list.pageInfo;
-    if (issues.length >= limit || !info || info.hasNextPage !== true) break;
+    more = !!info && info.hasNextPage === true;
+    if (issues.length >= limit || !more) break;
     // a page that says there is more with no new cursor would be read again for ever
     if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) throw new GithubError(what, 'GitHub said there are more issues without a cursor to read them');
     cursor = info.endCursor;
   }
-  return { total, issues };
+  return { total, issues, more }; // `more`: the last page read said there is another (the read stopped at the limit)
 }
 
 module.exports = { issueLabels, createLabel, editIssueBody, postComment, closePull, listOpenIssues };

@@ -1,6 +1,6 @@
 ---
 name: work-record-facet-rename
-description: Use when renaming a work-record facet or its GitHub label in this repo, or splitting one overloaded label into two, or giving an existing label a second cause, or staging a rename whose old spelling a later record removes — the emit/read split, the permanent legacy fallbacks, the label-bootstrap version bump, the emit-side rejection guard, the live-repo migration, and the repo-wide vocabulary sweep. Keywords - facet rename, label rename, label split, LABELS, parseRecordFacets, parseFrontmatterLines, sharedFacetDefaults, LABELS_JSON, LABEL_BOOTSTRAP_VERSION, IL-85, migrate-then-delete, label widening, second cause, staged rename, expand-contract.
+description: Use when renaming a work-record facet or its GitHub label in this repo, or splitting one overloaded label into two, or giving an existing label a second cause, or staging a rename whose old spelling a later record removes, or adding a brand-new label to the canonical set — the emit/read split, the permanent legacy fallbacks, the label-bootstrap version bump, the emit-side rejection guard, the live-repo migration, and the repo-wide vocabulary sweep. Keywords - facet rename, label rename, label split, LABELS, parseRecordFacets, parseFrontmatterLines, sharedFacetDefaults, LABELS_JSON, LABEL_BOOTSTRAP_VERSION, IL-85, migrate-then-delete, label widening, second cause, staged rename, expand-contract.
 ---
 
 # Work-record facet rename
@@ -34,6 +34,13 @@ Widening is the reverse of a split. A surviving label gains a second cause and a
 - **The new writer needs its own permission-matrix cell.** Add it in the writer's row of `_shared/work-record-permission-matrix.md`, plus Removes and Never entries when the new path revokes grants. Updating `work-record.md`'s taxonomy row does not cover it. #3377's plan missed the matrix, and only its final review caught it.
 - **Every reader that explains the label to a human names both causes and the new cause's resolution step.** A reader that says only "re-grant" leaves the human with no answer step. #3377 pins each explaining passage on its own head line or paragraph: `BLOCKED_CONSUMERS` in `tests/plan-review-dispatch-relay-conformance.test.js`.
 - **Layers 1 and 5 do not apply.** No facet key changes, and no live carrier needs relabelling, because every existing carrier already means the original cause.
+
+## Variant: adding a brand-new label
+
+A new label with a meaning of its own (`set-aside`, #6816) renames nothing, so it takes layers 2 and 3 only. Both are easy to miss because no old spelling points at them:
+
+- **Layer 2 still bumps.** Add the `LABELS_JSON` row and bump `LABEL_BOOTSTRAP_VERSION` in the same edit: the bump rule fires when a label is added. `tests/bin-lib/issues/labels.test.js` checks only that the version is at least 10, so a missing bump stays green while every repo already stamped at the old version never creates the label. #6816's catalog commit (59cf9b6290) added the row without the bump, and no test went red.
+- **Layer 3 is the taxonomy row,** plus a `LABELS` constant in `plugin/bin/lib/issues/record-vocabulary.js` when code reads the label. #6816 added the constant at build; the catalog and taxonomy rows came only after its review's hindsight pass found them missing.
 
 ## Variant: a staged rename (expand now, remove later)
 

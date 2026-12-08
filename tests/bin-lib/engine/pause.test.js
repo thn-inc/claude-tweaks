@@ -703,7 +703,7 @@ test('a label read that fails stops nothing: the run ends with GitHub could not 
   let failedReads = 0;
   let eventReads = 0;
   wrapExec(w, (base, file, args, o) => {
-    // the first events read is admit's, the second the grant check before the first step
+    // the first events read is admit's (the grant and the set-aside label share it), the second the grant check before the first step
     if (file === 'gh' && args.some((a) => /\/issues\/7\/events$/.test(a)) && ++eventReads === 2) { failedReads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
     return base(file, args, o);
   });
