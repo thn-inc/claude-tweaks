@@ -1,7 +1,8 @@
 'use strict';
 
 // bin/lib/session-file — the safe open of a per-session file in the OS temp dir, shared by
-// wait-for/marker.js (the stops and waits files) and hooks/checks-count.js (the gh pr checks count).
+// wait-for/marker.js (the stops and waits files), hooks/checks-count.js (the gh pr checks count) and
+// hooks/test-route-session.js (the test-route session file and its routing-off marker).
 //
 // The file names hold the session id, so SESSION_ID_RE is the one pattern an id must match before it
 // is put in a name. The names are predictable and the temp dir may be shared with another user, so a

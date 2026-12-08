@@ -14,23 +14,24 @@
 const ctxLib = require('./context');
 
 const { HARNESS_ISOLATION_REFUSAL_RE, classifyRefusal } = require('./harness-refusal');
+// Defined in the session leaf, where the prefilter reads it too; re-exported here under the same name.
+const { TEST_RUN_NOT_FOUND_RE } = require('./test-route-session');
 const COMMAND_EXCERPT_CHARS = 200;
-
-// bash `bash: ct-test-run: command not found`, zsh `zsh: command not found: ct-test-run`, dash `sh: 1: ct-test-run: not found`.
-const TEST_RUN_NOT_FOUND_RE = /(?:^|[\s:])ct-test-run: (?:command )?not found|command not found: ct-test-run(?:\s|$)/;
 const NOT_FOUND_LINE = "claude-tweaks: ct-test-run was not found on this session's PATH, so test runs are not routed in this session. Type the command again.";
 
-// The line to print when this failure turns routing off, else null (no match, already off, or the write failed).
+// The line to print when this failure turns routing off, else null (no match, already off, or another
+// handler's exclusive create of the off marker won: only that one prints).
 function routingOffLine(ctx, input) {
   if (typeof input.error !== 'string' || !TEST_RUN_NOT_FOUND_RE.test(input.error)) return null;
   // `error` is the command's whole output, so only a call that ran ct-test-run as a segment's program
   // (the routed rewrite puts it there) counts.
-  const { readSession, writeSession, runsTestRun } = require('./test-route');
+  const { runsTestRun } = require('./test-route');
   if (!runsTestRun(input.tool_input && input.tool_input.command, { cwd: input.cwd })) return null;
+  const { readSession, turnRoutingOff } = require('./test-route-session');
   const sid = input.session_id;
   const session = readSession(sid, ctx.env);
   if (session && session.routing === 'off') return null;
-  return writeSession(sid, ctx.env, { v: 1, routing: 'off', reason: 'not-found' }) ? NOT_FOUND_LINE : null;
+  return turnRoutingOff(sid, ctx.env, { v: 1, reason: 'not-found' }) ? NOT_FOUND_LINE : null;
 }
 
 function run(ctx) {

@@ -64,15 +64,21 @@
 // through `overflowCwd`, and declines every declared or runner command in such a line. A literal path
 // through a symlink resolves with `canonicalRealpath` and counts as known.
 //
-// Top-level requires stay at fs, path, ./git-command and ../session-tmp: bash-prefilter.js loads this
-// module on every Bash call. Every other module is required inside the function that needs it. No
-// `process.env`, `process.cwd()`, `os.tmpdir()` or `os.homedir()`: the env, the home folder and every
-// file answer come in through `deps`, and a missing `env` throws.
+// The session store (sessionFilePath, readSession, writeSession) lives in ./test-route-session and the
+// prefilter's gate (mayStartTest, checkoutRoot, TRIGGER_WORDS) in ./test-route-gate; this module
+// re-exports both sets, so its export list stays the contract it was. bash-prefilter.js requires the gate,
+// never this module, so a Bash call that starts no test does not load it. Top-level requires stay at
+// fs, path, ./git-command and those two leaves; every other module is required inside the function that
+// needs it. No `process.env`, `process.cwd()`, `os.tmpdir()` or `os.homedir()`: the env, the home
+// folder and every file answer come in through `deps`, and a missing `env` throws.
 
 const fs = require('fs');
 const path = require('path');
 const { forEachShellSegment, commandWord, STRIPPED_PREFIX_WORDS } = require('./git-command');
-const { envTmpdir, resolveSessionId } = require('../session-tmp');
+const {
+  sessionFilePath, readSession, writeSession, initialSession, requireEnv, isPlainObject,
+} = require('./test-route-session');
+const { mayStartTest, checkoutRoot, TRIGGER_WORDS } = require('./test-route-gate');
 
 const RULE = 'Bash(ct-test-run:*)';
 const ROUTE_WORDS = Object.freeze(['ct-test-run', '--']);
@@ -82,7 +88,6 @@ const BYPASS_LINE_RE = /^[ \t]*CT_TEST_RUN_DIRECT=1[ \t]+(\S[\s\S]*)$/;
 const MAX_LINE = 65536;
 const SPELLING_MAX = 80;
 const SETTINGS_MAX_BYTES = 1048576;
-const SESSION_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const GLOB_CHAR_RE = /[*?[]/;
 
 const PERMISSION_MODES = Object.freeze({
@@ -104,64 +109,8 @@ const REASONS = Object.freeze({
   bypass: Object.freeze(['bypass']),
 });
 
-// Every word a call that may start a test holds: the known runners and their fronts, the routed
-// program, the bypass variable, and the shells and interpreters the script step reads through. The
-// prefilter tests a call's words against these plus the declared first words.
-const TRIGGER_WORDS = Object.freeze([
-  'vitest', 'jest', 'mocha', 'pytest', 'node', 'cargo', 'go', 'npx', 'npm', 'pnpm', 'yarn', 'bunx', 'ct-test-run', 'CT_TEST_RUN_DIRECT',
-  'sh', 'bash', 'zsh', 'dash', 'python', 'python3', 'source', '.',
-]);
-
-function requireEnv(env, who) {
-  if (env === null || typeof env !== 'object') throw new TypeError(`${who}: env is required`);
-  return env;
-}
-
-function isPlainObject(v) {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 function cut(text) {
   return text.length > SPELLING_MAX ? text.slice(0, SPELLING_MAX) : text;
-}
-
-// --- the session file ---
-
-// The session's file under envTmpdir(env), or null for an empty id or one that is not a plain name.
-function sessionFilePath(sessionId, env) {
-  requireEnv(env, 'test-route');
-  const id = resolveSessionId(sessionId);
-  if (!id || !SESSION_ID_RE.test(id)) return null;
-  return path.join(envTmpdir(env), `claude-tweaks-test-route-${id}.json`);
-}
-
-// The session file's object, or null when it is missing, not JSON or not an object.
-function readSession(sessionId, env) {
-  const file = sessionFilePath(sessionId, env);
-  if (!file) return null;
-  try {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return isPlainObject(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-// Read-modify-write of the session file with `patch` merged over what is there. A `routing: "off"`
-// already there stays off whatever the patch says (Planning Decision 13). false on any failure.
-function writeSession(sessionId, env, patch) {
-  const file = sessionFilePath(sessionId, env);
-  if (!file || !isPlainObject(patch)) return false;
-  try {
-    const current = readSession(sessionId, env) || {};
-    const next = { ...current, ...patch };
-    if (current.routing === 'off') next.routing = 'off';
-    const { writeFileAtomic } = require('../atomic-write');
-    writeFileAtomic(file, `${JSON.stringify(next)}\n`);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // --- the permission rule ---
@@ -215,24 +164,6 @@ function holdsRule(root, { env, homeDir, readFile = readFileCapped, pathImpl = p
 }
 
 // --- checkouts and declarations ---
-
-// The canonical root of the checkout `dir` sits in: from `dir`'s canonical path up to the nearest
-// `.git` entry (a directory, or the file a linked worktree holds). null when `dir` does not resolve,
-// no `.git` is found, or a lookup fails with anything but "missing".
-function checkoutRoot(dir, { pathImpl = path, realpath } = {}) {
-  if (typeof dir !== 'string' || !pathImpl.isAbsolute(dir)) return null;
-  const { lstatType, canonicalRealpath } = require('../path-guard');
-  let at = canonicalRealpath(dir, realpath ? { realpath } : {});
-  if (!at) return null;
-  for (;;) {
-    const { type } = lstatType(pathImpl.join(at, '.git'));
-    if (type === 'directory' || type === 'file' || type === 'symlink') return at;
-    if (type !== 'missing') return null;
-    const up = pathImpl.dirname(at);
-    if (up === at) return null;
-    at = up;
-  }
-}
 
 // One checkout's declaration (readTestRuns' outcome) plus its declared-words cache entry. The
 // declaration file is stat-ed before it is read, so a change between the two leaves an entry whose
@@ -1388,83 +1319,6 @@ function decide(payload, deps) {
   return result(s, { action: 'leave' });
 }
 
-// --- the prefilter's test-call reading (Planning Decision 1) ---
-
-const SEGMENT_SPLIT_RE = /[;&|()\n`]/;
-const PREFILTER_SKIP_WORDS = new Set(['!', 'if', 'then', 'else', 'elif', 'while', 'until', 'do', 'time', '{']);
-const POSITION_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
-const DIRECTORY_WORDS = Object.freeze(['cd', 'pushd', 'popd']);
-const TRIGGER_SET = new Set([...TRIGGER_WORDS, ...DIRECTORY_WORDS]);
-
-// Whether some segment's program word holds a `/` (a script path: decide's script step reads it).
-function programHoldsSlash(text) {
-  for (const seg of text.split(SEGMENT_SPLIT_RE)) {
-    for (const word of seg.split(/[ \t\r\f\v]+/)) {
-      if (!word || POSITION_ASSIGNMENT_RE.test(word) || PREFILTER_SKIP_WORDS.has(word)) continue;
-      if (word.includes('/')) return true;
-      break;
-    }
-  }
-  return false;
-}
-
-// The declared words of every cache entry when the payload's checkout has a current entry, else
-// null (a miss: no session id, no readable session file, no entry keyed by exactly the cwd's
-// canonical checkout root, or a declaration whose mtime or size differs from the entry's; a payload
-// with no absolute cwd misses too). An absolute cwd in no checkout is a hit with no declared words:
-// decide declares nothing there, and a `cd`/`pushd`, a program word holding `/` and every trigger
-// word still send the call full.
-function cachedDeclaredWords(input, env, lstat) {
-  if (typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd)) return null;
-  const root = checkoutRoot(input.cwd);
-  if (root === null) return [];
-  const session = readSession(input.session_id, env);
-  const map = session && isPlainObject(session.declaredWords) ? session.declaredWords : null;
-  if (!map) return null;
-  if (!Object.prototype.hasOwnProperty.call(map, root)) return null;
-  const entry = map[root];
-  if (!isPlainObject(entry) || typeof entry.decl !== 'string') return null;
-  let mtimeMs = null;
-  let size = null;
-  try {
-    const st = lstat(entry.decl);
-    mtimeMs = st.mtimeMs;
-    size = st.size;
-  } catch {
-    // missing: the entry must record no file either
-  }
-  if (entry.mtimeMs !== mtimeMs || entry.size !== size) return null;
-  const words = [];
-  for (const e of Object.values(map)) if (isPlainObject(e) && Array.isArray(e.words)) words.push(...e.words);
-  return words;
-}
-
-// Whether a Bash call may start a test, so the prefilter sends it to the full handler: any trigger
-// word, a `cd`/`pushd`/`popd` word, a segment program word holding `/`, a cached declared word, or
-// any cache miss. A superset by design; a throw reads as true. `words` is the caller's commandWords sets,
-// one per reading, when it already holds them (shouldRunFull's one scan).
-function mayStartTest(input, { env, lstat = fs.lstatSync, words } = {}) {
-  try {
-    const typed = input && input.tool_input && input.tool_input.command;
-    if (typeof typed !== 'string') return true;
-    const command = typed.replace(/\0/g, '');
-    const readings = command.includes('\\\n')
-      ? [command, command.replace(/(\\+)\n/g, (run, slashes) => (slashes.length % 2 ? slashes.slice(0, -1) : run))]
-      : [command];
-    const { commandWords } = require('./bash-prefilter');
-    const present = words || readings.map((c) => commandWords(c));
-    if (present.some((set) => [...set].some((w) => TRIGGER_SET.has(w)))) return true;
-    if (readings.some(programHoldsSlash)) return true;
-    const declared = cachedDeclaredWords(input, requireEnv(env, 'test-route mayStartTest'), lstat);
-    if (declared === null) return true;
-    const known = new Set();
-    for (const word of declared) for (const w of commandWords(word)) known.add(w);
-    return present.some((set) => [...set].some((w) => known.has(w)));
-  } catch {
-    return true;
-  }
-}
-
 // The Bash handler's one call (#6630): reads the session, starts one when there is none, decides,
 // keeps the declared-words cache current (written only when it differs) and logs the cost line for
 // a bypass, a refusal and a left call that carries a reason. `ctx` is the hook context (`env`,
@@ -1479,8 +1333,7 @@ function routeBash(ctx, deps = {}) {
     const sid = input.session_id;
     let session = readSession(sid, env);
     if (!session && sessionFilePath(sid, env)) {
-      const { resolvePluginVersion } = require('../plugin-version');
-      const fresh = { v: 1, pluginRoot: env.CLAUDE_PLUGIN_ROOT, build: resolvePluginVersion(env), routing: 'on', declaredWords: {} };
+      const fresh = initialSession(env);
       if (writeSession(sid, env, fresh)) session = fresh;
     }
     const decideFn = deps.decide || decide;
@@ -1488,8 +1341,10 @@ function routeBash(ctx, deps = {}) {
     if (!isPlainObject(result)) return null;
     if (isPlainObject(result.declared) && typeof result.declared.root === 'string' && sessionFilePath(sid, env)) {
       const words = isPlainObject(session && session.declaredWords) ? session.declaredWords : {};
+      // Only this checkout's entry: writeSession merges it over the file's current entries at write
+      // time, so a parallel call's entry for another checkout is kept, and an off stays off.
       if (JSON.stringify(words[result.declared.root]) !== JSON.stringify(result.declared)) {
-        writeSession(sid, env, { declaredWords: { ...words, [result.declared.root]: result.declared } });
+        writeSession(sid, env, { declaredWords: { [result.declared.root]: result.declared } });
       }
     }
     const event = LOG_EVENTS[result.action];

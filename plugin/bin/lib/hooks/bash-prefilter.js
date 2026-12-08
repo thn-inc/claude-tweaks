@@ -32,14 +32,16 @@
 // Known limit: a program name produced by command substitution (`$(echo git)
 // push`) is not reached, and the handler cannot resolve it either.
 //
-// A pre-tool-use call that may start a test (#6630) also runs the full handler: test-route.js's
+// A pre-tool-use call that may start a test (#6630) also runs the full handler: test-route-gate.js's
 // mayStartTest tests the words against its trigger words and the session's declared-words cache, and
-// any cache miss runs it. `deps.env` (default process.env) only locates that session file.
+// any cache miss runs it. `deps.env` only locates that session file; bin/hooks.js passes its own
+// environment, and a call with none sends every such call full (mayStartTest reads a missing env as true).
 //
 // Dependency-light by contract: fs, git-command.js (which requires only path)
-// and harness-refusal.js (which requires nothing), plus test-route.js (fs, path, ./git-command and
-// ../session-tmp at the top; ../path-guard only when it reads the declared-words cache), loaded on every
-// pre-tool-use Bash call with no other covered word, and guard-rewrite.js (path,
+// and harness-refusal.js (which requires nothing), plus test-route-gate.js (fs, path and
+// ./test-route-session, whose top level requires fs, path and ../session-tmp; ../path-guard and
+// ../session-file only when it reads the declared-words cache), loaded on every pre-tool-use Bash call
+// with no other covered word — never test-route.js, the decision module — and guard-rewrite.js (path,
 // ../path-guard and ../shared-primitives, whose top level requires only path and
 // ./path-guard), loaded only on a pre-tool-use skip. Adding a heavier require here
 // moves cost onto EVERY Bash call. The same holds for user-prompt-submit: it fires
@@ -165,9 +167,9 @@ function shouldRunFull(event, input, deps = {}) {
   // pure cost.
   if (event === 'pre-tool-use' && hasFileRedirection(command)) return true;
   // #6630: a call that may start a test (a trigger word, a script path, a cd, a declared word, or a
-  // declared-words cache miss) reaches the test-route handler; test-route.js's mayStartTest decides.
+  // declared-words cache miss) reaches the test-route handler; test-route-gate.js's mayStartTest decides.
   const presents = readings.map((c) => commandWords(c));
-  if (event === 'pre-tool-use' && require('./test-route').mayStartTest(input, { env: deps.env || process.env, lstat: deps.lstat, words: presents })) return true;
+  if (event === 'pre-tool-use' && require('./test-route-gate').mayStartTest(input, { env: deps.env, lstat: deps.lstat, words: presents, commandWords })) return true;
   return presents.some((present) => {
     // #6143: pre-tool-use only, `gh pr ready|merge` (the in-flight-run merge gate). All three words must
     // appear, so other gh calls keep the skip path; a superset of ghPrLifecycleCalls.
@@ -199,11 +201,11 @@ function failureCarriesRefusal(input) {
 }
 
 // #6630: a routed call whose `ct-test-run` is not found fails with that text in `error`; the handler
-// turns routing off for the session. The matcher lives with the handler and loads only when the error
-// names the program, so an ordinary failure pays no module load.
+// turns routing off for the session. The matcher lives in the session leaf (test-route-session.js) and
+// loads only when the error names the program, so an ordinary failure pays no module load.
 function failureIsMissingTestRun(input) {
   if (!input || typeof input !== 'object' || typeof input.error !== 'string' || !input.error.includes('ct-test-run')) return false;
-  return require('./post-tool-use-failure').TEST_RUN_NOT_FOUND_RE.test(input.error);
+  return require('./test-route-session').TEST_RUN_NOT_FOUND_RE.test(input.error);
 }
 
 // Reads stdin once — the caller must hand `raw` on to the full handler, since

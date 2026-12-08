@@ -1,6 +1,8 @@
 ---
 files:
   - plugin/bin/lib/hooks/test-route.js
+  - plugin/bin/lib/hooks/test-route-session.js
+  - plugin/bin/lib/hooks/test-route-gate.js
   - plugin/bin/lib/hooks/pre-tool-use.js
   - plugin/bin/lib/hooks/bash-prefilter.js
   - plugin/bin/lib/hooks/post-tool-use-failure.js

@@ -27,14 +27,15 @@ function run(ctx, deps = {}) {
   try {
     const input = (ctx && ctx.input) || {};
     if (input.tool_name !== 'Bash') return {};
-    const { readSession, writeSession } = require('./test-route');
+    const { readSession, turnRoutingOff } = require('./test-route-session');
     const sid = input.session_id;
     const session = readSession(sid, ctx.env);
     if (session && session.routing === 'off') return {};
     if (!isRouted(ctx, input, session, deps)) return {};
-    const patch = { v: 1, routing: 'off', reason: 'denied' };
+    const patch = { v: 1, reason: 'denied' };
     if (typeof input.reason === 'string') patch.deniedReason = input.reason.slice(0, REASON_MAX);
-    if (!writeSession(sid, ctx.env, patch)) return {};
+    // Only the handler whose exclusive create of the off marker succeeded prints the line.
+    if (!turnRoutingOff(sid, ctx.env, patch)) return {};
     return { exit: 0, json: { systemMessage: DENIED_LINE, hookSpecificOutput: { hookEventName: 'PermissionDenied', retry: true } } };
   } catch { /* never break a session over bookkeeping */ }
   return {};

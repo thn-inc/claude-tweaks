@@ -623,7 +623,7 @@ test('AC14.2: gh --version, gh config list and ls are skip, and the prefilter lo
     "const { earlyGate } = require(process.argv[1]);",
     "const out = [];",
     "for (const command of ['gh --version', 'gh config list', 'ls']) {",
-    "  const r = earlyGate('pre-tool-use', () => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: process.argv[2], session_id: 'ac14-skip' }));",
+    "  const r = earlyGate('pre-tool-use', () => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: process.argv[2], session_id: 'ac14-skip' }), { env: process.env });",
     "  out.push({ command, skip: r.skip });",
     "}",
     "const loaded = Object.keys(require.cache).map((p) => p.replace(/\\\\/g, '/'));",

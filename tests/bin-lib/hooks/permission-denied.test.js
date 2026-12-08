@@ -8,6 +8,7 @@ const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const denied = require('../../../plugin/bin/lib/hooks/permission-denied');
 const { readSession, writeSession, RULE } = require('../../../plugin/bin/lib/hooks/test-route');
+const { turnRoutingOff } = require('../../../plugin/bin/lib/hooks/test-route-session');
 
 const DECL = {
   checks: { tests: { unit: 'npm test' } },
@@ -91,6 +92,19 @@ test('a second denial prints nothing', () => {
   assert.deepEqual(denied.run(ctx), LINE);
   assert.deepEqual(denied.run(ctx), {});
   assert.equal(readSession('s1', fx.env).routing, 'off');
+});
+
+test('a not-found failure that turns routing off between this handler\'s read and its write: only that one prints', () => {
+  const fx = fixture();
+  writeSession('s1', fx.env, { v: 1, routing: 'on' });
+  // This handler read routing on; the failure handler's exclusive create of the off marker lands before it writes.
+  const decide = () => {
+    assert.equal(turnRoutingOff('s1', fx.env, { v: 1, reason: 'not-found' }), true);
+    return { action: 'route' };
+  };
+  assert.deepEqual(denied.run(ctxFor(fx, { tool_input: { command: 'npm test' } }), { decide }), {});
+  assert.equal(readSession('s1', fx.env).routing, 'off');
+  assert.equal(readSession('s1', fx.env).reason, 'not-found');
 });
 
 test('no session file: the handler writes one with routing off', () => {

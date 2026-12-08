@@ -1011,3 +1011,43 @@ test('every trigger word is the sole trigger of some corpus command', () => {
   assert.deepStrictEqual(TRIGGER_WORDS.filter((w) => !sole.has(w)), [], 'trigger words no corpus command has as its only trigger');
   assert.strictEqual(gate('echo hi'), false);
 });
+
+
+// #6630 review: the prefilter requires test-route-gate.js, never the decision module, so a call that starts
+// no test loads neither test-route.js nor pre-tool-use.js; the gate gets its words from the prefilter and
+// never requires it back; a failure whose error names ct-test-run without the not-found text loads no handler.
+test('#6630: a pre-tool-use call that starts no test loads the gate, never test-route.js', () => {
+  const { stdout, loaded } = spawnHook('pre-tool-use', { ...bash('echo hi'), cwd: SANDBOX });
+  assert.strictEqual(stdout, '');
+  assert.ok(loadedModule(loaded, 'lib/hooks/test-route-gate.js'), 'control: the call reached the gate');
+  assert.ok(!loadedModule(loaded, 'lib/hooks/test-route.js'), 'the skip path loaded the decision module');
+  assert.ok(!loadedModule(loaded, 'lib/hooks/pre-tool-use.js'));
+});
+
+test('#6630: a failure naming ct-test-run without the not-found text skips without loading post-tool-use-failure.js', () => {
+  const payload = { tool_name: 'Bash', tool_input: { command: 'x' }, error: 'Exit code 1\nct-test-run: 3 tests failed', cwd: SANDBOX };
+  const { stdout, loaded } = spawnHook('post-tool-use-failure', payload);
+  assert.strictEqual(stdout, '');
+  assert.ok(!loadedModule(loaded, 'lib/hooks/post-tool-use-failure.js'), 'the matcher pulled in the handler module');
+  assert.ok(loadedModule(loaded, 'lib/hooks/test-route-session.js'), 'control: the matcher was consulted');
+});
+
+test('#6630: the gate never requires bash-prefilter.js; a call without the prefilter\'s words or word reader reads as may-start', () => {
+  const gatePath = path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'hooks', 'test-route-gate.js');
+  assert.doesNotMatch(fs.readFileSync(gatePath, 'utf8'), /require\(\s*['"]\.\/bash-prefilter/);
+  const { mayStartTest } = require('../plugin/bin/lib/hooks/test-route-gate');
+  const input = cached('ls -la');
+  const words = [commandWords('ls -la')];
+  assert.strictEqual(mayStartTest(input, { env: CACHE_ENV, words, commandWords }), false, 'control: a cache hit with no declared word');
+  assert.strictEqual(mayStartTest(input, { env: CACHE_ENV, commandWords }), true, 'no words');
+  assert.strictEqual(mayStartTest(input, { env: CACHE_ENV, words }), true, 'no commandWords');
+});
+
+test('#6630: shouldRunFull has no process.env fallback: a call with no env goes full where an injected env skips', () => {
+  const nogit = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prefilter-noenv-')));
+  after(() => fs.rmSync(nogit, { recursive: true, force: true }));
+  const payload = { ...bash('ls -la'), cwd: nogit };
+  assert.strictEqual(shouldRunFull('pre-tool-use', payload, { env: CACHE_ENV }), false, 'control: a cwd in no checkout is a hit with no declared words');
+  assert.strictEqual(shouldRunFull('pre-tool-use', payload), true);
+  assert.strictEqual(shouldRunFull('pre-tool-use', payload, {}), true);
+});

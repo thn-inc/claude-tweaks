@@ -31,7 +31,7 @@
 let EARLY = null;
 if (require.main === module) {
   try {
-    EARLY = require('./lib/hooks/bash-prefilter').earlyGate(process.argv[2]);
+    EARLY = require('./lib/hooks/bash-prefilter').earlyGate(process.argv[2], undefined, { env: process.env });
   } catch { EARLY = null; }
   if (EARLY && EARLY.skip) {
     // #4028: a skip may carry the guard normalizer's updatedInput. writeSync is
