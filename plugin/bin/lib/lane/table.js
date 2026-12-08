@@ -190,15 +190,16 @@ function recordMeasurement(home, key, name, run, { now = Date.now(), waitMs, rea
 // A declared test command or the gate: heavy from its first run, weight = workers.
 function writeDeclared(home, key, repository, name, { source, workers, wallMs, cpuMs, exitCode, takesLaneItself }, { now = Date.now(), waitMs, read } = {}) {
   checkNow(now);
+  if (source !== 'declared' && source !== 'gate') throw new TypeError("source must be 'declared' or 'gate'");
   if (!Number.isInteger(workers) || workers < 1) throw new TypeError('workers must be an integer of at least 1');
   if (!isCount(wallMs)) throw new TypeError('wallMs must be a finite non-negative number of milliseconds');
-  const entry = { at: new Date(now).toISOString(), wallMs, cpuMs: isCount(cpuMs) ? cpuMs : null, withRoom: false, startsDocker: false, workers, exitCode };
+  const entry = { at: new Date(now).toISOString(), wallMs, cpuMs: isCount(cpuMs) ? cpuMs : null, withRoom: false, startsDocker: false, workers, exitCode: Number.isInteger(exitCode) ? exitCode : null };
   return updateTable(home, key, { now, waitMs, read }, (table) => {
     let row = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
     const isNew = !isPlain(row);
     if (isNew) row = { nominatedAt: null, judgedAt: null, startsDocker: false, runs: [] };
     const before = isNew ? undefined : row.state;
-    Object.assign(row, { source, state: 'heavy', weight: workers, reason: null, takesLaneItself });
+    Object.assign(row, { source, state: 'heavy', weight: workers, reason: null, takesLaneItself: takesLaneItself === true });
     row.runs = [...row.runs.filter(isPlain), entry].slice(-RECENT);
     recompute(row);
     if (row.state !== before) row.judgedAt = entry.at;

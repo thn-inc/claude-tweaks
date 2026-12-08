@@ -452,3 +452,21 @@ test('AC16.1: 10 child processes each recording once on the same row leave exact
   assert.equal(seen.failures, 0);
   assert.ok(seen.reads > 0);
 });
+
+test('writeDeclared throws TypeError for a source that is not declared or gate', () => {
+  for (const source of [undefined, 'declard', 'learned']) {
+    assert.throws(() => T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ source }), { now: NOW }), TypeError, String(source));
+  }
+});
+test('writeDeclared stores exitCode as an integer or null and takesLaneItself as a boolean', () => {
+  const r = T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ exitCode: '1', takesLaneItself: 'yes' }), { now: NOW });
+  assert.deepEqual([r.runs[0].exitCode, r.takesLaneItself], [null, false]);
+  assert.equal(T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ exitCode: 2 }), { now: NOW }).runs[0].exitCode, 2);
+});
+test('writeDeclared on a learned row that is already heavy keeps judgedAt', () => {
+  const h = home();
+  const learned = learn(h, TEST, three(6000, 4000, false));
+  assert.equal(learned.state, 'heavy');
+  const r = T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW + DAY });
+  assert.deepEqual([r.state, r.source, r.judgedAt], ['heavy', 'declared', learned.judgedAt]);
+});
