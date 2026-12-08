@@ -3,10 +3,10 @@
 // plugin/bin/init-verify-scope.js. Two entry points, one per target:
 //
 // mergeIntoExisting({ raw, named, proposed }) — `raw` is the parsed existing
-// declaration, `named` the Set of applied keys (ci, localRuns, ciSkipped),
+// declaration, `named` the Set of applied keys (ci, localRuns, ciSkipped, draftPr),
 // `proposed` proposeCiSources' `proposed` rows. It adds a ci source for each
 // proposed suite with no own entry in `raw.ci`, and `localRuns: "on-request"` /
-// `ciSkipped: "not-needed"` for each named key `raw` has no own member for; it
+// `ciSkipped: "not-needed"` / `draftPr: "mark-ready"` for each named key `raw` has no own member for; it
 // never changes or removes a value. Returns { next, additions, needsCi }:
 // `additions` in the order made ({id, suite, workflow, job} for a source, {id,
 // value} for a key), `needsCi` the named absent keys that need a ci block the
@@ -25,8 +25,8 @@
 // printing; validating the candidate and writing it stay with the caller.
 'use strict';
 
-const CI_DEPENDENT_KEYS = ['localRuns', 'ciSkipped'];
-const KEY_VALUES = { localRuns: 'on-request', ciSkipped: 'not-needed' };
+const CI_DEPENDENT_KEYS = ['localRuns', 'ciSkipped', 'draftPr'];
+const KEY_VALUES = { localRuns: 'on-request', ciSkipped: 'not-needed', draftPr: 'mark-ready' };
 
 // The keys of `named` that need a ci block the result does not have.
 function keysNeedingCi(named, hasCi) {

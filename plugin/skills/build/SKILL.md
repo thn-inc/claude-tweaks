@@ -203,7 +203,7 @@ Gate per `_shared/skill-load-gate.md`: `--skill design-wrapper --mode pre-build`
 
 Execution depends on the chosen execution strategy (see Build Options). **These two are the only licensed strategies** — read `execution-mode-policy.md` in this skill's directory (record #491) for why an interactive session executing the plan directly, bypassing Task dispatch entirely, is never a third option — applies identically to standalone `/build` and `/flow`-orchestrated `/build`.
 
-> **Working Directory Discipline:** Before any commit (and before dispatching subagents that run `git` or `node --test`), anchor the working directory explicitly — `pwd` + `git rev-parse --show-toplevel` must match the worktree path (or the project root in `current-branch` strategy). When dispatching subagents, require `git -C "{worktree}" …` and absolute paths, one plain command per Bash call — never a `cd … &&` chain (`_shared/subagent-dispatch-core.md`'s Working Directory Discipline).
+> **Working Directory Discipline:** Before any commit (and before dispatching subagents that run `git` or `node --test`), anchor the working directory explicitly — `pwd` + `git rev-parse --show-toplevel` must match the worktree path (or the project root in `current-branch` strategy). When dispatching subagents, apply `_shared/subagent-dispatch-core.md`'s Working Directory Discipline, and type a test command on its own, not inside `timeout`, `bash -c` or a script.
 
 > **Cherry-pick source-branch PR check (#1957):** worktree strategy only. After each commit lands in this worktree, before moving to the next task, run `worktree-setup.md`'s "Cherry-pick source-branch PR check" section — a git-native `(cherry picked from commit {sha})` trailer scan that stops the build (not a silenceable auto-mode lever) when the cherry-picked source is also reachable from another record's branch that backs a still-open PR (#1821's incident). No trailer on the commit means no added work — the check is a no-op for the common case of an ordinary authored commit.
 
@@ -249,12 +249,12 @@ If any part of the plan is blocked (missing infrastructure, unresolved dependenc
 
 1. Document blocked items:
    - **Record mode:** add to the materialized spec file under a "Blocked / Future Work" section
-   - **Design mode:** file a backlog work record via `/claude-tweaks:capture`
+   - **Design mode:** route it through `_shared/materiality-floor.md`'s floor (`bin/deferral-route.js … --agent-raised`), then file via `/claude-tweaks:capture --source build --defer-reason=blocked-dependency` (`blocked-external` if external); `digest` writes the digest entry instead
 2. Note what unblocks them
 3. Append blocked items to the open items ledger (`hooks.js ledger-row`, `_shared/ledger-format.md`'s Writer section) with phase `build` and status `open`, naming `Defer-reason: blocked-dependency` or `blocked-external` in the Resolution text. A review finding carried to the ledger (any execution strategy) takes a `build`-phase row (`open`, or `deferred` for SDD's carried `minor (deferred):` lines) only after `_shared/deferral-gate.md`'s fix-now check with exactly one `Defer-reason:` from that file's vocabulary, inline in the Resolution text — otherwise fix it in this build. Severity alone ("minor", "fine to defer") is never a reason.
 4. These are resolved by the ledger resolve gate (`/claude-tweaks:ledger resolve`), run by `/claude-tweaks:wrap-up`'s Phase 3 ledger gate or `/claude-tweaks:flow` Step 5 — not by `/claude-tweaks:help`, which does not scan ledger files
 
-**Follow-up ideas (independent of blocking).** If, while implementing, you notice an opportunistic improvement or idea outside the current spec/design's scope — not blocking the current work, just observed in passing — file it via `/claude-tweaks:capture` as a fresh backlog work record before it's lost, rather than inflating this build's scope. This applies in both spec and design mode, and runs regardless of whether any part of the plan is actually blocked.
+**Follow-up ideas (independent of blocking).** An opportunistic improvement or idea noticed outside the spec/design's scope, not blocking the work, goes through the same floor, then `/claude-tweaks:capture --source build --defer-reason=tangential` before it's lost (`digest`: a digest entry), rather than inflating this build's scope. Both modes, blocked or not.
 
 ### Common Step 4.5: Architecture Alignment Check
 

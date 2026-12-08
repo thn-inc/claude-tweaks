@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 2ffb5aa45883002842fcbf40e9429374dd7d9d189446dce97be5cfcb9cff65d6
+Source: docs/hooks.md sha256 fd73afbeb37163f25c4c74bcc7a206e438e388bb82726b621df2311384c3c11b
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -6,7 +6,7 @@ A short version written for workers. The long document is the source; follow the
 
 ## One dispatcher
 
-- Every hook registration in `plugin/hooks/hooks.json` is `sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>`; `hooks.sh` finds `node` and runs `hooks.js <event>`. Do not add another entry point.
+- Every hook registration in `plugin/hooks/hooks.json` ends in `hooks.js <event>`: `session-start`, `session-end` and `pre-compact` through `sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>` (which finds `node`), every other event in exec form (`"command": "node"`, `"args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "<event>"]`). Do not add another entry point.
 - Put each event's logic in its own module in `plugin/bin/lib/hooks/`; `hooks.js` dispatches to it.
 - Register one unconditional handler per tool-use event for `Bash`; never per-pattern `if` entries.
 - A new Bash write shape or git action must be reachable through the prefilter's word set (`git-command.js`'s `GUARDED_PROGRAM_WORDS`) and needs its own line in `tests/hooks-bash-prefilter.test.js`'s corpus.
@@ -58,8 +58,9 @@ A short version written for workers. The long document is the source; follow the
 
 ## GitHub read gate
 
-- `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"` denies.
-- Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call.
+- `gh-read-gate.js` fails open: any error in the list, the client or the transport allows the command; only an answer `refused` with `reason: "budget"`, or `reason: "watch"` on a watch read, denies.
+- Check the gate is present (`agent-ask.js`'s `gateAbsent`) before calling `typedReads`, so a machine with no gate pays no `git` read per Bash call; the one exception is the hint, which needs a session id and `pr` … `checks` in the text.
+- The hint (a session's third `gh pr checks` inside 300 s) reaches the model as `additionalContext` on the allowed call; `withGuardRewrite` merges the guard rewrite into that same `hookSpecificOutput`. Any fault in its count file gives no hint and blocks nothing.
 - A hold never passes `MAX_HOOK_HOLD_MS`, counted from the gate's entry (its own work counts), and no ask after the first starts when it could end past it (elapsed plus `ASK_BOUND_MS`).
 - Without `XDG_CONFIG_HOME` or `HOME` in `ctx.env`, the socket path's home is `ctx.homeDir`, never `os.homedir()`.
 

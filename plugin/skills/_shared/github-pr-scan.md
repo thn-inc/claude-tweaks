@@ -40,7 +40,7 @@ Deep scan of the current branch's PR only, plus one cheap repo-wide count. Every
    gh api graphql -f query='query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){nodes{isResolved}}}}}' -f owner='{owner}' -f repo='{repo}' -F pr={number} --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)] | length'
    ```
 
-3. **CI checks** — `node "${CLAUDE_PLUGIN_ROOT}/bin/pr-checks.js" --pr {number}` (one JSON line, exit 0 in every state) → count from its `state`: `red`/`inherited-red` → failing (`failing.length`); `pending` → pending (`pending.length`); `green`/`no-ci` → passing (0 failing, 0 pending); `read-failed`/`gh-absent` → `CI unavailable`, never passing. The rollup alone reads a partial head run as passing, so this reads the head-sha runs too.
+3. **CI checks** — `node "${CLAUDE_PLUGIN_ROOT}/bin/pr-checks.js" --pr {number}` (one JSON line, exit 0 in every state) → count from its `state`: `red`/`inherited-red` → failing (`failing.length`); `pending` → pending (`pending.length`); `green`/`no-ci` → passing (0 failing, 0 pending); `read-failed`/`read-refused`/`gh-absent` → `CI unavailable`, never passing. Head-sha runs are read too: the rollup alone reads a partial run as passing.
 4. **Repo-wide stale count (maintenance signal only)** — `gh pr list --state open --json number,updatedAt --limit {resolved-limit}` → total open PRs + count stale per the thresholds above. This row is routed to the caller's maintenance-signals rendering, not the Current PR dashboard section.
 
 Emit `[pr]` rows per the Output Contract.

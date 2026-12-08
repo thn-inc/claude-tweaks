@@ -59,8 +59,6 @@ const identity = require('./identity');
 const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
-const issuesMod = require('./issues');
-const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
@@ -71,7 +69,7 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
@@ -122,7 +120,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard,
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     return hold(s, {
-      reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      reason: 'third-trip-back', where, cause: reason, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
       checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
     });
   }
@@ -158,7 +156,7 @@ function endUnheld(s, lacksGrant = null) {
   if (seen.state !== 'own') return null;
   if (lacksGrant) {
     let granted;
-    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch (err) {
+    try { granted = buildGrantOf(s).on; } catch (err) {
       if (err && err.name === 'NoCredentialError') throw err;
       return null;
     }
@@ -179,13 +177,13 @@ function grantStep(s, cp) {
   if (cp.ending) return endMod.endFor(s, cp.ending.reason);
   const mergePhase = merge.phaseOfMerge(cp);
   if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
-  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endMod.endFor(s, 'grant-removed');
+  if (!buildGrantOf(s).on) return endMod.endFor(s, 'grant-removed');
   return null;
 }
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker, say: s.sayLine, permissions: s.permissions });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
@@ -875,8 +873,9 @@ async function drive(s) {
     }
     // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
     if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
-    // an /answer posted after the question was answered draws one already-answered reply
-    if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
+    // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
+    // acceptance, where Accept reads the answers itself (#6810)
+    if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);
     const mergePhase = merge.phaseOfMerge(cp);
     // an admin's merge or close by hand, before every merge step up to land
     if (['open', 'ci', 'facts', 'land'].includes(mergePhase)) {
@@ -896,7 +895,7 @@ async function drive(s) {
     else if (phase === 'review') out = await reviewPhase(s, cp);
     else if (phase === 'route') out = await routePhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || ['held', 'merged', 'stopped'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
+    if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended (accepted: the stand-in's or the maintainer's accept); a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }

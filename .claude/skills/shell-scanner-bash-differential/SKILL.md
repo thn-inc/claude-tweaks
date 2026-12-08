@@ -1,6 +1,6 @@
 ---
 name: shell-scanner-bash-differential
-description: Use when changing or reviewing the write gate's shell scanner in `plugin/bin/lib/hooks/git-command.js` (heredoc stripping, quoting and nesting spans, the segment and cwd walk, `fileWriteTargets`/`gitTargets`/`mkdirTargets`) or the prefilter that shares it, or `plugin/bin/hooks.sh`'s shell copies of JS parsers (`policy_verdict`, `main_root`) — judge each case against real bash 3.2 and 5, check base for regressions, fuzz differentially, time adversarial shapes through the real hook, and prove every rule with a mutant. Keywords - shell scanner, heredoc, stripHeredocBodies, forEachShellSegment, bash 3.2, bash 5, differential, fuzz, mutant, fail closed, spurious deny, leak, step budget, cwd cap, routine table, hooks.sh, policy_verdict, dash, mawk, gawk.
+description: Use when changing or reviewing the write gate's shell scanner in `plugin/bin/lib/hooks/git-command.js` (heredoc stripping, quoting and nesting spans, the segment and cwd walk, `fileWriteTargets`/`gitTargets`/`mkdirTargets`) or the prefilter that shares it, or a shell copy of a JS parser such as `tools/direct-test-run-guard.sh`'s `direct_test_run_guard_needs_node` — judge each case against real bash 3.2 and 5, check base for regressions, fuzz differentially, time adversarial shapes through the real hook, and prove every rule with a mutant. Keywords - shell scanner, heredoc, stripHeredocBodies, forEachShellSegment, bash 3.2, bash 5, differential, fuzz, mutant, fail closed, spurious deny, leak, step budget, cwd cap, routine table, shell mirror, direct-test-run-guard, dash, mawk, gawk, test-route, plainAt, substitutionRun, second shell-text reader.
 ---
 
 # Shell scanner: judge it against real bash
@@ -76,6 +76,10 @@ Bash decides where a word lands; the program decides what the word means. macOS'
 ### A new consumer of the segment walker is replayed over recorded commands
 
 A classifier built on the walker's exports (`forEachCommandSegment`, `forEachShellSegment`) judges its own question over the same segments, and its table tests hold only the shapes its author imagined. #5547's `tools/direct-test-run-guard.js` passed its tables and two reviews; a read-only replay of every Bash call recorded for this repository since 2026-11-02 (223,044 calls, 174,192 distinct, 7,336 transcript files) then found 3 false denies (a heredoc body line starting with `for`) and about 400 printed replacement lines the runner would refuse (a quoted glob, files in another checkout, a directory beside files, a cut substitution). Before the final review, replay the recorded Bash commands from the local transcript store (`$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`, the store `tools/guard-refusals.js` reads) through the consumer's throwing inner function (`judgeOrThrow`), never its catching wrapper, which turns a throw into a silent allow. Count denies and throws, take an independent count of the shape the consumer targets (a plain regex for `node … --test`) and sample the allowed ones, and feed every command the consumer prints back through the parser that will read it. The replay reads commands; it never runs one.
+
+### A second shell-text reader gets the same oracles
+
+A reader that walks Bash command text itself, instead of through the walker's exports, is a second model of bash and owes this skill's method, not only its tables. #6630's `plugin/bin/lib/hooks/test-route.js` reads the typed line beside the walker: `plainAt` (quote and `#`-comment state up to a hit), `substitutionRun` (`$( … )` and backtick spans) and `lexCommandWords`. Its tables passed, and four successive gaps each surfaced only when a shape ran under bash 3.2, bash 5 and zsh: a declared command inside a quoted string or after a non-command word (`9884c11c75`), a double-quoted or `$'…'` apostrophe hiding a later substitution (`993ba04c53`), an apostrophe inside a `#` comment doing the same (`151067f55b`), and a `#` right after a substitution's closing `)` read as a comment, though bash keeps it in the word (`echo $(true)#x` prints `#x`, `91bb195f90`). Before review, run every quote, `$'…'`, comment and substitution-closer spelling such a reader handles under all three shells, say in its header comment which way it fails on doubt (`plainAt` allows a hit inside a double-quoted substitution), and budget it in `perf/` (`perf/test-route-linearity.test.js`).
 
 ## Decision Framework
 
@@ -319,7 +323,7 @@ Orphaned oracle shells: `pgrep -lf '[r]unBash-'` lists every bash a driver run l
 
 ## Shell mirror of a JS oracle
 
-`plugin/bin/hooks.sh` carries shell copies of JS parsers, because its no-node branch runs where no node exists: `policy_verdict` mirrors `resolveWorktreeAlways`/`parseFlatLines`, and `main_root` mirrors `mainCheckoutRoot`. A copy like that drifts silently unless the differential covers four axes (#5392):
+`tools/direct-test-run-guard.sh` is the shell copy of JS logic that remains: `direct_test_run_guard_needs_node` decides in sh, before any node starts, whether a call can skip node. (`plugin/bin/hooks.sh` once carried parser copies for its no-node deny; #6700 removed them, decision 0044.) A copy like that drifts silently unless the differential covers these axes (#5392):
 
 - **Every shell and every awk.** Run the shell side under each POSIX shell found on PATH (sh, dash, bash) and each awk (BWK awk on macOS, mawk on Debian/Ubuntu, gawk on Fedora/Arch and in Git Bash). A variant that is absent, or that cannot be measured on a platform, is skipped with a named reason, never dropped silently.
 - **Bytes, not characters.** JS `\s` matches non-ASCII whitespace. awk under a UTF-8 locale behaves differently across implementations, so run awk with `LC_ALL=C` and spell each non-ASCII whitespace character as its UTF-8 byte sequence (`\302\240` for U+00A0, and so on).
@@ -327,7 +331,7 @@ Orphaned oracle shells: `pgrep -lf '[r]unBash-'` lists every bash a driver run l
 - **An oracle-drift guard.** Each fixture states its expected verdict. Assert the JS oracle still returns it before comparing the shell, so a change to the JS side fails as `oracle drift`, not as a confusing shell mismatch.
 - **Go-red controls per pinned literal.** For each literal the copy depends on (a whitespace member such as `\r`, an alias key), copy the script, mutate that one literal, and assert the parity check fails on the fixture that pins it.
 
-Worked example: `tests/hooks-launcher.test.js`, `AC9_FIXTURES` with `assertPolicyParity` (the `perShell` and `perAwk` `hooks.sh AC9` tests and the `\r` go-red).
+Worked example: `tests/direct-test-run-guard.test.js` against `tools/direct-test-run-guard.sh`; the next section says what that twin needs beyond parity. The earlier parity-fixture example in `tests/hooks-launcher.test.js` was deleted with the shell copies it pinned (#6700) and survives in git history.
 
 ### Superset prefilter twin
 
@@ -361,4 +365,5 @@ Worked example: `tests/hooks-launcher.test.js`, `AC9_FIXTURES` with `assertPolic
 - `tests/hooks-gate-coverage.test.js` — write-target cases, the `#4149 routine` table, the prose pins
 - `perf/heredoc-scan-linearity.test.js` — linearity budgets
 - `perf/process-kill-linearity.test.js` — `processKillByName`'s linearity budgets
+- `plugin/bin/lib/hooks/test-route.js` — a second shell-text reader (`plainAt`, `substitutionRun`, `lexCommandWords`); `perf/test-route-linearity.test.js` — its budgets
 - `docs/hooks.md` — the Bash prefilter section

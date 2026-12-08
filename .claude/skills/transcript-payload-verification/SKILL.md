@@ -338,6 +338,23 @@ cell's result beside the claim with its version (`plugin/skills/_shared/subagent
 "Measured on Claude Code (#3722)" sentence), and word the rule itself as only what holds in every cell — there,
 "cannot count on being re-woken".
 
+**A minimum-version claim is probed on the versions either side of it, not read off the changelog
+(#6700).** When a change depends on a Claude Code feature that arrived in a given release, find the
+introducing entry in the upstream `CHANGELOG.md` (newest-first, so the earliest matching line is the
+introduction), then run the same scratch-plugin probe on that version and the one before it with
+`npx -y @anthropic-ai/claude-code@<version> -p … --plugin-dir <scratch> --output-format stream-json
+--verbose --include-hook-events`. The changelog said when exec-form `args` arrived (2.1.139) but not
+what 2.1.138 does with it; only the probe showed it ignores `args`, runs bare `node`, and fails as a
+non-blocking hook error. Three things the older CLI needs: pass `--model sonnet` (2.1.138 refused the
+session's default model and ended before any tool call), write the probe's own hooks in a form that
+version runs (shell form, since it ignores `args`), and strip the parent session's variables, which
+includes `AI_AGENT`. To tell code which version it runs under, a hook process gets
+`AI_AGENT=claude-code_<major>-<minor>-<patch>_harness` (measured on 2.1.138 and 2.1.325; 2.1.138
+overwrites an inherited value); a Bash tool call sees the same prefix with an `_agent` suffix, so parse
+only the prefix and treat a missing or unparseable value as unknown (`session-start.js`'s
+`claudeCodeBelowExecForm`). `docs/reference/exec-form-hooks-probe.md` sections (b) and (d) hold the
+runs.
+
 ## Writing a probe up as a `docs/reference` document
 
 Three probe write-ups share one shape: `docs/reference/pretooluse-updatedinput-worktree-guard.md`

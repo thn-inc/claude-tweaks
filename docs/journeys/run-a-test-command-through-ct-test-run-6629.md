@@ -68,5 +68,5 @@ files:
 - **Red flags:** Two lines for one gate check; a gate check taking a second slot.
 
 ## Origin
-- Created during build of #6629 (the test path and `ct-test-run`, part of the local-machine-cost order, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/`). The hook that puts `ct-test-run -- ` before a typed command is a later part.
+- Created during build of #6629 (the test path and `ct-test-run`, part of the local-machine-cost order, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/`). The hook that puts `ct-test-run -- ` before a typed command came with #6630: `type-a-test-command-and-have-the-hook-route-it-6630.md`.
 - Related: `declare-a-repositorys-test-runs-6626.md` (the declaration this path reads), `see-what-each-verify-check-cost-this-machine-6627.md` (the cost log) and `measure-suite-slot-queue-waits-5761.md` (the wait log).

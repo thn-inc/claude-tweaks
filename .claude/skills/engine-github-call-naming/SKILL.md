@@ -29,6 +29,7 @@ On the hub path GitHub spells the app's one login three ways (`name[bot]`, `name
 
 - one actor: `pulls.isEngine(github, slug, actor)`;
 - a loop over comments, events or pull requests: `const isMine = pulls.engineMatcher(github, slug)` once before the loop, then `isMine(actor)`. The matcher reads the login and identity source on its first use and keeps them; `isEngine` reads them on every comparison (`holds.js`, `accept.js`, `take-out.js`).
+- switching a reader from `isEngine` to `engineMatcher`: give every client fake that defines `isEngine` an `engineMatcher` mirroring it (`git grep -l isEngine -- tests`) and run those suites too — `pulls.engineMatcher` throws for a client without one, so a scoped test run that skips those suites stays green while they go red.
 
 The "no file of the engine compares an actor with the engine's login by itself" test fails on `=== me`, `=== viewerLogin(...)` or `=== github.login()` on either side of the operator in any engine file but claim.js.
 

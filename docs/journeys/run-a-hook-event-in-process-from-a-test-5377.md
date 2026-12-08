@@ -13,7 +13,7 @@ files:
 
 # Run a Hook Event In-Process From a Test
 
-**Persona:** A claude-tweaks plugin maintainer who is writing a test for a `hooks.js` hook event (`pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `session-start`, `session-end`, `pre-compact`, `subagent-stop`, `user-prompt-submit`), or changing an event module or a helper an event calls.
+**Persona:** A claude-tweaks plugin maintainer who is writing a test for a `hooks.js` hook event (`pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `permission-denied`, `session-start`, `session-end`, `pre-compact`, `subagent-stop`, `user-prompt-submit`), or changing an event module or a helper an event calls.
 **Goal:** Have the test call the event inside the test process with a payload, a working directory and an environment of its own, and have a red test or scan say exactly which read of the live process broke that.
 **Entry point:** A test file under `tests/` that needs an event's output, and `tests/helpers/hook-event.js`.
 **Success state:** The test passes with the event reading only the `cwd` and `env` the test passed, the two source scans are green, and the seven converted hook-event files still hold at most 20 real `hooks.js` process starts.
@@ -76,4 +76,5 @@ files:
 - Created during build of #5377, which moved `tests/hooks-dispatcher.test.js`, `tests/teardown-gate.test.js`, `tests/user-prompt-submit.test.js`, `tests/skill-invocation.test.js`, `tests/hooks-run-attribution.test.js` and `tests/run-integrity.test.js` onto `runHookCli` and made every hook event module read its environment from the context.
 - Step 3 updated during wrap-up of #5377: review commit 20c8e4067 tied the scan list to `hooks.js`'s `EVENT_MODULES`, which added the missing-module message.
 - Updated during wrap-up of #6727: `tests/hooks-gh-read-gate.test.js` joined the converted files with one real process (Step 4), and `gh-read-gate.js` joined Scan A (Step 3).
+- Updated during wrap-up of #6630: the persona's event list gains `permission-denied`, the hook event #6630 added.
 - Related: `call-a-plugin-bin-cli-in-process-from-a-test-5374.md` (the `runCli` helper this builds on), `act-on-a-red-cli-entry-conformance-scan-5374.md` (where `hooks.js` is a named exemption).

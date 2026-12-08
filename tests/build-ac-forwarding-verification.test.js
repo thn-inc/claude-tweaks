@@ -48,7 +48,7 @@ test('#496: the three verification outcomes (present / absent / no-sample) are e
   const present = section.slice(section.indexOf('- **Present:**'), section.indexOf('- **Absent from an existing sample file:**'));
   assert.ok(present.includes(DELETE_CMD), 'the Present bullet deletes the sample through the sanctioned writer');
   assert.match(section, /\*\*Absent from an existing sample file:\*\*/);
-  assert.match(section, /file it via `\/claude-tweaks:capture` as its own fix-shaped record/);
+  assert.match(section, /file it via `\/claude-tweaks:capture --source build --defer-reason=pre-existing-outside-diff` as its own fix-shaped record/);
   assert.match(section, /\*\*No sample file at all\*\*/);
   assert.match(section, /log-decision\.js --status SKIP --section "\/build"/);
   assert.match(section, /Standalone `\/build` \(no `\$PIPELINE_RUN_DIR`\): skip this verification entirely/);
