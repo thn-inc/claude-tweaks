@@ -342,6 +342,23 @@ function readProgram(visit) {
   };
 }
 
+// Whether some segment of `command` runs ct-test-run as its program word, with `--` as the next word
+// when `routed`: the routed rewrite's shape (`cd sub && ct-test-run -- npm test` included), never a
+// ct-test-run word in an argument or a quoted string. false on any doubt (a walk that throws). The
+// failure and denial hooks read it, so a call that only names ct-test-run turns nothing off.
+function runsTestRun(command, { cwd, routed = false, pathImpl = path } = {}) {
+  if (typeof command !== 'string') return false;
+  try {
+    const dir = typeof cwd === 'string' && pathImpl.isAbsolute(cwd) ? cwd : pathImpl.resolve(pathImpl.sep);
+    return walkLine(command.replace(/\0/g, ''), dir, pathImpl).visits.some((visit) => {
+      const read = readProgram(visit);
+      return !!read && read.program === ROUTE_WORDS[0] && (!routed || read.words[1] === ROUTE_WORDS[1]);
+    });
+  } catch {
+    return false;
+  }
+}
+
 // --- the runner notice ---
 
 const RUNNER_WORDS = new Set(['vitest', 'jest', 'mocha', 'pytest']);
@@ -1487,4 +1504,5 @@ module.exports = {
   writeSession,
   holdsRule,
   checkoutRoot,
+  runsTestRun,
 };

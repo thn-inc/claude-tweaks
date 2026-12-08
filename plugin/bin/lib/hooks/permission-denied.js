@@ -1,5 +1,5 @@
 // bin/lib/hooks/permission-denied.js — PermissionDenied (#6630). Auto mode's classifier denied a tool
-// call. When the denied call is a routed test run — a Bash command holding `ct-test-run -- `, or one
+// call. When the denied call is a routed test run — a Bash command running `ct-test-run -- ` at a command position, or one
 // the test-route decision would route as typed — routing turns off for the session in the test-route
 // file (permanent; nothing turns it on again), the payload's reason is kept as deniedReason, and the
 // agent is told once (on the on -> off transition) to type the command again. Any other denial changes
@@ -10,13 +10,13 @@ const ctxLib = require('./context');
 
 const DENIED_LINE = 'claude-tweaks: auto mode denied a routed test run (ct-test-run), so test runs are not routed in this session. Type the command again.';
 const REASON_MAX = 200;
-const ROUTED_WORD_RE = /(?:^|[\s;&|(])ct-test-run --(?:\s|$)/;
 
 function isRouted(ctx, input, session, deps) {
   const command = input.tool_input && input.tool_input.command;
   if (typeof command !== 'string') return false;
-  if (ROUTED_WORD_RE.test(command)) return true;
-  const decideFn = deps.decide || require('./test-route').decide;
+  const testRoute = require('./test-route');
+  if (testRoute.runsTestRun(command, { cwd: input.cwd, routed: true })) return true;
+  const decideFn = deps.decide || testRoute.decide;
   const payload = { ...input, permission_mode: input.permission_mode || 'auto' };
   const result = decideFn(payload, { env: ctx.env, homeDir: ctx.homeDir, session });
   return !!result && result.action === 'route';

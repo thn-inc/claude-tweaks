@@ -62,6 +62,20 @@ test('P1: a denial of a command that is not routed leaves routing on and prints 
   assert.equal(readSession('s1', fx.env).routing, 'on');
 });
 
+test('#6630: only a ct-test-run -- at a command position counts as routed, a cd-prefixed line included', () => {
+  const leave = { decide: () => ({ action: 'leave' }) };
+  for (const command of ['grep -r ct-test-run x', "echo 'x ct-test-run -- y'", 'grep -r "ct-test-run -- " docs']) {
+    const fx = fixture();
+    writeSession('s1', fx.env, { v: 1, routing: 'on' });
+    assert.deepEqual(denied.run(ctxFor(fx, { tool_input: { command } }), leave), {}, command);
+    assert.equal(readSession('s1', fx.env).routing, 'on', command);
+  }
+  const fx = fixture();
+  writeSession('s1', fx.env, { v: 1, routing: 'on' });
+  assert.deepEqual(denied.run(ctxFor(fx, { tool_input: { command: 'cd sub && ct-test-run -- npm test' } }), leave), LINE);
+  assert.equal(readSession('s1', fx.env).routing, 'off');
+});
+
 test('a denial with no permission_mode and the typed tool_input matches as routed', () => {
   const fx = fixture();
   fs.writeFileSync(path.join(fx.home, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: [RULE] } }));
@@ -110,4 +124,9 @@ test('deniedReason keeps the payload reason cut at 200 characters', () => {
 test('garbage input returns {}', () => {
   const fx = fixture();
   assert.deepEqual(denied.run({ input: {}, env: fx.env }), {});
+  // A decide that throws reaches the catch: nothing printed, routing untouched.
+  writeSession('s1', fx.env, { v: 1, routing: 'on' });
+  const boom = { decide: () => { throw new Error('boom'); } };
+  assert.deepEqual(denied.run(ctxFor(fx, { tool_input: { command: 'npm test' } }), boom), {});
+  assert.equal(readSession('s1', fx.env).routing, 'on');
 });
