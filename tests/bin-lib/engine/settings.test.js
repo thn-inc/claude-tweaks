@@ -693,6 +693,32 @@ test('a commenter whose permission cannot be read stops the upkeep with nothing 
   assert.deepStrictEqual(w.writes, []);
 });
 
+test('a handed read whose commenter permission cannot be read stops the upkeep exactly as without it: no reply, no publish', (t) => {
+  const make = () => repoWorld({ issues: [setIssue(7)], comments: { 7: [comment(1, '/set deputy off', { login: 'nobody' })] } });
+  const handed = make();
+  const read = readSettings(handed, SLUG, { numbers: [7] });
+  assert.strictEqual(read.ok, false);
+  const s = setup(t, handed);
+  const r = s.run({ numbers: [7], read });
+  assert.deepStrictEqual(r.failure && r.failure.write, 'read a permission');
+  assert.deepStrictEqual([handed.writes, s.decided().length, repliesOf(handed).length], [[], 0, 0]);
+  const plain = make();
+  const p = setup(t, plain).run({ numbers: [7] });
+  assert.deepStrictEqual(p.failure, r.failure, 'the same failure without a handed read');
+});
+
+test('a handed read of another issue than the one the upkeep uses is not used: the upkeep reads the comments itself', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy off')]);
+  const reads = [];
+  const api = w.api;
+  w.api = (args, call) => { if (/\/issues\/\d+\/comments$/.test(args[0]) && !args.includes('--method')) reads.push(args[0]); return api(args, call); };
+  const s = setup(t, w);
+  const r = s.run({ numbers: [7], read: { ok: true, issue: 99, judged: [] } });
+  assert.strictEqual(r.failure, undefined);
+  assert.ok(reads.length >= 1, 'it read the comments of #7 itself');
+  assert.strictEqual(s.decided().length, 1, 'and published the line it found there');
+});
+
 test('M5: a change back to an earlier in-force line is published again: A, then B, then B deleted, makes three events', (t) => {
   const w = GOOD_ISSUE([comment(1, '/set deputy points 1')]);
   const s = setup(t, w);

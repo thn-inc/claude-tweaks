@@ -3618,8 +3618,6 @@ function tweakList(w, { fail = () => false, more = () => false } = {}) {
       list.pageInfo = { hasNextPage: true, endCursor: 'more' };
       return { ...r, stdout: JSON.stringify(j) };
     }
-
-    return r;
     return r;
   };
   w.github = w.makeGithub();
