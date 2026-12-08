@@ -496,3 +496,81 @@ test('AC14.2: an admin\'s /answer take-out inside the window after a stand-in ac
   assert.deepStrictEqual(decideds(w).map((e) => [e.by, e.decision]), [['clean-accepts', 'accept'], ['maintainer', 'take-out']]);
   assert.strictEqual(closings(w).length, 1, 'the take-out was carried out: the item is closed out with the taken-out comment');
 });
+
+// ---- the notice on the settings issue (#6813) ----
+
+const NOTICE_MARKER = '<!-- engine-notice clean-accepts rule 1 to 2 -->';
+const noticesOf = (w) => w.comments.filter((c) => c.number === 11 && c.body.endsWith(NOTICE_MARKER));
+async function olderRuleRun(w, over = {}) {
+  const s = makeState({ ctx: w.ctx(), deps: w.deps(), ...over });
+  s.standInRule = { ...standInMod.RULE, number: 2 };
+  return accept.runAccept(s, w.cp(), {});
+}
+const freshItem = (w) => {
+  writeCp(w, { standIn: undefined, verdict: undefined, afterAccept: undefined, question: null, lastAnswer: undefined, pending: undefined });
+  w.issues.get(7).labels = [];
+};
+
+test('AC9: settings on rule 1 under a rule 2 engine: one notice on the settings issue, carried by the first held; the next item posts none and carries none', async (t) => {
+  useSettings(t, { rule: 1 });
+  const { w } = await toAccept(t);
+  const events = w.events().length;
+  await olderRuleRun(w);
+  const posted = noticesOf(w);
+  assert.strictEqual(posted.length, 1);
+  assert.strictEqual(posted[0].login, 'engine-bot');
+  assert.deepStrictEqual(posted[0].body.split('\n'), [
+    '"Clean accepts" is off in widgets: you handed over rule 1; this engine runs rule 2.',
+    'Rule 2: ' + standInMod.RULE.text,
+    'To switch it on: /set clean-accepts on rule 2',
+    NOTICE_MARKER,
+  ]);
+  const h = w.events().slice(events).filter((e) => e.kind === 'held');
+  assert.strictEqual(h.length, 1);
+  assert.strictEqual(h[0].question.standIn, 'older-rule');
+  assert.deepStrictEqual(h[0].notice, { standIn: 'clean-accepts', handed: 1, runs: 2, comment: posted[0].id });
+  freshItem(w);
+  const before = w.events().length;
+  await olderRuleRun(w);
+  assert.strictEqual(noticesOf(w).length, 1);
+  const h2 = w.events().slice(before).filter((e) => e.kind === 'held');
+  assert.strictEqual(h2.length, 1);
+  assert.strictEqual(h2[0].notice, undefined);
+});
+
+test('AC9: a kill after the notice post and before any event: the next pass finds the notice by its marker, posts none, and its held names it once', async (t) => {
+  useSettings(t, { rule: 1 });
+  const { w } = await toAccept(t);
+  const k = killedAfter(w, (x) => x.method === 'POST' && /\/issues\/11\/comments$/.test(x.path));
+  await olderRuleRun(w, { ctx: { ...w.ctx(), github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1);
+  assert.strictEqual(noticesOf(w).length, 1);
+  assert.strictEqual(helds(w).filter((e) => e.notice).length, 0);
+  await olderRuleRun(w);
+  assert.strictEqual(noticesOf(w).length, 1);
+  assert.strictEqual(helds(w).filter((e) => e.notice).length, 1);
+  assert.strictEqual(helds(w).filter((e) => e.notice)[0].notice.comment, noticesOf(w)[0].id);
+});
+
+test('AC9: a failed notice post is said once and the question is still asked, with no notice on its held', async (t) => {
+  useSettings(t, { rule: 1 });
+  const { w } = await toAccept(t);
+  const said = [];
+  const api = (args, call) => (args.some((a) => /\/issues\/11\/comments$/.test(a)) && args.includes('POST') ? { status: 1, stdout: '', stderr: 'gh: Server Error (HTTP 502)' } : w.github.api(args, call));
+  await olderRuleRun(w, { ctx: { ...w.ctx(), github: { ...w.github, api } }, deps: { ...w.deps(), print: (l) => said.push(l) } });
+  assert.strictEqual(w.cp().standIn.why, 'older-rule');
+  assert.strictEqual(noticesOf(w).length, 0);
+  assert.strictEqual(helds(w).at(-1).question.standIn, 'older-rule');
+  assert.strictEqual(helds(w).at(-1).notice, undefined);
+  assert.strictEqual(said.filter((l) => /notice/.test(l)).length, 1);
+});
+
+test('AC9: no notice when the settings have no issue', async (t) => {
+  const box = useSettings(t, { rule: 1 });
+  box.read = { ok: true, issue: null, values: { 'clean-accepts': { on: true, rule: 1 }, 'clean-accepts-limit': 20 }, from: {} };
+  const { w } = await toAccept(t);
+  await olderRuleRun(w);
+  assert.strictEqual(w.cp().standIn.why, 'older-rule');
+  assert.ok(!w.comments.some((c) => c.body.includes('engine-notice')));
+  assert.strictEqual(helds(w).at(-1).notice, undefined);
+});

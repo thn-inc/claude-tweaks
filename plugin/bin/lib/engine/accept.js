@@ -241,9 +241,11 @@ function gather(s, cp, ask) {
 function decideStandIn(s, cp, n) {
   const rule = s.standInRule || standInModule.RULE;
   let settings = { unreadable: true };
+  let issue = null;
   try {
     const read = settingsModule.readSettings(s.github, s.slug);
     if (read && read.ok === true) {
+      issue = read.issue;
       const on = read.values['clean-accepts'];
       settings = { on: on.on, rule: on.rule, limit: read.values['clean-accepts-limit'] };
     }
@@ -256,7 +258,7 @@ function decideStandIn(s, cp, n) {
   let used = 0;
   try { used = standInModule.usedToday({ dir: s.dir, slug: s.slug, number: s.number, now: s.ctx.now }); } catch { settings = { unreadable: true }; }
   const d = standInModule.decide({ settings, needsReading, used, rule });
-  // Task 6 (#6813): an `older-rule` decision writes the notice on the settings issue here, before the put below.
+  const notice = d.why === 'older-rule' ? noticeOnSettings(s, issue, d.handed, d.runs) : null;
   const standIn = d.answer
     ? { by: 'clean-accepts', answer: true, rule: d.rule, day: standInModule.dayOf(files.isoOf(s.ctx.now)), count: d.count }
     : {
@@ -265,7 +267,32 @@ function decideStandIn(s, cp, n) {
       ...(d.why === 'over-limit' ? { limit: settings.limit } : {}),
     };
   put(s, { standIn });
-  return standIn;
+  return { standIn, notice };
+}
+
+// The notice on the settings issue when the maintainer handed over another rule number: found by its marker among the engine's
+// own comments, else posted (it passes holds.quiet before its marker line and s.scrub, as every posted text does). The `held`
+// event carries it when this pass posted it, or found it and no event of this machine names its comment yet. A notice that
+// cannot be made is said once and never stops the question.
+function noticeOnSettings(s, issue, handed, runs) {
+  if (!Number.isInteger(issue)) return null;
+  const lines = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs }).split('\n');
+  const marker = lines.pop();
+  let found;
+  let named = false;
+  try {
+    const isMine = pulls.engineMatcher(s.github, s.slug);
+    found = pulls.comments(s.github, s.slug, issue).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
+    if (found) named = shapes.parseEventLines(files.readText(path.join(s.dir, 'events.jsonl')) || '').some((l) => l.event && l.event.notice && l.event.notice.comment === found.id);
+  } catch (e) {
+    s.say(s.scrub(`the notice on the settings issue could not be looked for: ${e && e.message ? e.message : String(e)}`));
+    return null;
+  }
+  if (found) return named ? null : { standIn: 'clean-accepts', handed, runs, comment: found.id };
+  const posted = pulls.postComment(s.github, s.slug, issue, s.scrub(`${holds.quiet(lines.join('\n'))}\n${marker}`));
+  if (!posted.ok) { s.say(s.scrub(`the notice on the settings issue could not be posted: ${posted.detail}`)); return null; }
+  if (!Number.isInteger(posted.id)) { s.say('the notice on the settings issue could not be posted: GitHub reported no comment id'); return null; }
+  return { standIn: 'clean-accepts', handed, runs, comment: posted.id };
 }
 
 // The stand-in's comment, composed from what `gather` gives: the question's fact lines without its answer rows, then the way to
@@ -313,7 +340,8 @@ function answerForMaintainer(s, cp, standIn) {
 // of the setup at `accept · ask`, before the move: the next pass finds the posted comment by its marker.
 function askAccept(s, cp) {
   const n = (cp.asked || 0) + 1;
-  const standIn = cp.standIn || decideStandIn(s, cp, n);
+  const decided = cp.standIn ? { standIn: cp.standIn, notice: null } : decideStandIn(s, cp, n);
+  const { standIn, notice } = decided;
   if (standIn.answer === true) return answerForMaintainer(s, cp, standIn);
   const repoName = s.slug.split('/')[1];
   const facts = gather(s, { ...cp, standIn }, n);
@@ -334,7 +362,7 @@ function askAccept(s, cp) {
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
   mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n },
-    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block });
+    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) });
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }
