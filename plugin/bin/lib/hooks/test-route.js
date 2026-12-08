@@ -986,6 +986,44 @@ function shellRun(text, commands) {
   return null;
 }
 
+// The first declared `run` a command substitution (`$( … )` or a backtick pair) in the typed line starts,
+// read as a shell line (shellRun), else null. Single-quoted text and anything past the first heredoc
+// opener (`<<`) are not read. The shared walk reads a substitution as part of its word, so a declared
+// command there is never routed: this only finds it, so the route step can log it. Linear: each
+// substitution is skipped whole once read.
+function substitutionRun(text, commands) {
+  const heredoc = text.indexOf('<<');
+  const end = heredoc < 0 ? text.length : heredoc;
+  let i = 0;
+  while (i < end) {
+    const c = text[i];
+    let inner = null;
+    if (c === '\\') {
+      i += 2;
+    } else if (c === "'" && (i === 0 || text[i - 1] !== '$')) {
+      const j = text.indexOf("'", i + 1);
+      if (j < 0) return null;
+      i = j + 1;
+    } else if (c === '$' && text[i + 1] === '(') {
+      const close = substitutionEnd(text, i);
+      inner = text.slice(i + 2, close < 0 ? end : close - 1);
+      i = close < 0 ? end : close;
+    } else if (c === '`') {
+      let j = i + 1;
+      while (j < end && text[j] !== '`') j += text[j] === '\\' ? 2 : 1;
+      inner = text.slice(i + 1, Math.min(j, end));
+      i = j + 1;
+    } else {
+      i += 1;
+    }
+    if (inner !== null) {
+      const run = shellRun(inner, commands);
+      if (run !== null) return run;
+    }
+  }
+  return null;
+}
+
 const isIdentChar = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_' || c === '$';
 
 // The first declared `run` a JavaScript or Python script starts: only inside a string literal within
@@ -1209,7 +1247,18 @@ const STEPS = Object.freeze([
         // A declared command behind a prefix word is the wrapper step's, never routed here.
         if (seg.match && !seg.read.prefixed) candidates.push(seg);
       }
-      if (!candidates.length) return undefined;
+      // A declared command inside a substitution is never routed (the walk does not read it), so the line
+      // is left and logged: alone, or beside a routable segment, since routing the rest would still start
+      // that one unrouted.
+      const commands = [];
+      for (const decl of new Set([s.base, ...s.segments.map((seg) => seg.decl)])) {
+        if (decl && decl.status === 'declared' && Array.isArray(decl.commands)) commands.push(...decl.commands);
+      }
+      const inSubstitution = commands.length ? substitutionRun(s.command, commands) : null;
+      if (!candidates.length) {
+        if (inSubstitution === null) return undefined;
+        return result(s, { action: 'leave', reason: 'rewrite-unverified', spelling: cut(inSubstitution), worktree: s.baseRoot });
+      }
       const leave = (seg, reason) => result(s, { action: 'leave', reason, spelling: cut(seg.match.run), worktree: seg.checkout });
       const unknown = candidates.find((seg) => seg.checkout === null);
       if (unknown) return leave(unknown, 'checkout-unknown');
@@ -1229,6 +1278,7 @@ const STEPS = Object.freeze([
       // only), but routing past the user's own assignment cannot be shown to keep what was typed.
       const assigned = candidates.find((seg) => seg.read.bypass);
       if (assigned) return leave(assigned, 'rewrite-unverified');
+      if (inSubstitution !== null) return leave(candidates[0], 'rewrite-unverified');
       const command = rewriteLine(s.command, s, candidates);
       if (command === null) return leave(candidates[0], 'rewrite-unverified');
       return result(s, { action: 'route', command, spelling: cut(candidates[0].match.run), worktree: candidates[0].checkout });

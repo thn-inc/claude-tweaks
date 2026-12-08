@@ -110,6 +110,23 @@ test('a declared command the placement cannot prove is left with rewrite-unverif
   }
 });
 
+// bash 3.2, bash 5 and zsh each run a stub npm for every logged row (both runs for the last one) and run no
+// npm for any row left with nothing logged (`X=$(ct-test-run -- npm test)` runs ct-test-run, already routed).
+test('#6630: a declared command inside a substitution is left with rewrite-unverified, and its line is not routed', () => {
+  const fx = fixture();
+  for (const typed of ['X=$(npm test)', 'echo `npm test`', 'echo "$(npm test)"', 'echo "`npm test`"', 'npm test a; X=$(npm test b)']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'rewrite-unverified', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
+  for (const typed of ["echo '$(npm test)'", 'X=$(ct-test-run -- npm test)', 'echo $(echo npm test)']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+});
+
 test('AC3.1: CT_TEST_RUN_DIRECT=1 npm test is a bypass', () => {
   const fx = fixture();
   const r = run(fx, 'CT_TEST_RUN_DIRECT=1 npm test');

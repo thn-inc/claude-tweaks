@@ -869,6 +869,7 @@ const TEST_ROUTE_EXTRA = [
   "bash -c 'make test'", 'sh -c "cd sub && make test"', './scratch.sh', '/tmp/x.sh', 'source /tmp/x.sh', '. /tmp/x.sh', 'bash /tmp/x.sh',
   'node /tmp/x.js', 'python3 /tmp/x.py', 'cd sub && bash ../x.sh', 'FOO=1 ./scratch.sh', 'ls | /tmp/x.sh', '! /tmp/x.sh', 'time /tmp/x.sh',
   'timeout 5 npm test', 'env CI=1 npm test', 'nice npm test', 'xargs npm test', "sh -c 'npm test'", 'bash -c "npm test"',
+  'X=$(make test)', 'echo `make test`', 'echo "$(make test)"',
   // One command per trigger word that no other line above has as its only trigger word (the sole-trigger
   // test below asserts every trigger word has such a line).
   'mocha tests/a.test.js', 'CT_TEST_RUN_DIRECT=1 make test', 'zsh -c "make test"', "dash -c 'make test'",
