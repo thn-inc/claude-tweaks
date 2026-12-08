@@ -53,6 +53,52 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.193.0](https://github.com/thn-inc/claude-tweaks/compare/v6.192.0...v6.193.0) (2026-12-08)
+
+
+### Features
+
+* An engine says its version and what it knows ([#6807](https://github.com/thn-inc/claude-tweaks/issues/6807)) ([7b058cd](https://github.com/thn-inc/claude-tweaks/commit/7b058cdf3eac41ff57819b855a9cc423c5257c4f))
+* Guard the engine's own code and count label changes only… ([#6812](https://github.com/thn-inc/claude-tweaks/issues/6812)) ([fcb5a84](https://github.com/thn-inc/claude-tweaks/commit/fcb5a84fb42982001f6f5a3bddb60cc72db239c5))
+* Hook routing for typed test runs ([#6630](https://github.com/thn-inc/claude-tweaks/issues/6630)) ([ff86ad4](https://github.com/thn-inc/claude-tweaks/commit/ff86ad407bf86f67aa35dcab6fa8b79a03fbd103))
+* Keep the owner's captures: a person's stub capture is… ([#6797](https://github.com/thn-inc/claude-tweaks/issues/6797)) ([eb72ad8](https://github.com/thn-inc/claude-tweaks/commit/eb72ad886e691a2ac3b9fd07910b181b1fdcd32f))
+* Lane probes ([#6853](https://github.com/thn-inc/claude-tweaks/issues/6853)) ([c397502](https://github.com/thn-inc/claude-tweaks/commit/c397502c224245f8bac9b450195605ad405b51a8))
+* One new visit after an acceptance ([#6810](https://github.com/thn-inc/claude-tweaks/issues/6810)) ([3a57ed6](https://github.com/thn-inc/claude-tweaks/commit/3a57ed6b17f2b3f22b1a6fcff58e42a988ca397e))
+* Questions carry their answers and the mark ([#6808](https://github.com/thn-inc/claude-tweaks/issues/6808)) ([381accd](https://github.com/thn-inc/claude-tweaks/commit/381accdf14e9f666fc4eaaa3b659d00469d41459))
+* Read answers every half minute while a worker runs ([#6806](https://github.com/thn-inc/claude-tweaks/issues/6806)) ([26ac3f5](https://github.com/thn-inc/claude-tweaks/commit/26ac3f5696fb174f565c4ed75bd5cc4aa694f153))
+* Skill text uses the read path for named states ([#6728](https://github.com/thn-inc/claude-tweaks/issues/6728)) ([c302c5a](https://github.com/thn-inc/claude-tweaks/commit/c302c5a585bbd2b45b7379a1f375b7d522f1b34a))
+* The answer Run again ([#6809](https://github.com/thn-inc/claude-tweaks/issues/6809)) ([415da09](https://github.com/thn-inc/claude-tweaks/commit/415da0992333bc7260b323c8f06b22c3ba609f84))
+* The deputy ([#6815](https://github.com/thn-inc/claude-tweaks/issues/6815)) ([a2bc229](https://github.com/thn-inc/claude-tweaks/commit/a2bc2299b77483a4537183d44d27bcef75f56cb6))
+* The Engine settings issue and its typed lines ([#6811](https://github.com/thn-inc/claude-tweaks/issues/6811)) ([71b7173](https://github.com/thn-inc/claude-tweaks/commit/71b717342b9defa47504cc0bc956ca251b82e0cc))
+* The engine's line: set aside and priority first ([#6816](https://github.com/thn-inc/claude-tweaks/issues/6816)) ([5e40ae7](https://github.com/thn-inc/claude-tweaks/commit/5e40ae741112ba020b5b419aefce2ca7f7ecbc77))
+* The measure in the engine report ([#6814](https://github.com/thn-inc/claude-tweaks/issues/6814)) ([ef26394](https://github.com/thn-inc/claude-tweaks/commit/ef26394f8f1160c860b6d6b873f6e6dc8400cc2c))
+* The stand-in Clean accepts ([#6813](https://github.com/thn-inc/claude-tweaks/issues/6813)) ([a2890d3](https://github.com/thn-inc/claude-tweaks/commit/a2890d3719a4bea016149cb77490166c863a7fa2))
+
+
+### Bug Fixes
+
+* bin/hooks.sh: shell-form hook registration adds two… ([#6700](https://github.com/thn-inc/claude-tweaks/issues/6700)) ([0fcda08](https://github.com/thn-inc/claude-tweaks/commit/0fcda08bb84e66876ae980be240a6395cc95b355))
+* Recovery line names the repository for the release hook… ([#6786](https://github.com/thn-inc/claude-tweaks/issues/6786)) ([6383c1d](https://github.com/thn-inc/claude-tweaks/commit/6383c1de0d66bd7c2f46e4ea3d105fe57f0a33f3))
+
+### Highlights
+* Added the deputy, an optional model stand-in that answers "run again" or "change" with a quoted cause on a few kinds of held engine item, within a daily points limit.
+* Measured how Claude Code hooks and the operating system behave for heavy local runs, ahead of a machine-wide lane for them; no user-visible change.
+* Added routing of declared test commands through `ct-test-run` in the plugin's Bash hook, with a logged reason for every test call left as typed.
+* Added a stand-ins measure to the engine report: questions that reach the maintainer per merged item by kind and by who answered, with spend split by cause, over the first 30 merged items after switching Clean accepts on and the 30 before. The engine loop also publishes each reading as a new `measured` event in `events.jsonl`; this is a new event kind, so readers that check event kinds need to accept it.
+* Added the stand-in "Clean accepts", off until switched on: it accepts a merged item for the maintainer when the engine marked the acceptance as needing no reading, within a daily limit, and lists each answer in the engine report.
+* Added a set-aside label that keeps a small item out of the engine's line, an off-by-default switch to take high-priority items first, and a published view of each engine's line for the hub.
+* The engine now keeps an "Engine settings" issue in each repository and reads the maintainer's typed `/set` lines on it, the switches for the coming stand-ins and the order of the line.
+* The engine now always asks the maintainer before merging a change to its own code or its project card, and counts a grant label only from the last change a repository admin made to it.
+* Added a "Run again" answer for engine holds caused by failing tests, red CI or a CI run that never started: the engine runs that step again on the branch brought up to date with main, with no worker and no trip counted.
+* The engine now reads answers every half minute, also while it builds or tests another item, and carries out a merge, an acceptance, a stop or a take-out right away.
+* An engine item now gets one change after its merge, and stays open to Change and Take out for 7 days after it is accepted.
+* Engine questions now say which answers they take and what each does, the usual answer, whether the change needs reading, and why no stand-in answered, both on the issue and in the engine's events.
+* Engines now say, once a minute when they have nothing else to say, which version they run and what they know, so the hub can show each machine's last word.
+* The release skill's recovery line for a still-running release hook names the repository explicitly, so it reads the right repository in a fork layout.
+* Kept a person's captured ideas parked until they run /claude-tweaks:specify on them instead of shaping them automatically; an existing backlog parks its unstaged records once with the command in the One-time step section.
+* Changed the plugin's skill steps to read issues, pull requests and their checks through the plugin's own read commands instead of typed `gh` calls.
+* Run the per-tool-call hooks as node directly instead of through a shell, which cuts a shell process from every tool call and ends the MSYS kernel-token leak on Windows.
+
 ## [6.192.0](https://github.com/thn-inc/claude-tweaks/compare/v6.191.0...v6.192.0) (2026-12-07)
 
 
