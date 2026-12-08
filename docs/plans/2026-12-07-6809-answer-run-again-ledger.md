@@ -3,3 +3,16 @@
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
 | 1 | ops | Pre-flight branch-divergence-check: origin/main was 25 commits ahead of local HEAD | fixed | Post-creation catch-up merged origin/main into the worktree branch (37fce1792c) before any build commit |
+| 2 | build | SDD ruling (procedural) carried as audit, not staged: #6806's pickupOf / s.deps.behind are not on main (grep finds no pickupOf) | observation | — |
+| 3 | build | SDD ruling (procedural) carried as audit, not staged: plan line numbers for test files predate #6808 | observation | — |
+| 4 | build | SDD ruling (procedural) carried as audit, not staged: Task 1 review minors folded into Task 2's dispatch (explicit merge branch + refuse an unknown word in carry; n | observation | — |
+| 5 | build | SDD ruling — unknown-word refusal text "a held question does not carry out {word}" kept: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
+| 6 | build | SDD ruling (procedural) carried as audit, not staged: Task 2 review minors 1 (AC12.1 exact push count + cp.commit === remote), 3 (s.scrub on the unknown-word say li | observation | — |
+| 7 | build | SDD ruling (procedural) carried as audit, not staged: Task 3 review minors (AC17.2/AC17.3 give the seen run the higher id so dropping the filter goes red; drop the | observation | — |
+| 8 | build | SDD ruling — CI run-again tests live in the new tests/bin-lib/engine/merge-run-again.test.js, not merge.test.js: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
+| 9 | build | SDD ruling — the copied harness in merge-run-again.test.js stays: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
+| 10 | build | SDD ruling (procedural) carried as audit, not staged: Task 4 review minors 1 (factsStep applies the ciSeen filter; AC17.2 runs through to clean-up again), 2 (AC14 a | observation | — |
+| 11 | build | SDD ruling — Important 1 (an older engine rejects a checkpoint whose question.offers holds run-again as CHECKPOINT_INVALID,: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
+| 12 | build | SDD ruling — Minor 1 (a conflict at CI closes the PR and the refusal reply does not say so): ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
+| 13 | build | SDD ruling — Minor 2 (third-trip-back HOLDS row lists UNMERGED): ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
+| 14 | build | Task 5 review minor: the AC17.2 test discarded go(w)'s result | fixed | Fixed in e3d948db99: the test captures the result and asserts it is neither faulted nor held |
