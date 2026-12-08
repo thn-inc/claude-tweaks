@@ -89,3 +89,105 @@ test('withLaneLock refuses a second holder while the first holds it', () => {
     assert.throws(() => withLaneLock(home, () => 1, { waitMs: 0 }), { code: 'LOCK_TIMEOUT' });
   });
 });
+
+const cp = require('child_process');
+const { gitRepo, linkedWorktreeOf, fixtureGit } = require('../../helpers/git-fixtures');
+
+// Ground truth runs hermetic (git-ground-truth-test-env rule 2), with the discovery variables removed.
+const HERMETIC = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete HERMETIC[k];
+const gitCommon = (cwd) => fs.realpathSync(path.resolve(cwd,
+  cp.execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, env: HERMETIC, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim()));
+const PATHS_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/paths.js');
+const adminOf = (wt) => /^gitdir: (.+)$/m.exec(fs.readFileSync(path.join(wt, '.git'), 'utf8'))[1].trim();
+
+test('AC6.1: repositoryKey answers <main>/.git from the main checkout, a subfolder and a linked worktree', () => {
+  const main = fs.realpathSync(gitRepo());
+  fs.mkdirSync(path.join(main, 'sub'));
+  const wt = linkedWorktreeOf(main);
+  const want = path.join(main, '.git');
+  assert.equal(P.repositoryKey(main), want);
+  assert.equal(P.repositoryKey(path.join(main, 'sub')), want);
+  assert.equal(P.repositoryKey(wt), want);
+});
+
+test('AC6.1: repositoryKey and repositoryOf start no process (child_process stubbed to throw)', () => {
+  const main = fs.realpathSync(gitRepo());
+  const wt = linkedWorktreeOf(main);
+  const names = ['spawn', 'spawnSync', 'execFileSync', 'execFile', 'execSync', 'exec', 'fork'];
+  const saved = names.map((n) => cp[n]);
+  for (const n of names) cp[n] = () => { throw new Error('process started: ' + n); };
+  try {
+    assert.equal(P.repositoryKey(wt), path.join(main, '.git'));
+    assert.equal(P.repositoryOf(wt).worktreeRoot, wt);
+  } finally {
+    names.forEach((n, i) => { cp[n] = saved[i]; });
+  }
+});
+
+test('AC6.1: repositoryKey and repositoryOf are null outside any repository', () => {
+  const out = scratchDir('ct-lane-norepo-', { realpath: true });
+  assert.throws(() => gitCommon(out)); // git agrees: not a repository
+  assert.equal(P.repositoryKey(out), null);
+  assert.equal(P.repositoryOf(out), null);
+});
+
+test('AC6.2: repositoryOf names the main checkout folder, the worktree folder and the worktree root', () => {
+  const main = fs.realpathSync(gitRepo());
+  const wt = linkedWorktreeOf(main);
+  const key = path.join(main, '.git');
+  assert.deepEqual(P.repositoryOf(wt), { key, repository: path.basename(main), worktree: path.basename(wt), worktreeRoot: wt });
+  assert.deepEqual(P.repositoryOf(main), { key, repository: path.basename(main), worktree: path.basename(main), worktreeRoot: main });
+});
+
+test('AC6.3: parity with git rev-parse --git-common-dir from a main checkout, a linked worktree, a relative gitdir: and a submodule', () => {
+  const main = fs.realpathSync(gitRepo());
+  fs.mkdirSync(path.join(main, 'sub'));
+  const wt = linkedWorktreeOf(main);
+  // a relative gitdir:, read from a subfolder so resolving it against the cwd would be wrong
+  const rel = linkedWorktreeOf(main);
+  fs.writeFileSync(path.join(rel, '.git'), 'gitdir: ' + path.relative(rel, adminOf(rel)).split(path.sep).join('/') + '\n');
+  fs.mkdirSync(path.join(rel, 'deep'));
+  // a submodule: <super>/.git/modules/mod is its common directory
+  const sup = fs.realpathSync(gitRepo());
+  fixtureGit(['-C', sup, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', main, 'mod']);
+  const mod = path.join(sup, 'mod');
+  for (const cwd of [main, path.join(main, 'sub'), wt, path.join(rel, 'deep'), mod]) {
+    assert.equal(P.repositoryKey(cwd), gitCommon(cwd), cwd);
+  }
+  const modKey = path.join(sup, '.git', 'modules', 'mod');
+  assert.deepEqual(P.repositoryOf(mod), { key: modKey, repository: 'mod', worktree: 'mod', worktreeRoot: mod });
+});
+
+test('AC6.3: parity holds from a cwd reached through a symlink', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const main = fs.realpathSync(gitRepo());
+  fs.mkdirSync(path.join(main, 'sub'));
+  const link = path.join(scratchDir('ct-lane-link-'), 'link');
+  fs.symlinkSync(main, link);
+  for (const cwd of [link, path.join(link, 'sub')]) assert.equal(P.repositoryKey(cwd), gitCommon(cwd), cwd);
+  assert.equal(P.repositoryOf(path.join(link, 'sub')).worktreeRoot, main);
+});
+
+test('a .git file with no gitdir: line, or naming a folder that is not there, reads as null and never as the enclosing repository', () => {
+  const main = fs.realpathSync(gitRepo());
+  for (const [dir, text] of [['nogit', 'not a gitfile\n'], ['gone', 'gitdir: ../nowhere\n']]) {
+    fs.mkdirSync(path.join(main, dir));
+    fs.writeFileSync(path.join(main, dir, '.git'), text);
+    assert.equal(P.repositoryKey(path.join(main, dir)), null, dir);
+  }
+});
+
+test('a named pipe at .git or at commondir reads as null without blocking', { skip: process.platform === 'win32' && 'no mkfifo on Windows' }, () => {
+  const main = fs.realpathSync(gitRepo());
+  const wt = linkedWorktreeOf(main);
+  fs.rmSync(path.join(adminOf(wt), 'commondir'));
+  cp.execFileSync('mkfifo', [path.join(adminOf(wt), 'commondir')]);
+  fs.mkdirSync(path.join(main, 'pipe'));
+  cp.execFileSync('mkfifo', [path.join(main, 'pipe', '.git')]);
+  // in a child, so a blocking open fails through the spawn timeout instead of hanging this file
+  const r = cp.spawnSync(process.execPath, ['-e',
+    'const P=require(process.argv[1]);process.stdout.write(JSON.stringify([P.repositoryKey(process.argv[2]),P.repositoryKey(process.argv[3])]))',
+    PATHS_JS, wt, path.join(main, 'pipe')], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), [null, null]);
+});
