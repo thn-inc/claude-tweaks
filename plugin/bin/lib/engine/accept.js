@@ -258,7 +258,7 @@ function decideStandIn(s, cp, n) {
   let used = 0;
   try { used = standInModule.usedToday({ dir: s.dir, slug: s.slug, number: s.number, now: s.ctx.now }); } catch { settings = { unreadable: true }; }
   const d = standInModule.decide({ settings, needsReading, used, rule });
-  const notice = d.why === 'older-rule' ? noticeOnSettings(s, issue, d.handed, d.runs) : null;
+  const notice = d.why === 'older-rule' ? noticeOnSettings(s, issue, d.handed, d.runs, rule) : null;
   const standIn = d.answer
     ? { by: 'clean-accepts', answer: true, rule: d.rule, day: standInModule.dayOf(files.isoOf(s.ctx.now)), count: d.count }
     : {
@@ -274,9 +274,9 @@ function decideStandIn(s, cp, n) {
 // own comments, else posted (it passes holds.quiet before its marker line and s.scrub, as every posted text does). The `held`
 // event carries it when this pass posted it, or found it and no event of this machine names its comment yet. A notice that
 // cannot be made is said once and never stops the question.
-function noticeOnSettings(s, issue, handed, runs) {
+function noticeOnSettings(s, issue, handed, runs, rule) {
   if (!Number.isInteger(issue)) return null;
-  const lines = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs }).split('\n');
+  const lines = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs, rule }).split('\n');
   const marker = lines.pop();
   let found;
   let named = false;
@@ -293,6 +293,18 @@ function noticeOnSettings(s, issue, handed, runs) {
   if (!posted.ok) { s.say(s.scrub(`the notice on the settings issue could not be posted: ${posted.detail}`)); return null; }
   if (!Number.isInteger(posted.id)) { s.say('the notice on the settings issue could not be posted: GitHub reported no comment id'); return null; }
   return { standIn: 'clean-accepts', handed, runs, comment: posted.id };
+}
+
+// A decision recorded as `older-rule` whose question was not moved yet (a kill between the put and the move): the notice is looked
+// for again, so the item that resumes carries it when no event names it. The settings are read again for their issue.
+function resumedNotice(s, standIn) {
+  if (standIn.answer !== false || standIn.why !== 'older-rule') return null;
+  let issue = null;
+  try {
+    const read = settingsModule.readSettings(s.github, s.slug);
+    if (read && read.ok === true) issue = read.issue;
+  } catch { return null; }
+  return noticeOnSettings(s, issue, standIn.handed, standIn.runs, s.standInRule || standInModule.RULE);
 }
 
 // The stand-in's comment, composed from what `gather` gives: the question's fact lines without its answer rows, then the way to
@@ -340,7 +352,7 @@ function answerForMaintainer(s, cp, standIn) {
 // of the setup at `accept · ask`, before the move: the next pass finds the posted comment by its marker.
 function askAccept(s, cp) {
   const n = (cp.asked || 0) + 1;
-  const decided = cp.standIn ? { standIn: cp.standIn, notice: null } : decideStandIn(s, cp, n);
+  const decided = cp.standIn ? { standIn: cp.standIn, notice: resumedNotice(s, cp.standIn) } : decideStandIn(s, cp, n);
   const { standIn, notice } = decided;
   if (standIn.answer === true) return answerForMaintainer(s, cp, standIn);
   const repoName = s.slug.split('/')[1];

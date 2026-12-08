@@ -74,10 +74,10 @@ function answerText({ repoName, number, ask, pr, mergeCommit, markText, facts = 
 }
 
 // The comment on the settings issue when the maintainer handed over a rule number this engine does not run.
-function noticeText({ repoName, handed, runs }) {
+function noticeText({ repoName, handed, runs, rule = RULE }) {
   return [
     `"Clean accepts" is off in ${repoName}: you handed over rule ${handed}; this engine runs rule ${runs}.`,
-    `Rule ${runs}: ${RULE.text}`,
+    `Rule ${runs}: ${rule.text}`,
     `To switch it on: /set clean-accepts on rule ${runs}`,
     noticeMarker(handed, runs),
   ].join('\n');

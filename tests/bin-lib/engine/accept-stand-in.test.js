@@ -502,14 +502,20 @@ test('AC14.2: an admin\'s /answer take-out inside the window after a stand-in ac
 const NOTICE_MARKER = '<!-- engine-notice clean-accepts rule 1 to 2 -->';
 const noticesOf = (w) => w.comments.filter((c) => c.number === 11 && c.body.endsWith(NOTICE_MARKER));
 async function olderRuleRun(w, over = {}) {
-  const s = makeState({ ctx: w.ctx(), deps: w.deps(), ...over });
-  s.standInRule = { ...standInMod.RULE, number: 2 };
-  return accept.runAccept(s, w.cp(), {});
+  const s = makeState({ ctx: w.ctx(over.ctx), deps: w.deps(over.deps) });
+  s.standInRule = { ...standInMod.RULE, number: 2, text: 'the second rule\'s text' };
+  return accept.runAccept(s, over.cp || w.cp(), {});
 }
-const freshItem = (w) => {
-  writeCp(w, { standIn: undefined, verdict: undefined, afterAccept: undefined, question: null, lastAnswer: undefined, pending: undefined });
-  w.issues.get(7).labels = [];
-};
+// The same item's folder as another item, 8, with its issue closed and bare: a second marked item of the repository.
+function secondItem(w) {
+  const dir8 = path.join(w.dir, 'items', 'widgets-8');
+  fs.cpSync(w.itemDir, dir8, { recursive: true });
+  const cp = { ...w.cp(), item: SLUG + '#8' };
+  for (const k of ['standIn', 'verdict', 'afterAccept', 'question', 'lastAnswer', 'pending']) delete cp[k];
+  fs.writeFileSync(path.join(dir8, 'checkpoint.json'), JSON.stringify(cp));
+  w.issues.set(8, { ...w.issues.get(7), number: 8, labels: [] });
+  return { cp, dir8 };
+}
 
 test('AC9: settings on rule 1 under a rule 2 engine: one notice on the settings issue, carried by the first held; the next item posts none and carries none', async (t) => {
   useSettings(t, { rule: 1 });
@@ -521,7 +527,7 @@ test('AC9: settings on rule 1 under a rule 2 engine: one notice on the settings 
   assert.strictEqual(posted[0].login, 'engine-bot');
   assert.deepStrictEqual(posted[0].body.split('\n'), [
     '"Clean accepts" is off in widgets: you handed over rule 1; this engine runs rule 2.',
-    'Rule 2: ' + standInMod.RULE.text,
+    "Rule 2: the second rule's text",
     'To switch it on: /set clean-accepts on rule 2',
     NOTICE_MARKER,
   ]);
@@ -529,12 +535,14 @@ test('AC9: settings on rule 1 under a rule 2 engine: one notice on the settings 
   assert.strictEqual(h.length, 1);
   assert.strictEqual(h[0].question.standIn, 'older-rule');
   assert.deepStrictEqual(h[0].notice, { standIn: 'clean-accepts', handed: 1, runs: 2, comment: posted[0].id });
-  freshItem(w);
+  const second = secondItem(w);
   const before = w.events().length;
-  await olderRuleRun(w);
+  await olderRuleRun(w, { ctx: { number: 8 }, cp: second.cp });
   assert.strictEqual(noticesOf(w).length, 1);
   const h2 = w.events().slice(before).filter((e) => e.kind === 'held');
   assert.strictEqual(h2.length, 1);
+  assert.strictEqual(h2[0].item, 8);
+  assert.strictEqual(h2[0].question.standIn, 'older-rule');
   assert.strictEqual(h2[0].notice, undefined);
 });
 
@@ -550,6 +558,24 @@ test('AC9: a kill after the notice post and before any event: the next pass find
   assert.strictEqual(noticesOf(w).length, 1);
   assert.strictEqual(helds(w).filter((e) => e.notice).length, 1);
   assert.strictEqual(helds(w).filter((e) => e.notice)[0].notice.comment, noticesOf(w)[0].id);
+});
+
+test('AC9: a kill after the decision is recorded and before the question\'s move: the resumed pass looks for the notice again and its held names it once', async (t) => {
+  useSettings(t, { rule: 1 });
+  const { w } = await toAccept(t);
+  const k = killedAfter(w, (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path));
+  await olderRuleRun(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1);
+  assert.strictEqual(w.cp().standIn.why, 'older-rule');
+  assert.strictEqual(noticesOf(w).length, 1);
+  assert.strictEqual(helds(w).filter((e) => e.notice).length, 0);
+  await olderRuleRun(w);
+  assert.strictEqual(noticesOf(w).length, 1);
+  const named = helds(w).filter((e) => e.notice);
+  assert.strictEqual(named.length, 1);
+  assert.strictEqual(named[0].notice.comment, noticesOf(w)[0].id);
+  // a third pass on a moved question reads nothing more: the notice is named once
+  assert.strictEqual(helds(w).filter((e) => e.notice).length, 1);
 });
 
 test('AC9: a failed notice post is said once and the question is still asked, with no notice on its held', async (t) => {
