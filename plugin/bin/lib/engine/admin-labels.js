@@ -4,6 +4,7 @@
 // the loop's candidate list all read a label's state here, so they cannot disagree about who may grant.
 //
 //   labelState(events, label, permissionOf, isEngine)  pure: the state of one label from pulls.issueEvents rows
+//   issueLabelState({ github, slug, number, label, permissions })  the state of one label on one issue, read from its events; unreadable is set, never thrown
 //   buildGrant({ github, slug, number, permissions })   the state of `auto:build` on one issue, read from its events
 //   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
 //   noticeNotCounted(say, number, label, state, seen)   one line per change that was not counted
@@ -63,13 +64,20 @@ function labelState(events, label, permissionOf, isEngine = () => false) {
   };
 }
 
-const unreadableError = (slug, number, login) => new GithubError(`the ${BUILD_LABEL} grant of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
+// `what` names the label's role in the text: the grant by default.
+const unreadableError = (slug, number, login, what = `${BUILD_LABEL} grant`) => new GithubError(`the ${what} of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
 
-// The state of `auto:build` on one issue. `permissions` (a Map of login -> permission) caches reads across issues; a null is cached
-// too, so a login is asked once. Throws GithubError when the labeler's permission cannot be read.
-function buildGrant({ github, slug, number, permissions = new Map() }) {
-  const events = pulls.issueEvents(github, slug, number);
-  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), pulls.engineMatcher(github, slug));
+// The state of one label on one issue (labelState), read from its events. `permissions` (a Map of login -> permission) caches
+// reads across issues; a null is cached too, so a login is asked once. A labeler whose permission cannot be read sets `unreadable`;
+// nothing is thrown for it. `events`: the issue's events when the caller has read them already (pulls.issueEvents), so one read serves
+// every label asked about the issue.
+function issueLabelState({ github, slug, number, label, permissions = new Map(), events = pulls.issueEvents(github, slug, number) }) {
+  return labelState(events, label, cachedPermission(github, slug, permissions), pulls.engineMatcher(github, slug));
+}
+
+// The state of `auto:build` on one issue. Throws GithubError when the labeler's permission cannot be read.
+function buildGrant({ github, slug, number, permissions = new Map(), events }) {
+  const state = issueLabelState({ github, slug, number, label: BUILD_LABEL, permissions, events });
   if (state.unreadable !== null) throw unreadableError(slug, number, state.unreadable);
   return state;
 }
@@ -95,8 +103,11 @@ function rowOf(node) {
 
 // -> Map<number, Map<label, labelState | null>>. One call per fifty numbers, each issue's last hundred label changes. A state is
 // null when its batch could not be read, a permission could not be read, or the window is full (`hasPreviousPage`) and holds no
-// counted change of that label (the one that counts may lie further back). Numbers are checked before they enter the query text.
-function grantStates({ github, slug, numbers, labels, permissions = new Map() }) {
+// counted change of that label (the one that counts may lie further back). A label named in `unseenAsOff` is the exception to
+// the last: a full window with no counted change keeps its state (`on: false`, `at: null`), for a label whose absence reads as
+// off (set-aside, a priority); the failed-batch and unreadable-permission nulls stay. Numbers are checked before they enter the
+// query text.
+function grantStates({ github, slug, numbers, labels, permissions = new Map(), unseenAsOff = [] }) {
   for (const n of numbers) if (!Number.isInteger(n) || n < 1 || n > GRAPHQL_INT_MAX) throw new TypeError(`${oneLine(String(n))} is not an issue number`);
   const [owner, name] = slug.split('/');
   const states = new Map(numbers.map((n) => [n, new Map(labels.map((l) => [l, null]))]));
@@ -117,7 +128,7 @@ function grantStates({ github, slug, numbers, labels, permissions = new Map() })
       const full = items.pageInfo ? items.pageInfo.hasPreviousPage === true : items.nodes.length >= WINDOW; // no pageInfo: a hundred nodes may be a cut window
       for (const label of labels) {
         const state = labelState(rows, label, permissionOf, isEngine);
-        if (state.unreadable !== null || (full && state.at === null)) continue;
+        if (state.unreadable !== null || (full && state.at === null && !unseenAsOff.includes(label))) continue;
         states.get(n).set(label, state);
       }
     }
@@ -152,4 +163,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, buildGrant, grantStates, grantVerdict, noticeNotCounted };
+module.exports = { labelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted };

@@ -68,6 +68,11 @@ function lineNames(text, heading, prefix) {
   return ticked(line.slice(prefix.length));
 }
 
+const COUNT_WORDS = {
+  9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen',
+  17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty',
+};
+
 function assertDocMatchesCode(text) {
   const kindRows = tableRows(text, 'Event kinds');
   const kinds = kindRows.map((r) => strip(r[0]));
@@ -100,6 +105,29 @@ function assertDocMatchesCode(text) {
   assert.ok(kindsText.includes('A null `repo` with an `item` fails.'), 'the document states that a null repo with an item fails');
   assert.ok(kindsText.includes('A `refused` event is about one item, so its `repo` and `item` must not be null.'), 'the document states the refused rule');
   assert.ok(kindsText.includes('This supersedes the earlier rule that `repo` and `item` are never null.'), 'the document states the supersession');
+
+  // the line event's field table and its entry table (#6816): names, types and optionality equal shapes.js
+  const both = tableRows(text, 'The line event');
+  const entryAt = both.findIndex((row) => strip(row[0]) === 'Field');
+  const lineRows = both.slice(0, entryAt);
+  const lineFields = lineRows.map((r) => strip(r[0]));
+  assert.deepStrictEqual(lineFields, ['orderBy', 'line', 'waiting', 'setAside', 'larger', 'wouldBe', 'moved', 'note', 'capped', 'unread'], 'the line event fields');
+  for (const row of lineRows) {
+    const name = strip(row[0]);
+    const type = strip(row[1]);
+    assert.strictEqual(type.split(/[ ,]/)[0], S.FIELD_TYPES.event[name][0], `type of line field ${name}`);
+    assert.strictEqual(/\boptional\b/.test(type), !S.EVENT_KIND_REQUIRED.line.includes(name), `optionality of line field ${name}`);
+  }
+  assert.deepStrictEqual(S.EVENT_KIND_REQUIRED.line, lineFields.filter((f) => !/\boptional\b/.test(strip(lineRows[lineFields.indexOf(f)][1]))), 'required line fields');
+  assert.deepStrictEqual(ticked(lineRows[0][1]), [...S.LINE_ORDER_BY], 'orderBy values');
+  const entryRows = both.slice(entryAt + 2);
+  const entryNames = entryRows.map((r) => strip(r[0]));
+  assert.deepStrictEqual(entryNames, [...S.LINE_ENTRY_REQUIRED, 'notCounted', 'taken'], 'the entry fields');
+  for (const row of entryRows) {
+    const optional = /\boptional\b/.test(strip(row[1]));
+    assert.strictEqual(optional, !S.LINE_ENTRY_REQUIRED.includes(strip(row[0])), `optionality of entry field ${strip(row[0])}`);
+  }
+  assert.deepStrictEqual(ticked(entryRows[entryNames.indexOf('priority')][1]).filter((w) => w !== 'null'), [...S.LINE_PRIORITIES], 'entry priorities');
 
   const shapeRows = tableRows(text, 'Required fields');
   assert.deepStrictEqual(shapeRows.map((r) => strip(r[0])).sort(), Object.keys(SHAPE_ROWS).sort(), 'shape rows');
@@ -134,7 +162,6 @@ function assertDocMatchesCode(text) {
     section(text, 'Versions and change').join('\n').includes('a `finished` event for a step the process data does not know passes'),
     'the document states the unknown-step rule',
   );
-  const COUNT_WORDS = { 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen' };
   assert.ok(
     section(text, 'Versions and change').join('\n').includes(`closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`),
     `the document states the closed set is ${S.EVENT_KINDS.length} kinds (${COUNT_WORDS[S.EVENT_KINDS.length]})`,
@@ -218,7 +245,7 @@ test('the pin goes red when a kind or field drifts', () => {
       .map((l) => (l.startsWith('| `question` |') ? l.replace(', `noteMax`', '') : l)).join('\n'),
     'effect removed from the question answer row': text.split('\n')
       .map((l) => (l.startsWith('| `question answer` |') ? l.replace(', `effect`', '') : l)).join('\n'),
-    'the kind count changed': text.replace('are a closed set of thirteen kinds', 'are a closed set of nine kinds'),
+    'the kind count changed': text.replace(`are a closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`, 'are a closed set of nine kinds'),
     'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),

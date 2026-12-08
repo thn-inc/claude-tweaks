@@ -46,7 +46,7 @@ files:
 
 ### 2. Read why an item was not admitted
 - **URL:** the line `refused ({reason}): ...`
-- **Action:** match the reason (`not-small`, `not-ready`, `not-granted`, `blocked`, `body-too-long`, `screen-path`, `part-of-an-order`, `conventions-too-long`, `claimed`), fix it on the issue, and name the item again.
+- **Action:** match the reason (`not-small`, `not-ready`, `not-granted`, `set-aside`, `blocked`, `body-too-long`, `screen-path`, `part-of-an-order`, `conventions-too-long`, `claimed`), fix it on the issue, and name the item again.
 - **Should feel:** specific. The line names the number or the path that decided it.
 - **Should understand:**
   - The project card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.

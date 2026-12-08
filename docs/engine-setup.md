@@ -48,11 +48,14 @@ When a repository has no token it says why, in the engine's own words first and 
 | the maintainer (an admin), with an `/answer` comment, a pull request merged or closed by hand, or a grant label | an answer, a grant |
 | the app's login: the engine itself, the hub (its report issue, its labels, an issue it closes when an inbox item is withdrawn), a run the hub started, or another machine's engine | nothing |
 | the maintainer (an admin), with a `/set` comment on the Engine settings issue | a setting |
+| the maintainer (an admin), putting `set-aside` or a priority label on or taking it off | a hold, an order |
 | any other account without admin rights, with an `/answer` comment | refused in one reply |
 | any other account, with a `/set` comment on the Engine settings issue | refused in one reply |
 | any account without admin rights, a bot, a deleted account or the engine itself, putting a grant label on or taking it off | nothing: the change is not counted |
 
 A grant label (`auto:build`, `auto:merge`) counts only as the last change an admin made to it, on or off: the engine reads the issue's label events, skips every change that is not an admin's, and takes the last one left. A label a person without admin rights put on stays uncounted, and so does one a bot, a deleted account or the engine itself put on; when the newest such change goes against the counted state (a put-on while the label counts as off, a take-off while it counts as on), the engine says so once, in one line. Rights are judged when the engine reads, not when the label was changed, so an account that lost admin rights since no longer counts. An issue whose label events cannot be read is not taken that pass.
+
+`set-aside` and the priority labels (`priority:high`, `priority:medium`, `priority:low`) count the same way: only an admin's last change to each counts. A counted `set-aside` keeps an item the engine has not taken yet out of its line (`engine once #N` refuses it with reason `set-aside`); once the engine holds the item the label has no effect. A counted priority orders a repository's line only while `/set priority-first on` is in force there, and the highest wins when more than one counts (#6816).
 
 So whatever is done under the app's login, whoever did it, is never an answer or a grant. To answer or stop an item, the maintainer acts under their own login. The permission GitHub reports for the bot may be `admin`, and nothing rests on it: the test is the login. A pull request a hub job closes is no `stop`, and an issue the hub closes for a withdrawn inbox item is a close under the engine's own login, which the engine never reads as one.
 
