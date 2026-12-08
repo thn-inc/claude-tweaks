@@ -227,19 +227,20 @@ Driving sessions: a scratch python3 `pty.fork()` driver (uncommitted, in the ses
   Expected: 7; no output; no output (AC10.1)
 - [ ] **Step 9: Commit** — `git add docs/reference/heavy-run-lane-probes.md` (plus any fixed tool file) then `git commit -m "Record lane probe results — subagent, REPL, identical calls, bang, sampling, Linux (#6853)"`
 
-### Task 6: Room-rule shares
+### Task 6: Room-rule row points at its follow-up
 
-**Role:** integration
+**Role:** mechanical
 
 **Files:**
-- Modify: `docs/reference/heavy-run-lane-probes.md` (the `room-rule` row and its section)
+- Modify: `docs/reference/heavy-run-lane-probes.md` (the `room-rule` row, its section, and the result paragraph if it names the room rule)
 
-Runs only once `~/.cache/claude-tweaks-lane-probes/room-samples.jsonl` spans at least 20 hours (from 2026-12-08 08:32 UTC: not before 2026-12-09 04:32 UTC).
+Amended 2026-12-08 (hub answer 1025, human): the 20-hour room-rule measurement moved to #6882 so this part merges without waiting for the sample window. AC 9 and the Manual Step move with it.
 
-- [ ] **Step 1: Report** — `node tools/lane-probes/room-samples.js --report ~/.cache/claude-tweaks-lane-probes/room-samples.jsonl --exclude ~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`. Expected: `hours sampled:` at least 20.00 (the sampler runs 24 h, leaving room for excluded seconds; if under 20, wait and re-run or restart a 20-hour window).
-- [ ] **Step 2: Fill the row and section** (AC9.1–AC9.2): the shares as printed in place of a verdict; the sampling start and end time; the hours as `--report` printed them; what ran on the machine during it — from `load-log.jsonl` (load average range, claude process counts, headless workers) and the maintainer's description when given, else say none was given; a stated departure from the spec's Technical Approach: the samples came from the scratch sampler started ahead of the committed script (quote its source, `~/.cache/claude-tweaks-lane-probes/early-room-sampler.js`, in full), read by the committed `--report`; the excluded probe intervals from `synthetic-load.jsonl`, listed; 12 cores (`sysctl -n hw.ncpu`).
-- [ ] **Step 3: Verify** — `grep -E '^\| room-rule \|' docs/reference/heavy-run-lane-probes.md` shows the shares, no `pending`.
-- [ ] **Step 4: Commit** — `git commit -m "Record room-rule shares from 20 hours of samples (#6853)" docs/reference/heavy-run-lane-probes.md`
+- [ ] **Step 1: Interim report** — `node tools/lane-probes/room-samples.js --report ~/.cache/claude-tweaks-lane-probes/room-samples.jsonl --exclude ~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`. Expected: five lines starting `hours sampled:` (under 20.00).
+- [ ] **Step 2: Row** — the `room-rule` row's verdict cell reads exactly `pending — measured in #6882 (needs 20 sampled hours)`; the other cells stay.
+- [ ] **Step 3: Section** — the `## room-rule` section's first paragraph says: pending; the 20-hour measurement (AC 9 of #6853) moved to #6882 on 2026-12-08 so this part could merge before the sample window closed; the sampler keeps running in `~/.cache/claude-tweaks-lane-probes/` and no later part reads the figure. Then the Step 1 output in a fenced block under the line `Interim report (not the 20-hour measurement):`, with the time it was run in UTC. Keep the existing sentence about `synthetic-load.jsonl`. No machine path other than `~/.cache/...`.
+- [ ] **Step 4: Verify** — `grep -E '^\| room-rule \|' docs/reference/heavy-run-lane-probes.md` shows `pending — measured in #6882`; `grep -n '04:32' docs/reference/heavy-run-lane-probes.md` prints nothing; `grep -nE '/Users/|/home/' docs/reference/heavy-run-lane-probes.md` prints nothing.
+- [ ] **Step 5: Commit** — `git commit -m "Point the room-rule row at #6882 — 20-hour measurement split out (#6853)" docs/reference/heavy-run-lane-probes.md`
 
 ### Task 7: Finished-children reading (design amendment, issue comment 7515383014)
 
@@ -290,7 +291,7 @@ Spec: "Design Amendment (2026-12-08, issue comment 7515383014)" in the spec copy
 
 | Clause | Where |
 |---|---|
-| AC1.1, AC1.2, AC1.3, AC1.4, AC1.5 | Task 5 Steps 1–8 (Results table, per-check results, `Not run:` rule); Task 6 (room-rule row) |
+| AC1.1, AC1.2, AC1.3, AC1.4, AC1.5 | Task 5 Steps 1–8 (Results table, per-check results, `Not run:` rule); Task 6 (room-rule row, pending → #6882) |
 | AC2.1 | Task 5 Step 7 (`## Already probed`) |
 | AC3.1, AC3.2, AC3.3, AC3.4, AC3.5, AC3.6, AC3.7 | Task 5 Step 7 (consequences in the order's words, first-paragraph rule, row names) |
 | AC4.1 | Task 5 Steps 7–8 (placeholders, `/Users/` grep) |
@@ -298,7 +299,7 @@ Spec: "Design Amendment (2026-12-08, issue comment 7515383014)" in the spec copy
 | AC6.1–AC6.7 | Task 1 Step 1 |
 | AC7.1, AC7.2 | Task 2 Step 1 |
 | AC8.1, AC8.2, AC8.3 | Task 3 Step 1 (the 300-second fixture; the 100-sample split fixture) |
-| AC9.1 | Task 6 |
+| AC9.1 | moved to #6882 (Task 6 points the row there) |
 | AC10.1 | Task 5 Step 8 |
 | AC11.1, AC11.2 | Task 5 Steps 2, 7 |
 | AC12.1 | Task 4 Steps 4–5 |
