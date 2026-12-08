@@ -122,7 +122,7 @@ Each row: call → segments handed to `handler(tokens, effCwd, quoting, again)` 
 ## Review Focus
 
 1. A session whose working folder is reached through a symlink (macOS `/tmp`, `/var`): `repositoryOf` returns the real worktree root, so a lexical cwd would name every command `<outside>`; `commandsOf` realpaths `cwd` before walking. Test in Task 3.
-2. A quoted existing path holding a space (this checkout's own path has one: `Code Workspaces`): the whole word is judged as a path word before it is split on blanks, so it becomes `<files>`; only a word that is not itself a path word is split (the `bash -c` text). Test in Task 3.
+2. A quoted existing path holding a space (this checkout's own path has one: `Code Workspaces`): as the spec says (`## Planning Decisions`, settled at planning), a word holding blanks is always split on blanks and each piece is judged on its own, with no whole-word path check first, so `"src/my file.test.ts"` keeps its pieces unless a piece itself exists. Test in Task 3.
 3. A table file of the right version but the wrong shape (`rows` not an object, a row that is `null` or lacks fields): `readTable` and `lookupCall` never throw on the hook's path, a heavy row without a numeric weight counts as weight 1, and writers treat a missing `runs` as `[]`. Test in Task 4.
 4. A clock or a stored date that cannot be read: `now` that is `NaN` or `null` throws a `TypeError` in every function that takes it, and a row whose `nominatedAt`/`judgedAt`/`at` does not parse is never dropped and never read as unknown. Test in Task 4.
 5. A table file that exists but cannot be read (`EISDIR`: a folder at the table path): `readTable` reads it as empty, as the spec says, but a writer throws and leaves it alone — "couldn't read" is never "absent" for a write that would replace the file. Test in Task 4.
@@ -132,6 +132,7 @@ Each row: call → segments handed to `handler(tokens, effCwd, quoting, again)` 
 ### Task 1: Wait bound and usual run time
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/lane/wait-bound.js`
@@ -171,6 +172,14 @@ test('AC8.1: usualRunMs is the nearest-rank 90th percentile of the last 20 runs 
 test('AC8.1: every run counts, a cpuMs: null run and a non-zero exitCode included', () => {
   assert.equal(W.usualRunMs([{ wallMs: 1000, cpuMs: 5000, exitCode: 0 }, { wallMs: 60000, cpuMs: null, exitCode: 1 }]), 60000);
 });
+// Plan review: invalid numbers
+test('usualRunMs skips a run whose wallMs is NaN, Infinity, negative or missing; waitBoundMs never returns NaN', () => {
+  assert.equal(W.usualRunMs([{ wallMs: NaN }, { wallMs: 8000 }]), 8000);
+  assert.equal(W.usualRunMs([{ wallMs: Infinity }, { wallMs: 8000 }]), 8000);
+  assert.equal(W.usualRunMs([{ wallMs: -5 }, { wallMs: 8000 }]), 8000);
+  assert.equal(W.usualRunMs([{ wallMs: undefined }]), null);
+  assert.equal(W.waitBoundMs(W.usualRunMs([{ wallMs: NaN }])), 20000);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -184,7 +193,7 @@ Work in milliseconds so every result is an integer: for `u <= FIT_MAX_RUN_MS` th
 
 ```js
 function usualRunMs(runs) {
-  const recent = runs.slice(-TABLE_RUNS_KEPT).map((r) => r.wallMs).sort((a, b) => a - b);
+  const recent = runs.slice(-TABLE_RUNS_KEPT).map((r) => r.wallMs).filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
   if (recent.length === 0) return null;
   return recent[Math.ceil(0.9 * recent.length) - 1];
 }
@@ -483,8 +492,9 @@ test('a cwd reached through a symlink names commands relative to the worktree, n
   assert.deepEqual(out.map((c) => c.name), ['. · pnpm test', 'apps/web · pnpm test']);
 });
 // Review Focus 2
-test('a quoted existing path holding a space is one <files>', () => {
-  assert.deepEqual(names('pnpm vitest run "src/my file.test.ts"', has('src/my file.test.ts')), ['. · pnpm vitest run <files>']);
+test('a quoted word holding blanks is always split: an existing path with a space is judged piece by piece', () => {
+  assert.deepEqual(names('pnpm vitest run "src/my file.test.ts"', has('src/my file.test.ts')), ['. · pnpm vitest run src/my file.test.ts']);
+  assert.deepEqual(names('pnpm vitest run "src/a.ts src/b.ts"', has('src/a.ts', 'src/b.ts')), ['. · pnpm vitest run <files>']);
 });
 
 test('names.js loads no plugin/bin module but the walker', () => {
@@ -510,7 +520,7 @@ Requires `fs`, `path` and `../hooks/git-command` only. `displayName(folder, word
 - The walk starts at the real path of `cwd` (one `fs.realpathSync` in a try; on a throw, `cwd` as given). That is the file's only `realpathSync` token, and the default `exists = fs.existsSync` its only `existsSync` token. `forEachShellSegment` gets `{ pathImpl }`.
 - Whole-call rule: a segment whose `quoting.raw[i]` holds, at characters marked `b` in `quoting.spanKinds[i]`, a backtick, or a `$(` whose next character is not `(`, makes the whole call one command. Its folder is the start folder's; its words are `String(callText).split(/\s+/).filter(Boolean)` with `/\d+/g` → `<n>` and no path replaced.
 - Every other segment, first visit only (`again` falsy), in the spec's order 1–5. Keep words aligned with `quoting` by running `dropRedirections` over positions: `const kept = dropRedirections(t.map((_, i) => i), quoting)` (it decides from `raw`, `spanKinds` and `leadQuoted` only, so the kept tokens are the kept positions). An assignment word is a `raw[i]` matching `/^[A-Za-z_][A-Za-z0-9_]*=/` with every character up to and including the `=` marked `b`; drop them while they lead. Skip the segment when no word is left or the first is `cd`, `pushd` or `popd`.
-- Path words read the walker's values `t`. A word is first judged whole: not the first word, no leading `-`, holds `/` or `.`, `effCwd !== null`, and `exists(pathImpl.resolve(effCwd, word))`. Only a word that is not a path word and holds blanks is split on `/\s+/`; its pieces are judged the same way (each counts as a non-first word), runs of path pieces collapse to one `<files>`, and the pieces are joined with one space. Runs of neighbouring path words collapse to one `<files>`. Then `/\d+/g` → `<n>` on every word that is not `<files>`.
+- Path words read the walker's values `t`. A word holding blanks is always split on `/\s+/` first (the spec's rule, settled at planning in `## Planning Decisions`: no whole-word path check comes first); its pieces are judged as below (each counts as a non-first word), runs of path pieces collapse to one `<files>`, and the pieces are joined with one space. A word without blanks is a path word when it is not the first word, has no leading `-`, holds `/` or `.`, `effCwd !== null`, and `exists(pathImpl.resolve(effCwd, word))`. Runs of neighbouring path words collapse to one `<files>`. Then `/\d+/g` → `<n>` on every word that is not `<files>`.
 - `folder`: `<outside>` when `effCwd` is `null` or `worktreeRoot` is falsy; else `rel = pathImpl.relative(worktreeRoot, effCwd)`: `''` → `.`; `rel === '..'`, `rel.startsWith('..' + pathImpl.sep)` or `pathImpl.isAbsolute(rel)` → `<outside>`; else `rel.split(pathImpl.sep).join('/')`.
 - No regex here has a nested quantifier; each scan is one pass over one word.
 
@@ -567,7 +577,7 @@ git commit -m "Add lane command names — commandsOf and displayName over the sh
 
 **Interfaces:**
 - Consumes: `tableFile(home, key)`, `weightsDir(home)`, `TABLE_RUNS_KEPT` from `paths.js`; `withLaneLock(home, fn, { waitMs })` from `lock.js`; `writeFileAtomic(path, text)` from `../atomic-write`; `waitBoundMs`, `usualRunMs` from Task 1; `commandsOf` from Task 3 (tests only).
-- Produces (exported): `HEAVY_COST_MS`, `JUDGE_AFTER`, `RECENT`, `NOT_HEAVY_DAYS`, `MEASURING_DAYS`, `IDLE_CORES`; `readTable(home, key, { now = Date.now() } = {}): { v: 1, repositoryKey, repository, rows }`; `lookupCall(table, commands: Array<{ name: string }>): { heavy, weight, usualRunMs, waitBoundMs, takesLaneItself, heavyNames, measuringNames, unknownNames }`; `nominate(home, key, repository, names: string[], { now = Date.now(), waitMs, read } = {}): { [name]: Row } | null` — the rows it added, or `null` when it added none or met a `v`-not-1 file.
+- Produces (exported): `HEAVY_COST_MS`, `JUDGE_AFTER`, `RECENT`, `NOT_HEAVY_DAYS`, `MEASURING_DAYS`, `IDLE_CORES`; `readTable(home, key, { now = Date.now() } = {}): { v: 1, repositoryKey, repository, rows }`; `lookupCall(table, commands: Array<{ name: string }>): { heavy, weight, usualRunMs, waitBoundMs, takesLaneItself, heavyNames, measuringNames, unknownNames }`; `nominate(home, key, repository, names: string[], { now = Date.now(), waitMs, read } = {}): { [name]: Row } | null` — the rows it added, or `null` when it added none or met a `v`-not-1 file. Also `isCount(v: unknown): boolean` — `Number.isFinite(v) && v >= 0`, the one numeric test `lookupCall`, `recompute`, `judge` and `writeDeclared` use.
 - Produces (internal, used by Tasks 5 and 6): `updateTable(home, key, { now, waitMs, read = fs.readFileSync }, change: (table) => result | null): result | null`, the one writer frame; `isUnknown(row, now): boolean` (`state: 'not-heavy'` and `judgedAt` parses to more than `NOT_HEAVY_DAYS` before `now`).
 
 - [ ] **Step 1: Write the failing test**
@@ -733,6 +743,13 @@ test('a v:1 table of the wrong shape never throws on the hook path', () => {
   assert.deepEqual(T.lookupCall(t, cmds('npm test')).unknownNames, ['. · npm test']);
   assert.equal(T.lookupCall(t, cmds('ls')).weight, 1);
 });
+// Plan review: invalid numbers
+test('lookupCall reads a NaN, Infinity or negative weight as 1 and a non-finite usualRunMs as none', () => {
+  for (const bad of [NaN, Infinity, -2]) {
+    const out = T.lookupCall(table({ '. · npm test': row({ weight: bad, usualRunMs: bad }) }), cmds('npm test'));
+    assert.deepEqual([out.heavy, out.weight, out.usualRunMs, out.waitBoundMs], [true, 1, null, 20000], String(bad));
+  }
+});
 // Review Focus 4
 test('now that is NaN or null throws a TypeError; a stored date that does not parse is never dropped or read as unknown', () => {
   const h = home();
@@ -764,8 +781,8 @@ Expected: FAIL with "Cannot find module '../../../plugin/bin/lib/lane/table'"
 - `now` is milliseconds since the epoch; every function that takes it throws `TypeError` unless `Number.isFinite(now)`. Times are stored as `new Date(now).toISOString()` and read with `Date.parse`; a `NaN` there never counts as old.
 - A file is a table when it parses to a plain object with `v === 1` and `rows` a plain object (not `null`, not an array). It is a refusal when it parses to an object with an own `v` that is not 1. Any other file that exists is unparseable.
 - `readTable`: `fs.readFileSync` in one try; any read error, a refusal or an unparseable file → `{ v: 1, repositoryKey: key, repository: null, rows: {} }`. Otherwise `{ v: 1, repositoryKey: table.repositoryKey, repository: table.repository ?? null, rows }`, where each row that `isUnknown(row, now)` is a copy with `state: 'unknown'`. No lock.
-- `lookupCall`: each command's row is read with `Object.hasOwn(table.rows, name)`. A row with `state` `heavy`, `measuring` or `not-heavy` is placed by it; every other case (no row, a non-object row, `state: 'unknown'`, any other value) is unknown. Lists keep call order, one entry per command. A heavy row's weight is its `weight` when that is a positive number, else 1. `usualRunMs` is the sum over heavy commands, `null` when any heavy row's is not a number; `waitBoundMs` is `waitBoundMs(usualRunMs)` when heavy, else `null`.
-- `updateTable`: inside `withLaneLock(home, fn, { waitMs })` — read with `read(file, 'utf8')` (ENOENT → empty table; any other error propagates, so nothing is written); a refusal returns `null` without calling `change`; an unparseable file becomes an empty table marked replaced; drop every `measuring` row whose latest activity (`nominatedAt`, or its last run's `at` when later) parses to more than `MEASURING_DAYS` before `now`; call `change(table)`; write `JSON.stringify(table)` with `writeFileAtomic` (after `fs.mkdirSync(weightsDir(home), { recursive: true })`) when `change` returned non-`null`, a row was dropped, the file was replaced, or the table's `repository` changed; return `change`'s result. A row whose `runs` is not an array is read as `runs: []`.
+- `lookupCall`: each command's row is read with `Object.hasOwn(table.rows, name)`. A row with `state` `heavy`, `measuring` or `not-heavy` is placed by it; every other case (no row, a non-object row, `state: 'unknown'`, any other value) is unknown. Lists keep call order, one entry per command. A heavy row's weight is its `weight` when that is a positive finite number, else 1. `usualRunMs` is the sum over heavy commands, `null` when any heavy row's is not a finite number ≥ 0 (`isCount`, below); `waitBoundMs` is `waitBoundMs(usualRunMs)` when heavy, else `null`.
+- `updateTable`: inside `withLaneLock(home, fn, { waitMs })` — read with `read(file, 'utf8')` (ENOENT → empty table; any other error propagates, so nothing is written); a refusal returns `null` without calling `change`; an unparseable file becomes an empty table marked replaced; drop every `measuring` row whose latest activity (`nominatedAt`, or its last run's `at` when later) parses to more than `MEASURING_DAYS` before `now`; call `change(table)`; write `JSON.stringify(table)` with `writeFileAtomic` (after `fs.mkdirSync(weightsDir(home), { recursive: true })`) only when `change` returned non-`null`; the measuring-row drop and the unparseable-file replace ride that write and are never written alone, so a writer that changes no row leaves the file byte-identical (AC23 as written — `Decided by the user at planning` in the spec's `## Planning Decisions`); return `change`'s result. A row whose `runs` is not an array is read as `runs: []`.
 - `nominate`: for each name the table does not hold (`Object.hasOwn`) or holds as unknown, set the row exactly as AC9.1's `want` with `nominatedAt: new Date(now).toISOString()`; set `table.repository = repository`; return the added rows keyed by name, or `null`.
 
 - [ ] **Step 4: Run test to verify it passes**
@@ -909,6 +926,18 @@ test('AC23.3: for a name the table does not hold it writes nothing and returns n
   assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true), { now: NOW }), null);
   assert.equal(disk(h), before);
 });
+// Plan review: invalid numbers
+test('a NaN, Infinity or negative cpuMs is stored as null and judged as no reading; a non-finite or negative wallMs throws', () => {
+  for (const bad of [NaN, Infinity, -1]) {
+    const h = home();
+    T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
+    let r;
+    for (let i = 0; i < 3; i++) r = T.recordMeasurement(h, KEY, BUILD, run(bad, 8200, true), { now: NOW + i });
+    assert.deepEqual([r.state, r.costMedianMs, r.runs.map((x) => x.cpuMs)], ['measuring', null, [null, null, null]], String(bad));
+    assert.throws(() => T.recordMeasurement(h, KEY, BUILD, run(1000, bad, true), { now: NOW + 9 }), TypeError, String(bad));
+  }
+  assert.throws(() => T.recordMeasurement(home(), KEY, BUILD, run(1000, undefined, true), { now: NOW }), TypeError);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -918,11 +947,11 @@ Expected: FAIL with "T.recordMeasurement is not a function"
 
 - [ ] **Step 3: Implement `recordMeasurement`, `recompute` and `median` in `plugin/bin/lib/lane/table.js`**
 
-Through `updateTable`. No row (`Object.hasOwn`), or a `declared`/`gate` row → `null`, nothing changed. Otherwise append `{ at, wallMs, cpuMs, withRoom, startsDocker, workers: null, exitCode: null }`, keep the last `RECENT`, and `recompute(row)`: `usualRunMs` from Task 1; `costMedianMs = Math.round(median(...))` of the runs whose `cpuMs` is a number, `null` when none; `startsDocker` true when any run has it. Then by state, as the spec's table says: `not-heavy` stops there; `measuring` with fewer than `JUDGE_AFTER` numbered runs, or `heavy` with none, stops there; anything else is judged:
+Through `updateTable`. No row (`Object.hasOwn`), or a `declared`/`gate` row → `null`, nothing changed. Otherwise append `{ at, wallMs, cpuMs, withRoom, startsDocker, workers: null, exitCode: null }`, keep the last `RECENT`, and `recompute(row)`: `usualRunMs` from Task 1; `costMedianMs = Math.round(median(...))` of the runs whose `cpuMs` is a number, `null` when none; `startsDocker` true when any run has it. Then by state, as the spec's table says: `not-heavy` stops there; `measuring` with fewer than `JUDGE_AFTER` numbered runs, or `heavy` with none, stops there; anything else is judged. A number here is `isCount(v)` (Task 4's `isCount`): `recordMeasurement` throws `TypeError` when `run.wallMs` is not a count, and stores a `cpuMs` that is neither a count nor `null` as `null`, so NaN, Infinity and negative CPU never reach a median (parse-signal-discipline: each invalid input pinned by its own assertion):
 
 ```js
 function judge(row, now) {
-  const numbered = row.runs.filter((r) => typeof r.cpuMs === 'number');
+  const numbered = row.runs.filter((r) => isCount(r.cpuMs));
   const before = row.state;
   if (median(numbered.map((r) => r.cpuMs)) < HEAVY_COST_MS) Object.assign(row, { state: 'not-heavy', reason: 'under-cost' });
   else {
@@ -1005,11 +1034,11 @@ test('AC24.3: a run with a non-zero exitCode counts in usualRunMs and costMedian
   assert.deepEqual([r.usualRunMs, r.costMedianMs], [9000, 5000]);
 });
 
-test('AC26.1: every writer replaces an unparseable table, starting from an empty one', () => {
+test('AC26.1: every writer that changes a row replaces an unparseable table, starting from an empty one; one that changes none leaves it byte-identical', () => {
   const h = home();
   put(h, '{');
   assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW }), null);
-  assert.deepEqual(JSON.parse(disk(h)).rows, {});
+  assert.equal(disk(h), '{');
   put(h, '{');
   T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW });
   assert.deepEqual(Object.keys(JSON.parse(disk(h)).rows), [TEST]);
@@ -1020,6 +1049,17 @@ test('AC26.2: every writer leaves a table whose v is not 1 untouched and returns
   assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW }), null);
   assert.equal(T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW }), null);
   assert.equal(disk(h), '{"v":2,"rows":{}}');
+});
+// Plan review: invalid numbers
+test('writeDeclared throws TypeError for workers that is not an integer of at least 1 and for a wallMs that is not a count', () => {
+  for (const workers of [0, -1, 1.5, NaN, Infinity, undefined]) {
+    assert.throws(() => T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ workers }), { now: NOW }), TypeError, String(workers));
+  }
+  for (const wallMs of [NaN, -1, Infinity]) {
+    assert.throws(() => T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ wallMs }), { now: NOW }), TypeError, String(wallMs));
+  }
+  const r = T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ cpuMs: NaN }), { now: NOW });
+  assert.equal(r.runs[0].cpuMs, null);
 });
 
 test("AC16.1: a second writer attempted between the first writer's read and its write is refused with LOCK_TIMEOUT", () => {
@@ -1077,7 +1117,7 @@ Expected: FAIL with "T.writeDeclared is not a function"
 
 - [ ] **Step 3: Implement `writeDeclared` in `plugin/bin/lib/lane/table.js`**
 
-Through `updateTable`. A new row starts as `{ nominatedAt: null, judgedAt: null, startsDocker: false, runs: [] }`. Set `source`, `state: 'heavy'`, `weight: workers`, `reason: null` and `takesLaneItself`; append `{ at: new Date(now).toISOString(), wallMs, cpuMs, withRoom: false, startsDocker: false, workers, exitCode }`, keep the last `RECENT`, `recompute(row)`; `judgedAt = new Date(now).toISOString()` when `state` changed (a new row counts as changed); `table.repository = repository`; return the row.
+Before the lock, throw `TypeError` unless `Number.isInteger(workers) && workers >= 1` and `isCount(wallMs)`; store a `cpuMs` that is neither a count nor `null` as `null`. Through `updateTable`. A new row starts as `{ nominatedAt: null, judgedAt: null, startsDocker: false, runs: [] }`. Set `source`, `state: 'heavy'`, `weight: workers`, `reason: null` and `takesLaneItself`; append `{ at: new Date(now).toISOString(), wallMs, cpuMs, withRoom: false, startsDocker: false, workers, exitCode }`, keep the last `RECENT`, `recompute(row)`; `judgedAt = new Date(now).toISOString()` when `state` changed (a new row counts as changed); `table.repository = repository`; return the row.
 
 - [ ] **Step 4: Run test to verify it passes**
 
