@@ -3321,6 +3321,38 @@ test('listPass lists the Engine settings issues once per repository and reads pr
   assert.deepStrictEqual([bad.list.lines.get(A).priorityFirst, bad.list.items.length], [false, 4]);
 });
 
+test('a repository the gate refuses this pass gets no Engine settings list call, no settingsNumbers entry and priorityFirst null; the taken one keeps its one call', (t) => {
+  const A = ORDER_A;
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const f = fakeGithub({
+    cards: { [A]: CARD, [B]: CARD },
+    issues: { [A]: [iss(2, SHAPED)], [B]: [iss(98, ['engine-settings']), iss(3, SHAPED)] },
+  });
+  const settingsListsOf = (slug) => f.listedFor(slug).filter((a) => a.some((x) => String(x).includes('labels:["engine-settings"]'))).length;
+  const pass = loop.listPass({ github: f.github, dir, tokenGate: noGate, may: (repo) => repo === A });
+  // mutation: ask settingsOf without the gate -> B's list call appears here
+  assert.deepStrictEqual([settingsListsOf(A), settingsListsOf(B)], [1, 0]);
+  assert.deepStrictEqual([...pass.list.settingsNumbers.keys()], [A]);
+  assert.strictEqual(pass.list.lines.get(B).priorityFirst, null);
+  assert.ok(pass.list.lines.get(B).facts, 'its backlog is still read');
+});
+
+test('a line value with facts and priorityFirst null keeps the last order written, and walks its line by it', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  const { facts } = loop.listCandidates({ github, dir, settingsOf: () => true }).lines.get(A);
+  const kept = loop.lineEventOf(A, { priorityFirst: null, facts }, { noteOrderBy: 'priority' });
+  const on = loop.lineEventOf(A, { priorityFirst: true, facts });
+  assert.strictEqual(kept.orderBy, 'priority');
+  assert.deepStrictEqual(kept.line.map((e) => e.number), on.line.map((e) => e.number));
+  assert.ok(!('wouldBe' in kept));
+  const off = loop.lineEventOf(A, { priorityFirst: null, facts });
+  assert.strictEqual(off.orderBy, 'grant');
+  assert.ok('wouldBe' in off);
+});
+
 test('AC16.1: one ready list call and one Engine settings list call per repository per pass, the settings numbers shared by the read and the upkeep', async (t) => {
   const w = loopWorld(t);
   const c = loopCli(w, { onSleep: (_c, n) => (n > 0 ? 'stop' : null) });

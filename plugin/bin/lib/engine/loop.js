@@ -240,7 +240,10 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
     }
     // a repository with a note costs no settings read; one whose settings cannot be read has the switch off, its backlog kept
     if (!r.note) {
-      try { priorityFirst = settingsOf(repo) === true; } catch (err) {
+      try {
+        const s = settingsOf(repo);
+        priorityFirst = s === null ? null : s === true; // null: the loop may not take this repository this pass, so its settings were not asked
+      } catch (err) {
         if (refused(err)) continue;
         // a failed read is a GithubError or a NoCredentialError that is no token refusal (keychain unreadable, hub without a token); a bug is not
         if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
@@ -269,10 +272,11 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
 // candidates of the others. repositories.json is read once, here, and listCandidates lists the same list; one that cannot be
 // read leaves nothing out, and listCandidates reads it again and says so as its note. A backlog read whose token GitHub
 // refused is the token gate's credential wait (tokenGate.refused), and its repository is left out of the rest of the pass.
+// `may(repo)`: the loop's gate for a repository this pass; one it refuses gets no settings read (`priorityFirst` null in its line).
 // The Engine settings issues of a repository are listed once, when its list is read: the numbers stay in `list.settingsNumbers`
 // for the settings upkeep, and readSettings reads the priority-first switch from them. A failed settings list leaves the
 // repository out of the map, and readSettings and the upkeep then list it themselves.
-function listPass({ github, dir, tokenGate }) {
+function listPass({ github, dir, tokenGate, may = () => true }) {
   const permissions = new Map(); // one cache per pass: a login's permission in a repository is read once
   const settingsNumbers = new Map();
   let listed = null;
@@ -284,6 +288,7 @@ function listPass({ github, dir, tokenGate }) {
     return true;
   };
   const settingsOf = (repo) => {
+    if (!may(repo)) return null; // the upkeep skips it too: no Engine settings list call here either
     try { settingsNumbers.set(repo, settings.settingsIssues(github, repo)); } catch (err) {
       if (!(err instanceof claim.GithubError)) throw err; // a NoCredentialError is the token gate's
     }
@@ -324,14 +329,15 @@ const byNumber = (a, b) => a.number - b.number;
 // repository's own entries), what waits, what is set aside, the larger count, the grant-order comparison, the cap and the
 // unread numbers. A note value (a card that gives none: its settings were not read, `priorityFirst` null) has empty lists
 // and the order `noteOrderBy` names, the last one written for this repository, so a note never flips the report's order.
+// A facts value with `priorityFirst` null (a repository the gate refused: its settings were not read) keeps that last order too, lists and all.
 function lineEventOf(repo, v, { scrub = (s) => s, noteOrderBy = 'grant' } = {}) {
   const base = { kind: 'line', repo, item: null };
   if (v.facts === undefined) return { ...base, orderBy: noteOrderBy, note: collapse(scrub(v.note), 300), line: [], waiting: [], setAside: [], larger: 0 };
   const f = v.facts;
-  const orderBy = v.priorityFirst ? 'priority' : 'grant';
+  const orderBy = v.priorityFirst === null ? noteOrderBy : v.priorityFirst ? 'priority' : 'grant';
   const entries = f.candidates.map((e) => ({ ...entryText(e), repo }));
   const walk = (priorityFirst) => orderCandidates(entries, { priorityFirst: () => priorityFirst, priorityOf: (e) => e.priority });
-  const line = walk(v.priorityFirst === true).map(({ repo: _repo, ...e }) => e);
+  const line = walk(orderBy === 'priority').map(({ repo: _repo, ...e }) => e);
   const event = {
     ...base, orderBy, line, waiting: f.waiting.map(entryText).sort(byNumber), setAside: f.setAside.map(entryText).sort(byNumber), larger: f.larger,
   };
@@ -649,7 +655,7 @@ async function runLoop(args, deps, engine) {
       const gateMay = gate.cycle(github);
       // the repositories with no usable token this pass, or whose token GitHub refused: not read, not picked, no held item
       // resumed there (listPass)
-      const { skip, list } = listPass({ github, dir, tokenGate });
+      const { skip, list } = listPass({ github, dir, tokenGate, may: gateMay });
       const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
