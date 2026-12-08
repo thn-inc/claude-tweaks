@@ -145,7 +145,7 @@ A `line` event is the engine's line for one repository: the items it will take, 
 
 | Field | Type | Meaning |
 |---|---|---|
-| `orderBy` | string, `grant` or `priority` | `grant`: the oldest grant first, merge grants before build grants. `priority`: the `priority-first` setting is on |
+| `orderBy` | string, `grant` or `priority` | `grant`: the oldest grant first, merge grants before build grants. `priority`: the `priority-first` setting is on. When the engine did not read the setting this pass (a card note, or a repository its admin gate refuses this pass), the last `orderBy` it wrote for the repository stands, `grant` when it wrote none |
 | `line` | array of entries | The candidates of this repository, in the order the picker walks them |
 | `waiting` | array of entries | Small, ready, single, unclaimed issues with no counted build grant and no counted `set-aside`, by issue number |
 | `setAside` | array of entries | Small, ready, single issues whose counted `set-aside` is on, granted or not, by issue number. An issue claimed by a session or another engine is left out |
