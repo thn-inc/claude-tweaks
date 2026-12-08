@@ -21,7 +21,7 @@ const LOOP = 'i=0; while [ "$i" -lt 20000 ]; do i=$((i+1)); done';
 
 function formatResult(sampledCoreS, osCoreS) {
   const head = 'sampled ' + sampledCoreS.toFixed(1) + ' core-s · operating system ';
-  if (!osCoreS) return 'sampled ' + sampledCoreS.toFixed(1) + ' core-s · operating system n/a · missed n/a · verdict: fail';
+  if (!osCoreS) return head + 'n/a · missed n/a · verdict: fail';
   const missed = ((osCoreS - sampledCoreS) / osCoreS) * 100;
   const verdict = Number(missed.toFixed(1)) <= 20.0 ? 'pass' : 'fail';
   return head + osCoreS.toFixed(1) + ' core-s · missed ' + missed.toFixed(1) + '% · verdict: ' + verdict;
