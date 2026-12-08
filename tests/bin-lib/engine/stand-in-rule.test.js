@@ -74,22 +74,22 @@ test('AC8.1: the shipped rule 1 matches its pin: descriptor, decisions, Accept m
 
 test('AC8.2: go-red: a rule text one character different under the same number fails the pin', () => {
   const text = standIn.RULE.text.replace('review left no note', 'review left no notes');
-  assert.throws(() => pinRules({ ...shipped, RULE: Object.freeze({ ...standIn.RULE, text }) }));
+  assert.throws(() => pinRules({ ...shipped, RULE: Object.freeze({ ...standIn.RULE, text }) }), /rule 1: the descriptor/);
 });
 
 test('AC8.3: go-red: a decide that answers when the mark needs reading fails the pin', () => {
   const decide = (input) => (input.needsReading ? { answer: true, rule: 1, count: input.used + 1 } : standIn.decide(input));
-  assert.throws(() => pinRules({ ...shipped, decide }));
+  assert.throws(() => pinRules({ ...shipped, decide }), /rule 1: decide/);
 });
 
 test('AC8.3: go-red: a markOf that clears an Accept question with an open review note fails the pin', () => {
   const markOf = (inputs) => (inputs.notes !== 0 ? { needsReading: false, why: [] } : question.markOf(inputs));
-  assert.throws(() => pinRules({ ...shipped, markOf }));
+  assert.throws(() => pinRules({ ...shipped, markOf }), /rule 1: mark/);
 });
 
 test('AC8.4: go-red: a notice marker one character different fails the pin', () => {
   const noticeMarker = (handed, runs) => standIn.noticeMarker(handed, runs).replace('rule', 'rules');
-  assert.throws(() => pinRules({ ...shipped, noticeMarker }));
+  assert.throws(() => pinRules({ ...shipped, noticeMarker }), /rule 1: the marker/);
 });
 
 test('AC8: a pin for a new rule number sits beside rule 1: the running number is checked against its own entry, the old entry stays', () => {
@@ -103,7 +103,7 @@ test('AC8: a pin for a new rule number sits beside rule 1: the running number is
   assert.doesNotThrow(() => pinRules({ ...shipped, RULE: rule2 }, { 1: PINS[1], 2: pin2 }));
   assert.doesNotThrow(() => pinRules(shipped, { 1: PINS[1], 2: pin2 }));
   assert.throws(() => pinRules({ ...shipped, RULE: rule2 }, { 1: PINS[1] }), /no pinned entry/);
-  assert.throws(() => pinRules({ ...shipped, RULE: Object.freeze({ ...standIn.RULE, text: 'changed.' }) }, { 1: PINS[1], 2: pin2 }));
+  assert.throws(() => pinRules({ ...shipped, RULE: Object.freeze({ ...standIn.RULE, text: 'changed.' }) }, { 1: PINS[1], 2: pin2 }), /rule 1: the descriptor/);
 });
 
 // ---- rule 1 of the deputy (#6815, AC16): the instructions file, the four tables and the rule text, pinned to the number 1 ----

@@ -1,7 +1,7 @@
 'use strict';
 // The deputy's day (#6815): the points its own calls and the trips they started cost today, and the two warnings over the
 // last 7 UTC days. Nothing here multiplies by a weight: points come from baseline.js' pointsOf, as report.js' do.
-//   isCall, blockPoints, pointsToday   what a call and a trip cost, per UTC day
+//   isCall, weighs, blockPoints, pointsToday   what a call and a trip cost, per UTC day (weighs: whether a model has a weight to cost it by)
 //   answersByCause                     the distinct items the deputy answered or passed on, by kind of hold and by failing test, and the warnings
 //   readWeights, readEvents            weights.json (through report.js' readJson) and this machine's events.jsonl, read as the stand-in's day reads it
 // Load order: report.js requires this module at its top and assigns module.exports at its end, so report is required inside
@@ -27,6 +27,10 @@ function blockPoints(worker, weights) {
   if (worker === null || typeof worker !== 'object') return 0;
   return baseline.pointsOf(require('./report').blockTokens(worker), weights);
 }
+
+// Whether weights.json has an entry for a model's family (or, for an id that is no family's, for the id): a call on a model nobody
+// weighed would cost nothing, so the day's limit could never stop it.
+const weighs = (model, weights) => weights !== null && typeof weights === 'object' && baseline.weightedKeys({ [baseline.familyOf(model) || String(model)]: true }, weights).length > 0;
 
 const itemKey = (e) => `${e.repo}#${e.item}`;
 
@@ -99,4 +103,4 @@ function readWeights(dir) {
 // This machine's events.jsonl, every line that parses, in file order.
 const readEvents = (dir) => shapes.parseEventLines(files.readText(path.join(dir, 'events.jsonl')) || '').map((l) => l.event).filter(Boolean);
 
-module.exports = { KIND_WARNING, FAILING_WARNING, isCall, blockPoints, pointsToday, answersByCause, readWeights, readEvents };
+module.exports = { KIND_WARNING, FAILING_WARNING, isCall, weighs, blockPoints, pointsToday, answersByCause, readWeights, readEvents };
