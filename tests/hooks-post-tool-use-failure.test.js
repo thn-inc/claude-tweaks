@@ -86,3 +86,71 @@ test('dispatcher end-to-end: hooks.js post-tool-use-failure logs the refusal and
   const events = ctxLib.readEventLines(path.join(main, '.claude-tweaks', 'pipelines', dirs[0]));
   assert.ok(events.some((e) => e.type === 'wd-guard-refusal' && e.reason === 'harness-worktree-isolation'));
 });
+
+// #6630: ct-test-run not found turns routing off for the session.
+const { runHookCli, hookEnv } = require('./helpers/hook-event');
+const { scratchDir } = require('./helpers/tmp-dir');
+const { fixtureHomeEnv } = require('./helpers/fixture-home');
+const { decide, readSession } = require('../plugin/bin/lib/hooks/test-route');
+
+const NOT_FOUND_SID = 'sess-6630-nf';
+const NOT_FOUND_ERRORS = {
+  bash: 'Exit code 127\nbash: ct-test-run: command not found',
+  zsh: 'Exit code 127\nzsh: command not found: ct-test-run',
+  dash: 'Exit code 127\nsh: 1: ct-test-run: not found',
+};
+
+function notFoundFixture() {
+  const tmp = scratchDir('ct-6630-nf-tmp-');
+  const home = scratchDir('ct-6630-nf-home-');
+  const repo = gitRepo();
+  const env = fixtureHomeEnv(home, hookEnv({ TMPDIR: tmp, TEMP: tmp, TMP: tmp }));
+  return { tmp, repo, env, file: path.join(tmp, `claude-tweaks-test-route-${NOT_FOUND_SID}.json`) };
+}
+
+function failEvent(fx, error) {
+  const input = JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'ct-test-run -- npm test' }, error, session_id: NOT_FOUND_SID, cwd: fx.repo, is_interrupt: false });
+  return runHookCli(['post-tool-use-failure'], { input, cwd: fx.repo, env: fx.env });
+}
+
+test('AC9.1: command not found for ct-test-run turns routing off and prints the one line', async () => {
+  for (const [shell, error] of Object.entries(NOT_FOUND_ERRORS)) {
+    const fx = notFoundFixture();
+    fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+    const res = await failEvent(fx, error);
+    assert.strictEqual(res.code, 0, shell);
+    assert.deepStrictEqual(JSON.parse(res.stdout), { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: failure.NOT_FOUND_LINE } }, shell);
+    assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'off', shell);
+    assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).reason, 'not-found', shell);
+    const again = await failEvent(fx, error);
+    assert.strictEqual(again.stdout, '', `${shell}: a second identical failure prints nothing`);
+    assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'off', shell);
+  }
+});
+
+test('AC9.2: the next declared test call in that session is left and reported routing-off', async () => {
+  const fx = notFoundFixture();
+  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+  await failEvent(fx, NOT_FOUND_ERRORS.bash);
+  const root = scratchDir('ct-6630-nf-root-', { realpath: true });
+  fs.mkdirSync(path.join(root, '.git'));
+  fs.mkdirSync(path.join(root, '.claude-tweaks'));
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({
+    checks: { tests: { unit: 'npm test' } }, rules: [{ match: '**', suites: ['unit'], static: true }],
+    testRuns: { commands: [{ run: 'npm test' }], files: ['tests/**/*.test.js'] },
+  }));
+  const payload = { tool_name: 'Bash', tool_input: { command: 'npm test' }, cwd: root, session_id: NOT_FOUND_SID, permission_mode: 'default' };
+  const out = decide(payload, { env: fx.env, session: readSession(NOT_FOUND_SID, fx.env) });
+  assert.strictEqual(out.action, 'leave');
+  assert.strictEqual(out.reason, 'routing-off');
+});
+
+test('an ordinary failure leaves routing on and prints nothing', async () => {
+  const fx = notFoundFixture();
+  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+  for (const error of ['Exit code 1\nnpm ERR! test failed', 'Exit code 127\nbash: other-tool: command not found']) {
+    const res = await failEvent(fx, error);
+    assert.strictEqual(res.stdout, '', error);
+  }
+  assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'on');
+});

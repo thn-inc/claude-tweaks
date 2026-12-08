@@ -366,6 +366,17 @@ test('#2783/#4523: earlyGate skips a post-tool-use-failure payload unless its pa
 });
 
 // ── e2e: bin/hooks.js's early exit (#3074) ───────────────────────────────────
+test('#6630: earlyGate lets a ct-test-run not-found failure through, and an ordinary failure still skips', () => {
+  for (const error of ['Exit code 127\nbash: ct-test-run: command not found', 'zsh: command not found: ct-test-run', 'sh: 1: ct-test-run: not found']) {
+    const raw = JSON.stringify({ tool_name: 'Bash', error });
+    assert.deepStrictEqual(earlyGate('post-tool-use-failure', () => raw), { raw, skip: false }, error);
+  }
+  for (const error of ['Exit code 1\nnpm ERR! test failed', 'Exit code 127\nbash: ct-test-runner: command not found', 'ct-test-run: exited 1']) {
+    const raw = JSON.stringify({ tool_name: 'Bash', error });
+    assert.strictEqual(earlyGate('post-tool-use-failure', () => raw).skip, true, error);
+  }
+});
+
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');

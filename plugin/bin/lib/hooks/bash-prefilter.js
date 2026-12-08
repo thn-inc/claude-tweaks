@@ -186,7 +186,7 @@ function shouldRunFull(event, input, deps = {}) {
 // only acts on the harness worktree-isolation refusal, whose text always carries
 // one of these phrases (harness-refusal.js's REFUSAL_SIGNATURES, the tails of
 // post-tool-use-failure.js's HARNESS_ISOLATION_REFUSAL_RE; #3819 added the
-// worktree-gone one). The gate mirrors the matcher's start anchor (#4523): the parsed
+// worktree-gone one), or a `ct-test-run: not found` failure (#6630, failureIsMissingTestRun). The gate mirrors the matcher's start anchor (#4523): the parsed
 // `error` must begin with a noun and carry a signature (a JSON-escaped spelling is
 // decoded in `error`).
 // Unparseable input skips: the handler does nothing with it either.
@@ -195,6 +195,14 @@ function failureCarriesRefusal(input) {
   const { error } = input;
   return (error.startsWith(SESSION_NOUN) || error.startsWith(AGENT_NOUN))
     && REFUSAL_SIGNATURES.some((signature) => error.includes(signature));
+}
+
+// #6630: a routed call whose `ct-test-run` is not found fails with that text in `error`; the handler
+// turns routing off for the session. The matcher lives with the handler and loads only when the error
+// names the program, so an ordinary failure pays no module load.
+function failureIsMissingTestRun(input) {
+  if (!input || typeof input !== 'object' || typeof input.error !== 'string' || !input.error.includes('ct-test-run')) return false;
+  return require('./post-tool-use-failure').TEST_RUN_NOT_FOUND_RE.test(input.error);
 }
 
 // Reads stdin once — the caller must hand `raw` on to the full handler, since
@@ -216,7 +224,7 @@ function earlyGate(event, readRaw = () => fs.readFileSync(0, 'utf8'), deps = {})
   try { input = JSON.parse(raw); } catch { input = null; }
   if (isFailure) {
     let carries = true;
-    try { carries = failureCarriesRefusal(input); } catch { carries = true; }
+    try { carries = failureCarriesRefusal(input) || failureIsMissingTestRun(input); } catch { carries = true; }
     return { raw, skip: !carries };
   }
   // stdin is already drained, so `raw` must survive even if the decision throws.
