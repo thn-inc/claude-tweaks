@@ -107,7 +107,6 @@ test('the scan goes red for a planted grant read and a planted .guarded read (go
   for (const arg of ['LABELS.SET_ASIDE', 'SET_ASIDE', "'set-aside'", "'priority:high'", '"priority:medium"', '`priority:low`']) {
     assert.equal(offendersOf('x.js', `const a = labels.includes(${arg});`).length, 1, arg);
   }
-  assert.equal(offendersOf('x.js', 'labels.includes(LABELS.SET_ASIDE)').length, 1);
   assert.equal(offendersOf('x.js', "hasLabel(issue, 'priority:high')").length, 1);
   assert.deepEqual(offendersOf('admin-labels.js', 'labels.includes(LABELS.SET_ASIDE)'), []);
   // a call split across lines, and a nested call inside the argument

@@ -1098,7 +1098,7 @@ const lineEvent = () => EVENTS.find((e) => e.kind === 'line');
 const without = (e, field) => { const c = copy(e); delete c[field]; return c; };
 
 test('AC14.1: validateEvent accepts the example line event', () => {
-  assert.deepStrictEqual(validateEvent(EVENTS.find((e) => e.kind === 'line')), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent(lineEvent()), { ok: true, errors: [] });
   assert.deepStrictEqual(EVENT_KIND_REQUIRED.line, ['orderBy', 'line', 'waiting', 'setAside', 'larger']);
   assert.deepStrictEqual([...LINE_ORDER_BY], ['grant', 'priority']);
 });
