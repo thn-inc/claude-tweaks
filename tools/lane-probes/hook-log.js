@@ -3,8 +3,9 @@
 // tools/lane-probes/hook-log.js — #6853: throwaway PreToolUse/PostToolUse probe hook. Reads the hook
 // payload from stdin and appends JSONL to $LANE_PROBE_LOG: {t, phase: 'start', ev, id, cmd, timeout,
 // agent, agentType, ppid} (PostToolUse adds duration, interrupted); a PreToolUse then appends the same
-// line with phase 'end' (a cmd containing SLOWMARK sleeps 20 s first). LANE_PROBE_CLAIM=1 makes a
-// PreToolUse also spawn shell-claim.js detached. No LANE_PROBE_LOG = do nothing.
+// line with phase 'end' on every firing, PostToolUse included (a PreToolUse cmd containing SLOWMARK
+// sleeps 20 s first). LANE_PROBE_CLAIM=1 makes a PreToolUse also spawn shell-claim.js detached; when
+// CLAUDE_PID or the command is missing it logs a shell-claim line with shellPid null and an error instead. No LANE_PROBE_LOG = do nothing.
 // Prints nothing on stdout or stderr and exits 0 on every path, errors included.
 
 const fs = require('node:fs');
