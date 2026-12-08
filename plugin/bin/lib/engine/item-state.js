@@ -202,6 +202,10 @@ function allowanceGate(s, where = IMPLEMENT) {
   return waitFor(s, 'no-allowance', wait.text, { scope: MACHINE });
 }
 
+// askPicker's answer as pickGate and peekPick both read it: -> { pick: { account, configDir } } | { none } (no account has
+// room) | { fault } (any other answer).
+const pickOf = (got) => (got.account !== undefined ? { pick: { account: got.account, configDir: got.configDir } } : got.none !== undefined ? { none: got.none } : { fault: got.fault });
+
 // The account a worker step runs on (#6556), asked where the allowance gate is: with no picker (no cc-router) it is that
 // gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only (`configDir` is
 // null for the primary account); it is never written anywhere. `none` (no account has room) is the item's tokens wait at
@@ -211,10 +215,10 @@ function allowanceGate(s, where = IMPLEMENT) {
 async function pickGate(s, where, model) {
   const { picker } = s.deps;
   if (!picker) return { gate: allowanceGate(s, where), pick: null };
-  const got = await askPicker(picker, model);
-  if (got.account !== undefined) {
+  const got = pickOf(await askPicker(picker, model));
+  if (got.pick) {
     endWaits(s, MACHINE, 'item');
-    return { gate: null, pick: { account: got.account, configDir: got.configDir } };
+    return { gate: null, pick: got.pick };
   }
   // as allowanceGate does, each wait ends the one it supersedes first, so the item never has a tokens and a setup wait open
   if (got.none !== undefined) {
@@ -232,8 +236,8 @@ async function peekPick(s, model) {
   const { picker } = s.deps;
   try {
     if (picker) {
-      const got = await askPicker(picker, model);
-      return got.account !== undefined ? { ok: true, pick: { account: got.account, configDir: got.configDir } } : { ok: false };
+      const got = pickOf(await askPicker(picker, model));
+      return got.pick ? { ok: true, pick: got.pick } : { ok: false };
     }
     return allowanceWait({ dir: s.dir, now: s.ctx.now, account: s.who }) ? { ok: false } : { ok: true, pick: null };
   } catch {
