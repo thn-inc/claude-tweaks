@@ -228,10 +228,10 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
   const beforeItems = landed.filter((r) => r.land < switchMs).slice(-WINDOW);
 
   const stoppedIn = (inside, taken) => records.filter((r) => !taken.has(r) && r.end !== null && inside(r.end));
-  // `counted` holds items whose spend another span already counts: a before item taken out or stopped after the
+  // `elsewhere` holds items whose spend another span already counts: a before item taken out or stopped after the
   // switch-on stays in the before span only, so no item's spend is in both.
-  const spanSpend = (merged, inside, counted = []) => {
-    const taken = new Set([...merged, ...counted]);
+  const spanSpend = (merged, inside, elsewhere = []) => {
+    const taken = new Set([...merged, ...elsewhere]);
     const spend = spendOf([...merged, ...stoppedIn(inside, taken)]);
     const total = sum(spend);
     return { spend, total, perMerged: merged.length === 0 ? null : total / merged.length };
