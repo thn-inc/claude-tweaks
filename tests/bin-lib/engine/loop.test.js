@@ -381,6 +381,16 @@ test('AC13.5: an issue in a failed batch, or with a full window and no counted c
   assert.deepStrictEqual(keys(loop.listCandidates({ github: f.github, dir }).items), [`${A}#6 merge ${at('09:30')}`], 'a full window with a counted change of each label is listed; #7 has a counted auto:merge and a full auto:build window with no counted change, so it is not');
 });
 
+test('an unread issue this engine holds stays in the line event\'s unread list but is not named in the printed line', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const labelled = Array.from({ length: 60 }, (_, i) => iss(i + 1, i + 1 === 55 ? [...SHAPED, claimModule.IN_PROGRESS_LABEL] : SHAPED));
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: labelled }, failHistoryCalls: [2] });
+  const r = loop.listCandidates({ github: failed.github, dir, checkpointOf: (item) => (item === `${A}#55` ? { item, last: null } : null) });
+  assert.deepStrictEqual([...r.unread.entries()], [[A, `${A}: could not read who granted #51, #52, #53, #54, #56, #57, #58, #59, #60; they are not taken this pass`]]);
+  assert.ok(r.lines.get(A).facts.unread.includes(55), 'the event keeps it');
+});
+
 test('AC13.5: the issues of a failed grant-history batch are named once in a line, not every pass, and are not listed', async (t) => {
   const A = 'acme/widgets';
   const dir = engineDir(t, [A]);
@@ -3342,6 +3352,16 @@ test('a settings read that throws something other than a GithubError is not swal
   assert.throws(() => loop.listCandidates({ github, dir, settingsOf: () => { throw new TypeError('not a GitHub fault'); } }), TypeError);
 });
 
+test('a settings read that fails with a NoCredentialError that is no token refusal turns the switch off and keeps the backlog', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: orderIssues }, history: { [A]: orderHistory } });
+  // mutation: rethrow it again (the GithubError-only catch) -> the NoCredentialError escapes here
+  const r = loop.listCandidates({ github, dir, settingsOf: () => { throw new claimModule.NoCredentialError(null, { text: 'no token' }); } });
+  assert.strictEqual(r.notes.size, 0);
+  assert.deepStrictEqual([r.lines.get(A).priorityFirst, r.items.map((i) => i.number)], [false, [1, 2, 3, 4]]);
+});
+
 test('AC12: a set-aside issue this engine holds a checkpoint for carries taken even when it has no bot:in-progress label', (t) => {
   const A = ORDER_A;
   const dir = engineDir(t, [A]);
@@ -3566,11 +3586,12 @@ test('AC9.2: a repository the token gate leaves out gets no line event that pass
   assert.strictEqual(linesOf(w).length, 1, 'pass 1 wrote it; the refused passes none');
 });
 
-test('an entry without notCounted entries or a title keeps the entry table\'s key order', () => {
-  const e = { number: 1, priority: null, merge: false, grantedAt: null, counted: [], notCounted: [], taken: 'build' };
-  const { title, ...rest } = { number: 1, title: 'x', ...e };
-  const event = { orderBy: 'grant', line: [e], waiting: [], setAside: [], larger: 0 };
-  assert.ok(!loop.canonicalLine(event).includes('notCounted'), 'an empty notCounted is not written');
-  assert.ok(!loop.canonicalLine(event).includes('title'), 'an absent title is not invented');
-  assert.ok(loop.canonicalLine(event).indexOf('"counted"') < loop.canonicalLine(event).indexOf('"taken"'));
+test('an entry keeps the entry table\'s key order however its keys came, without an empty notCounted or an invented title', () => {
+  const keysOf = (e) => Object.keys(JSON.parse(loop.canonicalLine({ orderBy: 'grant', line: [e], waiting: [], setAside: [], larger: 0 })).line[0]);
+  // given in a scrambled order: the written order is the table's
+  assert.deepStrictEqual(keysOf({ taken: 'build', counted: [], notCounted: [], merge: false, title: 'x', grantedAt: null, priority: null, number: 1 }),
+    ['number', 'title', 'priority', 'merge', 'grantedAt', 'counted', 'taken']);
+  // no title given: none is written; an empty notCounted is not written
+  assert.deepStrictEqual(keysOf({ taken: 'build', counted: [], notCounted: [], merge: false, grantedAt: null, priority: null, number: 1 }),
+    ['number', 'priority', 'merge', 'grantedAt', 'counted', 'taken']);
 });

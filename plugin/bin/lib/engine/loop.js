@@ -39,7 +39,7 @@ const { accountsOf } = require('./account-pick');
 const pause = require('./pause');
 const checkpoint = require('./checkpoint');
 const liveness = require('./liveness');
-const { collapse, hhmm, msOf, engineVersion } = require('./files');
+const { collapse, hhmm, msOf, engineVersion } = files;
 const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
@@ -150,9 +150,10 @@ function entryOf(issue, states) {
 // `auto:build` counted on -> a candidate (and an item: `auto:merge` counted on puts it in the merge lane, off in the build
 // lane; `grantedAt` is that lane's label's counted put-on time), off -> `waiting`. `permissions` (login -> permission) is the
 // pass's cache.
-// -> { note } | { items, unread, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
+// -> { note } | { items, unread, quiet, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
 // = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
-// entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order.
+// entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order. `quiet`: the unread
+// numbers this engine holds (in work, so the pass does not say it is not taking them); they stay in `unread`.
 function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null } = {}) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
@@ -175,10 +176,11 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
     : new Map();
   const items = [];
   const unread = [];
+  const quiet = [];
   const facts = { candidates: [], waiting: [], setAside: [], larger, capped: total > listed.length, unread };
   for (const i of asked) {
     const s = states.get(i.number);
-    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); continue; }
+    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); if (claimed(i)) quiet.push(i.number); continue; }
     const entry = entryOf(i, s);
     if (s.get(LABELS.SET_ASIDE).on) {
       const cp = held(i);
@@ -190,7 +192,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
     facts.candidates.push(entry);
     items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });
   }
-  return { items, unread, facts };
+  return { items, unread, quiet, facts };
 }
 
 // The line for a repository whose issues' grant states could not be read, up to ten numbers named.
@@ -240,7 +242,8 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
     if (!r.note) {
       try { priorityFirst = settingsOf(repo) === true; } catch (err) {
         if (refused(err)) continue;
-        if (!(err instanceof claim.GithubError)) throw err; // a bug is not a failed read
+        // a failed read is a GithubError or a NoCredentialError that is no token refusal (keychain unreadable, hub without a token); a bug is not
+        if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
         priorityFirst = false;
       }
     }
@@ -251,7 +254,8 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
       all.push(...r.items);
       for (const c of r.facts.candidates) priorities.set(`${repo}#${c.number}`, c.priority);
       lines.set(repo, { priorityFirst, facts: r.facts });
-      if (r.unread.length) unread.set(repo, unreadLine(repo, r.unread));
+      const said = r.unread.filter((n) => !r.quiet.includes(n));
+      if (said.length) unread.set(repo, unreadLine(repo, said));
     }
   }
   const ordered = orderCandidates(all, {
