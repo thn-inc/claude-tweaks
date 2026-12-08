@@ -18,7 +18,7 @@
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
-// standIn (null, {by, answer: true, rule, day, count, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
+// standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
 // and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
@@ -49,7 +49,7 @@ const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.pa
 const atLeast = (min) => (v) => Number.isInteger(v) && v >= min;
 const optional = (check, v) => v === undefined || check(v);
 const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atLeast(1), v.comment) && (v.answer === true
-  ? atLeast(1)(v.rule) && isStr(v.day) && atLeast(1)(v.count)
+  ? atLeast(1)(v.rule) && isStr(v.day) && atLeast(1)(v.count) && optional(isStr, v.markText)
   : v.answer === false && STAND_IN_REASONS.includes(v.why)
     && optional(atLeast(1), v.handed) && optional(atLeast(1), v.runs) && optional(atLeast(0), v.limit)
     && (v.limit === undefined || v.why === 'over-limit')
@@ -94,7 +94,7 @@ const ADDITIVE = Object.freeze({
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
   changedAfterMerge: [isCount, 'a non-negative integer'],
   afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
-  standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, comment?} with rule, count and comment of 1 or more, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
+  standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, markText?, comment?} with rule, count and comment of 1 or more and markText a string, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 

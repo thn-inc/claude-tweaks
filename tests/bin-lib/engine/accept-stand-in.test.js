@@ -359,14 +359,24 @@ test('AC4: with no comment found and its composition throwing, the pass is a set
   assert.strictEqual(decideds(w)[0].by, 'clean-accepts');
 });
 
-test('AC4: a decision recorded, then the mark reads "needs reading" on the resume: the comment is still composed, showing the mark as read', async (t) => {
+test('AC4: a decision recorded, then the mark reads "needs reading" on the resume: the comment is still composed, showing the mark as it was decided on', async (t) => {
   useSettings(t);
   const { w } = await toAccept(t);
-  writeCp(w, { standIn: { by: 'clean-accepts', answer: true, rule: 1, day: todayOf(w).slice(0, 10), count: 1 } });
+  writeCp(w, { standIn: { by: 'clean-accepts', answer: true, rule: 1, day: todayOf(w).slice(0, 10), count: 1, markText: 'the mark as the decision read it' } });
   t.mock.method(questionMod, 'markOf', () => { throw new Error('no'); });
   assert.strictEqual((await run(w)).end, 'accepted');
   const lines = standIns(w)[0].body.split('\n');
-  assert.ok(lines.some((l) => l.startsWith('  Needs reading: no (') && l.includes(questionMod.MARK_TEXT['not-read'])), lines.join('\n'));
+  assert.ok(lines.includes('  Needs reading: no (the mark as the decision read it)'), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.includes(questionMod.MARK_TEXT['not-read'])), lines.join('\n'));
+});
+
+test('a decision records the mark line it was made on, and the comment shows it', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  assert.strictEqual((await run(w)).end, 'accepted');
+  const recorded = w.cp().standIn;
+  assert.strictEqual(typeof recorded.markText, 'string');
+  assert.ok(standIns(w)[0].body.split('\n').includes(`  Needs reading: no (${recorded.markText})`));
 });
 
 test('a rule copy with another number is the one the decision and the event run (s.standInRule)', async (t) => {
@@ -495,6 +505,23 @@ test('AC14.2: an admin\'s /answer take-out inside the window after a stand-in ac
   await runOut(w);
   assert.deepStrictEqual(decideds(w).map((e) => [e.by, e.decision]), [['clean-accepts', 'accept'], ['maintainer', 'take-out']]);
   assert.strictEqual(closings(w).length, 1, 'the take-out was carried out: the item is closed out with the taken-out comment');
+});
+
+test('a take-out overrule inside the window leaves the stand-in answer counted once, and the take-out checkpoint carries no standIn', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(usedFor(w), 1);
+  answer(w, '/answer take-out it broke the empty list');
+  // the revert push is refused, so the take-out stands at 'pushing' with its checkpoint in place
+  const exec = (file, args, o) => (file === 'git' && args.includes('push') ? { code: 1, signal: null, stdout: '', stderr: 'remote: refused', error: 'exited with 1' } : w.exec(file, args, o));
+  assert.strictEqual((await runOut(w, { deps: { exec } })).end, 'waiting');
+  assert.strictEqual(w.cp().takeOut.step, 'pushing');
+  assert.strictEqual(w.cp().standIn, null);
+  assert.strictEqual(usedFor(w), 1, 'the stand-in answer is counted once, not again as an open decision');
+  await runOut(w);
+  assert.deepStrictEqual(decideds(w).map((e) => [e.by, e.decision]), [['clean-accepts', 'accept'], ['maintainer', 'take-out']]);
+  assert.strictEqual(usedFor(w), 1);
 });
 
 // ---- the notice on the settings issue (#6813) ----

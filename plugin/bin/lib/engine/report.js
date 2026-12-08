@@ -344,6 +344,7 @@ function verdictFigures(facts, verdicts, comparison) {
 
 // The decided events the maintainer did not give (the stand-in's answers), from the last 7 days up to `nowMs`, newest first.
 const STAND_IN_DAYS = 7;
+const STAND_IN_TITLES = { 'clean-accepts': 'Clean accepts' };
 function standInAnswers(events, nowMs) {
   if (nowMs === null || nowMs === undefined) return [];
   return events
@@ -609,10 +610,12 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   out.push('answered for you · last 7 days');
   const answers = guards.standIn;
   if (!answers.length) out.push('  "Clean accepts": none');
-  const rules = [...new Set(answers.map((a) => a.rule))].sort((a, b) => b - a);
-  for (const rule of rules) {
-    const mine = answers.filter((a) => a.rule === rule);
-    out.push(`  "Clean accepts", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
+  const titleOf = (by) => (Object.hasOwn(STAND_IN_TITLES, by) ? STAND_IN_TITLES[by] : safe(String(by), 40));
+  const groups = [...new Set(answers.map((a) => JSON.stringify([a.by, a.rule])))].map((k) => JSON.parse(k))
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : b[1] - a[1]));
+  for (const [by, rule] of groups) {
+    const mine = answers.filter((a) => a.by === by && a.rule === rule);
+    out.push(`  "${titleOf(by)}", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
     for (const a of mine) {
       out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  accept · answer ${a.count} of the day`);
     }

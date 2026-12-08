@@ -81,6 +81,15 @@ test('answers under two rule numbers get one heading each', () => {
   assert.deepStrictEqual(lines.filter((l) => l.startsWith('  "Clean')), ['  "Clean accepts", rule 2: 1 answer', '  "Clean accepts", rule 1: 1 answer']);
 });
 
+test('a stand-in this release does not know is headed by its own name, each (by, rule) under its own heading', () => {
+  // readEvents closes the vocabulary of `by`, so the unknown name is put on the figures the way a later release's event would reach render
+  const { read, fig } = figures([planned(1), planned(2), land(1), land(2), byStandIn(1, 10, 1, 1), byStandIn(2, 20, 1, 1)]);
+  fig.guards.standIn = fig.guards.standIn.map((e) => (e.item === 2 ? { ...e, by: 'tidy-up' } : e));
+  const text = report.render({ figures: fig, readResult: read, lanes: { v6: 0 } });
+  const lines = text.split('\n');
+  assert.deepStrictEqual(lines.filter((l) => l.startsWith('  "')), ['  "Clean accepts", rule 1: 1 answer', '  "tidy-up", rule 1: 1 answer']);
+});
+
 test('standInAnswers keeps only the decided events not given by the maintainer', () => {
   const { read } = figures([planned(1), land(1), byMaintainer(1, 4), byStandIn(1, 5)]);
   const got = report.standInAnswers(read.events, Date.parse(at(5)));

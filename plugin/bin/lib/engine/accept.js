@@ -251,8 +251,10 @@ function decideStandIn(s, cp, n) {
     }
   } catch { settings = { unreadable: true }; }
   let needsReading = true;
+  let markText = null;
   try {
-    const { mark } = gather(s, cp, n);
+    const { mark, block } = gather(s, cp, n);
+    markText = block.markText;
     needsReading = !(mark && typeof mark === 'object' && typeof mark.needsReading === 'boolean') || mark.needsReading;
   } catch { needsReading = true; }
   let used = 0;
@@ -260,7 +262,7 @@ function decideStandIn(s, cp, n) {
   const d = standInModule.decide({ settings, needsReading, used, rule });
   const notice = d.why === 'older-rule' ? noticeOnSettings(s, issue, d.handed, d.runs, rule) : null;
   const standIn = d.answer
-    ? { by: 'clean-accepts', answer: true, rule: d.rule, day: standInModule.dayOf(files.isoOf(s.ctx.now)), count: d.count }
+    ? { by: 'clean-accepts', answer: true, rule: d.rule, day: standInModule.dayOf(files.isoOf(s.ctx.now)), count: d.count, ...(typeof markText === 'string' ? { markText } : {}) }
     : {
       by: 'clean-accepts', answer: false, why: d.why,
       ...(d.why === 'older-rule' ? { handed: d.handed, runs: d.runs } : {}),
@@ -311,11 +313,11 @@ function resumedNotice(s, standIn) {
 }
 
 // The stand-in's comment, composed from what `gather` gives: the question's fact lines without its answer rows, then the way to
-// overrule. It passes holds.quiet before its marker line and s.scrub, as every posted text does.
-function standInComment(s, facts, n) {
+// overrule. `markText` is the mark's line as the decision read it, kept so a resume shows what was decided on. It passes holds.quiet before its marker line and s.scrub, as every posted text does.
+function standInComment(s, facts, n, markText) {
   const { head, tail } = factLines(facts);
   const lines = standInModule.answerText({
-    repoName: facts.repoName, number: s.number, ask: n, pr: facts.pr, mergeCommit: facts.mergeCommit, markText: facts.block.markText, facts: [...head, ...tail],
+    repoName: facts.repoName, number: s.number, ask: n, pr: facts.pr, mergeCommit: facts.mergeCommit, markText: typeof markText === 'string' ? markText : facts.block.markText, facts: [...head, ...tail],
   }).split('\n');
   const marker = lines.pop();
   return s.scrub(`${holds.quiet(lines.join('\n'))}\n${marker}`);
@@ -331,7 +333,7 @@ function answerForMaintainer(s, cp, standIn) {
   let id;
   let text;
   if (mine) { id = mine.id; text = mine.body; } else {
-    try { text = standInComment(s, gather(s, cp, n), n); } catch (e) {
+    try { text = standInComment(s, gather(s, cp, n), n, standIn.markText); } catch (e) {
       if (e instanceof SetupFault) throw e;
       throw new SetupFault(`the stand-in's comment could not be composed: ${e && e.message ? e.message : String(e)}`, ASK);
     }

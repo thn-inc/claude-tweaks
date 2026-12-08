@@ -45,18 +45,21 @@ const PINS = {
   },
 };
 
-// impl: { RULE, decide, markOf, noticeMarker }. Throws on the first difference from a pinned rule.
+// impl: { RULE, decide, markOf, noticeMarker }. Throws on the first difference from the pin of the number it runs. The entry of the
+// running number must exist; old entries stay beside it, and only their notice-marker rows are still checked (that format is frozen).
 function pinRules(impl, pins = PINS) {
-  for (const [number, pin] of Object.entries(pins)) {
-    assert.deepStrictEqual({ ...impl.RULE }, pin.rule, 'rule ' + number + ': the descriptor');
-    assert.strictEqual(String(impl.RULE.number), number, 'rule ' + number + ': the key is the number');
-    for (const [input, want] of pin.decisions) {
-      assert.deepStrictEqual(impl.decide({ ...input, rule: impl.RULE }), want, 'rule ' + number + ': decide ' + JSON.stringify(input));
-    }
-    for (const [change, want] of pin.marks) {
-      assert.deepStrictEqual(impl.markOf({ ...CLEAR, ...change }), want, 'rule ' + number + ': mark ' + JSON.stringify(change));
-    }
-    for (const [handed, runs, want] of pin.marker) assert.strictEqual(impl.noticeMarker(handed, runs), want, 'rule ' + number + ': the marker');
+  const number = String(impl.RULE.number);
+  const pin = pins[number];
+  assert.ok(pin, 'rule ' + number + ': no pinned entry for the running number');
+  assert.deepStrictEqual({ ...impl.RULE }, pin.rule, 'rule ' + number + ': the descriptor');
+  for (const [input, want] of pin.decisions) {
+    assert.deepStrictEqual(impl.decide({ ...input, rule: impl.RULE }), want, 'rule ' + number + ': decide ' + JSON.stringify(input));
+  }
+  for (const [change, want] of pin.marks) {
+    assert.deepStrictEqual(impl.markOf({ ...CLEAR, ...change }), want, 'rule ' + number + ': mark ' + JSON.stringify(change));
+  }
+  for (const [n, entry] of Object.entries(pins)) {
+    for (const [handed, runs, want] of entry.marker) assert.strictEqual(impl.noticeMarker(handed, runs), want, 'rule ' + n + ': the marker');
   }
 }
 
@@ -87,7 +90,7 @@ test('AC8.4: go-red: a notice marker one character different fails the pin', () 
   assert.throws(() => pinRules({ ...shipped, noticeMarker }));
 });
 
-test('AC8: a pin for a new rule number sits beside rule 1 and each is checked against its own implementation', () => {
+test('AC8: a pin for a new rule number sits beside rule 1: the running number is checked against its own entry, the old entry stays', () => {
   const rule2 = Object.freeze({ ...standIn.RULE, number: 2, text: 'a later rule.' });
   const pin2 = {
     rule: { ...PINS[1].rule, number: 2, text: 'a later rule.' },
@@ -95,6 +98,8 @@ test('AC8: a pin for a new rule number sits beside rule 1 and each is checked ag
     marks: PINS[1].marks,
     marker: PINS[1].marker,
   };
-  assert.doesNotThrow(() => pinRules({ ...shipped, RULE: rule2 }, { 2: pin2 }));
-  assert.throws(() => pinRules(shipped, { 1: PINS[1], 2: pin2 }));
+  assert.doesNotThrow(() => pinRules({ ...shipped, RULE: rule2 }, { 1: PINS[1], 2: pin2 }));
+  assert.doesNotThrow(() => pinRules(shipped, { 1: PINS[1], 2: pin2 }));
+  assert.throws(() => pinRules({ ...shipped, RULE: rule2 }, { 1: PINS[1] }), /no pinned entry/);
+  assert.throws(() => pinRules({ ...shipped, RULE: Object.freeze({ ...standIn.RULE, text: 'changed.' }) }, { 1: PINS[1], 2: pin2 }));
 });
