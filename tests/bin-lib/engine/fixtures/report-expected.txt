@@ -30,6 +30,8 @@ guards · read these with the bar; none of them is in the median
 answered for you · last 7 days
   "Clean accepts": none
 
+stand-ins measure · claude-tweaks: Clean accepts was never switched on here
+
 small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
 credential waits: not measured, the loop took no item under the hub's identity

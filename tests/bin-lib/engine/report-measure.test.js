@@ -1,0 +1,295 @@
+'use strict';
+// The stand-ins measure block in `engine report`, `measuredEventsOf`, and the tokens wait a `measured` event does not end (#6814).
+const test = require('node:test');
+const assert = require('node:assert');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
+const report = require(path.join(LIB, 'engine', 'report'));
+const events = require(path.join(LIB, 'engine', 'events'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const measure = require(path.join(LIB, 'engine', 'measure'));
+const { readText } = require('../../helpers/read-skill');
+
+const WEIGHTS_TEXT = readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'weights.json'));
+const EXPECTED = path.join(__dirname, 'fixtures', 'report-expected.txt');
+// The sha256 of main's report-expected.txt as this branch was last brought up to date with it (the merge base's file:
+// `git show "$(git merge-base HEAD origin/main)":tests/bin-lib/engine/fixtures/report-expected.txt | shasum -a 256`).
+// A later update from main recomputes it.
+const MAIN_GOLDEN_SHA256 = '06111e67b9daedaa4daaa87c68593645bf0879e5f29a99d51cfe9351df072565';
+
+const dirs = [];
+test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-measure-')); dirs.push(d); return d; };
+const T0 = Date.parse('2026-12-01T10:00:00.000Z');
+const MIN = 60000;
+const DAY = 86400000;
+const M = 1e6;
+const iso = (t) => new Date(t).toISOString();
+const UUID = '1a2b3c4d-1111-4222-8333-444455556666';
+
+// An engine folder written by the real writer; each entry's `minutes` (from T0) is its time.
+const writtenFolder = (list, { weights = true, machineId = null } = {}) => {
+  const dir = tmp();
+  if (weights) fs.writeFileSync(path.join(dir, 'weights.json'), WEIGHTS_TEXT);
+  if (machineId) fs.writeFileSync(path.join(dir, 'machine-id'), machineId);
+  for (const { minutes, ...event } of list) events.appendEvent({ dir, event, now: () => new Date(T0 + minutes * MIN), account: 'a1' });
+  return dir;
+};
+const listing = (dir) => fs.readdirSync(dir).sort().map((f) => [f, readText(path.join(dir, f))]);
+
+const E = (kind, fields) => ({ repo: 'o/r', item: 1, kind, ...fields });
+const planned = (item, minutes, repo = 'o/r') => E('planned', {
+  repo, item, minutes, process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop',
+});
+// A worker event of `points` weekly points: sonnet output weighs 0.8 per million tokens.
+const work = (item, points, minutes, repo = 'o/r') => E('finished', {
+  repo, item, minutes, station: 'build', step: 'implement', try: 1, outcome: 'passed',
+  worker: {
+    model: 'sonnet', effort: 'medium', turns: 1, firstTurn: 1, rewritten: 0,
+    tokens: { input: 0, output: Math.round((points / 0.8) * M), cacheWrite: 0, cacheRead: 0 },
+  },
+});
+const land = (item, minutes, repo = 'o/r') => E('finished', { repo, item, minutes, station: 'merge', step: 'land', try: 1, outcome: 'passed' });
+// A valid Accept question block.
+const question = (needsReading, standIn) => ({
+  rule: 'rule', answers: [{ word: 'accept', usage: 'u', effect: 'e' }], usual: null, usualWhy: null, needsReading,
+  why: needsReading ? ['not-read'] : [], markText: 'm', standIn, standInText: 's', noteMax: 100,
+});
+const hold = (item, minutes, repo = 'o/r') => E('held', { repo, item, minutes, station: 'merge', reason: 'no-merge-grant', text: 'held' });
+const answer = (item, minutes) => E('decided', { item, minutes, station: 'merge', decision: 'merge', by: 'maintainer' });
+const standIn = (item, minutes, count) => E('decided', {
+  item, minutes, station: 'accept', decision: 'accept', by: 'clean-accepts', rule: 1, count, comment: 900 + item, text: 'Accepted for you',
+});
+const setting = (value, minutes, repo = 'o/r') => E('decided', {
+  repo, item: null, minutes, station: 'accept', decision: 'set', setting: 'clean-accepts', value, by: 'maintainer', settingsIssue: 1, settingsComment: 2,
+});
+// The k-th counted item lands at minute 10 + 10k; items 1 to 3 had a merge hold the maintainer answered.
+const counted = (k, { points = 0.1, held = k <= 3 } = {}) => {
+  const lm = 10 + 10 * k;
+  return [
+    planned(k, lm - 5), work(k, points, lm - 3), ...(held ? [hold(k, lm - 2), answer(k, lm - 1)] : []),
+    land(k, lm), standIn(k, lm + 2, k),
+  ];
+};
+const scenario = ({ items = 10, points = 0.1, beforeN = 0, beforePoints = 0.1, extra = [] } = {}) => {
+  const list = [setting('on rule 1', 0)];
+  for (let i = 1; i <= beforeN; i++) list.push(planned(900 + i, -1000 + i - 5), work(900 + i, beforePoints, -1000 + i - 3), land(900 + i, -1000 + i));
+  for (let k = 1; k <= items; k++) list.push(...counted(k, { points }));
+  return [...list, ...extra];
+};
+const ACCEPTED_AT = T0 + 112 * MIN; // the 10th item's acceptance
+const NOW = ACCEPTED_AT + 8 * DAY;
+
+const runOnce = async (dir, now = NOW) => {
+  const out = [];
+  const code = await report.runReport([], {
+    env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s), now: () => new Date(now),
+    createGithub: () => ({ api: () => ({ stdout: '', failure: null, status: null }) }),
+  });
+  return { code, text: out.join(''), lines: out.join('').split('\n') };
+};
+const blockOf = (lines, name) => {
+  const i = lines.findIndex((l) => l.startsWith(`stand-ins measure · ${name}`));
+  if (i < 0) return null;
+  const j = lines.indexOf('', i);
+  return lines.slice(i, j);
+};
+const lineOf = (lines, start) => lines.find((l) => l.startsWith(start));
+
+// ---- the tokens wait ----
+const wait = (repo, item, minutes) => ({ kind: 'waiting', reason: 'tokens', repo, item, at: iso(T0 + minutes * MIN) });
+const measuredAt = (minutes) => ({ kind: 'measured', repo: 'o/r', item: null, at: iso(T0 + minutes * MIN) });
+const startedAt = (minutes) => ({ kind: 'started', repo: 'o/r', item: 1, at: iso(T0 + minutes * MIN) });
+const split = (list) => report.timeSplit(list, T0, T0 + 60 * MIN);
+
+test('AC19.1: a measured event in a repository with its tokens wait open does not end the wait', () => {
+  for (const scope of [wait('o/r', null, 0), wait(null, null, 0)]) {
+    // the wait runs to the started event at minute 20: a third of the hour
+    assert.strictEqual(split([scope, measuredAt(10), startedAt(20)]).waitingForTokens, 33, JSON.stringify(scope));
+  }
+});
+
+test('AC19.2: waiting tokens, then measured, then started gives the same waitingForTokens share as without the measured event', () => {
+  for (const scope of [wait('o/r', null, 0), wait(null, null, 0)]) {
+    assert.deepStrictEqual(split([scope, measuredAt(10), startedAt(20)]), split([scope, startedAt(20)]));
+  }
+});
+
+// ---- the block ----
+test('AC15.1: with a decided set clean-accepts on rule 1 and a 10-item reading the report prints a block headed stand-ins measure · r', async () => {
+  const dir = writtenFolder(scenario());
+  const r = await runOnce(dir);
+  const block = blockOf(r.lines, 'r ·');
+  assert.ok(block, r.text);
+  assert.strictEqual(block[0], 'stand-ins measure · r · Clean accepts on since 2026-12-01, rule 1');
+  assert.match(lineOf(block, '  reaching you per merged item, at 10 items'), /at 10 items\s+0\.3\s+(final|not final)/);
+  assert.match(lineOf(block, '    merges with no or an old grant'), /grant\s+0\.3$/);
+});
+
+test('AC15.2: with no such event it prints the never switched on line', async () => {
+  const list = scenario().filter((e) => e.kind !== 'decided' || e.decision !== 'set');
+  const r = await runOnce(writtenFolder(list));
+  assert.ok(r.lines.includes('stand-ins measure · r: Clean accepts was never switched on here'), r.text);
+});
+
+test('AC15.3: a later off and a later on rule 2 leave S at the first on event', async () => {
+  const dir = writtenFolder(scenario({ extra: [setting('off', 2 * 1440), setting('on rule 2', 3 * 1440)] }));
+  const r = await runOnce(dir);
+  assert.match(blockOf(r.lines, 'r ·')[0], /Clean accepts on since 2026-12-01, rule 1/);
+});
+
+test('AC15.4: the heading names each later change with its date', async () => {
+  const dir = writtenFolder(scenario({ extra: [setting('off', 2 * 1440), setting('on rule 2', 3 * 1440)] }));
+  const r = await runOnce(dir);
+  assert.strictEqual(blockOf(r.lines, 'r ·')[0], 'stand-ins measure · r · Clean accepts on since 2026-12-01, rule 1 · off on 2026-12-03 · on rule 2 on 2026-12-04');
+});
+
+test('AC15.5: the command exit code is 0 with no switch-on, with a reading and with later changes', async () => {
+  const never = scenario().filter((e) => e.kind !== 'decided' || e.decision !== 'set');
+  for (const list of [never, scenario(), scenario({ extra: [setting('off', 2 * 1440)] })]) assert.strictEqual((await runOnce(writtenFolder(list))).code, 0);
+});
+
+test('AC15.6: report-expected.txt is updated with the new block', () => {
+  const lines = readText(EXPECTED).split('\n');
+  const i = lines.indexOf('stand-ins measure · claude-tweaks: Clean accepts was never switched on here');
+  assert.ok(i > 0);
+  assert.strictEqual(lines[i - 2], '  "Clean accepts": none');
+  assert.strictEqual(lines[i - 1], '');
+  assert.strictEqual(lines[i + 1], '');
+  assert.ok(lines[i + 2].startsWith('small items merged in the period, by lane'));
+});
+
+test('AC15.7: every line before the new block equals main', () => {
+  const lines = readText(EXPECTED).split('\n');
+  const i = lines.indexOf('stand-ins measure · claude-tweaks: Clean accepts was never switched on here');
+  lines.splice(i, 2);
+  const text = lines.join('\n').replace('events read 21', 'events read 20');
+  assert.strictEqual(crypto.createHash('sha256').update(text).digest('hex'), MAIN_GOLDEN_SHA256);
+});
+
+test('AC9.2: a reading above the bound renders over the bound and one line per cause', async () => {
+  const r = await runOnce(writtenFolder(scenario({ points: 0.3, beforeN: 3 })));
+  const block = blockOf(r.lines, 'r ·');
+  const i = block.findIndex((l) => l.startsWith('  spend per merged item'));
+  assert.ok(i >= 0, r.text);
+  assert.match(block[i], /over the bound/);
+  assert.deepStrictEqual(block.slice(i + 1, i + 4).map((l) => l.trim().replace(/\s+\S+$/, '')), measure.CAUSES.map((c) => measure.CAUSE_LABEL[c]));
+});
+
+test('AC9.3: a reading at or under the bound has no over the bound text', async () => {
+  const r = await runOnce(writtenFolder(scenario({ points: 0.1, beforeN: 3 })));
+  const block = blockOf(r.lines, 'r ·');
+  assert.ok(lineOf(block, '  spend per merged item'));
+  assert.ok(!block.some((l) => /over the bound/.test(l)), block.join('\n'));
+});
+
+test('AC10.3: a reading not yet final renders not final until the date 7 days after the last acceptance', async () => {
+  const r = await runOnce(writtenFolder(scenario()), ACCEPTED_AT + DAY);
+  assert.match(lineOf(blockOf(r.lines, 'r ·'), '  reaching you per merged item'), /not final until 2026-12-08$/);
+});
+
+test('AC10.4: a reading with an item not accepted renders not final: 1 not accepted yet', async () => {
+  const list = scenario().filter((e) => !(e.kind === 'decided' && e.by === 'clean-accepts' && e.item === 10));
+  list.push(E('held', { item: 10, minutes: 111, station: 'accept', reason: 'accept', text: 'held', question: question(false, 'off') }));
+  const r = await runOnce(writtenFolder(list));
+  assert.match(lineOf(blockOf(r.lines, 'r ·'), '  reaching you per merged item'), /not final: 1 not accepted yet$/);
+});
+
+test('the report and measuredEventsOf judge final by the same injected clock (Planning Decision 2)', async () => {
+  const dir = writtenFolder(scenario());
+  const late = await runOnce(dir, NOW);
+  assert.match(lineOf(blockOf(late.lines, 'r ·'), '  reaching you per merged item'), /\sfinal$/);
+  assert.deepStrictEqual(report.measuredEventsOf(dir, { now: () => new Date(NOW) }).map((b) => b.final), [true]);
+  const soon = await runOnce(dir, ACCEPTED_AT + DAY);
+  const body = report.measuredEventsOf(dir, { now: () => new Date(ACCEPTED_AT + DAY) })[0];
+  assert.strictEqual(body.final, false);
+  assert.match(lineOf(blockOf(soon.lines, 'r ·'), '  reaching you per merged item'), new RegExp(`not final until ${body.finalOn}$`));
+});
+
+test('AC4.4 — answers per merged item: each answers count is divided by merged, by who', async () => {
+  const r = await runOnce(writtenFolder(scenario()));
+  const block = blockOf(r.lines, 'r ·');
+  // three maintainer answers and ten stand-in answers over ten merged items
+  assert.match(lineOf(block, '  answers per merged item, by who'), /you 0\.3 · Clean accepts 1$/);
+  assert.match(lineOf(block, '  stand-in answers overruled'), /0 of 10$/);
+});
+
+test('the waiting share is machine-wide (Planning Decision 3)', async () => {
+  const share = (b) => Number(/waiting for you\s+(\d+)%/.exec(lineOf(b, "  the loop's time waiting for you"))[1]);
+  const plain = await runOnce(writtenFolder(scenario()));
+  const other = await runOnce(writtenFolder(scenario({ extra: [planned(1, 15, 'o/s'), hold(1, 20, 'o/s')] })));
+  assert.match(lineOf(blockOf(other.lines, 'r ·'), "  the loop's time waiting for you"), /machine-wide$/);
+  assert.ok(share(blockOf(other.lines, 'r ·')) > share(blockOf(plain.lines, 'r ·')));
+});
+
+test('AC13.3: the block prints left out with n and this machine\'s id', async () => {
+  const extra = [planned(50, 200), work(50, 0.1, 202), land(50, 205), E('held', { item: 50, minutes: 206, station: 'accept', reason: 'accept', text: 'held' })];
+  const dir = writtenFolder(scenario({ extra }), { machineId: UUID });
+  const before = listing(dir);
+  const r = await runOnce(dir);
+  assert.ok(r.lines.includes('  left out: 1 items this machine took with an engine that does not read stand-ins (machine 1a2b…)'), r.text);
+  assert.deepStrictEqual(listing(dir), before);
+  const bare = writtenFolder(scenario({ extra }));
+  const none = await runOnce(bare);
+  assert.ok(none.lines.includes('  left out: 1 items this machine took with an engine that does not read stand-ins (machine id not recorded)'), none.text);
+  assert.ok(!fs.existsSync(path.join(bare, 'machine-id')));
+});
+
+test('a block per repository the period\'s events name', async () => {
+  const list = [
+    setting('on rule 1', -100, 'x/y'), E('refused', { repo: 'x/y', item: 99, minutes: -90, reason: 'not-ready' }),
+    ...scenario({ extra: [planned(1, 16, 'o/s')] }),
+  ];
+  const r = await runOnce(writtenFolder(list));
+  const heads = r.lines.filter((l) => l.startsWith('stand-ins measure · ')).map((l) => l.split(' ')[3]);
+  assert.deepStrictEqual(heads, ['r', 's:']);
+});
+
+test('a measured event never moves the period\'s now', () => {
+  const dir = writtenFolder(scenario());
+  const body = measure.measuredEvent('o/r', { unit: 'points', answerToEffect: {}, perDay: [], leftOut: 0 },
+    { reading: 10, final: false, merged: 10, questions: {}, answers: {}, overruled: 0, spend: {}, before: { merged: 0, questions: {}, spend: {} }, marked: {}, waitingForYou: null }, { at: iso(T0) });
+  const withIt = writtenFolder([...scenario(), { ...body, minutes: 112 + 2 * 1440 }]);
+  const figuresOf = (d) => {
+    const read = report.readEvents(readText(path.join(d, 'events.jsonl')), { process: shapes.loadProcess() });
+    const facts = report.itemFacts(read.events);
+    return report.figures({ facts, weighed: report.weigh(read.events, JSON.parse(WEIGHTS_TEXT)), weights: { ok: JSON.parse(WEIGHTS_TEXT) }, baseline: null, process: shapes.loadProcess(), now: () => new Date(NOW) });
+  };
+  const [a, b] = [figuresOf(dir), figuresOf(withIt)];
+  assert.strictEqual(b.header.day, a.header.day);
+  assert.deepStrictEqual(b.guards.time, a.guards.time);
+  const stripKey = (list) => list.map(({ key, ...rest }) => rest);
+  assert.deepStrictEqual(stripKey(b.guards.standIn), stripKey(a.guards.standIn));
+});
+
+test('a tokens-only folder says so', async () => {
+  const r = await runOnce(writtenFolder(scenario(), { weights: false }));
+  assert.ok(blockOf(r.lines, 'r ·').includes('  spend in tokens: no weights file'), r.text);
+});
+
+test('a repository name with an ESC byte prints collapsed', async () => {
+  const repo = 'o/we\u001b[31mird';
+  const list = [setting('on rule 1', 0, repo), planned(1, 5, repo), land(1, 6, repo)];
+  const r = await runOnce(writtenFolder(list));
+  assert.ok(r.lines.some((l) => l.startsWith('stand-ins measure · we')), r.text);
+  assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]/.test(r.text));
+});
+
+test('measuredEventsOf: one body per reached reading, stable, valid', () => {
+  const dir = writtenFolder(scenario());
+  const now = () => new Date(NOW);
+  const bodies = report.measuredEventsOf(dir, { now });
+  assert.strictEqual(bodies.length, 1);
+  assert.strictEqual(JSON.stringify(bodies), JSON.stringify(report.measuredEventsOf(dir, { now })));
+  for (const body of bodies) {
+    const checked = shapes.validateEvent(events.completeEvent({ event: body, now, account: 'a1' }));
+    assert.ok(checked.ok, (checked.errors || []).join('; '));
+  }
+  const never = writtenFolder(scenario().filter((e) => e.kind !== 'decided' || e.decision !== 'set'));
+  assert.deepStrictEqual(report.measuredEventsOf(never, { now }), []);
+  assert.deepStrictEqual(report.measuredEventsOf(writtenFolder(scenario({ items: 9 })), { now }), []);
+});

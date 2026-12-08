@@ -723,7 +723,7 @@ const reportDeps = (dir, github) => {
   return {
     out, calls,
     deps: {
-      env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s),
+      env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s), now: () => new Date('2026-12-31T00:00:00.000Z'),
       createGithub: ({ host }) => { calls.push({ host }); return { api: (args, call) => { calls.push({ args }); return api(args); } }; },
     },
   };
