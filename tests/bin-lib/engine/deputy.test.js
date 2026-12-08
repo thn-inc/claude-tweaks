@@ -136,7 +136,9 @@ test('input puts found and checked lines in shown.found and cuts the failing out
   assert.deepStrictEqual(made.shown.card, ['a card line here']);
   assert.ok(!made.shown.output.includes(lines[0]), 'the head of the output is cut');
   assert.ok(made.shown.output.includes(lines[1499]), 'the tail stays');
-  assert.ok(made.shown.output.some((l) => /^\[failing-output: the first \d+ characters are cut/.test(l)));
+  // the engine's own cut banner is in what the model is shown, and is not a line it can quote
+  assert.ok(made.text.split('\n').some((l) => /^\[failing-output: the first \d+ characters are cut/.test(l)));
+  assert.ok(!made.shown.output.some((l) => /^\[failing-output: the first \d+ characters are cut/.test(l)));
   assert.ok(!made.text.includes('### failing-output'));
   assert.ok(!made.text.includes(lines[0]));
   assert.ok(made.text.includes(lines[1499]));
@@ -262,7 +264,7 @@ test('the note and the reason cannot render as a markdown link or an image in th
   const text = 'see ![x](https://example.com/a.png) and [the docs](https://example.com/docs) now';
   const lines = deputy.commentText({ repoName: 'repo', number: 7, station: 'build', title: 't', answer: 'change', note: text, why: text }).split('\n');
   for (const line of [lines[2], lines[3]]) {
-    assert.ok(!/\]\s*\(/.test(line), line);
+    assert.ok(!/\]\(/.test(line), line);
     assert.ok(line.includes('see ![x] (https://example.com/a.png) and [the docs] (https://example.com/docs) now'), line);
   }
   assert.ok(!/\]\(/.test(holds.modelText(text)));
@@ -729,11 +731,11 @@ test('AC9.2: that hold carries deputy.cause no-weights and standIn error', async
 
 test('AC9.3: weights.json that is valid but has no entry for the model the call reads calls zero times with cause no-weights', async (t) => {
   useDeputy(t);
-  const opusOnly = JSON.stringify({ v: 1, measured: '2026-11-28', unit: 'weekly points per million tokens', opus: { input: 0.27, output: 1.35, cacheWrite: 0.34, cacheRead: 0.007 } });
-  const { w, launch } = ceilingWorld(t, { weightsText: opusOnly });
+  const haikuOnly = JSON.stringify({ v: 1, measured: '2026-11-28', unit: 'weekly points per million tokens', haiku: { input: 0.05, output: 0.25, cacheWrite: 0.06, cacheRead: 0.001 } });
+  const { w, launch } = ceilingWorld(t, { weightsText: haikuOnly });
   const r = await goWith(w, launch);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
-  assert.ok(!/^opus/.test(w.cp().models.read), 'the read model is not the one weighed: ' + w.cp().models.read);
+  assert.ok(!/^haiku/.test(w.cp().models.read), 'the read model is not the one weighed: ' + w.cp().models.read);
   const held = kinds(w, 'held')[0];
   assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'no-weights', 'error']);
 });
