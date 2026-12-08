@@ -1333,8 +1333,9 @@ function cachedDeclaredWords(input, env, lstat) {
 
 // Whether a Bash call may start a test, so the prefilter sends it to the full handler: any trigger
 // word, a `cd`/`pushd`/`popd` word, a segment program word holding `/`, a cached declared word, or
-// any cache miss. A superset by design; a throw reads as true.
-function mayStartTest(input, { env, lstat = fs.lstatSync } = {}) {
+// any cache miss. A superset by design; a throw reads as true. `words` is the caller's commandWords sets,
+// one per reading, when it already holds them (shouldRunFull's one scan).
+function mayStartTest(input, { env, lstat = fs.lstatSync, words } = {}) {
   try {
     const typed = input && input.tool_input && input.tool_input.command;
     if (typeof typed !== 'string') return true;
@@ -1343,7 +1344,7 @@ function mayStartTest(input, { env, lstat = fs.lstatSync } = {}) {
       ? [command, command.replace(/(\\+)\n/g, (run, slashes) => (slashes.length % 2 ? slashes.slice(0, -1) : run))]
       : [command];
     const { commandWords } = require('./bash-prefilter');
-    const present = readings.map((c) => commandWords(c));
+    const present = words || readings.map((c) => commandWords(c));
     if (present.some((set) => [...set].some((w) => TRIGGER_SET.has(w)))) return true;
     if (readings.some(programHoldsSlash)) return true;
     const declared = cachedDeclaredWords(input, requireEnv(env, 'test-route mayStartTest'), lstat);

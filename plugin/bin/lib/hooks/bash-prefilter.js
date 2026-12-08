@@ -37,7 +37,9 @@
 // any cache miss runs it. `deps.env` (default process.env) only locates that session file.
 //
 // Dependency-light by contract: fs, git-command.js (which requires only path)
-// and harness-refusal.js (which requires nothing), plus guard-rewrite.js (path,
+// and harness-refusal.js (which requires nothing), plus test-route.js (fs, path, ./git-command and
+// ../session-tmp at the top; ../path-guard only when it reads the declared-words cache), loaded on every
+// pre-tool-use Bash call with no other covered word, and guard-rewrite.js (path,
 // ../path-guard and ../shared-primitives, whose top level requires only path and
 // ./path-guard), loaded only on a pre-tool-use skip. Adding a heavier require here
 // moves cost onto EVERY Bash call. The same holds for user-prompt-submit: it fires
@@ -164,9 +166,9 @@ function shouldRunFull(event, input, deps = {}) {
   if (event === 'pre-tool-use' && hasFileRedirection(command)) return true;
   // #6630: a call that may start a test (a trigger word, a script path, a cd, a declared word, or a
   // declared-words cache miss) reaches the test-route handler; test-route.js's mayStartTest decides.
-  if (event === 'pre-tool-use' && require('./test-route').mayStartTest(input, { env: deps.env || process.env, lstat: deps.lstat })) return true;
-  return readings.some((c) => {
-    const present = commandWords(c);
+  const presents = readings.map((c) => commandWords(c));
+  if (event === 'pre-tool-use' && require('./test-route').mayStartTest(input, { env: deps.env || process.env, lstat: deps.lstat, words: presents })) return true;
+  return presents.some((present) => {
     // #6143: pre-tool-use only, `gh pr ready|merge` (the in-flight-run merge gate). All three words must
     // appear, so other gh calls keep the skip path; a superset of ghPrLifecycleCalls.
     if (event === 'pre-tool-use' && [...present].some((word) => word.toLowerCase() === GH_PR_LIFECYCLE.program) && present.has(GH_PR_LIFECYCLE.group)

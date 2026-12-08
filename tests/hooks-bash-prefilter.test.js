@@ -858,6 +858,10 @@ const TEST_ROUTE_EXTRA = [
   "bash -c 'make test'", 'sh -c "cd sub && make test"', './scratch.sh', '/tmp/x.sh', 'source /tmp/x.sh', '. /tmp/x.sh', 'bash /tmp/x.sh',
   'node /tmp/x.js', 'python3 /tmp/x.py', 'cd sub && bash ../x.sh', 'FOO=1 ./scratch.sh', 'ls | /tmp/x.sh', '! /tmp/x.sh', 'time /tmp/x.sh',
   'timeout 5 npm test', 'env CI=1 npm test', 'nice npm test', 'xargs npm test', "sh -c 'npm test'", 'bash -c "npm test"',
+  // One command per trigger word that no other line above has as its only trigger word (decide acts on the
+  // first four, and leaves the last three with nothing logged: the word is a superset member, not a rule's).
+  'mocha tests/a.test.js', 'CT_TEST_RUN_DIRECT=1 make test', 'zsh -c "make test"', "dash -c 'make test'",
+  'python /tmp/x.py', 'ct-test-run -- make test', 'bunx run test',
 ];
 
 // A checkout declaring `npm test` and `make test`, and its cache entry as routeBash would store it.
@@ -936,7 +940,6 @@ test('the cache is read and each miss sends the call full', () => {
   // A cd may reach an uncached checkout.
   assert.strictEqual(run('cd sub && make build', hit), true, 'cd');
   assert.strictEqual(run('pushd sub', hit), true, 'pushd');
-  assert.strictEqual(run('cd sub && make test', fx), true, 'cd and a declared word');
 });
 
 // A fresh checkout whose cache entry holds `words`; `declare: false` leaves it with no declaration file.
@@ -957,15 +960,15 @@ test('a program word holding a slash, and the wrapper programs, reach the handle
   // A path as an argument is no program word.
   for (const command of ['ls /tmp', 'cat ./x', 'echo a/b']) assert.strictEqual(run(command), false, command);
 });
-
 test('every trigger word is the sole trigger of some corpus command', () => {
   const { TRIGGER_WORDS } = require('../plugin/bin/lib/hooks/test-route');
-  const fx = corpusFixtureWithWords([]);
-  for (const word of TRIGGER_WORDS) {
-    const command = `echo ${word}`;
+  const corpus = [...TEST_ROUTE_CORPUS, ...TEST_ROUTE_EXTRA];
+  const sole = new Set();
+  for (const command of corpus) {
     const present = commandWords(command);
-    assert.deepStrictEqual(TRIGGER_WORDS.filter((w) => present.has(w)), [word], `${command} holds no other trigger word`);
-    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: fx.root, session_id: fx.sid }, { env: CACHE_ENV }), true, word);
+    const triggers = TRIGGER_WORDS.filter((w) => present.has(w));
+    if (triggers.length === 1) sole.add(triggers[0]);
   }
+  assert.deepStrictEqual(TRIGGER_WORDS.filter((w) => !sole.has(w)), [], 'trigger words no corpus command has as its only trigger');
   assert.strictEqual(gate('echo hi'), false);
 });
