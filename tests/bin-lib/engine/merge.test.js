@@ -20,37 +20,14 @@ const os = require('node:os');
 const { world, runWith, cliDeps, cardText, MACHINE_ID, SLUG } = require('./engine-world');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
 
-// Every world here caps its fake gh calls (engine-world's `ghCap`): a run that loops ends at the cap and fails here, cleanly,
-// instead of hanging the suite. The largest test makes well under a tenth of the cap.
-const GH_CAP = 2000;
-// The world's repository merges by default (autoCi, granted); these tests set the runs and the grant themselves.
-const bounded = (t, opts) => { const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false, untilMerge: false, ...opts }); return w; };
-// Since #6385 a passed Test goes on into Review, and Review into Merge, in the same run. A run here ends where Test has
-// passed (the step machine's gate before each step, where the pause is asked), so a trip back reads as Build and Test
-// again; an item forged at a routed Review pass (`reviewed`) goes on into Merge.
-const afterTest = (s, cp) => (checkpoint.phaseOf(cp) === 'review' ? { end: 'tested', reason: null } : null);
-async function go(w, extra = {}) {
-  const r = await runWith(w, runItem, { ...extra, deps: { beforeStep: afterTest, ...(extra.deps || {}) } });
-  assert.strictEqual(w.overCap, false, `the run made more than ${GH_CAP} gh calls: it looped (${JSON.stringify(r)})`);
-  return r;
-}
-const edit = (file = 'src/a.js', text = 'the change') => ({
-  act: ({ workDir }) => { fs.mkdirSync(path.dirname(path.join(workDir, file)), { recursive: true }); fs.appendFileSync(path.join(workDir, file), `// ${text}\n`); },
-  card: cardText('done'),
-});
-const FINDINGS = { v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] };
-const RUN = 4411;
-const JOB = 9001;
-const PR = 50;
+const { GH_CAP, bounded, go, edit, FINDINGS, RUN, JOB, PR, opens, kinds, last } = require('./merge-harness');
+const { trunkCommit } = require('./run-item-harness');
 
 const merges = (w) => w.writes.filter((x) => x.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(x.path));
-const opens = (w) => w.writes.filter((x) => x.method === 'POST' && /\/pulls$/.test(x.path));
 const questions = (w) => w.comments.filter((c) => c.body.includes('<!-- engine-question'));
-const kinds = (w, kind) => w.events().filter((e) => e.kind === kind);
 const closingComments = (w) => w.comments.filter((c) => c.body.startsWith('The engine has stopped this item: '));
 // a claim whose write fails while it still reads as this machine's: its release fails, and the end keeps the folder
 const claimWriteDown = (w) => ({ ...w.github, api: (args, call) => (args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) });
-const last = (w) => { const l = w.cp().last; return `${l.station} · ${l.step}`; };
 
 function grant(w, at = '2026-12-16T09:00:00Z') {
   const issue = w.issues.get(7);
@@ -702,12 +679,6 @@ async function heldGuarded(t, opts = {}) {
   return w;
 }
 
-function trunkCommit(w, file = null, text = 'elsewhere\n') {
-  if (file) { fs.mkdirSync(path.dirname(path.join(w.seed, file)), { recursive: true }); fs.writeFileSync(path.join(w.seed, file), text); w.sh(w.seed, 'add', '-A'); }
-  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
-  w.sh(w.seed, 'push', 'origin', 'trunk');
-  return w.remoteBranch('trunk');
-}
 
 test('the facts pass that goes on to land records the diff\'s guarded files, as the fact reads them, including one a merge answer allowed', async (t) => {
   const w = await opened(t, { file: GUARDED });
