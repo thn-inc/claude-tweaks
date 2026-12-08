@@ -2,7 +2,7 @@
 
 Local paths are replaced with placeholders, cuts in quoted output are marked with `...` or `…`, and terminal-screen lines are as captured (spaces lost).
 
-**Result: all six measured probes pass — `subagent-interactive`, `repl-mode`, `identical-calls`, `short-process-build`, `bang-command` and `linux`.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. The first runs of `short-process-build` and `linux` failed: once-a-second sampling of only the live processes missed most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout, 97.6% on Linux). The reading was changed to also read each process's finished-children CPU, and on the re-run it missed 3.4% of the default load, 1.3% of `npm test` and 1.9% on Linux. The `room-rule` row is pending until the sampling window ends.
+**Result: all six measured probes pass — `subagent-interactive`, `repl-mode`, `identical-calls`, `short-process-build`, `bang-command` and `linux`.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. The first runs of `short-process-build` and `linux` failed: once-a-second sampling of only the live processes missed most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout, 97.6% on Linux). The reading was changed to also read each process's finished-children CPU, and on the re-run it missed 3.4% of the default load, 1.3% of `npm test` and 1.9% on Linux. The `room-rule` row is pending: its 20-hour measurement moved to #6882.
 
 - **Date measured:** 2026-12-08
 - **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)` before the runs and `2.1.339 (Claude Code)` after them: an auto-update landed mid-run, and every probe session's banner shows `v2.1.339`, so the session probes ran on 2.1.339. The sampling and Docker runs started no Claude Code session.
@@ -41,7 +41,7 @@ The REPL-mode file has `"1"` and adds a second PreToolUse hook, `printenv > <scr
 | short-process-build | 2026-12-08 | 2.1.339 (Claude Code); no session ran | macOS (Darwin 27.2.0) | pass |
 | bang-command | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
 | linux | 2026-12-08 | 2.1.339 (Claude Code); no session ran | Linux (`node:20` under Docker on macOS) | pass |
-| room-rule | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | macOS (Darwin 27.2.0) | pending — sampling until 2026-12-09 04:32 UTC |
+| room-rule | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | macOS (Darwin 27.2.0) | pending — measured in #6882 (needs 20 sampled hours) |
 
 ## subagent-interactive
 
@@ -199,4 +199,18 @@ The `/proc` reads worked then too: the same sampler on one 6 s busy process prin
 
 ## room-rule
 
-Pending — sampling until 2026-12-09 04:32 UTC. Each probe step above logged its load interval to `~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`.
+Pending: the 20-hour measurement (AC 9 of #6853) moved to #6882 on 2026-12-08 so this part could merge before the sample window closed; the sampler keeps running in `~/.cache/claude-tweaks-lane-probes/` and no later part reads the figure.
+
+The interim report below was run at 2026-12-08 18:38 UTC.
+
+Interim report (not the 20-hour measurement):
+
+```
+hours sampled: 9.51 (first 2026-12-08T08:32:37.883Z, last 2026-12-08T18:38:27.649Z)
+seconds with a core idle: 69.0%
+runs of 8 s: 61.5% (21016 of 34184 start seconds)
+runs of 41 s: 47.7% (16205 of 33986 start seconds)
+runs of 150 s: 31.4% (10475 of 33332 start seconds)
+```
+
+Each probe step above logged its load interval to `~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`.
