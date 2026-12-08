@@ -1,0 +1,43 @@
+// bin/lib/hooks/permission-denied.js — PermissionDenied (#6630). Auto mode's classifier denied a tool
+// call. When the denied call is a routed test run — a Bash command holding `ct-test-run -- `, or one
+// the test-route decision would route as typed — routing turns off for the session in the test-route
+// file (permanent; nothing turns it on again), the payload's reason is kept as deniedReason, and the
+// agent is told once (on the on -> off transition) to type the command again. Any other denial changes
+// nothing and prints nothing. The event fires only in auto mode, so a payload with no permission_mode
+// is read as auto. Never breaks a session.
+'use strict';
+const ctxLib = require('./context');
+
+const DENIED_LINE = 'claude-tweaks: auto mode denied a routed test run (ct-test-run), so test runs are not routed in this session. Type the command again.';
+const REASON_MAX = 200;
+const ROUTED_WORD_RE = /(?:^|[\s;&|(])ct-test-run --(?:\s|$)/;
+
+function isRouted(ctx, input, session, deps) {
+  const command = input.tool_input && input.tool_input.command;
+  if (typeof command !== 'string') return false;
+  if (ROUTED_WORD_RE.test(command)) return true;
+  const decideFn = deps.decide || require('./test-route').decide;
+  const payload = { ...input, permission_mode: input.permission_mode || 'auto' };
+  const result = decideFn(payload, { env: ctx.env, homeDir: ctx.homeDir, session });
+  return !!result && result.action === 'route';
+}
+
+function run(ctx, deps = {}) {
+  ctxLib.requireEnv(ctx);
+  try {
+    const input = (ctx && ctx.input) || {};
+    if (input.tool_name !== 'Bash') return {};
+    const { readSession, writeSession } = require('./test-route');
+    const sid = input.session_id;
+    const session = readSession(sid, ctx.env);
+    if (session && session.routing === 'off') return {};
+    if (!isRouted(ctx, input, session, deps)) return {};
+    const patch = { v: 1, routing: 'off', reason: 'denied' };
+    if (typeof input.reason === 'string') patch.deniedReason = input.reason.slice(0, REASON_MAX);
+    if (!writeSession(sid, ctx.env, patch)) return {};
+    return { exit: 0, json: { systemMessage: DENIED_LINE, hookSpecificOutput: { hookEventName: 'PermissionDenied', retry: true } } };
+  } catch { /* never break a session over bookkeeping */ }
+  return {};
+}
+
+module.exports = { run, DENIED_LINE };
