@@ -48,8 +48,7 @@ test('AC5.1: subagent fixture prints exactly the two hook lines', () => {
 
 test('AC5.2: interrupted SLOWMARK-C prints no', () => {
   const r = judge(text(hookRows({ interrupted: true })));
-  assert.ok(r.out[0].startsWith('wait-outside-time-limit: no '));
-  assert.ok(r.out[0].endsWith(', interrupted)'));
+  assert.equal(r.out[0], 'wait-outside-time-limit: no (SLOWMARK-C: hook waited 20.0 s, command 8.0 s, time limit 10.0 s, interrupted)');
 });
 
 test('AC5.3: FAST-B ending after SLOWMARK-A prints held up', () => {
@@ -95,6 +94,23 @@ test('identicalCalls is exported and judges the same as the CLI', () => {
 test('a SLOWMARK-C with no timeout prints unknown', () => {
   const r = judge(text(hookRows({ timeout: null })));
   assert.equal(r.out[0], 'wait-outside-time-limit: unknown (SLOWMARK-C: no timeout field)');
+});
+
+test('default output is empty when the log holds no probe lines', () => {
+  const r = judge(text([{ t: 1, phase: 'start', ev: 'PreToolUse', id: 'x', cmd: 'ls' }]));
+  assert.deepEqual(r.out, []);
+  assert.equal(r.code, 0);
+});
+
+test('--question identical-calls with no identical pair prints unknown', () => {
+  const r = judge(text(hookRows()), ['--question', 'identical-calls']);
+  assert.deepEqual(r.out, ['identical-calls: unknown (no two identical calls under 1 s apart)']);
+});
+
+test('--log with no value exits 2', () => {
+  const err = [];
+  assert.equal(run(['--log'], { stdout() {}, stderr: (s) => err.push(s), readFile: () => '' }), 2);
+  assert.match(err[0], /^usage:/);
 });
 
 test('a truncated JSON line is skipped', () => {
