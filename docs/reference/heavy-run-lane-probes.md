@@ -5,7 +5,7 @@ Local paths are replaced with placeholders; nothing else in the quoted output is
 **Result: four of the six measured probes pass and two fail — `subagent-interactive`, `repl-mode`, `identical-calls` and `bang-command` pass; `short-process-build` and `linux` fail.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. Once-a-second sampling of a call's processes misses most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout), so `short-process-build` goes back to the maintainer; the Linux run fails on the same sampling miss (97.6%), while its `/proc` reader itself worked (the shell-claim self-test passed, and a single long process was sampled within 16.5%). The `room-rule` row is pending until the sampling window ends.
 
 - **Date measured:** 2026-12-08
-- **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)`
+- **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)` before the runs and `2.1.339 (Claude Code)` after them: an auto-update landed mid-run, and every probe session's banner shows `v2.1.339`, so the session probes ran on 2.1.339. The sampling and Docker runs started no Claude Code session.
 - **Host:** macOS (Darwin 27.2.0), 12 cores; Linux runs in the `node:20` image under Docker (server 29.10.1) on the same Mac
 - **Surface:** interactive `claude` sessions driven through a pty, top-level and Task-dispatched subagent, with and without Code Mode (REPL mode), for record #6853
 
@@ -20,7 +20,7 @@ Earlier probes, quoted here and not re-measured:
 
 `<scratchpad>` stands for the session scratch directory, `<worktree>` for this checkout, `~` for the home directory, `<config dir>` for the account's Claude Code config directory and `<session>` for a session id.
 
-A python3 `pty.fork()` driver (scratch, uncommitted) follows `docs/hooks.md`'s "Measured: hook holds and socket reach" recipe: in `<scratchpad>/proj` it starts `claude --permission-mode bypassPermissions --settings <scratchpad>/<settings file>` with the environment `HOME PATH TERM USER LOGNAME CLAUDE_CONFIG_DIR=<config dir> LANE_PROBE_LOG=<log> CLAUDE_PID=<the pid it forked>` (plus `LANE_PROBE_CLAIM=1` for identical calls), sets a 160x50 window, answers the folder trust dialog (Down, Enter), types the prompt, reads the screen until the reply holds `ZZEND` or a time limit passes, sends `/exit`, waits up to 30 s and kills only the pid it forked if still alive (no run needed it), and keeps the pty text. `CLAUDE_CONFIG_DIR`, `USER` and `LOGNAME` are needed: without them the session showed `Not logged in · Please run /login`. `CLAUDE_PID` as set by the driver equals the value Claude Code itself exports to hooks (the hook's `printenv` shows `CLAUDE_PID=` the driver's pid).
+A python3 `pty.fork()` driver (scratch, uncommitted) follows `docs/hooks.md`'s "Measured: hook holds and socket reach" recipe: in `<scratchpad>/proj` it starts `claude --permission-mode bypassPermissions --settings <scratchpad>/<settings file>` with the environment `HOME PATH TERM USER LOGNAME CLAUDE_CONFIG_DIR=<config dir> LANE_PROBE_LOG=<log>` (plus `LANE_PROBE_CLAIM=1` for identical calls), sets a 160x50 window, answers the folder trust dialog (Down, Enter), types the prompt, reads the screen until the reply holds `ZZEND` or a time limit passes, sends `/exit`, waits up to 30 s and kills only the pid it forked if still alive (no run needed it), and keeps the pty text. In the first runs (all of Steps 1–4 below except the two re-runs in identical-calls) the driver also set `CLAUDE_PID=<the pid it forked>` itself, so those runs cannot show whether Claude Code exports it; the re-runs did not set it. `CLAUDE_CONFIG_DIR`, `USER` and `LOGNAME` are needed: without them the session showed `Not logged in · Please run /login`.
 
 The account's own settings set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, so each scratch settings file sets that variable in its `env` block: `"0"` for the Bash sessions, `"1"` for the REPL-mode sessions. The hook registration, `<hook>` being `{"type":"command","command":"node \"<worktree>/tools/lane-probes/hook-log.js\""}`:
 
@@ -35,17 +35,17 @@ The REPL-mode file has `"1"` and adds a second PreToolUse hook, `printenv > <scr
 
 | Probe | Date measured | Claude Code version | Platform | Verdict |
 |---|---|---|---|---|
-| subagent-interactive | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| repl-mode | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| identical-calls | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| short-process-build | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | fail |
-| bang-command | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| linux | 2026-12-08 | 2.1.325 (Claude Code) | Linux (`node:20` under Docker on macOS) | fail |
-| room-rule | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pending — sampling until 2026-12-09 04:32 UTC |
+| subagent-interactive | 2026-12-08 | v2.1.339 (session banner) | macOS (Darwin 27.2.0) | pass |
+| repl-mode | 2026-12-08 | v2.1.339 (session banner) | macOS (Darwin 27.2.0) | pass |
+| identical-calls | 2026-12-08 | v2.1.339 (session banner) | macOS (Darwin 27.2.0) | pass |
+| short-process-build | 2026-12-08 | n/a (no session) | macOS (Darwin 27.2.0) | fail |
+| bang-command | 2026-12-08 | v2.1.339 (session banner) | macOS (Darwin 27.2.0) | pass |
+| linux | 2026-12-08 | n/a (no session) | Linux (`node:20` under Docker on macOS) | fail |
+| room-rule | 2026-12-08 | n/a (no session) | macOS (Darwin 27.2.0) | pending — sampling until 2026-12-09 04:32 UTC |
 
 ## subagent-interactive
 
-Pass. The main agent of an interactive Bash session dispatched one general-purpose subagent, which made `echo SLOWMARK-A; date +%s` and `echo FAST-B; date +%s` as parallel Bash calls, then `echo SLOWMARK-C; sleep 8; date +%s` with `timeout` 10000. Every hook line carries `"agent":"a732179ba4b477551","agentType":"general-purpose"`.
+Pass. A first attempt gave no result: launched without `USER`/`LOGNAME`, the session printed `Not logged in · Please run /login` and ran no call for about 7 minutes until the driver's time limit; it was discarded and re-run with them. The main agent of an interactive Bash session dispatched one general-purpose subagent, which made `echo SLOWMARK-A; date +%s` and `echo FAST-B; date +%s` as parallel Bash calls, then `echo SLOWMARK-C; sleep 8; date +%s` with `timeout` 10000. Every hook line carries `"agent":"a732179ba4b477551","agentType":"general-purpose"`.
 
 - wait outside the time limit: yes
 - parallel call not held up: yes
@@ -68,7 +68,7 @@ SLOWMARK-C's lines from the log:
 
 ## repl-mode
 
-Pass. Launched with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`; the session listed its tools as REPL and Poll (pty: `MytoolsareREPLandPoll.Everythingelse,suchasshellcommands,fileeditsandsub-agents,runsasJavaScriptinsideREPL.`). One REPL script ran `await Promise.all([$\`echo SLOWMARK-A; date +%s\`, $\`echo FAST-B; date +%s\`])`, then `await $("echo SLOWMARK-C; sleep 8; date +%s", 10000)`, then a script printing the ancestor chain. The Bash-matched hooks fired for each shell call.
+Pass. Launched with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`; the session banner printed `Code Mode (experimental) is on` and the session listed its tools as REPL and Poll (pty: `MytoolsareREPLandPoll.Everythingelse,suchasshellcommands,fileeditsandsub-agents,runsasJavaScriptinsideREPL.`). One REPL script ran `await Promise.all([$\`echo SLOWMARK-A; date +%s\`, $\`echo FAST-B; date +%s\`])`, then `await $("echo SLOWMARK-C; sleep 8; date +%s", 10000)`, then a script printing the ancestor chain. The Bash-matched hooks fired for each shell call.
 
 - wait outside the time limit: yes
 - parallel call not held up: yes
@@ -105,6 +105,17 @@ REPL mode: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
 In the subagent runs the two PreToolUse hooks started about 0.55 s apart (run 1: `1796726423870` and `1796726424424`), not always in the same wall-clock second; in the REPL-mode run they started 1 ms apart (`1796726548089`, `1796726548090`), so that run is the strict same-second case.
 
 Run 1: both hooks' `ppid` is `14347`, which is `CLAUDE_PID` (the driver's forked `claude`); the claimed shells are `19066` and `19352`, whose parent is `14347` (the claimer only takes children of `--session`). REPL-mode run: hooks' `ppid` `70648` = `CLAUDE_PID`; shells `71027` and `71026`, parent `70648`.
+
+Re-runs with the driver not setting `CLAUDE_PID` (the runs above had it injected by the driver): Claude Code exports `CLAUDE_PID` to hooks itself, equal to the session's `claude` process pid, and the claim still passed.
+
+```text
+REPL-mode re-run: driver pid 93476; hook printenv: CLAUDE_PID=93476; hook ppid 93476
+identical-calls: 2 calls, 2 shells, each shell claimed once: yes   (shells 98534, 98576, children of 93476)
+subagent re-run:  driver pid 22772; hook printenv: CLAUDE_PID=22772; hook ppid 22772, agent ad06f62ef0716f5f2
+identical-calls: 2 calls, 2 shells, each shell claimed once: yes   (shells 35393, 35649, children of 22772)
+```
+
+So the watcher can take the session pid from the hook's `CLAUDE_PID`; the hook's own `ppid` gave the same pid in every run, also in a subagent.
 
 Method that passed: each PreToolUse spawns a detached claimer that polls every 50 ms for up to 30 s for a child of the session's `claude` process that is a shell (`sh`, `bash`, `zsh`, `dash`) whose command line contains the call's text, in pid order, and takes the first one for which it can exclusively create `shell-<pid>.claim` (open flag `wx`; `EEXIST` means another claimer has it). Process reader per platform: macOS `ps -axww -o pid=,ppid=,time=,command=` with `LC_ALL=C`; Linux `/proc/<pid>/stat` fields 14/15 (utime/stime) and `/proc/<pid>/cmdline`.
 
