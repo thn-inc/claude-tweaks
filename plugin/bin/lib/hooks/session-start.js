@@ -297,6 +297,15 @@ async function run(ctx) {
     if (line) parts.push(line);
   } catch { /* best-effort */ }
   try {
+    // #6630: the session's test-route file. A new session starts routing on with an empty declared-words
+    // cache; an existing file (resume, compact) keeps routing, reason and declaredWords, so an off stays
+    // off, and gets the current plugin folder and build. Spawn-free; the env is the context's.
+    const { readSession, writeSession, initialSession } = require('./test-route-session');
+    const fresh = initialSession(env);
+    const patch = readSession(sessionId, env) ? { v: fresh.v, pluginRoot: fresh.pluginRoot, build: fresh.build } : fresh;
+    writeSession(sessionId, env, patch);
+  } catch { /* best-effort */ }
+  try {
     // reconcile() resolves the shared main checkout internally the same way
     // the pre-#408 direct reaper.reapWorktrees call did (mainCheckoutRoot,
     // never repoInfo().repoRoot — see `_shared/integration-branch.md`'s named

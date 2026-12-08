@@ -2701,13 +2701,46 @@ function run(ctx, deps = {}) {
       + `If this project requires an isolated worktree, verify manually.`,
     );
   }
-  if (!notes.length) return withGuardRewrite(ctx, out);
+  if (!notes.length) return withRouting(ctx, out, deps);
 
   const json = { ...(out.json || {}) };
   json.systemMessage = json.systemMessage ? [json.systemMessage, ...notes].join(' ') : notes.join(' ');
   // exit stays 0 on every path, deny included — the deny signal is the stdout
   // JSON's permissionDecision, never the exit code (see this file's header).
-  return withGuardRewrite(ctx, { ...out, exit: 0, json });
+  return withRouting(ctx, { ...out, exit: 0, json }, deps);
+}
+
+// #6630: a typed, declared test command is routed to `ct-test-run -- <command>`; a shape the hook
+// cannot route is denied. A deny from any gate above wins (an outcome holding hookSpecificOutput is
+// returned untouched). test-route.js is required lazily inside the try, so a load or run fault costs
+// only routing, falling back to the guard normalizer. The routed command still goes through the
+// guard normalizer, so the call carries one combined updatedInput and never a permissionDecision.
+function withRouting(ctx, out, deps) {
+  const existing = out.json && out.json.hookSpecificOutput;
+  // A decision, or an input rewrite another gate already made, stands alone; an output carrying only
+  // context (the read gate's hint, #6729) still routes and takes the guard rewrite beside it.
+  if (existing && (existing.permissionDecision || existing.updatedInput)) return out;
+  const input = ctx && ctx.input;
+  if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input !== 'object') return withGuardRewrite(ctx, out);
+  let result = null;
+  try {
+    const testRoute = (deps && deps.testRoute) || {};
+    const routeBash = testRoute.routeBash || require('./test-route').routeBash;
+    result = routeBash(ctx, testRoute.decide ? { decide: testRoute.decide } : {});
+  } catch { result = null; }
+  if (!result) return withGuardRewrite(ctx, out);
+  if (result.action === 'refuse' && typeof result.message === 'string') {
+    const deny = denyResult(result.message);
+    return { ...out, exit: 0, json: { ...(out.json || {}), ...deny.json } };
+  }
+  if (result.action === 'route' && typeof result.command === 'string') {
+    const routedInput = { ...input, tool_input: { ...input.tool_input, command: result.command } };
+    const guarded = withGuardRewrite({ ...ctx, input: routedInput }, out);
+    if (guarded !== out) return guarded;
+    const hookSpecificOutput = { ...existing, hookEventName: 'PreToolUse', updatedInput: routedInput.tool_input };
+    return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput } };
+  }
+  return withGuardRewrite(ctx, out);
 }
 
 // #4028: an outcome with no decision in its hookSpecificOutput (no deny, no other decision)

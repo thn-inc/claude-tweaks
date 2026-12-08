@@ -241,8 +241,18 @@ test('every GATE_COVERAGE.bashRedirections entry reaches the pre-tool-use full h
     assert.strictEqual(runsFull('post-tool-use', `cmd ${op} a.txt`), false,
       `${op}: post-tool-use never consumes fileWriteTargets, so widening its prefilter for this op would be pure cost`);
   }
+  // #6630: a call starts no test only on a declared-words cache hit, so the skip path runs in a checkout whose
+  // session cache holds it.
+  const tmp = scratchDir('ct-gate-coverage-cache-', { realpath: true });
+  const root = path.join(tmp, 'repo');
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+  const env = { TMPDIR: tmp, TEMP: tmp };
+  const { sessionFilePath } = require('../plugin/bin/lib/hooks/test-route');
+  const decl = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.writeFileSync(sessionFilePath('s1', env), JSON.stringify({ declaredWords: { [root]: { root, decl, mtimeMs: null, size: null, words: [] } } }));
   for (const command of ['cmd 2>&1', 'cmd > /dev/null', 'cmd 1>/dev/stdout']) {
-    assert.strictEqual(runsFull('pre-tool-use', command), false, `${command} must stay on the skip path`);
+    const input = { tool_name: 'Bash', tool_input: { command }, cwd: root, session_id: 's1' };
+    assert.strictEqual(shouldRunFull('pre-tool-use', input, { env }), false, `${command} must stay on the skip path`);
   }
 });
 

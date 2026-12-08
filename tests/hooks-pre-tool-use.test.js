@@ -18,7 +18,10 @@ const { warmCallStartsNoGit } = require('./helpers/git-trace');
 const { pinnedGit: git } = require('./helpers/pinned-git');
 const pre = require('../plugin/bin/lib/hooks/pre-tool-use');
 // A hook event's context always carries env (hooks.js builds it); a hand-built one passes it explicitly.
-const BASE_ENV = Object.freeze({ ...process.env });
+// TMPDIR/TEMP point into a scratch folder: a Bash call with a session_id leaves the test-route session
+// file (claude-tweaks-test-route-<id>.json) in envTmpdir(env), and that must not be the real tmpdir (#6630).
+const BASE_TMP = scratchDir('ct-pre-tool-use-tmp-');
+const BASE_ENV = Object.freeze({ ...process.env, TMPDIR: BASE_TMP, TEMP: BASE_TMP });
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('./helpers/strip-comments');
 
 function mkRun(worktree, sessionId) {
