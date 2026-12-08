@@ -55,7 +55,7 @@ function readTable(home, key, { now = Date.now() } = {}) {
     const row = t.rows[name];
     setOwn(rows, name, isUnknown(row, now) ? { ...row, state: 'unknown' } : row);
   }
-  return { v: 1, repositoryKey: t.repositoryKey, repository: t.repository ?? null, rows };
+  return { v: 1, repositoryKey: t.repositoryKey ?? key, repository: t.repository ?? null, rows };
 }
 
 function lookupCall(table, commands) {
@@ -86,7 +86,8 @@ function lookupCall(table, commands) {
 
 function latestActivity(row) {
   const times = [Date.parse(row.nominatedAt)];
-  if (Array.isArray(row.runs) && row.runs.length > 0) times.push(Date.parse(row.runs[row.runs.length - 1].at));
+  const last = Array.isArray(row.runs) ? row.runs.at(-1) : undefined;
+  if (isPlain(last)) times.push(Date.parse(last.at));
   const ok = times.filter(Number.isFinite);
   return ok.length === 0 ? NaN : Math.max(...ok);
 }

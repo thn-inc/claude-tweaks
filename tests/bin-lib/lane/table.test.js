@@ -184,3 +184,17 @@ test('a writer throws on a table path it cannot read (EISDIR) and leaves it alon
   assert.throws(() => T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW }), { code: 'EISDIR' });
   assert.ok(fs.statSync(tableFile(h, KEY)).isDirectory());
 });
+
+test('a measuring row whose runs hold null or a primitive neither throws nor blocks the write, and is dropped when stale', () => {
+  for (const runs of [[null], [42]]) {
+    const h = home();
+    put(h, table({ bad: row({ state: 'measuring', judgedAt: null, weight: null, nominatedAt: iso(NOW - 8 * DAY), runs }) }));
+    T.nominate(h, KEY, 'dispatch', ['new'], { now: NOW });
+    assert.deepEqual(Object.keys(JSON.parse(disk(h)).rows), ['new']);
+  }
+});
+test('readTable falls back to the key when a v:1 file lacks repositoryKey', () => {
+  const h = home();
+  put(h, '{"v":1,"rows":{}}');
+  assert.equal(T.readTable(h, KEY, { now: NOW }).repositoryKey, KEY);
+});
