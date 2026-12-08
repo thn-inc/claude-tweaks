@@ -67,6 +67,7 @@ The second command lists the files that differ since the freeze (a live example 
 | Importing the snapshot lists from `shapes.js` | The pin compares the code with itself and can never go red |
 | Editing `release-1/` or widening `REQUIRED_1`, `FIELD_TYPES_1` or `VALUE_SETS_1` to make the test pass | It erases the record of what other repositories already copied (`docs/journeys/change-an-engine-file-shape-6382.md`) |
 | Reading a frozen file with a raw `fs.readFileSync` | A CRLF checkout reads different bytes; use `readText` |
+| A new kind's own test pinning the whole kind list or its count (`BASE_KINDS + 1`, a literal of main's kinds, `EVENT_KINDS.length === 15`) | The next kind any branch adds turns that feature's test red as well (#6814's `measured-kind.test.js`), one more site beside the count pin that already exists. The count is pinned once, in `shapes.test.js`, `engine-files-doc.test.js` holds the doc to `EVENT_KINDS.length`, and `release-compat.test.js` pins the kinds no change may drop; a kind's own test asserts only that its kind is present |
 
 ## Reference
 

@@ -201,6 +201,12 @@ A `measured` event is the engine's reading of how the stand-ins did in one repos
 
 Measure units: `points`, `tokens`.
 
+Question kinds: `accept-marked`, `accept-unmarked`, `accept-no-mark`, `merge-no-grant`, `merge-guarded`, `hold`, `unknown`.
+
+Spend causes: `change-at-hold`, `after-acceptance`, `rest`.
+
+Question kinds are the keys of `questions` and `before.questions`; spend causes are the keys of `spend` and `before.spend`. A question's kind follows the held reason it was asked under: an Accept question by its mark (`accept-marked` needs no reading, `accept-unmarked` needs reading, `accept-no-mark` carries no mark), `no-merge-grant` as `merge-no-grant`, `guarded-file` and `screen-path` as `merge-guarded`, the other holds on the way to Merge (`findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run`) as `hold`, and any other reason as `unknown`. A spend cause is the decision that sent the item back: a `change` of yours at a hold (`change-at-hold`), an overrule or a take-out after an acceptance (`after-acceptance`), and everything else (`rest`).
+
 A reading is identified by the machine whose events file carried the event, together with `repo` and `reading`; for each such reading the newest `measured` event by `at` replaces every earlier one. Its `key` is a random event key and never identifies a reading.
 
 Summed fields are counts and spend, which a reader may add across machines; per-machine fields are a ratio, a median, a time or a state, shown beside the machine and never added up.
