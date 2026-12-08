@@ -12,9 +12,10 @@
 //                                              the event, the comment and its marker, the notice, the rule's text and the instructions
 //   consider, run, resume, unfinished          whether a hold is called on, the call and its fixed order, and the order resumed after a kill
 //   cutOff                                     a call a throw cut off, ended in this process as a restart would end it
-// Load order: settings.js and word.js require this module at their top, and item-state.js inside hold(), so only modules that
-// never require it are required here at the top; the rest (settings, item-state, worker, review, step-start, accept,
-// deputy-day, resume, account-pick) are required where they are used.
+// Load order: run-item.js is the one module that requires this one at load time; settings.js, word.js and holds.js read the
+// rule from deputy-rule.js instead. So every module here is required at the top. item-state.js and answers.js require this
+// module inside their functions, a cycle at call time: each is bound here as its module object and its members are read at
+// call time, never taken apart at the top, so a later top-level require of this module from either finds them whole.
 const path = require('node:path');
 const files = require('./files');
 const checkpoint = require('./checkpoint');
@@ -26,6 +27,14 @@ const pulls = require('./pulls');
 const { dayOf } = require('./stand-in');
 const workerMaterial = require('./worker-material');
 const { RULE, ALLOWED, ruleText, markerLine, markerPattern, noticeMarker } = require('./deputy-rule');
+const settings = require('./settings');
+const deputyDay = require('./deputy-day');
+const stepStart = require('./step-start');
+const accountPick = require('./account-pick');
+const workerModule = require('./worker');
+const review = require('./review');
+const resumeModule = require('./resume');
+const state = require('./item-state');
 
 // The source a quote must include a line from, by kind: the failing output, the hold's found and checked lines, the worker's card.
 const SHOWN = Object.freeze({ 'third-trip-back': 'output', 'no-ci-run': 'found', ceiling: 'card', 'no-valid-card': 'card' });
@@ -206,9 +215,8 @@ function noticeText({ repoName, handed, runs }) {
 // `worker` block; `scrub` is the item's s.scrub for the model-written fields.
 function answerEvent(where, call, commentId, text, scrub) {
   if (typeof scrub !== 'function') throw new TypeError('answerEvent needs the item\'s scrub for the model-written fields');
-  const { cutAtLine, HELD_EVENT_MAX } = require('./item-state');
   const event = {
-    kind: 'decided', ...where, decision: call.answer, by: 'deputy', hold: call.hold, rule: RULE, comment: commentId, text: cutAtLine(text, HELD_EVENT_MAX),
+    kind: 'decided', ...where, decision: call.answer, by: 'deputy', hold: call.hold, rule: RULE, comment: commentId, text: state.cutAtLine(text, state.HELD_EVENT_MAX),
   };
   if (typeof call.note === 'string') event.note = scrub(call.note);
   if (typeof call.why === 'string') event.why = scrub(call.why);
@@ -270,7 +278,7 @@ function callInput(s, cp, desc, kind) {
 // failure once and returns null).
 function noticeFor(s, issue, handed) {
   const text = noticeText({ repoName: repoOf(s), handed, runs: RULE });
-  return require('./settings').settingsNotice(s, issue, { standIn: 'deputy', text, handed, runs: RULE });
+  return settings.settingsNotice(s, issue, { standIn: 'deputy', text, handed, runs: RULE });
 }
 
 // Whether the deputy is called on this hold, checked in this order. -> { call: true, kind, allowed, shown, text, weights,
@@ -281,27 +289,26 @@ async function consider(s, cp, desc) {
   if (cp.deputyAnswered) return no('already-answered');
   if (alreadyAsked(cp, desc.reason)) return no('already-asked');
   let read = null;
-  try { read = require('./settings').readSettings(s.github, s.slug); } catch { read = null; }
+  try { read = settings.readSettings(s.github, s.slug); } catch { read = null; }
   if (!read || read.ok !== true) return no('settings-unread');
   const on = read.values.deputy;
   if (!on || on.on !== true) return no('off');
   if (on.rule !== RULE) return no('older-rule', { handed: on.rule, runs: RULE, notice: noticeFor(s, read.issue, on.rule) });
-  const day = require('./deputy-day');
   let weights = null;
-  try { weights = day.readWeights(s.dir).ok || null; } catch { weights = null; }
+  try { weights = deputyDay.readWeights(s.dir).ok || null; } catch { weights = null; }
   if (!weights) return no('no-weights');
   const [model, effort] = String(cp.models.read).split('/');
   // a model with no weight would cost 0 points, and the day's limit would never stop it: the same as no weights file
-  if (!day.weighs(model, weights)) return no('no-weights');
+  if (!deputyDay.weighs(model, weights)) return no('no-weights');
   // the hold's own repository's limit, against this machine's day across every repository (one events.jsonl)
   const limit = read.values['deputy-points'];
   try {
-    const { total } = day.pointsToday({ events: day.readEvents(s.dir), weights, today: dayOf(files.isoOf(s.ctx.now)) });
+    const { total } = deputyDay.pointsToday({ events: deputyDay.readEvents(s.dir), weights, today: dayOf(files.isoOf(s.ctx.now)) });
     if (total >= limit) return no('over-limit', { limit });
   } catch { return no('call-failed'); }
   const made = callInput(s, cp, desc, kind);
   if (made.shown[SHOWN[kind]].length === 0) return no('nothing-to-quote');
-  const picked = await require('./item-state').peekPick(s, model);
+  const picked = await state.peekPick(s, model);
   if (!picked.ok) return no('no-account');
   // they go on the call's events, which leave this machine: a failing line can name a path of it
   const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3).map((l) => s.scrub(l)) : [];
@@ -330,19 +337,19 @@ function repeated(s, call) {
 // or null when the copy, the instructions or the launch failed.
 async function launch(s, cp, c, name) {
   try {
-    require('./step-start').ensureCopy(s, cp);
+    stepStart.ensureCopy(s, cp);
     const brief = instructions();
     if (brief === null) return null;
-    const env = c.pick ? require('./account-pick').launchEnvFor(s.deps.env || process.env, c.pick) : s.deps.env;
+    const env = c.pick ? accountPick.launchEnvFor(s.deps.env || process.env, c.pick) : s.deps.env;
     const opts = {
       step: STEP, worker: s.proc.worker, input: `${brief.trimEnd()}\n\n${c.text}\n`, model: c.model.model, account: c.pick ? c.pick.account : s.account, name,
       workingCopy: s.workDir, outDir: s.outDir, settingsDir: s.settingsDir, readPaths: [], testCommand: null, signal: s.signal,
       ...(c.model.effort ? { effort: c.model.effort } : {}), ...(env ? { env } : {}), ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
     };
-    return await (s.deps.launchWorker || require('./worker').launchWorker)(opts, s.deps.workerDeps);
+    return await (s.deps.launchWorker || workerModule.launchWorker)(opts, s.deps.workerDeps);
   } catch (err) {
     // said once, so a fault of the code is seen beyond deputy.cause; the call is a failed one
-    s.say(s.scrub(`the deputy's call could not be launched: ${require('./item-state').messageOf(err)}`));
+    s.say(s.scrub(`the deputy's call could not be launched: ${state.messageOf(err)}`));
     return null;
   }
 }
@@ -354,7 +361,6 @@ async function launch(s, cp, c, name) {
 async function run(s, cp, desc) {
   const c = await consider(s, cp, desc);
   if (!c.call) return c.cause === 'already-asked' ? repeated(s, cp.deputyCall) : noAnswer(s, { outcome: 'not-called', ...c });
-  const state = require('./item-state');
   const { reason, where } = desc;
   // before the launch, as before Build's and Review's: no process an earlier one started may still write
   const swept = await s.trips.accountFor(s, checkpoint.readCheckpoint(s.itemDir), CALL);
@@ -381,7 +387,7 @@ async function run(s, cp, desc) {
     return { ended: true, result: state.interruptedEnd(s) };
   }
   const block = s.trips.tallyBlock(tally, r ? undefined : { outcome: 'died', reason: 'launch-error' });
-  const text = r && r.outcome === 'ended' ? require('./review').replyText(r.outputFile) : null;
+  const text = r && r.outcome === 'ended' ? review.replyText(r.outputFile) : null;
   let verdict = { cause: 'call-failed', reading: null };
   if (text !== null) {
     const reply = decide(parseReply(text), c.kind);
@@ -392,14 +398,14 @@ async function run(s, cp, desc) {
   if (!verdict.reply) {
     // a failed call records 0 points (its tokens are on the event's worker block); a pass the points of its call
     const failed = verdict.cause === 'call-failed';
-    const points = failed || !block ? 0 : require('./deputy-day').blockPoints(block, c.weights);
+    const points = failed || !block ? 0 : deputyDay.blockPoints(block, c.weights);
     const reading = failed ? null : readingOf(s, verdict.reading);
     const standIn = standInFor(verdict.cause);
     state.put(s, { deputyCall: { ...base, step: failed ? 'failed' : 'passed', standIn, cause: verdict.cause, points, reading }, worker: null, engine: null });
     return noAnswer(s, { outcome: failed ? 'failed' : 'passed', cause: verdict.cause, block, reading, points, failing: c.failing });
   }
   const { reply } = verdict;
-  const points = block ? require('./deputy-day').blockPoints(block, c.weights) : 0;
+  const points = block ? deputyDay.blockPoints(block, c.weights) : 0;
   const lines = commentText({ repoName: repoOf(s), number: s.number, station: where.station, title: holds.HOLDS[reason].title, answer: reply.answer, note: reply.note, why: reply.why });
   const comment = `${s.scrub(holds.quiet(lines))}\n${markerLine(repoOf(s), s.number, ask, reason)}`;
   const kept = { where: { station: where.station, step: where.step }, found: Array.isArray(desc.found) ? desc.found : [], checked: desc.checked, ...(desc.cause ? { cause: desc.cause } : {}), ...(desc.pr ? { pr: desc.pr } : {}) };
@@ -426,12 +432,11 @@ function postAnswer(s, cp) {
   let id = mine ? mine.id : null;
   if (id === null) {
     const posted = pulls.postComment(s.github, s.slug, s.number, call.text);
-    const { SetupFault } = require('./item-state');
-    if (!posted.ok) throw new SetupFault(`the deputy's answer could not be posted: ${posted.detail}`, cp.question.where);
-    if (!Number.isInteger(posted.id)) throw new SetupFault("the deputy's answer could not be posted: GitHub reported no comment id", cp.question.where);
+      if (!posted.ok) throw new state.SetupFault(`the deputy's answer could not be posted: ${posted.detail}`, cp.question.where);
+    if (!Number.isInteger(posted.id)) throw new state.SetupFault("the deputy's answer could not be posted: GitHub reported no comment id", cp.question.where);
     id = posted.id;
   }
-  require('./item-state').put(s, { question: { ...cp.question, id }, deputyCall: { ...call, step: 'commented' } });
+  state.put(s, { question: { ...cp.question, id }, deputyCall: { ...call, step: 'commented' } });
 }
 
 // The answer carried out from the checkpoint (never read back from the comment), by the moves a maintainer's answer takes, with
@@ -458,7 +463,7 @@ async function carryOn(s) {
   if (!refused) return out;
   // the intent first: the usual question about to be posted; deputyAnswered stays, the deputy has answered once
   const now = checkpoint.readCheckpoint(s.itemDir);
-  require('./item-state').put(s, {
+  state.put(s, {
     deputyCall: { ...now.deputyCall, step: 'refused', standIn: 'error', cause: 'carry-refused', reading: null },
     asking: { ask: (now.asked || 0) + 1, reason: call.hold },
   });
@@ -473,20 +478,20 @@ function askRefused(s) {
   const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
   const desc = { reason: call.hold, ...call.desc, standIn: 'error', standInText: standInText('error', { cause: 'carry-refused' }) };
   const deputy = { rule: RULE, outcome: 'refused', cause: 'carry-refused', reading: null, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [] };
-  return require('./item-state').postHold(s, desc, { deputy, worker: block, posted: true });
+  return state.postHold(s, desc, { deputy, worker: block, posted: true });
 }
 
 // A call a restart cut off: its process killed and swept as a worker's is, one `interrupted` event at deputy · call with its
 // tally's tokens, and the call failed (no tally kept: its tokens are on that event). The phase then raises the hold again, and
 // `already-asked` posts the question. A live engine's call is left to resumePrelude's own check.
 async function resumeCall(s, cp) {
-  if (require('./resume').isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive }) !== true) return null;
+  if (resumeModule.isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive }) !== true) return null;
   const held = await s.trips.accountFor(s, cp, CALL, { all: true });
   if (held) return held;
   const { tally } = cp.deputyCall;
   const block = typeof tally === 'string' ? s.trips.tallyBlock(tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
   endCall(s, cp.deputyCall, 'engine-restart', block);
-  s.say(`${require('./item-state').stepColumn(CALL)}the engine was stopped here; the call is counted as failed and the question goes to you`);
+  s.say(`${state.stepColumn(CALL)}the engine was stopped here; the call is counted as failed and the question goes to you`);
   return null;
 }
 
@@ -494,7 +499,7 @@ async function resumeCall(s, cp) {
 // `reason` and the tally's block, and the call failed, its tally dropped from the record (its tokens are on that event).
 function endCall(s, call, reason, block) {
   const { tally, ...rest } = call;
-  require('./item-state').mv(s, { deputyCall: { ...rest, step: 'failed', standIn: 'error', cause: 'call-failed', points: 0, reading: null }, worker: null, engine: null },
+  state.mv(s, { deputyCall: { ...rest, step: 'failed', standIn: 'error', cause: 'call-failed', points: 0, reading: null }, worker: null, engine: null },
     { kind: 'interrupted', ...CALL, try: 1, reason, ...(block ? { worker: block } : {}) });
 }
 
