@@ -14,7 +14,7 @@ files:
 **Persona:** the maintainer about to build the machine-wide heavy-run lane (#6852). Before any lane code is written, they must know whether a waiting PreToolUse hook stays outside a Bash call's time limit in a subagent of an interactive session and in REPL mode, whether a watcher can find each call's own shell, whether once-a-second sampling sees a build's CPU, and how often the machine has a core to spare.
 **Goal:** one `## Results` row per probe in `docs/reference/heavy-run-lane-probes.md`, each `pass` or `fail` (the room rule: its shares, or `pending` while its 20-hour window is measured elsewhere, as #6882 does for #6853), with the raw evidence beside it, so the later parts read verdicts instead of re-measuring.
 **Entry point:** a terminal on the machine, `claude` logged in, Docker running, and `tools/lane-probes/` in a checkout.
-**Success state:** seven Results rows, every `fail` row carrying its consequence in the order's words, no local path in the doc, and `git diff --name-only origin/main...HEAD -- plugin/` printing nothing.
+**Success state:** seven Results rows, every `fail` row carrying its consequence in the order's words, a `pending` row naming the record that finishes it, no local path in the doc, and `git diff --name-only origin/main...HEAD -- plugin/` printing nothing.
 
 ## Steps
 
@@ -50,7 +50,7 @@ files:
 - **URL:** `node tools/lane-probes/cpu-sampling.js [--command "<cmd>"] [--processes <n>]`
 - **Action:** run the default build of 2000 short processes, then a real build, recording each run's start and end in `synthetic-load.jsonl` while the room sampler runs.
 - **Should feel:** honest about its blind spot: the `live only` figure shows what sampling only the live processes misses (a process that starts and ends between two samples), and the judged figure recovers it through each process's finished-children CPU (`/proc` cutime/cstime on Linux, `proc_pid_rusage` on macOS).
-- **Should understand:** `times` counts only waited-for descendants, so the true miss is at least the printed one; above 20% the row is `fail` and goes back to the maintainer.
+- **Should understand:** `times` counts only waited-for descendants, so the true miss is at least the printed one; above 20% the row is `fail` and goes back to the maintainer. The readings come from `tools/lane-probes/proc-read.js`, which is also `shell-claim.js`'s process list: `/proc/<pid>/stat` on Linux, `ps` plus one `osascript` `proc_pid_rusage` call per reading on macOS.
 - **Red flags:** shortening the sample interval or reading `times` differently to turn the row `pass`.
 
 ### 5. Sample the room for a working day — `tools/lane-probes/room-samples.js`
@@ -58,7 +58,8 @@ files:
 - **Action:** leave the sampler running at least 20 hours of ordinary use, then report.
 - **Should feel:** like a plain record of the machine's day: seconds with a core idle, and for runs of 8, 41 and 150 s the share of starts at which every sample had one.
 - **Should understand:** `--exclude` drops the probes' own load plus 60 s after each; a dropped stretch or a gap over 1500 ms splits runs; `hours sampled` counts kept samples. For #6853 the 20-hour report moved to #6882: the `## room-rule` section carries an interim report labelled as not the 20-hour measurement, and the row reads `pending`.
-- **Red flags:** a report from under 20 hours, or synthetic load left in the window.
+- **Red flags:** a report from under 20 hours recorded as the row's shares, or synthetic load left in the window.
+
 ### 6. Write the results — `docs/reference/heavy-run-lane-probes.md`
 - **URL:** the doc's `## Results` table and one section per probe
 - **Action:** record date, the Claude Code version as `claude --version` printed it, platform and verdict per row; quote raw evidence with paths replaced by placeholders.
