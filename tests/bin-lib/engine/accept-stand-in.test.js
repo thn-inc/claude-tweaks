@@ -574,8 +574,27 @@ test('AC9: a kill after the decision is recorded and before the question\'s move
   const named = helds(w).filter((e) => e.notice);
   assert.strictEqual(named.length, 1);
   assert.strictEqual(named[0].notice.comment, noticesOf(w)[0].id);
-  // a third pass on a moved question reads nothing more: the notice is named once
+  // a third pass on the moved question posts nothing and names no notice again
+  const comments = w.comments.length;
+  const events = w.events().length;
+  await olderRuleRun(w);
+  assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(w.events().slice(events).filter((e) => e.notice).length, 0);
   assert.strictEqual(helds(w).filter((e) => e.notice).length, 1);
+});
+
+test('AC9: settings that throw on the resumed pass are said once, and the question is still asked with no notice', async (t) => {
+  const box = useSettings(t, { rule: 1 });
+  const { w } = await toAccept(t);
+  const k = killedAfter(w, (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path));
+  await olderRuleRun(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1);
+  box.read = () => { throw new Error('boom'); };
+  const said = [];
+  await olderRuleRun(w, { deps: { print: (l) => said.push(l) } });
+  assert.strictEqual(said.filter((l) => /notice on the settings issue could not be looked for: boom/.test(l)).length, 1);
+  assert.ok(w.cp().question, 'the question is asked');
+  assert.strictEqual(helds(w).filter((e) => e.notice).length, 0);
 });
 
 test('AC9: a failed notice post is said once and the question is still asked, with no notice on its held', async (t) => {

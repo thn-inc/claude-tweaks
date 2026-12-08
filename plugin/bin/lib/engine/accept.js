@@ -303,7 +303,10 @@ function resumedNotice(s, standIn) {
   try {
     const read = settingsModule.readSettings(s.github, s.slug);
     if (read && read.ok === true) issue = read.issue;
-  } catch { return null; }
+  } catch (e) {
+    s.say(s.scrub(`the notice on the settings issue could not be looked for: ${e && e.message ? e.message : String(e)}`));
+    return null;
+  }
   return noticeOnSettings(s, issue, standIn.handed, standIn.runs, s.standInRule || standInModule.RULE);
 }
 
