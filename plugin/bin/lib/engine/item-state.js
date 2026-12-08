@@ -204,7 +204,11 @@ function allowanceGate(s, where = IMPLEMENT) {
 
 // askPicker's answer as pickGate and peekPick both read it: -> { pick: { account, configDir } } | { none } (no account has
 // room) | { fault } (any other answer).
-const pickOf = (got) => (got.account !== undefined ? { pick: { account: got.account, configDir: got.configDir } } : got.none !== undefined ? { none: got.none } : { fault: got.fault });
+function pickOf(got) {
+  if (got.account !== undefined) return { pick: { account: got.account, configDir: got.configDir } };
+  if (got.none !== undefined) return { none: got.none };
+  return { fault: got.fault };
+}
 
 // The account a worker step runs on (#6556), asked where the allowance gate is: with no picker (no cc-router) it is that
 // gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only (`configDir` is

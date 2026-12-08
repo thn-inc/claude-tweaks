@@ -432,7 +432,7 @@ function postAnswer(s, cp) {
   let id = mine ? mine.id : null;
   if (id === null) {
     const posted = pulls.postComment(s.github, s.slug, s.number, call.text);
-      if (!posted.ok) throw new state.SetupFault(`the deputy's answer could not be posted: ${posted.detail}`, cp.question.where);
+    if (!posted.ok) throw new state.SetupFault(`the deputy's answer could not be posted: ${posted.detail}`, cp.question.where);
     if (!Number.isInteger(posted.id)) throw new state.SetupFault("the deputy's answer could not be posted: GitHub reported no comment id", cp.question.where);
     id = posted.id;
   }
