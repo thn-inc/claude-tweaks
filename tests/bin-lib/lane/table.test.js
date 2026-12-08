@@ -339,3 +339,116 @@ test('a missing or unparseable run.at is stored as now', () => {
     assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true, { at }), { now: NOW + 5 }).runs[0].at, iso(NOW + 5), String(at));
   }
 });
+
+const { spawn } = require('child_process');
+const TABLE_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/table.js');
+const TEST = '. · npm test';
+const declared = (over = {}) => ({ source: 'declared', workers: 6, wallMs: 30000, cpuMs: 90000, exitCode: 0, takesLaneItself: true, ...over });
+
+test('AC15.1: writeDeclared makes a heavy row from its first call with weight 6 and takesLaneItself', () => {
+  const r = T.writeDeclared(home(), KEY, 'dispatch', TEST, declared(), { now: NOW });
+  assert.deepEqual([r.state, r.source, r.weight, r.takesLaneItself, r.reason, r.nominatedAt, r.judgedAt, r.usualRunMs, r.costMedianMs],
+    ['heavy', 'declared', 6, true, null, null, iso(NOW), 30000, 90000]);
+  assert.deepEqual(r.runs, [{ at: iso(NOW), wallMs: 30000, cpuMs: 90000, withRoom: false, startsDocker: false, workers: 6, exitCode: 0 }]);
+});
+test('AC15.2: a later call with workers 4 sets weight 4', () => {
+  const h = home();
+  T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW });
+  const r = T.writeDeclared(h, KEY, 'dispatch', TEST, declared({ workers: 4 }), { now: NOW + 1000 });
+  assert.deepEqual([r.weight, r.judgedAt, r.runs.length], [4, iso(NOW), 2]);
+});
+test('AC15.3: source gate works the same way with the weight the gate passes', () => {
+  const r = T.writeDeclared(home(), KEY, 'dispatch', '. · npm run gate', declared({ source: 'gate', workers: 3, takesLaneItself: false }), { now: NOW });
+  assert.deepEqual([r.state, r.source, r.weight, r.takesLaneItself], ['heavy', 'gate', 3, false]);
+});
+test('AC24.1: writeDeclared turns a learned row into a heavy row of the given source, keeping its runs', () => {
+  const h = home();
+  learn(h, TEST, three(3000, 4000, true));
+  const r = T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW + DAY });
+  assert.deepEqual([r.state, r.source, r.reason, r.weight, r.runs.length, r.judgedAt], ['heavy', 'declared', null, 6, 4, iso(NOW + DAY)]);
+});
+test('AC24.2: a later writeDeclared with the other source sets that source', () => {
+  const h = home();
+  T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW });
+  assert.equal(T.writeDeclared(h, KEY, 'dispatch', TEST, declared({ source: 'gate' }), { now: NOW + 1 }).source, 'gate');
+});
+test('AC24.3: a run with a non-zero exitCode counts in usualRunMs and costMedianMs', () => {
+  const h = home();
+  T.writeDeclared(h, KEY, 'dispatch', TEST, declared({ wallMs: 1000, cpuMs: 1000 }), { now: NOW });
+  const r = T.writeDeclared(h, KEY, 'dispatch', TEST, declared({ wallMs: 9000, cpuMs: 9000, exitCode: 1 }), { now: NOW + 1 });
+  assert.deepEqual([r.usualRunMs, r.costMedianMs], [9000, 5000]);
+});
+
+test('AC26.1: every writer that changes a row replaces an unparseable table, starting from an empty one; one that changes none leaves it byte-identical', () => {
+  const h = home();
+  put(h, '{');
+  assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW }), null);
+  assert.equal(disk(h), '{');
+  put(h, '{');
+  T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW });
+  assert.deepEqual(Object.keys(JSON.parse(disk(h)).rows), [TEST]);
+});
+test('AC26.2: every writer leaves a table whose v is not 1 untouched and returns null', () => {
+  const h = home();
+  put(h, '{"v":2,"rows":{}}');
+  assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW }), null);
+  assert.equal(T.writeDeclared(h, KEY, 'dispatch', TEST, declared(), { now: NOW }), null);
+  assert.equal(disk(h), '{"v":2,"rows":{}}');
+});
+test('writeDeclared throws TypeError for workers that is not an integer of at least 1 and for a wallMs that is not a count', () => {
+  for (const workers of [0, -1, 1.5, NaN, Infinity, undefined]) {
+    assert.throws(() => T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ workers }), { now: NOW }), TypeError, String(workers));
+  }
+  for (const wallMs of [NaN, -1, Infinity]) {
+    assert.throws(() => T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ wallMs }), { now: NOW }), TypeError, String(wallMs));
+  }
+  const r = T.writeDeclared(home(), KEY, 'dispatch', TEST, declared({ cpuMs: NaN }), { now: NOW });
+  assert.equal(r.runs[0].cpuMs, null);
+});
+
+test("AC16.1: a second writer attempted between the first writer's read and its write is refused with LOCK_TIMEOUT", () => {
+  const h = home();
+  T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
+  let inner = null;
+  const read = (file, enc) => {
+    const text = fs.readFileSync(file, enc);
+    try { T.recordMeasurement(h, KEY, BUILD, run(2, 2, true), { now: NOW + 2, waitMs: 0 }); } catch (err) { inner = err; }
+    return text;
+  };
+  const first = T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW + 1, read });
+  assert.equal(inner && inner.code, 'LOCK_TIMEOUT');
+  assert.equal(first.runs.length, 1);
+  assert.equal(JSON.parse(disk(h)).rows[BUILD].runs.length, 1);
+  assert.equal(T.recordMeasurement(h, KEY, BUILD, run(2, 2, true), { now: NOW + 2 }).runs.length, 2);
+});
+
+const child = (args, script) => new Promise((resolve, reject) => {
+  const c = spawn(process.execPath, ['-e', script, ...args], { windowsHide: true, timeout: 60000, killSignal: 'SIGKILL' });
+  let out = '';
+  let err = '';
+  c.stdout.on('data', (b) => { out += b; });
+  c.stderr.on('data', (b) => { err += b; });
+  c.on('error', reject);
+  c.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error('child exit ' + code + ': ' + err))));
+});
+const WRITER = 'const T=require(process.argv[1]);const [h,k,n,t,goAt]=process.argv.slice(2);while(Date.now()<Number(goAt)){}'
+  + 'const now=Number(t);T.recordMeasurement(h,k,n,{at:new Date(now).toISOString(),wallMs:1000,cpuMs:1000,withRoom:false,startsDocker:false},{now,waitMs:30000});';
+const READER = 'const fs=require("fs");let reads=0,failures=0;'
+  + 'while(!fs.existsSync(process.argv[2])){try{JSON.parse(fs.readFileSync(process.argv[1],"utf8"));reads++;}catch(e){failures++;}}'
+  + 'process.stdout.write(JSON.stringify({reads,failures}));';
+
+test('AC16.1: 10 child processes each recording once on the same row leave exactly 10 runs; AC27.1: a reader parsing in a loop never fails', async () => {
+  const h = home();
+  T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
+  const stop = path.join(h, 'stop');
+  const reader = child([tableFile(h, KEY), stop], READER);
+  const goAt = String(Date.now() + 1500);
+  await Promise.all(Array.from({ length: 10 }, (_, i) => child([TABLE_JS, h, KEY, BUILD, String(NOW + i + 1), goAt], WRITER)));
+  fs.writeFileSync(stop, '');
+  const seen = JSON.parse(await reader);
+  const runs = JSON.parse(disk(h)).rows[BUILD].runs;
+  assert.equal(runs.length, 10);
+  assert.equal(new Set(runs.map((r) => r.at)).size, 10);
+  assert.equal(seen.failures, 0);
+  assert.ok(seen.reads > 0);
+});
