@@ -198,3 +198,35 @@ test('run counts readings that came back short of the pids asked and says so on 
   assert.match(await mk(() => new Map()), /cpu-sampling: \d+ of \d+ readings came back short/);
   assert.strictEqual(await mk((pids) => new Map(pids.map((p) => [p, { cpuMs: 1, childCpuMs: 0 }]))), '');
 });
+
+test('listProcesses on darwin calls ps with the C locale and parses its rows', () => {
+  const calls = [];
+  const execFile = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    return '  10   1   0:01.50 /bin/zsh -c x\n  11  10   1:00.00 node a b\nnot a row\n';
+  };
+  const list = listProcesses({ platform: 'darwin', execFile });
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].cmd, 'ps');
+  assert.deepStrictEqual(calls[0].args, ['-axww', '-o', 'pid=,ppid=,time=,command=']);
+  assert.strictEqual(calls[0].opts.env.LC_ALL, 'C');
+  assert.strictEqual(calls[0].opts.encoding, 'utf8');
+  assert.deepStrictEqual(list, [
+    { pid: 10, ppid: 1, cpuMs: 1500, command: '/bin/zsh -c x' },
+    { pid: 11, ppid: 10, cpuMs: 60000, command: 'node a b' },
+  ]);
+});
+
+test('run treats a throwing sample as a miss and still completes', async () => {
+  const lines = [];
+  const errs = [];
+  const code = await run(['--command', 'true'], {
+    out: (s) => lines.push(s), err: (s) => errs.push(s), intervalMs: 10,
+    listProcesses: () => { throw new Error('ps failed'); },
+  });
+  assert.strictEqual(code, 0);
+  assert.deepStrictEqual(errs, []);
+  assert.strictEqual(lines.length, 1);
+  assert.ok(lines[0].startsWith('sampled 0.0 core-s'));
+  assert.ok(lines[0].includes('live only 0.0 core-s'));
+});

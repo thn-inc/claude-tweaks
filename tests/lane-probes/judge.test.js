@@ -1,7 +1,8 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { parseLog, identicalCalls, run } = require('../../tools/lane-probes/judge');
+const { parseLog, identicalCalls, judgeLines, run } = require('../../tools/lane-probes/judge');
+const { build } = require('../../tools/lane-probes/hook-log');
 
 const A = 'toolu_A';
 const B = 'toolu_B';
@@ -53,7 +54,7 @@ test('AC5.2: interrupted SLOWMARK-C prints no', () => {
 
 test('AC5.3: FAST-B ending after SLOWMARK-A prints held up', () => {
   const r = judge(text(hookRows({ bEnd: 1796714410372 })));
-  assert.ok(r.out[1].startsWith('parallel-call-held-up: yes '));
+  assert.equal(r.out[1], "parallel-call-held-up: yes (FAST-B ended 0.5 s after SLOWMARK-A's hook)");
 });
 
 test('AC6.1: identical calls with distinct claims print yes', () => {
@@ -131,4 +132,57 @@ test('a missing --log, unknown flag or unknown question exits 2', () => {
     assert.equal(run(argv, { stdout() {}, stderr: (s) => err.push(s), readFile: () => '' }), 2);
     assert.match(err[0], /^usage:/);
   }
+});
+
+const pairAt = (gap) => [
+  { t: 1000, phase: 'start', ev: 'PreToolUse', id: 'i1', cmd: 'echo IDENTICAL' },
+  { t: 1000 + gap, phase: 'start', ev: 'PreToolUse', id: 'i2', cmd: 'echo IDENTICAL' },
+  { t: 1400, ev: 'shell-claim', callId: 'i1', shellPid: 501 },
+  { t: 1410, ev: 'shell-claim', callId: 'i2', shellPid: 502 },
+];
+
+test('identical calls 999 ms apart pair', () => {
+  assert.deepEqual(judge(text(pairAt(999))).out, ['identical-calls: 2 calls, 2 shells, each shell claimed once: yes']);
+});
+
+test('identical calls exactly 1000 ms apart do not pair', () => {
+  assert.deepEqual(judge(text(pairAt(1000))).out, ['identical-calls: unknown (no two identical calls under 1 s apart)']);
+});
+
+test('hook-log build() output round-trips through judgeLines', () => {
+  const pre = (id, cmd, timeout) => build({ hook_event_name: 'PreToolUse', tool_use_id: id, tool_input: { command: cmd, timeout } });
+  const post = (id, cmd, timeout, interrupted) => build({ hook_event_name: 'PostToolUse', tool_use_id: id, tool_input: { command: cmd, timeout }, tool_response: { duration_ms: 8016, interrupted } });
+  const cmd = 'echo SLOWMARK-C; sleep 8';
+  const lines = (interrupted) => {
+    const start = { ...pre(C, cmd, 10000), t: 1000 };
+    return [start, { ...start, t: 21000, phase: 'end' }, { ...post(C, cmd, 10000, interrupted), t: 29000 }];
+  };
+  assert.deepEqual(judgeLines(lines(false)).slice(0, 1), ['wait-outside-time-limit: yes (SLOWMARK-C: hook waited 20.0 s, command 8.0 s, time limit 10.0 s, not interrupted)']);
+  assert.deepEqual(judgeLines(lines(true)).slice(0, 1), ['wait-outside-time-limit: no (SLOWMARK-C: hook waited 20.0 s, command 8.0 s, time limit 10.0 s, interrupted)']);
+});
+
+test('parallel-call-held-up unknown branches', () => {
+  const q = (rows) => judgeLines(rows, { question: 'parallel-call-held-up' })[0];
+  const a = { t: 1, phase: 'start', ev: 'PreToolUse', id: A, cmd: 'echo SLOWMARK-A' };
+  const b = { t: 2, phase: 'start', ev: 'PreToolUse', id: B, cmd: 'echo FAST-B' };
+  assert.equal(q([a]), 'parallel-call-held-up: unknown (no FAST-B call)');
+  assert.equal(q([b]), 'parallel-call-held-up: unknown (no SLOWMARK-A call)');
+  assert.equal(q([a, b, { t: 3, phase: 'end', ev: 'PreToolUse', id: B }]), 'parallel-call-held-up: unknown (no SLOWMARK-A hook end line)');
+  assert.equal(q([a, b, { t: 3, phase: 'end', ev: 'PreToolUse', id: A }]), 'parallel-call-held-up: unknown (no FAST-B hook end line)');
+});
+
+test('wait-outside-time-limit unknown branches', () => {
+  const q = (rows) => judgeLines(rows, { question: 'wait-outside-time-limit' })[0];
+  const start = { t: 1, phase: 'start', ev: 'PreToolUse', id: C, cmd: 'echo SLOWMARK-C', timeout: 10000 };
+  const post = { t: 9, phase: 'start', ev: 'PostToolUse', id: C, cmd: 'echo SLOWMARK-C', timeout: 10000, duration: 5 };
+  assert.equal(q([]), 'wait-outside-time-limit: unknown (no SLOWMARK-C call)');
+  assert.equal(q([start, { ...post, duration: undefined }]), 'wait-outside-time-limit: unknown (SLOWMARK-C: no duration field)');
+  assert.equal(q([start, post]), 'wait-outside-time-limit: unknown (SLOWMARK-C: no PreToolUse end line)');
+});
+
+test('skipped unparseable lines are counted on stderr and verdicts are unchanged', () => {
+  const r = judge(text(hookRows(), '{"t":17967\nnot json\n[1]\n'));
+  assert.deepEqual(r.out, [LINE1, LINE2]);
+  assert.deepEqual(r.err, ['judge: skipped 3 unparseable line(s)']);
+  assert.deepEqual(judge(text(hookRows())).err, []);
 });

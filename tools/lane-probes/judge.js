@@ -25,7 +25,8 @@ const realDeps = {
   readFile: (p) => fs.readFileSync(p, 'utf8'),
 };
 
-function parseLog(text) {
+// stats.skipped, when given, counts the lines dropped as unparseable.
+function parseLog(text, stats) {
   const out = [];
   for (const raw of String(text).split('\n')) {
     const s = raw.trim();
@@ -33,7 +34,8 @@ function parseLog(text) {
     try {
       const v = JSON.parse(s);
       if (v && typeof v === 'object' && !Array.isArray(v)) out.push(v);
-    } catch (_) { /* truncated or foreign line */ }
+      else if (stats) stats.skipped++;
+    } catch (_) { if (stats) stats.skipped++; /* truncated or foreign line */ }
   }
   return out;
 }
@@ -129,7 +131,10 @@ function run(argv, deps = {}) {
   if (!opts.log || (opts.question !== undefined && !QUESTIONS.includes(opts.question))) { d.stderr(USAGE); return 2; }
   let text;
   try { text = d.readFile(opts.log); } catch (e) { d.stderr(`judge: cannot read ${opts.log}: ${e.code || e.message}`); return 1; }
-  for (const line of judgeLines(parseLog(text), { question: opts.question })) d.stdout(line);
+  const stats = { skipped: 0 };
+  const lines = parseLog(text, stats);
+  if (stats.skipped > 0) d.stderr(`judge: skipped ${stats.skipped} unparseable line(s)`);
+  for (const line of judgeLines(lines, { question: opts.question })) d.stdout(line);
   return 0;
 }
 
