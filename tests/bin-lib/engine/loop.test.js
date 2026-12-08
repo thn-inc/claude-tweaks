@@ -3718,9 +3718,11 @@ test('AC17.1 (engine run): a switched-on repository gets one measured line from 
 test('Reading B (engine run): a throwing measure stops nothing', async (t) => {
   const w = loopWorld(t, { granted: false });
   measureSeed(w);
-  const c = loopCli(w, { measuredEventsOf: () => { throw new TypeError('boom'); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  let reads = 0;
+  const c = loopCli(w, { measuredEventsOf: () => { reads += 1; throw new TypeError('boom'); }, onSleep: (_c, n) => { if (n > 1) return 'stop'; w.tick(11 * 60000); return null; } });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(c.state.slept.length, 2);
+  assert.strictEqual(reads, 2, 'read at both cycles, the same line printed once');
   assert.strictEqual(c.out.filter((l) => l === 'the stand-ins measure could not be worked out: boom\n').length, 1, textOf(c.out));
   assert.strictEqual(w.events().filter((e) => e.kind === 'measured').length, 0);
 });

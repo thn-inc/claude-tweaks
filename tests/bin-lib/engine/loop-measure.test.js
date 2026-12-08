@@ -138,6 +138,9 @@ test('a failing read prints one scrubbed line, once, and the next try is the nex
   assert.deepStrictEqual(h.pass(), { worked: true, appended: 0 });
   assert.strictEqual(h.said.length, 1);
   assert.ok(h.said[0].startsWith('the stand-ins measure could not be worked out: ') && h.said[0].includes('~/x') && !h.said[0].includes(home), h.said[0]);
+  h.t += 10 * MIN;
+  assert.deepStrictEqual(h.pass(), { worked: true, appended: 0 });
+  assert.strictEqual(h.reads, 2, 'tried again at the next 10-minute check');
 });
 
 test('an append failure prints one line, appends nothing and stores nothing', () => {
