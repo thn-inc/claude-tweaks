@@ -1,0 +1,160 @@
+# Heavy-run lane probes
+
+Local paths are replaced with placeholders; nothing else in the quoted output is edited.
+
+**Result: four of the six measured probes pass and two fail — `subagent-interactive`, `repl-mode`, `identical-calls` and `bang-command` pass; `short-process-build` and `linux` fail.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. Once-a-second sampling of a call's processes misses most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout), so `short-process-build` goes back to the maintainer; the Linux run fails on the same sampling miss (97.6%), while its `/proc` reader itself worked (the shell-claim self-test passed, and a single long process was sampled within 16.5%). The `room-rule` row is pending until the sampling window ends.
+
+- **Date measured:** 2026-12-08
+- **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)`
+- **Host:** macOS (Darwin 27.2.0), 12 cores; Linux runs in the `node:20` image under Docker (server 29.10.1) on the same Mac
+- **Surface:** interactive `claude` sessions driven through a pty, top-level and Task-dispatched subagent, with and without Code Mode (REPL mode), for record #6853
+
+## Already probed
+
+Earlier probes, quoted here and not re-measured:
+
+- 2026-12-07, headless main session; 2026-12-08, subagent of a headless session: a PreToolUse hook's waiting time is not taken from the Bash call's time limit (a hook that waited 20 s before an 8 s command under a 10 s limit returned normally); a waiting hook does not hold up a parallel call in the same session; PostToolUse carries `duration_ms` and the same `tool_use_id` as the PreToolUse before it; a subagent's hooks carry its agent id.
+- 2026-12-07: each Bash call is its own shell process, a child of the session's own `claude` process, and its command line holds the call's text (`/bin/zsh -c source <shell snapshot> ... && eval '<the call's text>' < /dev/null && pwd -P >| <cwd file>`).
+
+## Setup
+
+`<scratchpad>` stands for the session scratch directory, `<worktree>` for this checkout, `~` for the home directory, `<config dir>` for the account's Claude Code config directory and `<session>` for a session id.
+
+A python3 `pty.fork()` driver (scratch, uncommitted) follows `docs/hooks.md`'s "Measured: hook holds and socket reach" recipe: in `<scratchpad>/proj` it starts `claude --permission-mode bypassPermissions --settings <scratchpad>/<settings file>` with the environment `HOME PATH TERM USER LOGNAME CLAUDE_CONFIG_DIR=<config dir> LANE_PROBE_LOG=<log> CLAUDE_PID=<the pid it forked>` (plus `LANE_PROBE_CLAIM=1` for identical calls), sets a 160x50 window, answers the folder trust dialog (Down, Enter), types the prompt, reads the screen until the reply holds `ZZEND` or a time limit passes, sends `/exit`, waits up to 30 s and kills only the pid it forked if still alive (no run needed it), and keeps the pty text. `CLAUDE_CONFIG_DIR`, `USER` and `LOGNAME` are needed: without them the session showed `Not logged in · Please run /login`. `CLAUDE_PID` as set by the driver equals the value Claude Code itself exports to hooks (the hook's `printenv` shows `CLAUDE_PID=` the driver's pid).
+
+The account's own settings set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, so each scratch settings file sets that variable in its `env` block: `"0"` for the Bash sessions, `"1"` for the REPL-mode sessions. The hook registration, `<hook>` being `{"type":"command","command":"node \"<worktree>/tools/lane-probes/hook-log.js\""}`:
+
+```json
+{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"0"},
+ "hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[<hook>]}],"PostToolUse":[{"matcher":"Bash","hooks":[<hook>]}]}}
+```
+
+The REPL-mode file has `"1"` and adds a second PreToolUse hook, `printenv > <scratchpad>/hookenv-$$.txt`. Matcher `Bash` fired for REPL-mode shell calls, so the `*` variant was not needed. The user-level plugins installed on the machine loaded as usual.
+
+## Results
+
+| Probe | Date measured | Claude Code version | Platform | Verdict |
+|---|---|---|---|---|
+| subagent-interactive | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
+| repl-mode | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
+| identical-calls | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
+| short-process-build | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | fail |
+| bang-command | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pass |
+| linux | 2026-12-08 | 2.1.325 (Claude Code) | Linux (`node:20` under Docker on macOS) | fail |
+| room-rule | 2026-12-08 | 2.1.325 (Claude Code) | macOS (Darwin 27.2.0) | pending — sampling until 2026-12-09 04:32 UTC |
+
+## subagent-interactive
+
+Pass. The main agent of an interactive Bash session dispatched one general-purpose subagent, which made `echo SLOWMARK-A; date +%s` and `echo FAST-B; date +%s` as parallel Bash calls, then `echo SLOWMARK-C; sleep 8; date +%s` with `timeout` 10000. Every hook line carries `"agent":"a732179ba4b477551","agentType":"general-purpose"`.
+
+- wait outside the time limit: yes
+- parallel call not held up: yes
+- hook lines carry a non-null `agent`: yes
+
+`node tools/lane-probes/judge.js --log <scratchpad>/sub.log`:
+
+```text
+wait-outside-time-limit: yes (SLOWMARK-C: hook waited 20.0 s, command 8.0 s, time limit 10.0 s, not interrupted)
+parallel-call-held-up: no (FAST-B ended 19.5 s before SLOWMARK-A's hook)
+```
+
+SLOWMARK-C's lines from the log:
+
+```text
+{"t":1796726264941,"phase":"start","ev":"PreToolUse","id":"toolu_01EtAxxRdxAJLJsSYvCwiQ46","cmd":"echo SLOWMARK-C; sleep 8; date +%s","agent":"a732179ba4b477551","ppid":34143,"timeout":10000,"agentType":"general-purpose"}
+{"t":1796726284943,"phase":"end","ev":"PreToolUse",...}
+{"t":1796726293004,"phase":"start","ev":"PostToolUse",...,"duration":8021,"interrupted":false}
+```
+
+## repl-mode
+
+Pass. Launched with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`; the session listed its tools as REPL and Poll (pty: `MytoolsareREPLandPoll.Everythingelse,suchasshellcommands,fileeditsandsub-agents,runsasJavaScriptinsideREPL.`). One REPL script ran `await Promise.all([$\`echo SLOWMARK-A; date +%s\`, $\`echo FAST-B; date +%s\`])`, then `await $("echo SLOWMARK-C; sleep 8; date +%s", 10000)`, then a script printing the ancestor chain. The Bash-matched hooks fired for each shell call.
+
+- wait outside the time limit: yes
+- parallel call not held up: yes
+- shell is a direct child of the `CLAUDE_PID` process with the call's text in its command line: yes
+
+```text
+wait-outside-time-limit: yes (SLOWMARK-C: hook waited 20.0 s, command 8.0 s, time limit 10.0 s, not interrupted)
+parallel-call-held-up: no (FAST-B ended 20.0 s before SLOWMARK-A's hook)
+```
+
+Ancestor chain of the call `sh <scratchpad>/chain.sh` (`ps -o pid=,ppid=,command= -p <pid>` per step, as the session reported it, up to the `claude` process; `CLAUDE_PID=30562`):
+
+```text
+84668 84660 sh <scratchpad>/chain.sh
+84660 30562 /opt/homebrew/bin/zsh -c source …shell-snapshots/snapshot-zsh-1796726332935-s58rqz.sh … eval 'sh <scratchpad>/chain.sh' …
+30562 30509 claude --permission-mode bypassPermissions --settings <scratchpad>/settings-repl.json
+```
+
+What tells a REPL-mode session apart: no hook payload field or env variable states the mode outright. Two signals were seen: the hook's environment holds `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` (but that is the request, and a session can fall back to the ordinary tools — one launch printed `Code Mode (experimental) isn't available … Starting with the ordinary tools`), and the payload's `tool_use_id` starts `repl_` (for example `repl_5310c97f-d9b1-4d28-8009-6800a60fdfd1`) where a Bash session's starts `toolu_`; hooks fire under matcher `Bash` in both.
+
+## identical-calls
+
+Pass. In a subagent of the interactive session with `LANE_PROBE_CLAIM=1`, two parallel Bash calls of `sleep 3; echo IDENTICAL`, five runs with one log each, each judged:
+
+```text
+run 1: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+run 2: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+run 3: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+run 4: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+run 5: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+REPL mode: identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+```
+
+In the subagent runs the two PreToolUse hooks started about 0.55 s apart (run 1: `1796726423870` and `1796726424424`), not always in the same wall-clock second; in the REPL-mode run they started 1 ms apart (`1796726548089`, `1796726548090`), so that run is the strict same-second case.
+
+Run 1: both hooks' `ppid` is `14347`, which is `CLAUDE_PID` (the driver's forked `claude`); the claimed shells are `19066` and `19352`, whose parent is `14347` (the claimer only takes children of `--session`). REPL-mode run: hooks' `ppid` `70648` = `CLAUDE_PID`; shells `71027` and `71026`, parent `70648`.
+
+Method that passed: each PreToolUse spawns a detached claimer that polls every 50 ms for up to 30 s for a child of the session's `claude` process that is a shell (`sh`, `bash`, `zsh`, `dash`) whose command line contains the call's text, in pid order, and takes the first one for which it can exclusively create `shell-<pid>.claim` (open flag `wx`; `EEXIST` means another claimer has it). Process reader per platform: macOS `ps -axww -o pid=,ppid=,time=,command=` with `LC_ALL=C`; Linux `/proc/<pid>/stat` fields 14/15 (utime/stime) and `/proc/<pid>/cmdline`.
+
+## short-process-build
+
+Fail. Consequence: goes back to the maintainer.
+
+- default build (`node tools/lane-probes/cpu-sampling.js`, folder `<worktree>`): missed 94.4% — fail
+- real build (`node tools/lane-probes/cpu-sampling.js --command "npm test"`, folder `<worktree>`): missed 81.5% — fail
+
+```text
+sampled 8.0 core-s · operating system 144.5 core-s · missed 94.4% · verdict: fail
+sampled 296.9 core-s · operating system 1607.8 core-s · missed 81.5% · verdict: fail
+```
+
+No dispatch worktree on this machine has a pnpm workspace with a `web` package (the `web` packages found are plain `next build` apps in another project's `/flow` worktrees with no workspace root), so the real build is `npm test` in this checkout. As a check that the sampler is not broken, the same script on one long busy process came within 3.0%, and on two within 5.9% (`sampled 1.3 core-s · operating system 1.4 core-s · missed 3.0% · verdict: pass`; `sampled 4.7 … 5.0 core-s · missed 5.9%`): the miss is processes that start and end between samples.
+
+Method: the sampler reads the run's descendants once a second with the per-platform reader above and sums each process's CPU growth; the operating system's figure is the shell's `times` for the run. Bias: `times` counts only waited-for descendants, so the true CPU is at least the operating system figure and the true missed share at least the one printed.
+
+## bang-command
+
+Pass. The driver typed `! echo BANGMARK`, then asked the agent to run `echo BANGCONTROL`. The log holds only the control call:
+
+```text
+bang-command-through-hook: no
+{"t":1796726590896,"phase":"start","ev":"PreToolUse","id":"toolu_016jWKzJvgpWCQztvHooVDJv","cmd":"echo BANGCONTROL","agent":null,"ppid":76673}
+```
+
+Transcript lines showing BANGMARK's output:
+
+```text
+! echo BANGMARK
+BANGMARK
+Theecho BANGMARKcommandranandprintedBANGMARKwithnoerrors.Whatwouldyouliketodonext?
+```
+
+## linux
+
+Fail. Consequence: switching the lane on is refused on Linux. This covers a `node:20` container under Docker on this Mac (a Linux kernel in Docker's VM), not a Linux host.
+
+- `docker run --rm -v <worktree>:/repo:ro node:20 node /repo/tools/lane-probes/cpu-sampling.js`: missed 97.6% — fail
+- `docker run --rm -v <worktree>:/repo:ro node:20 node /repo/tools/lane-probes/shell-claim.js --self-test`: `yes` — pass
+
+```text
+sampled 1.7 core-s · operating system 70.2 core-s · missed 97.6% · verdict: fail
+identical-calls: 2 calls, 2 shells, each shell claimed once: yes
+```
+
+The `/proc` reads work in the container: the same sampler on one 6 s busy process printed `sampled 5.0 core-s · operating system 6.0 core-s · missed 16.5% · verdict: pass`. The failure is the short-process miss `short-process-build` also shows on macOS, not a Linux-only reader fault.
+
+## room-rule
+
+Pending — sampling until 2026-12-09 04:32 UTC. Each probe step above logged its load interval to `~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`.
