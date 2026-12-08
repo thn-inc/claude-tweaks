@@ -92,9 +92,9 @@ test('AC2.1: 22 merged after give readings at 10 and 20', () => {
 
 test('AC2.2: items 11 and 12 count in the 20 reading and not in the 10 reading, ordered by land at', () => {
   const list = [setOn(0)];
+  const renumbered = { 11: 150, 12: 149 };
   for (let k = 1; k <= 22; k++) {
-    const number = k === 11 ? 150 : k === 12 ? 149 : 100 + k;
-    list.push(...after(number, 10 + 10 * k, { points: k === 11 || k === 12 ? 5 : 0.1 }));
+    list.push(...after(renumbered[k] ?? 100 + k, 10 + 10 * k, { points: k in renumbered ? 5 : 0.1 }));
   }
   const out = run(list);
   near(out.readings[0].spendTotal, 1);

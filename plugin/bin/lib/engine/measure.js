@@ -110,8 +110,9 @@ function recordOf(fact, { isLand, valueOf }) {
     // Merge, Stop, Accept, a Take out with no acceptance before it, and any answer by someone other than him.
     let cause = 'rest';
     if (last && last.by === 'maintainer') {
-      if (last.decision === 'change' && !acceptSeenBefore(decided, last)) cause = 'change-at-hold';
-      else if ((last.decision === 'change' || last.decision === 'take-out') && acceptSeenBefore(decided, last)) cause = 'after-acceptance';
+      const afterAcceptance = acceptSeenBefore(decided, last);
+      if (last.decision === 'change') cause = afterAcceptance ? 'after-acceptance' : 'change-at-hold';
+      else if (last.decision === 'take-out' && afterAcceptance) cause = 'after-acceptance';
     }
     workers.push({ event: e, value, cause, at: ms(e) });
   }

@@ -707,7 +707,8 @@ function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
   if (!latest) out.push(`  no reading yet: ${result.merged} of ${measureLib.READING_SIZES[0]} merged items since it was switched on`);
   const kinds = (questions, merged) => measureLib.kindsLargestFirst(questions).map((k) => [measureLib.KIND_LABEL[k], count(questions[k] / merged)]);
   for (const r of result.readings) {
-    const fin = r.final ? 'final' : r.finalOn ? `not final until ${r.finalOn}` : `not final: ${r.notAccepted} not accepted yet`;
+    let fin = 'final';
+    if (!r.final) fin = r.finalOn ? `not final until ${r.finalOn}` : `not final: ${r.notAccepted} not accepted yet`;
     out.push(cols(`  reaching you per merged item, at ${r.reading} items`, count(r.perItem), fin));
     for (const [label, v] of kinds(r.questions, r.merged)) out.push(row(`    ${label}`, v));
   }
@@ -728,9 +729,10 @@ function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
     out.push(row("  the loop's time waiting for you", `${pct(latest.waitingForYou)} · before ${pct(b.waitingForYou)} · machine-wide`));
   }
   for (const r of result.readings) {
-    const bound = r.bound === null ? `before ${value(r.before.perMerged)} · bound ${DASH}`
-      : r.overBound ? `over the bound ${value(r.bound)}: before ${value(r.before.perMerged)}`
-        : `before ${value(r.before.perMerged)} · bound ${value(r.bound)}`;
+    const before = value(r.before.perMerged);
+    let bound = `before ${before} · bound ${value(r.bound)}`;
+    if (r.bound === null) bound = `before ${before} · bound ${DASH}`;
+    else if (r.overBound) bound = `over the bound ${value(r.bound)}: before ${before}`;
     out.push(cols(`  spend per merged item, at ${r.reading} items`, value(r.perMerged), bound));
     for (const c of measureLib.CAUSES) out.push(row(`    ${measureLib.CAUSE_LABEL[c]}`, value(r.spend[c] / r.merged)));
   }

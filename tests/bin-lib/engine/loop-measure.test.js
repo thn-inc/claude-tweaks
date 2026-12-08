@@ -164,7 +164,7 @@ test('AC17.6 (Reading B): a programming fault while working out the readings doe
   const reads = h.reads;
   h.pass();
   assert.strictEqual(h.reads, reads, 'not tried again inside the 10 minutes');
-  h.t += 1 * MIN;
+  h.t += MIN;
   const ok = rig(dir);
   ok.state = h.state;
   ok.t = h.t;
