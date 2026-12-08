@@ -63,6 +63,13 @@ Two follow-ons from #6385:
 
 #6386 added a third place: a hold's question, posted as a comment on the item's own issue (`questionText` and `ask` in `plugin/bin/lib/engine/holds.js`), carries the reviewer's reading and a worker's gap line. It is the same channel as a filed defect, but `neutralize` cannot run over it as it is: the question keeps its lines and names its own issue. `quiet` there makes every `@` inert and nothing else, so a `#N`, an `owner/repo#N` or an issue URL inside a reading still links, and backlinks the issue it names. A new post that carries model text applies `neutralize`'s patterns and tests to the model's part (`fact-validated-narration`), not a list of its own.
 
+`neutralize` alone still lets a model's words render: a markdown link or image (`[text](url)`, `![x](url)`) and a raw
+HTML tag (`<img>`, `<a>`) both pass through it. #6815's review found both in the deputy's note and reason, which are
+posted in a public comment. `holds.modelText` now adds a space between `]` and `(`, and turns every `<` into
+`&lt;` (`4309f061e1`, `16f36d4497`). A new comment that carries a model's words goes through `holds.modelText` (or
+`modelWords` when it needs a fallback for text that was only references), not `neutralize` alone. Pin:
+`tests/bin-lib/engine/deputy.test.js`.
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ### A maintainer tool that runs engine steps scrubs at its own edge
