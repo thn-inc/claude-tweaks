@@ -34,6 +34,15 @@ A `grantStates` entry is null when its batch failed, a permission read null, or 
 
 Its header names its recall limits (a label reached through another local, a computed member, a wrapper other than `hasLabel(`): the scan is a floor, not a proof, so a review still reads a new label read. Making another label count means widening `GRANT_TOKEN` there, adding a planted row to its go-red self-test, and reading the label through `grantStates`'s `labels`.
 
+### Labels whose absence reads as off (set-aside, the priorities)
+
+`set-aside` and `priority:high|medium|low` count like a grant, as an admin's last change (#6816), but an issue with no counted change of them is off, not unread:
+
+- many issues: name the label in both `labels` and `unseenAsOff` of `grantStates` (the loop's `SIX` and `UNSEEN_OFF`). A full window with no counted change then keeps `{ on: false, at: null }`; a failed batch or an unreadable permission is still null.
+- one issue: `issueLabelState({ github, slug, number, label, permissions, events })` returns the state and sets `unreadable` instead of throwing, so the caller decides (admit throws `unreadableError(slug, number, login, 'set-aside label')`). Hand it the `events` already read through `pulls.issueEvents`, and `buildGrant` the same `events`, so one read serves the grant and the other label.
+
+`GRANT_TOKEN` in grant-reads covers `SET_ASIDE`, `'set-aside'` and the three priority literals, so a presence read of them fails the scan as `auto:build` does. `tests/bin-lib/engine/set-aside-label-scan.test.js` separately fails any `plugin/bin` code or `plugin/skills` prose that removes `set-aside`: only an admin takes it off.
+
 ### Guarded globs
 
 `facts.ENGINE_GUARDED` lists the engine's own files and the project card; `facts.guardedGlobs(card)` is the card's list plus those. Read the guarded list only through `guardedGlobs`.
@@ -50,6 +59,8 @@ Its header names its recall limits (a label reached through another local, a com
 | Treating a null grant state as ungranted | Drops a real grant on a transient read failure, with no line saying the state was not read |
 | Reading `card.guarded` directly | Misses the engine's own guarded globs; the scan fails it |
 | Testing a "no admin grant" case by leaving out a history | engine-world seeds an admin grant for every `auto:build` issue, so the test sees it granted |
+| Giving a test issue `set-aside` or a priority label with no history of it | engine-world seeds an admin change only for `auto:build`; with no `w.grants` or `w.events_` row the label reads as off, so the item stays in line |
+| Leaving a set-aside or priority label out of `unseenAsOff` | A full window with no counted change reads null, so a long-lived issue drops out as unread instead of standing in line or aside |
 | Running only the touched module's suites | The tree-walking scans (grant-reads, ready-gate callers) are not selected; #6812's build met two such failures (3dce39c77f) |
 
 ## Reference
