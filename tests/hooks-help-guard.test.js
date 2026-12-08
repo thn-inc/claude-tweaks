@@ -44,7 +44,7 @@ function runHook(args, { input = '', cwd = HOOK_SANDBOX, env = {} } = {}) {
 const NO_SUCH_VERB_STDERR = "claude-tweaks: unrecognized hooks.js subcommand 'no-such-verb'\n"
   + 'claude-tweaks: hooks.js usage:\n'
   + Object.values(USAGE).map((usage) => `  ${usage}\n`).join('')
-  + '  <event>  (harness hook events, JSON on stdin: session-start, session-end, pre-compact, pre-tool-use, post-tool-use, post-tool-use-failure, subagent-stop, user-prompt-submit)\n';
+  + '  <event>  (harness hook events, JSON on stdin: session-start, session-end, pre-compact, pre-tool-use, post-tool-use, post-tool-use-failure, permission-denied, subagent-stop, user-prompt-submit)\n';
 
 // A real, initialized run dir under a real git checkout — every --run-
 // accepting verb's "no side effects" claim is checked against this fixture

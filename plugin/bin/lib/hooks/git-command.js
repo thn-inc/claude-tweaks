@@ -752,9 +752,9 @@ function substituteVars(tokens, vars, singleQuoted, spanKinds) {
 // teardownTargets. It delegates to forEachShellSegment, which fileWriteTargets and
 // bash-prefilter.js's hasFileRedirection call directly. The walk
 // splits the command into shell segments, tokenizes each, and tracks `cd` to
-// keep the effective cwd in sync. `handler(t, effCwd, quoting, again)` is
+// keep the effective cwd in sync. `handler(t, effCwd, quoting, again, body)` is
 // invoked for every non-empty segment that is not a bare assignment with the cwd value in
-// effect for it (string, or null meaning UNKNOWN). A `cd` segment is visited too, under the
+// effect for it (string, or null meaning UNKNOWN; `body` true for a kept heredoc body's segment). A `cd` segment is visited too, under the
 // cwd before the cd (#4281: its redirections run there); no consumer reads `cd` as its own
 // lead word, so it yields only redirect targets. `quoting` is
 // `{ raw, typed, singleQuoted, doubleQuoted, leadQuoted, spanKinds, nestAt, pathImpl }`: the
@@ -3294,10 +3294,14 @@ function walkShellChunk(text, cwds, vars, handler, depth, plan, overflow, baseLi
     return joinCwds(pieceCwds, next, overflow);
   };
   let b = 0;
+  // A kept body's segments reach `handler` with a fifth argument, true (#6630): text that may be data
+  // or may run elsewhere (`psql <<EOF`, `ssh host bash <<'EOF'`), so a reader that denies on what it
+  // cannot prove can pass it by. Every other handler takes four arguments and never sees it.
+  const bodyHandler = (t, effCwd, quoting, again) => handler(t, effCwd, quoting, again, true);
   const runBodies = (until, bodyCwds) => {
     for (; b < bodies.length && bodies[b].at < until; b += 1) {
-      walkShellChunk(bodies[b].text, bodyCwds, new Map(vars), handler, depth + 1, true, overflow, baseLike, pathImpl);
-      if (!bodies[b].shell) walkShellChunk(bodies[b].text, bodyCwds, new Map(vars), handler, depth + 1, false, overflow, baseLike, pathImpl);
+      walkShellChunk(bodies[b].text, bodyCwds, new Map(vars), bodyHandler, depth + 1, true, overflow, baseLike, pathImpl);
+      if (!bodies[b].shell) walkShellChunk(bodies[b].text, bodyCwds, new Map(vars), bodyHandler, depth + 1, false, overflow, baseLike, pathImpl);
     }
   };
   // A piece that a case's `esac` starts holds only that compound's redirections (`esac > k`, `esac 2> k`),
