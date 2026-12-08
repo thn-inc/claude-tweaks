@@ -22,7 +22,7 @@ const sel = (over) => selectCandidates({ openRecords: [], changedPaths: [], hubP
 test('constants', () => {
   assert.equal(RECHECK_CAP, 5);
   assert.equal(HUNK_BYTE_CAP, 24000);
-  assert.deepEqual(EXCLUDED_LABELS, ['parent-issue', 'bot:in-progress', 'digest']);
+  assert.deepEqual(EXCLUDED_LABELS, ['parent-issue', 'bot:in-progress', 'digest', 'engine-settings']);
 });
 
 test('AC1.1: a record whose Key File is in the changed paths is a candidate', () => {

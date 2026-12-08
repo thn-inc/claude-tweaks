@@ -217,7 +217,7 @@ session's own `dispatch-groups.json` (session-scoped, per `_shared/session-tmp-r
 once that session ends) — instead, parse every `Fixes #{n}` line from the PR's own body (`gh pr
 view --json body`), the same durable, one-line-per-record marker `dispatch/settle-and-merge.md`'s
 merge step writes onto every group member; that is the group. Fetch each named record's live
-labels (`gh issue view --json labels`) and apply the exception if any lacks the grant. This closes
+labels (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --json labels --fresh`) and apply the exception if any lacks the grant. This closes
 the gap the `mergeCheckVerdict` exception alone leaves open: `dispatch/settle-and-merge.md`'s
 Auto-merge gate Layer 1 falls through before Layer 2's `merge-check` ever runs on a mixed-grant
 bundle, so `mergeCheckVerdict` is omitted from `console.json` entirely — a withheld grant is

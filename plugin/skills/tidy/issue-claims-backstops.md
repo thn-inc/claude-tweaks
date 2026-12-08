@@ -49,7 +49,7 @@ node -e "
 # {results} maps issueNumber -> {content, tipSha, absent, failure} — feed each
 # entry's .content (when not absent/failure) into "The lock" steps 1-2's
 # CLASSIFY_INPUT exactly as scan-procedures.md's per-blob form does, then
-# gh issue view <n> --json state -q .state for each surviving number.
+# node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue <n> --raw state for each surviving number.
 ```
 
 Falls back to `scan-procedures.md`'s per-blob `gh api` form only when no local git access to

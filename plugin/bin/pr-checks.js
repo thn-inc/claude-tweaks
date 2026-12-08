@@ -11,7 +11,7 @@
 // #6658), in the shapes gh pr view / gh run list return, so an unchanged PR is a
 // 304 that costs no rate limit.
 //
-//   node bin/pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]
+//   node bin/pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--fresh] [--help]
 //
 // --pr <n> (#3469) classifies a PR by number for display-only readers that hold
 // a PR number and no local checkout of its branch: same JSON, `localHead: null`,
@@ -19,12 +19,15 @@
 // cannot occur. Exactly one of --run / --pr is required.
 //
 // Prints one JSON line: {state, failing:[{name,url,inherited?}], pending:[name],
-// held?:[{name,url,conclusion}] (checks whose newest run was cancelled, action_required or stale; state pending), awaitingReadyRun?:[workflow file], prEventSettle?:{until} (#3468: state pending inside the 60 s window for the pull_request run to appear; until null when the PR's createdAt or the head sha's first run / committer date could not be read), headRefOid, localHead, pr, reason?, baseBranch?, baseSha?, baseReason?,
-// headRunCount?, logged? (--run only)}. headRunCount is the number of workflow runs the
+// held?:[{name,url,conclusion}] (checks whose newest run was cancelled, action_required or stale; state pending), awaitingReadyRun?:[workflow file], prEventSettle?:{until} (#3468: state pending inside the 60 s window for the pull_request run to appear; until null when the PR's createdAt or the head sha's first run / committer date could not be read), headRefOid, localHead, pr, reason?, resetAt?, baseBranch?, baseSha?, baseReason?,
+// headRunCount?, checkCounts?, source, logged? (--run only)}. resetAt is on read-refused: the refusal's reset time, or null. checkCounts is {total, finished, running} over the head's checks and runs, present on a verdict. source is {from: hub|github, commit, checkedAt}: hub only when the pull, check-runs and workflow-runs reads were all answered by the hub for headRefOid. headRunCount is the number of workflow runs the
 // head-runs read listed for headRefOid (one page of 100), present only when that read
 // succeeded -- drive.js's CI step reads it rather than listing the runs itself. state
-// is red | inherited-red | pending | stale | green | no-ci | read-failed | no-pr
-// | gh-absent.
+// is red | inherited-red | pending | stale | green | no-ci | read-failed | read-refused
+// | no-pr | gh-absent. read-refused is the machine's GitHub read budget refusing a read
+// (reason is its text, resetAt says until when); it ranks with read-failed for routing, and
+// a refused head-runs read stays red on a red verdict like any failed one.
+// --fresh (--pr only) asks the hub to check with GitHub now for the pull request read.
 //
 // A `red` read also reads the base branch tip's checks (#3258) and marks each
 // failing check `inherited` when it also fails there; every failing check
@@ -50,7 +53,7 @@
 // Under --run (#4026) the CLI writes the gate's own decisions.md line, step
 // "PR-check gate", under --section (no heading without it) -- the line
 // _shared/pr-check-gate.md routes each state to: inherited-red, pending and stale
-// one AUTO caveat (reversibility high); no-pr, gh-absent, no-ci and read-failed
+// one AUTO caveat (reversibility high); no-pr, gh-absent, no-ci, read-failed and read-refused
 // one SKIP degrade trace (n/a); green and red nothing. The envelope then gains
 // logged: true when the entry landed, false when the state logs nothing or the
 // append threw (one stderr line; exit code unchanged). --pr never writes and
@@ -63,32 +66,37 @@
 'use strict';
 
 const { execFileSync } = require('child_process');
-const { classifyRollup, failingNamesAt, applyBaseComparison, headCommittedAtArgs } = require('./lib/pr-checks/classify');
+const { classifyRollup, checkCounts, failingNamesAt, applyBaseComparison, headCommittedAtArgs } = require('./lib/pr-checks/classify');
 const { resolveIntegrationBranch, bareIntegrationName } = require('./lib/hooks/worktree-reap');
 const { resolveTarget, formatEntry, appendEntry } = require('./lib/log-decision/append');
 const { readRunStateWithParent } = require('./lib/hooks/context');
 const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
 const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification');
-const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
+const { readReadyRun, readyWaitSet, isRefusal, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
 const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
-const { conditionalGetter, REFUSED_CODE } = require('./lib/gh-cache/conditional-get');
+const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
+const { recordingGetter, answerSource, GITHUB_SOURCE } = require('./lib/pr-checks/source');
 const { readPullRest, readRollupRest, readHeadRunsRest } = require('./lib/gh-cache/pr-state');
 
-const USAGE = 'usage: pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]\n'
+const USAGE = 'usage: pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--fresh] [--help]\n'
   + '  --pr <n> classifies a PR by number with no run dir: local HEAD is not compared (the PR\'s own head stands in), localHead is null, never stale, never no-pr\n'
-  + '  prints {state, failing, pending, held?, awaitingReadyRun?, prEventSettle?, headRefOid, localHead, pr, reason?, baseBranch?, baseSha?, baseReason?, headRunCount?, logged? (--run only)};\n'
+  + '  --fresh (--pr only): the pull request read asks the hub to check with GitHub now\n'
+  + '  prints {state, failing, pending, held?, awaitingReadyRun?, prEventSettle?, headRefOid, localHead, pr, reason?, resetAt?, baseBranch?, baseSha?, baseReason?, headRunCount?, checkCounts?, source, logged? (--run only)};\n'
+  + '  source: {from: hub|github, commit, checkedAt} -- hub only when the pull, check-runs and workflow-runs reads were all answered by the hub for headRefOid;\n'
   + '  prEventSettle: {until} while a green push-only read is inside the 60 s window for the PR-event run to appear (until null: an anchor was unreadable);\n'
   + '  headRunCount: the head sha\'s workflow-run count, present only when the head-runs read succeeded;\n'
+  + '  checkCounts: {total, finished, running} over the head\'s checks and runs, present on a verdict;\n'
   + '  baseBranch: the branch compared on a red read -- the PR\'s own base, else the integration branch;\n'
-  + '  state: red | inherited-red | pending | stale | green | no-ci | read-failed | no-pr | gh-absent\n'
-  + '  --run appends the PR-check gate line to decisions.md under --section and adds logged: AUTO on inherited-red | pending | stale; SKIP on no-pr | gh-absent | no-ci | read-failed\n'
+  + '  state: red | inherited-red | pending | stale | green | no-ci | read-failed | read-refused | no-pr | gh-absent\n'
+  + '  --run appends the PR-check gate line to decisions.md under --section and adds logged: AUTO on inherited-red | pending | stale; SKIP on no-pr | gh-absent | no-ci | read-failed | read-refused\n'
   + '  exit 0 in every state; 2 malformed invocation; 3 run dir missing or not anchored\n';
 
 function parseArgs(argv) {
-  const o = { run: null, pr: null, section: null, help: false };
+  const o = { run: null, pr: null, section: null, fresh: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--fresh') o.fresh = true;
     else if (a === '--run') o.run = argv[++i] ?? null;
     else if (a === '--pr') {
       const v = argv[++i];
@@ -102,6 +110,7 @@ function parseArgs(argv) {
   }
   if (o.run !== null && o.pr !== null) return { error: '--run and --pr are mutually exclusive' };
   if (o.section !== null && o.run === null) return { error: '--section is valid only with --run' };
+  if (o.fresh && o.run !== null) return { error: '--fresh is valid only with --pr' };
   return o;
 }
 
@@ -164,7 +173,7 @@ function readBase(deps, repoRoot, prBase) {
   }
 }
 
-const DEGRADED = Object.freeze(['no-pr', 'gh-absent', 'no-ci', 'read-failed']);
+const DEGRADED = Object.freeze(['no-pr', 'gh-absent', 'no-ci', 'read-failed', 'read-refused']);
 const short = (sha) => String(sha).slice(0, 7);
 
 // The decisions.md line _shared/pr-check-gate.md routes a state to, or null (green, red).
@@ -203,10 +212,17 @@ function logGateEntry(deps, { runDir, section }, out) {
 // audit: { runDir, section } under --run, null under --pr (no write, no logged key).
 function report(deps, body, audit = null) {
   const out = { failing: [], pending: [], headRefOid: null, localHead: null, pr: null, ...body };
+  // #6729: where the answer came from; assigned before logged so logged stays last.
+  out.source = Array.isArray(deps.ghCache && deps.ghCache.records)
+    ? answerSource(deps.ghCache.records, { pr: out.pr, headRefOid: out.headRefOid })
+    : { ...GITHUB_SOURCE };
   if (audit) out.logged = logGateEntry(deps, audit, out);
   deps.stdout(`${JSON.stringify(out)}\n`);
   return 0;
 }
+
+// A refusal (isRefusal: the machine's read gate said no) is its own state, carrying the gate's text and reset time.
+const refusedBody = (pr, localHead, e) => ({ state: 'read-refused', pr, localHead, reason: errText(e), resetAt: (e && e.resetAt) ?? null });
 
 // The PR read: pulls/{n}, then the check rollup at its head (check-runs + commit
 // statuses), in gh pr view's shape. A missing or malformed head sha leaves the
@@ -227,9 +243,8 @@ function readView(deps, n, { fresh = false } = {}) {
 function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
   let view;
   try { view = readView(deps, n, { fresh }); } catch (e) {
-    // A refused read (the machine's read gate said no) carries the gate's own text as the reason, unprefixed.
-    const reason = e && e.code === REFUSED_CODE ? errText(e) : `PR read failed: ${errText(e)}`;
-    return report(deps, { state: 'read-failed', pr: n, localHead, reason }, audit);
+    if (isRefusal(e)) return report(deps, refusedBody(n, localHead, e), audit);
+    return report(deps, { state: 'read-failed', pr: n, localHead, reason: `PR read failed: ${errText(e)}` }, audit);
   }
   // The full 40-char sha: an abbreviated head_sha lists no runs (#3405).
   const headRefOid = view && view.headRefOid;
@@ -238,8 +253,10 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
   try { repoRoot = String(deps.git(['rev-parse', '--show-toplevel'])).trim(); } catch { repoRoot = deps.cwd(); }
   let headRuns;
   let runsFailure = null;
+  let runsError = null;
   let ready = null;
   let readyFailure = null;
+  let readyError = null;
   // A stale head skips the runs read: the classifier concludes nothing from it,
   // so a transient runs-read failure must not turn `stale` into `read-failed`.
   if (typeof headRefOid === 'string' && headRefOid && headRefOid === compareHead) {
@@ -247,17 +264,23 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
       headRuns = readHeadRunsRest({ getter: deps.ghCache, run: deps.gh, sha: headRefOid });
     } catch (e) {
       runsFailure = `head runs read failed: ${errText(e)}`;
+      runsError = e;
     }
     // The ready-run read (#5153) is a corroborating read like the runs read: a
     // failure of it can only demote a non-red verdict, never soften a red one.
+    // requirementFirst: local workflows with nothing to wait on skip its uncached
+    // GraphQL timeline read, which would otherwise run on every poll (#6729).
     if (!runsFailure) {
       try {
-        const r = deps.readyRun({ pr: n, sha: headRefOid, root: repoRoot });
+        const r = deps.readyRun({ pr: n, sha: headRefOid, root: repoRoot, requirementFirst: true });
         if (!r || typeof r !== 'object') readyFailure = 'ready-run read failed: no result';
-        else if (r.reason) readyFailure = `ready-run read failed: ${r.reason}`;
-        else ready = r;
+        else if (r.reason) {
+          readyFailure = `ready-run read failed: ${r.reason}`;
+          readyError = r.refusal ?? null;
+        } else ready = r;
       } catch (e) {
         readyFailure = `ready-run read failed: ${errText(e)}`;
+        readyError = e;
       }
     }
   }
@@ -292,13 +315,16 @@ function classifyPr(deps, n, localHead, audit, { fresh = false } = {}) {
   }
   // A failed runs read cannot conclude a pass-class verdict (green/pending/inherited-red): a failing run
   // absent from the rollup would be invisible. Only a verdict still red is conclusive on its own.
+  if (runsFailure && final.state !== 'red' && isRefusal(runsError)) return report(deps, refusedBody(n, localHead, runsError), audit);
   if (runsFailure && final.state !== 'red') return report(deps, { state: 'read-failed', pr: n, localHead, reason: runsFailure }, audit);
   // The head-runs count rides every envelope whose runs read succeeded, so a caller can tell
   // "no workflow run on this sha" from "the runs could not be read" without listing them again.
   const runCount = Array.isArray(headRuns) ? { headRefOid, headRunCount: headRuns.length } : {};
   // Same for the ready-run read: a green or pending verdict could hide a ready-run failure.
+  if (readyFailure && final.state !== 'red' && isRefusal(readyError)) return report(deps, { ...refusedBody(n, localHead, readyError), ...runCount }, audit);
   if (readyFailure && final.state !== 'red') return report(deps, { state: 'read-failed', pr: n, localHead, reason: readyFailure, ...runCount }, audit);
-  return report(deps, { ...final, localHead, pr: n, ...runCount }, audit);
+  const counts = checkCounts({ rollup: view && view.statusCheckRollup, headRuns });
+  return report(deps, { ...final, localHead, pr: n, ...runCount, ...(counts ? { checkCounts: counts } : {}) }, audit);
 }
 
 function run(argv, overrides = {}) {
@@ -309,14 +335,19 @@ function run(argv, overrides = {}) {
   // Built on first read (its key spawns git), so --help and a bad invocation never pay for it.
   if (!deps.ghCache) {
     let getter = null;
-    deps.ghCache = { get: (apiPath, runCall, opts) => (getter || (getter = conditionalGetter({ cwd: deps.cwd() }))).get(apiPath, runCall, opts) };
+    const lazy = () => getter || (getter = conditionalGetter({ cwd: deps.cwd() }));
+    deps.ghCache = {
+      get: (apiPath, runCall, opts) => lazy().get(apiPath, runCall, opts),
+      getDetailedSync: (apiPath, runCall, opts) => lazy().getDetailedSync(apiPath, runCall, opts),
+    };
   }
+  deps.ghCache = recordingGetter(deps.ghCache);
   const o = parseArgs(argv);
   if (o.error) { deps.stderr(`pr-checks.js: ${o.error}\n${USAGE}`); return 2; }
   if (o.help) { deps.stdout(USAGE); return 0; }
   if (o.pr !== null) {
     if (!deps.ghAvailable()) return report(deps, { state: 'gh-absent', pr: o.pr });
-    return classifyPr(deps, o.pr, null, null);
+    return classifyPr(deps, o.pr, null, null, { fresh: o.fresh === true });
   }
   if (!o.run) { deps.stderr(`pr-checks.js: exactly one of --run <run-dir> or --pr <n> is required\n${USAGE}`); return 2; }
   const target = resolveTarget({ runDir: o.run, cwd: deps.cwd(), mainRoot: deps.mainRoot });
@@ -338,6 +369,6 @@ function run(argv, overrides = {}) {
   return classifyPr(deps, n, localHead, audit, { fresh: true });
 }
 
-module.exports = { run, parseArgs };
+module.exports = { run, parseArgs, DEGRADED };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);

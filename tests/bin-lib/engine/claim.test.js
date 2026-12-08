@@ -551,19 +551,19 @@ test('a failed read is a named GithubError carrying status and failure', () => {
   assert.throws(() => gh(w).issue('a/../b', 7), claim.GithubError);
 });
 
-test('issue returns title, body, labels, state, parent, sub-issue count and blockedBy', () => {
+test('issue() returns author: the login, or null when GitHub has none; issue returns title, body, labels, state, parent, sub-issue count and blockedBy', () => {
   const w = world();
   w.issues.set(`${SLUG}#7`, {
-    number: 7, title: 'T', body: 'B', state: 'OPEN', labels: { nodes: [{ name: 'ready' }, { name: 'size:low' }] }, parent: { number: 3 },
+    number: 7, title: 'T', body: 'B', state: 'OPEN', author: { login: 'octo' }, labels: { nodes: [{ name: 'ready' }, { name: 'size:low' }] }, parent: { number: 3 },
     subIssues: { totalCount: 2 }, blockedBy: { totalCount: 1, nodes: [{ number: 9, state: 'OPEN', repository: { nameWithOwner: SLUG } }] },
   });
   assert.deepStrictEqual(gh(w).issue(SLUG, 7), {
-    number: 7, title: 'T', body: 'B', state: 'OPEN', labels: ['ready', 'size:low'], parent: 3, subIssues: 2,
+    number: 7, title: 'T', body: 'B', state: 'OPEN', author: 'octo', labels: ['ready', 'size:low'], parent: 3, subIssues: 2,
     blockedBy: { totalCount: 1, nodes: [{ number: 9, state: 'OPEN', repository: { nameWithOwner: SLUG } }] },
   });
   w.issues.set(`${SLUG}#8`, { number: 8, title: 'T', body: null, state: 'CLOSED', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
   const i = gh(w).issue(SLUG, 8);
-  assert.deepStrictEqual([i.parent, i.subIssues, i.body, i.state], [null, 0, '', 'CLOSED']);
+  assert.deepStrictEqual([i.parent, i.subIssues, i.body, i.state, i.author], [null, 0, '', 'CLOSED', null]); // no author (a deleted account) reads null
 });
 
 test('fileAtMain returns the short blob id (7 characters) and the decoded text from the contents API, using the repository\'s default branch', () => {

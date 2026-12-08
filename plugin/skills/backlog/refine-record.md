@@ -145,7 +145,7 @@ option has no analog here and is omitted:
 Overrides are ordinary free-text in the user's next message, not the `Other` field — same
 convention as `refine-lanes.md`'s own gate. An override naming **park** for a row with no
 trigger stated in that same message is incomplete — ask a follow-up for the `Trigger:` condition
-before applying that row; never write `parked` with no trigger.
+before applying that row; never write `parked` with no trigger from refine's own park choice (a person's capture is born `parked` with none, per `capture/SKILL.md`'s Owner capture paragraph).
 
 ### Step 4: Apply
 

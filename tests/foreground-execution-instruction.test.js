@@ -909,6 +909,9 @@ const BOUNDED_POLLING = [
   [/3\s+with\s+`"bound":"deadline"`\s+means\s+the\s+bound\s+is\s+exhausted/, 'exit 3 with a deadline bound means the bound is exhausted'],
   [/on\s+exit\s+2\s+call\s+it\s+once\s+more,\s+which\s+joins\s+the\s+failed\s+call's\s+window,\s+and\s+a\s+second\s+exit\s+2\s+ends\s+the\s+wait\s+unresolved/, 'a first exit 2 is retried once and a second ends the wait unresolved'],
   [/the\s+cap,\s+interval\s+and\s+logging\s+rules\s+below\s+are\s+for\s+any\s+other\s+condition/, 'the cap, interval and logging rules are for any other condition'],
+  [/To\s+wait\s+for\s+a\s+pull\s+request's\s+CI,\s+call\s+`ci\s+--pr`,\s+never\s+a\s+watch\s+command\s+or\s+a\s+sleep\s+loop/, 'a pull request CI wait is ci --pr, never a watch or a sleep loop'],
+  [/3\s+with\s+`"bound":"budget"`\s+means\s+call\s+again\s+after\s+its\s+`resetAt`/, 'exit 3 with a budget bound means call again after resetAt'],
+  [/Its\s+bound\s+is\s+its\s+window\s+\(30\s+minutes\s+for\s+`ci`/, 'the ci window is 30 minutes'],
 ];
 const missingBoundedPolling = missingFactsOf(BOUNDED_POLLING);
 

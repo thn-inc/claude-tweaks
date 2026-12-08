@@ -16,7 +16,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { matchesJobTemplate } = require('../plugin/bin/lib/verify/ci-source');
+const { matchesJobTemplate } = require('../plugin/bin/lib/ci-job-template');
 
 function timed(template, declared) {
   const start = performance.now();

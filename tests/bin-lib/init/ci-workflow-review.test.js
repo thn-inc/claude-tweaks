@@ -122,8 +122,21 @@ test('AC2.2: a ci source naming the ready_for_review workflow by basename, path 
     const r = review({ 'ci.yml': draftWf({ types: READY_TYPES }) }, [{ suite: 'tests', workflow }]);
     assert.deepEqual(checksOf(r, W), ['draft-skip-with-ci-source'], workflow);
     assert.equal(r.findings[0].remedy, 'Coexistence with the `ci` verification source');
-    assert.equal(r.findings[0].detail, 'ci source tests names this workflow; job(s) test skip drafts');
+    assert.equal(r.findings[0].detail, 'ci source tests names this workflow; job(s) test skip drafts; declare "draftPr": "mark-ready" to mark the PR ready for a CI verdict');
   }
+});
+
+test('AC8.1: a draft-skipping workflow named by a ci source reports draft-skip-with-ci-source without draftPr, and its detail names the key', () => {
+  const r = M.reviewWorkflows({ workflows: [wf('ci.yml', draftWf({ types: READY_TYPES }))], ciSources: [{ suite: 'tests', workflow: 'ci.yml' }], draftPr: null });
+  assert.deepEqual(checksOf(r, W), ['draft-skip-with-ci-source']);
+  assert.ok(r.findings[0].detail.endsWith('; declare "draftPr": "mark-ready" to mark the PR ready for a CI verdict'), r.findings[0].detail);
+});
+
+test('AC8.2: with draftPr declared draft-skip-with-ci-source is not reported', () => {
+  const r = M.reviewWorkflows({ workflows: [wf('ci.yml', draftWf({ types: READY_TYPES }))], ciSources: [{ suite: 'tests', workflow: 'ci.yml' }], draftPr: 'mark-ready' });
+  assert.deepEqual(r.findings, []);
+  const stacked = M.reviewWorkflows({ workflows: [wf('ci.yml', draftWf())], ciSources: [{ suite: 'tests', workflow: 'ci.yml' }], draftPr: 'mark-ready' });
+  assert.deepEqual(checksOf(stacked, W), ['draft-skip-no-ready-for-review']);
 });
 
 test('AC2.3: without ready_for_review plus the ci source both checks stack', () => {
@@ -143,7 +156,7 @@ test('two ci suites naming one workflow give one finding listing both', () => {
   assert.ok(r.findings[0].detail.includes('tests'), r.findings[0].detail);
   assert.ok(r.findings[0].detail.includes('e2e'), r.findings[0].detail);
   const same = review({ 'ci.yml': draftWf({ types: READY_TYPES }) }, [{ suite: 'tests', workflow: 'ci.yml' }, { suite: 'tests', workflow: 'CI' }]);
-  assert.equal(same.findings[0].detail, 'ci source tests names this workflow; job(s) test skip drafts');
+  assert.equal(same.findings[0].detail, 'ci source tests names this workflow; job(s) test skip drafts; declare "draftPr": "mark-ready" to mark the PR ready for a CI verdict');
 });
 
 // Check 2 still fires on any skipping job; the detail names the declared job so
@@ -154,11 +167,11 @@ test('check 2\'s detail names each source\'s declared job beside the skipping jo
     + '  preview:\n    if: github.event.pull_request.draft == false\n    runs-on: x\n    steps:\n      - run: p\n';
   const r = review({ 'ci.yml': text }, [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }]);
   assert.deepEqual(checksOf(r, W), ['draft-skip-with-ci-source']);
-  assert.equal(r.findings[0].detail, 'ci source tests (job test) names this workflow; job(s) preview skip drafts');
+  assert.equal(r.findings[0].detail, 'ci source tests (job test) names this workflow; job(s) preview skip drafts; declare "draftPr": "mark-ready" to mark the PR ready for a CI verdict');
   const both = review({ 'ci.yml': draftWf({ types: READY_TYPES }) }, [
     { suite: 'tests', workflow: 'ci.yml', job: 'test' }, { suite: 'e2e', workflow: 'CI', job: 'Browser' }, { suite: 'tests', workflow: 'CI', job: 'test' },
   ]);
-  assert.equal(both.findings[0].detail, 'ci source tests (job test), e2e (job Browser) names this workflow; job(s) test skip drafts');
+  assert.equal(both.findings[0].detail, 'ci source tests (job test), e2e (job Browser) names this workflow; job(s) test skip drafts; declare "draftPr": "mark-ready" to mark the PR ready for a CI verdict');
 });
 
 test('a draft skip without a pull_request trigger counts for neither check', () => {
@@ -630,16 +643,18 @@ test('AC7.1: a malformed on: yields an unparsed entry naming the file, never an 
 
 test('readCiSources: null with no verify-scope.json, [] when declared without ci, the sources when declared', () => {
   const root = scratchDir('cwr-mod-');
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: null, ciSkipped: null });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: null, ciSkipped: null, draftPr: null });
   const declPath = path.join(root, '.claude-tweaks', 'verify-scope.json');
   fs.mkdirSync(path.dirname(declPath));
   const base = { checks: { tests: 'npm test' }, rules: [{ match: '**', suites: ['tests'], static: false }] };
   fs.writeFileSync(declPath, JSON.stringify(base));
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [], ciSkipped: null });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [], ciSkipped: null, draftPr: null });
   fs.writeFileSync(declPath, JSON.stringify({ ...base, ci: { tests: { workflow: 'ci.yml', job: 'test' } } }));
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null, draftPr: null });
   fs.writeFileSync(declPath, JSON.stringify({ ...base, ci: { tests: { workflow: 'ci.yml', job: 'test' } }, ciSkipped: 'not-needed' }));
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: 'not-needed' });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: 'not-needed', draftPr: null });
+  fs.writeFileSync(declPath, JSON.stringify({ ...base, ci: { tests: { workflow: 'ci.yml', job: 'test' } }, draftPr: 'mark-ready' }));
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null, draftPr: 'mark-ready' });
 });
 
 // ci sources against the jobs a PR run shows (#6452)

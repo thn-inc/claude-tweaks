@@ -29,7 +29,7 @@ files:
 - **URL:** the printed table and its summary line
 - **Action:** Read each row: workflow file, check, detail, remedy section.
 - **Should feel:** Pointed — every row names one file, one trigger or job, and one section to read.
-- **Should understand:** The eight checks are a draft skip with no `ready_for_review` trigger, a draft skip in a workflow a declared `ci` source names (the detail names that source and its job), a `paths:` filter with no other workflow that reports on every PR head, a PR workflow re-run by pushes that lacks workflow-level `cancel-in-progress: true`, a push-all workflow gated only by step-level `if:` (#5152's runner cost); and, for each declared `ci` source, a job the workflow does not contain, a job that runs only on another job's output (a skip leaves no verdict), and a gating job that reads the PR's draft flag (#6452). `findings: 0` alone is clean.
+- **Should understand:** The eight checks are a draft skip with no `ready_for_review` trigger, a draft skip in a workflow a declared `ci` source names (the detail names that source and its job, and the `"draftPr": "mark-ready"` opt-in; not reported once the declaration carries `draftPr`, #5173), a `paths:` filter with no other workflow that reports on every PR head, a PR workflow re-run by pushes that lacks workflow-level `cancel-in-progress: true`, a push-all workflow gated only by step-level `if:` (#5152's runner cost); and, for each declared `ci` source, a job the workflow does not contain, a job that runs only on another job's output (a skip leaves no verdict), and a gating job that reads the PR's draft flag (#6452). `findings: 0` alone is clean.
 - **Red flags:** A finding with no remedy; a concurrency finding on a `types: [closed]` or `[labeled]` workflow no push ever re-runs.
 
 ### 3. Handle an unparsed workflow or a could-not-review line
@@ -48,4 +48,5 @@ files:
 
 ## Origin
 - Created during build of #5162 (a deterministic, report-only review of a project's existing PR-triggered workflows at `/claude-tweaks:init` Step 22 and in Update Mode): Steps 1-4 built in this session.
+- Step 2 updated at wrap-up of #5173: `draft-skip-with-ci-source` names the `draftPr` opt-in and is not reported once it is declared.
 - Related specs: #5153 (the merge gate's draft-skip handling and `_shared/ci-skips-drafts.md`), #5152 (the push-all runner cost check 5 generalises), #1924 (`verify-scope.json`'s `ci` source).

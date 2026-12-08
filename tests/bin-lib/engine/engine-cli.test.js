@@ -13,6 +13,7 @@ const ENGINE_JS = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engin
 const engine = require(ENGINE_JS);
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
+const { accepted } = require('./accept-fixture');
 
 const edit = (text = 'x') => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card: cardText('done') });
 const text = (out) => out.join('');
@@ -999,4 +1000,72 @@ test('AC10.1: engine once #N runs where the start try would fail', async (t) => 
   w.queue.push(edit());
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, text(c.out));
   assert.ok(w.events().some((e) => e.kind === 'planned' && e.item === 7), text(c.out));
+});
+
+// An item in its window after an acceptance (#6810): the checkpoint is what the real acceptance path wrote.
+test('AC21.1: engine once hands out an item in its window: the turn runs the window pass for it and reads its comments once', async (t) => {
+  const { w } = await accepted(t);
+  const calls0 = w.calls.length;
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0, text(c.out));
+  const reads = w.calls.slice(calls0).filter((x) => x.args.some((a) => a === 'repos/acme/widgets/issues/7/comments'));
+  assert.strictEqual(reads.length, 1, 'one comment read: the window pass');
+});
+
+test('AC21.2: the checkpoint the turn is handed is the verdict move\'s own write, and a window pass that reads no answer writes nothing', async (t) => {
+  const { w } = await accepted(t);
+  const cp = w.cp();
+  assert.strictEqual(cp.verdict, 'accept');
+  assert.strictEqual(cp.question, null);
+  assert.strictEqual(cp.reviewed, true);
+  assert.deepStrictEqual(cp.afterAccept.offers, ['change', 'take-out']);
+  assert.ok(Date.parse(cp.afterAccept.until) > w.now, 'the window is in the future');
+  assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+  assert.deepStrictEqual(w.cp(), cp);
+});
+
+test('AC21.3: an item in its window is not handed to the picker as a new candidate: no launch, no claim, the folder kept', async (t) => {
+  const { w } = await accepted(t);
+  const launches0 = w.launches.length;
+  const calls0 = w.calls.length;
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0, text(c.out));
+  assert.strictEqual(w.launches.length, launches0, 'no worker launched');
+  assert.ok(!w.calls.slice(calls0).some((x) => x.args.some((a) => /claims\/issue-7\.json/.test(String(a)))), 'no claim written');
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the folder is kept');
+  assert.ok(!c.out.some((l) => /^refused|held \(/.test(l)), text(c.out));
+});
+
+test('AC21.3: the loop\'s picker is offered no slot for an item in its window: its folder keeps it out', async (t) => {
+  const { w } = await accepted(t);
+  const offered = [];
+  let picks = 0;
+  // `may` is false, so the item folder is skipped before it is handed out and the loop reaches its picker with the folder still on disk
+  const hook = {
+    may: () => false, cooling: () => false, quiet: () => false, ended: () => {},
+    pick: (free) => { picks++; offered.push(free('acme/widgets#7'), free('acme/widgets#8')); return null; },
+    halt: () => picks >= 1,
+  };
+  const c = cli(w, { every: () => () => {} });
+  await engine.engineMain({ deps: c.deps, out: (l) => c.out.push(`${l}\n`), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true, loop: hook });
+  assert.strictEqual(picks, 1, 'the picker was reached');
+  assert.deepStrictEqual(offered, [false, true], 'the windowed item is not free to pick; an item with no folder is');
+});
+
+test('AC11.1: engine once writes no word, whether it ends at once or stays up for room', async (t) => {
+  const done = world(t);
+  done.queue.push(edit());
+  const first = cli(done);
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 0, text(first.out));
+  assert.ok(done.events().length > 0);
+  assert.deepStrictEqual(done.events().filter((e) => e.kind === 'word'), []);
+
+  const waiting = world(t);
+  waiting.allowance({ weeklyLeft: 1 });
+  waiting.queue.push(edit());
+  let minutes = 0;
+  const second = cli(waiting, { sleep: async () => { minutes++; waiting.tick(60000); if (minutes === 3) waiting.allowance(); } });
+  assert.strictEqual(await engine.run(['once', '#7'], second.deps), 0, text(second.out));
+  assert.ok(minutes >= 3, 'it stayed up across minutes');
+  assert.deepStrictEqual(waiting.events().filter((e) => e.kind === 'word'), []);
 });
