@@ -149,6 +149,7 @@ rows, per the note below the array):
   ["priority:low",      "Priority: dispatch picks last among prioritized records", "C2E0C6"],
   ["digest",            "Container: rolling digest for below-floor deferred findings (see _shared/materiality-floor.md)", "EEEEEE"],
   ["engine-settings",   "Container: the engine's settings issue — its /set lines change the engine, never a record", "EEEEEE"],
+  ["set-aside",         "Engine: an admin's hold — the engine does not take this item while it stands", "C5DEF5"],
   ["release-block",     "Release gate: releases stop while this is open — close the record or remove this label to clear", "B4006E"]
 ]
 ```
