@@ -159,3 +159,19 @@ test('lines over 1.3 KB do not shrink the 200-line window, and a long last line 
   const long = ev.appendEvent({ dir, event: { repo: null, item: null, kind: 'held', text: 'y'.repeat(400 * 1024) }, now: NOW, account: 'a1' });
   assert.strictEqual(ev.appendEvent({ dir, event: long.event, now: NOW, account: 'a1' }).written, false);
 });
+
+test('newestEvents: absent file gives [], events come oldest first, bad lines are skipped, the last 200 only', () => {
+  const dir = tmp();
+  assert.deepStrictEqual(ev.newestEvents(dir), []);
+  const rows = [];
+  for (let i = 0; i < 205; i++) rows.push(JSON.stringify({ n: i }));
+  rows.splice(100, 0, 'not json', 'null', '[1]');
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), rows.join('\n'));
+  const got = ev.newestEvents(dir);
+  assert.strictEqual(got.length, 197); // the last 200 lines hold the 3 bad ones
+  assert.strictEqual(got[0].n, 8);
+  assert.strictEqual(got[196].n, 204);
+  const small = tmp();
+  fs.writeFileSync(path.join(small, 'events.jsonl'), '{"n":1}\n{"n":2}');
+  assert.deepStrictEqual(ev.newestEvents(small), [{ n: 1 }, { n: 2 }]);
+});

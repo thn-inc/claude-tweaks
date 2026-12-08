@@ -104,6 +104,8 @@ const CALL_PERMISSIONS = Object.freeze({
   'file an issue': entry('issues', 'write'),
   'comment on an issue': entry('issues', 'write'),
   'add a label': entry('issues', 'write'),
+  'create a label': entry('issues', 'write'),
+  'edit the body of an issue': entry('issues', 'write'),
   'remove a label': entry('issues', 'write'),
   'reopen an issue': entry('issues', 'write'),
   'close an issue': entry('issues', 'write'),
@@ -457,7 +459,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
   }
 
-  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
+  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
 
   // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
   // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
@@ -522,6 +524,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       title: String(i.title || ''),
       body: String(i.body || ''),
       state: i.state,
+      author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
       labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
       parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
       subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,

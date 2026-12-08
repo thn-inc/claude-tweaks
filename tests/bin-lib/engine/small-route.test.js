@@ -40,7 +40,7 @@ test('isSmallRoute: gh label objects are read by name; a missing labels field re
   assert.strictEqual(isSmallRoute(undefined), false);
 });
 
-test('loop candidatesOf takes exactly what isSmallRoute admits, minus claimed', (t) => {
+test('loop candidatesOf takes what isSmallRoute admits once the grant is counted, minus claimed', (t) => {
   const repo = 'acme/widgets';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-small-route-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -54,15 +54,27 @@ test('loop candidatesOf takes exactly what isSmallRoute admits, minus claimed', 
     { number: 5, labels: [...FULL], parent: 9, subIssues: 0 },
     { number: 6, labels: [...FULL, 'auto:merge'], parent: null, subIssues: 0 },
     { number: 7, labels: [...FULL], parent: null, subIssues: 3 },
-    // the fake api ignores the query's label filter, so only loop.js's own filter can drop this one: it binds loop.js to isSmallRoute
+    // not granted: only the label's counted state, never a presence test, drops this one
     { number: 8, labels: ['size:low', 'ready'], parent: null, subIssues: 0 },
   ];
   const github = {
+    isEngine: () => false,
+    engineMatcher: () => () => false,
     fileAtMain: () => ({ text: card, sha7: 'aaaaaaa' }),
     api: (args, call) => {
+      if (/collaborators\/maintainer\/permission$/.test(String(args[0]))) return { stdout: JSON.stringify({ permission: 'admin', role_name: 'admin' }), failure: null, status: null };
       const query = args.find((a) => a.startsWith('query=')).slice('query='.length);
-      if (query.includes('timelineItems')) return { stdout: JSON.stringify({ data: { repository: {} } }), failure: null, status: null };
-      const nodes = issues.map((i) => ({
+      if (query.includes('timelineItems')) {
+        const repository = {};
+        for (const m of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
+          const issue = issues.find((i) => i.number === Number(m[2]));
+          const nodes = ['auto:build', 'auto:merge'].filter((l) => issue.labels.includes(l)).map((name) => ({ __typename: 'LabeledEvent', createdAt: '2026-12-01T09:00:00Z', actor: { __typename: 'User', login: 'maintainer' }, label: { name } }));
+          repository[`i${m[1]}`] = { timelineItems: { nodes, pageInfo: { hasPreviousPage: false } } };
+        }
+        return { stdout: JSON.stringify({ data: { repository } }), failure: null, status: null };
+      }
+      const want = JSON.parse((/labels:(\[[^\]]*\])/.exec(query) || [null, '[]'])[1]);
+      const nodes = issues.filter((i) => want.every((l) => i.labels.includes(l))).map((i) => ({
         number: i.number, title: `Thing ${i.number}`, labels: { nodes: i.labels.map((name) => ({ name })) },
         parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues },
       }));

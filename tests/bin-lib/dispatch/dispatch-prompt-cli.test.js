@@ -503,5 +503,56 @@ test('script entry: a call with no arguments exits 2 with the refusal on stderr 
   const res = spawnCli(CLI, [], { env: { PATH: process.env.PATH, HOME: os.homedir(), TMPDIR: os.tmpdir() } });
   assert.equal(res.code, 2);
   assert.equal(res.stdout, '');
-  assert.match(res.stderr, /--call first\|second is required/);
+  assert.match(res.stderr, /--call first\|second\|express is required/);
+});
+
+// #4735: the express call renders express-prompt.md with the same fill, exits and registry.
+test('#4735: --call express renders the express template with no placeholder left, and records it', () => {
+  const runDir = mkRun();
+  const { deps, log } = harness();
+  const out = path.join(runDir, 'p.md');
+  assert.strictEqual(run(['--call', 'express', ...base(runDir)], deps), 0);
+  const prompt = written(log, out);
+  assert.ok(prompt.startsWith(`[dispatch-prompt: ${RUN_BASE} express]\n`));
+  assert.deepStrictEqual(findUnsubstituted(prompt), []);
+  for (const tok of ['{issue}', '{minted-run-dir}', '{plugin-root}', '{context-pack}', '{policy-values}', '{ISO}']) {
+    assert.ok(!prompt.includes(tok), `express prompt still carries ${tok}`);
+  }
+  assert.ok(prompt.includes('GitHub record #4589'));
+  assert.ok(prompt.includes(`\`${runDir}\``));
+  assert.ok(!prompt.includes('DISPATCH_HEADLESS=1\nTask scope'));
+  assert.strictEqual(registryLine(log).call, 'express');
+  assert.strictEqual(registryLine(log).sha256, promptDigest(prompt));
+  assert.strictEqual(envelope(log).profile.name, 'capable');
+  assert.strictEqual(log.profileCalls[0][0], 'capable');
+});
+
+test('#4735: --call express --headless puts DISPATCH_HEADLESS=1 above Task scope', () => {
+  const runDir = mkRun();
+  const { deps, log } = harness();
+  assert.strictEqual(run(['--call', 'express', ...base(runDir, ['--headless'])], deps), 0);
+  assert.ok(written(log, path.join(runDir, 'p.md')).includes('\n\nDISPATCH_HEADLESS=1\nTask scope:'));
+});
+
+test('#4735: the express call refuses a bundle, --next-steps and --resume-verdict (exit 2, nothing written)', () => {
+  const runDir = mkRun();
+  for (const extra of [['--issues', '1,2'], ['--next-steps', 'test'], ['--resume-verdict', path.join(runDir, 'v.json')]]) {
+    const { deps, log } = harness();
+    const args = ['--call', 'express', '--run', runDir, '--issues', '4589', '--out', path.join(runDir, 'p.md')];
+    assert.strictEqual(run([...args, ...extra], deps), 2, extra.join(' '));
+    assertNothingWritten(log);
+  }
+});
+
+test('#4735: an unreadable express-prompt.md exits 1 and writes nothing; so does one that lost a placeholder', () => {
+  const runDir = mkRun();
+  const EXPRESS_PATH = path.join(__dirname, '..', '..', '..', 'plugin', 'skills', 'dispatch', 'express-prompt.md');
+  let h = harness({ readFile: (p) => { if (p === EXPRESS_PATH) throw new Error('gone'); return p === TEMPLATE ? LIVE : readText(p); } });
+  assert.strictEqual(run(['--call', 'express', ...base(runDir)], h.deps), 1);
+  assertNothingWritten(h.log);
+  const lost = readText(EXPRESS_PATH).split('{context-pack}').join('');
+  h = harness({ readFile: (p) => { if (p === EXPRESS_PATH) return lost; return p === TEMPLATE ? LIVE : readText(p); } });
+  assert.strictEqual(run(['--call', 'express', ...base(runDir)], h.deps), 1);
+  assert.match(h.log.err, /\{context-pack\}/);
+  assertNothingWritten(h.log);
 });

@@ -25,7 +25,7 @@ const isLand = (e) => e.kind === 'finished' && e.station === 'merge' && e.step =
 // and named. They would fit in validateEvent; they are kept here so the shared validator's verdict on files other
 // readers and the writer already rely on does not change.
 function readEvents(text, { process: proc } = {}) {
-  const out = { events: [], malformed: [], unknown: [], read: 0 };
+  const out = { events: [], words: 0, malformed: [], unknown: [], read: 0 };
   for (const entry of shapes.parseEventLines(text)) {
     out.read += 1;
     if (entry.error !== undefined) {
@@ -40,11 +40,13 @@ function readEvents(text, { process: proc } = {}) {
         out.malformed.push({ line: entry.line, error: 'at is not a date' });
       } else if (checked.ok && entry.event.kind === 'planned' && entry.event.mode !== 'loop' && entry.event.mode !== 'named') {
         out.malformed.push({ line: entry.line, error: `planned mode "${entry.event.mode}" is neither loop nor named` });
-      } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
+      } else if (checked.ok && entry.event.kind === 'word') {
+        out.words += 1;
+      } else if (checked.ok) out.events.push({ ...entry.event, fileLine: entry.line }); // the file line under its own key: a `line` event's own `line` array stays
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
   }
-  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.line - b.line));
+  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.fileLine - b.fileLine));
   return out;
 }
 
@@ -190,7 +192,8 @@ const countBy = (list) => {
 //  - working: a `started` event, ended by the same item's next finished, interrupted, sent-back, held or stopped;
 //  - waiting for you: a `held` event, ended by the same item's next decided or stopped;
 //  - waiting for tokens: a `waiting` event for tokens or allowance, ended by the next event that is not a `waiting`
-//    one in its scope (the item's, the repository's when it names no item, any when it names no repository).
+//    one in its scope (the item's, the repository's when it names no item, any when it names no repository); a `line`
+//    event is skipped as well, so a repository's line never ends the wait.
 function timeSplit(events, start, now) {
   const empty = { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null };
   if (start === null || now === null || now <= start) return empty;
@@ -207,7 +210,7 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && inScope(x))]);
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);
@@ -340,6 +343,16 @@ function verdictFigures(facts, verdicts, comparison) {
   return out;
 }
 
+// The decided events the maintainer did not give (the stand-in's answers), from the last 7 days up to `nowMs`, newest first.
+const STAND_IN_DAYS = 7;
+const STAND_IN_TITLES = { 'clean-accepts': 'Clean accepts' };
+function standInAnswers(events, nowMs) {
+  if (nowMs === null || nowMs === undefined) return [];
+  return events
+    .filter((e) => e.kind === 'decided' && e.by !== 'maintainer' && Date.parse(e.at) > nowMs - STAND_IN_DAYS * DAY_MS && Date.parse(e.at) <= nowMs)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
 function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, valueOf, workerEvents, totalOf }, proc, verdictOf) {
   const workers = shapes.workerSteps(proc);
   const loopEvents = loop.flatMap((f) => f.events);
@@ -405,7 +418,8 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   let answered = 0;
   let withoutChange = 0;
   for (const f of loop) {
-    const decisions = f.events.filter((e) => e.kind === 'decided');
+    // the stand-in's answer is not the maintainer's: it counts as neither an answered item nor an acceptance without a change
+    const decisions = f.events.filter((e) => e.kind === 'decided' && e.by === 'maintainer');
     const atAccept = decisions.filter((e) => e.station === 'accept');
     if (!atAccept.length) continue;
     answered += 1;
@@ -429,6 +443,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
     firstTurn,
     fixedLoad: proc.fit ? proc.fit.fixedLoad ?? null : null,
     accepted: { withoutChange, answered, waiting: loop.filter((f) => f.waitingAccept).length },
+    standIn: standInAnswers(facts.events, nowMs),
     gap: { held: loop.filter((f) => f.events.some((e) => e.kind === 'held' && e.reason === 'gap')).length, of: loop.length },
   };
 }
@@ -498,6 +513,19 @@ function credentialMeasure({ events, facts, chosenAt }) {
     else out.reachable += 1;
   }
   return out;
+}
+
+// Per repository, one row for each `line` event whose orderBy differs from the one before it; the order before a
+// repository's first line event is `grant`, so a first `grant` is no change. `events` is in time order.
+function orderChanges(events) {
+  const previous = new Map();
+  const rows = [];
+  for (const e of events) {
+    if (e.kind !== 'line') continue;
+    if (e.orderBy !== (previous.get(e.repo) || 'grant')) rows.push({ repo: e.repo, orderBy: e.orderBy, date: e.at.slice(0, 10) });
+    previous.set(e.repo, e.orderBy);
+  }
+  return rows;
 }
 
 function render({ figures: fig, readResult, unweighted = [], lanes, credential = { reachable: 0, unreachable: 0, taken: 0 } }) {
@@ -593,12 +621,30 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   }
   out.push('');
 
+  out.push('answered for you · last 7 days');
+  const answers = guards.standIn;
+  if (!answers.length) out.push('  "Clean accepts": none');
+  const titleOf = (by) => (Object.hasOwn(STAND_IN_TITLES, by) ? STAND_IN_TITLES[by] : safe(String(by), 40));
+  const groups = [...new Set(answers.map((a) => JSON.stringify([a.by, a.rule])))].map((k) => JSON.parse(k))
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : b[1] - a[1]));
+  for (const [by, rule] of groups) {
+    const mine = answers.filter((a) => a.by === by && a.rule === rule);
+    out.push(`  "${titleOf(by)}", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
+    for (const a of mine) {
+      out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  accept · answer ${a.count} of the day`);
+    }
+  }
+  out.push('');
+
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
   if (credential.taken === 0) out.push("credential waits: not measured, the loop took no item under the hub's identity");
   else out.push(`credential waits with the hub reachable: ${credential.reachable} (with the hub unreachable: ${credential.unreachable}; items the loop took under the hub's identity: ${credential.taken})`);
   out.push('');
 
+  for (const c of orderChanges(readResult.events)) {
+    out.push(`${safe(c.repo, 60)}: the line takes ${c.orderBy === 'priority' ? 'priority first' : 'the oldest grant first again'} since ${c.date}`);
+  }
   out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
   for (const m of readResult.malformed) out.push(`  line ${m.line}: ${files.collapse(m.error, 160)}`);
   for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${safe(u.kind, 60)} is not one the report knows`);
@@ -698,4 +744,4 @@ async function runReport(args, deps) {
   return 0;
 }
 
-module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

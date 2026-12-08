@@ -173,6 +173,10 @@ Then at most **two annotation lines total**:
   multiplies lines). Nothing when clean.
 - `parked {N} · not-planned {M} → /claude-tweaks:tidy owns these` — rendered from
   `.funnel.parked.length` / `.funnel.notPlanned.length`, only when either count is non-zero.
+  When any `.funnel.parked` record is a kept task (no milestone, no `**Watched paths:**` line, no
+  `Trigger:` line — `tidy/step-1-records.md`'s Shape 2 test), the line continues with
+  `kept: #{a} {title} · #{b} {title} → /claude-tweaks:specify #N to submit one`, so a person's
+  kept captures are findable by number; still the same annotation line.
 
 A decomposition parent is never `ready` and is not agent-sized work (`_shared/work-record.md`'s
 Decomposition rules); `.funnel.parents` no longer gets an annotation line here — its count and a

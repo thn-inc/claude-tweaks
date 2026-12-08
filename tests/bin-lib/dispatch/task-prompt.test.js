@@ -346,3 +346,39 @@ test('promptSize and fitsChunk count UTF-8 bytes', () => {
   assert.strictEqual(fitsChunk('a'.repeat(20000)), true);
   assert.strictEqual(fitsChunk('é'.repeat(10001)), false);
 });
+
+// #4735: the express call, rendered from express-prompt.md with task-prompt.md's Context pack.
+const EXPRESS_FILE = path.join(__dirname, '..', '..', '..', 'plugin', 'skills', 'dispatch', 'express-prompt.md');
+const expressText = readText(EXPRESS_FILE);
+const renderExpress = (o = {}, e = expressText) => renderTaskPrompt(text, { ...OPTS, call: 'express', expressText: e, ...o });
+
+test('#4735: the live express template renders with no express-prompt placeholder left', () => {
+  const out = renderExpress();
+  assert.deepStrictEqual(findUnsubstituted(out), []);
+  for (const tok of ['{issue}', '{minted-run-dir}', '{plugin-root}', '{context-pack}']) {
+    assert.ok(!out.includes(tok), `express prompt still carries ${tok}`);
+  }
+  assert.ok(out.startsWith(`[dispatch-prompt: ${RUN_ID} express]\n\n`));
+  assert.ok(out.includes('GitHub record #4589'));
+  assert.ok(out.includes('{n}` = 4589'));
+  assert.ok(out.includes('/p/root/skills/_shared/express-lane.md'));
+  assert.ok(out.includes('Selected at: 2026-11-01T18:13:14.928Z'));
+  assert.ok(out.endsWith(EFFORT));
+  assert.strictEqual(MARKER_RE.exec(out)[2], 'express');
+  assert.strictEqual(tp.profileForCall(text, 'express', expressText), 'capable');
+});
+
+test('#4735: a leftover express placeholder fails the render, never reaches the prompt', () => {
+  assert.throws(() => renderExpress({ selectedAt: undefined }), /unsubstituted.*\{ISO\}/);
+  assert.throws(() => renderExpress({}, expressText.replace('\n{context-pack}\n', '\n')), /\{context-pack\}/);
+  assert.throws(() => renderExpress({}, expressText.split('{issue}').join('N')), /\{issue\}/);
+  assert.throws(() => renderTaskPrompt(text, { ...OPTS, call: 'express' }), /express-prompt\.md text is required/);
+});
+
+test('#4735: the express call takes one issue, an optional headless line, and no step token or resume', () => {
+  assert.throws(() => renderExpress({ issues: [1, 2] }), /exactly one issue/);
+  assert.throws(() => renderExpress({ stepToken: 'test' }), /do not apply/);
+  assert.throws(() => renderExpress({ resume: VERDICT }), /do not apply/);
+  assert.ok(renderExpress({ headless: true }).includes('\n\nDISPATCH_HEADLESS=1\nTask scope:'));
+  assert.ok(!renderExpress().includes('DISPATCH_HEADLESS=1\nTask scope:'));
+});

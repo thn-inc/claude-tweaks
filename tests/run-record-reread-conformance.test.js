@@ -28,7 +28,7 @@ function assertClaimPinned(text, pre, pattern, message) {
 
 test('AC3.1: review effort step 2 names the run spec header ahead of the gh issue view block', () => {
   const start = DERIVATION.indexOf('2. **Record risk/size labels.**');
-  const ghAt = DERIVATION.indexOf('gh issue view {n} --json labels');
+  const ghAt = DERIVATION.indexOf('gh-read.js" issue {n} --json labels');
   assert.ok(start > -1 && ghAt > start, 'step 2 and its gh read must both exist, in order');
   const head = DERIVATION.slice(start, ghAt);
   const pre = PRE_CHANGE_STEP_2_HEAD;

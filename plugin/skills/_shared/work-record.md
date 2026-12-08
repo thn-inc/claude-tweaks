@@ -25,8 +25,10 @@ BACKLOG ──/specify shapes──► READY ──human grants──► AUTHORI
 ```
 
 - **backlog** — the default state: an open record carrying no stage labels. Nothing asserts it.
-- **parked** — deliberately on hold; carries the `parked` label and a trigger (milestone due
-  date or watched paths) that wakes it.
+- **parked** — deliberately on hold; carries the `parked` label. With a trigger (milestone due
+  date, watched paths, or a `Trigger:` line) it is a deferral that wakes on the trigger; with
+  none it is a kept task — a person's capture (`capture/SKILL.md`'s Owner capture paragraph)
+  waiting for them to pursue it: `/claude-tweaks:specify #N`, or `/capture`'s Brainstorm route.
 - **ready** — spec-shaped and agent-sized; eligible for the authorization gate's worklist.
 - **authorized** — carries a human-granted `auto:build` (optionally + `auto:merge`).
 - **building** — an agent holds the claim (`bot:in-progress` mirrors the claim blob).
@@ -113,6 +115,7 @@ per-member), visually distinct from the graded dimensions above — see the Colo
 | Provenance (1) | `shaped:headless` | `CFD3D7` | Marks a record shaped by `/specify`'s headless `next` unit with no human review of the resulting spec body — absent means either a human shaped it, or it predates this feature. Writer: `/specify` `next` mode only, applied in the same call as `ready` — never on an interactively-shaped record. Readers: the grant gate (`evaluateGrantGate`, #969), `/backlog attention`, and `/assess-agent-autonomy`'s `grant-check.md` Step 2 Judge (weighs this provenance toward a conservative verdict, #969). Never blocks an interactive human grant. |
 | Priority (3, optional) | `priority:high`, `priority:medium`, `priority:low` | `B60205` / `FBCA04` / `C2E0C6` | dispatch ordering |
 | Container (1) | `digest` | `EEEEEE` | marks the rolling digest issue container for below-materiality-floor deferred findings, per `_shared/materiality-floor.md` |
+| Engine hold (1) | `set-aside` | `C5DEF5` | Presence-only, read as an admin's last change (`on` until an admin takes it off): the engine's `admit` refuses the item with reason `set-aside`, so the line shows it under `setAside`; once the engine holds the item the label has no effect (#6816) |
 | Release gate (1) | `release-block` | `B4006E` | Presence-only: releases stop while any open record carries it (`_shared/release-block.md`). Set by `bin/release-block.js stamp` or a human; cleared by closing the record or removing the label |
 
 Retired names: `family:parent`, `framing:baked` (now `solution:unjustified`) — [IL-85] PERMANENT read-side support remains for adopter repos; removable only at a major version that drops pre-rename repo support.
@@ -527,7 +530,7 @@ dispatch/auto-merge/fetch/staleness/promise-register thresholds the Consumers be
 | Skill | Role against the record |
 |---|---|
 | `/code-health`, `/harness-health`, `/journey-health`, `/docs-health`, `/ci-health` | File born-`ready` records with origin + scoring + fingerprint |
-| `/capture` | Files raw backlog records (`by:capture`, Type only) |
+| `/capture` | Files raw backlog records (`by:capture`, Type only; an owner capture also `parked`) |
 | `/specify` | Shapes records to spec shape; decomposes designs into `ready` sub-issue records (plus a parent when Step 2.6 keeps one); seeds `## Cross-Spec Promises` on the parent for decompositions of 4 or more sub-issues |
 | `/backlog` | `refine` mode is the human gate — grants `auto:build`/`auto:merge` over the `ready` queue, and suggests `priority:*`/`**Related:**` (human-confirmed); its headless posture (`--source routine\|sweep`, or the deprecated `grant` alias) is the one machine-grant path — see Grant semantics above and `backlog/refine-headless.md`. `overview` mode is read-only — distribution views plus a "what to build next" recommendation. |
 | `/dispatch` | Queue consumer — selects authorized records, mints the run directory, hands off to `/flow` (which claims its own named targets at Step 2.8), settles (release / revoke / report); also files `by:dispatch`-labeled backlog records when its own headless `next` firing hits a Preflight failure with nobody present to see it (`skills/dispatch/SKILL.md`'s Preflight, "Headless self-report") |

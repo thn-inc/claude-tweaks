@@ -6,13 +6,15 @@
 //
 // Bounds. The call bound is --max-seconds (default 100, at most 150): an agents or pid
 // call ends within 150 s, a ci call within 170 s (a slow read may run 20 s past the
-// bound), both under the measured 180-second foreground ceiling
+// bound; a ci --until-deadline call has no call bound and runs in the background),
+// both under the measured 180-second foreground ceiling
 // (docs/reference/blocking-wait-probe.md), so the caller passes no Bash `timeout`. The window bound is
 // --window-seconds (default 1200, at most 3600), shared across calls: calls with
 // the same target and ids/key join one window in the session's waits file, so a
 // re-issued call cannot extend the wait past the window's deadline. A window is
 // closed `deadline` by the call that hits its deadline, and `done` by an `agents`
-// call whose every listed id was reported; the next call opens a new one, numbered
+// call whose every listed id was reported or a `ci --pr` call that ends failed, finished
+// or no-checks (budget-low leaves it open); the next call opens a new one, numbered
 // 1 + the session's earlier windows of the same target and key whose first close
 // was `deadline`. The call bound and `elapsedSeconds` are measured on
 // deps.monotonicNow(); the window's openedAt/deadline and the deadline check use
@@ -28,19 +30,27 @@
 // returns each final stop once: it appends a `delivered` record per reported id,
 // and a later call skips stops at or below that index.
 //
-// Exit codes: 0 the target changed; 3 a bound was hit (`bound` is "call" or
-// "deadline"); 2 a malformed invocation, a missing or invalid session id, a marker
+// Exit codes: 0 the target changed; 3 a bound was hit (`bound` is "call", "deadline" or
+// "budget", the last for a ci read the machine's GitHub budget refused); 2 a malformed invocation, a missing or invalid session id, a marker
 // file refused (a symlink, a non-file), or any unexpected error.
 //
 // Targets are a seam: TARGETS maps a target name to { key(opts), poll(ctx) }, and
-// poll returns { changed, state, extra } where `extra` is merged into the output.
+// poll returns { changed, state, extra[, end][, nextMs] }: `extra` is merged into the output,
+// `end: { exit, bound }` ends the call at once with that exit code and bound (bound
+// may be undefined), and `nextMs` replaces the target's POLL_MS interval before the next read.
 
 const { randomBytes } = require('crypto');
-const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE } = require('./marker');
+const { readStops, readWaits, appendWait, isFinalStop, SESSION_ID_RE, deadlineClosedWindows } = require('./marker');
+const { NO_CHECKS_SECONDS, STUCK_WINDOWS, prVerdict, nextPollMs, ciLine, headOf, stuckCount } = require('./ci-endings');
+const { REFUSED_CODE } = require('../gh-cache/conditional-get');
+const { splitRepo } = require('../gh-cache/pr-state');
 
 const DEFAULT_MAX_SECONDS = 100;
 const MAX_SECONDS_CAP = 150;
 const DEFAULT_WINDOW_SECONDS = 1200;
+// A ci window is longer: a CI run on a busy repo outlasts 20 minutes, and a window that closes
+// early only makes the agent wait twice.
+const CI_DEFAULT_WINDOW_SECONDS = 1800;
 const WINDOW_SECONDS_CAP = 3600;
 const POLL_MS = { agents: 1000, pid: 1000, ci: 30000 };
 // A ci poll starts before the nearer bound and is killed by its own timeout, so a call
@@ -50,32 +60,51 @@ const POLL_MS = { agents: 1000, pid: 1000, ci: 30000 };
 const POLL_GRACE_MS = 20000;
 
 const USAGE = `usage: wait-for.js agents --ids <a,b> | ci --pr <n> | ci --run <id> | pid --pid <n>
-         [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1200 (<=3600)] [--session <id>] [--help]
+         [--repo <owner>/<name>] [--max-seconds <n>=100 (<=150)] [--window-seconds <n>=1800 for ci, 1200 for agents and pid (<=3600)] [--until-deadline] [--session <id>] [--help]
 
 Blocks in the foreground until the target changes or a bound is hit, then prints
 one JSON line. Call it with no Bash timeout: the longest agents or pid call,
 --max-seconds 150, takes 150 s, and a ci call up to 170 s (a slow read may run 20 s
 past the bound), both under the measured 180-second foreground ceiling
-(docs/reference/blocking-wait-probe.md).
+(docs/reference/blocking-wait-probe.md). The exception is ci --until-deadline,
+below: it has no call bound and runs as a background call.
   agents --ids <a,b>   returns when a listed subagent id has a final stop (not
                        blocked, pending 0) not returned to an earlier call
   ci --pr <n>          returns when the PR's checks leave pending, classified as
-                       pr-checks.js --pr does (green, red, inherited-red, no-ci)
-  ci --run <id>        returns when the workflow run's status is completed
+                       pr-checks.js --pr does, and prints an ending and a line:
+                       failed, finished, no-checks (exit 0); deadline, stuck (exit 3,
+                       bound deadline: stuck is the third deadline on one commit, so
+                       report it and do not wait again); budget-low (exit 3, bound
+                       budget: the GitHub budget is low, so wait for resetAt). It reads
+                       every 10 s from the hub, every 60 s from GitHub
+  ci --run <id>        returns when the workflow run's status is completed (reads every 30 s)
+  --repo <owner>/<name>  ci --run only: read that repository's run, not the cwd's
   pid --pid <n>        returns when the process is gone
+  --until-deadline     ci only: no call bound; the call runs until an ending (deadline, stuck and
+                       budget-low included) and prints one line. Start it as a background Bash call.
+                       Measured safe as a background Bash call in a top-level session and in a
+                       subagent of an interactive session: it runs past 180 s and wakes the caller
+                       once when it exits (docs/reference/blocking-wait-probe.md). A dispatched agent
+                       follows the Subagent Contract's foreground rule instead
+                       (plugin/skills/_shared/subagent-dispatch-core.md) and omits the flag. A caller
+                       that cannot start a background call omits the flag and re-issues on bound "call".
+                       Not with --max-seconds.
 A verify run and a suite slot are not targets: verify.js waits on both itself.
 
 Calls with the same target and ids (or key) share one window of --window-seconds;
-a call never runs past its window's deadline (a ci read may, by at most 20 s). Session: --session, else
+a call never runs past its window's deadline (a ci read may, by at most 20 s), and
+without --until-deadline not past --max-seconds either. Session: --session, else
 CLAUDE_CODE_SESSION_ID ([A-Za-z0-9_-]).
 
 Output keys: target, state, changed, elapsedSeconds, deadlineEpoch, window,
-bound (exit 3 only: "call" or "deadline"), plus the target's own keys
+bound (exit 3 only: "call", "deadline" or "budget"), plus the target's own keys
 (agents: reported, pending, stops; ci: readFailures, and conclusion for --run;
+ci --pr also ending, line and source, and resetAt on budget-low;
 a ci read that fails after a good one counts as pending and adds to readFailures,
 a first read that fails exits 2 after opening the window, so a retry joins it; each
 ci read is killed 20 s after the nearer of the call bound and the window deadline, so
-a ci call lasts at most --max-seconds + 20 s).
+a ci call lasts at most --max-seconds + 20 s, or under --until-deadline until the
+window deadline + 20 s).
 
 Exit codes: 0 the target changed; 3 a bound was hit; 2 a malformed invocation,
 a missing or invalid session id, a refused marker file, or an unexpected error.
@@ -86,7 +115,7 @@ const POSITIVE_INT = /^[1-9]\d*$/;
 const COMMON_FLAGS = { '--max-seconds': 'maxSeconds', '--window-seconds': 'windowSeconds', '--session': 'session' };
 const TARGET_FLAGS = {
   agents: { '--ids': 'ids' },
-  ci: { '--pr': 'pr', '--run': 'run' },
+  ci: { '--pr': 'pr', '--run': 'run', '--repo': 'repo' },
   pid: { '--pid': 'pid' },
 };
 
@@ -97,8 +126,15 @@ function parseArgs(argv) {
   if (!Object.hasOwn(TARGET_FLAGS, target)) return { error: `unknown target: ${target}` };
   const flags = { ...COMMON_FLAGS, ...TARGET_FLAGS[target] };
   const raw = {};
+  let untilDeadline = false;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--until-deadline') {
+      if (untilDeadline) return { error: '--until-deadline given more than once' };
+      if (target !== 'ci') return { error: '--until-deadline is only for ci' };
+      untilDeadline = true;
+      continue;
+    }
     if (!Object.hasOwn(flags, a)) return { error: `unknown flag: ${a}` };
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('-')) return { error: `${a} needs a value` };
@@ -106,11 +142,15 @@ function parseArgs(argv) {
     raw[flags[a]] = v;
     i++;
   }
-  const opts = { target, maxSeconds: DEFAULT_MAX_SECONDS, windowSeconds: DEFAULT_WINDOW_SECONDS };
+  const opts = { target, maxSeconds: DEFAULT_MAX_SECONDS, windowSeconds: target === 'ci' ? CI_DEFAULT_WINDOW_SECONDS : DEFAULT_WINDOW_SECONDS };
   for (const [name, flag] of [['maxSeconds', '--max-seconds'], ['windowSeconds', '--window-seconds'], ['pr', '--pr'], ['run', '--run'], ['pid', '--pid']]) {
     if (!Object.hasOwn(raw, name)) continue;
     if (!POSITIVE_INT.test(raw[name])) return { error: `${flag} must be a positive integer: ${raw[name]}` };
     opts[name] = name === 'run' ? raw[name] : Number(raw[name]);
+  }
+  if (untilDeadline) {
+    if (Object.hasOwn(raw, 'maxSeconds')) return { error: '--until-deadline and --max-seconds cannot be combined' };
+    opts.untilDeadline = true;
   }
   if (opts.maxSeconds > MAX_SECONDS_CAP) return { error: `--max-seconds must be at most ${MAX_SECONDS_CAP}` };
   if (opts.windowSeconds > WINDOW_SECONDS_CAP) return { error: `--window-seconds must be at most ${WINDOW_SECONDS_CAP}` };
@@ -122,6 +162,13 @@ function parseArgs(argv) {
     opts.ids = [...new Set(ids)];
   } else if (target === 'ci') {
     if (Object.hasOwn(opts, 'pr') === Object.hasOwn(opts, 'run')) return { error: 'ci needs exactly one of --pr and --run' };
+    if (Object.hasOwn(raw, 'repo')) {
+      if (Object.hasOwn(opts, 'pr')) return { error: '--repo is only for ci --run' };
+      let parts = null;
+      try { parts = splitRepo(raw.repo); } catch { /* malformed: refused below */ }
+      if (!parts || parts.host !== null) return { error: `--repo must be <owner>/<name>: ${raw.repo}` };
+      opts.repo = raw.repo;
+    }
   } else if (!Object.hasOwn(opts, 'pid')) {
     return { error: 'pid needs --pid' };
   } else if (opts.pid > MAX_PID) {
@@ -170,31 +217,63 @@ const pid = {
   },
 };
 
-// Why a runner answer is not a usable read, or null. A `pr-checks.js --pr` envelope of
-// read-failed, gh-absent or no-pr is a failed read, not a change (the spec's "2 ... a
-// source that cannot be read").
-const FAILED_PR_STATES = new Set(['read-failed', 'gh-absent', 'no-pr']);
-function readProblem(opts, read) {
+// A runner answer's shape problem, or null. A `--pr` envelope's state is judged by prVerdict.
+function shapeProblem(opts, read) {
   if (read === null || typeof read !== 'object' || Array.isArray(read)) return 'the CI read returned no object';
   if (opts.pr !== undefined) {
     if (typeof read.state !== 'string') return 'the PR checks read has no state';
-    if (FAILED_PR_STATES.has(read.state)) return `the PR checks read is ${read.state}${typeof read.reason === 'string' ? `: ${read.reason}` : ''}`;
   } else if (typeof read.status !== 'string') {
     return 'the workflow run read has no status';
   }
   return null;
 }
 
+// One CI read, judged: { read, problem, refusal } with at most one of problem and refusal set.
+// A refusal (the read gate said no: a --run runner throws REFUSED_CODE, a --pr envelope is
+// read-refused) is not a failed read: the wait ends budget-low on it.
+function readCi({ opts, deps, timeoutMs }, query) {
+  let read;
+  try {
+    read = deps.runner(query, { cwd: deps.cwd(), env: deps.env, timeoutMs });
+  } catch (err) {
+    if (err && err.code === REFUSED_CODE) return { read: null, refusal: { resetAt: err.resetAt ?? null, reason: err.message } };
+    return { read: null, problem: err && err.message ? err.message : String(err) };
+  }
+  const problem = shapeProblem(opts, read);
+  if (problem || opts.pr === undefined) return { read, problem };
+  const v = prVerdict(read);
+  if (v.kind === 'refused') return { read, refusal: { resetAt: v.resetAt, reason: v.reason } };
+  if (v.kind === 'failed-read') return { read, problem: v.reason };
+  return { read, verdict: v };
+}
+
 const ci = {
   key: (opts) => (opts.pr !== undefined ? `pr:${opts.pr}` : `run:${opts.run}`),
-  poll({ opts, deps, scratch, timeoutMs }) {
-    let read = null;
-    let problem;
-    try {
-      read = deps.runner(opts.pr !== undefined ? { pr: opts.pr } : { run: opts.run }, { cwd: deps.cwd(), env: deps.env, timeoutMs });
-      problem = readProblem(opts, read);
-    } catch (err) {
-      problem = err && err.message ? err.message : String(err);
+  poll(ctx) {
+    const { opts, sessionId, tmpDir, win, deps, scratch } = ctx;
+    const byPr = opts.pr !== undefined;
+    // pr-checks.js skips its caches for the first read of a call that opened its window, and for
+    // the read after one that saw the head commit change.
+    const fresh = byPr && ((win.opened && scratch.reads === 0) || scratch.freshNext);
+    scratch.freshNext = false;
+    scratch.reads += 1;
+    let query = opts.repo ? { run: opts.run, repo: opts.repo } : { run: opts.run };
+    if (byPr) query = fresh ? { pr: opts.pr, fresh: true } : { pr: opts.pr };
+    const { read, problem, refusal, verdict } = readCi(ctx, query);
+    if (refusal) {
+      return {
+        changed: false,
+        state: 'read-refused',
+        extra: {
+          readFailures: scratch.readFailures,
+          ...(byPr ? {} : { conclusion: scratch.good ? scratch.good.conclusion ?? null : null }),
+          ending: 'budget-low',
+          line: ciLine('budget-low', { resetAt: refusal.resetAt, reason: refusal.reason }),
+          resetAt: refusal.resetAt,
+          ...(byPr ? { source: (read && read.source) ?? null } : {}),
+        },
+        end: { exit: 3, bound: 'budget' },
+      };
     }
     if (problem) {
       if (!scratch.good) throw new Error(`CI read failed: ${problem}`);
@@ -203,39 +282,66 @@ const ci = {
       scratch.good = read;
     }
     const last = scratch.good;
-    const byRun = opts.pr === undefined;
-    const state = byRun ? last.status : last.state;
-    return {
-      changed: byRun ? state === 'completed' : state !== 'pending',
-      state,
-      extra: { readFailures: scratch.readFailures, ...(byRun ? { conclusion: last.conclusion ?? null } : {}) },
-    };
+    if (!byPr) {
+      return { changed: last.status === 'completed', state: last.status, extra: { readFailures: scratch.readFailures, conclusion: last.conclusion ?? null } };
+    }
+    const nowMs = deps.now();
+    // The no-checks clock runs from the first good read of the head commit being waited on. A read that
+    // sees a head other than the one the clock started on (a push inside the window) restarts it, and the
+    // next read is fresh. A clock started without a known head adopts the first head it sees.
+    const head = problem ? null : headOf(read);
+    const headChanged = win.firstReadAt !== null && head !== null && win.firstReadHead !== null && head !== win.firstReadHead;
+    if (!problem && (win.firstReadAt === null || headChanged)) {
+      win.firstReadAt = Math.floor(nowMs / 1000);
+      win.firstReadHead = head;
+      scratch.freshNext = headChanged;
+      // Persisted rather than kept in memory: a call that joins this window reads the latest record back
+      // in resolveWindow, so the no-checks clock and its head survive across calls.
+      appendWait(sessionId, { kind: 'first-read', window: win.window, at: win.firstReadAt, ...(head ? { head } : {}) }, { tmpDir });
+    } else if (!problem && win.firstReadHead === null) {
+      win.firstReadHead = head;
+    }
+    const v = problem ? prVerdict(last) : verdict;
+    const extra = { readFailures: scratch.readFailures, source: last.source ?? null };
+    let ending = null;
+    if (v.kind === 'end') ending = v.ending;
+    else if (v.noChecks && Math.floor(nowMs / 1000) >= win.firstReadAt + NO_CHECKS_SECONDS) ending = 'no-checks';
+    if (ending) {
+      // An ending finishes the window: a later call on this PR opens its own (a fresh first read, its own
+      // deadline and no-checks clock) rather than joining this one. A done close counts toward neither n nor stuck.
+      appendWait(sessionId, { kind: 'close', window: win.window, reason: 'done', at: Math.floor(nowMs / 1000) }, { tmpDir });
+      return { changed: true, state: last.state, extra: { ...extra, ending, line: ciLine(ending, { envelope: last, nowMs }) }, end: { exit: 0 } };
+    }
+    // A failed read is paced as a GitHub read: 60 s.
+    return { changed: false, state: last.state, extra, nextMs: nextPollMs(problem ? null : read) };
   },
 };
 
 const TARGETS = { agents, pid, ci };
 
-// The open window this call joins, or a new one it appends. -> the open record.
+// The open window this call joins, or a new one it appends.
+// -> { ...the open record, opened: this call appended it, firstReadAt and firstReadHead: the `at` and
+// `head` of the window's latest first-read record (the no-checks clock and its commit), or null }.
 function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
   const waits = readWaits(sessionId, { tmpDir });
   const opens = new Map();
   const closed = new Set();
+  const firstReads = new Map();
   for (const w of waits) {
     if (w.kind === 'open') opens.set(w.window, w);
     else if (w.kind === 'close') closed.add(w.window);
+    else if (w.kind === 'first-read') firstReads.set(w.window, w);
   }
   const joinable = [...opens.values()]
     .filter((w) => !closed.has(w.window) && w.target === opts.target)
     .filter((w) => (opts.target === 'agents' ? opts.ids.every((id) => w.ids.includes(id)) : w.key === key));
-  if (joinable.length) return joinable[joinable.length - 1];
+  if (joinable.length) {
+    const open = joinable[joinable.length - 1];
+    const first = firstReads.get(open.window);
+    return { ...open, opened: false, firstReadAt: first ? first.at : null, firstReadHead: first && typeof first.head === 'string' ? first.head : null };
+  }
 
-  // A window counts toward `n` only when its first close is `deadline`: a joiner still
-  // running after a sibling closed the window `done` appends a later deadline close.
-  const firstClose = new Map();
-  for (const w of waits) if (w.kind === 'close' && !firstClose.has(w.window)) firstClose.set(w.window, w.reason);
-  const deadlineClosed = [...firstClose]
-    .filter(([id, reason]) => reason === 'deadline' && opens.has(id))
-    .filter(([id]) => opens.get(id).target === opts.target && opens.get(id).key === key);
+  const deadlineClosed = deadlineClosedWindows(waits, { target: opts.target, key });
   const openedAt = Math.floor(start / 1000);
   const record = {
     kind: 'open',
@@ -248,7 +354,7 @@ function resolveWindow(opts, key, { sessionId, tmpDir, start }) {
     n: 1 + deadlineClosed.length,
   };
   appendWait(sessionId, record, { tmpDir });
-  return record;
+  return { ...record, opened: true, firstReadAt: null, firstReadHead: null };
 }
 
 function usageError(deps, reason) {
@@ -269,6 +375,8 @@ async function run(argv, deps) {
       return usageError(deps, 'no session id: CLAUDE_CODE_SESSION_ID is unset and --session was not given');
     }
     if (!SESSION_ID_RE.test(sessionId)) return usageError(deps, `session id must match [A-Za-z0-9_-]: ${sessionId}`);
+    // An explicit --repo names its own host (a bare owner/name means github.com): pinned for the run read's gh call, as gh-read.js does.
+    if (opts.repo) deps.pinGhHost(splitRepo(opts.repo), { env: deps.env, cwd: deps.cwd() });
 
     const target = TARGETS[opts.target];
     const tmpDir = deps.tmpDir();
@@ -278,9 +386,10 @@ async function run(argv, deps) {
     // The call bound runs on the monotonic clock, so a wall-clock step cannot hold a
     // call past --max-seconds; the window deadline is an epoch shared across calls.
     const monoStart = deps.monotonicNow();
-    const callEnd = monoStart + opts.maxSeconds * 1000;
+    // --until-deadline has no call bound: only the window deadline and the endings end the call.
+    const callEnd = opts.untilDeadline ? Infinity : monoStart + opts.maxSeconds * 1000;
     const deadlineMs = win.deadline * 1000;
-    const ctx = { opts, sessionId, tmpDir, window: win.window, deps, scratch: { good: null, readFailures: 0 } };
+    const ctx = { opts, sessionId, tmpDir, window: win.window, win, deps, scratch: { good: null, readFailures: 0, reads: 0, freshNext: false } };
     const print = (res, bound) => {
       const out = {
         target: opts.target,
@@ -300,6 +409,10 @@ async function run(argv, deps) {
       // Whole ms: performance.now() is fractional and a child-process timeout must be an integer.
       ctx.timeoutMs = Math.max(POLL_GRACE_MS, Math.floor(Math.min(callEnd - deps.monotonicNow(), deadlineMs - deps.now()) + POLL_GRACE_MS));
       const res = await target.poll(ctx);
+      if (res.end) {
+        print(res, res.end.bound);
+        return res.end.exit;
+      }
       if (res.changed) {
         print(res);
         return 0;
@@ -307,7 +420,17 @@ async function run(argv, deps) {
       const t = deps.now();
       const m = deps.monotonicNow();
       if (t >= deadlineMs) {
-        appendWait(sessionId, { kind: 'close', window: win.window, reason: 'deadline', at: Math.floor(t / 1000) }, { tmpDir });
+        // A --pr close carries the commit the last good read saw, so a later window on that commit can count it.
+        const byPr = opts.pr !== undefined;
+        const head = byPr ? headOf(ctx.scratch.good) : null;
+        const earlier = head ? stuckCount(readWaits(sessionId, { tmpDir }), { key, head, window: win.window }) : 0;
+        appendWait(sessionId, { kind: 'close', window: win.window, reason: 'deadline', at: Math.floor(t / 1000), ...(head ? { head } : {}) }, { tmpDir });
+        if (byPr) {
+          // `earlier` excludes the current window, so STUCK_WINDOWS - 1 earlier deadline closes on this head
+          // make this one the third: stuck.
+          const ending = earlier >= STUCK_WINDOWS - 1 ? 'stuck' : 'deadline';
+          res.extra = { ...res.extra, ending, line: ciLine(ending, { envelope: ctx.scratch.good, nowMs: t }) };
+        }
         print(res, 'deadline');
         return 3;
       }
@@ -315,7 +438,7 @@ async function run(argv, deps) {
         print(res, 'call');
         return 3;
       }
-      await deps.sleep(Math.min(POLL_MS[opts.target], deadlineMs - t, callEnd - m));
+      await deps.sleep(Math.min(res.nextMs ?? POLL_MS[opts.target], deadlineMs - t, callEnd - m));
     }
   } catch (err) {
     deps.stderr(`wait-for.js: ${err && err.message ? err.message : err}\n`);
@@ -331,6 +454,7 @@ module.exports = {
   DEFAULT_MAX_SECONDS,
   MAX_SECONDS_CAP,
   DEFAULT_WINDOW_SECONDS,
+  CI_DEFAULT_WINDOW_SECONDS,
   WINDOW_SECONDS_CAP,
   POLL_MS,
 };

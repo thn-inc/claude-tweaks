@@ -6,6 +6,7 @@ files:
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/loop-setup.js
   - plugin/bin/lib/engine/check.js
+  - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/liveness.js
   - plugin/bin/lib/engine/lock.js
@@ -70,6 +71,8 @@ files:
 - **Should feel:** decisive. One line per issue, naming the reason that decided it.
 - **Should understand:**
   - The card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
+  - A small, ready issue is counted granted only when `auto:build`'s last change by an account with admin rights put it on, the same rule the loop applies (#6812). An issue whose label history could not be read is in neither row: the count ends with `{n} issues whose grant could not be read this time`. The merge grants asked at Merge are those an admin's last change put on before `merge-grants-from`.
+  - `engine check #N`'s guarded note (`its key files include a guarded file`) counts the engine's own guarded files too: the card, `plugin/bin/engine.js`, `plugin/bin/lib/engine/**` and `plugin/engine/**`, whatever the card's `guarded` list says.
   - A refused or unmended issue exits 1. One that would be taken (now or later) exits 0.
   - Whether `engine check #N` names an allowance wait (`it waits for room`) follows the running engine's recorded account-pick choice. Only when no engine is running, or the running one recorded nothing, does it judge from `cc-router` on its own `PATH`.
   - `engine check` (the repository form, not `#N`) prints the identity block before its rows: the `github:` line, then what the engine's login reaches and may write, and whether a test command could read its token (`check-who-the-engine-is-in-a-repository-6458.md`). A `FAILED:`, `could not be read:` or `could not be tried` line there exits 1 whatever the rows say.
@@ -80,10 +83,11 @@ files:
 ### 5. Watch a removed grant end its claim
 - **URL:** `engine status` after the maintainer removes `auto:build` (or `ready`, or the size label) from an issue the engine claimed but holds no checkpoint for
 - **Action:** name the issue to `engine once #N`. It is refused (`not-granted`, `not-ready` or `not-small`), and the claim is ended with one closing comment. The issue leaves the `claimed by the engine` section.
-- **Should feel:** tidy. Taking the grant back is enough, and nothing needs releasing by hand.
+- **Should feel:** tidy. Taking the grant back is enough, and nothing needs releasing by hand. Only an account with admin rights takes a grant back: a non-admin's take-off is not counted, and the claim stays.
 - **Should understand:** an end interrupted halfway (a paused engine, a failed comment) keeps its checkpoint. The next run finishes it without a second comment.
 - **Red flags:**
   - A claim that stays after the grant is gone.
+  - A claim ended because a non-admin took `auto:build` off.
   - Two closing comments.
   - A closing comment posted after a later run re-claimed the issue.
 
@@ -95,3 +99,4 @@ files:
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the header names the last step's account when `cc-router` is on the `PATH`.
 - Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): step 1's account segment and step 4's allowance judgment follow the running engine's recorded account-pick choice, with the header's fallback note when none is recorded.
 - Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 1's quiet floor lists `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)` while a worker's login wait stops the loop admitting. `files:` adds `plugin/bin/lib/engine/loop-setup.js`, whose `loginWaitOf` decides whether that line shows.
+- Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 4 says `engine check` counts a grant only as an admin's last change, lists unreadable grants on a line of their own and counts the engine's own guarded files; step 5 says only an admin's take-off ends a claim. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.

@@ -295,3 +295,51 @@ test('the comparison scan goes red', () => {
   assert.strictEqual(hits('const a = c.login === 1; // === github.login()'), 0, 'a comment is no comparison');
   assert.strictEqual(hits('const a = c.login === pulls.viewerLogin(g, s);'), 1);
 });
+
+// ---- the settings issue's two calls (#6811) ------------------------------------------------------------------------
+
+test('AC16.1: CALL_PERMISSIONS holds \'create a label\' and \'edit the body of an issue\', each issues: write', () => {
+  for (const name of ['create a label', 'edit the body of an issue']) {
+    assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission: 'issues', level: 'write' }, name);
+  }
+});
+
+const issuesModule = require(path.join(LIB, 'engine', 'issues'));
+const failing = (status, error, failure = null) => ({ stdout: null, failure, status, error });
+// A fake github.api that records (args, call) and answers `reply`.
+function recording(reply) {
+  const seen = [];
+  return { seen, github: { api: (args, call) => { seen.push({ args, call }); return reply; } } };
+}
+const ALREADY = 'gh: Validation Failed (HTTP 422) {"message":"Validation Failed","errors":[{"resource":"Label","code":"already_exists","field":"name"}],"status":"422"}';
+
+test('createLabel: a 422 naming already_exists is ok; a 422 without it, a 403 and a transport failure are failures', () => {
+  const made = recording({ stdout: '{}', failure: null, status: null });
+  assert.deepStrictEqual(issuesModule.createLabel(made.github, 'acme/widgets', 'engine-settings'), { ok: true });
+  assert.deepStrictEqual(made.seen, [{ args: ['--method', 'POST', 'repos/acme/widgets/labels', '-f', 'name=engine-settings'], call: 'create a label' }]);
+  assert.deepStrictEqual(issuesModule.createLabel(recording(failing(422, ALREADY)).github, 'acme/widgets', 'engine-settings'), { ok: true });
+  for (const r of [failing(422, 'gh: Validation Failed (HTTP 422) {"errors":[{"code":"invalid","field":"name"}]}'), failing(403, 'gh: Forbidden (HTTP 403)', 'permission-denied'), failing(null, 'timed out', 'network-failure')]) {
+    const got = issuesModule.createLabel(recording(r).github, 'acme/widgets', 'engine-settings');
+    assert.strictEqual(got.ok, false, JSON.stringify(r));
+    assert.ok(typeof got.detail === 'string' && got.detail.includes('engine-settings'), got.detail);
+  }
+  // already_exists on a status that is not 422 is no label that is there
+  assert.strictEqual(issuesModule.createLabel(recording(failing(403, ALREADY)).github, 'acme/widgets', 'engine-settings').ok, false);
+});
+
+test('editIssueBody sends PATCH repos/{slug}/issues/{n} with the body', () => {
+  const made = recording({ stdout: '{}', failure: null, status: null });
+  assert.deepStrictEqual(issuesModule.editIssueBody(made.github, 'acme/widgets', 7, 'new text'), { ok: true });
+  assert.deepStrictEqual(made.seen, [{ args: ['--method', 'PATCH', 'repos/acme/widgets/issues/7', '-f', 'body=new text'], call: 'edit the body of an issue' }]);
+  const got = issuesModule.editIssueBody(recording(failing(404, 'gh: Not Found (HTTP 404)')).github, 'acme/widgets', 7, 'x');
+  assert.strictEqual(got.ok, false);
+  assert.ok(got.detail.includes('#7'), got.detail);
+});
+
+test('a comment counts as edited when its update time differs from its creation time or is missing, and the settings label has one spelling', () => {
+  const { edited } = require(path.join(LIB, 'engine', 'answers'));
+  assert.strictEqual(edited({ createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }), false);
+  assert.strictEqual(edited({ createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' }), true);
+  assert.strictEqual(edited({}), true);
+  assert.strictEqual(require(path.join(LIB, 'issues', 'record-vocabulary')).LABELS.ENGINE_SETTINGS, 'engine-settings');
+});
