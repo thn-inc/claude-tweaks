@@ -318,6 +318,11 @@ test('AC7: a mark that cannot be worked out is asked as needs-reading, never acc
       assert.strictEqual(h.length, 1);
       assert.strictEqual(h[0].question.standIn, 'needs-reading');
       if (why) assert.deepStrictEqual(h[0].question.why, why);
+      // the posted question agrees with the decision: no usual answer, and it says the stand-in left it to be read
+      const body = w.comments.filter((c) => c.body.includes('<!-- engine-accept widgets#7 q1 -->'))[0].body;
+      assert.ok(!body.includes('The usual answer: accept.'), body);
+      assert.strictEqual(h[0].question.usual, null);
+      assert.ok(body.includes('needs reading'), body);
       assert.strictEqual(standIns(w).length, 0);
       assert.strictEqual(decideds(w).length, 0);
     });

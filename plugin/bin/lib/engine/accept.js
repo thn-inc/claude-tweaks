@@ -211,7 +211,7 @@ function gather(s, cp, ask) {
   let changedAfterMerge = false;
   if (changeCount > 0 || answeredChange) changedAfterMerge = true;
   else if (!events.some((e) => e.kind === 'planned')) changedAfterMerge = null;
-  const mark = unread ? failedMark() : markOfFailClosed({
+  const found = unread ? failedMark() : markOfFailClosed({
     // a findings file that could not be read gives null, never 0: the mark fails closed on a note count nobody read
     accepting: true, heldReasons: [], notes: doc === null ? null : notes.length, readings,
     // a checkpoint written before this release has no guardedTouched/screenTouched key: that reads as not recorded
@@ -220,6 +220,8 @@ function gather(s, cp, ask) {
     screenTouched: cp.screenTouched === undefined ? null : cp.screenTouched,
     allowedReasons, changedAfterMerge, deputyAnswered: cp.deputyAnswered != null,
   });
+  // a decision recorded as needs-reading stands: a read that threw then and works now never turns the question into "usual: accept"
+  const mark = cp.standIn && cp.standIn.why === 'needs-reading' && !found.needsReading ? failedMark() : found;
   const verdict = question.acceptVerdict(mark, repoName, cp.standIn || null);
   // answerRows keeps WORDS key order; the Accept comment prints accept, change, take-out: one call per word keeps the
   // block's rows in the printed order (AC6)
