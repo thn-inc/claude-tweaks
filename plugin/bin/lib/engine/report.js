@@ -42,11 +42,11 @@ function readEvents(text, { process: proc } = {}) {
         out.malformed.push({ line: entry.line, error: `planned mode "${entry.event.mode}" is neither loop nor named` });
       } else if (checked.ok && entry.event.kind === 'word') {
         out.words += 1;
-      } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
+      } else if (checked.ok) out.events.push({ ...entry.event, fileLine: entry.line }); // the file line under its own key: a `line` event's own `line` array stays
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
   }
-  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.line - b.line));
+  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.fileLine - b.fileLine));
   return out;
 }
 
@@ -192,7 +192,8 @@ const countBy = (list) => {
 //  - working: a `started` event, ended by the same item's next finished, interrupted, sent-back, held or stopped;
 //  - waiting for you: a `held` event, ended by the same item's next decided or stopped;
 //  - waiting for tokens: a `waiting` event for tokens or allowance, ended by the next event that is not a `waiting`
-//    one in its scope (the item's, the repository's when it names no item, any when it names no repository).
+//    one in its scope (the item's, the repository's when it names no item, any when it names no repository); a `line`
+//    event is skipped as well, so a repository's line never ends the wait.
 function timeSplit(events, start, now) {
   const empty = { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null };
   if (start === null || now === null || now <= start) return empty;
@@ -209,7 +210,7 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);
@@ -514,6 +515,19 @@ function credentialMeasure({ events, facts, chosenAt }) {
   return out;
 }
 
+// Per repository, one row for each `line` event whose orderBy differs from the one before it; the order before a
+// repository's first line event is `grant`, so a first `grant` is no change. `events` is in time order.
+function orderChanges(events) {
+  const previous = new Map();
+  const rows = [];
+  for (const e of events) {
+    if (e.kind !== 'line') continue;
+    if (e.orderBy !== (previous.get(e.repo) || 'grant')) rows.push({ repo: e.repo, orderBy: e.orderBy, date: e.at.slice(0, 10) });
+    previous.set(e.repo, e.orderBy);
+  }
+  return rows;
+}
+
 function render({ figures: fig, readResult, unweighted = [], lanes, credential = { reachable: 0, unreachable: 0, taken: 0 } }) {
   const { header, measure, guards, named } = fig;
   const inputs = readResult.inputs || {};
@@ -628,6 +642,9 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   else out.push(`credential waits with the hub reachable: ${credential.reachable} (with the hub unreachable: ${credential.unreachable}; items the loop took under the hub's identity: ${credential.taken})`);
   out.push('');
 
+  for (const c of orderChanges(readResult.events)) {
+    out.push(`${safe(c.repo, 60)}: the line takes ${c.orderBy === 'priority' ? 'priority first' : 'the oldest grant first again'} since ${c.date}`);
+  }
   out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
   for (const m of readResult.malformed) out.push(`  line ${m.line}: ${files.collapse(m.error, 160)}`);
   for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${safe(u.kind, 60)} is not one the report knows`);
@@ -727,4 +744,4 @@ async function runReport(args, deps) {
   return 0;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

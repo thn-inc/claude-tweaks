@@ -99,12 +99,18 @@ test('AC8.1: a line with an unparseable at is skipped as if absent', () => {
   assert.strictEqual(lines(dir).length, 2);
 });
 
+test('KNOWS holds set-aside and priority-first (Deliverable 7)', () => {
+  const names = KNOWS.map((e) => e.name);
+  assert.ok(names.includes('set-aside') && names.includes('priority-first'));
+  assert.deepStrictEqual(names.slice(-2), ['set-aside', 'priority-first'], 'appended after main\'s entries');
+});
+
 test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is pinned', () => {
   assert.ok(Object.isFrozen(KNOWS));
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts']);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'set-aside', 'priority-first']);
 });
 
 test('AC15.1: KNOWS holds clean-accepts with the rule number, and a word event carrying it passes validateEvent', () => {

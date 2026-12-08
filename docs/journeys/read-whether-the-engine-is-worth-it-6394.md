@@ -75,6 +75,7 @@ files:
   - The v6 lane's count comes from one read-only list call per repository: closed `size:low` issues the engine did not merge.
   - When GitHub cannot be read, the line says `v6 session lane not read ({reason})`, and the report still exits 0.
   - A weight missing for a model prints `no weight for {model}/{kind}`, and those tokens add no points.
+  - Between the credential line and the footer, the report prints one line per change of a repository's order, read from its `line` events: `{owner/repo}: the line takes priority first since {date}`, or `{owner/repo}: the line takes the oldest grant first again since {date}`. A repository whose order never changed prints none; see `set-an-item-aside-and-take-priority-first-6816.md`.
 - **Red flags:**
   - A malformed line that is not listed.
   - A GitHub call that writes.
@@ -84,3 +85,4 @@ files:
 - Created during the build of #6394 (run `2026-12-01T054216-record-6394`). It added `engine report`, the one place the engine's points are worked out.
 - Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`). The old merge check's verdicts, the admission comparison and the new period after `another` now show in the report.
 - Updated at wrap-up of #6813 (run `2026-12-08T064704-spec-6813`): step 3 says the acceptance guard counts only your own acceptances and the report lists the stand-in's answers under `answered for you · last 7 days`.
+- Updated at wrap-up of #6816 (run `2026-12-08T064654-spec-6816`): step 4 says the report prints a line per change of a repository's order above the footer.

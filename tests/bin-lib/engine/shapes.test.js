@@ -7,7 +7,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
-  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  LINE_ORDER_BY, LINE_PRIORITIES, REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 18);
+  assert.strictEqual(parsed.length, 20);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -158,7 +158,7 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 13);
+  assert.strictEqual(EVENT_KINDS.length, 14);
 });
 
 const refusedLine = () => EVENTS.find((e) => e.kind === 'refused');
@@ -190,7 +190,7 @@ test('the refused, paused and resumed kinds require their fields and pass as the
 test('the closed reason and by vocabularies are enforced', () => {
   assert.deepStrictEqual(REFUSED_REASONS, [
     'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-    'not-ready', 'not-granted',
+    'not-ready', 'not-granted', 'set-aside',
   ]);
   assert.deepStrictEqual(WAITING_REASONS, ['tokens', 'no-allowance', 'questions', 'setup']);
   assert.deepStrictEqual(PAUSE_BY, ['maintainer', 'engine']);
@@ -1034,10 +1034,10 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
-    'paused', 'resumed', 'word',
+    'paused', 'resumed', 'word', 'line',
   ]);
 });
 
@@ -1082,13 +1082,101 @@ test('AC2.1: the knows list is open', () => {
   assert.deepStrictEqual(validateEvent(wordEvent({ knows: [{ name: 'something-later' }] })), { ok: true, errors: [] });
 });
 
-test('AC3.1: EVENT_KINDS gains exactly word', () => {
+test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line', () => {
   assert.deepStrictEqual([...EVENT_KINDS].sort(), [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-    'refused', 'paused', 'resumed', 'word',
+    'refused', 'paused', 'resumed', 'word', 'line',
   ].sort());
 });
 
 test('AC3.2: the examples carry exactly one word line', () => {
   assert.strictEqual(EVENTS.filter((e) => e.kind === 'word').length, 1);
+});
+
+// ---- the line event (#6816) ----
+
+const lineEvent = () => EVENTS.find((e) => e.kind === 'line');
+const without = (e, field) => { const c = copy(e); delete c[field]; return c; };
+
+test('AC14.1: validateEvent accepts the example line event', () => {
+  assert.deepStrictEqual(validateEvent(lineEvent()), { ok: true, errors: [] });
+  assert.deepStrictEqual(EVENT_KIND_REQUIRED.line, ['orderBy', 'line', 'waiting', 'setAside', 'larger']);
+  assert.deepStrictEqual([...LINE_ORDER_BY], ['grant', 'priority']);
+});
+
+test('AC14.2: a line event without orderBy, line, waiting, setAside or larger is rejected', () => {
+  for (const field of ['orderBy', 'line', 'waiting', 'setAside', 'larger']) {
+    assert.deepStrictEqual(validateEvent(without(lineEvent(), field)).errors, [`line event requires ${field}`], field);
+  }
+});
+
+test('AC14.2b: an orderBy that is not grant or priority is rejected', () => {
+  const r = validateEvent({ ...copy(lineEvent()), orderBy: 'oldest' });
+  assert.deepStrictEqual(r.errors, [notOneOf('orderBy', 'oldest', LINE_ORDER_BY)]);
+  assert.strictEqual(validateEvent({ ...copy(lineEvent()), orderBy: 'priority' }).ok, true);
+});
+
+test('AC14.3: each broken entry is rejected, its error naming the entry path', () => {
+  const withEntry = (list, mutate) => {
+    const e = copy(lineEvent());
+    mutate(e[list][0]);
+    return e;
+  };
+  const cases = [
+    ['line', 'number', (x) => { x.number = 1.5; }],
+    ['line', 'title', (x) => { x.title = 5; }],
+    ['line', 'priority', (x) => { x.priority = 'urgent'; }],
+    ['line', 'merge', (x) => { x.merge = 'yes'; }],
+    ['line', 'grantedAt', (x) => { x.grantedAt = 7; }],
+    ['line', 'counted[0].label', (x) => { delete x.counted[0].label; }],
+    ['line', 'counted[0].label', (x) => { x.counted[0].label = 3; }],
+    ['line', 'counted[0].on', (x) => { x.counted[0].on = 'true'; }],
+    ['setAside', 'notCounted[0].label', (x) => { delete x.notCounted[0].label; }],
+    ['setAside', 'notCounted[0].on', (x) => { x.notCounted[0].on = 1; }],
+    ['setAside', 'taken', (x) => { x.taken = 3; }],
+    ['line', 'taken', (x) => { x.taken = 'build.implement'; }],
+  ];
+  for (const [list, path, mutate] of cases) {
+    const r = validateEvent(withEntry(list, mutate));
+    assert.strictEqual(r.ok, false, `${list}[0].${path}`);
+    assert.ok(r.errors.some((m) => m.includes(`${list}[0].${path}`)), `${list}[0].${path}: ${r.errors.join('; ')}`);
+  }
+  const waiting = copy(lineEvent());
+  waiting.waiting = [{ ...copy(waiting.line[0]), taken: 'build.implement' }];
+  assert.ok(validateEvent(waiting).errors.some((m) => m.includes('waiting[0].taken')));
+  assert.ok(validateEvent({ ...copy(lineEvent()), line: ['x'] }).errors.some((m) => m.includes('line[0]')));
+  assert.ok(validateEvent({ ...copy(lineEvent()), wouldBe: [1.5] }).errors.some((m) => m.includes('wouldBe[0]')));
+  assert.ok(validateEvent({ ...copy(lineEvent()), unread: ['7'] }).errors.some((m) => m.includes('unread[0]')));
+  for (const field of ['larger', 'moved']) {
+    assert.ok(validateEvent({ ...copy(lineEvent()), [field]: -1 }).errors.some((m) => m.includes(field)), field);
+  }
+  for (const [field, bad] of [['note', 5], ['capped', 'yes'], ['wouldBe', 'x'], ['unread', 'x'], ['larger', 1.5]]) {
+    assert.strictEqual(validateEvent({ ...copy(lineEvent()), [field]: bad }).ok, false, field);
+  }
+  const ok = { ok: true, errors: [] };
+  assert.deepStrictEqual(validateEvent({ ...copy(lineEvent()), line: [], waiting: [], setAside: [], larger: 0, note: 'no card' }), ok);
+  assert.deepStrictEqual(validateEvent({ ...copy(lineEvent()), capped: true, unread: [7009] }), ok);
+});
+
+test('AC14.3b: a line event with a null repo or a non-null item is rejected', () => {
+  const message = 'line event requires a non-null repo and a null item';
+  assert.ok(validateEvent({ ...copy(lineEvent()), repo: null }).errors.includes(message));
+  assert.ok(validateEvent({ ...copy(lineEvent()), item: 7001 }).errors.includes(message));
+});
+
+test('AC15.1: a refused event may carry the reason set-aside', () => {
+  assert.strictEqual(validateEvent({ ...copy(refusedLine()), reason: 'set-aside' }).ok, true);
+});
+
+test('AC15.2: the example file gains exactly a line event and a refused event with reason set-aside', () => {
+  assert.strictEqual(EVENTS.filter((e) => e.kind === 'line').length, 1);
+  assert.strictEqual(EVENTS.filter((e) => e.kind === 'refused' && e.reason === 'set-aside').length, 1);
+  assert.strictEqual(EVENTS.filter((e) => e.kind === 'refused').length, 2);
+  assert.strictEqual(lineEvent().item, null);
+  assert.strictEqual(typeof lineEvent().repo, 'string');
+});
+
+test('LINE_PRIORITIES equals PRIORITIES of the record vocabulary (shapes.js imports nothing, so the copy is pinned here)', () => {
+  const { PRIORITIES } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  assert.deepStrictEqual([...LINE_PRIORITIES], PRIORITIES);
 });

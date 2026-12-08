@@ -13,7 +13,7 @@ const files = require('./files');
 const { RULE } = require('./stand-in');
 
 // Entries are added by the part that adds the behavior, under the name docs/engine-files.md fixes for it; word.test.js pins the names.
-const KNOWS = Object.freeze([Object.freeze({ name: 'questions-carry-answers' }), Object.freeze({ name: 'answers-while-working' }), Object.freeze({ name: 'run-again' }), Object.freeze({ name: 'settings-issue' }), Object.freeze({ name: 'clean-accepts', rule: RULE.number })]);
+const KNOWS = Object.freeze([Object.freeze({ name: 'questions-carry-answers' }), Object.freeze({ name: 'answers-while-working' }), Object.freeze({ name: 'run-again' }), Object.freeze({ name: 'settings-issue' }), Object.freeze({ name: 'clean-accepts', rule: RULE.number }), Object.freeze({ name: 'set-aside' }), Object.freeze({ name: 'priority-first' })]);
 const WORD_EVERY_MS = 60000;
 
 function sayWord({ dir, now, account, first = false, knows = KNOWS, version = files.engineVersion() }) {
