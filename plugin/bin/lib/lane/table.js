@@ -1,0 +1,143 @@
+'use strict';
+// The per-repository weights table of the machine lane (#6855): the hook's
+// lock-free reader (readTable, lookupCall) and the writers' one locked frame
+// (updateTable) that nominate and the later writers go through. Nothing on the
+// reader path starts a process.
+const fs = require('fs');
+const { tableFile, weightsDir, TABLE_RUNS_KEPT } = require('./paths');
+const { withLaneLock } = require('./lock');
+const { writeFileAtomic } = require('../atomic-write');
+const { waitBoundMs } = require('./wait-bound');
+
+const HEAVY_COST_MS = 5000;
+const JUDGE_AFTER = 3;
+const RECENT = TABLE_RUNS_KEPT;
+const NOT_HEAVY_DAYS = 7;
+const MEASURING_DAYS = 7;
+const IDLE_CORES = 0.5;
+const DAY_MS = 86400000;
+
+const isCount = (v) => Number.isFinite(v) && v >= 0;
+const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function checkNow(now) {
+  if (!Number.isFinite(now)) throw new TypeError('now must be a finite number of milliseconds');
+}
+
+const setOwn = (o, k, v) => Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+const emptyTable = (key) => ({ v: 1, repositoryKey: key, repository: null, rows: {} });
+
+// -> { kind: 'table', table } | { kind: 'refusal' } | { kind: 'unparseable' }
+function parseTable(text) {
+  let t;
+  try { t = JSON.parse(text); } catch { return { kind: 'unparseable' }; }
+  if (!isPlain(t)) return { kind: 'unparseable' };
+  if (t.v === 1 && isPlain(t.rows)) return { kind: 'table', table: t };
+  if (Object.hasOwn(t, 'v') && t.v !== 1) return { kind: 'refusal' };
+  return { kind: 'unparseable' };
+}
+
+function isUnknown(row, now) {
+  if (!isPlain(row) || row.state !== 'not-heavy') return false;
+  const at = Date.parse(row.judgedAt);
+  return Number.isFinite(at) && now - at > NOT_HEAVY_DAYS * DAY_MS;
+}
+
+function readTable(home, key, { now = Date.now() } = {}) {
+  checkNow(now);
+  let text;
+  try { text = fs.readFileSync(tableFile(home, key), 'utf8'); } catch { return emptyTable(key); }
+  const parsed = parseTable(text);
+  if (parsed.kind !== 'table') return emptyTable(key);
+  const t = parsed.table;
+  const rows = {};
+  for (const name of Object.keys(t.rows)) {
+    const row = t.rows[name];
+    setOwn(rows, name, isUnknown(row, now) ? { ...row, state: 'unknown' } : row);
+  }
+  return { v: 1, repositoryKey: t.repositoryKey, repository: t.repository ?? null, rows };
+}
+
+function lookupCall(table, commands) {
+  const out = { heavy: false, weight: null, usualRunMs: null, waitBoundMs: null, takesLaneItself: false, heavyNames: [], measuringNames: [], unknownNames: [] };
+  const rows = isPlain(table && table.rows) ? table.rows : {};
+  let runSum = 0;
+  let runKnown = true;
+  for (const { name } of commands) {
+    const row = Object.hasOwn(rows, name) ? rows[name] : undefined;
+    const state = isPlain(row) ? row.state : undefined;
+    if (state === 'heavy') {
+      out.heavyNames.push(name);
+      const w = Number.isFinite(row.weight) && row.weight > 0 ? row.weight : 1;
+      out.weight = Math.max(out.weight ?? 0, w);
+      if (isCount(row.usualRunMs)) runSum += row.usualRunMs; else runKnown = false;
+      if (row.takesLaneItself === true) out.takesLaneItself = true;
+    } else if (state === 'measuring') out.measuringNames.push(name);
+    else if (state === 'not-heavy') continue;
+    else out.unknownNames.push(name);
+  }
+  if (out.heavyNames.length > 0) {
+    out.heavy = true;
+    out.usualRunMs = runKnown ? runSum : null;
+    out.waitBoundMs = waitBoundMs(out.usualRunMs);
+  }
+  return out;
+}
+
+function latestActivity(row) {
+  const times = [Date.parse(row.nominatedAt)];
+  if (Array.isArray(row.runs) && row.runs.length > 0) times.push(Date.parse(row.runs[row.runs.length - 1].at));
+  const ok = times.filter(Number.isFinite);
+  return ok.length === 0 ? NaN : Math.max(...ok);
+}
+
+// The one writer frame: lock, read, drop stale measuring rows, change, one
+// atomic rename. A change that returns null writes nothing, so the drop and the
+// unparseable-file replace never reach disk alone. Throws on a lock timeout or
+// a read error other than ENOENT.
+function updateTable(home, key, { now = Date.now(), waitMs, read = fs.readFileSync } = {}, change) {
+  checkNow(now);
+  return withLaneLock(home, () => {
+    const file = tableFile(home, key);
+    let table = emptyTable(key);
+    try {
+      const parsed = parseTable(read(file, 'utf8'));
+      if (parsed.kind === 'refusal') return null;
+      if (parsed.kind === 'table') table = parsed.table;
+    } catch (e) {
+      if (!e || e.code !== 'ENOENT') throw e;
+    }
+    for (const name of Object.keys(table.rows)) {
+      const row = table.rows[name];
+      if (!isPlain(row)) continue;
+      if (!Array.isArray(row.runs)) row.runs = [];
+      if (row.state !== 'measuring') continue;
+      const last = latestActivity(row);
+      if (Number.isFinite(last) && now - last > MEASURING_DAYS * DAY_MS) delete table.rows[name];
+    }
+    const result = change(table);
+    if (result === null) return null;
+    fs.mkdirSync(weightsDir(home), { recursive: true });
+    writeFileAtomic(file, JSON.stringify(table));
+    return result;
+  }, { waitMs });
+}
+
+function nominate(home, key, repository, names, { now = Date.now(), waitMs, read } = {}) {
+  checkNow(now);
+  return updateTable(home, key, { now, waitMs, read }, (table) => {
+    const added = {};
+    for (const name of names) {
+      const held = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
+      const known = isPlain(held) && ['heavy', 'measuring', 'not-heavy'].includes(held.state) && !isUnknown(held, now);
+      if (known) continue;
+      setOwn(added, name, { state: 'measuring', source: 'learned', nominatedAt: new Date(now).toISOString(), judgedAt: null, reason: null, weight: null, usualRunMs: null, costMedianMs: null, startsDocker: false, takesLaneItself: false, runs: [] });
+    }
+    if (Object.keys(added).length === 0) return null;
+    for (const name of Object.keys(added)) setOwn(table.rows, name, added[name]);
+    table.repository = repository;
+    return added;
+  });
+}
+
+module.exports = { HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, isUnknown, readTable, lookupCall, updateTable, nominate };
