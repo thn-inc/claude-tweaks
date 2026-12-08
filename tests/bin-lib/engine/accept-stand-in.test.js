@@ -289,7 +289,7 @@ test('AC7: a mark that cannot be worked out is asked as needs-reading, never acc
       const real = findings.readFindings;
       let calls = 0;
       tt.mock.method(findings, 'readFindings', (...a) => { calls += 1; if (calls === 1) throw new Error('unreadable'); return real(...a); });
-    }],
+    }, ['not-read']],
     ['the events read right after the settings read throws once (the question then reads them again)', (tt) => {
       // the settings are read first, then gather reads the item's events: that one read throws, usedToday's after it does not
       const real = files.readText;
@@ -300,7 +300,7 @@ test('AC7: a mark that cannot be worked out is asked as needs-reading, never acc
         if (armed && String(p).endsWith('events.jsonl')) { armed = false; throw new Error('unreadable'); }
         return real(p, ...rest);
       });
-    }],
+    }, ['not-read']],
     ['markOf throws on every call', (tt) => tt.mock.method(questionMod, 'markOf', () => { throw new Error('no'); })],
     ['markOf gives no mark', (tt) => tt.mock.method(questionMod, 'markOf', () => undefined)],
     ['markOf gives a non-boolean needsReading', (tt) => tt.mock.method(questionMod, 'markOf', () => ({ needsReading: 'no', why: [] }))],
