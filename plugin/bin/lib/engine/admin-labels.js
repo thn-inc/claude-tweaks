@@ -4,6 +4,7 @@
 // the loop's candidate list all read a label's state here, so they cannot disagree about who may grant.
 //
 //   labelState(events, label, permissionOf, isEngine)  pure: the state of one label from pulls.issueEvents rows
+//   issueLabelState({ github, slug, number, label, permissions })  the state of one label on one issue, read from its events; unreadable is set, never thrown
 //   buildGrant({ github, slug, number, permissions })   the state of `auto:build` on one issue, read from its events
 //   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
 //   noticeNotCounted(say, number, label, state, seen)   one line per change that was not counted
@@ -65,11 +66,17 @@ function labelState(events, label, permissionOf, isEngine = () => false) {
 
 const unreadableError = (slug, number, login) => new GithubError(`the ${BUILD_LABEL} grant of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
 
-// The state of `auto:build` on one issue. `permissions` (a Map of login -> permission) caches reads across issues; a null is cached
-// too, so a login is asked once. Throws GithubError when the labeler's permission cannot be read.
-function buildGrant({ github, slug, number, permissions = new Map() }) {
+// The state of one label on one issue (labelState), read from its events. `permissions` (a Map of login -> permission) caches
+// reads across issues; a null is cached too, so a login is asked once. A labeler whose permission cannot be read sets `unreadable`;
+// nothing is thrown for it.
+function issueLabelState({ github, slug, number, label, permissions = new Map() }) {
   const events = pulls.issueEvents(github, slug, number);
-  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), pulls.engineMatcher(github, slug));
+  return labelState(events, label, cachedPermission(github, slug, permissions), pulls.engineMatcher(github, slug));
+}
+
+// The state of `auto:build` on one issue. Throws GithubError when the labeler's permission cannot be read.
+function buildGrant({ github, slug, number, permissions = new Map() }) {
+  const state = issueLabelState({ github, slug, number, label: BUILD_LABEL, permissions });
   if (state.unreadable !== null) throw unreadableError(slug, number, state.unreadable);
   return state;
 }
@@ -152,4 +159,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, buildGrant, grantStates, grantVerdict, noticeNotCounted };
+module.exports = { labelState, issueLabelState, buildGrant, grantStates, grantVerdict, noticeNotCounted };

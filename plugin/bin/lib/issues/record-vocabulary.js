@@ -19,6 +19,7 @@ const CEREMONY_TIERS = ['fast-lane', 'standard'];
 const LABELS = {
   READY: 'ready',
   PARKED: 'parked',
+  SET_ASIDE: 'set-aside',
   AUTO_BUILD: 'auto:build',
   AUTO_MERGE: 'auto:merge',
   BOT_IN_PROGRESS: 'bot:in-progress',

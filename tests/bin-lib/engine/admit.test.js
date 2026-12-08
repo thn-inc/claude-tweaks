@@ -698,6 +698,50 @@ test('AC12.1: a labeler whose permission cannot be read makes admit throw Github
   assert.deepStrictEqual(eventLines(w), []);
 });
 
+// #6816: a counted set-aside refuses before anything is claimed
+const asideEvent = (id, event, login, at, type = 'User') => ({ id, number: 7, event, label: { name: LABELS.SET_ASIDE }, actor: { login, type }, created_at: at });
+const ASIDE_TEXT = 'acme/widgets#7 is set aside: put it back to have it taken';
+
+test('AC7.1a: a counted set-aside refuses with reason set-aside and its text, and writes one refused event', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
+  const r = run(w);
+  assert.deepStrictEqual(refusedOf(r), [false, 'set-aside']);
+  assert.strictEqual(r.text, ASIDE_TEXT);
+  const lines = eventLines(w);
+  assert.strictEqual(lines.length, 1);
+  assert.deepStrictEqual([lines[0].kind, lines[0].reason, lines[0].item], ['refused', 'set-aside', 7]);
+  run(w);
+  assert.strictEqual(eventLines(w).length, 1, 'a repeat writes no second event');
+});
+
+test('AC7.2: nothing is claimed and the claims branch is untouched', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
+  assert.strictEqual(run(w).refused, 'set-aside');
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), []);
+});
+
+test('AC5.4a: a set-aside put on only by a non-admin does not refuse', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'drive-by', '2026-12-04T09:00:00Z')], permissions: { 'build-admin': 'admin', 'drive-by': 'read' } });
+  assert.strictEqual(run(w).ok, true);
+});
+
+test('AC5.3a: an admin\'s set-aside that a non-admin took off still refuses', () => {
+  const w = world({
+    events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z'), asideEvent(21, 'unlabeled', 'drive-by', '2026-12-05T09:00:00Z')],
+    permissions: { 'build-admin': 'admin', 'drive-by': 'read' },
+  });
+  const printed = [];
+  assert.strictEqual(run(w, { say: (t) => printed.push(t) }).refused, 'set-aside');
+  assert.deepStrictEqual(printed, ['#7  set-aside was taken off by drive-by, who has no admin rights: not counted']);
+});
+
+test('AC7.4: a set-aside labeler whose permission cannot be read throws GithubError, writes no event and claims nothing', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'ghost', '2026-12-04T09:00:00Z')], permissions: { 'build-admin': 'admin', ghost: 'down' } });
+  assert.throws(() => run(w), (err) => err instanceof GithubError && /set-aside label of acme\/widgets#7/.test(err.message));
+  assert.deepStrictEqual(eventLines(w), []);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), []);
+});
+
 // An item in its window after an acceptance (#6810): what the verdict's move writes.
 const windowed = { reviewed: true, ends: [], last: { station: 'merge', step: 'clean-up', try: 1 }, question: null, verdict: 'accept', afterAccept: { until: new Date(NOW.getTime() + 7 * 864e5).toISOString(), offers: ['change', 'take-out'] } };
 

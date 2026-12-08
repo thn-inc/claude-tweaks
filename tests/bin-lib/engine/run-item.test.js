@@ -205,6 +205,33 @@ test('AC6.1: a comments read that fails at admission claims nothing and creates 
   assert.strictEqual(w.events().length, before, 'nothing written by the failed admission');
 });
 
+const asideRow = (event = 'labeled') => ({ id: 9000, number: 7, event, label: { name: 'set-aside' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-05T09:00:00Z' });
+
+test('AC7.1: engine once on a set-aside item with no checkpoint ends refused with reason set-aside; nothing is claimed (AC7.2)', async (t) => {
+  const w = world(t);
+  w.events_.push(asideRow());
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['refused', 'set-aside']);
+  assert.deepStrictEqual(seq(w), ['refused:schedule.admit:set-aside']);
+  await go(w);
+  assert.strictEqual(w.events().length, 1, 'the same refusal is written once');
+  assert.strictEqual(w.blobs.size, 0, 'no claim');
+  assert.strictEqual(w.writes.length, 0, 'no write of any kind');
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
+});
+
+test('AC7.3: an item with a checkpoint goes on to its next step when the label comes on; no refusal and no event about the label', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  w.events_.push(asideRow());
+  secondEngine(w);
+  w.queue.push(edit('after the label'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
+  assert.ok(!JSON.stringify(w.events()).includes('set-aside'));
+});
+
 test('a claim lost to another run is a refused event with reason claimed and no planned event; a transport failure is one line and no state', async (t) => {
   const w = world(t);
   const lost = await go(w, { deps: { claimIssue: () => ({ ok: false, reason: 'claimed', detail: 'another claim landed first' }) } });
