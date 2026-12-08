@@ -82,6 +82,12 @@ test('lens 3b carries the untrusted-text-into-command check', () => {
   assertLensBullet(LENS);
 });
 
+test('the parseResumeLine pointer names a function pr-body.js exports', () => {
+  // The rule section points readers at parseResumeLine; a rename must fail here, not leave a dead pointer.
+  const { parseResumeLine } = require(path.join(ROOT, 'plugin/bin/lib/flow/pr-body.js'));
+  assert.equal(typeof parseResumeLine, 'function', 'plugin/bin/lib/flow/pr-body.js must export parseResumeLine');
+});
+
 test('the rule section sits between the marker-comment and CLI-argument sections', () => {
   const prevIdx = AUTHORING.indexOf(PREV_HEADING);
   const stepIdx = AUTHORING.indexOf(HEADING);
