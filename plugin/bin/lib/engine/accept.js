@@ -497,6 +497,8 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
     patch: {
       branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null, screenTouched: null, squashedByEngine: null,
       lastAnswer: id, takeOut: null, pickup: pick, changedAfterMerge: (cp.changedAfterMerge || 0) + 1,
+      // the stand-in's decision was for the item as merged; a rebuilt item reads its mark again (#6813)
+      standIn: null,
       // in the window `question` is null: a stand-in is the marker drive reads to write the lost `decided` after a kill (answers.finishDecided)
       ...(inWindow ? { verdict: null, afterAccept: null, question: { id: self, kind: 'accept', offers, where: { station: ASK.station, step: ASK.step } } } : {}),
     },

@@ -268,7 +268,7 @@ test('AC6.3: a kill after the decision and before the question\'s move: the limi
   assert.strictEqual(w.cp().standIn.limit, 20);
   const body = w.comments.filter((c) => c.body.includes('<!-- engine-accept widgets#7 q1 -->'))[0].body;
   assert.ok(body.includes('used its 20 answers for today'), body);
-  assert.ok(!body.includes('30'), body);
+  assert.ok(!body.includes('30 answers'), body); // not '30': a commit sha in the body can hold it
 });
 
 test('AC7: a mark that cannot be worked out is asked as needs-reading, never accepted (a throw on the first read, a throw on every read, no mark, a non-boolean needsReading)', async (t) => {
@@ -431,4 +431,66 @@ test('AC16: B, carried out by the half-minute read while A\'s worker runs, is de
   await run(w);
   assert.strictEqual(w.comments.length, comments);
   assert.strictEqual(w.events().length, events);
+});
+
+// ---- a change at Accept clears the stand-in's decision (#6813) ----
+
+const { atAccept, edit, sentBacks, runOn, runOut } = require('./accept-fixture');
+
+// The stand-in accepted, an admin answered /answer change inside the window, and the item was built again and merged to where Accept begins.
+async function rebuiltAfterChange(t, word = 'change fix the empty list') {
+  useSettings(t);
+  const got = await toAccept(t);
+  const { w } = got;
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(w.cp().standIn.answer, true);
+  const snaps = [];
+  for (const name of ['move', 'writeCheckpoint']) {
+    const real = checkpoint[name];
+    t.mock.method(checkpoint, name, (...args) => { const out = real(...args); snaps.push(w.cp()); return out; });
+  }
+  answer(w, '/answer ' + word);
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  return { ...got, snaps };
+}
+
+test('AC13: a change at Accept after a stand-in acceptance clears standIn in the trip back, and the rebuilt item is asked as needs-reading', async (t) => {
+  const { w, snaps } = await rebuiltAfterChange(t);
+  const trip = snaps.find((cp) => cp.changedAfterMerge === 1);
+  assert.ok(trip, 'the trip back was written');
+  assert.strictEqual(trip.standIn, null);
+  assert.strictEqual(w.cp().standIn, null);
+  w.queue.push(edit());
+  const r = await runWith(w, runItem, { deps: { beforeStep: atAccept } });
+  assert.ok(['merged', 'at-accept'].includes(r.end), JSON.stringify(r));
+  fs.appendFileSync(path.join(w.seed, 'src', 'a.js'), '// the change again\n');
+  w.sh(w.seed, 'commit', '-am', 'Do a thing again (#7)');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  writeCp(w, { mergeCommit: w.sh(w.seed, 'rev-parse', 'HEAD') });
+  w.issues.get(7).state = 'CLOSED';
+  const standInComments = standIns(w).length;
+  const decidedsBefore = decideds(w).length;
+  const heldsBefore = helds(w).length;
+  await run(w);
+  assert.strictEqual(standIns(w).length, standInComments, 'no second stand-in comment');
+  assert.strictEqual(decideds(w).length, decidedsBefore, 'no second decided event');
+  const held = helds(w).slice(heldsBefore);
+  assert.strictEqual(held.length, 1);
+  assert.strictEqual(held[0].question.standIn, 'needs-reading');
+  assert.notStrictEqual(w.cp().standIn.answer, true);
+});
+
+test('AC14.1: an admin\'s /answer change inside the window after a stand-in acceptance is carried out: decided by the stand-in, then once by the maintainer', async (t) => {
+  const { w } = await rebuiltAfterChange(t);
+  assert.deepStrictEqual(decideds(w).map((e) => [e.by, e.decision]), [['clean-accepts', 'accept'], ['maintainer', 'change']]);
+  assert.deepStrictEqual(sentBacks(w).map((e) => e.reason), ['change']);
+});
+
+test('AC14.2: an admin\'s /answer take-out inside the window after a stand-in acceptance is carried out: decided by the stand-in, then once by the maintainer', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  answer(w, '/answer take-out it broke the empty list');
+  await runOut(w);
+  assert.deepStrictEqual(decideds(w).map((e) => [e.by, e.decision]), [['clean-accepts', 'accept'], ['maintainer', 'take-out']]);
 });
