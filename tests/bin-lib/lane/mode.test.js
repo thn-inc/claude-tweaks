@@ -121,6 +121,28 @@ test('AC18.1: readMode throws ModeUnreadableError for invalid JSON, v other than
   }
 });
 
+test('ModeUnreadableError messages name the problem without the path', () => {
+  const cases = [
+    ['{', /^not valid JSON \(.+\)$/],
+    ['[]', /^not a JSON object$/],
+    ['{"v":2,"mode":"off"}', /^v is 2, not 1$/],
+    ['{"v":1,"mode":"sideways"}', /^unknown mode "sideways"$/],
+  ];
+  for (const [text, re] of cases) {
+    const { home } = paths();
+    rawMode(home, text);
+    assert.throws(() => readMode(home), (e) => e instanceof ModeUnreadableError && re.test(e.message) && !e.message.includes(home), text);
+  }
+});
+
+test('readMode throws ModeUnreadableError when since is missing or not a date', () => {
+  for (const since of [undefined, null, 5, 'yesterday-ish']) {
+    const { home } = paths();
+    rawMode(home, JSON.stringify({ v: 1, mode: 'recording', since, setBy: 'person' }));
+    assert.throws(() => readMode(home), (e) => e instanceof ModeUnreadableError && /is not a date$/.test(e.message), String(since));
+  }
+});
+
 test('Review focus 1: a mode.json that is a directory is rethrown by readMode and unreadable for effectiveMode', () => {
   const { home } = paths();
   fs.mkdirSync(modeFile(home), { recursive: true });
@@ -152,6 +174,15 @@ test('AC19.1: the holding preview lists repositories without a limit and leaves 
     { noLimit: ['claude-tweaks', 'dispatch', 'terminal-config'], notChecked: ['bare', 'gone'] });
   assert.ok(calls.includes('/r/claude-tweaks'));
   assert.ok(!calls.some((c) => c.includes('bare')));
+});
+
+test('holdingPreview lists a repository name shared by two tables once', () => {
+  const { home } = paths();
+  fs.mkdirSync(weightsDir(home), { recursive: true });
+  for (const [file, key] of [['a.json', '/r/one/app/.git'], ['b.json', '/r/two/app/.git']]) {
+    fs.writeFileSync(path.join(weightsDir(home), file), JSON.stringify({ v: 1, repositoryKey: key, repository: 'app', rows: {} }));
+  }
+  assert.deepStrictEqual(holdingPreview({ home, readLimit: () => false }), { noLimit: ['app'], notChecked: [] });
 });
 
 test('holdingPreview with no weights folder is empty and creates nothing', () => {

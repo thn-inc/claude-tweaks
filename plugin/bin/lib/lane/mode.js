@@ -34,13 +34,14 @@ function readMode(home) {
   let v;
   try {
     v = JSON.parse(text);
-  } catch {
-    throw new ModeUnreadableError(`${file} is not valid JSON`);
+  } catch (err) {
+    throw new ModeUnreadableError(`not valid JSON (${err.message})`);
   }
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ModeUnreadableError(`${file} is not a JSON object`);
-  if (v.v !== 1) throw new ModeUnreadableError(`${file} has version ${JSON.stringify(v.v)}, expected 1`);
-  if (!MODES.includes(v.mode)) throw new ModeUnreadableError(`${file} has unknown mode ${JSON.stringify(v.mode)}`);
-  return { mode: v.mode, since: v.since === undefined ? null : v.since, setBy: v.setBy === undefined ? null : v.setBy };
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ModeUnreadableError('not a JSON object');
+  if (v.v !== 1) throw new ModeUnreadableError(`v is ${JSON.stringify(v.v)}, not 1`);
+  if (!MODES.includes(v.mode)) throw new ModeUnreadableError(`unknown mode ${JSON.stringify(v.mode)}`);
+  if (typeof v.since !== 'string' || Number.isNaN(Date.parse(v.since))) throw new ModeUnreadableError(`since ${JSON.stringify(v.since)} is not a date`);
+  return { mode: v.mode, since: v.since, setBy: v.setBy === undefined ? null : v.setBy };
 }
 
 function writeMode(home, mode, now, { machine, previous }) {
