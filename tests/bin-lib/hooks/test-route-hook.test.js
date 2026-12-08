@@ -161,8 +161,13 @@ test('AC10.2: the hook exits 0 on garbage stdin', async () => {
   const fx = fixture();
   for (const input of ['%%%', '{"tool_name":"Bash","tool_input":{"command":7}}']) {
     const out = await hook(fx, input);
-    assert.equal(out.code, 0);
-    assert.ok(out.stdout === '' || JSON.parse(out.stdout) !== undefined);
+    assert.equal(out.code, 0, input);
+    // Garbage is never rewritten or decided on: no hookSpecificOutput at all, so no updatedInput and no
+    // permissionDecision either.
+    const spec = out.json ? out.json.hookSpecificOutput : undefined;
+    assert.equal(spec, undefined, input);
+    assert.equal(out.json ? out.json.updatedInput : undefined, undefined, input);
+    assert.equal(out.json ? out.json.permissionDecision : undefined, undefined, input);
   }
 });
 

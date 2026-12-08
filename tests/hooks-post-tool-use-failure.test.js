@@ -149,7 +149,7 @@ test('AC9.2: the next declared test call in that session is left and reported ro
   assert.strictEqual(out.reason, 'routing-off');
 });
 
-test('a failing command that only quotes the not-found text leaves routing on', async () => {
+test('a ct-test-run not-found error from a command that runs no ct-test-run (node --test x) leaves routing on', async () => {
   const fx = notFoundFixture();
   seedRoutingOn(fx);
   const res = await failEvent(fx, NOT_FOUND_ERRORS.bash, 'node --test x');

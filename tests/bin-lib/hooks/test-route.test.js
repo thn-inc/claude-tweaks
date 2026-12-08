@@ -10,9 +10,10 @@ const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { shellQuote } = require('../../helpers/shell-quote');
 const {
-  decide, sessionFilePath, readSession, writeSession, holdsRule, checkoutRoot,
+  decide, routeBash, sessionFilePath, readSession, writeSession, holdsRule, checkoutRoot,
   PERMISSION_MODES, RULE, REASONS, TRIGGER_WORDS, STEPS, WRAPPER_TEXT, SCRIPT_TEXT,
 } = require('../../../plugin/bin/lib/hooks/test-route');
+const { resetCheckoutRootMemo } = require('../../../plugin/bin/lib/hooks/test-route-gate');
 
 // The verify declaration every fixture starts from; each case adds or replaces `testRuns`.
 const BASE = { checks: { tests: { unit: 'npm test' } }, rules: [{ match: '**', suites: ['unit'], static: true }] };
@@ -271,16 +272,16 @@ test('AC10.1: a line the scanner cannot read to its end is left and reported unr
   const fx = fixture();
   const long = 'npm test ' + 'a'.repeat(65537 - 'npm test '.length);
   assert.equal(long.length, 65537);
-  for (const typed of ['npm test "unterminated', long, 'npm test \\', 'cat <<EOF\nnpm test']) {
+  for (const [typed, lead] of [['npm test "unterminated', 'npm'], [long, 'npm'], ['npm test \\', 'npm'], ['cat <<EOF\nnpm test', 'cat']]) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed.slice(0, 40));
     assert.equal(r.reason, 'unread-line', typed.slice(0, 40));
-    assert.equal(r.spelling, typed.slice(0, 80), typed.slice(0, 40));
+    assert.equal(r.spelling, lead, typed.slice(0, 40));
   }
   // Test word or not: any unread line in a checkout whose declaration was read is logged.
   const commit = run(fx, 'git commit -m "unterminated');
   assert.equal(commit.reason, 'unread-line');
-  assert.equal(commit.spelling, 'git commit -m "unterminated');
+  assert.equal(commit.spelling, 'git');
   assert.equal(run(fixture(BASE), 'git commit -m "unterminated').reason, 'unread-line');
   // testRuns: false (step 2 stops) logs nothing.
   const declined = run(fixture({ ...BASE, testRuns: false }), 'git commit -m "unterminated');
@@ -305,10 +306,12 @@ test('AC14.1: the exact allow string counts in each file', () => {
   assert.equal(holdsRule(user.root, { env: user.env, homeDir: () => user.home }), true);
 });
 
-test('AC14.2: Bash(ct-test-run *), Bash(*) and the string under deny do not count', () => {
+test('AC14.2: Bash(ct-test-run *), Bash(*), the exact string as a non-array allow, and the string under deny do not count', () => {
   const fx = fixture();
   const opts = { env: fx.env, homeDir: () => fx.home };
-  for (const allow of [['Bash(ct-test-run *)'], ['Bash(*)'], ['Bash'], 'Bash(ct-test-run:*)']) {
+  // The last row is the exact rule string as `allow` itself, not inside an array: an allow that is not an
+  // array holds no rule. The exact string under deny is its own row below.
+  for (const allow of [['Bash(ct-test-run *)'], ['Bash(*)'], ['Bash'], RULE]) {
     writeSettings(path.join(fx.root, '.claude'), allow);
     assert.equal(holdsRule(fx.root, opts), false, JSON.stringify(allow));
   }
@@ -501,9 +504,18 @@ test('a wrapper is read through nested wrappers and -c texts, at most three -c t
   }
 });
 
-test('a declared command behind sudo, nohup, exec, command, !, parallel or find -exec is left with nothing logged', () => {
+test('a declared command behind sudo, nohup, exec, command, !, eval or coproc is left and logged prefixed; behind parallel or find -exec with nothing logged', () => {
   const fx = fixture();
-  for (const typed of ['sudo npm test', 'nohup npm test', 'exec npm test', 'command npm test', '! npm test', 'sudo timeout 60 npm test', 'ls | parallel npm test', 'find . -exec npm test {} \\;', 'eval "npm test"']) {
+  const prefixed = ['sudo npm test', 'nohup npm test', 'exec npm test', 'command npm test', '! npm test', 'builtin npm test', 'eval "npm test"', 'eval npm test',
+    'coproc npm test', 'sudo timeout 60 npm test', 'timeout 60 sudo npm test', 'bash -c "sudo npm test"'];
+  for (const typed of prefixed) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'prefixed', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+    assert.equal(r.worktree, fs.realpathSync.native(fx.root), typed);
+  }
+  for (const typed of ['ls | parallel npm test', 'find . -exec npm test {} \\;']) {
     const r = run(fx, typed);
     assert.equal(r.action, 'leave', typed);
     assert.equal(r.reason, undefined, typed);
@@ -879,7 +891,7 @@ test('a ct-whole-suite line is left alone (step 4 is release two)', () => {
   assert.equal(r.reason, undefined);
 });
 
-test('decide reads no process.env', () => {
+test('decide throws a TypeError when deps carries no env, rather than falling back to process.env', () => {
   const fx = fixture();
   assert.throws(() => decide(payload(fx, 'npm test'), { homeDir: () => fx.home, session: null }), TypeError);
   assert.throws(() => decide(payload(fx, 'npm test')), TypeError);
@@ -944,10 +956,216 @@ test('the modes constant lists six modes and marks bypassPermissions observed', 
 
 test('the exported vocabularies hold their planned values', () => {
   assert.equal(RULE, 'Bash(ct-test-run:*)');
-  assert.deepEqual(REASONS.unrouted, ['unread-line', 'checkout-unknown', 'routing-off', 'no-permission-rule', 'unknown-mode', 'not-declared', 'rewrite-unverified', 'invalid-declaration']);
+  assert.deepEqual(REASONS.unrouted, ['unread-line', 'checkout-unknown', 'routing-off', 'no-permission-rule', 'unknown-mode', 'not-declared', 'rewrite-unverified', 'invalid-declaration',
+    'prefixed', 'glued-redirect', 'path-qualified', 'win32-quoting']);
   assert.deepEqual(REASONS.refused, ['wrapper', 'script']);
   assert.deepEqual(REASONS.bypass, ['bypass']);
   assert.deepEqual(TRIGGER_WORDS, ['vitest', 'jest', 'mocha', 'pytest', 'node', 'cargo', 'go', 'npx', 'npm', 'pnpm', 'yarn', 'bunx', 'ct-test-run', 'CT_TEST_RUN_DIRECT', 'sh', 'bash', 'zsh', 'dash', 'python', 'python3', 'source', '.']);
   assert.ok(Object.isFrozen(TRIGGER_WORDS));
   assert.deepEqual(STEPS.map((s) => s.name), ['bypass', 'checkout', 'scan', 'wrapper', 'script', 'route', 'notice']);
+});
+
+// --- #6630 review fixes ---
+
+test('a declared command with a redirection glued to a word is left and logged glued-redirect, never routed', () => {
+  const fx = fixture();
+  for (const typed of ['npm test>/dev/null', 'npm test>out.log 2>&1', 'npm test<in.txt', 'npm test&>log']) {
+    const r = run(fx, typed);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'glued-redirect', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
+  // The spaced spelling, and a redirection glued to an argument past the declared words, match as typed:
+  // routed as before.
+  assert.equal(run(fx, 'npm test >/dev/null').action, 'route');
+  assert.equal(run(fx, 'npm test a.test.js>/dev/null').action, 'route');
+  // A runner the declaration does not name is noticed through the glued word too.
+  const node = run(fx, 'node --test>/dev/null');
+  assert.equal(node.reason, 'not-declared');
+  assert.equal(node.spelling, 'node --test');
+});
+
+test('a declared command run through a path-qualified program is left and logged path-qualified, never routed', () => {
+  const fx = fixture();
+  const r = run(fx, '/usr/local/bin/npm test a.test.js');
+  assert.equal(r.action, 'leave');
+  assert.equal(r.reason, 'path-qualified');
+  assert.equal(r.spelling, '/usr/local/bin/npm test');
+  const node = run(fixture({ ...BASE, testRuns: { commands: [{ run: 'node --test' }], files: ['tests/**/*.test.js'] } }), '/opt/homebrew/bin/node --test a.test.js');
+  assert.equal(node.reason, 'path-qualified');
+  assert.equal(node.spelling, '/opt/homebrew/bin/node --test');
+  // A path-qualified runner the declaration does not name is noticed under its base name.
+  assert.equal(run(fx, '/usr/bin/node --test x').reason, 'not-declared');
+});
+
+test('on win32 a routed command holding a word that needs quoting is left with win32-quoting; plain words still route', () => {
+  const fx = fixture();
+  const win = { deps: { platform: 'win32' } };
+  for (const typed of ["npm test 'tests/a b.test.js'", 'npm test "a&b"', 'cd sub && npm test x y\\ z']) {
+    const r = run(fx, typed, win);
+    assert.equal(r.action, 'leave', typed);
+    assert.equal(r.reason, 'win32-quoting', typed);
+    assert.equal(r.spelling, 'npm test', typed);
+  }
+  // A redirection and its target are the shell's, never handed to ct-test-run.
+  for (const typed of ['npm test tests/a.test.js', 'npm test a.test.js > out.txt 2>&1']) {
+    const r = run(fx, typed, win);
+    assert.equal(r.action, 'route', typed);
+  }
+  // The same quoted word routes on any other platform, and with no platform given.
+  for (const deps of [{ platform: 'darwin' }, { platform: 'linux' }, {}]) {
+    assert.equal(run(fx, "npm test 'tests/a b.test.js'", { deps }).action, 'route', JSON.stringify(deps));
+  }
+  // A wrapped command whose retyped form needs quoting on win32 is left the same way, never refused.
+  const wrapped = run(fx, "timeout 60 npm test 'a b'", win);
+  assert.equal(wrapped.action, 'leave');
+  assert.equal(wrapped.reason, 'win32-quoting');
+  assert.equal(run(fx, 'timeout 60 npm test a', win).action, 'refuse');
+});
+
+test('a wrapped declared command is refused only when the retyped command would route; otherwise left with the route step\'s reason', () => {
+  const fx = fixture();
+  for (const mode of ['auto', 'dontAsk']) {
+    const r = run(fx, 'timeout 60 npm test', { mode });
+    assert.equal(r.action, 'leave', mode);
+    assert.equal(r.reason, 'no-permission-rule', mode);
+    assert.equal(r.spelling, 'npm test', mode);
+  }
+  for (const mode of [undefined, 'yolo']) {
+    const p = payload(fx, 'bash -c "npm test"', mode);
+    if (mode === undefined) delete p.permission_mode;
+    const r = run(fx, 'bash -c "npm test"', { p });
+    assert.equal(r.action, 'leave', String(mode));
+    assert.equal(r.reason, 'unknown-mode', String(mode));
+  }
+  // With the rule, auto mode refuses as default mode does.
+  writeSettings(path.join(fx.root, '.claude'), [RULE]);
+  for (const mode of ['auto', 'dontAsk', 'default']) assert.equal(run(fx, 'timeout 60 npm test', { mode }).reason, 'wrapper', mode);
+});
+
+test('a heredoc body fed to a program that is not a data reader is never refused', () => {
+  const fx = fixture();
+  const dir = scriptDir({ 's.sh': 'npm test\n' });
+  const sh = shellQuote(path.join(dir, 's.sh'));
+  const bodies = [
+    'psql <<EOF\ntimeout 60 npm test\nEOF',
+    "ssh host bash <<'EOF'\ntimeout 60 npm test\nEOF",
+    "curl -X POST -d @- https://example.invalid/x <<'EOF'\ntimeout 60 npm test\nEOF",
+    "cat <<'EOF' | sed s/a/b/ > notes.md\ntimeout 60 npm test\nEOF",
+    "ssh host bash <<'EOF'\nbash -c 'npm test'\nEOF",
+    `ssh host bash <<'EOF'\nbash ${sh}\nEOF`,
+  ];
+  for (const typed of bodies) {
+    const r = run(fx, typed);
+    assert.notEqual(r.action, 'refuse', typed);
+    assert.equal(r.reason, undefined, typed);
+  }
+  // A -c text's own heredoc body is passed by the same way.
+  assert.notEqual(run(fx, `bash -c ${shellQuote('psql <<EOF\ntimeout 60 npm test\nEOF')}`).action, 'refuse');
+  // Outside the body the same text is still refused.
+  assert.equal(run(fx, 'psql <<EOF\nselect 1\nEOF\ntimeout 60 npm test').reason, 'wrapper');
+  assert.equal(run(fx, `psql <<EOF\nselect 1\nEOF\nbash ${sh}`).reason, 'script');
+});
+
+test('an unread line logs only its first program word, never its arguments or assignments', () => {
+  const fx = fixture();
+  const rows = [
+    ['curl -H "Authorization: Bearer sk-secret', 'curl'],
+    ['TOKEN=sk-secret curl "x', 'curl'],
+    ['export KEY=sk-secret "x', 'export'],
+    ['A="sk secret" curl "x', undefined],
+    ['"$(cat token)" "x', undefined],
+  ];
+  for (const [typed, lead] of rows) {
+    const r = run(fx, typed);
+    assert.equal(r.reason, 'unread-line', typed);
+    assert.equal(r.spelling, lead, typed);
+    assert.doesNotMatch(JSON.stringify(r), /sk-secret|sk secret|token/, typed);
+  }
+});
+
+test('a program word holding a slash with no script extension is read only up to its #! line', () => {
+  const fx = fixture();
+  const dir = scriptDir({ tool: '\x7fELF' + 'npm test\n'.repeat(10), shebang: '#!/bin/sh\nnpm test a\n' });
+  const heads = [];
+  const fulls = [];
+  const deps = {
+    readHead: (abs, max) => { heads.push([path.basename(abs), max]); return fs.readFileSync(abs, 'utf8').slice(0, max); },
+    readFile: (abs, max) => { fulls.push([path.basename(abs), max]); return fs.readFileSync(abs, 'utf8'); },
+  };
+  const tool = run(fx, shellQuote(path.join(dir, 'tool')), { deps });
+  assert.equal(tool.action, 'leave');
+  assert.equal(tool.reason, undefined);
+  assert.deepEqual(heads, [['tool', 512]]);
+  assert.deepEqual(fulls, [], 'a file whose head names no script is never read whole');
+  heads.length = 0;
+  assert.equal(run(fx, shellQuote(path.join(dir, 'shebang')), { deps }).reason, 'script');
+  assert.deepEqual(heads, [['shebang', 512]]);
+  assert.deepEqual(fulls, [['shebang', 262144]]);
+  // A script with an extension needs no head read.
+  heads.length = 0;
+  fulls.length = 0;
+  const ext = scriptDir({ 's.sh': 'npm test\n' });
+  assert.equal(run(fx, shellQuote(path.join(ext, 's.sh')), { deps }).reason, 'script');
+  assert.deepEqual(heads, []);
+});
+
+test('routeBash returns the decision when working out the log target throws', () => {
+  const fx = fixture();
+  const refusal = { action: 'refuse', reason: 'wrapper', spelling: 'npm test', message: 'M', worktree: fx.root };
+  const route = { action: 'route', command: 'ct-test-run -- npm test', spelling: 'npm test' };
+  const ctx = { env: fx.env, homeDir: () => fx.home, input: payload(fx, 'timeout 60 npm test') };
+  const throwing = () => { throw new Error('commonDirFor fault'); };
+  assert.deepEqual(routeBash(ctx, { decide: () => refusal, commonDirFor: throwing }), refusal);
+  assert.deepEqual(routeBash(ctx, { decide: () => ({ action: 'leave', reason: 'not-declared', spelling: 'npx vitest' }), commonDirFor: throwing }),
+    { action: 'leave', reason: 'not-declared', spelling: 'npx vitest' });
+  // A route logs nothing, so it never reaches the log target.
+  assert.deepEqual(routeBash(ctx, { decide: () => route, commonDirFor: throwing }), route);
+});
+
+test('routeBash hands decide the platform it is given, and process.platform when none is', () => {
+  const fx = fixture();
+  const ctx = { env: fx.env, homeDir: () => fx.home, input: payload(fx, 'ls') };
+  const seen = [];
+  const decideSpy = (input, deps) => { seen.push(deps.platform); return { action: 'leave' }; };
+  routeBash(ctx, { decide: decideSpy, platform: 'win32' });
+  routeBash(ctx, { decide: decideSpy });
+  assert.deepEqual(seen, ['win32', process.platform]);
+});
+
+test('checkoutRoot keeps its answer per pathImpl and folder until the memo is reset', () => {
+  const fx = fixture();
+  const real = fs.realpathSync.native(fx.root);
+  const dir = path.join(fx.root, 'sub', 'nested');
+  fs.mkdirSync(dir);
+  resetCheckoutRootMemo();
+  assert.equal(checkoutRoot(dir), real);
+  // A .git made after the first answer is not seen until the memo is reset.
+  fs.mkdirSync(path.join(dir, '.git'));
+  assert.equal(checkoutRoot(dir), real);
+  resetCheckoutRootMemo();
+  assert.equal(checkoutRoot(dir), fs.realpathSync.native(dir));
+  // An injected realpath or lstatType is never kept.
+  let calls = 0;
+  const lstatType = () => { calls += 1; return { type: 'directory' }; };
+  checkoutRoot(dir, { lstatType });
+  checkoutRoot(dir, { lstatType });
+  assert.equal(calls, 2);
+});
+
+test('checkoutRoot walks a win32 path up to the nearest .git and stops at the drive root', () => {
+  const tree = new Map([['C:\\repo\\.git', 'directory'], ['D:\\wt\\.git', 'file']]);
+  const looked = [];
+  const lstatType = (p) => { looked.push(p); return { type: tree.get(p) || 'missing' }; };
+  const opts = { pathImpl: path.win32, realpath: (p) => path.win32.resolve(p), lstatType };
+  assert.equal(checkoutRoot('C:\\repo\\src\\lib', opts), 'C:\\repo');
+  assert.deepEqual(looked, ['C:\\repo\\src\\lib\\.git', 'C:\\repo\\src\\.git', 'C:\\repo\\.git']);
+  assert.equal(checkoutRoot('D:/wt/a', opts), 'D:\\wt');
+  looked.length = 0;
+  assert.equal(checkoutRoot('C:\\elsewhere\\x', opts), null);
+  assert.deepEqual(looked, ['C:\\elsewhere\\x\\.git', 'C:\\elsewhere\\.git', 'C:\\.git'], 'stops at C:\\');
+  // A lookup that fails with anything but "missing" is no answer.
+  assert.equal(checkoutRoot('C:\\x', { ...opts, lstatType: () => ({ type: 'unreadable' }) }), null);
+  // A relative win32 path is none.
+  assert.equal(checkoutRoot('repo\\x', opts), null);
 });

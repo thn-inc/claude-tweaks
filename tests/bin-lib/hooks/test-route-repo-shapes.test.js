@@ -181,6 +181,8 @@ const WIN32_ROWS = [
   ['C:\\repo', 'cd evals && node --test tests/', 'route'],
   ['C:\\repo', 'node --test evals/a.test.js evals/b.test.js', 'route'],
   ['C:\\repo', 'cd evals && node --test', 'route'],
+  // ct-test-run on win32 starts its child through cmd.exe, which cannot take a word that needs quoting.
+  ['C:\\repo', "node --test 'tests/a b.test.js'", 'leave'],
 ];
 
 function fixture() {
@@ -220,6 +222,7 @@ test('AC12.1: every repo-hook shape naming a declared command is routed, refused
     homeDir: () => fx.home,
     session: null,
     pathImpl: path.win32,
+    platform: 'win32',
     realpath: (p) => path.win32.resolve(p),
     isDirectory: () => true,
     checkoutRoot: (dir) => checkouts.find((root) => dir === root || dir.startsWith(`${root}\\`)) || null,
@@ -231,6 +234,7 @@ test('AC12.1: every repo-hook shape naming a declared command is routed, refused
     assert.equal(r.action, action, shape);
   }
   assert.equal(decide(payload(WIN32_ROWS[5][1], 'C:\\repo'), win).worktree, 'D:\\other');
+  assert.equal(decide(payload(WIN32_ROWS[9][1], 'C:\\repo'), win).reason, 'win32-quoting');
 
   assert.ok(posix.length + WIN32_ROWS.length >= 40, `${posix.length + WIN32_ROWS.length} rows`);
 });

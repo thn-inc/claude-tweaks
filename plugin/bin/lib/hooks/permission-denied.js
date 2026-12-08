@@ -18,7 +18,8 @@ function isRouted(ctx, input, session, deps) {
   if (testRoute.runsTestRun(command, { cwd: input.cwd, routed: true })) return true;
   const decideFn = deps.decide || testRoute.decide;
   const payload = { ...input, permission_mode: input.permission_mode || 'auto' };
-  const result = decideFn(payload, { env: ctx.env, homeDir: ctx.homeDir, session });
+  const platform = typeof deps.platform === 'string' ? deps.platform : process.platform;
+  const result = decideFn(payload, { env: ctx.env, homeDir: ctx.homeDir, session, platform });
   return !!result && result.action === 'route';
 }
 
@@ -36,6 +37,9 @@ function run(ctx, deps = {}) {
     if (typeof input.reason === 'string') patch.deniedReason = input.reason.slice(0, REASON_MAX);
     // Only the handler whose exclusive create of the off marker succeeded prints the line.
     if (!turnRoutingOff(sid, ctx.env, patch)) return {};
+    // retry: true lets the agent re-issue the denied call. Routing is already off for the session (the
+    // marker above), so the re-issued call is left as typed, never rewritten to ct-test-run again, and
+    // runs as the agent typed it.
     return { exit: 0, json: { systemMessage: DENIED_LINE, hookSpecificOutput: { hookEventName: 'PermissionDenied', retry: true } } };
   } catch { /* never break a session over bookkeeping */ }
   return {};

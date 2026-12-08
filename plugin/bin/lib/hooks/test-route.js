@@ -9,7 +9,8 @@
 //   bypass  the call sets CT_TEST_RUN_DIRECT=1: left as typed, logged as a bypass
 //   leave   left as typed; with a `reason` (one of REASONS.unrouted) when the call is a test call
 //           the hook logs as unrouted, with none when there is nothing to log
-// `spelling` names the test command (cut at 80 characters), `worktree` the checkout it runs in when
+// `spelling` names the test command (cut at 80 characters; for `unread-line` only the line's first program
+// word, or none), `worktree` the checkout it runs in when
 // that is known, and `declared` the declared-words cache entry for the payload cwd's checkout
 // (Planning Decision 1), which the caller writes to the session file.
 //
@@ -26,6 +27,12 @@
 // routed call in each mode and moves a mode it finds wrong. A payload with no `permission_mode`, or
 // one not listed, is left as typed with reason `unknown-mode`.
 //
+// On win32 ct-test-run starts its child through cmd.exe, which does not take a typed word that needs
+// quoting, so a declared command holding one is left as typed with `win32-quoting`. A declared
+// command whose program is path-qualified (`/usr/local/bin/npm test`) or that has a redirection glued
+// to a word (`npm test>/dev/null`) is not matched as typed: the notice step logs it `path-qualified`
+// or `glued-redirect`, and it is never routed.
+//
 // The steps run in the order of STEPS: bypass, checkout, scan, wrapper, script, route, notice.
 // Release two's `ct-whole-suite` refusal goes between scan and wrapper; that one acts only on a
 // segment whose program is `ct-whole-suite`, which no declared command is, so today such a line is
@@ -36,9 +43,12 @@
 // path or text cannot be worked out is allowed with nothing logged):
 //   wrapper  a declared command started by `time`, `nice` or `env` (the prefix words commandWord
 //            reads past), `timeout`/`gtimeout`, `xargs`, or the `-c` text of `sh`, `bash`, `zsh` or
-//            `dash` (walked with the same walk, at most MAX_WRAPPER_DEPTH deep). Behind any other
-//            prefix word (`sudo`, `nohup`, `exec`, `command`, `!`, …), `parallel` or `find -exec`
-//            it is left with nothing logged, and never routed.
+//            `dash` (walked with the same walk, at most MAX_WRAPPER_DEPTH deep). Refused only
+//            when the command it tells the agent to type would be routed (unroutable): otherwise
+//            left as typed and logged with the reason the route step would give that command.
+//            Behind any other prefix word (`sudo`, `nohup`, `exec`, `command`, `!`, …), `eval` or
+//            `coproc` it is never routed or refused, and logged unrouted `prefixed`; behind
+//            `parallel` or `find -exec` it is left with nothing logged.
 //   script   a call whose program, or the first operand of an interpreter (SCRIPT_INTERPRETERS),
 //            is a script outside the checkout, at most SCRIPT_MAX_BYTES, that starts a declared
 //            command itself (Planning Decision 5 as the controller amended it): in a shell script
@@ -47,6 +57,8 @@
 //            `source`, `cd` or `exec` inside the script is not followed. A script call behind any
 //            prefix word commandWord reads past (`sudo`, `nohup`, `exec`, `time`, `env`, …) is left
 //            with nothing logged.
+// Neither refusal reads a heredoc body's segments (the walk marks them): the body may be data or run
+// elsewhere (`psql <<EOF`, `ssh host bash <<'EOF'`), so a deny there could not be proven.
 // A `-c` text's own segments run where their own cwd is: a declared command there whose checkout is
 // unknown is left with `checkout-unknown`, and one in another checkout is matched against that
 // checkout's declaration and named as the worktree.
@@ -103,7 +115,7 @@ const PERMISSION_MODES = Object.freeze({
 const REASONS = Object.freeze({
   unrouted: Object.freeze([
     'unread-line', 'checkout-unknown', 'routing-off', 'no-permission-rule', 'unknown-mode', 'not-declared', 'rewrite-unverified',
-    'invalid-declaration',
+    'invalid-declaration', 'prefixed', 'glued-redirect', 'path-qualified', 'win32-quoting',
   ]),
   refused: Object.freeze(['wrapper', 'script']),
   bypass: Object.freeze(['bypass']),
@@ -111,6 +123,27 @@ const REASONS = Object.freeze({
 
 function cut(text) {
   return text.length > SPELLING_MAX ? text.slice(0, SPELLING_MAX) : text;
+}
+
+// The first `maxBytes` of a regular file as text, else null.
+function readHeadCapped(abs, maxBytes) {
+  let fd = null;
+  try {
+    if (!fs.statSync(abs).isFile()) return null;
+    fd = fs.openSync(abs, 'r');
+    const buf = Buffer.alloc(maxBytes);
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, maxBytes, 0));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // closing a read-only descriptor: nothing to keep
+      }
+    }
+  }
 }
 
 // --- the permission rule ---
@@ -226,7 +259,8 @@ function cwdCheckout(cwd, s) {
 
 // --- the shell walk ---
 
-// Every handler call of the shared walk, in order, and whether the walk passed its cwd cap.
+// Every handler call of the shared walk, in order (each visit's `body` true inside a kept heredoc
+// body), and whether the walk passed its cwd cap.
 function walkLine(command, cwd, pathImpl) {
   const visits = [];
   let lost = false;
@@ -234,8 +268,8 @@ function walkLine(command, cwd, pathImpl) {
     lost = true;
     return undefined;
   };
-  forEachShellSegment(command, cwd, (t, effCwd, quoting, again) => {
-    visits.push({ t: t.slice(), effCwd, again: !!again, quoting });
+  forEachShellSegment(command, cwd, (t, effCwd, quoting, again, body) => {
+    visits.push({ t: t.slice(), effCwd, again: !!again, quoting, body: !!body });
   }, { pathImpl, overflowCwd });
   return { visits, lost };
 }
@@ -598,6 +632,9 @@ const COMMENT_START = new Set([' ', '\t', '\n', '\r', ';', '&', '|', '(', ')']);
 const JS_PROCESS_CALLS = new Set(['execSync', 'exec', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
 const PY_PROCESS_CALLS = new Set(['subprocess.run', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.Popen', 'os.system']);
 const SCRIPT_MAX_BYTES = 262144;
+// What is read of a program word holding a `/` that has no script extension, before the whole file:
+// enough for its `#!` line, which decides whether it is a script at all (shebangKind).
+const SCRIPT_HEAD_BYTES = 512;
 const NODE_INLINE_OPTIONS = new Set(['-e', '--eval', '-p', '--print']);
 const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X']);
 const REDIRECT_RE = /^(?:[0-9]*|&)[<>]/;
@@ -703,30 +740,42 @@ function visitsCheckout(seg, s) {
 }
 
 // The declared command a segment view starts from inside a wrapper: `{ wrapper, match, typed,
-// checkout }`, or null. `outer` is the wrapper already entered (the outermost one is the one named);
-// with none, a declared command at the view's own command position is no wrapped one (the route
-// step's). `ctx.checkout` is the checkout the view runs in (null: unknown) and `ctx.commands` the
+// checkout, view, index }` (`view` and `index` the retyped command's words), or null. `outer` is the
+// wrapper already entered (the outermost one is the one named); with none, a declared command at the
+// view's own command position is no wrapped one (the route step's). Behind any other prefix word
+// (`sudo`, `nohup`, `exec`, `command`, `!`), `eval` or `coproc`, at any depth, the reading goes on
+// and a match comes back as `{ prefixed, match, checkout }` (`prefixed` the word, or the one already
+// entered): never routed or refused, only logged. `ctx.checkout` is the checkout the view runs in (null: unknown) and `ctx.commands` the
 // declared commands matched there: that checkout's when it is known, else the enclosing ones, so a
 // match in an unknown cwd is still found and comes back with `checkout: null` (the step then leaves
 // it with checkout-unknown, a deny failing open).
-function findWrapped(view, dir, ctx, depth, outer, s) {
+function findWrapped(view, dir, ctx, depth, outer, s, prefixed = null) {
   const lead = commandWord(view.t, view.quoting, dir);
   if (lead.index < 0 || lead.index >= view.t.length) return null;
   const prefixes = view.t.slice(0, lead.index).filter(isPrefixWord).map(baseName);
-  if (prefixes.some((name) => !WRAPPER_PREFIX_WORDS.has(name))) return null;
+  const by = prefixed || prefixes.find((name) => !WRAPPER_PREFIX_WORDS.has(name)) || null;
   const wrapper = outer || prefixes[0] || null;
   const { matchCommand } = require('../test-runs/declared');
   const match = matchCommand(ctx.commands, view.t.slice(lead.index));
-  if (match) return wrapper ? { wrapper, match, typed: typedFrom(view, lead.index), checkout: ctx.checkout } : null;
+  if (match && by) return { prefixed: by, match, checkout: ctx.checkout };
+  if (match) return wrapper ? { wrapper, match, typed: typedFrom(view, lead.index), checkout: ctx.checkout, view, index: lead.index } : null;
   const name = baseName(view.t[lead.index]);
   const from = typeof lead.dir === 'string' ? lead.dir : dir;
   let next = -1;
   if (TIMEOUT_WORDS.has(name)) next = skipTimeout(view.t, lead.index + 1);
   else if (name === 'xargs') next = skipXargs(view.t, lead.index + 1);
-  if (next >= 0) return next < view.t.length ? findWrapped(sliceView(view, next), from, ctx, depth, wrapper || name, s) : null;
-  if (!SHELL_WORDS.has(name) || depth >= MAX_WRAPPER_DEPTH) return null;
-  const text = shellCText(view.t, lead.index);
+  else if (name === 'coproc') next = lead.index + 1;
+  if (next >= 0) {
+    if (next >= view.t.length) return null;
+    return findWrapped(sliceView(view, next), from, ctx, depth, wrapper || name, s, name === 'coproc' ? name : by);
+  }
+  if (depth >= MAX_WRAPPER_DEPTH) return null;
+  // eval runs its words, joined by spaces, as a shell line; a shell runs its `-c` text.
+  let text = null;
+  if (name === 'eval') text = view.t.slice(lead.index + 1).join(' ');
+  else if (SHELL_WORDS.has(name)) text = shellCText(view.t, lead.index);
   if (text === null) return null;
+  const inner = name === 'eval' ? name : by;
   let walk;
   try {
     walk = walkLine(text, from, s.pathImpl);
@@ -735,9 +784,11 @@ function findWrapped(view, dir, ctx, depth, outer, s) {
   }
   // Each of the text's own segments runs where its own cwd is, read as the outer line is: unknown
   // inside an unknown context, past the walk's cwd cap, after a pushd, popd or globbing cd, or under
-  // cwds in two checkouts; a known checkout is matched against its own declaration.
+  // cwds in two checkouts; a known checkout is matched against its own declaration. A heredoc body's
+  // segments are passed by, as the wrapper step passes the outer line's.
   let guessed = ctx.checkout === null || walk.lost;
   for (const seg of groupSegments(walk.visits)) {
+    if (seg.visits[0].body) continue;
     seg.read = readProgram(seg.visits[0]);
     const checkout = guessed ? null : visitsCheckout(seg, s);
     let commands = ctx.commands;
@@ -745,7 +796,7 @@ function findWrapped(view, dir, ctx, depth, outer, s) {
       const decl = checkoutOf(checkout, s);
       commands = decl.status === 'declared' && Array.isArray(decl.commands) ? decl.commands : [];
     }
-    const hit = findWrapped(seg.visits[0], seg.visits[0].effCwd, { checkout, commands }, depth + 1, wrapper || `${name} -c`, s);
+    const hit = findWrapped(seg.visits[0], seg.visits[0].effCwd, { checkout, commands }, depth + 1, wrapper || `${name} -c`, s, inner);
     if (hit) return hit;
     const program = seg.read && seg.read.program;
     if (program === 'pushd' || program === 'popd' || (program === 'cd' && cdGlobs(seg))) guessed = true;
@@ -1092,6 +1143,7 @@ const LOGGED = new Set(['declared', 'absent', 'invalid']);
 function result(s, fields) {
   const out = { ...fields };
   if (out.worktree === null || out.worktree === undefined) delete out.worktree;
+  if (out.spelling === undefined) delete out.spelling;
   if (s.base && s.base.entry) out.declared = s.base.entry;
   return out;
 }
@@ -1100,6 +1152,89 @@ const routingOff = (s) => Boolean(s.session && s.session.routing === 'off');
 
 function own(object, key) {
   return typeof key === 'string' && Object.prototype.hasOwnProperty.call(object, key);
+}
+
+// Whether a word ct-test-run would be handed from `view` (its words from `index` on, each redirection
+// and its target skipped) needs quoting: on win32 ct-test-run starts its child through cmd.exe, which
+// does not honour the POSIX quoting quoteWord gives such a word (test-runs/path.js).
+function win32NeedsQuoting(view, index) {
+  const { quoteWord } = require('../test-runs/path');
+  for (let i = index; i < view.t.length; i += 1) {
+    const width = redirectAt(view, i);
+    if (width) i += width - 1;
+    else if (quoteWord(view.t[i]) !== view.t[i]) return true;
+  }
+  return false;
+}
+
+// Why the declared commands in `entries` (each `{ checkout, view, index }`: a known checkout, and the
+// command's words from `index` of `view`) would not be routed as typed, as `{ reason, entry }`, or
+// null: routing off, an unknown mode, a mode that needs the rule and a checkout without it, or a word
+// cmd.exe cannot take on win32. The route step's checks, in its order; the wrapper step asks them of
+// the command its refusal tells the agent to type.
+function unroutable(s, entries) {
+  if (routingOff(s)) return { reason: 'routing-off', entry: entries[0] };
+  const mode = own(PERMISSION_MODES, s.payload.permission_mode) ? PERMISSION_MODES[s.payload.permission_mode] : null;
+  if (!mode) return { reason: 'unknown-mode', entry: entries[0] };
+  if (mode.routes === 'with-rule') {
+    const ruleOpts = { env: s.env, homeDir: s.deps.homeDir, readFile: s.readFile, pathImpl: s.pathImpl };
+    const held = new Map();
+    const missing = entries.find((e) => {
+      if (!held.has(e.checkout)) held.set(e.checkout, holdsRule(e.checkout, ruleOpts));
+      return !held.get(e.checkout);
+    });
+    if (missing) return { reason: 'no-permission-rule', entry: missing };
+  }
+  if (s.platform === 'win32') {
+    const quoted = entries.find((e) => win32NeedsQuoting(e.view, e.index));
+    if (quoted) return { reason: 'win32-quoting', entry: quoted };
+  }
+  return null;
+}
+
+// A segment's words from its program on as bash runs them when the walk's words differ from that:
+// a path-qualified program word read as its base name (`/usr/local/bin/npm` as `npm`), and a word
+// with a bare `<` or `>` after its first character cut there, the redirection after it its own word
+// (`test>/dev/null` as `test` and `>/dev/null`, `test&>log` as `test` and `&>log`); an fd number
+// (`2>&1`) is no glued word. `why` names the reading (REASONS.unrouted's `path-qualified` or
+// `glued-redirect`), null when the words are the walk's own. Reads each character once.
+function bashWords(seg) {
+  const view = seg.visits[0];
+  const { raw, spanKinds } = view.quoting;
+  const words = [];
+  let glued = false;
+  for (let i = seg.read.index; i < view.t.length; i += 1) {
+    const w = view.t[i];
+    const kinds = Array.isArray(spanKinds) ? spanKinds[i] : null;
+    let at = -1;
+    if (Array.isArray(raw) && raw[i] === w && typeof kinds === 'string' && kinds.length === w.length) {
+      for (let k = 1; k < w.length && at < 0; k += 1) if (kinds[k] === 'b' && (w[k] === '<' || w[k] === '>')) at = k;
+      if (at > 0 && w[at - 1] === '&' && kinds[at - 1] === 'b') at -= 1;
+    }
+    if (at > 0 && !/^\d+$/.test(w.slice(0, at))) {
+      words.push(w.slice(0, at), w.slice(at));
+      glued = true;
+    } else {
+      words.push(w);
+    }
+  }
+  const program = words[0];
+  const qualified = program.includes('/') && baseName(program) !== '';
+  if (qualified) words[0] = baseName(program);
+  return { words, why: qualified ? 'path-qualified' : glued ? 'glued-redirect' : null };
+}
+
+// The line's first program word for the unread-line log, leading assignments skipped, or undefined
+// when the line starts with anything else: no argument or assignment text of an unread line is logged.
+const LEAD_WORD_RE = /^[A-Za-z0-9_./@%+:,-]+$/;
+const PLAIN_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./@%+:,-]*$/;
+function leadWord(command) {
+  for (const word of command.slice(0, 4096).split(/[ \t\r\n]+/)) {
+    if (!word) continue;
+    if (PLAIN_ASSIGNMENT_RE.test(word)) continue;
+    return LEAD_WORD_RE.test(word) && !ASSIGNMENT_RE.test(word) ? cut(word) : undefined;
+  }
+  return undefined;
 }
 
 const STEPS = Object.freeze([
@@ -1123,10 +1258,11 @@ const STEPS = Object.freeze([
     name: 'scan',
     run(s) {
       // Any line not read to its end, in a checkout whose declaration step 2 read (declared, no
-      // `testRuns` key, or invalid); spelled as the line itself.
+      // `testRuns` key, or invalid); spelled as the line's first program word at most (leadWord), since
+      // the rest of an unread line, test or not, may hold a token or an assignment.
       const unread = () => {
         if (!LOGGED.has(s.base.status)) return result(s, { action: 'leave' });
-        return result(s, { action: 'leave', reason: 'unread-line', spelling: cut(s.command), worktree: s.baseRoot });
+        return result(s, { action: 'leave', reason: 'unread-line', spelling: leadWord(s.command), worktree: s.baseRoot });
       };
       if (s.command.length > MAX_LINE) return unread();
       try {
@@ -1155,11 +1291,20 @@ const STEPS = Object.freeze([
       let found = null;
       for (const seg of s.segments) {
         if (!seg.read) continue;
+        // A heredoc body's text may be data or run elsewhere (`psql <<EOF`, `ssh host bash <<'EOF'`):
+        // a deny fails open on it.
+        if (seg.visits[0].body) continue;
         prepareSegment(seg, s);
         if (seg.decl.status !== 'declared') continue;
         const visit = seg.visits[0];
         const hit = findWrapped(visit, visit.effCwd, { checkout: seg.checkout, commands: seg.decl.commands }, 0, null, s);
         if (!hit) continue;
+        // Behind sudo, nohup, exec, command, !, eval or coproc: never routed or refused; the notice
+        // step logs it when nothing else on the line is acted on.
+        if (hit.prefixed) {
+          if (!s.prefixed) s.prefixed = hit;
+          continue;
+        }
         // A deny fails open: a wrapped command whose checkout is unknown (the segment's, or a `-c`
         // text's own) is left, and logged.
         if (hit.checkout === null) return result(s, { action: 'leave', reason: 'checkout-unknown', spelling: cut(hit.match.run) });
@@ -1167,8 +1312,11 @@ const STEPS = Object.freeze([
       }
       if (!found) return undefined;
       const run = found.match.run;
-      // With routing off the printed command would not be routed either: left as typed, and logged.
-      if (routingOff(s)) return result(s, { action: 'leave', reason: 'routing-off', spelling: cut(run), worktree: found.checkout });
+      // Refused only when the command the refusal tells the agent to type would be routed: otherwise
+      // the deny costs a turn and routes nothing, so the call is left as typed, logged with the reason
+      // the route step would give the retyped command (routing off, the mode, the rule, win32).
+      const blocked = unroutable(s, [found]);
+      if (blocked) return result(s, { action: 'leave', reason: blocked.reason, spelling: cut(run), worktree: found.checkout });
       return result(s, { action: 'refuse', reason: 'wrapper', spelling: cut(run), message: WRAPPER_TEXT(run, found.wrapper, found.typed), worktree: found.checkout });
     },
   }),
@@ -1184,6 +1332,8 @@ const STEPS = Object.freeze([
         // wrapper step leaves a declared command there. A declared command's or a runner's operand
         // is a test file, not a script.
         if (seg.read.prefixed) continue;
+        // A heredoc body may be data or run elsewhere (`ssh host bash <<'EOF'`): a deny fails open there.
+        if (seg.visits[0].body) continue;
         if (matchCommand(seg.decl.commands, seg.read.words) || runnerIndex(seg.read.words) >= 0) continue;
         const script = scriptOf(seg.visits[0], seg.read);
         const cwd = script && knownCwd(seg, s);
@@ -1194,9 +1344,17 @@ const STEPS = Object.freeze([
         const real = canonicalRealpath(abs, s.realpath ? { realpath: s.realpath } : {});
         const root = seg.checkout === null ? s.baseRoot : seg.checkout;
         if (!real || isPathContained(real, root, { orEqual: true, pathImpl: s.pathImpl })) continue;
+        // A program word with no script extension (`/bin/ls`, `/usr/bin/env`) is read only up to its
+        // `#!` line first; the whole file is read only when that line names a script.
+        let { kind } = script;
+        if (!kind) {
+          const head = s.readHead(real, SCRIPT_HEAD_BYTES);
+          kind = typeof head === 'string' ? shebangKind(head) : null;
+          if (!kind) continue;
+        }
         const text = s.readFile(real, SCRIPT_MAX_BYTES);
         if (typeof text !== 'string') continue;
-        const run = scriptRun(text, seg.decl.commands, script.kind || shebangKind(text));
+        const run = scriptRun(text, seg.decl.commands, kind);
         if (run === null) continue;
         // With routing off the line the refusal prints (`ct-test-run -- …`) could not run.
         if (routingOff(s)) return result(s, { action: 'leave', reason: 'routing-off', spelling: cut(run), worktree: root });
@@ -1233,18 +1391,8 @@ const STEPS = Object.freeze([
       const leave = (seg, reason) => result(s, { action: 'leave', reason, spelling: cut(seg.match.run), worktree: seg.checkout });
       const unknown = candidates.find((seg) => seg.checkout === null);
       if (unknown) return leave(unknown, 'checkout-unknown');
-      if (routingOff(s)) return leave(candidates[0], 'routing-off');
-      const mode = own(PERMISSION_MODES, s.payload.permission_mode) ? PERMISSION_MODES[s.payload.permission_mode] : null;
-      if (!mode) return leave(candidates[0], 'unknown-mode');
-      if (mode.routes === 'with-rule') {
-        const ruleOpts = { env: s.env, homeDir: s.deps.homeDir, readFile: s.readFile, pathImpl: s.pathImpl };
-        const held = new Map();
-        const missing = candidates.find((seg) => {
-          if (!held.has(seg.checkout)) held.set(seg.checkout, holdsRule(seg.checkout, ruleOpts));
-          return !held.get(seg.checkout);
-        });
-        if (missing) return leave(missing, 'no-permission-rule');
-      }
+      const blocked = unroutable(s, candidates.map((seg) => ({ checkout: seg.checkout, view: seg.visits[0], index: seg.read.index, seg })));
+      if (blocked) return leave(blocked.entry.seg, blocked.reason);
       // A bypass assignment on a later segment is no bypass (the bypass step reads the line's start
       // only), but routing past the user's own assignment cannot be shown to keep what was typed.
       const assigned = candidates.find((seg) => seg.read.bypass);
@@ -1258,13 +1406,30 @@ const STEPS = Object.freeze([
   Object.freeze({
     name: 'notice',
     run(s) {
+      // A declared command behind a prefix word, eval or coproc (the wrapper step's findWrapped).
+      if (s.prefixed) return result(s, { action: 'leave', reason: 'prefixed', spelling: cut(s.prefixed.match.run), worktree: s.prefixed.checkout });
+      const { matchCommand, splitWords } = require('../test-runs/declared');
       for (const seg of s.segments) {
         if (!seg.read || seg.match || !LOGGED.has(seg.decl.status)) continue;
-        const spelling = runnerSpelling(seg.read.words);
+        // A declared command spelled with a path-qualified program or a redirection glued to a word:
+        // matched as bash runs it, never routed, logged with its reading.
+        const bash = bashWords(seg);
+        if (bash.why && seg.decl.status === 'declared') {
+          const match = matchCommand(seg.decl.commands, bash.words);
+          if (match) {
+            const spelling = cut([seg.read.program, ...splitWords(match.run).slice(1)].join(' '));
+            return result(s, { action: 'leave', reason: bash.why, spelling, worktree: seg.checkout });
+          }
+        }
+        let words = seg.read.words;
+        let spelling = runnerSpelling(words);
+        if (spelling === null && bash.why) {
+          words = bash.words;
+          spelling = runnerSpelling(words);
+        }
         if (spelling === null) continue;
         if (seg.decl.status === 'declared' && Array.isArray(seg.decl.ignore)) {
-          const { matchCommand } = require('../test-runs/declared');
-          if (matchCommand(seg.decl.ignore.map((run) => ({ run })), seg.read.words)) continue;
+          if (matchCommand(seg.decl.ignore.map((run) => ({ run })), words)) continue;
         }
         let reason = 'not-declared';
         if (seg.checkout === null) reason = 'checkout-unknown';
@@ -1284,9 +1449,11 @@ function segmentCheckout(seg, s) {
 
 // The decision for one PreToolUse payload (see the header). `deps.env` is required; `deps.homeDir`
 // returns the home folder the user's settings file sits under; `deps.session` is the session file's
-// object or null. `readTestRuns(root)`, `readFile(abs, maxBytes)` (the settings files and the
-// script step's reads), `realpath(p)`, `checkoutRoot(dir)`, `isDirectory(abs)` and `pathImpl` replace
-// the file-system answers in tests.
+// object or null. `deps.platform` is the platform ct-test-run runs on (the caller passes
+// process.platform; none reads as not win32). `readTestRuns(root)`, `readFile(abs, maxBytes)` (the
+// settings files and the script step's reads), `readHead(abs, maxBytes)` (the script step's `#!`
+// read), `realpath(p)`, `checkoutRoot(dir)`, `isDirectory(abs)` and `pathImpl` replace the
+// file-system answers in tests.
 function decide(payload, deps) {
   const env = requireEnv(deps && deps.env, 'test-route decide');
   const pathImpl = deps.pathImpl || path;
@@ -1304,7 +1471,9 @@ function decide(payload, deps) {
     pathImpl,
     realpath,
     session: isPlainObject(deps.session) ? deps.session : null,
+    platform: deps.platform,
     readFile: deps.readFile || readFileCapped,
+    readHead: deps.readHead || readHeadCapped,
     readTestRuns: deps.readTestRuns || ((root) => require('../test-runs/declared').readTestRuns(root)),
     checkoutRoot: deps.checkoutRoot || ((dir) => checkoutRoot(dir, { pathImpl, realpath })),
     isDirectory: deps.isDirectory || ((abs) => require('../path-guard').lstatType(abs).type === 'directory'),
@@ -1319,13 +1488,15 @@ function decide(payload, deps) {
   return result(s, { action: 'leave' });
 }
 
+const LOG_EVENTS = Object.freeze({ bypass: 'bypass', refuse: 'refused', leave: 'unrouted' });
+
 // The Bash handler's one call (#6630): reads the session, starts one when there is none, decides,
 // keeps the declared-words cache current (written only when it differs) and logs the cost line for
 // a bypass, a refusal and a left call that carries a reason. `ctx` is the hook context (`env`,
-// `input`, `homeDir`); `deps.decide` replaces `decide` in tests. null on any throw, so a fault
-// costs only routing.
-const LOG_EVENTS = Object.freeze({ bypass: 'bypass', refuse: 'refused', leave: 'unrouted' });
-
+// `input`, `homeDir`); `deps.decide` replaces `decide` in tests, `deps.platform` the
+// process.platform it reads, and `deps.commonDirFor` the log's common-dir lookup. null on any throw
+// before the decision, so a fault costs only routing; a throw while logging costs only the log line,
+// and the decision is still returned.
 function routeBash(ctx, deps = {}) {
   try {
     const env = requireEnv(ctx && ctx.env, 'test-route routeBash');
@@ -1337,7 +1508,8 @@ function routeBash(ctx, deps = {}) {
       if (writeSession(sid, env, fresh)) session = fresh;
     }
     const decideFn = deps.decide || decide;
-    const result = decideFn(input, { env, homeDir: ctx.homeDir, session });
+    const platform = typeof deps.platform === 'string' ? deps.platform : process.platform;
+    const result = decideFn(input, { env, homeDir: ctx.homeDir, session, platform });
     if (!isPlainObject(result)) return null;
     if (isPlainObject(result.declared) && typeof result.declared.root === 'string' && sessionFilePath(sid, env)) {
       const words = isPlainObject(session && session.declaredWords) ? session.declaredWords : {};
@@ -1347,16 +1519,25 @@ function routeBash(ctx, deps = {}) {
         writeSession(sid, env, { declaredWords: { [result.declared.root]: result.declared } });
       }
     }
-    const event = LOG_EVENTS[result.action];
-    if (event && (result.action !== 'leave' || result.reason)) {
-      const { appendRunLine } = require('../test-cost/log');
-      const { commonDirFor } = require('../test-cost/totals');
-      const worktree = result.worktree || checkoutRoot(input.cwd) || input.cwd;
-      appendRunLine(commonDirFor(worktree), { tool: 'hook', event, reason: result.reason, spelling: result.spelling }, { worktree });
-    }
+    logDecision(result, input, deps);
     return result;
   } catch {
     return null;
+  }
+}
+
+// The cost line for one decision, in its own try: a fault working out where the log lives (the
+// checkout root, the common dir) costs the line, never the refusal or the rewrite already decided.
+function logDecision(result, input, deps) {
+  try {
+    const event = LOG_EVENTS[result.action];
+    if (!event || (result.action === 'leave' && !result.reason)) return;
+    const { appendRunLine } = require('../test-cost/log');
+    const commonDirFor = deps.commonDirFor || require('../test-cost/totals').commonDirFor;
+    const worktree = result.worktree || checkoutRoot(input.cwd) || input.cwd;
+    appendRunLine(commonDirFor(worktree), { tool: 'hook', event, reason: result.reason, spelling: result.spelling }, { worktree });
+  } catch {
+    // bookkeeping only
   }
 }
 

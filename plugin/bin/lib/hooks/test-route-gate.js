@@ -12,7 +12,7 @@
 // requires it from here.
 //
 // Top-level requires stay at fs, path and ./test-route-session (fs, path and ../session-tmp at its
-// top); ../path-guard loads only inside checkoutRoot. No `process.env`, `process.cwd()`, `os.tmpdir()`
+// top); ../path-guard loads only inside checkoutRoot's walk. No `process.env`, `process.cwd()`, `os.tmpdir()`
 // or `os.homedir()`: a missing `env` reads as true.
 
 const fs = require('fs');
@@ -29,14 +29,40 @@ const TRIGGER_WORDS = Object.freeze([
 
 // The canonical root of the checkout `dir` sits in: from `dir`'s canonical path up to the nearest
 // `.git` entry (a directory, or the file a linked worktree holds). null when `dir` does not resolve,
-// no `.git` is found, or a lookup fails with anything but "missing".
-function checkoutRoot(dir, { pathImpl = path, realpath } = {}) {
+// no `.git` is found, or a lookup fails with anything but "missing". `realpath` and `lstatType`
+// (path-guard's shape: `(p) -> { type }`) replace the file-system answers in tests.
+//
+// One full-path hook call asks it for the same folder several times (the gate's cache read, decide's
+// checkout step, routeBash's log target), each a realpath and a `.git` lstat walk. Each hook call is
+// its own process, so the answer is kept for the process, per `pathImpl` and `dir`; a call with an
+// injected `realpath` or `lstatType` is never kept, and resetCheckoutRootMemo empties the memo for
+// in-process tests that change a folder's `.git` between calls.
+const rootMemo = new Map();
+
+function resetCheckoutRootMemo() {
+  rootMemo.clear();
+}
+
+function checkoutRoot(dir, { pathImpl = path, realpath, lstatType: lstatImpl } = {}) {
   if (typeof dir !== 'string' || !pathImpl.isAbsolute(dir)) return null;
+  let memo = null;
+  if (!realpath && !lstatImpl) {
+    if (!rootMemo.has(pathImpl)) rootMemo.set(pathImpl, new Map());
+    memo = rootMemo.get(pathImpl);
+    if (memo.has(dir)) return memo.get(dir);
+  }
+  const root = walkToGit(dir, pathImpl, realpath, lstatImpl);
+  if (memo) memo.set(dir, root);
+  return root;
+}
+
+function walkToGit(dir, pathImpl, realpath, lstatImpl) {
   const { lstatType, canonicalRealpath } = require('../path-guard');
+  const typeOf = lstatImpl || lstatType;
   let at = canonicalRealpath(dir, realpath ? { realpath } : {});
   if (!at) return null;
   for (;;) {
-    const { type } = lstatType(pathImpl.join(at, '.git'));
+    const { type } = typeOf(pathImpl.join(at, '.git'));
     if (type === 'directory' || type === 'file' || type === 'symlink') return at;
     if (type !== 'missing') return null;
     const up = pathImpl.dirname(at);
@@ -120,4 +146,4 @@ function mayStartTest(input, { env, lstat = fs.lstatSync, words, commandWords } 
   }
 }
 
-module.exports = { mayStartTest, cachedDeclaredWords, checkoutRoot, TRIGGER_WORDS, DIRECTORY_WORDS };
+module.exports = { mayStartTest, cachedDeclaredWords, checkoutRoot, resetCheckoutRootMemo, TRIGGER_WORDS, DIRECTORY_WORDS };
