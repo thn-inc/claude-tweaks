@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 329c1251354f257006441782ddd808dbec610edec8182c522ab8dd57b7c9eec2
+Source: docs/hooks.md sha256 3b1cf862754b539830abe7aa3a0ee62bc36c192e7060c256d49fdd643752ef10
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
