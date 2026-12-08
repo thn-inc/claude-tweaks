@@ -63,6 +63,7 @@ files:
 - **Should feel:** Unblocked: the call runs as typed.
 - **Should understand:**
   - The call is logged `unrouted` with its spelling. The same goes for a call the hook cannot read to its end, a checkout it cannot work out, a line it cannot rewrite safely, and a declared command inside `$( … )`.
+  - A declared command the hook reads but will not route is left as typed and logged `unrouted` too, each with its own reason: behind `sudo`, `nohup`, `exec`, `command`, `eval` or `coproc` (`prefixed`); with a path-qualified program, `/usr/local/bin/npm test` (`path-qualified`); with a redirection glued to a word, `npm test>/dev/null` (`glued-redirect`); on Windows, holding a word that needs quoting (`win32-quoting`); or in a repository whose declaration is invalid (`invalid-declaration`).
   - The run-totals notice from `see-what-a-runs-local-testing-cost-and-what-bypassed-the-test-path-6631.md` counts these lines.
 - **Red flags:** An unrouted call with no log line; an undeclared call refused.
 
@@ -79,4 +80,5 @@ files:
 ## Origin
 - Created during build of #6630 (hook routing for typed test runs, part of the local-machine-cost order, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/`).
 - Steps 1-6 built in this session.
+- Step 5 updated during wrap-up of #6630: it names the unrouted reasons for a declared command the hook reads but will not route (`prefixed`, `path-qualified`, `glued-redirect`, `win32-quoting`, `invalid-declaration`).
 - Related: `run-a-test-command-through-ct-test-run-6629.md` (the entry this hook routes to), `declare-a-repositorys-test-runs-6626.md` (the declaration it reads), `see-what-a-runs-local-testing-cost-and-what-bypassed-the-test-path-6631.md` (the report that reads its unrouted lines).
