@@ -153,6 +153,7 @@ function fold(judged) {
 // -> { ok: true, issue, values, from } | { ok: false, why }
 // `from` is the id of the comment in force for each setting (null for a default); an edited line that voided a setting is it.
 // `numbers`: the settingsIssues result of this pass, when the caller already listed it; absent, the issues are listed here.
+// `judged` is the issue's judged comments (judge's result), handed to upkeep as `read` so a pass reads and judges them once.
 function readSettings(github, slug, { numbers } = {}) {
   let issue;
   let judged;
@@ -164,9 +165,9 @@ function readSettings(github, slug, { numbers } = {}) {
     throw e;
   }
   const bad = judged.find((j) => j.verdict === 'unreadable');
-  if (bad) return { ok: false, why: `the permission of ${bad.comment.login} cannot be read` };
+  if (bad) return { ok: false, why: `the permission of ${bad.comment.login} cannot be read`, issue, judged };
   const { values, from } = fold(judged);
-  return { ok: true, issue, values, from };
+  return { ok: true, issue, values, from, judged };
 }
 
 // ---- the text ----
@@ -248,9 +249,10 @@ const eventKey = (slug, issue, setting, comment, voided, n) => crypto.createHash
 // (none: create the label and file it), rewrite its body when an older engine wrote it, read its comments once, reply to the lines
 // not taken, publish the lines newly taken. A refused write or a failed read returns at once with `failure: { write, detail }`,
 // nothing after it attempted. `say(kind, text)` is handed the lines for the maintainer (kind: 'twin' | 'author'). `numbers`: the
-// settingsIssues result of this pass, when the loop already listed it; absent, the issues are listed here.
+// settingsIssues result of this pass, when the loop already listed it; absent, the issues are listed here. `read`: the
+// readSettings result of this pass; its judged comments stand in for the read of the issue's comments when it read the issue used.
 // -> { issue, opened, rewritten, replied, published, failure? }
-function upkeep({ github, slug, dir, now, account, version, say = () => {}, numbers: listed }) {
+function upkeep({ github, slug, dir, now, account, version, say = () => {}, numbers: listed, read }) {
   const out = { issue: null, opened: false, rewritten: false, replied: 0, published: 0 };
   const stop = (write, detail) => ({ ...out, failure: { write, detail } });
   const taken = readTaken(dir);
@@ -304,7 +306,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {}, numb
     // an engine that cannot tell whether the marker is newer than itself, or sees one that is, replies to no line it cannot read
     const readsAll = own && !(markerNumbers && compare(markerNumbers, running) > 0);
 
-    const judged = judge(github, slug, pulls.comments(github, slug, used));
+    const judged = read && !out.opened && read.issue === used && Array.isArray(read.judged) ? read.judged : judge(github, slug, pulls.comments(github, slug, used));
     if (judged.some((j) => j.verdict === 'unreadable')) return stop('read a permission', 'the permission of a commenter cannot be read');
 
     const present = judged.map((j) => j.comment);
