@@ -28,6 +28,7 @@ execFileSync('git', ['init', '-q', REPO]);
 after(() => {
   fs.rmSync(SANDBOX, { recursive: true, force: true });
   fs.rmSync(REPO, { recursive: true, force: true });
+  fs.rmSync(ROUTE_REPO, { recursive: true, force: true });
 });
 
 // #6630: a call that starts no test skips only on a declared-words cache hit, so the session's file holds
@@ -41,8 +42,28 @@ const SESSION_ENV = { TMPDIR: SANDBOX, TEMP: SANDBOX };
 }
 
 const payload = (command) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: REPO, session_id: 'perf' });
-const SKIP_PAYLOAD = payload('echo hi');
+const SKIP_PAYLOAD = payload('ls -la');
 const FULL_PAYLOAD = payload('git commit -m x');
+
+// A declaring checkout with the permission rule, and a session whose routing is on, so `npm test a.test.js` takes
+// the real routing path (decide, the rewrite, the printed updatedInput).
+const ROUTE_REPO = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-perf-prefilter-route-'));
+execFileSync('git', ['init', '-q', ROUTE_REPO]);
+fs.mkdirSync(path.join(ROUTE_REPO, '.claude-tweaks'));
+fs.writeFileSync(path.join(ROUTE_REPO, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({
+  checks: { tests: { unit: 'npm test' } },
+  rules: [{ match: '**', suites: ['unit'], static: true }],
+  testRuns: { commands: [{ run: 'npm test' }], files: ['*.test.js'], ignore: [] },
+}));
+fs.mkdirSync(path.join(ROUTE_REPO, '.claude'));
+fs.writeFileSync(path.join(ROUTE_REPO, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ct-test-run:*)'] } }));
+{
+  const { sessionFilePath } = require('../plugin/bin/lib/hooks/test-route');
+  fs.writeFileSync(sessionFilePath('perfroute', SESSION_ENV), JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+}
+const ROUTE_PAYLOAD = JSON.stringify({
+  tool_name: 'Bash', tool_input: { command: 'npm test a.test.js' }, cwd: ROUTE_REPO, session_id: 'perfroute', permission_mode: 'default',
+});
 
 const hookOpts = (input) => ({
   input, cwd: REPO, env: { ...process.env, ...SESSION_ENV, PIPELINE_RUN_DIR: '' }, stdio: ['pipe', 'pipe', 'pipe'],
@@ -50,7 +71,7 @@ const hookOpts = (input) => ({
 
 const runControl = () => execFileSync('node', ['-e', ''], { cwd: REPO });
 // What an exec-form registration spawns: node hooks.js pre-tool-use.
-const runHook = (input) => execFileSync('node', [HOOKS, 'pre-tool-use'], hookOpts(input));
+const runHook = (input, cwd = REPO) => execFileSync('node', [HOOKS, 'pre-tool-use'], { ...hookOpts(input), cwd });
 
 const time = (fn) => {
   const start = process.hrtime.bigint();
@@ -85,4 +106,19 @@ test('bin/hooks.js skip path is a thin layer: well under the full path, under an
     + `- the early exit may no longer be skipping the heavy requires`,
   );
   assert.ok(skipCost < 60, `skip path cost ${skipCost.toFixed(1)}ms above bare Node exceeds the 60ms ceiling`);
+});
+
+test('AC11.2: a routed call through the launcher stays under the full path\'s absolute ceiling', () => {
+  // A routed call (`npm test a.test.js` in a declaring checkout) loads the full handler plus the declaration
+  // reader, so it is judged against an absolute ceiling above bare Node, with the rewritten command asserted.
+  let control = Infinity;
+  let routed = Infinity;
+  for (let i = 0; i < 15; i += 1) {
+    control = Math.min(control, time(runControl));
+    routed = Math.min(routed, time(() => runHook(ROUTE_PAYLOAD, ROUTE_REPO)));
+  }
+  const out = runHook(ROUTE_PAYLOAD, ROUTE_REPO).toString();
+  assert.ok(out.includes('ct-test-run -- npm test a.test.js'), `the call was not routed: ${out}`);
+  const routedCost = routed - control;
+  assert.ok(routedCost < 250, `routed call cost ${routedCost.toFixed(1)}ms above bare Node exceeds the 250ms ceiling`);
 });
