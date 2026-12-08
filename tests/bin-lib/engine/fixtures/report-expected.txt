@@ -27,6 +27,9 @@ guards · read these with the bar; none of them is in the median
   held for a gap                              0 of 1
   old merge check on the merged diffs         not run yet: it is run once, when the period ends
 
+answered for you · last 7 days
+  "Clean accepts": none
+
 small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
 credential waits: not measured, the loop took no item under the hub's identity

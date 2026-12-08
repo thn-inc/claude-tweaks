@@ -342,6 +342,15 @@ function verdictFigures(facts, verdicts, comparison) {
   return out;
 }
 
+// The decided events the maintainer did not give (the stand-in's answers), from the last 7 days up to `nowMs`, newest first.
+const STAND_IN_DAYS = 7;
+function standInAnswers(events, nowMs) {
+  if (nowMs === null || nowMs === undefined) return [];
+  return events
+    .filter((e) => e.kind === 'decided' && e.by !== 'maintainer' && Date.parse(e.at) > nowMs - STAND_IN_DAYS * DAY_MS && Date.parse(e.at) <= nowMs)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
 function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, valueOf, workerEvents, totalOf }, proc, verdictOf) {
   const workers = shapes.workerSteps(proc);
   const loopEvents = loop.flatMap((f) => f.events);
@@ -407,7 +416,8 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   let answered = 0;
   let withoutChange = 0;
   for (const f of loop) {
-    const decisions = f.events.filter((e) => e.kind === 'decided');
+    // the stand-in's answer is not the maintainer's: it counts as neither an answered item nor an acceptance without a change
+    const decisions = f.events.filter((e) => e.kind === 'decided' && e.by === 'maintainer');
     const atAccept = decisions.filter((e) => e.station === 'accept');
     if (!atAccept.length) continue;
     answered += 1;
@@ -431,6 +441,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
     firstTurn,
     fixedLoad: proc.fit ? proc.fit.fixedLoad ?? null : null,
     accepted: { withoutChange, answered, waiting: loop.filter((f) => f.waitingAccept).length },
+    standIn: standInAnswers(facts.events, nowMs),
     gap: { held: loop.filter((f) => f.events.some((e) => e.kind === 'held' && e.reason === 'gap')).length, of: loop.length },
   };
 }
@@ -595,6 +606,19 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   }
   out.push('');
 
+  out.push('answered for you · last 7 days');
+  const answers = guards.standIn;
+  if (!answers.length) out.push('  "Clean accepts": none');
+  const rules = [...new Set(answers.map((a) => a.rule))].sort((a, b) => b - a);
+  for (const rule of rules) {
+    const mine = answers.filter((a) => a.rule === rule);
+    out.push(`  "Clean accepts", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
+    for (const a of mine) {
+      out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  accept · answer ${a.count} of the day`);
+    }
+  }
+  out.push('');
+
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
   if (credential.taken === 0) out.push("credential waits: not measured, the loop took no item under the hub's identity");
@@ -700,4 +724,4 @@ async function runReport(args, deps) {
   return 0;
 }
 
-module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
