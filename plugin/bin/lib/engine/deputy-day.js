@@ -61,7 +61,6 @@ const firstLine = (list) => {
 // passes and its refused run-agains, by the first line of `failing`. All three are the number of distinct items.
 function answersByCause({ events, since }) {
   if (typeof since !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(since)) throw new TypeError(`answersByCause needs a UTC date as since, got ${String(since)}`);
-  const from = since;
   const kinds = new Map();
   const passed = new Map();
   const failing = new Map();
@@ -69,7 +68,7 @@ function answersByCause({ events, since }) {
   for (const e of events) {
     if (!e || typeof e !== 'object' || typeof e.at !== 'string') continue;
     const day = dayOf(e.at);
-    if (day === null || day < from) continue;
+    if (day === null || day < since) continue;
     const key = itemKey(e);
     let list = null;
     if (e.kind === 'decided' && e.by === 'deputy') {
