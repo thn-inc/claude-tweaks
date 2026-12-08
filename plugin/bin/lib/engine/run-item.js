@@ -116,7 +116,7 @@ function materialOf(s, cp) {
 // check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
 // belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
-function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
+async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     return hold(s, {
@@ -551,7 +551,7 @@ async function checksPhase(s, cp) {
   return commit(s, cp, chk.tree);
 }
 
-function conventionTrip(s, cp, chk) {
+async function conventionTrip(s, cp, chk) {
   const material = { ...materialOf(s, cp) };
   const read = (rel) => { const file = s.github.fileAtMain(s.slug, rel); return file === null ? null : file.text; };
   const got = build.tripConventions({ material, missing: chk.missingConventions, read, limit: s.step.material.convention });
@@ -754,7 +754,7 @@ async function reviewPhase(s, cp) {
 }
 
 // The open findings over what a worker can be handed: one question (holds.js), at review · read.
-function findingsOver(s, size, limit) {
+async function findingsOver(s, size, limit) {
   return hold(s, {
     reason: 'findings-over-limit', where: READ, checked: "the open findings' size in findings.json against the limit a worker can be handed",
     found: [`the open findings are ${size} characters; the limit a worker can be handed is ${limit}`],

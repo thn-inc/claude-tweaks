@@ -425,7 +425,7 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event })
 // The trip of a change answer: the pull request closed, the start chosen, `replied` (the maintainer's carried reply; the deputy has
 // none), tripBack with resetTrips, then the `decided` move. `event` is that move's event: the maintainer's by default (#6815: the
 // deputy passes its own, and no `pick`, so no `pickup` is written). A deputy note is a list of one item under deputy.NOTE_HEADING.
-function changeTrip(s, cp, { id, note, where, tripBack, materialOf, replied = () => {}, pick, event }) {
+async function changeTrip(s, cp, { id, note, where, tripBack, materialOf, replied = () => {}, pick, event }) {
   const { workspace, state, start } = lazy();
   state.closePullIfOpen(s, cp.pr, where);
   // Before Merge (a hold raised at Build or Test) the new visit keeps the recorded start, tree and card together
@@ -437,7 +437,7 @@ function changeTrip(s, cp, { id, note, where, tripBack, materialOf, replied = ()
   }
   replied();
   // `question` stays until the decided event below clears it (finishDecided writes that event after a kill)
-  const out = tripBack(s, cp, {
+  const out = await tripBack(s, cp, {
     reason: 'change', where, tryNo: Math.max(1, cp.last.try || 1), ...from, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
     patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null, ...(pick === undefined ? {} : { pickup: pick }) },

@@ -549,7 +549,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   const startTree = workspace.headTree({ exec: s.exec, github: s.github, workDir: made.workDir });
   replied();
   // `question` stays until the decided event below clears it
-  const out = tripBack(s, cp, {
+  const out = await tripBack(s, cp, {
     reason: 'change', where: ASK, tryNo: 1, startTree, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
     patch: {

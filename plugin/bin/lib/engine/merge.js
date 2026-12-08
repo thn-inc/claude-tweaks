@@ -288,7 +288,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
 // from the default branch's head, with the earlier change as its material. The old branch is kept. `tripBack` and
 // `materialOf` are run-item's (this file does not load run-item); a caller hands over the same two runMerge is handed.
 // -> null | a result (the third trip back holds instead).
-function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
+async function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
   closePullIfOpen(s, cp.pr, where);
   const patch ={ pr: null, ciOnMain: null, allowed: null };
   if (cp.roundTrips >= s.proc.roundTrips) {

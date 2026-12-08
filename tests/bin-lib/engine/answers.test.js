@@ -628,11 +628,11 @@ async function deputyHeld(t) {
   return w;
 }
 // The deputy's change carried out through changeTrip with its own event, as its carry will be: behind beforeStep, on the held item.
-const carryDeputy = (seen) => (s, cp) => {
+const carryDeputy = (seen) => async (s, cp) => {
   if (!cp.held || !cp.deputyCall) return null;
   const event = deputy.eventFor(s, cp);
   seen.push(event);
-  answers.changeTrip(s, cp, { note: [{ read: deputy.NOTE_HEADING, text: cp.deputyCall.note }], where: cp.question.where, tripBack: s.trips.tripBack, materialOf: s.trips.materialOf, id: cp.question.id, event });
+  await answers.changeTrip(s, cp, { note: [{ read: deputy.NOTE_HEADING, text: cp.deputyCall.note }], where: cp.question.where, tripBack: s.trips.tripBack, materialOf: s.trips.materialOf, id: cp.question.id, event });
   return { end: 'carried' };
 };
 // An event as written holds what was built, and the fields the log adds (time, key, repository, item).
@@ -656,7 +656,8 @@ test('AC12.3: a kill between tripBack and the decided move writes one decided by
   const w = await deputyHeld(t);
   const seen = [];
   let dead = false;
-  // the clock is read first by a move's event: a throw once tripBack's move is whole is a kill before the decided move
+  // the kill seam: once tripBack's sent-back move is whole, the next read of ctx.now is changeTrip's decided move (state.mv,
+  // its event's time), so a throw there is a kill between the two moves
   const now = () => {
     if (!dead && kinds(w, 'sent-back').length === 1 && kinds(w, 'decided').length === 0 && !w.cp().pending) { dead = true; throw new Error('killed here'); }
     return new Date(w.now);
