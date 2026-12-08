@@ -66,6 +66,89 @@ test('AC2.1: patches on separate regions stack cleanly', (t) => {
   assert.deepEqual(r.skipped, []);
 });
 
+// #4493: a CRLF working copy with core.autocrlf=true (local config here, so it runs on every platform).
+function crlfWorktree(t, autocrlf) {
+  const fx = gitFixture(t);
+  if (autocrlf) fx.runOk('config', '--local', 'core.autocrlf', 'true');
+  fs.writeFileSync(path.join(fx.dir, 'f.txt'), BASE.replace(/\n/g, '\r\n'));
+  return fx;
+}
+
+test('#4493: an LF patch on a CRLF worktree with core.autocrlf=true passes the stacked check', (t) => {
+  const fx = crlfWorktree(t, true);
+  const dir = stagedDir(t);
+  const p = stage(dir, 'review-1.patch', captureDiff(t, BASE, editLine('l1', 'l1-edit')));
+  assert.equal(fx.git('apply', '--check', p).status, 0);
+  const r = checkStack({ worktree: fx.dir, patches: [p], target: p });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.conflicts, []);
+  assert.deepEqual(r.skipped, []);
+});
+
+test('#4493: with core.autocrlf unset the CRLF worktree behaves as before (the patch is skipped)', (t) => {
+  const fx = crlfWorktree(t, false);
+  const dir = stagedDir(t);
+  const p = stage(dir, 'review-1.patch', captureDiff(t, BASE, editLine('l1', 'l1-edit')));
+  const r = checkStack({ worktree: fx.dir, patches: [p], target: p });
+  assert.equal(r.ok, false);
+  assert.equal(r.skipped.length, 1);
+});
+
+test('#4493: a genuine conflict on an autocrlf worktree still names both patches', (t) => {
+  const fx = crlfWorktree(t, true);
+  const dir = stagedDir(t);
+  const r1 = stage(dir, 'review-1.patch', captureDiff(t, BASE, insertAboveAnchor('new1')));
+  const r2 = stage(dir, 'review-2.patch', captureDiff(t, BASE, insertAboveAnchor('new2')));
+  const r = checkStack({ worktree: fx.dir, patches: [r1, r2], target: r2 });
+  assert.equal(r.ok, false);
+  assert.equal(r.targetConflict.conflictsWith, 'review-1.patch');
+});
+
+test('#4493: rederive on an autocrlf CRLF worktree emits a patch that applies', (t) => {
+  const fx = crlfWorktree(t, true);
+  const dir = stagedDir(t);
+  const r1 = stage(dir, 'review-1.patch', captureDiff(t, BASE, editLine('l2', 'l2-edit')));
+  const r2 = stage(dir, 'review-2.patch', captureDiff(t, BASE, editLine('a2', 'a2-edit')));
+  const r = rederive({ worktree: fx.dir, patches: [r1, r2], target: r2 });
+  assert.equal(r.ok, true, r.reason);
+});
+
+test('#4493: the worktree .gitattributes reaches the scratch (eol=crlf without any autocrlf)', (t) => {
+  const fx = crlfWorktree(t, false);
+  fs.writeFileSync(path.join(fx.dir, '.gitattributes'), '*.txt text eol=crlf\n');
+  const dir = stagedDir(t);
+  const p = stage(dir, 'review-1.patch', captureDiff(t, BASE, editLine('l1', 'l1-edit')));
+  assert.equal(fx.git('apply', '--check', p).status, 0);
+  const r = checkStack({ worktree: fx.dir, patches: [p], target: p });
+  assert.equal(r.ok, true);
+});
+
+test('#4493 / #3997: env-injected config still does not reach the scratch repo', (t) => {
+  const fx = crlfWorktree(t, true);
+  const dir = stagedDir(t);
+  const p = stage(dir, 'review-1.patch', captureDiff(t, BASE, editLine('l1', 'l1-edit')));
+  const saved = { c: process.env.GIT_CONFIG_COUNT, k: process.env.GIT_CONFIG_KEY_0, v: process.env.GIT_CONFIG_VALUE_0 };
+  t.after(() => {
+    for (const [name, v] of [['GIT_CONFIG_COUNT', saved.c], ['GIT_CONFIG_KEY_0', saved.k], ['GIT_CONFIG_VALUE_0', saved.v]]) {
+      if (v === undefined) delete process.env[name]; else process.env[name] = v;
+    }
+  });
+  process.env.GIT_CONFIG_COUNT = '1';
+  process.env.GIT_CONFIG_KEY_0 = 'apply.whitespace';
+  process.env.GIT_CONFIG_VALUE_0 = 'error';
+  const seen = [];
+  const git = (args, opts) => {
+    const r = spawnSync('git', [...(opts.lineEndings || []), ...args], { cwd: opts.cwd, encoding: 'utf8', env: gitEnv() });
+    if (opts.cwd !== fx.dir && args[0] === 'config') seen.push(args);
+    return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  };
+  const r = checkStack({ worktree: fx.dir, patches: [p], target: p, git });
+  assert.equal(r.ok, true);
+  const env = gitEnv();
+  assert.equal(env.GIT_CONFIG_COUNT, undefined);
+  assert.deepEqual(seen, []);
+});
+
 test('AC1.1: order — a new patch sorting first is still caught', (t) => {
   const fx = gitFixture(t);
   const dir = stagedDir(t);
