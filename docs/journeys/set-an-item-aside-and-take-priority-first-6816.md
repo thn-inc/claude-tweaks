@@ -39,7 +39,7 @@ files:
   - `engine once #N` on an item with no checkpoint ends refused with reason `set-aside`: one `refused` event, nothing claimed.
   - An item the engine took before the label came goes on to its next step with no refusal.
   - When the label author's permission cannot be read, `admit` fails with a GitHub error and nothing is claimed, as for a failed label read.
-  - A `line` event is written when what the engine holds changes, once per change, not every 30 seconds.
+  - A new `line` event is written only when what it lists changes (an item joins, leaves or moves in a list, or a count changes), once per change, not every 30 seconds.
 - **Red flags:**
   - A set-aside item handed out by the picker.
   - A `line` event written every cycle on an unchanged backlog.
