@@ -25,6 +25,8 @@
 //    tries once whether a test command can read the engine's token (check.js's tokenReadDenied, #6458): unless that read is
 //    denied, it writes one setup wait and takes nothing, idle until a signal or a new plugin version.
 const fs = require('node:fs');
+const path = require('node:path');
+const files = require('./files');
 const os = require('node:os');
 const claim = require('./claim');
 const events = require('./events');
@@ -40,7 +42,7 @@ const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = require('./files');
 const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
-const { parseProjectCard, validateProjectCard } = require('./shapes');
+const { parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
@@ -306,9 +308,10 @@ const changesOf = (list) => [...list].sort(byLabelThenAt).map((c) => onlyKeys(c,
 const ENTRY_KEYS = ['number', 'title', 'priority', 'merge', 'grantedAt', 'counted', 'notCounted', 'taken'];
 function entryText(e) {
   const out = onlyKeys(e, ENTRY_KEYS);
-  out.title = collapse(e.title, 100);
-  out.counted = changesOf(e.counted);
-  if (e.notCounted) out.notCounted = changesOf(e.notCounted);
+  if (out.title !== undefined) out.title = collapse(out.title, 100);
+  if (out.counted !== undefined) out.counted = changesOf(out.counted);
+  if (e.notCounted && e.notCounted.length) out.notCounted = changesOf(e.notCounted);
+  else delete out.notCounted;
   return out;
 }
 const byNumber = (a, b) => a.number - b.number;
@@ -319,7 +322,7 @@ const byNumber = (a, b) => a.number - b.number;
 // and the order `noteOrderBy` names, the last one written for this repository, so a note never flips the report's order.
 function lineEventOf(repo, v, { scrub = (s) => s, noteOrderBy = 'grant' } = {}) {
   const base = { kind: 'line', repo, item: null };
-  if (v.facts === undefined) return { ...base, orderBy: noteOrderBy, note: scrub(v.note), line: [], waiting: [], setAside: [], larger: 0 };
+  if (v.facts === undefined) return { ...base, orderBy: noteOrderBy, note: collapse(scrub(v.note), 300), line: [], waiting: [], setAside: [], larger: 0 };
   const f = v.facts;
   const orderBy = v.priorityFirst ? 'priority' : 'grant';
   const entries = f.candidates.map((e) => ({ ...entryText(e), repo }));
@@ -335,6 +338,18 @@ function lineEventOf(repo, v, { scrub = (s) => s, noteOrderBy = 'grant' } = {}) 
   if (f.capped) event.capped = true;
   if (f.unread.length) event.unread = [...f.unread].sort((a, b) => a - b);
   return event;
+}
+
+// repository -> the `orderBy` of the newest `line` event in the engine folder's events.jsonl; nothing when it cannot be read.
+function lineOrdersOf(dir) {
+  const orders = new Map();
+  try {
+    for (const r of parseEventLines(files.readText(path.join(dir, 'events.jsonl')) ?? '')) {
+      const e = r.event;
+      if (e && e.kind === 'line' && typeof e.repo === 'string' && (e.orderBy === 'grant' || e.orderBy === 'priority')) orders.set(e.repo, e.orderBy);
+    }
+  } catch { /* an unreadable file seeds nothing */ }
+  return orders;
 }
 
 // The text two `line` events are compared by: the same facts give the same text however their changes or lists came in
@@ -513,7 +528,8 @@ async function runLoop(args, deps, engine) {
     const settingsNoted = new Map(); // `repository:kind` -> the last settings line printed for it, never pruned (a pruned entry would print again every cycle)
     const unreadNoted = new Map(); // repository -> the last unread-grant line printed for it
     const lineSaid = new Map(); // repository -> the canonical text of the last `line` event written for it (a repository not read this pass keeps its entry)
-    const orderSaid = new Map(); // repository -> the `orderBy` of that event
+    // repository -> the `orderBy` of its last `line` event, seeded from the events already in the folder: a note line after a restart keeps the order
+    const orderSaid = lineOrdersOf(dir);
     const cappedSaid = new Set(); // repositories whose cap line was printed and have had no uncapped read since
     const eventScrub = pathScrubber(dir); // a line event leaves the machine
     let pauseSaid = null; // the `at` of the pause whose lines were printed

@@ -3542,3 +3542,35 @@ test('AC13.2, AC13.3: the cap line is printed once and again only after a pass w
   assert.strictEqual(c.out.filter((l) => l === said).length, 2, textOf(c.out));
   assert.deepStrictEqual(linesOf(w).map((e) => e.capped), [true, undefined, true]);
 });
+
+test('a restarted engine seeds the note line\'s order from the events already in the folder, and republishes its line', async (t) => {
+  const w = loopWorld(t);
+  const prior = { v: 2, key: 'k'.repeat(16), at: '2026-12-01T09:00:00.000Z', order: null, account: 'x', kind: 'line', repo: W.SLUG, item: null, orderBy: 'priority', line: [], waiting: [], setAside: [], larger: 0 };
+  fs.writeFileSync(path.join(w.dir, 'events.jsonl'), `${JSON.stringify(prior)}\n`);
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  await linePasses(w, 1);
+  const got = linesOf(w);
+  assert.deepStrictEqual(got.map((e) => [e.orderBy, e.note === undefined ? null : 'note']), [['priority', null], ['priority', 'note']], 'a new process republishes; the note keeps the order of the last line');
+});
+
+test('AC9.2: a repository the token gate leaves out gets no line event that pass, and its last one stands', async (t) => {
+  const w = loopWorld(t);
+  let refuse = false;
+  const c = loopCli(w, { onSleep: (_c, n) => { if (n >= 3) return 'stop'; refuse = n >= 1; if (refuse) w.issues.get(7).title = `Changed ${n}`; return null; } });
+  const make = c.deps.createGithub;
+  c.deps.createGithub = (o) => {
+    const g = make(o);
+    return Object.assign(Object.create(g), { fileAtMain: (...a) => { if (refuse) throw new claimModule.NoCredentialError(null, { text: 'refused', refused: true }); return g.fileAtMain(...a); } });
+  };
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
+  assert.strictEqual(linesOf(w).length, 1, 'pass 1 wrote it; the refused passes none');
+});
+
+test('an entry without notCounted entries or a title keeps the entry table\'s key order', () => {
+  const e = { number: 1, priority: null, merge: false, grantedAt: null, counted: [], notCounted: [], taken: 'build' };
+  const { title, ...rest } = { number: 1, title: 'x', ...e };
+  const event = { orderBy: 'grant', line: [e], waiting: [], setAside: [], larger: 0 };
+  assert.ok(!loop.canonicalLine(event).includes('notCounted'), 'an empty notCounted is not written');
+  assert.ok(!loop.canonicalLine(event).includes('title'), 'an absent title is not invented');
+  assert.ok(loop.canonicalLine(event).indexOf('"counted"') < loop.canonicalLine(event).indexOf('"taken"'));
+});
