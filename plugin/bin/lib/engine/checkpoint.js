@@ -46,10 +46,14 @@ const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged',
 const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
   && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
 // The stand-in's decision (#6813): a yes carries the rule, the day and the day's count; a no carries why no stand-in answered.
-const isInt = (v) => Number.isInteger(v);
-const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && (v.comment === undefined || isInt(v.comment)) && (v.answer === true
-  ? isInt(v.rule) && isStr(v.day) && isInt(v.count)
-  : v.answer === false && STAND_IN_REASONS.includes(v.why) && ['handed', 'runs', 'limit'].every((k) => v[k] === undefined || isInt(v[k])));
+const atLeast = (min) => (v) => Number.isInteger(v) && v >= min;
+const optional = (check, v) => v === undefined || check(v);
+const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atLeast(1), v.comment) && (v.answer === true
+  ? atLeast(1)(v.rule) && isStr(v.day) && atLeast(1)(v.count)
+  : v.answer === false && STAND_IN_REASONS.includes(v.why)
+    && optional(atLeast(1), v.handed) && optional(atLeast(1), v.runs) && optional(atLeast(0), v.limit)
+    && (v.limit === undefined || v.why === 'over-limit')
+    && ((v.handed === undefined && v.runs === undefined) || v.why === 'older-rule'));
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -90,7 +94,7 @@ const ADDITIVE = Object.freeze({
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
   changedAfterMerge: [isCount, 'a non-negative integer'],
   afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
-  standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, comment?} with integer rule and count, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons and integer handed, runs and limit'],
+  standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, comment?} with rule, count and comment of 1 or more, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
