@@ -68,6 +68,10 @@ function dayMs(day) {
   return t;
 }
 
+function isDay(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(dayMs(value));
+}
+
 // Age comes from the filename date, never mtime. 90 days old is kept; 91 is deleted.
 function pruneOld(dir, todayUtc) {
   let names;
@@ -102,7 +106,7 @@ function appendLine(home, line, { now } = {}) {
     }
     const stamp = src.at || src.askedAt;
     const claimed = stamp ? String(stamp).slice(0, 10) : '';
-    const day = /^\d{4}-\d{2}-\d{2}$/.test(claimed) && !Number.isNaN(dayMs(claimed))
+    const day = isDay(claimed)
       ? claimed
       : new Date((now || Date.now)()).toISOString().slice(0, 10);
     const text = JSON.stringify({ v: 1, ...src }) + '\n';
@@ -129,7 +133,7 @@ function appendLine(home, line, { now } = {}) {
 
 function readLines(home, { from, to } = {}) {
   for (const [k, v] of [['from', from], ['to', to]]) {
-    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(dayMs(v))) {
+    if (!isDay(v)) {
       throw new TypeError(`readLines: ${k} must be a YYYY-MM-DD string`);
     }
   }
@@ -143,7 +147,7 @@ function readLines(home, { from, to } = {}) {
   const files = names
     .map((n) => ({ n, m: JSONL_RE.exec(n) }))
     .filter((x) => x.m && !Number.isNaN(dayMs(x.m[1])) && x.m[1] >= from && x.m[1] <= to)
-    .sort((a, b) => (a.m[1] < b.m[1] ? -1 : a.m[1] > b.m[1] ? 1 : 0));
+    .sort((a, b) => a.m[1].localeCompare(b.m[1]));
   const out = [];
   for (const { n } of files) {
     let text;
