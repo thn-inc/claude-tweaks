@@ -44,7 +44,8 @@ Quoted verbatim from `.claude/skills/lock-race-test-seam/SKILL.md` (governs the 
 ## Decisions this plan makes where the spec is silent
 
 - `ct-lane mode` with a mode file present prints the stored mode's line: `off since <day>, set by a person. Nothing is recorded and nothing waits.` / `recording since <day>, set by a person. The lane recognises, weighs and logs heavy runs; nothing waits.` / `holding since <day>, set by a person. No update changes it.` (`<day>` = UTC `YYYY-MM-DD` of `since`). The same line is what a switch prints.
-- The sessions-started-before-this-build line prints on any switch that turns the lane on (recording, or holding with `--confirm`), not only recording: a switch from off straight to holding leaves the same sessions outside the lane.
+- The sessions-started-before-this-build line prints only on the switch to recording (AC 4 as written; decided by the user at plan review — `## Plan Review Clarifications` in the spec). `holding --confirm` does not call the lister.
+- `effectiveMode`'s off-causes are checked environment first: ci > cloud > windows > linux > repl > unreadable (decided by the user at plan review).
 - The holding preview prints the note line (`  If a repository's suites share…`) in both forms of the second bullet; only the bullet text changes (AC 5's last sentence).
 - `--help` / `-h` (anywhere as the only argument, or after `mode`) prints the usage line to stdout and exits 0.
 - `writeMode` takes `(home, mode, now, { machine, previous })` — the spec's positional `(home, mode, now)` plus what the log line needs — and returns `{ record, logged }`, `logged` being `appendLine`'s result.
@@ -68,6 +69,7 @@ No lane data exists anywhere yet: every reader here reads files only this order 
 ### Task 1: Lane paths and lock
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/lane/paths.js`
@@ -137,7 +139,7 @@ git commit -m "Add the lane's paths and lock — locations, machine, table shape
 Run: `node --test tests/bin-lib/lane/entries.test.js`
 Expected: FAIL — module not found
 
-- [ ] **Step 3: Implement `entries.js`** per the Interfaces. File-name match `/^([A-Za-z0-9._-]+).json$/` for entries and `/^[A-Za-z0-9._-]+.json.(?:tmp|removing)-(d+)$/` for residue (both anchored, no nested quantifiers). Residue deletion ignores ENOENT and writes no log line.
+- [ ] **Step 3: Implement `entries.js`** per the Interfaces. File-name match `/^([A-Za-z0-9._-]+)\.json$/` for entries and `/^[A-Za-z0-9._-]+\.json\.(?:tmp|removing)-(\d+)$/` for residue (both anchored, no nested quantifiers). Residue deletion ignores ENOENT and writes no log line.
 
 - [ ] **Step 4: Run, expect pass**
 
@@ -166,8 +168,7 @@ git commit -m "Add the lane's live entries — write, read, update, remove-once 
 - Produces: `appendLine(home, line, { now } = {}) → { written: true } | { written: false, reason }` (never throws; `line` is an object without `v`, which `appendLine` puts first as `v: 1`; the day file is the UTC day of `line.at || line.askedAt`, else of `now()`); `readLines(home, { from, to }) → object[]`; constants `MAX_LINE_BYTES = 4096`, `COMMAND_CUT = 300`, `RETENTION_DAYS = 90`; JSDoc typedefs for the four line shapes (`run`, `outside-load`, `claim-held`, `mode`) copied from the spec. Follow `plugin/bin/lib/test-cost/log.js`'s `appendRunLine`/`readLines`/`pruneOld` structure (mkdir recursive, `wx` create, prune only when the create succeeded, one `appendFileSync`). Shrinking: cut each element of `commands` (and each `perCommand[].name`) to 300 characters; if the line is still ≥ 4096 bytes return `{ written: false, reason: 'oversize' }`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/lane/log.test.js`:
-  - `AC14.1: appendLine writes one line to <home>/log/<UTC day>.jsonl` — a `mode` line with `at: '2026-12-20T23:30:00.000Z'` lands in `log/2026-12-20.jsonl` as exactly one line ending `
-`, parsing to `{ v: 1, event: 'mode', … }` with `v` the first key.
+  - `AC14.1: appendLine writes one line to <home>/log/<UTC day>.jsonl` — a `mode` line with `at: '2026-12-20T23:30:00.000Z'` lands in `log/2026-12-20.jsonl` as exactly one line ending `\n`, parsing to `{ v: 1, event: 'mode', … }` with `v` the first key.
   - `AC14.2: a commands string is cut to 300 characters and the line stays under 4096 bytes` — a `run` line with `commands: ['x'.repeat(1000)]` → stored `commands[0].length === 300`, line bytes < 4096; a line whose other fields alone exceed 4096 bytes returns `{ written: false, reason: 'oversize' }` and writes nothing.
   - `AC14.3: readLines skips unparseable lines and lines whose v is not 1` — a day file with a good line, `{oops`, and a `v: 2` line → one line returned.
   - `AC14.4: the first append of a day prunes files more than 90 days old and keeps one exactly 90 days old` — pre-create `2026-09-20.jsonl` (91 days before 2026-12-20) and `2026-09-21.jsonl` (90 days), plus `notes.jsonl` and `2026-13-40.jsonl` (Review focus 3); append a line dated 2026-12-20 → `2026-09-20` gone, the other three kept. A second append the same day (file exists) prunes nothing: re-create an old file between the two appends and assert it survives the second.
@@ -181,7 +182,7 @@ git commit -m "Add the lane's live entries — write, read, update, remove-once 
 Run: `node --test tests/bin-lib/lane/log.test.js`
 Expected: FAIL — module not found
 
-- [ ] **Step 3: Implement `log.js`** per the Interfaces. Day files match `/^(d{4}-d{2}-d{2}).jsonl$/` and a date that does not round-trip through `Date` (`2026-13-40`) is neither pruned nor read.
+- [ ] **Step 3: Implement `log.js`** per the Interfaces. Day files match `/^(\d{4}-\d{2}-\d{2})\.jsonl$/` and a date that does not round-trip through `Date` (`2026-13-40`) is neither pruned nor read.
 
 - [ ] **Step 4: Run, expect pass**
 
@@ -198,6 +199,7 @@ git commit -m "Add the lane's day log — appendLine, readLines, 90-day pruning 
 ### Task 4: The mode file, effectiveMode and the holding preview
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/lane/mode.js`
@@ -221,6 +223,7 @@ git commit -m "Add the lane's day log — appendLine, readLines, 90-day pruning 
   - `AC9.2: CLAUDE_CODE_REMOTE non-empty reads off with offBecause cloud`.
   - `AC9.3: win32 reads off with offBecause windows`.
   - `AC9.4: a mode.json that is not valid JSON or has an unknown mode reads off with offBecause unreadable` — three files: `{`, `{"v":1,"mode":"sideways"}`, `{"v":2,"mode":"recording"}`.
+  - `AC9.7: several off-causes resolve environment first` — `{ CI: 'true' }` on `'win32'` → `'ci'`; `{ CLAUDE_CODE_REMOTE: '1' }` with an unreadable `mode.json` → `'cloud'`; `{}` on `'win32'` with an unreadable `mode.json` → `'windows'` (plan review clarification).
   - `AC9.5: CI='' does not make it off` — stored recording, env `{ CI: '', CLAUDE_CODE_REMOTE: '' }` → `{ mode: 'recording', offBecause: null }`.
   - `AC8.3: linux is allowed (the probe doc records linux pass)` — `LINUX_SWITCH_ALLOWED === true` and stored recording on `'linux'` reads recording.
   - `AC9.6: no REPL-mode off case (the probe doc records repl-mode pass)` — `REPL_MODE_OFF === false` and `replSession: true` with stored recording reads recording.
@@ -272,7 +275,7 @@ git commit -m "Add the lane's mode file, effectiveMode and holding preview (#685
 - log failure after a switch, stderr, exit stays 0: `ct-lane: the mode line could not be logged (<reason>).`
 - usage, stderr, exit 2: `USAGE`.
 
-**Flow of `mode`:** parse (`[]` → status; `['off'|'recording']` → switch; `['holding']` → preview; `['holding','--confirm']` → switch; anything else → usage) → platform refusal for a switch to recording/holding on win32 (and linux only if `!LINUX_SWITCH_ALLOWED`) → for a switch: `withLaneLock(home, () => { previous = readMode→mode, or 'off' on any throw; return writeMode(home, value, deps.now(), { machine: machine(...).name, previous }) })`; any throw → exit 1 unavailable line → print the mode line → if the switch turned the lane on, call `deps.listSessions()` (try/catch: a throw is a failure with `err.message`) and print the sessions line or nothing → if `logged.written === false`, the stderr log line → 0. Preview: `holdingPreview({ home, readLimit: deps.readLimit })` and print; never takes the lock or writes. `readLimit`: throws when `fs.readdirSync(mainCheckout)` throws; `true` when the declaration is `ok` with `decl.concurrency.suiteSlots != null`, or `resolvePolicy({ keys: ['verify-suite-slots'] }, callerDeps({ cwd: mainCheckout, env: deps.env, stderr: () => {} }))` returns `code === 0` with `result['verify-suite-slots'].source !== 'default'`; else `false`.
+**Flow of `mode`:** parse (`[]` → status; `['off'|'recording']` → switch; `['holding']` → preview; `['holding','--confirm']` → switch; anything else → usage) → platform refusal for a switch to recording/holding on win32 (and linux only if `!LINUX_SWITCH_ALLOWED`) → for a switch: `withLaneLock(home, () => { previous = readMode→mode, or 'off' on any throw; return writeMode(home, value, deps.now(), { machine: machine(...).name, previous }) })`; any throw → exit 1 unavailable line → print the mode line → if the new mode is `recording`, call `deps.listSessions()` (try/catch: a throw is a failure with `err.message`) and print the sessions line or nothing → if `logged.written === false`, the stderr log line → 0. Preview: `holdingPreview({ home, readLimit: deps.readLimit })` and print; never takes the lock or writes. `readLimit`: throws when `fs.readdirSync(mainCheckout)` throws; `true` when `r.ok && r.decl && r.decl.concurrency.suiteSlots != null` (`r` being `readDeclaration`'s result — a missing `verify-scope.json` returns `{ ok: true, decl: null }` and falls through to the policy check, as `test-run.js:39` guards it), or `resolvePolicy({ keys: ['verify-suite-slots'] }, callerDeps({ cwd: mainCheckout, env: deps.env, stderr: () => {} }))` returns `code === 0` with `result['verify-suite-slots'].source !== 'default'`; else `false`.
 
 **listSessions failure paths:**
 
@@ -290,19 +293,15 @@ git commit -m "Add the lane's mode file, effectiveMode and holding preview (#685
   - `AC4.1: the switch to recording names the sessions started before this build` — lister returns `studio-drain-1`, `flow-hub-830`, `ct-release` (ascending `startedMs`) → second line `3 sessions started before this build run without the lane until they are restarted: studio-drain-1, flow-hub-830, ct-release`; `AC4.2:` with `[]` stdout is the one mode line; `AC4.3:` lister `{ ok: false, reason: 'ps exited 1' }` → `could not list the sessions started before this build (ps exited 1). Restart long-lived sessions so they run the lane.` and `mode.json` says recording, exit 0; a lister that throws behaves the same with its message.
   - `AC20.1: sessions are listed oldest start first` — lister returns them out of order; output order is by `startedMs`.
   - `AC20.2: listSessionsWith names a session whose working folder cannot be read pid <pid>` — fake `runPs` output with three `claude …` lines (one `/Users/x/.local/bin/claude --resume`), one `claude --chrome-native-host` line, one `node foo` line, one session started after `buildTimeMs`; `readCwd` returns `/w/flow-hub-830` for one pid and throws for another → sessions named `flow-hub-830` and `pid <n>`, the helper, the node line and the late session absent; `runPs` throwing → `{ ok: false, reason }`.
-  - `AC5.1: ct-lane mode holding prints the preview exactly and exits 0` — real fixture repos (each `git init` in a `scratchDir`, run with `windowsHide: true`): `claude-tweaks`, `dispatch`, `terminal-config` with nothing set; `declared` with `.claude-tweaks/verify-scope.json` = `{"checks":{"tests":"true"},"concurrency":{"suiteSlots":1}}` (confirm `readDeclaration` returns `ok` for it; adjust the fixture to the smallest valid declaration if not); `policied` with `.claude-tweaks/policy.yml` = `verify-suite-slots: 2
-`; a table per repo in `<home>/weights/` with key `<repo>/.git`. This case does not fake `readLimit` (it runs the real one; pass `env` with `PATH` and `HOME` set to a scratch home so no personal policy is read). stdout equals AC 5's five lines verbatim plus a trailing newline; `AC5.2:` with `mode.json` pre-written as recording, its bytes are identical after; `AC5.3:` with only `declared`/`policied` tables, the second bullet is `- no repository seen on this machine is without a suite limit`.
+  - `AC5.1: ct-lane mode holding prints the preview exactly and exits 0` — real fixture repos (each `git init` in a `scratchDir`, run with `windowsHide: true`): `claude-tweaks`, `dispatch`, `terminal-config` with nothing set; `declared` with `.claude-tweaks/verify-scope.json` = `{"checks":{"tests":"true"},"concurrency":{"suiteSlots":1}}` (confirm `readDeclaration` returns `ok` for it; adjust the fixture to the smallest valid declaration if not); `policied` with `.claude-tweaks/policy.yml` = `verify-suite-slots: 2\n`; a table per repo in `<home>/weights/` with key `<repo>/.git`. This case does not fake `readLimit` (it runs the real one; pass `env` with `PATH` and `HOME` set to a scratch home so no personal policy is read). stdout equals AC 5's five lines verbatim plus a trailing newline; `AC5.2:` with `mode.json` pre-written as recording, its bytes are identical after; `AC5.3:` with only `declared`/`policied` tables, the second bullet is `- no repository seen on this machine is without a suite limit`.
   - `AC19.2: the preview prints the not-checked line after the note line` — add a table keyed `/nowhere/gone/.git` and one keyed `<scratch>/bare.git` → line `  Not checked, because their checkout is gone or unreadable: bare, gone` after the note line; `AC19.3:` a repository whose policy.yml sets nothing is listed (covered by `claude-tweaks` in AC5.1 — assert `resolvePolicy` there resolves `verify-suite-slots` with `source: 'default'` and value 1 in one direct call, so the case is not vacuous).
   - `AC5.4: the holding preview writes nothing` — trap the fs mutation family (each of `writeFile`, `appendFile`, `mkdir`, `rm`, `unlink`, `rename`, `copyFile`, `open` in sync form) with a recording function that throws, run `mode holding` and bare `mode` in-process, restore in `finally`, assert no call recorded.
-  - `AC6.1: ct-lane mode holding --confirm switches and logs previous` — stored recording, clock 2026-12-18 → stdout first line `holding since 2026-12-18, set by a person. No update changes it.`, exit 0, `mode.json` mode holding, a `mode` log line with `previous: 'recording'`.
+  - `AC6.1: ct-lane mode holding --confirm switches and logs previous` — stored recording, clock 2026-12-18 → stdout first line `holding since 2026-12-18, set by a person. No update changes it.`, exit 0, `mode.json` mode holding, a `mode` log line with `previous: 'recording'`; stdout is that one line, and a counting `listSessions` fake was called zero times (sessions line on recording only).
   - `AC7.1: ct-lane mode off prints the off line and exits 0 on every platform` — for `'darwin'`, `'linux'`, `'win32'`: `off since 2026-12-20, set by a person. Nothing is recorded and nothing waits.`.
   - `AC8.1: on win32 switching on is refused with exit 2 and nothing written` — `mode recording` and `mode holding --confirm`: stderr `ct-lane: switching the lane on is refused on Windows in this order. Nothing changed.`, exit 2, home absent afterwards. `AC8.2:` on `'linux'` `mode recording` switches (exit 0), since the probe doc records `pass`.
-  - `AC10.1: an unwritable home folder exits 1 with the unavailable line` — a plain file at `home`; stderr matches `/^ct-lane: the machine lane is unavailable ([A-Z]+: .+). Nothing changed.
-$/`, exit 1, stdout empty.
-  - `AC11.1: an unknown value, a stray flag and bare ct-lane print the usage line to stderr with exit 2` — `['mode','sideways']`, `['mode','holding','--force']`, `[]`, plus `['mode','recording','--confirm']`: stderr `usage: ct-lane mode [off|recording|holding [--confirm]]
-`, exit 2, nothing written. `--help` prints it to stdout with exit 0.
-  - `AC18.1: an unreadable mode file makes ct-lane mode exit 1 with the reset hint` — `mode.json` = `{`, then `{"v":2,"mode":"off"}`, then `{"v":1,"mode":"sideways"}`: stderr starts `ct-lane: the mode file is unreadable (` and ends `). The lane behaves as off. To reset it: ct-lane mode off
-`, exit 1; `AC18.2:` then `mode recording` exits 0, replaces the file, and logs `"previous":"off"`.
+  - `AC10.1: an unwritable home folder exits 1 with the unavailable line` — a plain file at `home`; stderr matches `/^ct-lane: the machine lane is unavailable \([A-Z]+: .+\)\. Nothing changed\.\n$/`, exit 1, stdout empty.
+  - `AC11.1: an unknown value, a stray flag and bare ct-lane print the usage line to stderr with exit 2` — `['mode','sideways']`, `['mode','holding','--force']`, `[]`, plus `['mode','recording','--confirm']`: stderr `usage: ct-lane mode [off|recording|holding [--confirm]]\n`, exit 2, nothing written. `--help` prints it to stdout with exit 0.
+  - `AC18.1: an unreadable mode file makes ct-lane mode exit 1 with the reset hint` — `mode.json` = `{`, then `{"v":2,"mode":"off"}`, then `{"v":1,"mode":"sideways"}`: stderr starts `ct-lane: the mode file is unreadable (` and ends `). The lane behaves as off. To reset it: ct-lane mode off\n`, exit 1; `AC18.2:` then `mode recording` exits 0, replaces the file, and logs `"previous":"off"`.
   - `a log failure after the switch keeps the switch and warns` — make `<home>/log` a plain file before switching: exit 0, `mode.json` written, stderr `ct-lane: the mode line could not be logged (<reason>).`.
   - `Review focus 5: a second switch attempted inside the first's lock is refused` — in-process: fake `now` whose first call (made inside the locked section by `writeMode`'s caller) runs `withLaneLock(home, () => {}, { waitMs: 0 })` and captures its error; assert `LOCK_TIMEOUT`, then one `mode.json` and one log line. (If `now` is read before the lock, place the seam on `hostname` instead — whichever dep the implementation reads inside `withLaneLock`; state which in the test comment.)
   - `realDeps carries listSessions and readLimit` — `typeof realDeps.listSessions === 'function'` and `typeof realDeps.readLimit === 'function'`.
@@ -336,7 +335,7 @@ git commit -m "Add ct-lane mode — a person's switch for the machine lane, ship
 
 ### Task 6: The ct-lane launcher and the structure doc
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Create: `plugin/bin/ct-lane` (mode 100755)
@@ -347,8 +346,7 @@ git commit -m "Add ct-lane mode — a person's switch for the machine lane, ship
 **Interfaces:**
 - Consumes: `plugin/bin/lane.js` (Task 5).
 
-- [ ] **Step 1: Write the failing test** `tests/bin-lib/lane/ct-lane-launcher.test.js`, a copy of `tests/bin-lib/test-runs/ct-test-run-launcher.test.js` retargeted: `AC16.1: the launcher is tracked as mode 100755` (`git ls-files -s -- plugin/bin/ct-lane` matches `/^100755 /`); `AC16.2: with no node found it prints the nothing-ran line and exits 127` (run `/bin/sh <launcher> mode` with `PATH` an empty dir, a scratch `HOME`, `CLAUDE_TWEAKS_NODE_CANDIDATES: ''` → status 127, stdout `ct-lane: node was not found — nothing ran.
-`); `the launcher runs lane.js with node on PATH` (PATH holding a dir with a symlink to `process.execPath` named `node`, `CT_LANE_HOME`/`CT_LANE_TMP` scratch → exit 0, stdout the as-shipped line); `gitattributes keeps ct-lane LF` (`plugin/.gitattributes` contains the line `bin/ct-lane text eol=lf`). All skip on win32.
+- [ ] **Step 1: Write the failing test** `tests/bin-lib/lane/ct-lane-launcher.test.js`, a copy of `tests/bin-lib/test-runs/ct-test-run-launcher.test.js` retargeted: `AC16.1: the launcher is tracked as mode 100755` (`git ls-files -s -- plugin/bin/ct-lane` matches `/^100755 /`); `AC16.2: with no node found it prints the nothing-ran line and exits 127` (run `/bin/sh <launcher> mode` with `PATH` an empty dir, a scratch `HOME`, `CLAUDE_TWEAKS_NODE_CANDIDATES: ''` → status 127, stdout `ct-lane: node was not found — nothing ran.\n`); `the launcher runs lane.js with node on PATH` (PATH holding a dir with a symlink to `process.execPath` named `node`, `CT_LANE_HOME`/`CT_LANE_TMP` scratch → exit 0, stdout the as-shipped line); `gitattributes keeps ct-lane LF` (`plugin/.gitattributes` contains the line `bin/ct-lane text eol=lf`). All skip on win32.
 
 - [ ] **Step 2: Run, expect failure**
 
