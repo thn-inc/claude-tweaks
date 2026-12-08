@@ -97,11 +97,19 @@ function answerRows(offers, effectOf) {
 }
 
 // The Accept question's usual answer and the reason no stand-in answered, from its mark.
-function acceptVerdict(mark, repoName) {
+// `standIn`: the checkpoint's decision (#6813); one that did not answer names the reason, with the numbers it carries.
+function acceptVerdict(mark, repoName, standIn = null) {
+  if (standIn && standIn.answer === false) {
+    const { why, handed, runs, limit } = standIn;
+    return {
+      usual: mark.needsReading ? null : 'accept', usualWhy: mark.needsReading ? MARK_TEXT[mark.why[0]] : null,
+      standIn: why, standInText: standInLine(why, { repoName, handed, runs, limit }),
+    };
+  }
   if (mark.needsReading) {
     return { usual: null, usualWhy: MARK_TEXT[mark.why[0]], standIn: 'needs-reading', standInText: standInLine('needs-reading', { repoName }) };
   }
-  // "Clean accepts" starts off; the part "The stand-in Clean accepts" (#6813) replaces this branch when it lands.
+  // no decision on the checkpoint (a question composed before the stand-in decided): "Clean accepts" is off
   return { usual: 'accept', usualWhy: null, standIn: 'off', standInText: standInLine('off', { repoName }) };
 }
 

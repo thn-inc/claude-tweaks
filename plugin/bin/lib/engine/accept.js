@@ -39,6 +39,8 @@ const holds = require('./holds');
 const question = require('./question');
 const workspace = require('./workspace');
 const claim = require('./claim');
+const standInModule = require('./stand-in');
+const settingsModule = require('./settings');
 const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, pickupOf, behindOf, interruptedCarry, otherReplies, refusalKey, parseAnswer, answerHead } = require('./answers');
 const { buildGrantOf, stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -106,7 +108,9 @@ function cardFields(text) {
 // The question, pure: every input is already scrubbed and, where a model wrote it, neutralized by the caller.
 // card: { did, changed, decided } | null; notes: the texts left as is; filed: the outside defects' issue numbers;
 // guarded: { touched: [paths], allowed } | { why }; block: the event's `question` block (its lines go after the guarded line).
-function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded, offers = ACCEPT_OFFERS, changedOnce = false, block = null }) {
+// The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files), shared with the
+// stand-in's comment: `head` goes before the lines about the merge, `tail` after them.
+function factLines({ routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -124,19 +128,22 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, rout
   if (guarded.why) guardedLine = `Guarded files: not read (${guarded.why}).`;
   else if (guarded.touched.length === 0) guardedLine = 'Guarded files: none touched.';
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
+  return {
+    head: [...yesLines, ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : [])],
+    tail: [route, ...changed, `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine],
+  };
+}
+
+function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, offers = ACCEPT_OFFERS, changedOnce = false, block = null, ...rest }) {
+  const { head, tail } = factLines(rest);
   const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
   const answerWords = block === null ? offers : block.answers.map((r) => r.word);
   const answerLines = answerWords.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
   const body = [
-    ...yesLines,
-    ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : []),
+    ...head,
     `Built by the engine and already on main: pull request #${pr}, merged as ${sha7(mergeCommit)}`,
     `  https://${host}/${slug}/pull/${pr}/files`,
-    route,
-    ...changed,
-    `Review: ${notePart}. ${filedPart}.`,
-    ...readingLine,
-    guardedLine,
+    ...tail,
     ...(block === null ? [] : question.lines(block, { accepting: true })),
     '',
     ...(changedOnce ? [CHANGED_ONCE_LINE] : []),
@@ -145,6 +152,15 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, rout
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
   ].join('\n');
   return `${holds.quiet(body)}\n${markerLine(repoName, number, ask)}`;
+}
+
+// The mark, or the fail-closed one when it cannot be worked out: a throw from `markOf`, or a result that is no mark, never stops
+// the question (#6813); the stand-in reads it as "needs reading" and the question shows it as not read.
+const isMark = (m) => m !== null && typeof m === 'object' && typeof m.needsReading === 'boolean' && Array.isArray(m.why) && m.why.every((c) => question.MARK_TEXT[c] !== undefined);
+function markOfFailClosed(inputs) {
+  let mark = null;
+  try { mark = question.markOf(inputs); } catch { mark = null; }
+  return isMark(mark) ? mark : { needsReading: true, why: ['not-read'] };
 }
 
 // A model's text as the question shows it, or null when nothing of it is left to read.
@@ -190,7 +206,7 @@ function gather(s, cp, ask) {
   let changedAfterMerge = false;
   if (changeCount > 0 || answeredChange) changedAfterMerge = true;
   else if (!events.some((e) => e.kind === 'planned')) changedAfterMerge = null;
-  const mark = question.markOf({
+  const mark = markOfFailClosed({
     // a findings file that could not be read gives null, never 0: the mark fails closed on a note count nobody read
     accepting: true, heldReasons: [], notes: doc === null ? null : notes.length, readings,
     // a checkpoint written before this release has no guardedTouched/screenTouched key: that reads as not recorded
@@ -199,7 +215,7 @@ function gather(s, cp, ask) {
     screenTouched: cp.screenTouched === undefined ? null : cp.screenTouched,
     allowedReasons, changedAfterMerge, deputyAnswered: cp.deputyAnswered != null,
   });
-  const verdict = question.acceptVerdict(mark, repoName);
+  const verdict = question.acceptVerdict(mark, repoName, cp.standIn || null);
   // answerRows keeps WORDS key order; the Accept comment prints accept, change, take-out: one call per word keeps the
   // block's rows in the printed order (AC6)
   const changedOnce = hasChangedOnce(cp);
@@ -214,14 +230,90 @@ function gather(s, cp, ask) {
   };
 }
 
+// ---- the stand-in's decision (#6813) ----
+
+// The decision for a question the engine is about to ask, made once and written to the checkpoint (`standIn`, no event). Settings
+// that cannot be read, a mark that cannot be read and a count that cannot be made each fail closed: the question is asked.
+// There is no `await` between the count and the write, so one decision is never interleaved with another's.
+function decideStandIn(s, cp, n) {
+  const rule = s.standInRule || standInModule.RULE;
+  let settings = { unreadable: true };
+  try {
+    const read = settingsModule.readSettings(s.github, s.slug);
+    if (read && read.ok === true) {
+      const on = read.values['clean-accepts'];
+      settings = { on: on.on, rule: on.rule, limit: read.values['clean-accepts-limit'] };
+    }
+  } catch { settings = { unreadable: true }; }
+  let needsReading = true;
+  try {
+    const { mark } = gather(s, cp, n);
+    needsReading = !(mark && typeof mark === 'object' && typeof mark.needsReading === 'boolean') || mark.needsReading;
+  } catch { needsReading = true; }
+  let used = 0;
+  try { used = standInModule.usedToday({ dir: s.dir, slug: s.slug, number: s.number, now: s.ctx.now }); } catch { settings = { unreadable: true }; }
+  const d = standInModule.decide({ settings, needsReading, used, rule });
+  // Task 6 (#6813): an `older-rule` decision writes the notice on the settings issue here, before the put below.
+  const standIn = d.answer
+    ? { by: 'clean-accepts', answer: true, rule: d.rule, day: standInModule.dayOf(files.isoOf(s.ctx.now)), count: d.count }
+    : {
+      by: 'clean-accepts', answer: false, why: d.why,
+      ...(d.why === 'older-rule' ? { handed: d.handed, runs: d.runs } : {}),
+      ...(d.why === 'over-limit' ? { limit: settings.limit } : {}),
+    };
+  put(s, { standIn });
+  return standIn;
+}
+
+// The stand-in's comment, composed from what `gather` gives: the question's fact lines without its answer rows, then the way to
+// overrule. It passes holds.quiet before its marker line and s.scrub, as every posted text does.
+function standInComment(s, facts, n) {
+  const { head, tail } = factLines(facts);
+  const lines = standInModule.answerText({
+    repoName: facts.repoName, number: s.number, ask: n, pr: facts.pr, mergeCommit: facts.mergeCommit, markText: facts.block.markText, facts: [...head, ...tail],
+  }).split('\n');
+  const marker = lines.pop();
+  return s.scrub(`${holds.quiet(lines.join('\n'))}\n${marker}`);
+}
+
+// The stand-in answers: its comment posted (or found posted, under the engine's own login), then `carryVerdict` as the maintainer's
+// accept is carried out, with the stand-in's own event. A pass on a decision already recorded never decides again.
+function answerForMaintainer(s, cp, standIn) {
+  const n = (cp.asked || 0) + 1;
+  const marker = standInModule.markerLine(s.slug.split('/')[1], s.number, n);
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
+  let id;
+  let text;
+  if (mine) { id = mine.id; text = mine.body; } else {
+    try { text = standInComment(s, gather(s, cp, n), n); } catch (e) {
+      if (e instanceof SetupFault) throw e;
+      throw new SetupFault(`the stand-in's comment could not be composed: ${e && e.message ? e.message : String(e)}`, ASK);
+    }
+    const posted = pulls.postComment(s.github, s.slug, s.number, text);
+    if (!posted.ok) throw new SetupFault(`the stand-in's comment could not be posted: ${posted.detail}`, ASK);
+    if (!Number.isInteger(posted.id)) throw new SetupFault('the stand-in\'s comment could not be posted: GitHub reported no comment id', ASK);
+    id = posted.id;
+  }
+  // `newest: id`: the window the acceptance opens reads only the comments after the stand-in's own
+  return carryVerdict(s, cp, {
+    verdict: 'accept', byLabel: false, replied: () => {}, newest: id,
+    patch: { asked: n, standIn: { ...standIn, comment: id } },
+    event: standInModule.standInEvent(ASK, { rule: standIn.rule, count: standIn.count, comment: id, text }),
+  });
+}
+
 // ---- ask ----
 
-// The question posted (or found posted), `accept:pending` put on, then one move. A post or label write that fails is a fault
+// With no decision on the checkpoint the stand-in decides first. One that answers goes to `answerForMaintainer`; otherwise the
+// question is posted (or found posted), `accept:pending` put on, then one move. A post or label write that fails is a fault
 // of the setup at `accept · ask`, before the move: the next pass finds the posted comment by its marker.
 function askAccept(s, cp) {
   const n = (cp.asked || 0) + 1;
+  const standIn = cp.standIn || decideStandIn(s, cp, n);
+  if (standIn.answer === true) return answerForMaintainer(s, cp, standIn);
   const repoName = s.slug.split('/')[1];
-  const facts = gather(s, cp, n);
+  const facts = gather(s, { ...cp, standIn }, n);
   const text = s.scrub(questionText(facts));
   const marker = markerLine(repoName, s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);

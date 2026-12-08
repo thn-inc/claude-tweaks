@@ -1,0 +1,412 @@
+'use strict';
+// The stand-in "Clean accepts" answering at Accept (#6813): the decision, the comment, the order of the writes under faults,
+// and the half-minute read, over the engine world (real git, fake GitHub). The settings are what a test says they are.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
+const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+const accept = require(path.join(LIB, 'engine', 'accept'));
+const settings = require(path.join(LIB, 'engine', 'settings'));
+const standInMod = require(path.join(LIB, 'engine', 'stand-in'));
+const questionMod = require(path.join(LIB, 'engine', 'question'));
+const findings = require(path.join(LIB, 'engine', 'findings'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { world, runWith, cliDeps, cardText, goodIssue, SLUG, MACHINE_ID } = require('./engine-world');
+const { toAccept, asked, run, writeCp, answer, helds, decideds, replies, killedAfter, isReplyPost, ACCEPTED_END } = require('./accept-fixture');
+
+const MARKER = '<!-- engine-accept widgets#7 q1 clean-accepts -->';
+const FIRST_LINE = 'Accepted for you · widgets #7 · by the stand-in "Clean accepts"';
+
+// What readSettings gives: on rule 1 with a limit of 20 unless a test says otherwise. \`box.read\` may be replaced at any time.
+function useSettings(t, over = {}) {
+  const box = { on: true, rule: 1, limit: 20, ...over, reads: 0, read: null };
+  t.mock.method(settings, 'readSettings', () => {
+    box.reads += 1;
+    if (box.read) return typeof box.read === 'function' ? box.read() : box.read;
+    return { ok: true, issue: 11, values: { 'clean-accepts': { on: box.on, rule: box.on ? box.rule : null }, 'clean-accepts-limit': box.limit }, from: {} };
+  });
+  return box;
+}
+const mine = (w) => w.comments.filter((c) => c.login === 'engine-bot');
+const standIns = (w) => mine(w).filter((c) => c.body.endsWith('clean-accepts -->'));
+const todayOf = (w) => new Date(w.now).toISOString();
+// n decided events by the stand-in, today, for other items of the repository
+function used(w, n) {
+  const lines = Array.from({ length: n }, (_, i) => JSON.stringify({ kind: 'decided', repo: SLUG, item: 900 + i, station: 'accept', step: 'ask', decision: 'accept', by: 'clean-accepts', rule: 1, count: i + 1, comment: 5, at: todayOf(w) }));
+  fs.appendFileSync(path.join(w.dir, 'events.jsonl'), lines.map((l) => l + '\n').join(''));
+}
+const usedFor = (w) => standInMod.usedToday({ dir: w.dir, slug: SLUG, number: 99, now: () => new Date(w.now) });
+const isLabelPost = (label) => (x) => x.method === 'POST' && x.fields['labels[]'] === label;
+const labelWrites = (w, label) => w.writes.filter(isLabelPost(label));
+const onLabels = (w) => w.issues.get(7).labels.filter((l) => l.startsWith('accept:'));
+
+test('AC3: a clean mark on rule 1 is accepted with one comment, one decided event and the approved label', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  const comments = w.comments.length;
+  const events = w.events().length;
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  const posted = w.comments.slice(comments);
+  assert.strictEqual(posted.length, 1);
+  const lines = posted[0].body.split('\n');
+  assert.strictEqual(lines[0], FIRST_LINE);
+  assert.strictEqual(lines[lines.length - 1], MARKER);
+  const added = w.events().slice(events);
+  assert.strictEqual(added.filter((e) => e.kind === 'held').length, 0);
+  const d = added.filter((e) => e.kind === 'decided');
+  assert.strictEqual(d.length, 1);
+  assert.deepStrictEqual({ station: d[0].station, decision: d[0].decision, by: d[0].by, rule: d[0].rule, count: d[0].count, comment: d[0].comment },
+    { station: 'accept', decision: 'accept', by: 'clean-accepts', rule: 1, count: 1, comment: posted[0].id });
+  assert.deepStrictEqual(onLabels(w), [LABELS.ACCEPT_APPROVED]);
+  assert.strictEqual(labelWrites(w, LABELS.ACCEPT_PENDING).length, 0);
+  assert.strictEqual(w.cp().verdict, 'accept');
+  assert.strictEqual(replies(w).length, 0);
+  assert.ok(!w.comments.some((c) => c.body.startsWith('Accepted. #7 is done.')));
+});
+
+test('AC3: the stand-in comment holds the fact lines of the question and the way to overrule, and none of its answer rows', async (t) => {
+  useSettings(t);
+  const { w, sha7 } = await toAccept(t);
+  await run(w);
+  const lines = standIns(w)[0].body.split('\n');
+  assert.ok(lines.includes('  Already on main: pull request #50, merged as ' + sha7), lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith('  Needs reading: no (')));
+  assert.ok(lines.some((l) => l.startsWith('What changed:')));
+  assert.ok(lines.some((l) => l.startsWith('Review: ')));
+  assert.ok(lines.some((l) => l.startsWith('Guarded files:')));
+  assert.ok(lines.includes('To overrule within 7 days, as the first line of a comment on this issue:'));
+  assert.ok(!lines.some((l) => l.startsWith('Your verdict')));
+});
+
+test('AC3 (window floor): an /answer change posted before the stand-in comment is not carried out by the window the acceptance opens', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  answer(w, '/answer change do it differently');
+  await run(w);
+  const id = standIns(w)[0].id;
+  assert.ok(w.cp().lastAnswer >= id, 'lastAnswer is at least the stand-in comment');
+  assert.strictEqual(w.cp().verdict, 'accept');
+  const events = w.events().length;
+  await run(w);
+  assert.strictEqual(w.cp().verdict, 'accept');
+  assert.deepStrictEqual(w.events().slice(events).filter((e) => e.kind === 'decided' || e.kind === 'sent-back'), []);
+});
+
+// ---- the order of the writes under faults ----
+
+test('AC4.1: postComment failing is a setup fault with the decision written, then it accepts once with the settings off', async (t) => {
+  const box = useSettings(t);
+  const { w } = await toAccept(t);
+  const events = w.events().length;
+  w.commentsDown = true;
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask');
+  const si = w.cp().standIn;
+  assert.deepStrictEqual([si.answer, si.count, typeof si.day], [true, 1, 'string']);
+  assert.strictEqual(labelWrites(w, LABELS.ACCEPT_APPROVED).length, 0);
+  assert.strictEqual(w.events().length, events, 'no event');
+  w.commentsDown = false;
+  box.on = false;
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(standIns(w).length, 1);
+  assert.strictEqual(w.cp().standIn.answer, true, 'it did not decide again');
+  assert.strictEqual(decideds(w).length, 1);
+});
+
+test('AC4.2: a kill after the post and before the label finds the comment by its marker, posts none, labels, and appends one event', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  const k = killedAfter(w, isReplyPost('Accepted for you'));
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1);
+  assert.strictEqual(standIns(w).length, 1);
+  assert.strictEqual(usedFor(w), 1, 'counted once at the crash');
+  assert.strictEqual(labelWrites(w, LABELS.ACCEPT_APPROVED).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(standIns(w).length, 1);
+  assert.deepStrictEqual(onLabels(w), [LABELS.ACCEPT_APPROVED]);
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(decideds(w)[0].comment, standIns(w)[0].id);
+  assert.strictEqual(usedFor(w), 1);
+});
+
+test('AC4.3: a kill after the label and before the move posts no comment, labels again, and appends one event with the recorded count', async (t) => {
+  const box = useSettings(t);
+  const { w } = await toAccept(t);
+  used(w, 3);
+  const k = killedAfter(w, isLabelPost(LABELS.ACCEPT_APPROVED));
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1);
+  assert.strictEqual(w.cp().standIn.count, 4);
+  assert.strictEqual(usedFor(w), 4);
+  assert.strictEqual(decideds(w).length, 3);
+  box.limit = 1;
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(standIns(w).length, 1);
+  assert.deepStrictEqual(onLabels(w), [LABELS.ACCEPT_APPROVED]);
+  const d = decideds(w).filter((e) => e.item === 7);
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(d[0].count, 4);
+  assert.strictEqual(usedFor(w), 4);
+});
+
+test('AC4.4: a kill inside the move, after the checkpoint with pending is written, is completed by replayPending once; the next pass writes nothing', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  const real = fs.appendFileSync;
+  let kills = 0;
+  const m = t.mock.method(fs, 'appendFileSync', (...a) => {
+    if (kills === 0 && String(a[0]).endsWith('events.jsonl') && String(a[1]).includes('"by":"clean-accepts"')) { kills += 1; throw new Error('killed here'); }
+    return real(...a);
+  });
+  await assert.rejects(run(w), /killed here/);
+  m.mock.restore();
+  assert.strictEqual(kills, 1);
+  assert.strictEqual(w.cp().pending.by, 'clean-accepts');
+  assert.strictEqual(decideds(w).length, 0);
+  assert.strictEqual(usedFor(w), 1, 'counted once, by its checkpoint');
+  const r = checkpoint.replayPending({ dir: w.dir, itemDir: w.itemDir, now: () => new Date(w.now), account: { name: 'primary', source: 'default' } });
+  assert.strictEqual(r.written, true);
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(usedFor(w), 1, 'counted once, by its event');
+  const comments = w.comments.length;
+  const events = w.events().length;
+  await run(w);
+  assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(w.events().length, events);
+});
+
+// ---- the stand-in does not answer ----
+
+test('AC5: with the stand-in off the question is asked as today, and switching it on later never accepts that item', async (t) => {
+  const box = useSettings(t, { on: false });
+  const { w } = await toAccept(t);
+  const events = w.events().length;
+  await run(w);
+  const h = w.events().slice(events).filter((e) => e.kind === 'held');
+  assert.strictEqual(h.length, 1);
+  assert.strictEqual(h[0].question.standIn, 'off');
+  assert.deepStrictEqual(onLabels(w), [LABELS.ACCEPT_PENDING]);
+  assert.deepStrictEqual(w.cp().standIn, { by: 'clean-accepts', answer: false, why: 'off' });
+  box.on = true;
+  const comments = w.comments.length;
+  await run(w);
+  await run(w);
+  assert.strictEqual(w.cp().verdict, undefined);
+  assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(standIns(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+});
+
+test('AC5: an item asked before the stand-in existed (no standIn on its checkpoint) is never accepted by it after switch-on', async (t) => {
+  const { w } = await asked(t);
+  writeCp(w, { standIn: undefined });
+  useSettings(t);
+  const comments = w.comments.length;
+  await run(w);
+  assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(w.cp().verdict, undefined);
+  assert.strictEqual(w.cp().standIn, undefined);
+});
+
+test('AC6: 20 used of a limit of 20 is asked over-limit; the reason and the limit are the checkpoint\'s', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  used(w, 20);
+  const events = w.events().length;
+  await run(w);
+  const h = w.events().slice(events).filter((e) => e.kind === 'held');
+  assert.strictEqual(h.length, 1);
+  assert.strictEqual(h[0].question.standIn, 'over-limit');
+  assert.deepStrictEqual(w.cp().standIn, { by: 'clean-accepts', answer: false, why: 'over-limit', limit: 20 });
+  assert.strictEqual(standIns(w).length, 0);
+});
+
+test('AC6: with 19 used, the first marked item is accepted with count 20 and the next one is asked over-limit', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  used(w, 19);
+  await run(w);
+  assert.strictEqual(decideds(w).filter((e) => e.item === 7)[0].count, 20);
+  writeCp(w, { standIn: undefined, verdict: undefined, afterAccept: undefined, question: null, lastAnswer: undefined, pending: undefined });
+  w.issues.get(7).labels = [];
+  const events = w.events().length;
+  await run(w);
+  assert.strictEqual(w.cp().standIn.why, 'over-limit');
+  assert.strictEqual(w.events().slice(events).filter((e) => e.kind === 'held')[0].question.standIn, 'over-limit');
+});
+
+test('AC6.3: a kill after the decision and before the question\'s move: the limit changing meanwhile does not change the question', async (t) => {
+  const box = useSettings(t);
+  const { w } = await toAccept(t);
+  used(w, 20);
+  w.commentsDown = true;
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept');
+  assert.strictEqual(w.cp().standIn.limit, 20);
+  w.commentsDown = false;
+  box.limit = 30;
+  await run(w);
+  assert.strictEqual(w.cp().standIn.limit, 20);
+  const body = w.comments.filter((c) => c.body.includes('<!-- engine-accept widgets#7 q1 -->'))[0].body;
+  assert.ok(body.includes('used its 20 answers for today'), body);
+  assert.ok(!body.includes('30'), body);
+});
+
+test('AC7: a mark that cannot be worked out is asked as needs-reading, never accepted (a throw on the first read, a throw on every read, no mark, a non-boolean needsReading)', async (t) => {
+  const cases = [
+    ['gather throws on its first call', (tt) => tt.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); }, { times: 1 })],
+    ['markOf throws on every call', (tt) => tt.mock.method(questionMod, 'markOf', () => { throw new Error('no'); })],
+    ['markOf gives no mark', (tt) => tt.mock.method(questionMod, 'markOf', () => undefined)],
+    ['markOf gives a non-boolean needsReading', (tt) => tt.mock.method(questionMod, 'markOf', () => ({ needsReading: 'no', why: [] }))],
+  ];
+  for (const [name, stub] of cases) {
+    await t.test(name, async (tt) => {
+      useSettings(tt);
+      const { w } = await toAccept(tt);
+      stub(tt);
+      const events = w.events().length;
+      await run(w);
+      assert.strictEqual(w.cp().standIn.why, 'needs-reading');
+      assert.strictEqual(w.cp().standIn.answer, false);
+      const h = w.events().slice(events).filter((e) => e.kind === 'held');
+      assert.strictEqual(h.length, 1);
+      assert.strictEqual(h[0].question.standIn, 'needs-reading');
+      assert.strictEqual(standIns(w).length, 0);
+      assert.strictEqual(decideds(w).length, 0);
+    });
+  }
+});
+
+test('AC7: settings that are not ok, or that throw, are asked as error with no notice comment', async (t) => {
+  for (const [name, read] of [['not ok', () => ({ ok: false, why: 'GitHub is down' })], ['a throw', () => { throw new Error('boom'); }]]) {
+    await t.test(name, async (tt) => {
+      const box = useSettings(tt);
+      box.read = read;
+      const { w } = await toAccept(tt);
+      const comments = w.comments.length;
+      const events = w.events().length;
+      await run(w);
+      assert.strictEqual(w.cp().standIn.why, 'error');
+      assert.strictEqual(w.events().slice(events).filter((e) => e.kind === 'held')[0].question.standIn, 'error');
+      assert.strictEqual(w.comments.length - comments, 1, 'only the question');
+      assert.ok(!w.comments.some((c) => c.body.includes('engine-notice')));
+      assert.strictEqual(decideds(w).length, 0);
+    });
+  }
+});
+
+// ---- who wrote the comment, and what a resume finds ----
+
+test('AC10: the marker line in a comment by another login is never the stand-in\'s: the engine posts its own and records its id', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  writeCp(w, { standIn: { by: 'clean-accepts', answer: true, rule: 1, day: todayOf(w).slice(0, 10), count: 1 } });
+  const imposter = answer(w, 'looks fine\n' + MARKER);
+  await run(w);
+  assert.strictEqual(standIns(w).length, 1);
+  assert.notStrictEqual(standIns(w)[0].id, imposter.id);
+  assert.strictEqual(decideds(w)[0].comment, standIns(w)[0].id);
+});
+
+test('AC4: a comment found by its marker gives the decided event its own body as text', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  const k = killedAfter(w, isReplyPost('Accepted for you'));
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  await run(w);
+  assert.strictEqual(decideds(w)[0].text, standIns(w)[0].body);
+});
+
+test('AC4: with no comment found and its composition throwing, the pass is a setup fault with the decision kept; the next pass accepts without deciding again', async (t) => {
+  const box = useSettings(t);
+  const { w } = await toAccept(t);
+  const standIn = { by: 'clean-accepts', answer: true, rule: 1, day: todayOf(w).slice(0, 10), count: 1 };
+  writeCp(w, { standIn });
+  t.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); }, { times: 1 });
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask');
+  assert.deepStrictEqual(w.cp().standIn, standIn);
+  assert.strictEqual(standIns(w).length, 0);
+  box.on = false;
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(box.reads, 0, 'the settings were not read again');
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(decideds(w)[0].by, 'clean-accepts');
+});
+
+test('AC4: a decision recorded, then the mark reads "needs reading" on the resume: the comment is still composed, showing the mark as read', async (t) => {
+  useSettings(t);
+  const { w } = await toAccept(t);
+  writeCp(w, { standIn: { by: 'clean-accepts', answer: true, rule: 1, day: todayOf(w).slice(0, 10), count: 1 } });
+  t.mock.method(questionMod, 'markOf', () => { throw new Error('no'); });
+  assert.strictEqual((await run(w)).end, 'accepted');
+  const lines = standIns(w)[0].body.split('\n');
+  assert.ok(lines.some((l) => l.startsWith('  Needs reading: no (') && l.includes(questionMod.MARK_TEXT['not-read'])), lines.join('\n'));
+});
+
+test('a rule copy with another number is the one the decision and the event run (s.standInRule)', async (t) => {
+  useSettings(t, { rule: 2 });
+  const { w } = await toAccept(t);
+  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
+  s.standInRule = { ...standInMod.RULE, number: 2 };
+  assert.strictEqual((await accept.runAccept(s, w.cp(), {})).end, 'accepted');
+  assert.strictEqual(decideds(w)[0].rule, 2);
+  assert.strictEqual(standInMod.RULE.number, 1);
+});
+
+// ---- the half-minute read ----
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, fn, ms = 6000) {
+  const began = Date.now();
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() - began > ms) assert.fail('timed out waiting for: ' + what);
+    await sleep(5);
+  }
+}
+const within = (p, ms = 20000) => Promise.race([p, sleep(ms).then(() => { throw new Error('timed out: the engine did not get there'); })]);
+const B = 7;
+const A = 8;
+const eventsOf = (w, item, kind) => w.events().filter((e) => e.item === item && (!kind || e.kind === kind));
+
+test('AC16: B, carried out by the half-minute read while A\'s worker runs, is decided, answered and counted once', async (t) => {
+  useSettings(t);
+  const w = world(t, { ghCap: 4000, autoCi: true, granted: false, untilMerge: false, labelsTrack: true });
+  w.queue.push({ act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// the change\n'); }, card: cardText('done') });
+  const first = await runWith(w, runItem);
+  assert.deepStrictEqual([first.end, first.reason], ['held', 'no-merge-grant'], JSON.stringify(first));
+  w.permissions.boss = 'admin';
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  let release;
+  let started;
+  const gate = new Promise((r) => { release = r; });
+  const begun = new Promise((r) => { started = r; });
+  w.queue.push({ act: async ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// A\n'); started(); await gate; }, card: cardText('done') });
+  // the engine is this machine: B's claim, made by the first run, is its own
+  fs.writeFileSync(path.join(w.dir, 'machine-id'), MACHINE_ID + '\n');
+  const c = cliDeps(w, { answerReadMs: 20 });
+  const ran = engine.run(['once', '#' + A], c.deps);
+  await within(begun);
+  w.comments.push({ number: B, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer merge', createdAt: '2026-12-16T10:00:00Z' });
+  await until("B's stand-in decided event", () => eventsOf(w, B, 'decided').some((e) => e.by === 'clean-accepts'), 12000);
+  assert.strictEqual(usedFor(w), 1, 'counted once during the read');
+  release();
+  await within(ran);
+  const stand = w.comments.filter((x) => x.number === B && x.body.endsWith('clean-accepts -->'));
+  assert.strictEqual(stand.length, 1);
+  assert.strictEqual(eventsOf(w, B, 'decided').filter((e) => e.by === 'clean-accepts').length, 1);
+  assert.strictEqual(w.cp().standIn.answer, true);
+  assert.strictEqual(usedFor(w), 1, 'and once after it');
+  // B is picked later: nothing is decided or posted again
+  const comments = w.comments.length;
+  const events = w.events().length;
+  await run(w);
+  assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(w.events().length, events);
+});
