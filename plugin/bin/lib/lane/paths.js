@@ -1,7 +1,9 @@
 'use strict';
 // Where the machine lane (order #6852) keeps its files, who this machine is, and the shape of the
-// per-repository table. Pure path math: readers never create these folders; only
-// ensureEntriesDir (and withLaneLock for the home folder) does.
+// per-repository table. Path math plus one filesystem-only repository lookup (repositoryKey /
+// repositoryOf, which start no process; their accepted divergences from git's discovery are listed
+// above locate()). Readers never create these folders; only ensureEntriesDir (and withLaneLock for
+// the home folder) does.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -78,14 +80,19 @@ const real = (p) => {
   try { return fs.realpathSync(p); } catch { return null; }
 };
 
-// Reads a regular file without ever blocking on a pipe: O_NONBLOCK open, then fstat on the
+const READ_LIMIT = 4096;
+
+// Reads at most READ_LIMIT bytes of a regular file without ever blocking on a pipe: O_NONBLOCK open, then fstat on the
 // descriptor. ENOENT is told apart from every other failure.
 function readRegular(p) {
   let fd;
   try {
     fd = fs.openSync(p, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
     if (!fs.fstatSync(fd).isFile()) return { ok: false, missing: false };
-    return { ok: true, text: fs.readFileSync(fd, 'utf8') };
+    const buf = Buffer.alloc(READ_LIMIT);
+    const n = fs.readSync(fd, buf, 0, READ_LIMIT, 0);
+    if (n >= READ_LIMIT) return { ok: false, missing: false }; // longer than any gitfile or commondir: malformed
+    return { ok: true, text: buf.toString('utf8', 0, n) };
   } catch (err) {
     return { ok: false, missing: !!err && err.code === 'ENOENT' };
   } finally {

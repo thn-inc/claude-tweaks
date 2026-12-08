@@ -181,13 +181,35 @@ test('a named pipe at .git or at commondir reads as null without blocking', { sk
   const main = fs.realpathSync(gitRepo());
   const wt = linkedWorktreeOf(main);
   fs.rmSync(path.join(adminOf(wt), 'commondir'));
-  cp.execFileSync('mkfifo', [path.join(adminOf(wt), 'commondir')]);
+  cp.execFileSync('mkfifo', [path.join(adminOf(wt), 'commondir')], { windowsHide: true });
   fs.mkdirSync(path.join(main, 'pipe'));
-  cp.execFileSync('mkfifo', [path.join(main, 'pipe', '.git')]);
+  cp.execFileSync('mkfifo', [path.join(main, 'pipe', '.git')], { windowsHide: true });
   // in a child, so a blocking open fails through the spawn timeout instead of hanging this file
   const r = cp.spawnSync(process.execPath, ['-e',
     'const P=require(process.argv[1]);process.stdout.write(JSON.stringify([P.repositoryKey(process.argv[2]),P.repositoryKey(process.argv[3])]))',
     PATHS_JS, wt, path.join(main, 'pipe')], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), [null, null]);
+});
+
+test('an empty commondir, or a .git file longer than the read bound, reads as null', () => {
+  const main = fs.realpathSync(gitRepo());
+  const wt = linkedWorktreeOf(main);
+  const big = linkedWorktreeOf(main);
+  fs.writeFileSync(path.join(big, '.git'), 'gitdir: ' + 'x'.repeat(5000) + '\n');
+  fs.writeFileSync(path.join(adminOf(wt), 'commondir'), '\n');
+  assert.equal(P.repositoryKey(wt), null);
+  assert.equal(P.repositoryKey(big), null);
+});
+
+test('a stat error other than ENOENT/ENOTDIR reads as null and does not walk up', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'needs POSIX permissions and a non-root user' }, () => {
+  const main = fs.realpathSync(gitRepo());
+  const inner = path.join(main, 'locked', 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.chmodSync(path.join(main, 'locked'), 0);
+  try {
+    assert.equal(P.repositoryKey(inner), null);
+  } finally {
+    fs.chmodSync(path.join(main, 'locked'), 0o755);
+  }
 });
