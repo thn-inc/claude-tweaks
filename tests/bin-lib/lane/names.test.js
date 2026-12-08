@@ -126,8 +126,17 @@ test('compound keywords: arithmetic header split at && || |', () => {
   assert.deepEqual(names('for((i=0;i<(3|1);i++)); do npm test; done'), ['. · npm test']);
   assert.deepEqual(names('for((i=0;i<3;i|=1)); do npm test; done'), ['. · npm test']);
 });
-test('compound keywords: an arithmetic header with no body skips nothing after it', () => {
-  assert.deepEqual(names('for((i=0;i<3;i++)); npm test; ls'), ['. · i<<n>', '. · i++', '. · npm test', '. · ls']);
+test('compound keywords: an arithmetic header with no opener found skips its two header pieces only', () => {
+  assert.deepEqual(names('for((i=0;i<3;i++)); npm test; ls'), ['. · npm test', '. · ls']);
+});
+test('compound keywords: an arithmetic loop whose brace body starts a segment (the walker strips the {)', () => {
+  assert.deepEqual(names('for((i=0;i<3;i++)); { npm test; }'), ['. · npm test']);
+  assert.deepEqual(names('for((i=0;i<3;i++));\n{ npm test; }'), ['. · npm test']);
+  assert.deepEqual(names('for((i=0;i<3;i++))\n{ npm test; }'), ['. · npm test']);
+});
+test('compound keywords: a later compound command bounds the arithmetic header\'s body search', () => {
+  assert.deepEqual(names('for((i=0;i<3;i++)); { npm test; }; while x; do y; done'), ['. · npm test', '. · x', '. · y']);
+  assert.deepEqual(names('for((i=0;i<3;i++)); { npm test; }; for((;;)) { b; }'), ['. · npm test', '. · b']);
 });
 test('compound keywords: an arithmetic command after an opener is no command', () => {
   assert.deepEqual(names('while ((i<3)); do ls; done'), ['. · ls']);

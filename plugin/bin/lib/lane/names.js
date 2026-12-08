@@ -52,10 +52,18 @@ function hasBareSubstitution(quoting) {
 
 // An arithmetic command word: `((…))`, or the C-style loop header `for((…`. The walker splits a
 // header into segments of their own at `;`, `&&`, `||` and `|`, and drops its closing `))`, so every
-// segment after `for((` up to the body's opener (a bare `do` or `{`) is no command. With no opener
-// later in the call the header is malformed and nothing after it is skipped.
+// segment after `for((` up to the body's opener (a bare `do` or `{`) is no command. The search for
+// that opener stops at a segment that starts another compound command (an opener after it is that
+// command's). The walker also strips a `{` that starts a segment (`for((…)); { npm test; }`, or a
+// newline before the `{`), so a brace body can show no opener: then the header is taken to be the
+// `for((` piece and at most the two after it (its `;`-split shape), stopping early at a compound
+// start. Residual limits, invisible in the segments: a header split at `&&`, `||` or `|` and followed
+// by a stripped brace leaks its pieces after the second; a header with an empty piece (`for((;;))`,
+// whose empty pieces the walker hands as no segment) and a stripped brace loses up to two body commands.
 const ARITHMETIC_RE = /^(?:for)?\(\(/;
 const BODY_OPENERS = new Set(['do', '{']);
+const COMPOUND_STARTS = new Set(['if', 'while', 'until', ...HEADER_WORDS]);
+const HEADER_PIECES = 2;
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
 const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
@@ -99,21 +107,34 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     s.kept = dropRedirections(s.t.map((_, i) => i), s.quoting);
     s.lead = 0;
     while (s.lead < s.kept.length && isLeadAssignment(s.quoting.raw[s.kept[s.lead]], s.quoting.spanKinds[s.kept[s.lead]])) s.lead += 1;
-    s.opensBody = s.lead < s.kept.length && isBareIn(BODY_OPENERS, s.quoting.raw[s.kept[s.lead]], s.quoting.spanKinds[s.kept[s.lead]]);
+    const first = s.lead < s.kept.length ? s.kept[s.lead] : -1;
+    const bareFirst = first !== -1 && isBare(s.quoting.spanKinds[first]);
+    s.opensBody = bareFirst && BODY_OPENERS.has(s.quoting.raw[first]);
+    s.startsCompound = bareFirst && (COMPOUND_STARTS.has(s.quoting.raw[first]) || s.quoting.raw[first].startsWith('for(('));
   }
-  // nextBody[k]: the index of the first segment after k that opens a body, or -1 (one backward pass).
+  // nextBody[k]: the index of the first segment after k that opens a body, or -1 when none does before
+  // a segment that starts another compound command (one backward pass).
   const nextBody = new Array(segments.length).fill(-1);
-  for (let k = segments.length - 2; k >= 0; k -= 1) nextBody[k] = segments[k + 1].opensBody ? k + 1 : nextBody[k + 1];
+  for (let k = segments.length - 2; k >= 0; k -= 1) {
+    const next = segments[k + 1];
+    nextBody[k] = next.opensBody ? k + 1 : (next.startsCompound ? -1 : nextBody[k + 1]);
+  }
   let skipBefore = 0; // segments before this index are pieces of a `for((…))` header
+  let piecesLeft = 0; // header pieces still to skip when its body showed no opener
   for (const [k, s] of segments.entries()) {
     if (k < skipBefore) continue;
+    if (piecesLeft > 0 && !s.startsCompound) { piecesLeft -= 1; continue; }
+    piecesLeft = 0;
     const { t, effCwd, quoting } = s;
     let { kept, lead } = s;
     while (lead < kept.length && isBareIn(OPENER_WORDS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
     kept = kept.slice(lead);
     if (kept.length === 0 || LEAD_DIRECTORY_WORDS.has(t[kept[0]])) continue;
     if (isBare(quoting.spanKinds[kept[0]]) && ARITHMETIC_RE.test(quoting.raw[kept[0]])) {
-      if (quoting.raw[kept[0]].startsWith('for') && nextBody[k] !== -1) skipBefore = nextBody[k];
+      if (quoting.raw[kept[0]].startsWith('for')) {
+        if (nextBody[k] !== -1) skipBefore = nextBody[k];
+        else piecesLeft = HEADER_PIECES;
+      }
       continue;
     }
     if (isBareIn(HEADER_WORDS, quoting.raw[kept[0]], quoting.spanKinds[kept[0]])) continue;
