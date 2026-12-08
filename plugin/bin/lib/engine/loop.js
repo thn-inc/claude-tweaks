@@ -136,7 +136,12 @@ function candidatesOf(github, repo, { permissions = new Map() } = {}) {
 
 // The line for a repository whose issues' grant states could not be read, up to ten numbers named.
 const UNREAD_SHOWN = 10;
-const unreadLine = (repo, numbers) => `${repo}: could not read who granted ${numbers.slice(0, UNREAD_SHOWN).map((n) => `#${n}`).join(', ')}${numbers.length > UNREAD_SHOWN ? ` and ${numbers.length - UNREAD_SHOWN} more` : ''}; ${numbers.length === 1 ? 'it is' : 'they are'} not taken this pass`;
+function unreadLine(repo, numbers) {
+  const named = numbers.slice(0, UNREAD_SHOWN).map((n) => `#${n}`).join(', ');
+  const more = numbers.length > UNREAD_SHOWN ? ` and ${numbers.length - UNREAD_SHOWN} more` : '';
+  const verb = numbers.length === 1 ? 'it is' : 'they are';
+  return `${repo}: could not read who granted ${named}${more}; ${verb} not taken this pass`;
+}
 
 // -> { items, notes, unread, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
 // this time, a Map<repo, line> of the repositories where some issue's grant state could not be read (those issues are not listed;
