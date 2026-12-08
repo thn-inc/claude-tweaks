@@ -79,8 +79,22 @@ function decodeRusage(text) {
   return out;
 }
 
-// Own and finished-children CPU per pid. Linux: /proc stat; macOS: one osascript call.
-function childTotals(pids, { platform = process.platform, execFile = cp.execFileSync, fs = nodeFs } = {}) {
+let clkCache = null;
+function clkTck(execFile) {
+  if (clkCache) return clkCache;
+  try {
+    const n = Number(String(execFile('getconf', ['CLK_TCK'], { encoding: 'utf8' })).trim());
+    if (n > 0) return (clkCache = n);
+  } catch (_e) { /* default */ }
+  return (clkCache = 100);
+}
+
+// Own and finished-children CPU per pid. Linux: a pid whose `known` entry (from this
+// sample's listProcesses) carries childCpuMs is not re-read, so a sample is one instant;
+// macOS: one osascript call. Pass pids parent-before-child (descendantsOf's breadth-first
+// order): a child read first and reaped into its parent's cutime/cstime before the parent
+// is read would count twice in that sample, and the max over samples would keep it.
+function childTotals(pids, { platform = process.platform, execFile = cp.execFileSync, fs = nodeFs, known = [] } = {}) {
   const out = new Map();
   if (!pids.length) return out;
   if (platform === 'darwin') {
@@ -91,12 +105,11 @@ function childTotals(pids, { platform = process.platform, execFile = cp.execFile
       return decodeRusage(text);
     } catch (_e) { return out; }
   }
-  let clk = 100;
-  try {
-    const n = Number(String(execFile('getconf', ['CLK_TCK'], { encoding: 'utf8' })).trim());
-    if (n > 0) clk = n;
-  } catch (_e) { /* default 100 */ }
+  const byPid = new Map(known.filter((p) => p.childCpuMs !== undefined).map((p) => [p.pid, p]));
   for (const pid of pids) {
+    const k = byPid.get(pid);
+    if (k) { out.set(pid, { cpuMs: k.cpuMs, childCpuMs: k.childCpuMs }); continue; }
+    const clk = clkTck(execFile);
     try {
       const st = parseProcStat(fs.readFileSync('/proc/' + pid + '/stat', 'utf8'), clk);
       if (st) out.set(pid, { cpuMs: st.cpuMs, childCpuMs: st.childCpuMs });
@@ -117,11 +130,7 @@ function listProcesses({ platform = process.platform, execFile = cp.execFileSync
     }
     return list;
   }
-  let clk = 100;
-  try {
-    const n = Number(String(execFile('getconf', ['CLK_TCK'], { encoding: 'utf8' })).trim());
-    if (n > 0) clk = n;
-  } catch (_e) { /* default 100 */ }
+  const clk = clkTck(execFile);
   const list = [];
   for (const name of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
@@ -129,7 +138,7 @@ function listProcesses({ platform = process.platform, execFile = cp.execFileSync
       const st = parseProcStat(fs.readFileSync('/proc/' + name + '/stat', 'utf8'), clk);
       if (!st) continue;
       const command = String(fs.readFileSync('/proc/' + name + '/cmdline', 'utf8')).replace(/\0/g, ' ').trim();
-      list.push({ pid: Number(name), ppid: st.ppid, cpuMs: st.cpuMs, command });
+      list.push({ pid: Number(name), ppid: st.ppid, cpuMs: st.cpuMs, childCpuMs: st.childCpuMs, command });
     } catch (_e) { /* gone mid-read */ }
   }
   return list;

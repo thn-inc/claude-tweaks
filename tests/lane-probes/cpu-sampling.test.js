@@ -93,8 +93,8 @@ test('listProcesses on linux reads /proc, skips non-numeric and vanished entries
   };
   const list = listProcesses({ platform: 'linux', fs: fakeFs, execFile: () => '100\n' });
   assert.deepStrictEqual(list, [
-    { pid: 10, ppid: 1, cpuMs: 3000, command: 'node --flag x' },
-    { pid: 20, ppid: 10, cpuMs: 1000, command: 'sh -c y' },
+    { pid: 10, ppid: 1, cpuMs: 3000, childCpuMs: 0, command: 'node --flag x' },
+    { pid: 20, ppid: 10, cpuMs: 1000, childCpuMs: 0, command: 'sh -c y' },
   ]);
 });
 
@@ -143,7 +143,32 @@ test('childTotals on darwin makes one osascript call for all pids', () => {
   assert.strictEqual(childTotals([1], { platform: 'darwin', execFile: () => { throw new Error('boom'); } }).size, 0);
 });
 
+test('childTotals on linux reuses the sample read and reads CLK_TCK once', () => {
+  let reads = 0;
+  const fakeFs = { readFileSync: () => { reads++; return '30 (c) S 1 0 0 0 -1 0 0 0 0 0 10 0 0 0'; } };
+  const m = childTotals([10, 30], { platform: 'linux', fs: fakeFs, execFile: () => '100\n', known: [{ pid: 10, cpuMs: 5, childCpuMs: 7 }] });
+  assert.deepStrictEqual([...m.entries()], [[10, { cpuMs: 5, childCpuMs: 7 }], [30, { cpuMs: 100, childCpuMs: 0 }]]);
+  assert.strictEqual(reads, 1);
+});
+
 test('formatResult judges the finished-children figure and prints live only beside it', () => {
   assert.strictEqual(formatResult(9.0, 10, 0.6), 'sampled 9.0 core-s · operating system 10.0 core-s · missed 10.0% · verdict: pass · live only 0.6 core-s (missed 94.0%)');
   assert.ok(formatResult(9, 0, 0.6).endsWith(' · live only 0.6 core-s (missed n/a)'));
+});
+
+test('run keeps the maximum over samples of the descendants finished-children sums, wrapper excluded', async () => {
+  const { EventEmitter } = require('node:events');
+  const table = { 100: [9000, 9000], 101: [500, 500], 102: [250, 250], 103: [1500, 500] };
+  const samples = [[{ pid: 100, ppid: 1 }, { pid: 103, ppid: 100 }],
+    [{ pid: 100, ppid: 1 }, { pid: 101, ppid: 100 }, { pid: 102, ppid: 101 }]];
+  let n = 0;
+  const lines = [];
+  await run([], {
+    prepare: () => ({ command: 'x' }),
+    spawn: () => { const c = new EventEmitter(); c.pid = 100; setTimeout(() => c.emit('close'), 150); return c; },
+    listProcesses: () => samples[Math.min(n++, 1)],
+    childTotals: (pids) => new Map(pids.map((p) => [p, { cpuMs: table[p][0], childCpuMs: table[p][1] }])),
+    intervalMs: 40, out: (s) => lines.push(s), err: () => {},
+  });
+  assert.ok(lines.join('').startsWith('sampled 2.0 core-s · operating system n/a'), lines.join(''));
 });
