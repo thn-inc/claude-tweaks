@@ -489,7 +489,7 @@ function installedVersionOf(deps) {
 // is said once and tried again at the next ten-minute check; a reading that cannot be written is not remembered, so the next
 // pass tries it again. -> { worked, appended }
 const MEASURE_EVERY_MS = 10 * 60 * 1000;
-function publishMeasures({ dir, now, account, state, say, scrub = (s) => s, read = report.measuredEventsOf, append = events.appendEvent }) {
+function publishMeasures({ dir, now, account, state, say, scrub = pathScrubber(dir, { engineFolder: false }), read = report.measuredEventsOf, append = events.appendEvent }) {
   const t = msOf(now);
   if (t < state.next) return { worked: false, appended: 0 };
   state.next = t + MEASURE_EVERY_MS;
@@ -505,7 +505,8 @@ function publishMeasures({ dir, now, account, state, say, scrub = (s) => s, read
       try {
         append({ dir, event: body, now, account });
       } catch (err) {
-        if (!(err && (err.code === 'EVENT_INVALID' || typeof err.code === 'string'))) throw err;
+        // an event the writer refused or an fs fault (EACCES, ENOSPC); a Node ERR_ code is a programming fault and stops the pass
+        if (!(err && (err.code === 'EVENT_INVALID' || (typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code))))) throw err;
         say(`a stand-ins reading could not be written: ${text(err)}`);
         continue;
       }

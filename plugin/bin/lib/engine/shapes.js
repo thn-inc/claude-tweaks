@@ -603,6 +603,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     for (const field of ['merged', 'overruled', 'leftOut']) {
       if (isInt(event[field]) && event[field] < 0) errors.push(`${field} must not be negative`);
     }
+    if (isInt(event.reading) && isInt(event.merged) && event.merged !== event.reading) errors.push('merged must equal reading');
   }
   for (const [field, list] of Object.entries(EVENT_VOCABULARY[event.kind] || {})) {
     if (typeof event[field] === 'string' && !list.includes(event[field])) {

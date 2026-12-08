@@ -126,7 +126,7 @@ test('AC15.1: with a decided set clean-accepts on rule 1 and a 10-item reading t
   const block = blockOf(r.lines, 'r ·');
   assert.ok(block, r.text);
   assert.strictEqual(block[0], 'stand-ins measure · r · Clean accepts on since 2026-12-01, rule 1');
-  assert.match(lineOf(block, '  reaching you per merged item, at 10 items'), /at 10 items\s+0\.3\s+(final|not final)/);
+  assert.match(lineOf(block, '  reaching you per merged item, at 10 items'), /at 10 items\s+0\.3\s+final$/);
   assert.match(lineOf(block, '    merges with no or an old grant'), /grant\s+0\.3$/);
 });
 
@@ -264,6 +264,46 @@ test('a measured event never moves the period\'s now', () => {
   assert.deepStrictEqual(b.guards.time, a.guards.time);
   const stripKey = (list) => list.map(({ key, ...rest }) => rest);
   assert.deepStrictEqual(stripKey(b.guards.standIn), stripKey(a.guards.standIn));
+});
+
+// Ten merged items with a weights file but no worker event: no event is weighable, yet the unit stays points.
+const bare = () => {
+  const list = [setting('on rule 1', 0)];
+  for (let k = 1; k <= 10; k++) { const lm = 10 + 10 * k; list.push(planned(k, lm - 5), land(k, lm), standIn(k, lm + 2, k)); }
+  return list;
+};
+test('a weights file with no weighable event never prints no weights file, and the unit follows the report', async () => {
+  const r = await runOnce(writtenFolder(bare()));
+  const block = blockOf(r.lines, 'r ·');
+  assert.ok(!block.includes('  spend in tokens: no weights file'), r.text);
+  assert.match(lineOf(block, '  spend per day, last 7 days'), /points a day/);
+});
+
+test('no reading yet names the first reading size, and the baseline still prints', async () => {
+  const r = await runOnce(writtenFolder(scenario({ items: 3, beforeN: 3 })));
+  const block = blockOf(r.lines, 'r ·');
+  assert.ok(block.includes(`  no reading yet: 3 of ${measure.READING_SIZES[0]} merged items since it was switched on`), r.text);
+  assert.match(lineOf(block, '  the 3 merged items before'), /before\s+0$/);
+});
+
+test('the before line says none only when no merged item came before', async () => {
+  const some = await runOnce(writtenFolder(scenario({ beforeN: 3 })));
+  assert.ok(!/none$/.test(lineOf(blockOf(some.lines, 'r ·'), '  the 3 merged items before')), some.text);
+  const nothing = await runOnce(writtenFolder(scenario()));
+  assert.match(lineOf(blockOf(nothing.lines, 'r ·'), '  the 0 merged items before'), /none$/);
+});
+
+test('a malformed rule number leaves the rule out of the heading', async () => {
+  const list = scenario().map((e) => (e.kind === 'decided' && e.decision === 'set' ? { ...e, value: 'on rule x' } : e));
+  const r = await runOnce(writtenFolder(list));
+  assert.strictEqual(blockOf(r.lines, 'r')[0], 'stand-ins measure · r · Clean accepts on since 2026-12-01');
+});
+
+test('two repositories with one name under different owners print the full slug', async () => {
+  const extra = [setting('on rule 1', 0, 'x/r'), planned(1, 16, 'x/r'), land(1, 17, 'x/r')];
+  const r = await runOnce(writtenFolder(scenario({ extra })));
+  const heads = r.lines.filter((l) => l.startsWith('stand-ins measure · ')).map((l) => l.split(' ').slice(3, 4)[0]);
+  assert.deepStrictEqual(heads, ['o/r', 'x/r']);
 });
 
 test('a tokens-only folder says so', async () => {

@@ -52,7 +52,7 @@ function kindOf(held) {
   if (!isObject(held.question)) return 'accept-no-mark';
   if (held.question.needsReading === false) return 'accept-marked';
   if (held.question.needsReading === true) return 'accept-unmarked';
-  return 'unknown';
+  return 'unknown'; // neither true nor false: unreachable for a valid event (QUESTION_REQUIRED needs a boolean)
 }
 
 // Kind keys, largest count first, ties in KIND_ORDER order. `questions` holds non-zero keys only.
@@ -72,7 +72,8 @@ function switchOnOf(events, repo) {
   const first = sets.find((e) => e.value.startsWith('on rule '));
   if (!first) return null;
   const changes = sets.slice(sets.indexOf(first) + 1).map((e) => ({ at: e.at, value: e.value }));
-  return { at: first.at, rule: Number(first.value.slice(8)), changes };
+  const rule = Number(first.value.slice(8));
+  return { at: first.at, rule: Number.isInteger(rule) && rule > 0 ? rule : null, changes };
 }
 
 const sum = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
@@ -131,7 +132,12 @@ function questionsOf(records) {
 
 function answersOf(records) {
   const out = {};
-  for (const r of records) for (const d of r.decided) out[d.by] = (out[d.by] || 0) + 1;
+  for (const r of records) {
+    for (const d of r.decided) {
+      if (d.item === null || d.item === undefined) continue; // a setting is no answer
+      out[d.by] = (out[d.by] || 0) + 1;
+    }
+  }
   return out;
 }
 
@@ -294,5 +300,5 @@ function measuredEvent(repo, result, reading, switchOn) {
 }
 
 module.exports = {
-  KIND_OF, KIND_ORDER, KIND_LABEL, CAUSE_LABEL, CAUSES, ANSWER_BY, kindsLargestFirst, switchOnOf, readings, measuredEvent,
+  READING_SIZES, KIND_OF, KIND_ORDER, KIND_LABEL, CAUSE_LABEL, CAUSES, ANSWER_BY, kindsLargestFirst, switchOnOf, readings, measuredEvent,
 };

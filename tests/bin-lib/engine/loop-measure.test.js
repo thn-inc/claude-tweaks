@@ -116,7 +116,7 @@ test('AC17.6: a pass less than 10 minutes after the last one that worked works o
   const h = rig(dir);
   h.pass();
   h.t += 9 * MIN;
-  events.appendEvent({ dir, event: E('held', { minutes: 0, station: 'merge', reason: 'no-merge-grant', text: 'held' }), now: () => new Date(h.t), account: 'a1' });
+  events.appendEvent({ dir, event: E('held', { station: 'merge', reason: 'no-merge-grant', text: 'held' }), now: () => new Date(h.t), account: 'a1' });
   const size = fs.statSync(path.join(dir, 'events.jsonl')).size;
   assert.deepStrictEqual(h.pass(), { worked: false, appended: 0 });
   assert.strictEqual(h.reads, 1);
@@ -131,7 +131,7 @@ test('a repository that was never switched on is not published', () => {
   assert.strictEqual(fs.existsSync(path.join(dir, 'events.jsonl')) ? measuredIn(dir).length : 0, 0);
 });
 
-test('a failing read prints one scrubbed line, once, and the next try is the next 10-minute check', () => {
+test('a failing read prints one scrubbed line and the next try is the next 10-minute check', () => {
   const dir = seed(scenario());
   const home = os.homedir();
   const h = rig(dir, { read: () => { throw Object.assign(new Error(`EACCES: permission denied, open ${home}/x`), { code: 'EACCES' }); } });
@@ -173,6 +173,32 @@ test('AC17.6 (Reading B): a programming fault while working out the readings doe
   const got = measuredIn(dir);
   assert.strictEqual(got.length, 1);
   assert.strictEqual(got[0].reading, 10);
+});
+
+test('a Node ERR_ code from the append side is a programming fault: it stops the remaining bodies', () => {
+  const dir = seed(scenario());
+  const one = report.measuredEventsOf(dir, { now: AFTER })[0];
+  let calls = 0;
+  const h = rig(dir, {
+    read: () => [one, { ...one, reading: 20, merged: 20 }],
+    append: () => { calls += 1; throw Object.assign(new TypeError('bad arg'), { code: 'ERR_INVALID_ARG_TYPE' }); },
+  });
+  assert.deepStrictEqual(h.pass(), { worked: true, appended: 0 });
+  assert.strictEqual(calls, 1);
+  assert.deepStrictEqual(h.said.length, 1);
+  assert.ok(h.said[0].startsWith('the stand-ins readings could not be published: '), h.said[0]);
+});
+
+test('without a scrub handed in, the pass scrubs the home out of a line', () => {
+  const dir = seed(scenario());
+  const home = os.homedir();
+  const said = [];
+  loop.publishMeasures({
+    dir, now: () => new Date(AFTER), account: 'a1', state: { next: 0, last: new Map() }, say: (l) => said.push(l),
+    read: () => { throw new Error(`EACCES: open ${home}/x`); },
+  });
+  assert.strictEqual(said.length, 1);
+  assert.ok(said[0].includes('~/x') && !said[0].includes(home), said[0]);
 });
 
 test('a TypeError from the append side prints one line, appends nothing and stores nothing', () => {

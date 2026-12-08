@@ -662,7 +662,12 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   }
   out.push('');
 
-  for (const stand of fig.stands || []) standLines({ stand, out, value, count, safe, machine });
+  const stands = fig.stands || [];
+  const shortName = (s) => String(s.repo).split('/').pop();
+  for (const stand of stands) {
+    const full = stands.some((o) => o !== stand && shortName(o) === shortName(stand));
+    standLines({ stand, out, value, count, safe, machine, tokens: tokensOnly, full });
+  }
 
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
@@ -683,9 +688,9 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
 
 // One repository's stand-ins measure block (#6814), its lines pushed on `out`, then a blank line. Every text read from
 // an event goes through `safe`; numbers go through the render's own `count` (questions) and `value` (spend).
-function standLines({ stand, out, value, count, safe, machine }) {
+function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
   const { repo, switchOn, result } = stand;
-  const name = safe(String(repo).split('/').pop(), 60);
+  const name = safe(full ? String(repo) : String(repo).split('/').pop(), 60);
   if (!switchOn) {
     out.push(`stand-ins measure · ${name}: Clean accepts was never switched on here`);
     out.push('');
@@ -695,20 +700,21 @@ function standLines({ stand, out, value, count, safe, machine }) {
     const date = String(c.at).slice(0, 10);
     return c.value === 'off' ? ` · off on ${date}` : ` · ${safe(c.value, 40)} on ${date}`;
   }).join('');
-  out.push(`stand-ins measure · ${name} · Clean accepts on since ${String(switchOn.at).slice(0, 10)}, rule ${switchOn.rule}${changes}`);
-  const tokens = result.unit === 'tokens';
+  const heading = `stand-ins measure · ${name}`;
+  const rule = switchOn.rule === null ? '' : `, rule ${switchOn.rule}`;
+  out.push(`${heading} · Clean accepts on since ${String(switchOn.at).slice(0, 10)}${rule}${changes}`);
   const latest = result.readings[result.readings.length - 1];
-  if (!latest) out.push(`  no reading yet: ${result.merged} of 10 merged items since it was switched on`);
+  if (!latest) out.push(`  no reading yet: ${result.merged} of ${measureLib.READING_SIZES[0]} merged items since it was switched on`);
   const kinds = (questions, merged) => measureLib.kindsLargestFirst(questions).map((k) => [measureLib.KIND_LABEL[k], count(questions[k] / merged)]);
   for (const r of result.readings) {
     const fin = r.final ? 'final' : r.finalOn ? `not final until ${r.finalOn}` : `not final: ${r.notAccepted} not accepted yet`;
     out.push(cols(`  reaching you per merged item, at ${r.reading} items`, count(r.perItem), fin));
     for (const [label, v] of kinds(r.questions, r.merged)) out.push(row(`    ${label}`, v));
   }
+  const b = result.before;
+  const inline = kinds(b.questions, b.merged).map(([label, v]) => `${label} ${v}`).join(' · ');
+  out.push(cols(`  the ${b.merged} merged items before`, count(b.perItem), b.merged === 0 ? 'none' : inline));
   if (latest) {
-    const b = latest.before;
-    const inline = kinds(b.questions, b.merged).map(([label, v]) => `${label} ${v}`).join(' · ');
-    out.push(cols(`  the ${b.merged} merged items before`, count(b.perItem), b.merged === 0 || inline === '' ? 'none' : inline));
     const by = Object.keys(latest.answers).filter((k) => !Object.hasOwn(measureLib.ANSWER_BY, k)).sort()
       .map((k) => [safe(String(k), 40), latest.answers[k]]);
     const parts = [...Object.entries(measureLib.ANSWER_BY).map(([k, title]) => [title, latest.answers[k] || 0]), ...by]

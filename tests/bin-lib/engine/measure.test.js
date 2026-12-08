@@ -61,9 +61,10 @@ const base = ({ items = 10, points = 0.1, beforeN = 0, beforePoints = 0.1, extra
   return list;
 };
 const NOW = Date.parse('2027-01-01T00:00:00.000Z');
-const run = (list, { now = NOW, weights = EXAMPLE_WEIGHTS, timeSplit = () => ({ waitingForYou: null }) } = {}) => {
+const run = (list, { now = NOW, weights = EXAMPLE_WEIGHTS, timeSplit = () => ({ waitingForYou: null }), patchFacts = null } = {}) => {
   const sorted = list.map((e, i) => ({ e, i })).sort((a, b) => (Date.parse(a.e.at) - Date.parse(b.e.at)) || (a.i - b.i)).map(({ e }) => e);
   const facts = report.itemFacts(sorted);
+  if (patchFacts) patchFacts(facts);
   return measure.readings({
     facts, weighed: report.weigh(sorted, weights), repo: 'o/r', switchOn: measure.switchOnOf(sorted, 'o/r'),
     now, isLand: report.isLand, timeSplit,
@@ -129,6 +130,10 @@ test('AC3.6: a held event with no reason counts as unknown', () => {
 test('AC3.7: the kinds are ordered largest first', () => {
   assert.deepStrictEqual(measure.kindsLargestFirst({ hold: 2, 'accept-unmarked': 2, 'merge-guarded': 5, unknown: 0 }), ['merge-guarded', 'accept-unmarked', 'hold']);
 });
+test('questions per merged item: perItem is the sum over every kind divided by the reading\'s merged items', () => {
+  const r = first(base({ extra: [held(101, 25, { reason: 'gap' }), held(102, 35, { reason: 'gap' })] }));
+  near(r.perItem, (10 + 2) / 10);
+});
 
 const assertKindOfCovers = (reasons, table) => {
   assert.strictEqual(table.accept, 'accept');
@@ -152,10 +157,9 @@ test('AC4.2: by maintainer counts under you and by clean-accepts under Clean acc
 });
 test('AC4.3: a decided event with item null is never counted as an answer', () => {
   assert.deepStrictEqual(first(base()).answers, {});
-});
-test('AC4.4: the per-merged-item figures equal each count divided by the reading\'s merged items', () => {
-  const r = first(base({ extra: [held(101, 25, { reason: 'gap' }), held(102, 35, { reason: 'gap' })] }));
-  near(r.perItem, (10 + 2) / 10);
+  // a null-item decided event that reached an item's events (itemFacts keeps none out of a real folder) is still no answer
+  const patchFacts = (facts) => facts.items.values().next().value.events.push(dec(null, 5, 'accept'));
+  assert.deepStrictEqual(first(base(), { patchFacts }).answers, {});
 });
 test('AC4.5: a by value the table does not name is kept under its own name', () => {
   assert.deepStrictEqual(first(base({ extra: [dec(101, 25, 'merge', 'tidy-up')] })).answers, { 'tidy-up': 1 });
@@ -196,25 +200,34 @@ test('AC6.6: an Accept question with no question block is in none of the four', 
 });
 
 // item 101 lands at 20, 102 at 30, 103 at 40, 104 at 50, 105 at 60
-const causes = () => first(base({ extra: [
+const spendWith = (extra) => first(base({ extra })).spend;
+test('AC7.1: spend takes its cause from the newest decided before it', () => {
+  const spend = spendWith([dec(101, 21, 'change'), work(101, 0.2, 22), dec(101, 23, 'merge'), work(101, 0.3, 24)]);
+  near(spend['change-at-hold'], 0.2);
+  near(spend.rest, 1 + 0.3);
+});
+test('AC7.2: a change by maintainer at a hold is change-at-hold', () => {
+  const spend = spendWith([dec(101, 21, 'change'), work(101, 0.2, 22), dec(102, 31, 'change', 'tidy-up'), work(102, 0.4, 32)]);
+  near(spend['change-at-hold'], 0.2);
+  near(spend['after-acceptance'], 0);
+});
+test('AC7.3: a change by maintainer after a stand-in\'s accept is after-acceptance', () => {
+  const spend = spendWith([dec(101, 23, 'accept', 'clean-accepts'), dec(101, 24, 'change'), work(101, 0.3, 25)]);
+  near(spend['after-acceptance'], 0.3);
+  near(spend['change-at-hold'], 0);
+});
+test('AC7.4: a take-out after his own accept is after-acceptance', () => {
+  const spend = spendWith([dec(102, 31, 'accept'), dec(102, 32, 'take-out'), work(102, 0.4, 33)]);
+  near(spend['after-acceptance'], 0.4);
+  near(spend['change-at-hold'], 0);
+});
+const causes = () => spendWith([
   dec(101, 21, 'change'), work(101, 0.2, 22), dec(101, 23, 'accept', 'clean-accepts'), dec(101, 24, 'change'), work(101, 0.3, 25),
   dec(102, 31, 'accept'), dec(102, 32, 'take-out'), work(102, 0.4, 33),
   dec(103, 41, 'merge'), work(103, 0.5, 42), dec(103, 43, 'stop'), work(103, 0.6, 44),
   dec(104, 51, 'change', 'tidy-up'), work(104, 0.7, 52),
   dec(105, 61, 'take-out'), work(105, 0.8, 62),
-] })).spend;
-test('AC7.1: spend takes its cause from the newest decided before it', () => {
-  near(causes()['change-at-hold'], 0.2);
-});
-test('AC7.2: a change by maintainer at a hold is change-at-hold', () => {
-  near(causes()['change-at-hold'], 0.2);
-});
-test('AC7.3: a change by maintainer after a stand-in\'s accept is after-acceptance', () => {
-  near(causes()['after-acceptance'], 0.3 + 0.4);
-});
-test('AC7.4: a take-out after his own accept is after-acceptance', () => {
-  near(causes()['after-acceptance'], 0.7);
-});
+]);
 test('AC7.5: a merge answer, a stop answer, and worker events with no decided before them are rest', () => {
   near(causes().rest, 1 + 0.5 + 0.6 + 0.7 + 0.8);
 });
@@ -413,6 +426,12 @@ test('boundaries: no merged item after switch-on gives no readings; an empty bef
 test('boundaries: the unit is tokens when no row carries points', () => {
   assert.strictEqual(run(base(), { weights: null }).unit, 'tokens');
   assert.strictEqual(run(base()).unit, 'points');
+});
+test('boundaries: a malformed on rule value is still the switch-on, with rule null', () => {
+  assert.deepStrictEqual(measure.switchOnOf([setOn(5, 'on rule x'), setOn(9, 'on rule 2')], 'o/r'), {
+    at: at(5), rule: null, changes: [{ at: at(9), value: 'on rule 2' }],
+  });
+  assert.strictEqual(measure.switchOnOf([setOn(5, 'on rule ')], 'o/r').rule, null);
 });
 test('boundaries: switchOnOf', () => {
   const list = [

@@ -62,6 +62,7 @@ test('a measured event validates and its rules are enforced', () => {
     [{ ...ok, reading: '10' }, 'reading'],
     [{ ...ok, final: 'no' }, 'final'],
     [{ ...ok, merged: -1 }, 'merged must not be negative'],
+    [{ ...ok, merged: ok.reading + 1 }, 'merged must equal reading'],
     [{ ...ok, overruled: -1 }, 'overruled must not be negative'],
     [{ ...ok, leftOut: -1 }, 'leftOut must not be negative'],
     [{ ...ok, unit: 'euros' }, 'unit'],
