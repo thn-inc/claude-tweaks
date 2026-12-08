@@ -300,13 +300,11 @@ async function run(ctx) {
     // #6630: the session's test-route file. A new session starts routing on with an empty declared-words
     // cache; an existing file (resume, compact) keeps routing, reason and declaredWords, so an off stays
     // off, and gets the current plugin folder and build. Spawn-free; the env is the context's.
-    const { sessionFilePath, readSession, writeSession } = require('./test-route');
-    if (sessionFilePath(sessionId, env)) {
-      const existing = readSession(sessionId, env);
-      const patch = { v: 1, pluginRoot: pluginRootEnv, build: resolvePluginVersion(env) };
-      if (!existing) Object.assign(patch, { routing: 'on', declaredWords: {} });
-      writeSession(sessionId, env, patch);
-    }
+    const { readSession, writeSession } = require('./test-route');
+    const existing = readSession(sessionId, env);
+    const patch = { v: 1, pluginRoot: pluginRootEnv, build: resolvePluginVersion(env) };
+    if (!existing) Object.assign(patch, { routing: 'on', declaredWords: {} });
+    writeSession(sessionId, env, patch);
   } catch { /* best-effort */ }
   try {
     // reconcile() resolves the shared main checkout internally the same way

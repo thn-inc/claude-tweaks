@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { runHookCli, hookEnv } = require('./helpers/hook-event');
@@ -62,4 +63,11 @@ test('a write failure leaves the rest of session-start\'s output intact', async 
   const { repo, env } = fixture(tmpFile);
   const context = await start(repo, env);
   assert.match(context, /Interaction style/);
+  // The failed write lands nowhere: not beside the file TMPDIR names, not in the machine's own tmpdir, and the
+  // file itself is untouched. Nothing of the fault reaches the context.
+  const name = `claude-tweaks-test-route-${SID}.json`;
+  assert.strictEqual(fs.existsSync(path.join(path.dirname(tmpFile), name)), false);
+  assert.strictEqual(fs.existsSync(path.join(os.tmpdir(), name)), false);
+  assert.strictEqual(fs.readFileSync(tmpFile, 'utf8'), 'x');
+  assert.doesNotMatch(context, /ENOTDIR|EEXIST|ENOENT|Error|test-route/);
 });
