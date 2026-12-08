@@ -9,6 +9,7 @@ const shapes = require(path.join(LIB, 'engine', 'shapes'));
 
 const { parseAnswer, takesLine, whoseWord, WORDS, NOTE_MAX } = answers;
 const ALL = ['merge', 'change', 'stop'];
+const RAN = ['run-again', 'change', 'stop'];
 const SLUG = 'acme/widgets';
 const good = (out) => ({ stdout: JSON.stringify(out), failure: null, status: null });
 
@@ -134,8 +135,14 @@ test('a real note is unchanged, including one that holds a description inside lo
   assert.deepStrictEqual(parseAnswer(`/answer change ${long}`, ALL), { kind: 'answer', word: 'change', note: long });
 });
 
-test('WORDS is deeply frozen, in the order merge, change, stop, accept, take-out', () => {
-  assert.deepStrictEqual(Object.keys(WORDS), [...ALL, 'accept', 'take-out']);
+test('AC2.1 AC2.2 AC2.3: run-again is a word that takes no note and only where it is offered', () => {
+  assert.deepStrictEqual(parseAnswer('/answer run-again', RAN), { kind: 'answer', word: 'run-again', note: '' });
+  assert.deepStrictEqual(parseAnswer('/answer run-again now please', RAN), { kind: 'unusable', why: '`run-again` takes no note' });
+  assert.deepStrictEqual(parseAnswer('/answer run-again', ['change', 'stop']), { kind: 'unusable', why: 'this question does not take run-again' });
+});
+
+test('AC3.1: WORDS is deeply frozen, in the order run-again, merge, change, stop, accept, take-out', () => {
+  assert.deepStrictEqual(Object.keys(WORDS), ['run-again', ...ALL, 'accept', 'take-out']);
   assert.ok(Object.isFrozen(WORDS));
   for (const row of Object.values(WORDS)) assert.ok(Object.isFrozen(row));
   assert.strictEqual(WORDS.merge.withoutPr, undefined);
@@ -558,4 +565,34 @@ test('AC11.1: a change note over the limit on a held question is refused in one 
     assert.deepStrictEqual(replies(w), ['Carried out: /answer change.'], name);
     assert.strictEqual(require(path.join(LIB, 'engine', 'checkpoint')).readMaterial(w.itemDir).note, NOTES[name], name);
   }
+});
+
+// ---- #6809: run-again on a question that does not take it, and a word carry does not carry out ----
+
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+
+test('AC19.1 AC19.2: a question posted before run-again existed refuses /answer run-again and carries nothing out', async (t) => {
+  const w = await held(t);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { question: { ...cp.question, offers: ['change', 'stop'] } }), w.ctx().now);
+  const pushes = w.pushes.length;
+  comment(w, '/answer run-again');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['That answer cannot be used: this question does not take run-again. This question takes: /answer change <note>, /answer stop.']);
+  assert.deepStrictEqual([kinds(w, 'decided').length, w.pushes.length], [0, pushes]);
+  unchanged(w, cp.question.id);
+});
+
+test('a word in a question\'s offers that carry does not carry out is refused, never merged', async (t) => {
+  const w = await held(t);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { question: { ...cp.question, offers: ['accept', 'change', 'stop'] } }), w.ctx().now);
+  const id = comment(w, '/answer accept');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['This /answer could not be carried out: a held question does not carry out accept. The question is still open. This question takes: /answer accept, /answer change <note>, /answer stop.']);
+  assert.strictEqual(merges(w), 0);
+  assert.strictEqual(w.cp().lastAnswer, id);
+  unchanged(w, cp.question.id);
 });

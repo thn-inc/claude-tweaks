@@ -15,6 +15,7 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const pauseModule = require(path.join(LIB, 'engine', 'pause'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG } = require('./engine-world');
 const { asked } = require('./accept-fixture');
+const { failedOut } = require('./run-item-harness');
 const { KNOWS } = require(path.join(LIB, 'engine', 'word'));
 const ENGINE_VERSION = require(path.join(LIB, 'engine', 'files')).engineVersion();
 const { ANSWER_READ_MS } = require(path.join(LIB, 'engine', 'answer-read'));
@@ -334,6 +335,82 @@ test("AC6: B held with /answer change <note> writes decided (change) behind A be
   const waits = e.out.join('').split('\n').filter((l) => l.includes('waits for Build behind'));
   assert.strictEqual(waits.length, 1, `AC6.4: one line: ${e.out.join('')}`);
   assert.ok(waits[0].includes(KEY_A) && waits[0].includes(`${SLUG}#${B}`), waits[0]);
+});
+
+// ---- #6809: /answer run-again carried out by the half-minute read ----
+
+const runAgainOpts = { ghCap: GH_CAP, autoCi: true, granted: false, untilMerge: false, labelsTrack: true };
+const atStep = (phase) => (s, cp) => (checkpoint.phaseOf(cp) === phase ? { end: `at-${phase}`, reason: null } : null);
+// B held at Test (third-trip-back, two trips used): its tests fail while its base passes. A is an open issue to work.
+async function heldAtTestB(t) {
+  const w = world(t, runAgainOpts);
+  w.queue.push(edit());
+  assert.strictEqual((await runWith(w, runItem, { deps: { beforeStep: atStep('test') } })).end, 'at-test');
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { roundTrips: 2 }), w.ctx().now);
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  const r = await runWith(w, runItem);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  assert.ok(w.cp().question.offers.includes('run-again'), JSON.stringify(w.cp().question));
+  w.permissions.boss = 'admin';
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  w.lines.length = 0;
+  return w;
+}
+// B held at Merge's CI step (third-trip-back, two trips used) by a red run; its pull request closed by the hold.
+async function heldRedCiB(t) {
+  const w = world(t, { ...runAgainOpts, autoCi: false });
+  w.queue.push(edit());
+  const first = await runWith(w, runItem);
+  assert.deepStrictEqual([first.end, first.reason], ['waiting', 'ci'], JSON.stringify(first));
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { roundTrips: 2 }), w.ctx().now);
+  w.runs.push({ id: 4411, event: 'pull_request', status: 'completed', conclusion: 'failure', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(4411, [{ id: 9001, name: 'test', status: 'completed', conclusion: 'failure' }]);
+  const r = await runWith(w, runItem);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
+  w.autoCi = true;
+  w.permissions.boss = 'admin';
+  w.issues.set(A, goodIssue({ number: A, title: 'Another thing' }));
+  w.lines.length = 0;
+  return w;
+}
+
+test("run-again on B held at Test is carried out while A's worker runs, and B waits for Test behind A with no test command for B", async (t) => {
+  const w = await heldAtTestB(t);
+  const branch = w.cp().branch;
+  await whileA(w, async ({ e, base }) => {
+    const id = comment(w, '/answer run-again');
+    await until("B's decided run-again", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'run-again'));
+    await until('the waits line', () => e.out.join('').includes('waits for Test behind'));
+    const [d] = eventsOf(w, B, 'decided');
+    assert.deepStrictEqual([d.station, d.step, d.answer, d.answeredAt, d.behind], ['test', 'affected', id, WHEN, KEY_A]);
+    const cp = w.cp();
+    assert.deepStrictEqual([cp.held, cp.question, cp.roundTrips], [null, null, 2]);
+    assert.ok(e.out.join('').includes(`answer carried out: run-again; Test runs again on ${branch}`), e.out.join(''));
+    const waits = e.out.join('').split('\n').filter((l) => l.includes('waits for Test behind'));
+    assert.strictEqual(waits.length, 1, e.out.join(''));
+    assert.ok(waits[0].includes(`${SLUG}#${B}`) && waits[0].includes(KEY_A), waits[0]);
+    noBWork(w, base, 'run-again at Test');
+  });
+  assert.strictEqual(eventsOf(w, B, 'decided').length, 1, "the main flow's turn did not decide again");
+});
+
+test("run-again on B held at CI is carried out by the half-minute read while A's worker runs: B's pull request closed and a new one opened", async (t) => {
+  const w = await heldRedCiB(t);
+  const before = w.cp();
+  const pullsOfB = () => [...w.pulls.values()].filter((p) => p.head === before.branch);
+  assert.deepStrictEqual(pullsOfB().map((p) => p.state), ['closed']);
+  await whileA(w, async ({ base }) => {
+    const id = comment(w, '/answer run-again');
+    await until("B's decided run-again", () => eventsOf(w, B, 'decided').some((x) => x.decision === 'run-again'));
+    const [d] = eventsOf(w, B, 'decided');
+    assert.deepStrictEqual([d.station, d.step, d.answer, d.answeredAt, 'behind' in d], ['merge', 'ci', id, WHEN, false]);
+    await until("B's new pull request", () => pullsOfB().length === 2);
+    assert.deepStrictEqual(pullsOfB().map((p) => p.state), ['closed', 'open']);
+    assert.strictEqual(w.cp().roundTrips, 2, 'no trip');
+    noBWork(w, base, 'run-again at CI');
+  });
 });
 
 test("a cooled B whose answer the read carries out behind A is not left cooling: B's Build starts in the same run once A's turn ends", async (t) => {
