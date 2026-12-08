@@ -93,6 +93,7 @@ test("the dependencies section says how a repository sets tests.install and what
   for (const w of [
     'install: pnpm install --frozen-lockfile', 'packageManager', 'test-packages-<hex>/{store,home}', 'never a test failure',
     'admits `registry.npmjs.org:443` and nothing else', 'refused with a 403', '`tree-moved` fault', 'installs cold',
+    'Build runs the same install, once per Build visit before its first worker', 'setup wait at `build · implement`',
   ]) {
     assert.ok(body.includes(w), `the dependencies section lacks ${w}`);
   }

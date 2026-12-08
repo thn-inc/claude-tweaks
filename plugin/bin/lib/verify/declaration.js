@@ -236,6 +236,19 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     else ciSkipped = raw.ciSkipped;
   }
 
+  // draftPr (#5173): "mark-ready" lets verify.js mark a draft PR ready (and
+  // re-run a draft-time skip) to get a CI verdict. Top-level, not a key inside
+  // a ci source: CI_KEYS rejects unknown keys there, and an installed older
+  // reader ignores a top-level key (same expand-contract note as ciSkipped);
+  // valid only beside a ci block. Always present on a parsed declaration:
+  // 'mark-ready' or null.
+  let draftPr = null;
+  if (raw.draftPr !== undefined) {
+    if (raw.draftPr !== 'mark-ready') errors.push(`draftPr: must be "mark-ready" when present, got ${JSON.stringify(raw.draftPr)}`);
+    else if (raw.ci === undefined) errors.push('draftPr: needs a ci block — "mark-ready" marks a draft PR ready for a CI verdict, and no suite declares a ci source');
+    else draftPr = raw.draftPr;
+  }
+
   // subsetLaneSuites (#5368): declared suites whose own command is small enough
   // to run in the quick lane (#5761; the subset lane before it), trusted on the
   // declaration with no file limit. Top-level so a reader that predates the key
@@ -488,7 +501,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     ok: true,
     decl: {
       checks: { types: typeof checks.types === 'string' ? checks.types : null, lint: typeof checks.lint === 'string' ? checks.lint : null, tests },
-      suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, ciSkipped, subsetLaneSuites, concurrency, testRuns,
+      suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, ciSkipped, draftPr, subsetLaneSuites, concurrency, testRuns,
     },
   };
 }

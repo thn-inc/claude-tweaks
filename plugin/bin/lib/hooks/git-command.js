@@ -4025,6 +4025,10 @@ function mkdirTargets(command, cwd, opts) {
 // the one spelling the Bash prefilter's pre-tool-use reach rule reads too (bash-prefilter.js), so the
 // prefilter stays a superset of this parser.
 const GH_PR_LIFECYCLE = Object.freeze({ program: 'gh', group: 'pr', verbs: Object.freeze(['merge', 'ready']) });
+// #6727: the gh groups whose commands hold a typed read (gh-read-gate.js's TYPED_READS, plus `gh api`). The
+// one spelling the Bash prefilter's pre-tool-use reach rule and the gate both read, so the prefilter stays
+// a superset of typedReads.
+const GH_READ_GROUPS = Object.freeze({ program: 'gh', groups: Object.freeze(['issue', 'pr', 'run', 'api', 'repo', 'label', 'release']) });
 // The flags that take a value, per verb. A short one also takes it glued (`-Ro/r`).
 const GH_PR_VALUE_FLAGS = Object.freeze({
   merge: Object.freeze(['-A', '--author-email', '-b', '--body', '-F', '--body-file', '--match-head-commit', '-t', '--subject', '-R', '--repo']),
@@ -4153,7 +4157,7 @@ function ghPrLifecycleCalls(command, cwd, opts) {
 }
 
 module.exports = {
-  GH_PR_LIFECYCLE, ghPrLifecycleCalls,
+  GH_PR_LIFECYCLE, ghPrLifecycleCalls, GH_READ_GROUPS, dropRedirections,
   gitTargets, gitTargetsFrom, resolvedGitSegments, fileWriteTargets, mkdirTargets, splitSegments, tokenize, forEachCommandSegment, skipGlobalFlags, findGitLead, resolveGitCommand, resolveWriteTarget, powershellOpaqueCommand, processKillByName, PROCESS_KILL_WORDS, WRITE_SHAPES, GUARDED_PROGRAM_WORDS, redirectWriteTargets, redirectRawTargets, stripHeredocBodies, forEachShellSegment, keepLost, PIPELINE_STATE_DIR, subjectLine, namesPipelinesSegment,
   // The stripped command prefixes and their reader (#4448), reused by later recognisers.
   STRIPPED_PREFIX_WORDS, commandWord,

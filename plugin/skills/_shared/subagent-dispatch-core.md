@@ -25,11 +25,11 @@ During worktree-mode pipeline runs this rule is mechanically enforced — the pl
 
 **A denial is recoverable, and the dispatch prompt must say how.** E1 resolves the run's worktree assignment from `run-state.json`, and under concurrent sibling pipeline runs that lookup can read as stale or misattributed — so a correctly-placed implementer can still see its *first* commit denied. The fix is an idempotent re-stamp of the assignment onto this run, from either checkout: `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" record-worktree --run "<resolved-run-dir>" "<worktree>"`, then retry the commit. Both values must be substituted as literal absolute paths before dispatch, per the substitution rule above — never `--run` omitted, which lets the command's fallback resolver pick some other session's run and corrupt its state. A denial that survives one re-stamp is a genuine wrong-checkout mismatch: report `BLOCKED`, do not keep retrying.
 
-**One plain command per Bash call.** Any dispatched agent — implementer, reviewer, or lens agent — whose session is worktree-isolated (it entered its worktree via the native `EnterWorktree` tool, or inherits a harness-pinned one, as every dispatch under `worktree-always` does) runs under a harder constraint than anything above: `&&`/`;` chains, a variable assigned and then used in the same call, loops, and heredocs are refused by shape, not just discouraged by convention. The dispatch prompt must say so explicitly — one plain command per Bash call, `Edit`/`Write` instead of a heredoc for a path inside the agent's own worktree, and no reliance on a shell variable surviving between calls. The refused shapes and their workarounds are documented once, canonically, in `_shared/scratch-worktree.md` §7 ("Shell constraint") — cite it rather than restating it here. Prompts that omitted it hit the guard repeatedly (#3675).
+**One plain command per Bash call.** Any dispatched agent — implementer, reviewer, or lens agent — **may** be guard-isolated: it entered its worktree via the native `EnterWorktree` tool, or inherits a harness-pinned one, and the harness's worktree Bash guard then refuses some command shapes outright. Observed both ways (#3480, #3340), so every dispatch prompt carries the rule regardless. The refused set changes between Claude Code builds and one plain command per call avoids every refused shape, so the prompt says so — `Edit`/`Write` instead of a heredoc for a path inside the agent's own worktree, and no reliance on a shell variable surviving between calls. The current refused shapes and their workarounds are documented once, canonically, in `_shared/scratch-worktree.md` §7 ("Shell constraint") — cite it rather than restating it here. Prompts that omitted it hit the guard repeatedly (#3675).
 
 Inline this line verbatim into every `/claude-tweaks:review` Step 3 dispatch prompt (lens, debate, refutation, gap-sweep, tiebreak), outside any byte-pinned Calibration/Output block; an implementer or other dispatch states the rule above in its own prompt:
 
-`SHELL DISCIPLINE: run one plain Bash command per call and spell every path as a literal absolute path — never a path held in a shell variable (W="…"; sed -n … "$W/…"), never cd … &&, never a heredoc inside a compound command — and read files with the Read and Grep tools, not cat or sed -n.`
+`SHELL DISCIPLINE: run one plain Bash command per call and spell every path as a literal absolute path — never a path held in a shell variable (W="…"; sed -n … "$W/…"), never cd … &&, never a heredoc inside a compound command — never put a backtick inside a double-quoted shell argument, because the shell runs it as a command; pass a search pattern containing a backtick in single quotes, or search with the Grep tool — and read files with the Read and Grep tools, not cat or sed -n.`
 
 **Never run `git stash` in any form.** A dispatched agent shares its worktree with the dispatcher and possibly sibling agents, and `git stash` (worse, `--include-untracked`) sweeps *their* in-flight state — staged edits, untracked files it never saw created — into a stash entry nothing else knows exists; an agent that finishes without restoring it has silently deleted sibling work, and the loss surfaces only when the dispatcher next looks for those files. The stash stack is also shared repo-wide across every worktree, so even a restore can collide with another session's entries. To compare against a clean baseline, read it without mutating the tree: `git show HEAD:<path>` for file contents, `git diff HEAD -- <path>` for what changed. To set your own work aside, make a WIP commit on the branch instead.
 
@@ -122,15 +122,15 @@ process it is `wait-for.js` (`wait-for.js ci --pr {n}`, `wait-for.js ci --run {i
 `--max-seconds 150`; a `ci` call may run 20 s past it): 0 means read the result, 3 with
 `"bound":"call"` means call again, and 3 with `"bound":"deadline"` means the bound is exhausted
 (below); on exit 2 call it once more, which joins the failed call's window, and a second exit 2
-ends the wait unresolved. Its bound is its 20-minute window and its output line is its log line;
-the cap, interval and logging rules below are for any other condition (a deploy, a log line),
-whose repeated `Bash` calls (or a `Monitor` watch over a polling script) check it on a fixed
-interval, never a backgrounded watcher left to report back on its own. Cap the loop to a fixed
-iteration count rather than leaving it open-ended; `release/execute.md`'s re-render poll already
-uses 20-second intervals for up to 15 attempts (5 minutes) and is a reasonable default to copy
-rather than re-derive. When the bound is exhausted without the condition resolving, that is a
+ends the wait unresolved. To wait for a pull request's CI, call `ci --pr`, never a watch command or
+a sleep loop; 3 with `"bound":"budget"` means call again after its `resetAt`. Its bound is its
+window (30 minutes for `ci`, 20 for `pid`) and its output line is its log line; the cap, interval
+and logging rules below are for any other condition (a deploy, a log line), whose repeated `Bash`
+calls (or a `Monitor` watch over a polling script) check it on a fixed interval, never a
+backgrounded watcher left to report back on its own. Cap the loop at a fixed iteration count
+(`release/execute.md`'s re-render poll: 20-second intervals, 15 attempts). An exhausted bound is a
 **re-arm**, not a failure: run the same bounded loop again as an explicit new attempt and say so,
-rather than silently extending the original wait or escalating to backgrounding instead.
+never silently extending the original wait or escalating to backgrounding.
 
 Log every iteration: name what's being waited on, the iteration number against the bound, and
 the current status, in one line — e.g. "Polling CI run {id}: attempt 4/15, status=in_progress".

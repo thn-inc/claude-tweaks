@@ -398,6 +398,26 @@ test('a checkpoint with the engine set and no worker is running the affected tes
   assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
 });
 
+const WINDOWED = { verdict: 'accept', afterAccept: { until: '2026-12-14T10:00:00.000Z', offers: ['change', 'take-out'] }, reviewed: false, held: null };
+
+test('AC12.1: an item with verdict accept and a future afterAccept prints no row under working or waiting on you', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  w.alivePids.add(w.pid);
+  const cp = w.cp();
+  const idle = { ...cp, worker: null, engine: null, last: { ...cp.last, station: 'build', step: 'implement', try: 0 } };
+  checkpoint.writeCheckpoint(w.itemDir, idle, now(w));
+  assert.ok(ask(w).lines.some((l) => l.includes('acme/widgets #7')), 'without the window the idle item has a row');
+  checkpoint.writeCheckpoint(w.itemDir, { ...idle, ...WINDOWED }, now(w));
+  assert.deepStrictEqual(ask(w).lines.filter((l) => l.includes('acme/widgets #7')), []);
+});
+
+test('AC12.2: checkpoint.waitsForYou(cp) is false for it', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  assert.strictEqual(checkpoint.waitsForYou({ ...w.cp(), ...WINDOWED }), false);
+});
+
 // ---- claims ----
 
 function claimed(w, number = 7) {

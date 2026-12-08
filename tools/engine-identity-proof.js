@@ -15,7 +15,9 @@
 // branches (`engine-identity-proof/{stamp}-red`, with the fail file the scratch workflow fails on, and `-green`) with a pull request
 // each, the scratch workflow's run and job and the failing job's output, the permission of the engine's own account and of a
 // person, the rules of the default branch, and a squash merge whose pull request closes the proof's issue; the last group makes
-// every other call of the table. Each group prints `{ok}/{made} ok`, or the call that failed and what GitHub said it needs.
+// every other call of the table. The `engine-settings` label the proof creates stays on the repository (creation is
+// idempotent and no call deletes a label). Each group prints `{ok}/{made} ok`, or the call that failed and what GitHub
+// said it needs.
 // The calls are observed through the client's `onCall`, so a call of the table the proof did not make is a failure of the proof.
 // The scratch repository carries one workflow, `.github/workflows/engine-scratch.yml`: a job `scratch` that fails when the file
 // `engine-scratch-fail` exists, so the red branch's run gives the failing job whose output the proof reads.
@@ -40,6 +42,7 @@ const paths = require('../plugin/bin/lib/engine/paths');
 const shapes = require('../plugin/bin/lib/engine/shapes');
 const pulls = require('../plugin/bin/lib/engine/pulls');
 const issues = require('../plugin/bin/lib/engine/issues');
+const { grantStates } = require('../plugin/bin/lib/engine/admin-labels');
 const workspace = require('../plugin/bin/lib/engine/workspace');
 const { collapse } = require('../plugin/bin/lib/engine/files');
 const { claimsBranchExists } = require('../plugin/bin/lib/issues/claim-store');
@@ -276,6 +279,9 @@ const GROUPS = [
         if (c.v.comment !== null && !list.some((x) => x.id === c.v.comment)) throw new claim.GithubError('comments', 'the comment just posted was not read back');
         return list;
       });
+      // The repository's `engine-settings` label is left in place: no call deletes a label, and creating it twice is the proof (the second answer is GitHub's 422 `already_exists`).
+      for (let k = 0; k < 2; k++) await c.step('create a label', () => gotOrThrow('label', issues.createLabel(github, slug, 'engine-settings')));
+      await c.step('edit the body of an issue', () => gotOrThrow('body', issues.editIssueBody(github, slug, n, `${issueBody(c)}\nEdited by the proof.`)));
       await c.step('read the labels of an issue', () => {
         if (!issues.issueLabels(github, slug, n).includes(LABEL)) throw new claim.GithubError('labels', `${LABEL} was not read back`);
       });
@@ -455,7 +461,11 @@ const GROUPS = [
       await c.step('reopen an issue', () => gotOrThrow('issue', pulls.reopenIssue(github, slug, c.v.issueB)));
       await c.step('close an issue', () => closeProofIssue(github, slug, c.v.issueB));
       await c.step('list open issues', () => issues.listOpenIssues(github, slug, { limit: 1 }));
-      c.v.grant = await c.step('read the grant history', () => issues.grantHistory(github, slug, [n], LABEL).get(n));
+      // every change on the proof's label is the engine's own: read as such here, so ownActs alone judges the spellings
+      const asEngine = Object.create(github);
+      asEngine.isEngine = () => true;
+      asEngine.engineMatcher = () => () => true; // the grant readers compare through engineMatcher
+      c.v.grant = await c.step('read the grant history', () => grantStates({ github: asEngine, slug, numbers: [n], labels: [LABEL] }).get(n).get(LABEL));
       await c.step('find the pull request of a commit', () => pulls.closingPull(github, slug, n));
       await c.step('find a merged pull request', () => {
         const list = pulls.json('pull requests', pulls.must(github, 'pull requests', [`repos/${slug}/pulls?state=closed&head=${enc(`${c.owner}:${green.branch}`)}&per_page=100`], 'find a merged pull request'));
@@ -498,7 +508,8 @@ async function ownActs(c) {
   try {
     for (const x of pulls.comments(github, slug, c.v.issue)) if (x.id === c.v.comment) note('comment', x.login);
     for (const e of pulls.issueEvents(github, slug, c.v.issue)) if (e.event === 'labeled' && e.label === LABEL && e.actor) note('labeled event', e.actor.login);
-    if (c.v.grant) note('grant', c.v.grant.by);
+    // the engine's own change is never counted, so it is the newest change that was not counted
+    if (c.v.grant && c.v.grant.notCounted.length) note('grant', c.v.grant.notCounted[c.v.grant.notCounted.length - 1].by);
     const closed = pulls.issueEvents(github, slug, c.v.issueB).filter((e) => e.event === 'closed' && e.actor);
     if (closed.length) note('close', closed[closed.length - 1].actor.login);
   } catch (err) {

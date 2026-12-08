@@ -34,6 +34,9 @@
 // later item runs (sandbox.js, "Dependencies"). A note from `close()` joins the result's detail, and is dropped when the
 // result has none: the sweep of `workers/test-*/` removes the folder later. Every dependency-backed Test step installs cold.
 //
+// Build runs the same install. `installStep` is installFirst with its folders opened and left open: run-item.js calls it before
+// the Build worker and holds the folders for the Build visit (the worker gets the home), closing them itself.
+//
 // -> { outcome: 'passed' | 'failed' | 'interrupted', reason, output, cut, treeMoved, setupFault, detail }. `outcome`,
 //    `reason`, `output`, `cut` are the runner's own words; `detail` is one printable line (the runner's, or this module's)
 //    or null. A fault before the command ran is `failed` with reason null and no output. An already aborted signal
@@ -63,7 +66,8 @@ function fault(detail, extra = {}) {
 
 // The card's install, on the committed tree, before the test command. -> null (go on to the test command) or the result
 // that ends the step. The restore after it is the one the test command gets anyway; it keeps ignored installs.
-async function installFirst({ ctx, at, tree, before, install, signal, runInstallCommand, packages }) {
+// `aim` finishes "the committed tree is not ..." in the tree-moved line: what the tree is for (the test command, by default).
+async function installFirst({ ctx, at, tree, before, install, signal, runInstallCommand, packages, aim = 'what would be tested' }) {
   let result;
   try {
     result = await runInstallCommand({
@@ -99,13 +103,55 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
   }
   try {
     if (workspace.headAt(at) !== before || workspace.indexTree(at) !== tree) {
-      return fault('HEAD or the index moved while the install command ran; the committed tree is not what would be tested', { treeMoved: true });
+      return fault(`HEAD or the index moved while the install command ran; the committed tree is not ${aim}`, { treeMoved: true });
     }
     workspace.restoreTree({ ...at, tree });
   } catch (err) {
     return fault(`the working copy could not be put back at the committed tree after the install: ${describe(err)}`);
   }
   return null;
+}
+
+// The card's install as a step of its own, for Build: opens the folders, installs on the working copy at `tree` (the caller
+// has put it there), and leaves the folders open. -> { packages: null } (no tests.install: nothing opened or run),
+// { packages } (open, the caller closes) or { stopped } (installFirst's result; the folders are already closed). An already
+// aborted signal answers { stopped } interrupted (reason pause, else engine-restart) with nothing opened, as runTest does. A throw
+// closes the folders and propagates.
+async function installStep({
+  ctx, tree, signal, runInstallCommand = require('./worker').runInstallCommand, openPackages = require('./worker').openPackages,
+}) {
+  const install = ctx.projectCard && ctx.projectCard.tests && ctx.projectCard.tests.install;
+  if (typeof install !== 'string' || install === '') return { packages: null };
+  if (signal && signal.aborted) {
+    return { stopped: { outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', output: '', cut: false, treeMoved: false, setupFault: false, detail: null } };
+  }
+  const { exec, github, workDir } = ctx;
+  const at = { exec, github, workDir };
+  let packages;
+  let before;
+  try {
+    before = workspace.headAt(at);
+    packages = openPackages(ctx.outDir || ctx.itemDir);
+  } catch (err) {
+    return { stopped: fault(`the package folders for the install could not be made: ${describe(err)}`) };
+  }
+  let stopped = null;
+  let done = false;
+  try {
+    stopped = await installFirst({ ctx, at, tree, before, install, signal, runInstallCommand, packages, aim: 'what the Build worker would start from' });
+    done = stopped === null;
+  } finally {
+    if (!done) {
+      let note;
+      try {
+        note = packages.close();
+      } catch (err) {
+        note = `the package folders could not be removed: ${describe(err)}`;
+      }
+      if (note && stopped && stopped.detail) stopped = { ...stopped, detail: collapse(`${stopped.detail}; ${note}`, DETAIL_MAX) };
+    }
+  }
+  return stopped ? { stopped } : { packages };
 }
 
 async function runTest({
@@ -191,4 +237,4 @@ async function installedAndTested({ ctx, at, tree, before, line, install, signal
   return out;
 }
 
-module.exports = { runTest };
+module.exports = { runTest, installStep };

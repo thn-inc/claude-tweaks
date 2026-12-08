@@ -51,7 +51,7 @@ Parse from `$ARGUMENTS` after the `qa` keyword (keyword detection, case-insensit
 > **Parallel execution:** Use parallel tool calls aggressively — reading each discovered story YAML file (step 4) is an independent, read-only operation and should run concurrently.
 
 1. **Retry mode check:** If RETRY_RUN_DIR is set:
-   a. Read `{RETRY_RUN_DIR}/report.json`
+   a. If RETRY_RUN_DIR is relative, first print the main checkout root (step 10's first command, one plain command) and resolve it against that root; then read `{RETRY_RUN_DIR}/report.json`
    b. Extract the list of story IDs with `"status": "FAIL"`
    c. If no failures found, report "No failures to retry in {RETRY_RUN_DIR}" and stop
    d. Continue discovery as normal, but filter to only the failed story IDs
@@ -68,15 +68,17 @@ Parse from `$ARGUMENTS` after the `qa` keyword (keyword detection, case-insensit
    - **Priority filter:** If PRIORITY_FILTER is set, keep only stories at or above the threshold. Priority ranking: `high` > `medium` > `low`. Stories without `priority` are treated as `medium`.
    - **Journey filter:** If JOURNEY_FILTER is set, keep only stories that have a `journey` field matching the specified name (exact match, case-insensitive). Stories without a `journey` field are excluded.
 9. If no stories remain after filtering, report and stop
-10. Generate `RUN_DIR`:
+10. Generate `RUN_DIR` as an absolute path under the main checkout, in two plain commands (no shell variable carries either value). First print the main checkout root: `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" resolve-run-dir --root-only` (`_shared/pipeline-run-dir.md`; empty output or a non-zero exit → stop, never fall back to the cwd, `[IL-127]`). Then paste that printed root literally into:
     ```bash
-    RUN_DIR=".claude-tweaks/artifacts/screenshots/qa/{YYYYMMDD}_{HHMMSS}_{6-char-random-hex}"
-    # Generate the timestamp and random suffix using a cross-platform method:
-    # node -e "const d=new Date();const s=d.toISOString().replace(/[-T:.Z]/g,'').slice(0,14);console.log('.claude-tweaks/artifacts/screenshots/qa/'+s.slice(0,8)+'_'+s.slice(8,14)+'_'+require('crypto').randomBytes(3).toString('hex'))"
+    node -e 'const d=new Date();const s=d.toISOString().replace(/[-T:.Z]/g,"").slice(0,14);console.log(process.argv[1]+"/.claude-tweaks/artifacts/screenshots/qa/"+s.slice(0,8)+"_"+s.slice(8,14)+"_"+require("crypto").randomBytes(3).toString("hex"))' -- "<printed root>"
     ```
-11. For each story, build its `SCREENSHOT_PATH`:
+    The printed line is `RUN_DIR`, an absolute path. Paste it literally into every later use — step 11, the report paths, `retry={RUN_DIR}`, `qa-stamp.js --report`, and the dispatch substitutions. A relative `retry=` value is resolved against the printed root in step 1a.
+11. For each story, build its `SCREENSHOT_PATH` by literal substitution of the printed `RUN_DIR` (absolute, as `qa-prompts.md` requires):
     - `{RUN_DIR}/{file-stem}/{story-id-or-slug}/`
-    - Example: `.claude-tweaks/artifacts/screenshots/qa/20260210_143022_a1b2c3/myapp-customer/checkout-flow-completes/`
+    - Example: `/repo/.claude-tweaks/artifacts/screenshots/qa/20260210_143022_a1b2c3/myapp-customer/checkout-flow-completes/`
+    - This path sits under the main checkout, not `{ABSOLUTE_WORKTREE_PATH}`: substitute it verbatim and tell the agent to write there as given, since `report.json` and `report.md` under `RUN_DIR` point at it. It is the one file argument exempt from the template's worktree-scope wording (reconciling that wording is #4931's).
+
+**Orchestrator shell rule (#4990):** in a worktree-isolated session, the orchestrating session runs one plain command per Bash call with literal absolute paths: no `&&`/`;` chain, no `cd … &&`, no shell function, no heredoc. Use `Edit`/`Write` for file content, or `Write` a script file and run it as one plain command. The refused shapes are listed in `_shared/scratch-worktree.md` §7.
 
 ## Phase 2: Dependency Resolution
 

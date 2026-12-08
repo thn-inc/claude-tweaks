@@ -21,6 +21,8 @@ const { allowanceWait } = require('./allowance');
 const { askPicker } = require('./account-pick');
 const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
+const { buildGrant, noticeNotCounted } = require('./admin-labels');
+const { LABELS } = require('../issues/record-vocabulary');
 
 const { IMPLEMENT } = shapes.STEPS;
 const MACHINE = 'machine';
@@ -75,12 +77,27 @@ function makeState({ ctx, deps, signal }) {
     settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
     exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId,
     pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir), sayScrub: pathScrubber(ctx.dir, { engineFolder: false }),
+    // the Build visit's open package folders (run-item.js's Build install, #6705); null until Build installs, closed by
+    // step-start.js's closeBuildPackages
+    buildPackages: null,
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
+  // a line that already names its item, spacing and all (admin-labels' notice, whose parts are cut one by one); `permissions`
+  // lives as long as this run's turn, while what was already said lives as long as the process (admin-labels' moduleSeen)
+  s.sayLine = (text) => { if (deps.print) deps.print(text); };
+  s.permissions = new Map();
   s.now = () => msOf(ctx.now);
   s.installed = `${ctx.process.process}@${ctx.process.version}`;
   s.step = shapes.workerSteps(ctx.process).get(`${IMPLEMENT.station}.${IMPLEMENT.step}`);
   return s;
+}
+
+// The state of `auto:build` on the item (admin-labels.buildGrant), its not-counted change printed once; throws GithubError when
+// a labeler's permission cannot be read. Every build-grant read of a run goes through here.
+function buildGrantOf(s) {
+  const state = buildGrant({ github: s.github, slug: s.slug, number: s.number, permissions: s.permissions });
+  noticeNotCounted(s.sayLine, s.number, LABELS.AUTO_BUILD, state);
+  return state;
 }
 
 const at = (s) => ({ exec: s.exec, github: s.github, workDir: s.workDir });
@@ -254,7 +271,7 @@ function hold(s, desc) {
   const one = collapse(s.scrub(found[0]), 400);
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null },
-    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
+    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question });
   s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
   const lines = asked.text.split('\n');
@@ -289,7 +306,7 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, allowanceGate, pickGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
   pathScrubber,
 };

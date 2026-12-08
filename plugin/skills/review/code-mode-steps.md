@@ -135,6 +135,8 @@ read `cross-spec-promise-check.md` in this skill's directory.
 
 On a `base:{ref}` scope, `{base}` is the given ref and `{branch}` is `origin/{integration-branch}`. **This paragraph overrides the `origin/{base}` rule above it**: a `base:{ref}` ref is a tag (`v6.48.0`) or a sha, neither of which has an `origin/` form, so it is used exactly as given — after `git fetch --tags origin`, so the tag resolves locally. Only `{branch}` takes the `origin/` prefix on this scope. The change set is `git log --first-parent {base}..{branch}` / `git diff {base}...{branch}` — the first-parent line of the integration branch, so each squash-merged PR is one commit and a `--no-ff` merge counts once.
 
+**Per-record range under `$MULTISPEC_PARENT_DIR` (#4741).** Only when `$MULTISPEC_PARENT_DIR` is set and no `base:{ref}` scope is given: every record shares one worktree and branch, so `{branch}` is `HEAD` and `{base}` is the parent of the record's own materialize commit, never the integration branch. The pipeline writes no fixed subject, so find the commit by path, as `hasMaterializeCommit` does: the commit that adds the record's spec file. Resolve it mechanically, never by asking the controller: `git log --reverse --diff-filter=A --format=%H HEAD -- "$MULTISPEC_PARENT_DIR/spec-{N}/work/{N}-spec.md"` and take the **first (oldest)** line; `{base}` is that sha's first parent, `<sha>^`. Oldest wins, because a resumed series or a re-materialized record has several matching commits and the oldest opens the record's whole range. `{N}` is the record id from `$PIPELINE_RUN_DIR`'s `spec-{N}` basename (or the review's own record argument); the `origin/{base}` rule above does not apply to this sha. If no commit matches, fall back to the integration-branch `{base}` and log the fallback. A single-spec review (`$MULTISPEC_PARENT_DIR` unset) keeps the integration-branch `{base}`.
+
 ### Merge-Provenance Check
 
 Before analyzing the diff, detect whether the integration branch was merged into this branch mid-history — content that arrived that way is not work this branch introduced and must not be reviewed as such. `{base}`/`{branch}` reuse whatever base-branch resolution the rest of this step already uses.
@@ -280,7 +282,7 @@ After Step 3.5, every finding has a final bucket — `confirmed`, `unconfirmed`,
 
 ### Step 3.7: Tiebreak (every tier)
 
-Read `step3-tiebreak.md` in this skill's directory and run it after Step 3's reproduction, Cross-Lens Corroboration, and Steps 3.5-3.6, before Step 3 Routing: every `unconfirmed` or `contested` finding gets one independent agent verdict. Only its `confirmed` results join routing.
+Read `step3-tiebreak.md` in this skill's directory and run it after Step 3's reproduction, Cross-Lens Corroboration, and Steps 3.5-3.6, before Step 3 Routing: every `unconfirmed` or `contested` finding gets one independent agent verdict. Only its `confirmed` results join routing. Settle every verdict before any fix wave edits a cited file (`step3-tiebreak.md`'s `Settle before the fix wave`).
 
 ### Step 3 Routing — Code Review Findings
 
@@ -349,7 +351,7 @@ On `proceed`, invoke `/claude-tweaks:design-wrapper review <spec>` to run Impecc
 
 | Wrapper return | Review behavior |
 |----------------|-----------------|
-| `{result: "advisory", findings: [...], score_trend?: {...}}` | Include findings in the summary as a "Design Quality" section (see Step 7's template). When `score_trend` is present, the section also renders a Design/Audit Health trend line above the findings table (current score vs. the last captured score, per `review-summary-template.md`). Findings are advisory — they inform the verdict, but no auto-fixes. A `decisions_staged` field (present when the wrapper staged `target: "decisions"` findings to `{run-dir}/staged/design-decision-*.md`) means those findings await the Review Console — render them under the section's **Decisions** sub-heading only when the field is absent (nothing was staged — standalone review, or no `decisions` findings this run). |
+| `{result: "advisory", findings: [...], score_trend?: {...}}` | Include findings in the summary as a "Design Quality" section (see Step 7's template). When `score_trend` is present, the section also renders a Design/Audit Health trend line above the findings table (current score vs. the last captured score, per `review-summary-template.md`). Findings are advisory — they inform the verdict, but no auto-fixes. A `decisions_staged` field (present when the wrapper staged `target: "decisions"` findings to `{run-dir}/staged/design-decision-*.md`) means those findings await the Review Console — render them under the section's **Decisions** sub-heading only when the field is absent (nothing was staged — standalone review, or no `decisions` findings this run). A `decisions_layer` field (present when Step 3.8 dispatched and a decisions layer exists) renders the section's one `Decisions layer:` line, per `review-summary-template.md`. |
 | `{skipped: ...}` (from the wrapper or the gate) | Omit the "Design Quality" section from the summary. Note the skip reason in the summary footer. |
 | `{deferred: ...}` (should not happen for `review` mode) | Treat as skip and omit the section. |
 

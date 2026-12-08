@@ -74,9 +74,16 @@ A scan that re-reads the input once per match is the same cost without a regex: 
 
 - **A per-event lookup that walks everything kept so far.** Opening a failure block found the largest kept block with no file by walking every kept block, so a log of many small failures cost failures × kept blocks (100k `not ok` lines at limit 50000, about 2.8 s). Fix: keep the aggregate up to date where blocks are added, replaced or removed (`noteAdded`, `noteRemoved`), and recompute it only on the next use after a removal that could lower it (`unnamedMax`). Its perf cases assert that kept blocks plus `more` add up to the input's failures, beside each clock.
 
-#6607's `matchesJobTemplate` in `plugin/bin/lib/verify/ci-source.js` matches a CI job template such as `Test (${{ matrix.package }})` against a declared name with no RegExp. It finds each literal part in order, and a part can be as long as the name:
+#6607's `matchesJobTemplate` in `plugin/bin/lib/ci-job-template.js` matches a CI job template such as `Test (${{ matrix.package }})` against a declared name with no RegExp. It finds each literal part in order, and a part can be as long as the name:
 
 - **`String.prototype.indexOf` with a long needle is not linear.** V8's search slows when the needle's mismatch sits in its middle: `'a'.repeat(400000).indexOf('a'.repeat(k) + 'b' + 'a'.repeat(k))` took about 0.7 s at k=1000, 2.7 s at k=4000 and 5.9 s at k=16000. The obvious probe, `'b' + 'a'.repeat(k)`, took under 10 ms, so a perf case built only from it stays green with `indexOf` put back. Fix: a hand-written Knuth-Morris-Pratt search with explicit bounds (`kmpFind`), 13 ms on the k=16000 shape. Probe a needle search with the mismatch in the middle of the needle, and revert to `indexOf` to watch the case go red.
+
+#6749's `excerptOf` (`plugin/bin/lib/design-decisions/index.js`, `perf/design-decisions-linearity.test.js`) avoided its shapes from the plan, but two of the plan's prove-red probes stayed green with the bad shape restored:
+
+- **A trailing-run probe on text already split into lines.** The plan's `#` + 1,000,000 spaces + `x` is linear under `(\S.*?)[ \t]*$` too. The trailing group only backtracks over a space run after the text that `$` then fails after. Once the input is split on `'\n'` and stripped of `'\r'`, every line ends where `$` matches, so end the run in a character `.` refuses: `` `#${' '.repeat(1000000)}x${' '.repeat(50000)} ` `` took 17.2 s. Fix: capture `\S.*` and trim afterwards.
+- **A lookbehind probe with a fixed width.** A word boundary checked by `(?<![A-Za-z0-9_])` is linear in V8. The variable-width `(?<![A-Za-z0-9_][^]*)` on a regex built from the stem took 87.7 s on a 1 MB line repeating the stem with a word character after each occurrence. When proving a lookbehind case red, restore the variable-width form. Fix: an `indexOf` loop with the boundary checked by hand, never a regex built from input.
+
+Two scan-state controls in the same file are the re-read cost on the scan's own state (#3903, #6582) again: an outline grown by array spread (`outline = [...outline, e]`, 2.2 s at 20k entries), and a heading fold that searched every earlier section rather than only the last (1.4 s at 40k).
 
 ### A cap after the call does not bound the call
 
@@ -147,5 +154,6 @@ Run the perf suite: `npm run test:perf`.
 - `perf/review-replay-branch-linearity.test.js`, `perf/review-replay-rewrite-linearity.test.js` (`tools/review-replay/`)
 - `perf/failing-output-linearity.test.js` (#6582's engine failing-output collector)
 - `perf/ci-job-template-linearity.test.js` (#6607's `matchesJobTemplate`, a literal-part search in order)
+- `perf/design-decisions-linearity.test.js` (#6749's `excerptOf`: heading regex, stem scan, outline and section fold)
 - `plugin/bin/lib/console/finding-path.js`, `plugin/bin/lib/log-decision/aggregate-reproduction.js`
 - Domain detail stays in `code-health-focus-vertical` (item 6, generators) and `shell-scanner-bash-differential` (the write gate's caps)

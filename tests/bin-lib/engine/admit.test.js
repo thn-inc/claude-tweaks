@@ -38,11 +38,15 @@ function world(opts = {}) {
   dirs.push(dir);
   const w = {
     dir, issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: CARD, sha7: '3fa9c02' }]]),
-    claims: new Map(), states: new Map(), prs: new Set(), pulls: new Map(), apiCalls: [], reads: [], ...opts,
+    claims: new Map(), states: new Map(), prs: new Set(), pulls: new Map(), apiCalls: [], reads: [],
+    // #6812: the issue's label events (raw rows), a default admin `labeled` for an issue that carries auto:build and has none of its own
+    events: [], permissions: { 'build-admin': 'admin' }, ...opts,
   };
   fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString() }));
   w.github = {
     host: 'github.com',
+    isEngine: () => false,
+    engineMatcher: () => () => false,
     issue: (slug, n) => {
       w.reads.push(`issue ${slug}#${n}`);
       const i = w.issues.get(n);
@@ -75,6 +79,18 @@ function world(opts = {}) {
         return s === undefined || w.prs.has(`${f.owner}/${f.name}#${f.number}`)
           ? { stdout: null, failure: 'network-failure', status: null }
           : { stdout: JSON.stringify({ data: { repository: { issue: { state: s.toUpperCase() } } } }), failure: null, status: null };
+      }
+      const ev = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(args[0]);
+      if (ev) {
+        const rows = w.events.filter((e) => e.number === Number(ev[1]));
+        const i = w.issues.get(Number(ev[1]));
+        if (i && !(i instanceof Error) && i.labels.includes(LABELS.AUTO_BUILD) && !rows.some((e) => e.label && e.label.name === LABELS.AUTO_BUILD)) rows.unshift({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' });
+        return { stdout: rows.map((e) => JSON.stringify(e)).join('\n'), failure: null, status: null };
+      }
+      const perm = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(args[0]);
+      if (perm) {
+        const p = w.permissions[perm[1]];
+        return p === 'down' ? { stdout: null, failure: 'network-failure', status: null } : { stdout: JSON.stringify({ permission: p || 'read' }), failure: null, status: null };
       }
       const pr = /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(args[0]);
       if (pr) {
@@ -261,6 +277,13 @@ test('an issue that is closed, missing or a pull request is gone: no event, no c
   w = world();
   w.issues.set(7, new GithubError('issue', 'HTTP 502', { failure: 'network-failure' }));
   assert.throws(() => run(w), GithubError);
+});
+
+test('AC13.3: admit on an engine-settings issue is gone, with its text, and writes no refused event', () => {
+  const w = withIssue(world(), { labels: [LABELS.READY, SMALL, LABELS.AUTO_BUILD, LABELS.ENGINE_SETTINGS] });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.gone, r.text], [false, true, `${SLUG}#7 is the Engine settings issue, never an item`]);
+  assert.deepStrictEqual(eventLines(w), []);
 });
 
 function seedItem(w, number, patch = {}, repo = SLUG) {
@@ -644,4 +667,52 @@ test('a policy that does not parse, names an unknown stance, or cannot be read i
     assert.deepStrictEqual(eventLines(w), [], name);
     assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|labels|comments/.test(a.join(' '))), [], name);
   }
+});
+
+// #6812: the build grant counts only from an account that holds admin rights today
+const buildEvent = (id, event, login, at, type = 'User') => ({ id, number: 7, event, label: { name: LABELS.AUTO_BUILD }, actor: { login, type }, created_at: at });
+
+test('AC9.1: an issue whose only auto:build labeled event is a non-admin\'s is refused not-granted with the admin-rights text', () => {
+  const w = world({ events: [buildEvent(10, 'labeled', 'drive-by', '2026-12-02T09:00:00Z')], permissions: { 'drive-by': 'read' } });
+  const printed = [];
+  const r = run(w, { say: (t) => printed.push(t) });
+  assert.deepStrictEqual(refusedOf(r), [false, 'not-granted']);
+  assert.strictEqual(r.text, 'acme/widgets#7 has no auto:build grant from an account with admin rights');
+  assert.deepStrictEqual(printed, ['#7  auto:build was put on by drive-by, who has no admin rights: not counted']);
+});
+
+test('AC9.2: an issue an admin put auto:build on and a non-admin took off is admitted, and the change is said once', () => {
+  const w = withIssue(world({
+    events: [buildEvent(10, 'labeled', 'build-admin', '2026-12-02T09:00:00Z'), buildEvent(11, 'unlabeled', 'drive-by', '2026-12-03T09:00:00Z')],
+    permissions: { 'build-admin': 'admin', 'drive-by': 'read' },
+  }), { labels: ['ready', SMALL] });
+  const printed = []; const noticed = new Set();
+  assert.strictEqual(run(w, { say: (t) => printed.push(t), noticed }).ok, true);
+  run(w, { say: (t) => printed.push(t), noticed });
+  assert.deepStrictEqual(printed, ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
+});
+
+test('AC12.1: a labeler whose permission cannot be read makes admit throw GithubError, with nothing written', () => {
+  const w = world({ events: [buildEvent(10, 'labeled', 'ghost', '2026-12-02T09:00:00Z')], permissions: { ghost: 'down' } });
+  assert.throws(() => run(w), (err) => err instanceof GithubError);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
+// An item in its window after an acceptance (#6810): what the verdict's move writes.
+const windowed = { reviewed: true, ends: [], last: { station: 'merge', step: 'clean-up', try: 1 }, question: null, verdict: 'accept', afterAccept: { until: new Date(NOW.getTime() + 7 * 864e5).toISOString(), offers: ['change', 'take-out'] } };
+
+test('AC22.1: admitting an item beside one in its window is not queued behind it', () => {
+  const w = world();
+  seedItem(w, 60, windowed);
+  assert.strictEqual(run(w).ok, true);
+});
+
+test('AC22.2: an item in its window is not one of the questions that wait for the maintainer', () => {
+  const w = world();
+  for (let n = 100; n < 104; n++) seedItem(w, n, { held: heldQ, tested: true });
+  seedItem(w, 104, windowed);
+  assert.strictEqual(run(w).ok, true, 'four questions and a windowed item: not five');
+  seedItem(w, 105, { held: heldQ, tested: true });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions'], 'the fifth real question waits');
 });

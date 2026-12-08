@@ -18,9 +18,12 @@
 // `echo "git"` running the full handler is an accepted false positive. The process-kill
 // family (`pkill`, `taskkill`, `Stop-Process`, …) alone matches case-insensitively, because
 // `taskkill` and PowerShell cmdlets are case-insensitive on Windows; the other families do
-// not (#4548). One pre-tool-use-only rule is not a guarded program word: a call whose words hold `gh`,
-// `pr` and `merge` or `ready` (GH_PR_LIFECYCLE, #6143; `gh` case-folded, as a case-insensitive filesystem runs `GH`) runs the full handler, while any other `gh`
-// call keeps the skip path.
+// not (#4548). Two pre-tool-use-only rules are not guarded program words: a call whose words hold `gh`,
+// `pr` and `merge` or `ready` (GH_PR_LIFECYCLE, #6143), and one whose words hold `gh` and a typed-read
+// group, `issue`, `pr`, `run`, `api`, `repo`, `label` or `release` (GH_READ_GROUPS, #6727, the gate
+// gh-read-gate.js decides which is a read), run the full handler (`gh` case-folded, as a case-insensitive
+// filesystem runs `GH`), while any other `gh` call (`gh --version`, `gh config list`) keeps the skip
+// path. Neither gh-read-gate.js nor the agent client is required here: both load in the full handler.
 //
 // It reads every word and every assignment value, so `G=git; $G push` is
 // reached, and any command holding both an assignment and a `$NAME` reference
@@ -43,7 +46,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { GUARDED_PROGRAM_WORDS, GH_PR_LIFECYCLE, forEachShellSegment, redirectRawTargets, resolveWriteTarget } = require('./git-command');
+const { GUARDED_PROGRAM_WORDS, GH_PR_LIFECYCLE, GH_READ_GROUPS, forEachShellSegment, redirectRawTargets, resolveWriteTarget } = require('./git-command');
 const { SESSION_NOUN, AGENT_NOUN, REFUSAL_SIGNATURES } = require('./harness-refusal');
 
 // Both word sets come from git-command.js, where the parsers that key on these
@@ -168,6 +171,11 @@ function shouldRunFull(event, input, deps = {}) {
     // appear, so other gh calls keep the skip path; a superset of ghPrLifecycleCalls.
     if (event === 'pre-tool-use' && [...present].some((word) => word.toLowerCase() === GH_PR_LIFECYCLE.program) && present.has(GH_PR_LIFECYCLE.group)
       && GH_PR_LIFECYCLE.verbs.some((verb) => present.has(verb))) return true;
+    // #6727: pre-tool-use only, a gh word beside any GH_READ_GROUPS group (the typed-read gate). A superset
+    // of typedReads: the gate decides which of these is a read. Kept beside the rule above, which it covers
+    // today, so neither gate's reach depends on the other's spelling.
+    if (event === 'pre-tool-use' && [...present].some((word) => word.toLowerCase() === GH_READ_GROUPS.program)
+      && GH_READ_GROUPS.groups.some((group) => present.has(group))) return true;
     return covered.some((word) => present.has(word)) || (folded !== null && [...present].some((word) => folded.has(word.toLowerCase())));
   });
 }

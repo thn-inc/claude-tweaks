@@ -18,7 +18,7 @@ const {
 } = require('../../../plugin/bin/lib/skill-audit/rail.js');
 
 const {
-  READ_TOKEN_CAP, READ_LINE_CAP, BASH_OUTPUT_CAP_CHARS, RAIL_RATIO, RAIL_TOKENS, RAIL_LINES,
+  READ_TOKEN_CAP, READ_LINE_CAP, READ_LINE_CHAR_CAP, BASH_OUTPUT_CAP_CHARS, RAIL_RATIO, RAIL_TOKENS, RAIL_LINES,
   BYTES_PER_TOKEN, RAIL_BYTES, DESCRIPTION_MAX_CHARS, LISTING_BUDGET_FRACTION,
   LISTING_CHARS_PER_TOKEN, listingBudgetChars, overRail,
 } = budgets;
@@ -55,6 +55,7 @@ function nLines(n) {
 test('budgets: the platform caps and listing constants carry their exact values', () => {
   assert.strictEqual(READ_TOKEN_CAP, 25000);
   assert.strictEqual(READ_LINE_CAP, 2000);
+  assert.strictEqual(READ_LINE_CHAR_CAP, 2000);
   assert.strictEqual(BASH_OUTPUT_CAP_CHARS, 30000);
   assert.strictEqual(RAIL_RATIO, 1.0);
   assert.strictEqual(DESCRIPTION_MAX_CHARS, 1536);

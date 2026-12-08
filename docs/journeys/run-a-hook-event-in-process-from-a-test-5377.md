@@ -16,7 +16,7 @@ files:
 **Persona:** A claude-tweaks plugin maintainer who is writing a test for a `hooks.js` hook event (`pre-tool-use`, `post-tool-use`, `post-tool-use-failure`, `session-start`, `session-end`, `pre-compact`, `subagent-stop`, `user-prompt-submit`), or changing an event module or a helper an event calls.
 **Goal:** Have the test call the event inside the test process with a payload, a working directory and an environment of its own, and have a red test or scan say exactly which read of the live process broke that.
 **Entry point:** A test file under `tests/` that needs an event's output, and `tests/helpers/hook-event.js`.
-**Success state:** The test passes with the event reading only the `cwd` and `env` the test passed, the two source scans are green, and the six converted hook-event files still hold at most 20 real `hooks.js` process starts.
+**Success state:** The test passes with the event reading only the `cwd` and `env` the test passed, the two source scans are green, and the seven converted hook-event files still hold at most 20 real `hooks.js` process starts.
 
 ## Steps
 
@@ -54,7 +54,7 @@ files:
 - **Action:** Fix the line the message names: `<file>:<line>: reads process.env (Scan A)`, `reads process.cwd (Scan A)`, or `<file>:<line>: runGit( call does not name env (Scan B)` (also for `repoInfo(`, `writeRunState(`, `resolveIntegrationBranch(` and `preferRemoteTrackingRef(`).
 - **Should feel:** Like a lint error with a line number.
 - **Should understand:**
-  - Scan A covers every hook event module plus `dispatch-prompt-gate.js` and `skill-invocation.js`, default parameters included. Scan B needs `env` inside the call's own parentheses, so an `env` moved into a variable built elsewhere does not count.
+  - Scan A covers every hook event module plus `dispatch-prompt-gate.js`, `skill-invocation.js`, `inflight-pr-gate.js`, `named-run.js` and `gh-read-gate.js`, default parameters included. Scan B needs `env` inside the call's own parentheses, so an `env` moved into a variable built elsewhere does not count.
   - `repoInfo`'s environment is its third parameter: `repoInfo(p, opts, { env })`.
   - Each module has a floor per call name. `<file>: matched N runGit( calls, floor M` means the scan found fewer calls than the floor. Either the matcher stopped matching (repair the matcher) or a real call was removed (lower the floor to the new count). Raise a floor when a call is added, so the next silent drop is caught.
   - `hooks.js dispatches event modules the scans do not read: add them to EVENT_MODULES and FLOORS here:` followed by module paths means `hooks.js`'s own `EVENT_MODULES` map dispatches an event module the scan list lacks. Add each path to the test's `EVENT_MODULES` array and give it a `FLOORS` entry.
@@ -63,7 +63,7 @@ files:
 ### 4. Keep real processes few and counted
 - **URL:** `node --test tests/hooks-event-process-ceiling.test.js`, and `node tools/count-node-procs.js --files-from <list>`.
 - **Action:** Leave a test on `spawnCli(HOOKS, …)` only where the process is its subject, under a `// real process: <reason>` comment. Convert anything else.
-- **Should feel:** Deliberate. Five real `hooks.js` processes remain across the six converted files, each for a stated reason: the three smoke tests, the `--require` preload case, and the `#3515 incident e2e` case.
+- **Should feel:** Deliberate. Six real `hooks.js` processes remain across the seven converted files, each for a stated reason: the three smoke tests, the `--require` preload case, the `#3515 incident e2e` case, and the GitHub read gate's detached-report case in `tests/hooks-gh-read-gate.test.js` (#6727).
 - **Should understand:**
   - The scan fails on a raw spawn of `hooks.js` in a converted file (it names the lines), on a `spawnCli(` call inside a loop body, and when the files hold more than 20 `spawnCli(HOOKS` call sites (`N spawnCli call sites for hooks.js … over the ceiling of 20`).
   - It counts call sites, not calls. `tools/count-node-procs.js` measures the processes a run really starts: the six files went from 241 `hooks.js` processes to 5 (252 node processes to 16).
@@ -75,4 +75,5 @@ files:
 ## Origin
 - Created during build of #5377, which moved `tests/hooks-dispatcher.test.js`, `tests/teardown-gate.test.js`, `tests/user-prompt-submit.test.js`, `tests/skill-invocation.test.js`, `tests/hooks-run-attribution.test.js` and `tests/run-integrity.test.js` onto `runHookCli` and made every hook event module read its environment from the context.
 - Step 3 updated during wrap-up of #5377: review commit 20c8e4067 tied the scan list to `hooks.js`'s `EVENT_MODULES`, which added the missing-module message.
+- Updated during wrap-up of #6727: `tests/hooks-gh-read-gate.test.js` joined the converted files with one real process (Step 4), and `gh-read-gate.js` joined Scan A (Step 3).
 - Related: `call-a-plugin-bin-cli-in-process-from-a-test-5374.md` (the `runCli` helper this builds on), `act-on-a-red-cli-entry-conformance-scan-5374.md` (where `hooks.js` is a named exemption).

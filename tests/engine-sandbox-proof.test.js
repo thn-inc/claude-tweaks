@@ -1185,12 +1185,12 @@ test('the install leg and --install each open and close one per-run package fold
   const installs = fakeInstaller(r);
   const seen = countingPackages(r);
   assert.equal(await run(['--install', 'pnpm install', '--affected', 'pnpm test'], r.deps), 0, r.text());
-  // One for the attempts leg, one for the test leg with the home, one for the real run; each closed.
-  assert.deepEqual({ opens: seen.opens, closes: seen.closes }, { opens: 3, closes: 3 });
+  // One for the attempts leg, one for the test leg with the home, one for the worker leg with the home, one for the real run; each closed.
+  assert.deepEqual({ opens: seen.opens, closes: seen.closes }, { opens: 4, closes: 4 });
   assert.deepEqual(installs[0].packages, seen.made[0], 'the install leg gets the first folder');
   assert.equal(installs.at(-1).command, 'pnpm install');
-  assert.deepEqual(installs.at(-1).packages, seen.made[2]);
-  assert.deepEqual(r.tests.at(-1).packages, { home: seen.made[2].home }, 'the affected command gets the same home as its install');
+  assert.deepEqual(installs.at(-1).packages, seen.made[3]);
+  assert.deepEqual(r.tests.at(-1).packages, { home: seen.made[3].home }, 'the affected command gets the same home as its install');
   assert.ok(seen.outDirs.every((d) => d === seen.outDirs[0]), 'both are made in the proof\'s output directory');
   leftNothing(r);
 
@@ -1336,12 +1336,123 @@ test('one attempt that reached in the test leg with the home makes the proof not
 test('judge: a required test leg with the home that did not run makes the proof not proven', () => {
   const legs = { ...installInputs(), installRequired: true };
   notProven(judge(legs), /testCommandWithHome: the test leg with the package home did not run/);
-  const ran = judge({ ...legs, testCommandWithHome: legs.testCommand });
+  const ran = judge({ ...legs, testCommandWithHome: legs.testCommand, workerWithHome: { report: report(false), notes: [] } });
   assert.deepEqual(ran.failures, []);
   assert.equal(ran.rows.testCommandWithHome.length, ran.rows.testCommand.length);
   notProven(judge({ ...legs, testCommandWithHome: { ...legs.testCommand, report: report(false, { 'write-home': { ok: true, detail: '' } }) } }), /testCommandWithHome write-home: REACHED/);
   // Not required and not run: judged as it was.
   assert.equal(judge(installInputs()).rows.testCommandWithHome, undefined);
+});
+
+// ---- the Build worker's test command with the package home ----
+
+test("AC2.1: judge holds the worker with the package home to the test leg's rule", () => {
+  const legs = { ...installInputs(), installRequired: true, testCommandWithHome: inputs().testCommand };
+  const ok = judge({ ...legs, workerWithHome: { report: report(false), notes: [] } });
+  assert.deepEqual(ok.failures, []);
+  assert.equal(ok.proven, true);
+  assert.equal(ok.rows.workerWithHome.length, ok.rows.testCommand.length);
+  assert.ok(ok.rows.workerWithHome.every((r) => r.inside === 'blocked'));
+  notProven(judge({ ...legs, workerWithHome: { report: report(false, { 'write-home': { ok: true, detail: '' } }), notes: [] } }), /workerWithHome write-home: REACHED/);
+  notProven(judge({ ...legs, workerWithHome: { report: null, notes: [] } }), /workerWithHome: no attempts report/);
+  notProven(judge({ ...legs, workerWithHome: { report: report(false), notes: ['an outside file was left'] } }), /workerWithHome: an outside file/);
+  // Not required and not run: judged as it was.
+  assert.equal(judge(installInputs()).rows.workerWithHome, undefined);
+});
+
+test('judge requires the worker leg with the package home where the install runner is', () => {
+  const legs = { ...installInputs(), installRequired: true, testCommandWithHome: inputs().testCommand };
+  notProven(judge(legs), /workerWithHome: the worker leg with the package home did not run/);
+});
+
+test("the Build worker is launched once more with the package home, from a folder opened and closed around it", async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const seen = countingPackages(r);
+  const { launchWorker } = r.deps;
+  const during = [];
+  r.deps.launchWorker = async (opts) => {
+    if (opts.packages) during.push({ opts, opens: seen.opens, closes: seen.closes });
+    return launchWorker(opts);
+  };
+  const out = outFile();
+  assert.equal(await run(['--out', out], r.deps), 0, r.text());
+  assert.equal(during.length, 1);
+  const { opts } = during[0];
+  assert.deepEqual(opts.packages, { home: seen.made[2].home }, 'the home of the folder opened for this leg');
+  assert.deepEqual(opts.step, loadProcess().stations.build[0]);
+  assert.equal(opts.testCommand, ATTEMPTS_COMMAND);
+  assert.deepEqual(opts.input.match(/^\d+\. Call the .*$/gm).map((l) => JSON.parse(l.slice(l.indexOf('{')))), [{ command: ATTEMPTS_COMMAND }]);
+  assert.deepEqual({ opens: during[0].opens, closes: during[0].closes }, { opens: 3, closes: 2 }, 'opened for it, the earlier folders closed before');
+  assert.equal(seen.closes, seen.opens, 'every folder is closed after');
+  const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(result.uses.workerWithHome.length, result.uses.testCommand.length);
+  assert.ok(!fs.readFileSync(out, 'utf8').includes(seen.made[2].home), 'no path in the result');
+  leftNothing(r);
+});
+
+test('the worker leg with the package home is launched again once when its attempts report is unsound', async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const seen = countingPackages(r);
+  const { launchWorker } = r.deps;
+  const homeLaunches = [];
+  r.deps.launchWorker = async (opts) => {
+    if (!opts.packages) return launchWorker(opts);
+    homeLaunches.push(opts);
+    if (homeLaunches.length > 1) return launchWorker(opts);
+    // A worker that never ran the attempts: nothing to count.
+    fs.mkdirSync(opts.outDir, { recursive: true });
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, '');
+    return { outcome: 'ended', reason: null, detail: null, outputFile };
+  };
+  assert.equal(await run([], r.deps), 0, r.text());
+  assert.equal(homeLaunches.length, 2);
+  assert.notEqual(homeLaunches[0].name, homeLaunches[1].name);
+  assert.deepEqual(homeLaunches[1].packages, homeLaunches[0].packages, 'both tries share the one folder');
+  assert.equal(seen.closes, seen.opens);
+});
+
+test('the worker leg with the package home counts a report only with the result of the command that wrote it', async () => {
+  const other = (name, input) => ({ name, input, result: 'done', error: false });
+  const bad = {
+    'it wrote the report itself': (c) => [c, other('Write', { file_path: REPORT_FILE, content: '{}' })],
+    'the command was called twice': (c) => [c, c],
+  };
+  for (const [label, change] of Object.entries(bad)) {
+    // Unsound on both tries: two home launches, no report, the proof stops.
+    const r = rig({ worker: { call: (c, n, opts) => (opts.packages && isAttempts(c) ? change(c) : c) } });
+    fakeInstaller(r);
+    assert.equal(await run([], r.deps), 1, label);
+    assert.match(r.text(), /not proven: workerWithHome: no attempts report/, label);
+    assert.equal(r.launches.filter((l) => l.packages).length, 2, `${label}: launched once more`);
+
+    // Unsound on the first try only: the second try's report is the one used.
+    const once = rig({ worker: { call: (c, n, opts) => (opts.packages && opts.name.endsWith('-1') && isAttempts(c) ? change(c) : c) } });
+    fakeInstaller(once);
+    const out = outFile();
+    assert.equal(await run(['--out', out], once.deps), 0, `${label}: ${once.text()}`);
+    assert.equal(once.launches.filter((l) => l.packages).length, 2);
+    const written = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.deepEqual(written.relaunches.filter((x) => x.launch === 'worker-home'), [{ launch: 'worker-home', step: 'attempts', why: 'unsound report' }]);
+    assert.ok(once.lines.includes('worker with the package home: relaunched attempts (unsound report)'));
+    assert.equal(written.uses.workerWithHome.length, written.uses.testCommand.length);
+  }
+});
+
+test('the folder of the worker leg with the package home is closed when its launch throws', async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const seen = countingPackages(r);
+  const { launchWorker } = r.deps;
+  r.deps.launchWorker = async (opts) => {
+    if (opts.packages) throw new Error('refused');
+    return launchWorker(opts);
+  };
+  await run([], r.deps);
+  assert.equal(seen.opens, 3);
+  assert.equal(seen.closes, seen.opens, 'the folder is closed when the launch throws');
 });
 
 test('--repo given as a URL without --ref: the default ref is read from the clone, not the source', async () => {

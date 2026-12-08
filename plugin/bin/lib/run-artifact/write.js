@@ -51,6 +51,49 @@ function deleteArtifact({ runDir, name }) {
   }
 }
 
+// Evidence files (#4671): free-named run evidence (a captured test output, a
+// revised PR summary) lives under the fixed <runDir>/artifacts/ subdirectory,
+// so it survives a handoff and moves with the run dir at archival. It is a
+// separate namespace from ARTIFACT_NAMES on purpose: the three allowlisted
+// names keep their top-level locations, and a consumer that reads those by
+// path never treats anything under artifacts/ as one of them. The name is a
+// bare filename: no separator, no `..`, no NUL, not hidden, not empty.
+const EVIDENCE_DIR = 'artifacts';
+
+function isEvidenceName(name) {
+  if (typeof name !== 'string' || name === '' || name.length > 200) return false;
+  if (/[\\/\0]/.test(name) || name.includes('..') || name.startsWith('.')) return false;
+  return true;
+}
+
+function evidencePath(runDir, name) {
+  if (!isEvidenceName(name)) {
+    throw new Error(`run-artifact: ${JSON.stringify(name)} is not a bare evidence file name`);
+  }
+  return path.join(runDir, EVIDENCE_DIR, name);
+}
+
+// { runDir, name, content } -> { file }
+function writeEvidence({ runDir, name, content }) {
+  const file = evidencePath(runDir, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, content);
+  return { file };
+}
+
+// { runDir, name } -> { file, existed }. Idempotent.
+function deleteEvidence({ runDir, name }) {
+  const file = evidencePath(runDir, name);
+  try {
+    fs.unlinkSync(file);
+    return { file, existed: true };
+  } catch (err) {
+    if (err.code === 'ENOENT') return { file, existed: false };
+    throw err;
+  }
+}
+
 module.exports = {
   ARTIFACT_NAMES, isArtifactName, writeArtifact, deleteArtifact,
+  EVIDENCE_DIR, isEvidenceName, writeEvidence, deleteEvidence,
 };

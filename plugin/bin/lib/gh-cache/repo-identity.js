@@ -100,19 +100,25 @@ function namesKey(identity, key, form) {
   return identity.url === null || urlHost(identity.url) === host;
 }
 
-// The clone's base-repository inputs (see the header): each remote's `url` and `gh-resolved`
-// lines from one `git config --get-regexp '^remote\.'`, sorted, as a sha256 hex digest. `env`
-// is the environment the git child runs in. -> the digest, or null when git fails.
-function remotesFingerprint(cwd, env) {
-  let out;
+// The clone's remote configuration: the output of one `git config --get-regexp '^remote\.'` run in
+// `cwd` with `env`, or null when git fails (no remote at all also exits non-zero).
+function remoteConfig(cwd, env) {
   try {
-    out = execFileSync('git', ['config', '--get-regexp', '^remote\\.'], {
+    return String(execFileSync('git', ['config', '--get-regexp', '^remote\\.'], {
       cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: sharedPrimitives.GIT_TIMEOUT_MS, windowsHide: true,
-    });
+    }));
   } catch {
     return null;
   }
-  const lines = String(out).split(/\r?\n/).filter((l) => {
+}
+
+// The clone's base-repository inputs (see the header): each remote's `url` and `gh-resolved`
+// lines from remoteConfig, sorted, as a sha256 hex digest. `env` is the environment the git
+// child runs in. -> the digest, or null when git fails.
+function remotesFingerprint(cwd, env) {
+  const out = remoteConfig(cwd, env);
+  if (out === null) return null;
+  const lines = out.split(/\r?\n/).filter((l) => {
     const key = l.split(' ', 1)[0];
     return key.endsWith('.url') || key.endsWith('.gh-resolved');
   });
@@ -175,4 +181,4 @@ async function readRepoIdentityAsync({ run, cwd, repo = null, env = process.env,
   return fresh(req, now, maxAgeMs) || settle(req, await run(req.args), now);
 }
 
-module.exports = { IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, remotesFingerprint, readRepoIdentity, readRepoIdentityAsync };
+module.exports = { IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, remoteConfig, remotesFingerprint, readRepoIdentity, readRepoIdentityAsync };

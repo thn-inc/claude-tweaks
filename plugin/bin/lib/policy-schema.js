@@ -174,6 +174,9 @@ const POLICY_KEYS = [
   // already-observed no-op behavior rather than removing a working feature.
   { key: 'design-variant-exploration', type: 'enum', values: ['off', 'offer'], default: 'off', summary: "Turns specify's layout-tournament and scaffold-live variant-exploration offers on or off before decomposition.", category: 'pipeline-behavior', tier: 'advanced' },
   { key: 'design-critique', type: 'enum', values: ['off', 'auto', 'full'], default: 'auto', summary: "Sets whether project-local design critics run at review time: never, when the project shows design investment or the record asks, or always.", category: 'pipeline-behavior', tier: 'advanced' },
+  // #6749: policyOnly — `bin/design-decisions.js` reads both from policy.yml through resolvePolicyConfig with no run dir, so a --run overlay would report a value no consumer reads. allowWhitespace + closedQuote — a path may hold a space and the remedy is prose. Factory-settable (not in FACTORY_REFUSED_KEYS): neither executes anything nor names who is trusted. No default (unset resolves null). No "Not yet used" marker: the first consumer merges in the same PR.
+  { key: 'design-decisions-dir', type: 'string', allowWhitespace: true, closedQuote: true, policyOnly: true, summary: "Points design review and pre-build at a project directory of scoped decision files, each naming the changed paths it governs.", category: 'pipeline-behavior', tier: 'advanced' },
+  { key: 'design-decision-remedy', type: 'string', allowWhitespace: true, closedQuote: true, policyOnly: true, summary: "Says how this project records a design decision review flagged; shown on each staged decision item's remedy line.", category: 'pipeline-behavior', tier: 'advanced' },
   { key: 'leftover-default', type: 'enum', values: ['defer', 'backlog', 'drop'], default: 'defer', summary: "Decides what happens to loose ends found at the end of a run: leave them for later, file them as backlog, or drop them.", category: 'pipeline-behavior', tier: 'advanced' },
   { key: 'auto-fix-threshold', type: 'enum', values: ['lint-only', 'lint+type', 'lint+type+test'], default: 'lint+type', summary: "Sets how much a test pass auto-fixes before stopping — lint alone, lint and types, or lint, types, and tests.", category: 'pipeline-behavior', tier: 'advanced' },
   { key: 'review-auto-apply-ceiling', type: 'enum', values: ['none', 'low', 'medium'], default: 'low', summary: "Sets the severity cutoff at or below which review findings are applied without asking — anything above it is staged or prompted.", category: 'pipeline-behavior', tier: 'advanced' },
@@ -479,8 +482,6 @@ function hasInlineHash(raw, key) {
 
 // Flat `key: value` line matcher, tolerant of a trailing `# comment` and of
 // living inside a fenced code block — matches bin/lib/policy.js's convention.
-// bin/hooks.sh's policy_verdict mirrors this for `worktree-always` (#5392):
-// change both, plus its hooks.sh AC9 differential fixtures.
 function parseFlatLines(raw) {
   const result = {};
   if (!raw) return result;

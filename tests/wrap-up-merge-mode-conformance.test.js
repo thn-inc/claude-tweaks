@@ -254,7 +254,7 @@ test('the journey, skill-graph and CLI docs describe the Already merged route, n
     const text = flat(read(...file));
     assert.ok(!/when `gh pr merge` finds the PR already/.test(text), `${file.join('/')}: wrong trigger`);
     assert.ok(!text.includes('when Step 4.0 did not finish cleanly'), `${file.join('/')}: inverted records claim`);
-    assert.match(text, /`gh pr view --json state` finds the PR `?MERGED/, `${file.join('/')}: the Preconditions trigger`);
+    assert.match(text, /`gh-read\.js pr \{pr\} --json state --fresh` read finds the PR `?MERGED/, `${file.join('/')}: the Preconditions trigger`);
     assert.match(text, /failedSteps/, `${file.join('/')}: documents failedSteps`);
   }
   for (const file of [['plugin', 'bin', 'post-merge-run.js'], ['docs', 'plugin-structure.md']]) {

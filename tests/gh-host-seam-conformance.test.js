@@ -53,7 +53,7 @@ const EXEMPT = new Set(['lib/repo-resolve.js', ENGINE_GH]);
 // Non-spawn `gh` literals the matcher flags, keyed file -> exact offender count. Each
 // count was settled by reading the line. A spawn site is never listed here.
 const ALLOWED = {
-  'lib/residue/probes/forge.js': { count: 1, reason: "an argv array (`['gh', 'pr', 'list', …]`) handed to residue.js's runner, which wraps a `gh` argv in ghOptions (`argv[0] === 'gh' ? ghOptions : …`)" },
+  'lib/residue/probes/forge.js': { count: 2, reason: "two argv arrays (`['gh', 'pr', 'list', …]`, in probeForge and readPrStates) handed to residue.js's runner, which wraps a `gh` argv in ghOptions (`argv[0] === 'gh' ? ghOptions : …`)" },
   'lib/reconcile/issue-list-cache.js': { count: 1, reason: "`recordSubprocess('gh', argv, ms)` records a finished call's duration for the reconcile timings; it spawns nothing" },
   'lib/compose-context/compose.js': { count: 1, reason: "`transport: ['gh', 'mcp']`, the allowed-values enum of a compose-context condition key" },
 };
@@ -303,21 +303,25 @@ test('AC3.1: every gh spawn under plugin/bin/ routes through ghOptions', () => {
 // caller scoping the host to some calls passes ghOptions's `deps.explicitHost` instead
 // (backlog-grant-gate.js). The spawn scan above cannot see a CLI that drops either half, and the CLI
 // then splits one record across two hosts on a GHE origin (found in #4505's review), so the roster
-// is pinned here.
-const PIN_WIRED = ['accept-entry.js', 'accept-park.js', 'acceptance-packet.js', 'activity-gather.js', 'ci-health.js', 'fetch-sub-issues.js', 'lib/compose-subject.js', 'lib/number-list-cli.js', 'link-records.js',
-  'list-claims.js', 'materialize.js', 'preflight-records.js', 'release-block.js', 'release-claim.js', 'release-state.js', 'remote-branch-collision.js', 'repair-claim.js', 'resolved-refusal.js'];
+// is pinned here. A CLI whose realDeps live in its bin entry and whose run() lives in its lib module
+// (wait-for.js) is one [realDeps file, run() file] entry, each half checked in its own file.
+const PIN_WIRED = ['accept-entry.js', 'accept-park.js', 'acceptance-packet.js', 'activity-gather.js', 'ci-health.js', 'fetch-sub-issues.js', 'gh-read.js', 'lib/compose-subject.js', 'lib/number-list-cli.js', 'link-records.js',
+  'list-claims.js', 'materialize.js', 'preflight-records.js', 'release-block.js', 'release-claim.js', 'release-state.js', 'remote-branch-collision.js', 'repair-claim.js', 'resolved-refusal.js',
+  ['wait-for.js', 'lib/wait-for/index.js']];
 
 test('review (#4505): every CLI that pins its explicit --repo host keeps both halves of the wiring, and no unlisted CLI wires it', () => {
-  for (const rel of PIN_WIRED) {
-    const code = stripComments(readText(path.join(BIN_ROOT, rel)));
-    assert.match(code, /\bpinGhHost:\s*\(repoSpec(?:,\s*\{[^}]*\}(?:\s*=\s*\{\})?)?\)\s*=>\s*pinExplicitRepoHost\(repoSpec(?:,\s*\{[^}]*\})?\)/, `${rel}: realDeps no longer defines pinGhHost`);
-    assert.match(code, /\bdeps\.pinGhHost\(/, `${rel}: run() no longer calls deps.pinGhHost`);
+  for (const entry of PIN_WIRED) {
+    const [depsRel, runRel] = Array.isArray(entry) ? entry : [entry, entry];
+    const depsCode = stripComments(readText(path.join(BIN_ROOT, depsRel)));
+    const runCode = stripComments(readText(path.join(BIN_ROOT, runRel)));
+    assert.match(depsCode, /\bpinGhHost:\s*\(repoSpec(?:,\s*\{[^}]*\}(?:\s*=\s*\{\})?)?\)\s*=>\s*pinExplicitRepoHost\(repoSpec(?:,\s*\{[^}]*\})?\)/, `${depsRel}: realDeps no longer defines pinGhHost`);
+    assert.match(runCode, /\bdeps\.pinGhHost\(/, `${runRel}: run() no longer calls deps.pinGhHost`);
   }
   const wired = walk(BIN_ROOT)
     .filter((file) => /\bpinGhHost\b/.test(stripComments(readText(file))))
     .map((file) => path.relative(BIN_ROOT, file).replace(/\\/g, '/'))
     .sort();
-  assert.deepEqual(wired, [...PIN_WIRED].sort(), 'a CLI wires pinGhHost that PIN_WIRED does not list, or one stopped: settle the roster');
+  assert.deepEqual(wired, PIN_WIRED.flat().sort(), 'a CLI wires pinGhHost that PIN_WIRED does not list, or one stopped: settle the roster');
 });
 
 // #4795: an explicit --repo's host reaches gh one way only — ghOptions adds it to a

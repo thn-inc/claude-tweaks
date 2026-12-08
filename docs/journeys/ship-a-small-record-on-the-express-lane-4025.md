@@ -35,7 +35,7 @@ files:
   - The lane is on by default and runs only under `integration-model: pr-first`, with `gh` available.
   - A malformed value such as `express-lane: off` never turns it on: the gate refuses every record with `express-lane value invalid — treated as off`.
   - It needs PR CI. An empty check rollup reads pending, never green, so a repo without CI parks every express merge.
-- **Red flags:** An express routing note in a run on a repo that set `express-lane: false` or a malformed value; `/flow` reading `express-entry.md` or calling `gh issue view` with the lane set `false`.
+- **Red flags:** An express routing note in a run on a repo that set `express-lane: false` or a malformed value; `/flow` reading `express-entry.md` or reading the record with `gh-read.js issue` with the lane set `false`.
 
 ### 2. Ask the gate why a record is (or isn't) eligible
 - **URL:** `node plugin/bin/express-lane.js gate --issue {n}`
@@ -94,4 +94,5 @@ files:
 - Step 3's `spec: {n}` clause and red flag added during build of #5347 (express runs record their record; see `merge-a-parked-unattended-pr-3784.md` for the merge it unblocks and `gather-the-wrap-up-fact-pack-1930.md` for the pack's `config` rung).
 - Updated during the build of #6020: the protected list is the protected-paths policy value
 - Updated during the build of #4591: the lane is on by default (`express-lane: false` opts out), so step 1 became a pr-first/PR-CI check; a malformed value fails closed at the gate (`express-lane value invalid — treated as off`) and `resolve-policy.js --values` notes it (decision record 0041).
+- Updated during build of #6728 (skill text uses the read path for named states): the express edit step reads the record with `gh-read.js issue {n} --json number,title,body,labels` instead of a typed `gh issue view`.
 - Related journeys: `add-a-fast-lane-skip-to-the-roster-1926.md` (the fast-lane ceremony an express-eligible record carries), `pre-authorize-a-flow-runs-merge.md` (the typed merge authorization the `/flow` entry honours), `recover-from-a-dispatch-config-deny-3225.md` (the config gate the express bind avoids by ordering).

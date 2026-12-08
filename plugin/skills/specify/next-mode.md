@@ -137,7 +137,7 @@ label predicate; the additional exclusion happens after the fetch returns.
 Per `_shared/record-queue-fetch.md`'s `work-backend: github-issues` fetch:
 open records carrying none of `ready`, any `needs:*`-prefixed label
 (`_shared/work-record.md`'s worklist rule), `parked`, `parent-issue`,
-`digest`, `shaped:headless`, and `bot:in-progress`. The last is a cheap label-based
+`digest`, `engine-settings`, `shaped:headless`, and `bot:in-progress`. The last is a cheap label-based
 pre-filter, the identical posture `dispatch/SKILL.md` Step 2 already takes
 for its own `bot:*` exclusion ("labels are projection, not truth... the
 authoritative unclaimed check is `/flow`'s Step 2.8 atomic claim
@@ -196,7 +196,7 @@ if [ "$RAW_COUNT" -ge 500 ]; then
 fi
 node -e "
   const records = require('$RAW');
-  const EXCLUDE = new Set(['ready', 'parked', 'parent-issue', 'bot:in-progress', 'digest', 'shaped:headless']);
+  const EXCLUDE = new Set(['ready', 'parked', 'parent-issue', 'bot:in-progress', 'digest', 'engine-settings', 'shaped:headless']);
   const MARKER = /^<!-- digest-rollover-of: (\d+) -->\s*$/m;
   const namedBy = new Map();
   for (const r of records) {
@@ -328,11 +328,11 @@ Eligibility query snapshot (above) is stale by definition by the time
 Selection picks a winner:
 
 ```bash
-gh issue view {n} --json labels -q '[.labels[].name]'
+node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" issue {n} --raw labels --fresh
 ```
 
 If the re-read shows the record no longer eligible (now carries `ready`,
-any `needs:*`-prefixed label, `parked`, `parent-issue`, `digest`, `shaped:headless`, or `bot:in-progress`),
+any `needs:*`-prefixed label, `parked`, `parent-issue`, `digest`, `engine-settings`, `shaped:headless`, or `bot:in-progress`),
 or the claim write below is contested — either is a **lost claim race**: it
 consumes no `--budget` unit, and the loop normally retries immediately,
 exactly as if the record had never appeared, against a fresh Eligibility
@@ -376,8 +376,8 @@ node -e "
 `capped` means this record is now excluded for the rest of this firing —
 return to the Eligibility query above for a fresh fetch and re-rank as
 usual. `retry` means retry immediately against a fresh fetch, same as
-before this cap existed. This is a different outcome from the `gh issue
-view` re-read command, or reading `$RUN_DIR` from this firing's resolved
+before this cap existed. This is a different outcome from the `gh-read.js
+issue` re-read command, or reading `$RUN_DIR` from this firing's resolved
 run-directory file (below), failing to run at all (network error, `gh`
 auth failure, malformed response, a non-zero exit, a missing/empty file)
 — that is a genuine infra failure, not an eligibility result, and ends the

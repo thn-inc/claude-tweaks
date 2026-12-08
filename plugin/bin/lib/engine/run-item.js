@@ -38,6 +38,16 @@
 //
 // What a step starts from: step-start.js. What a stop of the engine (Ctrl-C) means to a phase: item-state.js.
 //
+// The Build install (#6705). When the card names `tests.install`, Build runs it (test-step.js installStep) after the try's start
+// is established and before the worker, into package folders under `workers/`: `s.buildPackages` holds them, the worker is
+// handed their home, and the sweep before each launch keeps them, so a second try that follows in the same runItem call uses
+// the same install. They live only in this runItem call's memory: they are closed when the item leaves Build (any other phase),
+// when runItem returns or throws (a wait between the tries, at the pick, the material limits or a process not accounted for,
+// returns it too), and when a new visit begins or the copy is cloned again (step-start.js closeBuildPackages); the next launch
+// after any of these installs again, and a folder a dead engine left is swept. The install writes no checkpoint and uses no try:
+// a failure is a setup wait at build · implement, a stop of the engine is the stop, and an install its runner ended (a silence)
+// is an `interrupted` event counted as Test's is (runnerInterrupted).
+//
 // Prints. Text from issues, cards, git and tools goes through `collapse` before it is printed or written to an event.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -49,10 +59,8 @@ const identity = require('./identity');
 const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
-const issuesMod = require('./issues');
-const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
-const { runTest } = require('./test-step');
+const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
 const shapes = require('./shapes');
 const tries = require('./tries');
@@ -61,10 +69,10 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
 const pulls = require('./pulls');
 const { launchEnvFor } = require('./account-pick');
@@ -112,7 +120,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard,
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     return hold(s, {
-      reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      reason: 'third-trip-back', where, cause: reason, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
       checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
     });
   }
@@ -148,7 +156,7 @@ function endUnheld(s, lacksGrant = null) {
   if (seen.state !== 'own') return null;
   if (lacksGrant) {
     let granted;
-    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch (err) {
+    try { granted = buildGrantOf(s).on; } catch (err) {
       if (err && err.name === 'NoCredentialError') throw err;
       return null;
     }
@@ -169,13 +177,13 @@ function grantStep(s, cp) {
   if (cp.ending) return endMod.endFor(s, cp.ending.reason);
   const mergePhase = merge.phaseOfMerge(cp);
   if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
-  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endMod.endFor(s, 'grant-removed');
+  if (!buildGrantOf(s).on) return endMod.endFor(s, 'grant-removed');
   return null;
 }
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker, say: s.sayLine, permissions: s.permissions });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
@@ -248,9 +256,11 @@ async function processChanged(s, cp, where) {
 
 // Before any launch, and before Test: no process an earlier one started may still write. The last worker's tally and every
 // pid file are accounted for (a worker the launcher could not see exit leaves its record there); else the step is held.
+// The Build visit's open package folders are kept: the next try uses them.
 // -> null to go on, else a result
 async function accountFor(s, cp, where, { all = false } = {}) {
-  const swept = await sweepLeftovers({ itemDir: s.itemDir, settingsDir: s.settingsDir, cp, number: s.number, deps: { workerDeps: s.deps.workerDeps, pid: s.pid }, bootId: s.bootId });
+  const keep = s.buildPackages ? [path.basename(s.buildPackages.dir)] : [];
+  const swept = await sweepLeftovers({ itemDir: s.itemDir, settingsDir: s.settingsDir, cp, number: s.number, deps: { workerDeps: s.deps.workerDeps, pid: s.pid }, bootId: s.bootId, keep });
   (all ? swept.lines : swept.notable).forEach((l) => s.say(l));
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
@@ -295,6 +305,30 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
 }
 
 
+// The card's install for this Build visit (header, "The Build install"), on the working copy establish put at the try's start.
+// -> undefined to go on to the launch (the folders on `s.buildPackages`, or none without `tests.install`), else what the phase
+// returns (null: the next pass tries the step again). It runs after the pick, so a failure's wait names the picked account as
+// the brief-limits wait does; its text goes unscrubbed to waitSetup, which scrubs the event and keeps the real path for the
+// terminal line. Only a stop of the engine is the stop: an install the runner itself ended (a silence, counted as Test's is)
+// is one `interrupted` event at build · implement with the runner's reason, as Test's command is (runnerInterrupted).
+async function buildInstall(s, pick, tryNo) {
+  if (s.buildPackages) return undefined;
+  const cp = checkpoint.readCheckpoint(s.itemDir);
+  const { projectCard } = checkpoint.readAdmit(s.itemDir);
+  const ctx = { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard };
+  const r = await installStep({ ctx, tree: cp.startTree, signal: s.signal, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages });
+  if (!r.stopped) {
+    s.buildPackages = r.packages;
+    // installStep returns early only on a signal already aborted; a stop during or after the install is seen here, before anything starts
+    return r.packages && await stopped(s.signal) ? interruptedEnd(s) : undefined;
+  }
+  const st = r.stopped;
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  if (st.outcome === 'interrupted') return runnerInterrupted(s, cp, IMPLEMENT, tryNo, st.reason, { saySilence: 'the install was silent; the next pass installs again' });
+  if (st.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${st.detail || 'HEAD or the index moved while the install command ran'}, and the item stays at its checkpoint`);
+  return waitSetup(s, st.detail || 'the install command could not be run', IMPLEMENT, pick ? { account: pick.account } : {});
+}
+
 async function implementPhase(s, cp) {
   const { step } = s;
   const again = await processChanged(s, cp, IMPLEMENT);
@@ -323,11 +357,13 @@ async function implementPhase(s, cp) {
   if (held) return held;
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
+  const installed = await buildInstall(s, pick, tryNo);
+  if (installed !== undefined) return installed;
 
   const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick });
   let r;
   try {
-    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard }, try: tryNo, material, signal: s.signal });
+    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, cp, r, { tryNo, startedAt, name, account: pick && pick.account });
 }
@@ -430,11 +466,28 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   return null;
 }
 
+// A step with no worker stopped by its own runner (Test's command, Build's install), the engine not stopped: one `interrupted`
+// event at `where` with the runner's reason. A silence is counted on `restarts.silences` and the step is tried again by the next
+// pass (`saySilence` says so in one line); the second in a row is the silence fault. Any other reason ends the run with that word.
+function runnerInterrupted(s, cp, where, tryNo, reason, { saySilence = null } = {}) {
+  const silent = reason === 'silence';
+  const silences = (cp.restarts.silences || 0) + (silent ? 1 : 0);
+  mv(s, { engine: null, restarts: silent ? { ...cp.restarts, silences } : cp.restarts }, { kind: 'interrupted', ...where, try: tryNo, reason });
+  if (!silent) { s.say(`${stepColumn(where)}stopped (${reason})`); return { end: 'interrupted', reason }; }
+  if (silences >= 2) return silenceFault(s, checkpoint.readCheckpoint(s.itemDir), where);
+  if (saySilence) s.say(`${stepColumn(where)}${saySilence}`);
+  return null;
+}
+
 // Two silences in a row: a fault of the setup, which stops the engine. One line, the count reset so the next run tries the
-// step again.
+// step again. Build rewinds only its silence ends: a worker's silence is an end, but a silent install (#6705) is not, so a
+// partial or ceiling try that came before two silent installs stays used.
 function silenceFault(s, cp, where) {
   let reset = {};
-  if (where === IMPLEMENT) reset = { ends: [], last: { ...IMPLEMENT, try: 0 } };
+  if (where === IMPLEMENT) {
+    const ends = cp.ends.filter((e) => e.reason !== 'silence');
+    reset = { ends, last: { ...IMPLEMENT, try: ends.length } };
+  }
   // Review has no try 0 of its own: its visit starts where Test's pass leaves `last` (test·affected, no ends), so the
   // rewind is to that state, and the next run starts Review at try 1 on the commit Test passed, running neither again.
   else if (where === READ) reset = { ends: [], last: { ...AFFECTED, try: 1 } };
@@ -589,13 +642,7 @@ async function testPhase(s, cp) {
     if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${r.detail || 'HEAD or the index moved while the test command ran; the committed tree is not what was tested'}, and the item stays at its checkpoint`);
     return waitSetup(s, r.detail || 'the test command could not be run', AFFECTED);
   }
-  const interruptedMove = (reason) => {
-    const silent = reason === 'silence';
-    const silences = (cp.restarts.silences || 0) + (silent ? 1 : 0);
-    mv(s, { engine: null, restarts: silent ? { ...cp.restarts, silences } : cp.restarts }, { kind: 'interrupted', ...base, reason });
-    if (!silent) { s.say(`test · affected      stopped (${reason})`); return { end: 'interrupted', reason }; }
-    return silences >= 2 ? silenceFault(s, checkpoint.readCheckpoint(s.itemDir), AFFECTED) : null;
-  };
+  const interruptedMove = (reason) => runnerInterrupted(s, cp, AFFECTED, 1, reason);
   if (stop || r.outcome === 'interrupted') return interruptedMove(stop ? stopReason(s.signal) : r.reason);
   if (r.outcome === 'failed') {
     const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
@@ -826,8 +873,9 @@ async function drive(s) {
     }
     // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
     if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
-    // an /answer posted after the question was answered draws one already-answered reply
-    if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
+    // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
+    // acceptance, where Accept reads the answers itself (#6810)
+    if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);
     const mergePhase = merge.phaseOfMerge(cp);
     // an admin's merge or close by hand, before every merge step up to land
     if (['open', 'ci', 'facts', 'land'].includes(mergePhase)) {
@@ -836,6 +884,8 @@ async function drive(s) {
       if (hand.taken) { endWaits(s, 'setup'); return { ...hand.out, taken: true }; }
     }
     const phase = phaseOf(cp);
+    // the item leaves Build: its visit's package folders are closed (a trip back starts a new visit, which installs again)
+    if (mergePhase || phase !== 'implement') closeBuildPackages(s);
     let out = null;
     if (mergePhase) out = await merge.runMerge(s, cp, { phase: mergePhase, tripBack, materialOf });
     else if (phase === 'workspace') out = await workspacePhase(s, cp);
@@ -926,6 +976,8 @@ async function runItem({ ctx, deps, signal }) {
     return await drive(s);
   } catch (err) {
     return failure(s, err);
+  } finally {
+    closeBuildPackages(s); // the Build visit's package folders live only in this run's memory
   }
 }
 

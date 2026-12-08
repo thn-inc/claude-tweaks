@@ -53,6 +53,62 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.192.0](https://github.com/thn-inc/claude-tweaks/compare/v6.191.0...v6.192.0) (2026-12-07)
+
+
+### Features
+
+* verify.js CI source: a draft PR reads as a missing or… ([#5173](https://github.com/thn-inc/claude-tweaks/issues/5173)) ([610323a](https://github.com/thn-inc/claude-tweaks/commit/610323a99bc7bdfe97634a55e7afe2974fc5a75d))
+
+
+### Bug Fixes
+
+* pr-checks.js: reports pending from a cancelled draft-PR… ([#6659](https://github.com/thn-inc/claude-tweaks/issues/6659)) ([4edcc26](https://github.com/thn-inc/claude-tweaks/commit/4edcc26590b5541a063cb663d7085db431b90697))
+
+### Highlights
+* Stop reporting a pull request's checks as pending when a cancelled draft-time matrix job, listed under its unexpanded name, was superseded by the ready run's passing jobs.
+* Take a CI verdict for a pull request that sat in draft: a skipped job no longer hides a finished run at the same commit, the reason names the draft or the cancelled run, and the opt-in `"draftPr": "mark-ready"` marks the pull request ready, or re-runs its cancelled ready run, to get that verdict.
+
+## [6.191.0](https://github.com/thn-inc/claude-tweaks/compare/v6.190.0...v6.191.0) (2026-12-06)
+
+
+### Features
+
+* design-wrapper review: the decisions layer has no scope… ([#6749](https://github.com/thn-inc/claude-tweaks/issues/6749)) ([e71f848](https://github.com/thn-inc/claude-tweaks/commit/e71f8485fc0baad02ff968b9bd4818253b7c6b91)), closes [#6397](https://github.com/thn-inc/claude-tweaks/issues/6397) [#5895](https://github.com/thn-inc/claude-tweaks/issues/5895)
+* Read path and hook ask the agent ([#6727](https://github.com/thn-inc/claude-tweaks/issues/6727)) ([3aceb36](https://github.com/thn-inc/claude-tweaks/commit/3aceb365b21441feefa55aac09c16a6f3b940960))
+
+### Highlights
+* Added a gate on GitHub reads: scripted reads and `gh` reads typed by hand now ask the machine's agent first, and read GitHub directly when no agent answers.
+* Let design review read a large or split design-decisions layer: scoped decision files, read-budget excerpts for critics, a project-chosen remedy route, and a "no record needed" resolution.
+
+## [6.190.0](https://github.com/thn-inc/claude-tweaks/compare/v6.189.0...v6.190.0) (2026-12-06)
+
+
+### Features
+
+* Container lifecycle on a Mac ([#6646](https://github.com/thn-inc/claude-tweaks/issues/6646)) ([0488695](https://github.com/thn-inc/claude-tweaks/commit/0488695951eb317026d0eb1488abef1d2f88b215))
+* Cut the GitHub API calls each session makes: conditional… ([#6658](https://github.com/thn-inc/claude-tweaks/issues/6658)) ([3bc3a97](https://github.com/thn-inc/claude-tweaks/commit/3bc3a97fef40802317228245ab3bf4db9e1fb7e5))
+* Process-start counter ([#6628](https://github.com/thn-inc/claude-tweaks/issues/6628)) ([be891b1](https://github.com/thn-inc/claude-tweaks/commit/be891b1d32dc764967b383d59b61bb26774b8806))
+* Run totals and not-routed lines ([#6631](https://github.com/thn-inc/claude-tweaks/issues/6631)) ([2051582](https://github.com/thn-inc/claude-tweaks/commit/2051582a70fff593d8851e0b86bb6d83a3f2e618))
+* Test path and ct-test-run ([#6629](https://github.com/thn-inc/claude-tweaks/issues/6629)) ([9a06209](https://github.com/thn-inc/claude-tweaks/commit/9a06209f6bb2ed8de7690f0eaf645fe1cbbd19b1))
+
+
+### Bug Fixes
+
+* init: step-09 publishes the local branch name without… ([#6697](https://github.com/thn-inc/claude-tweaks/issues/6697)) ([d8cd7b9](https://github.com/thn-inc/claude-tweaks/commit/d8cd7b9ca6de7e3edf8d18263f83f88b38aa6d8f))
+* The Build worker cannot run tests on a repository whose… ([#6705](https://github.com/thn-inc/claude-tweaks/issues/6705)) ([8a44e28](https://github.com/thn-inc/claude-tweaks/commit/8a44e285c76611e2ce5fcbb886df22e537481af3))
+
+### Highlights
+* Added internal tooling that sets up and maintains a shared Linux test container on a developer Mac; the installed plugin is unchanged.
+* On a repository whose tests need installed packages, the engine's Build worker can now run its tests too, not only the Test step.
+* Changed internal test infrastructure only: CI now runs the test suite inside a pinned Linux image; the installed plugin is unchanged.
+* Skill steps that dispatch agents or run tools now have to say up front what happens when each call fails, so those gaps are found while planning instead of in review.
+* Added a count of the processes each test run and test file starts to the local test-cost log.
+* Added test-run totals to each pipeline run's timing file, and a once-a-day notice when test commands are typed that the repository's declaration does not cover.
+* Offer to rename the local branch to the owner's default branch (for example `master` to `main`) before `/claude-tweaks:init` creates a GitHub repository.
+* Added `ct-test-run`, which runs a declared test command through the suite-slot queue with a bounded worker count and records what the run cost.
+* Each session spends far fewer GitHub API requests (unchanged answers are served from a cache and cost nothing), so more sessions can run before the shared GitHub rate limit runs out.
+
 ## [6.189.0](https://github.com/thn-inc/claude-tweaks/compare/v6.188.0...v6.189.0) (2026-12-05)
 
 

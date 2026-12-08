@@ -121,7 +121,7 @@ function defaultIsDirty(worktreePath, { env } = {}) {
 // drops all observed findings under `blast-radius` — so the per-worktree
 // `git status` (one sequential subprocess per unlocked worktree) would be
 // discarded work under that scope. Skip it (#3479).
-function probeWorktrees({ scope, isPidAlive = defaultIsPidAlive, isDirty = defaultIsDirty, cliScope, pathImpl = path } = {}) {
+function probeWorktrees({ scope, isPidAlive = defaultIsPidAlive, isDirty = defaultIsDirty, cliScope, pathImpl = path, prStateByBranch = null } = {}) {
   if (!scope || !scope.ran) {
     return { ran: false, reason: (scope && scope.reason) || 'scope unresolved', findings: [] };
   }
@@ -161,7 +161,14 @@ function probeWorktrees({ scope, isPidAlive = defaultIsPidAlive, isDirty = defau
     // (#1424): committed-history merge state says nothing about
     // uncommitted work sitting in the tree, so `dirty: true` routes to
     // `record` exactly like a lock does, never `auto`.
-    const remedy = wt.locked || dirty === true ? 'record' : 'auto';
+    // #4821: a branch with an open PR (live work) or a closed-unmerged PR (work
+    // that never landed) is a human's call too — `auto` would route it to removal.
+    // `prStateByBranch` maps branch -> 'OPEN' | 'CLOSED' | 'MERGED' (gh's states);
+    // absent or unknown branches keep today's behavior.
+    const prState = wt.branch && prStateByBranch ? prStateByBranch.get(wt.branch) : undefined;
+    const prHeld = prState === 'OPEN' || prState === 'CLOSED';
+    const remedy = wt.locked || dirty === true || prHeld ? 'record' : 'auto';
+    const prNote = prHeld ? `, PR ${prState === 'OPEN' ? 'open' : 'closed unmerged'}` : '';
     findings.push(makeFinding({
       kind: 'worktree',
       // Every worktree that reaches here is, by construction, NOT the one
@@ -174,8 +181,8 @@ function probeWorktrees({ scope, isPidAlive = defaultIsPidAlive, isDirty = defau
       subject: wt.path,
       remedy,
       evidence: wt.locked
-        ? lockedEvidence(wt, isPidAlive)
-        : `git worktree list --porcelain: unlocked, branch ${wt.branch || 'unknown'}, dirty: ${dirty === null ? 'unknown (git status check failed)' : dirty}, ${reaped ? 'in reaper domain' : 'outside reaper domain (no reaper collects it)'}`,
+        ? lockedEvidence(wt, isPidAlive) + prNote
+        : `git worktree list --porcelain: unlocked, branch ${wt.branch || 'unknown'}, dirty: ${dirty === null ? 'unknown (git status check failed)' : dirty}${prNote}, ${reaped ? 'in reaper domain' : 'outside reaper domain (no reaper collects it)'}`,
     }));
   }
   return { ran: true, reason: null, findings };

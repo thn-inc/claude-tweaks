@@ -140,6 +140,34 @@ test('git-fixtures gitRepo({ branch }) keeps the requested branch', (t) => {
   assert.strictEqual(git(dir, ['symbolic-ref', '--short', 'HEAD']), 'trunk');
 });
 
+test('gitRepo() ignores an ambient GIT_DIR: the init commit lands in the fixture, not the GIT_DIR repo (#5431)', (t) => {
+  const fs = require('fs');
+  const gitFixtures = require('./helpers/git-fixtures');
+  const other = gitFixtures.committedRepo({ prefix: 'ct-gd-other-' });
+  t.after(() => fs.rmSync(other.dir, { recursive: true, force: true }));
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = `${other.dir}/.git`;
+  let dir;
+  try {
+    // A branch no other test uses, so the once-per-process template is built under the ambient GIT_DIR.
+    dir = gitFixtures.gitRepo({ branch: 'gd-ambient-5431' });
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { pinnedGit: git } = require('./helpers/pinned-git');
+  assert.strictEqual(git(dir, ['log', '--format=%s']).trim(), 'init');
+  assert.strictEqual(other.git('rev-list', '--count', 'HEAD'), '1');
+});
+
+test('fixtureGit passes a caller-supplied env through unchanged (#5431)', () => {
+  const { fixtureGit } = require('./helpers/git-fixtures');
+  let seen;
+  const env = { GIT_DIR: '/x', PATH: process.env.PATH };
+  fixtureGit(['--version'], { execFileSync: (_c, _a, o) => { seen = o.env; } , env });
+  assert.strictEqual(seen, env);
+});
+
 test('AC4.1: originWithTwoClones with a seed and no key throws', () => {
   const gitFixtures = require('./helpers/git-fixtures');
   assert.throws(() => gitFixtures.originWithTwoClones('ct-gt-otc-', { seed: () => {} }), /seed needs a key/);

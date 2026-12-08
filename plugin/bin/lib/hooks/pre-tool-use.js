@@ -61,9 +61,8 @@ function walkOptions(cwd) {
   return { overflowCwd: () => (cwd ? wtDetect.mainCheckoutRoot(cwd) || cwd : null) };
 }
 
-function pluginRoot(env) {
-  return env.CLAUDE_PLUGIN_ROOT || '${CLAUDE_PLUGIN_ROOT}';
-}
+// context.js's, the one fallback gh-read-gate.js's lines share.
+const { pluginRoot } = ctxLib;
 
 // The helpers only a hook event calls take the event's env and have no process.env default: a call
 // that leaves it out is a programming error (ctxLib.assertEnvObject), never a silent read of the real environment.
@@ -2649,7 +2648,10 @@ function runInner(ctx, indeterminateTargets, warnings, deps) {
 // checkDispatchPromptGate's `mainCheckoutRoot`, `readRunState` and
 // `loadTaskPrompt` (#4589, that module's header comment), and
 // checkInflightPrGate's `readPrBody`, `mainCheckoutRoot`, `readRunState`,
-// `readDecisions` and `fsImpl` (#6143, inflight-pr-gate.js's header comment). The production
+// `readDecisions` and `fsImpl` (#6143, inflight-pr-gate.js's header comment), and
+// checkGhReadGate's `agent`, `gateAbsent`, `typedReads`, `sleepSync`, `maxHoldMs`, `now`,
+// `platform` and `pluginRoot` (#6727, gh-read-gate.js's comment above checkGhReadGate; run() sets
+// `pluginRoot` from the event env, and a test's own value wins). The production
 // call site (bin/hooks.js's `main()`) calls `mod.run({...})` with a single argument, so
 // `deps` is always `{}` there; only a test passes a second argument. Adding
 // this parameter is what lets a test exercise checkBookkeepingStampsGate's
@@ -2659,9 +2661,30 @@ function run(ctx, deps = {}) {
   ctxLib.requireEnv(ctx);
   const indeterminateTargets = [];
   const warnings = [];
-  const out = runInner(ctx, indeterminateTargets, warnings, deps) || {};
+  let out = runInner(ctx, indeterminateTargets, warnings, deps) || {};
 
   const notes = [...warnings];
+  // #6727: a Bash call no gate decided asks the machine's agent before each typed gh read
+  // (gh-read-gate.js's header comment). Required lazily inside the try, as runInner requires
+  // inflight-pr-gate.js: a load fault there, or any throw, costs only this gate and allows.
+  const decided = out.json && out.json.hookSpecificOutput && out.json.hookSpecificOutput.permissionDecision;
+  if (!decided && ctx.input && ctx.input.tool_name === 'Bash') {
+    let readGate = {};
+    try { readGate = require('./gh-read-gate').checkGhReadGate(ctx, { pluginRoot: pluginRoot(ctx.env), ...deps }) || {}; } catch { /* costs only this gate: readGate stays {} */ }
+    if (typeof readGate.deny === 'string') {
+      const deny = denyResult(readGate.deny);
+      // Merged, not replaced: no gate decided (permissionDecision is unset), but out.json may still carry other
+      // top-level fields an earlier warn-tier check put there; the deny adds its own beside them.
+      out = { ...out, ...deny, json: { ...(out.json || {}), ...deny.json } };
+    } else {
+      if (typeof readGate.notice === 'string' && readGate.notice) notes.push(readGate.notice);
+      // The hint goes to the model with the allowed call (#6729); withGuardRewrite merges its rewrite in beside it.
+      if (typeof readGate.context === 'string' && readGate.context) {
+        const json = out.json || {};
+        out = { ...out, exit: 0, json: { ...json, hookSpecificOutput: { ...json.hookSpecificOutput, hookEventName: 'PreToolUse', additionalContext: readGate.context } } };
+      }
+    }
+  }
   if (indeterminateTargets.length) {
     // Deliberately says the check could not RUN, not that a policy was
     // skipped. Reaching here means findPolicyFile found a policy.yml
@@ -2687,7 +2710,7 @@ function run(ctx, deps = {}) {
   return withRouting(ctx, { ...out, exit: 0, json }, deps);
 }
 
-// #4028: an outcome with no hookSpecificOutput (no deny, no other decision)
+// #4028: an outcome with no decision in its hookSpecificOutput (no deny, no other decision)
 // carries the guard normalizer's updatedInput, any systemMessage kept. Never a
 // permissionDecision: the harness guard re-checks the rewritten command, and an
 // `allow` here would skip the permission prompt for it. A full-path Bash call
@@ -2725,14 +2748,17 @@ function withRouting(ctx, out, deps) {
 }
 
 function withGuardRewrite(ctx, out) {
-  if (out.json && out.json.hookSpecificOutput) return out;
+  const existing = out.json && out.json.hookSpecificOutput;
+  // A decision, or an input rewrite another gate already made, stands alone; an output carrying only
+  // context (the read gate's hint, #6729) takes the rewrite beside it.
+  if (existing && (existing.permissionDecision || existing.updatedInput)) return out;
   let hookSpecificOutput = null;
   try {
     const guardRewrite = require('./guard-rewrite');
     hookSpecificOutput = guardRewrite.guardRewriteOutput(ctx && ctx.input, guardRewrite.rewriteForGuard);
   } catch { hookSpecificOutput = null; }
   if (!hookSpecificOutput) return out;
-  return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput } };
+  return { ...out, exit: 0, json: { ...(out.json || {}), hookSpecificOutput: { ...existing, ...hookSpecificOutput } } };
 }
 
 module.exports = {

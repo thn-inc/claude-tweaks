@@ -108,6 +108,10 @@
 //   removing, renaming or creating the store, the home and the folders above them (`fixedPaths`), and the test command
 //   takes the home by the real path openPackages resolved before the install and refuses one that is no longer that
 //   folder (worker.js's `fixedPackagePath`).
+//   The Build worker (#6705) reads the same kind of per-step home, from Build's own install, through its `allowRead`
+//   and `PNPM_HOME`, with its allow list unchanged. Measured 2026-12-06 on darwin arm64 with Claude Code 2.1.325 at
+//   34494c5d30: the sandbox proof's `workerWithHome` leg had all 24 of its rows blocked
+//   (docs/engine-setup-measurements.md).
 //   Residuals. The three /tmp lock folders are fixed whatever TMPDIR is set to, which is why they are opened rather
 //   than moved under the temporary directory. The install sandbox may create, remove and replace entries in them, links
 //   included, and every pnpm the user runs, unsandboxed, uses those same folders. What that does to the user's own pnpm
@@ -289,8 +293,9 @@ function pick(source, names) {
   return Object.fromEntries(names.filter((n) => Object.hasOwn(source, n) && source[n] !== undefined).map((n) => [n, source[n]]));
 }
 
-function workerEnv(parentEnv, { commandOutput }) {
-  return { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
+function workerEnv(parentEnv, { commandOutput, packageHome }) {
+  const env = { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
+  return packageHome === undefined ? env : { ...env, PNPM_HOME: packageHome };
 }
 
 function testEnv(parentEnv, { tmpDir, packageHome }) {

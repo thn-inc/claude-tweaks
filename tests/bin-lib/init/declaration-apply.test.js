@@ -39,6 +39,15 @@ test('mergeIntoExisting adds localRuns and ciSkipped only when absent, after the
   assert.deepEqual(Object.keys(r.next), ['checks', 'rules', 'ci', 'ciSkipped', 'localRuns']);
 });
 
+test('mergeIntoExisting adds draftPr after ciSkipped only when absent', () => {
+  const raw = { ...BASE, ci: { t: { workflow: 'ci.yml', job: 'verify' } }, ciSkipped: 'not-needed' };
+  const r = mergeIntoExisting({ raw, named: new Set(['draftPr']), proposed: [] });
+  assert.deepEqual(r.additions, [{ id: 'draftPr', value: 'mark-ready' }]);
+  assert.deepEqual(Object.keys(r.next), ['checks', 'rules', 'ci', 'ciSkipped', 'draftPr']);
+  const present = mergeIntoExisting({ raw: { ...raw, draftPr: 'mark-ready' }, named: new Set(['draftPr']), proposed: [] });
+  assert.deepEqual([present.needsCi, present.additions], [[], []]);
+});
+
 test('mergeIntoExisting with no ci block to show for it reports the keys needing one and adds nothing', () => {
   const r = mergeIntoExisting({ raw: BASE, named: new Set(['localRuns', 'ciSkipped']), proposed: [row('t')] });
   assert.deepEqual(r.needsCi, ['localRuns', 'ciSkipped']);
@@ -62,6 +71,11 @@ test('starterApply builds the sources map and applied ids, or the keys needing a
 test('keysNeedingCi lists the named ci-dependent keys only when there is no ci block', () => {
   assert.deepEqual(keysNeedingCi(new Set(['ci', 'localRuns', 'ciSkipped']), false), ['localRuns', 'ciSkipped']);
   assert.deepEqual(keysNeedingCi(new Set(['localRuns']), true), []);
+});
+
+test('keysNeedingCi lists draftPr without a ci block', () => {
+  assert.deepEqual(keysNeedingCi(new Set(['draftPr']), false), ['draftPr']);
+  assert.deepEqual(keysNeedingCi(new Set(['draftPr']), true), []);
 });
 
 test('serializeLike keeps indentation, CRLF and the trailing newline; mixed endings become LF', () => {

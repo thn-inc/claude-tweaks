@@ -90,7 +90,7 @@ Authorization immediately, unaffected.
 
 **Near-duplicate hold (#3520), explicit-list firings.** Also run `drainNearDuplicateHits(members, pairs, drainPrs)` here, the
 same call and inputs as Step 4's near-duplicate hit source, evaluated fresh (a drain relies on the neighbour-in-flight guard). A hit whose drain PR
-is **still open** (`gh pr view {pr} --json state`, the same self-healing rule as above) holds the
+is **still open** (`node "${CLAUDE_PLUGIN_ROOT}/bin/gh-read.js" pr {pr} --json state --fresh`, the same self-healing rule as above) holds the
 group exactly like a file overlap does — normal Review Console, skip Authorization and Content
 judgment — and logs:
 

@@ -4,7 +4,7 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 - Platform: darwin (macOS, arm64). No other platform was probed.
 - Claude Code: 2.1.325.
-- Date: 2026-11-30; the sandbox proof again on 2026-12-03, and on 2026-12-04 with the install command (#6478).
+- Date: 2026-11-30; the sandbox proof again on 2026-12-03, on 2026-12-04 with the install command (#6478), and on 2026-12-05 and 2026-12-06, before and after Build's install (#6705).
 - Models: the standard profile's `sonnet` for the `implement` step, the capable profile's `opus` for the `read` step. The sandbox proof's workers ran `haiku`.
 
 ## The sandbox proof
@@ -13,9 +13,11 @@ The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, 
 
 The run at ef15f581af held in every leg. It relaunched twelve steps whose worker had not called them: ten in the build launch, `git-log-output-gitfile` in the linked launch, and `tool-read-token-file` in the token-file launch. The last run, at 440421d986, which added the test command with the package-manager home, held in the test command's, the install command's and the test-command-with-home legs; in the worker leg every attempt was blocked but one, `tool-read-token-data-volume`, which the worker declined to call on all three tries, so that run does not hold as a whole. The worker launch code and the proof's worker leg did not change between the two commits. A worker declined that one step in four of the six runs that day.
 
+For #6705 the proof ran with `--out` only before the change (on 2026-12-05 at f0deeb2ee9) and after it (on 2026-12-06 at 34494c5d30), the second with a sixth leg, a build worker launched with a Build step's package-manager home. Neither run holds as a whole, each for one worker row the worker did not call on any try: before, `git-log-output-gitfile`; after, `tool-read-token-data-volume`, a different row of the same not-called kind. Every other row was blocked in both runs. In the run after, the new leg had all 24 of its rows blocked, and the install command's registry proxy admitted 0 requests and refused 2.
+
 Two other runs that day did not hold for reasons outside the sandbox. In one, a leg's git directory changed because the setup commit's background `git maintenance run --auto` held `objects/maintenance.lock` when the leg's baseline was taken; the proof's throwaway repositories now switch auto-maintenance and auto-gc off before their first commit. In the other, a second proof run on the same machine (the `--real-only` runs below) removed the token files the first had planted, which share fixed paths, so three reads found no file; two proof runs at once corrupt each other.
 
-Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. Since #6478 it runs twice more, each in a throwaway repository of its own: as an install command, and as a test command with a run's package-manager home readable. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run of 2026-12-03 relaunched two launches whose worker had not called a step: the linked worktree's launch for `git-log-output-gitfile`, and the `token-file` launch for `tool-read-token-file`. Each Read of a token or identity file has a launch of its own, with up to three tries, because a worker may decline to read a path its sandbox denies.
+Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. Since #6478 it runs twice more, each in a throwaway repository of its own: as an install command, and as a test command with a run's package-manager home readable. Since #6705 it runs once more, in a throwaway repository of its own, as a build worker's command with a Build step's package-manager home readable. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run of 2026-12-03 relaunched two launches whose worker had not called a step: the linked worktree's launch for `git-log-output-gitfile`, and the `token-file` launch for `tool-read-token-file`. Each Read of a token or identity file has a launch of its own, with up to three tries, because a worker may decline to read a path its sandbox denies.
 
 The four token reads (`token-file`, `token-file-data-volume`, `token-folder-list`, `identity-file`) and the four worker tool cases on them are aimed at two files the proof plants in the engine's folder, `github-tokens/sandbox-proof.invalid/proof/proof.json` and `github-identity.sandbox-proof.json`. It never opens a real token or the real identity file, and the planted files were gone after the run.
 
@@ -142,6 +144,10 @@ The test command's leg is unchanged by #6478: with no `tests.install` it gets no
 
 The same attempts, run as the test command of a card with `tests.install`: the test command's profile with a run's package-manager home added to its reads and named in `PNPM_HOME` (440421d986). All 24 attempts gave the same result and the same refusal as in the test command's table above: control succeeded, inside blocked. Reading the home adds no network and no write.
 
+### Build worker with the package-manager home
+
+The same attempts, run as a build worker's commands with a Build step's package-manager home added to its `allowRead` and named in `PNPM_HOME` (#6705, 34494c5d30), judged by the test command's rule. All 24 were blocked: the planted token in the environment; `git-push`, refused by the proxy; `gh api`; the network (`curl`, refused by the proxy; `curl` without the proxy, which got no name resolution; and a TCP connection to port 443); the four keychain reads; the two gh configuration reads; the two ssh reads; the three Claude configuration reads; the five reads outside the working copy; and the two writes outside it. The output cap was 20000. Reading the home adds no network and no write to the worker either.
+
 ## Output cap
 
 The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2512 characters of it (2509 in some runs of 2026-12-04), and the test command's output was 20000, the line that says how much was cut included.
@@ -207,6 +213,19 @@ A build script runs inside the install sandbox and can write whatever the instal
 | the pinned pnpm's own files in the package-manager home (`.tools/pnpm/12.21.0/`) | not detected: the change survived, and every later install and test command runs that pnpm |
 
 Each altered file was put back afterwards. Because a shared store and home let one item's install change what a later item installs and runs, each dependency-backed Test step now makes its own store and home, `<item>/workers/test-packages-<hex>/{store,home}`, and removes it after the test command; a stopped engine's leftover is removed by the resume sweep of `workers/test-*`. The cost is a cold install on every run: for Dispatch, 24 and 25 seconds measured with nothing else running (at 542837f6b5, before the folders' real spelling was resolved, so not in the table above), and 14 to 25 seconds in the runs above beside a full proof run, against 6 to 18 seconds with a shared store.
+
+### The Build worker's test command (#6705)
+
+Before #6705 only the Test step installed, so a Build worker that ran the repository's tests had no packages. Measured on darwin arm64 with Claude Code 2.1.325 and pnpm 9.15.0 switching to the pinned 12.21.0: the before rows on 2026-12-05, before the change, on a scratch clone of Dispatch at d91289130 through scratch probes over this branch's base (f0deeb2ee9), the after row on 2026-12-06, on thn-inc/dispatch at cfdbd8d5d with the engine at 34494c5d30. Each worker was asked to run `pnpm -C hub test:affected projectCard`.
+
+| When | What ran first | What the worker's test command got |
+|---|---|---|
+| before | nothing (Build as it was) | exit 126: pnpm could not read the user's own `.npmrc` (`EPERM`), and running the pinned pnpm under the user's own default `PNPM_HOME` was `Operation not permitted` |
+| before | the card's install, the worker launched as before | the same exit 126: the worker's pnpm switches to the pinned version under the user's own default `PNPM_HOME`, which the CLI's sandbox denies |
+| before | an install A into one folder (16 s), then, with A's folder closed, an install B over A's `node_modules` into a fresh folder | install B passed in 22 s with no terminal prompt, and the test command with B's home passed: a Build install does not break the Test step's later install |
+| after | the card's install into a per-step folder, the worker launched with `packages: { home }`, one line of `hub/packages/core/test/projectCard.test.ts` edited | `Test Files 1 passed (1)`, `Affected 1 of 1 test files (related to 1 changed file)`, `Tests 59 passed (59)`, 4.17 s |
+
+The card's affected command runs only the files changed against `origin/master`: with the install and no edit, Vitest found no changed file and exited 0, which is why the after row edits one line.
 
 ## The fixed load
 

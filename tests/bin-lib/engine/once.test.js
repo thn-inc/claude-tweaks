@@ -345,19 +345,22 @@ test('a card with tests.install runs the engine\'s injected install and package 
     return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null };
   };
   const openPackages = (outDir) => {
-    const made = { store: path.join(outDir, 'faked-store'), home: path.join(outDir, 'faked-home'), closed: 0, close() { made.closed += 1; return null; } };
+    const n = opened.length;
+    const made = { dir: path.join(outDir, `faked-${n}`), store: path.join(outDir, `faked-${n}`, 'store'), home: path.join(outDir, `faked-${n}`, 'home'), closed: 0, close() { made.closed += 1; return null; } };
     opened.push(made);
     return made;
   };
   const { deps, out } = cli(w, { runInstallCommand, openPackages });
   assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
-  assert.strictEqual(installs.length, 1, 'the faked install is the one that ran');
-  assert.strictEqual(installs[0].command, 'pnpm install --frozen-lockfile');
-  assert.strictEqual(opened.length, 1);
-  assert.strictEqual(opened[0].closed, 1);
-  assert.deepStrictEqual(installs[0].packages, { store: opened[0].store, home: opened[0].home });
+  // Build's install before its worker (#6705), then the Test step's own
+  assert.strictEqual(installs.length, 2, 'the faked install is the one that ran');
+  assert.ok(installs.every((o) => o.command === 'pnpm install --frozen-lockfile'));
+  assert.strictEqual(opened.length, 2);
+  assert.deepStrictEqual(opened.map((o) => o.closed), [1, 1]);
+  assert.deepStrictEqual(installs.map((o) => o.packages), opened.map((o) => ({ store: o.store, home: o.home })));
+  assert.deepStrictEqual(w.launches[0].opts.packages, { home: opened[0].home }, 'the Build worker gets the home its install used');
   assert.strictEqual(w.testRuns.length, 1);
-  assert.deepStrictEqual(w.testRuns[0].packages, { home: opened[0].home }, 'the test command gets the home the install used');
+  assert.deepStrictEqual(w.testRuns[0].packages, { home: opened[1].home }, 'the test command gets the home the install used');
 });
 
 // ---- AC9.1 ----

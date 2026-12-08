@@ -6,11 +6,13 @@
 // its bounded watch) and by dispatch close-out; bin/pr-checks.js calls the same
 // lib in-process. Reads and rules: lib/pr-checks/ready-run.js.
 //
-//   node bin/ready-run.js --pr <n> --sha <sha> [--root <dir>] [--help]
+//   node bin/ready-run.js --pr <n> --sha <sha> [--root <dir>] [--direct] [--help]
 //
 // --sha is the PR head commit GitHub reported (40 lowercase hex). --root is the
-// checkout whose git objects and origin are read (default: the cwd). No run dir
-// is read or written, so no anchoring guard applies.
+// checkout whose git objects and origin are read (default: the cwd). --direct
+// reads GitHub without asking the machine's agent first (#6727): the merge
+// step's own read passes it (lib/driver/merge.js). No run dir is read or
+// written, so no anchoring guard applies.
 //
 // Prints one JSON line: {state, reason?, readySince, readyWorkflows,
 // awaitingReadyRun, pending, failing, draftSkipWithoutReadyTrigger, unparsed,
@@ -24,9 +26,10 @@
 
 const { STATES, defaultDeps, resolveReadyRun, readFailed } = require('./lib/pr-checks/ready-run');
 
-const USAGE = 'usage: ready-run.js --pr <n> --sha <sha> [--root <dir>] [--help]\n'
+const USAGE = 'usage: ready-run.js --pr <n> --sha <sha> [--root <dir>] [--direct] [--help]\n'
   + '  reads the PR\'s last ready-for-review event, the workflow files at <sha> and the REST workflow runs for <sha>;\n'
-  + '  --sha: the PR head commit (40 lowercase hex); --root: the checkout to read (default: the cwd)\n'
+  + '  --sha: the PR head commit (40 lowercase hex); --root: the checkout to read (default: the cwd);\n'
+  + '  --direct: read GitHub without asking the machine\'s agent first\n'
   + '  prints {state, reason?, readySince, readyWorkflows, awaitingReadyRun, pending, failing, draftSkipWithoutReadyTrigger, unparsed, pr, sha};\n'
   + `  state: ${STATES.join(' | ')}\n`
   + '  exit 0 in every state; 2 malformed invocation\n';
@@ -34,10 +37,11 @@ const USAGE = 'usage: ready-run.js --pr <n> --sha <sha> [--root <dir>] [--help]\
 const VALUE_FLAGS = new Set(['--pr', '--sha', '--root']);
 
 function parseArgs(argv) {
-  const o = { pr: null, sha: null, root: null, help: false };
+  const o = { pr: null, sha: null, root: null, direct: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') { o.help = true; continue; }
+    if (a === '--direct') { o.direct = true; continue; }
     if (!VALUE_FLAGS.has(a)) return { error: `unknown argument: ${a}` };
     if (i + 1 >= argv.length) return { error: `${a} needs a value` };
     const v = argv[++i];
@@ -72,7 +76,8 @@ function run(argv, overrides = {}) {
   let envelope;
   try {
     const root = o.root === null ? deps.cwd() : o.root;
-    envelope = resolveReadyRun(deps.readerDeps(root), { pr: o.pr, sha: o.sha });
+    const readerDeps = deps.readerDeps(root);
+    envelope = resolveReadyRun(o.direct ? { ...readerDeps, agent: false } : readerDeps, { pr: o.pr, sha: o.sha });
   } catch (e) {
     // the cwd is gone (a removed worktree): nothing was read — read-failed, still exit 0
     envelope = readFailed(`checkout unreadable: ${(e && e.message) || e}`);

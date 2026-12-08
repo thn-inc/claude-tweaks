@@ -15,7 +15,7 @@
 //
 // Every hook event module is listed (session-start.js joined in Task 5 of #5377), and so are the
 // event-path modules that are not an event's own file: dispatch-prompt-gate.js, skill-invocation.js,
-// and (#6143) inflight-pr-gate.js and the named-run.js both gates share.
+// (#6143) inflight-pr-gate.js and the named-run.js both gates share, and (#6727) gh-read-gate.js.
 //
 // Both scans read blank-mode text (string, template and regex bodies blanked, comments blanked), so a
 // message that mentions `process.env` is not code. The verdict is taken on that same text, and a
@@ -45,6 +45,7 @@ const EVENT_MODULES = [
   'plugin/bin/lib/hooks/dispatch-prompt-gate.js',
   'plugin/bin/lib/hooks/skill-invocation.js',
   'plugin/bin/lib/hooks/inflight-pr-gate.js',
+  'plugin/bin/lib/hooks/gh-read-gate.js',
   'plugin/bin/lib/hooks/named-run.js',
   'plugin/bin/lib/hooks/test-route.js',
 ];
@@ -67,6 +68,7 @@ const FLOORS = {
   'plugin/bin/lib/hooks/dispatch-prompt-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/skill-invocation.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/inflight-pr-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
+  'plugin/bin/lib/hooks/gh-read-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/named-run.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/test-route.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
 };
