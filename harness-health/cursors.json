@@ -69,7 +69,7 @@
   },
   "skill:work-record-facet-rename": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1794437429844
+    "lastAuditedMs": 1796731709232
   },
   "skill:reconcile-check-contract": {
     "lastAuditedSha": null,
@@ -113,7 +113,7 @@
   },
   "skill:parse-signal-discipline": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796501649994
+    "lastAuditedMs": 1796731711872
   },
   "skill:scratch-worktree": {
     "lastAuditedSha": null,
@@ -209,11 +209,11 @@
   },
   "skill:bin-source-scan-conformance": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796487872558
+    "lastAuditedMs": 1796731710532
   },
   "skill:hooks-js-verb-registration": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1794833296373
+    "lastAuditedMs": 1796733595332
   },
   "skill:verify-scope-rule-kind": {
     "lastAuditedSha": null,
@@ -237,7 +237,7 @@
   },
   "skill:shell-scanner-bash-differential": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796432933246
+    "lastAuditedMs": 1796733594211
   },
   "skill:pretooluse-updatedinput-normalizer": {
     "lastAuditedSha": null,
@@ -297,7 +297,7 @@
   },
   "skill:hook-event-in-process-tests": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796647308174
+    "lastAuditedMs": 1796733596442
   },
   "skill:station-event-producer-addition": {
     "lastAuditedSha": null,
@@ -325,7 +325,7 @@
   },
   "skill:engine-output-path-scrubbing": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796691096939
+    "lastAuditedMs": 1796731713248
   },
   "skill:engine-replay-harness": {
     "lastAuditedSha": null,
@@ -358,5 +358,9 @@
   "skill:test-image-change": {
     "lastAuditedSha": null,
     "lastAuditedMs": 1796556995337
+  },
+  "skill:engine-label-reads": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796731707876
   }
 }
