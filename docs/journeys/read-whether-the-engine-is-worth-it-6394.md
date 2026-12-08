@@ -6,6 +6,7 @@ files:
   - plugin/bin/lib/engine/period.js
   - tests/bin-lib/engine/report.test.js
   - tests/bin-lib/engine/fixtures/report-expected.txt
+  - plugin/bin/lib/engine/measure.js
 ---
 
 # Read Whether the Engine Is Worth It With `engine report`
@@ -61,7 +62,7 @@ files:
 - **Should understand:**
   - Total spend counts every worker and every try, held and stopped items included, and names their spend when there is any.
   - The time split counts every moment once, in the first class that holds: paused, working, waiting for tokens, waiting for you, nothing to take.
-  - Accepted without a change counts only your own acceptances, and questions asked of you per merged item drops as a stand-in answers in your place. The answers the stand-in "Clean accepts" gave are listed below the guards, under `answered for you · last 7 days`: one heading per stand-in and rule number, one line per answer, newest first, or `"Clean accepts": none` (journey `let-the-stand-in-accept-a-clean-item-6813`).
+  - Accepted without a change counts only your own acceptances, and questions asked of you per merged item drops as a stand-in answers in your place. The answers the stand-in "Clean accepts" gave are listed below the guards, under `answered for you · last 7 days`: one heading per stand-in and rule number, one line per answer, newest first, or `"Clean accepts": none` (journey `let-the-stand-in-accept-a-clean-item-6813`). After that block, one `stand-ins measure · {repo}` block per repository compares the questions and spend per merged item after the switch-on with the 30 items before (journey `read-whether-the-stand-ins-cut-your-questions-6814`).
 - **Red flags:**
   - An invalid `merge-check-verdicts.json`, `admission-comparison.json` or `period.json` that is not named as `… is not valid (…)`.
   - A time split that hides a long `paused` stretch under `working`.
@@ -86,3 +87,4 @@ files:
 - Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`). The old merge check's verdicts, the admission comparison and the new period after `another` now show in the report.
 - Updated at wrap-up of #6813 (run `2026-12-08T064704-spec-6813`): step 3 says the acceptance guard counts only your own acceptances and the report lists the stand-in's answers under `answered for you · last 7 days`.
 - Updated at wrap-up of #6816 (run `2026-12-08T064654-spec-6816`): step 4 says the report prints a line per change of a repository's order above the footer.
+- Updated during the build of #6814 (run `2026-12-08T124653-spec-6814`): step 3 says the stand-ins measure block follows the "answered for you" block.
