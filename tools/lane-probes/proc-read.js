@@ -8,7 +8,7 @@ const cp = require('node:child_process');
 const nodeFs = require('node:fs');
 
 const PS_TIME = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)(?:\.(\d+))?$/;
-const PS_LINE = /^[ \t]*(\d+)[ \t]+(\d+)[ \t]+(\S+)[ \t]+(.*)$/;
+const PS_LINE = /^[ \t]*(\d+)[ \t]+(\d+)[ \t]+(\S+)(?:[ \t]+(.*))?$/;
 
 // [dd-][hh:]mm:ss.cc -> ms, or null.
 function parsePsTime(token) {
@@ -24,7 +24,7 @@ function parsePsLine(line) {
   if (!m) return null;
   const cpuMs = parsePsTime(m[3]);
   if (cpuMs === null) return null;
-  return { pid: Number(m[1]), ppid: Number(m[2]), cpuMs, command: m[4] };
+  return { pid: Number(m[1]), ppid: Number(m[2]), cpuMs, command: m[4] || '' };
 }
 
 // /proc/<pid>/stat: fields after the last ")" — ppid is index 1, utime 11, stime 12.

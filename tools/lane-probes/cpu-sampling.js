@@ -21,7 +21,7 @@ const LOOP = 'i=0; while [ "$i" -lt 20000 ]; do i=$((i+1)); done';
 
 function formatResult(sampledCoreS, osCoreS) {
   const head = 'sampled ' + sampledCoreS.toFixed(1) + ' core-s · operating system ';
-  if (!osCoreS) return head + (osCoreS === 0 ? '0.0' : 'n/a') + ' core-s · missed n/a · verdict: fail';
+  if (!osCoreS) return 'sampled ' + sampledCoreS.toFixed(1) + ' core-s · operating system n/a · missed n/a · verdict: fail';
   const missed = ((osCoreS - sampledCoreS) / osCoreS) * 100;
   const verdict = Number(missed.toFixed(1)) <= 20.0 ? 'pass' : 'fail';
   return head + osCoreS.toFixed(1) + ' core-s · missed ' + missed.toFixed(1) + '% · verdict: ' + verdict;
@@ -47,6 +47,7 @@ async function run(argv, deps = {}) {
   const err = deps.err || ((s) => process.stderr.write(s));
   const list = deps.listProcesses || listProcesses;
   const spawn = deps.spawn || cp.spawn;
+  const prep = deps.prepare || prepare;
   const intervalMs = deps.intervalMs || 1000;
   const opts = parseArgs(argv);
   if (!opts) {
@@ -58,10 +59,11 @@ async function run(argv, deps = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cpu-sampling-'));
   const timesFile = path.join(dir, 'times');
   try {
-    const prepared = prepare(command, { timesFile });
+    const prepared = prep(command, { timesFile });
     if (prepared.unavailable) {
       err('cpu-sampling: ' + prepared.unavailable + '\n');
-      return 2;
+      out(formatResult(0, null) + '\n');
+      return 0;
     }
     const child = spawn('/bin/sh', ['-c', prepared.command], { stdio: 'ignore' });
     const last = new Map();
@@ -77,7 +79,9 @@ async function run(argv, deps = {}) {
     });
     while (!done) {
       sample();
-      await Promise.race([closed, new Promise((r) => setTimeout(r, intervalMs))]);
+      let timer;
+      await Promise.race([closed, new Promise((r) => { timer = setTimeout(r, intervalMs); })]);
+      clearTimeout(timer);
     }
     let sumMs = 0;
     for (const v of last.values()) sumMs += v;
