@@ -12,6 +12,7 @@ files:
   - plugin/bin/lib/engine/checkpoint.js
   - plugin/bin/lib/engine/pulls.js
   - plugin/bin/engine.js
+  - plugin/bin/lib/engine/stand-in.js
   - tests/bin-lib/engine/accept.test.js
   - tests/bin-lib/engine/accept-take-out.test.js
   - tests/bin-lib/engine/accept-keep-streams.test.js
@@ -35,6 +36,7 @@ files:
 - **Should understand:**
   - The change is already on main; this question decides whether it stays.
   - `Needs reading: no` appears only when review left no note, the reviewer's verdict is "nothing sensitive", no guarded file or screen path was touched (or you answered its merge yourself), the item was not changed after its merge, and no deputy answered a hold of it. Any fact the engine cannot read (a merge made by hand, a checkpoint from before this release, an unreadable history) marks it `Needs reading: yes` with that reason, and then there is no usual answer. The same facts reach the hub as the `question` block on the `held` event, so the board shows the same mark and answers.
+  - When the stand-in "Clean accepts" is on and the question needs no reading, the engine accepts for you instead of asking (journey `let-the-stand-in-accept-a-clean-item-6813`). Otherwise `It came to you because …` names why no stand-in answered: it needs reading, the stand-in is off, the settings could not be read, you handed over a rule number this engine does not run, or the day's limit is used up.
   - Nothing is accepted by silence: the item waits as `accept:pending` for as long as it takes, and `engine status` lists it under waiting for you with its age.
   - The answer is carried out when the engine next runs on the machine, or within half a minute while it is up, also while a worker builds or tests another item (#6806), and it replies when it has. When several answers wait by then, the newest is carried out and each older one is told `A later /answer to this question replaced this one; this /answer was not carried out.`
   - The one exception to newest-wins: an `accept` or `change` whose reply (`Accepted. #N is done.` or `Carried out: /answer change.`) was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told `This question was already answered; this /answer was not carried out.` If that re-run is refused, the refusal is posted as a second reply on the same answer, so the thread never ends on a reply saying it was carried out.
@@ -128,3 +130,4 @@ files:
 - Updated during the build of #6808 (run `2026-12-07T153958-spec-6808`): the acceptance question says whether it needs reading, its usual answer, why it came to you and the note limit (step 1); the second question says it needs reading and the note limit (step 5); `files:` names `question.js`.
 - Updated during the build of #6810 (run `2026-12-07T160925-spec-6810`): an accept opens a 7-day window for one change or a take-out (step 6, step 2), and an item gets one change after its merge (step 3).
 - Updated at wrap-up of #6806 (run `2026-12-07T150639-spec-6806`): step 1 says an answer is read every half minute while the engine is up, also while a worker runs.
+- Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says the stand-in may accept a question that needs no reading, and lists the reasons no stand-in answered.

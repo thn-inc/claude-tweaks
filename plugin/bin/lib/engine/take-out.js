@@ -125,7 +125,8 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
     id = posted.id;
   }
   if (typeof others === 'function') others();
-  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut, verdict: null, afterAccept: null },
+  // standIn: null, the re-ask decides afresh; the day's count is rebuilt from events, not from this checkpoint
+  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut, verdict: null, afterAccept: null, standIn: null },
     { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: block });
   sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'held', reason: 'accept', text: WAITING };
@@ -181,8 +182,9 @@ async function cutRevert(s, cp, { answer, answeredAt, note, others }) {
   if (typeof others === 'function') others();
   // this put moves `lastAnswer` itself, not a later move: run-item's lateAnswers read would otherwise reply to the take-out
   // answer as a late one while the revert is under way. It clears `verdict` and `afterAccept` so a take-out started in the
-  // window is not finished, or read as a window, by the accept it undoes
-  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof answeredAt === 'string' ? { answeredAt } : {}), ...(typeof note === 'string' ? { note } : {}) }, lastAnswer: answer, verdict: null, afterAccept: null });
+  // window is not finished, or read as a window, by the accept it undoes, and `standIn` so the stand-in's answer is not an open decision
+  // beside its already-written decided event
+  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof answeredAt === 'string' ? { answeredAt } : {}), ...(typeof note === 'string' ? { note } : {}) }, lastAnswer: answer, verdict: null, afterAccept: null, standIn: null });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
   if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });
   sayTakeOut(s, `the revert of ${sha7(cp.mergeCommit)} pushed on ${cut.branch}`);

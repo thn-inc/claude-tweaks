@@ -215,8 +215,9 @@ test('the closed reason and by vocabularies are enforced', () => {
   const noReason = copy(pausedLine());
   delete noReason.reason;
   assert.strictEqual(validateEvent(noReason).ok, true);
-  // A decided event's by stays free text: a later part owns it.
-  assert.strictEqual(validateEvent(withField(lineOf('decided'), 'by', 'anyone')).ok, true);
+  // A decided event's by is closed by DECIDED_BY (#6813).
+  for (const by of ['maintainer', 'clean-accepts']) assert.strictEqual(validateEvent(withField(lineOf('decided'), 'by', by)).ok, true, by);
+  assert.strictEqual(validateEvent(withField(lineOf('decided'), 'by', 'anyone')).ok, false);
   assert.strictEqual(validateEvent(withField(lineOf('stopped'), 'reason', 'anything')).ok, true);
 });
 
@@ -978,7 +979,7 @@ test('AC12.2: a missing QUESTION_REQUIRED field is rejected', () => {
 });
 
 test('AC12.3: standIn outside STAND_IN_REASONS is rejected', () => {
-  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over']);
+  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit']);
   for (const v of Q.STAND_IN_REASONS) {
     const e = withQuestion((q) => { q.standIn = v; });
     assert.strictEqual(Q.validateEvent(e).ok, true, v);

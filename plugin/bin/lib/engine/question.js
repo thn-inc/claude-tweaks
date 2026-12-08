@@ -22,6 +22,9 @@ const STAND_IN_TEXT = Object.freeze({
   'needs-reading': 'it needs reading',
   off: 'the stand-in "Clean accepts" is off in {repoName}',
   'not-handed-over': 'no stand-in answers this kind of question',
+  error: 'the engine could not read the settings, so "Clean accepts" did not answer',
+  'older-rule': 'you handed over rule {handed} of "Clean accepts"; this engine runs rule {runs}',
+  'over-limit': '"Clean accepts" used its {limit} answers for today on this machine',
 });
 
 const INPUTS = Object.freeze(['accepting', 'heldReasons', 'notes', 'readings', 'guardedTouched', 'screenTouched',
@@ -84,7 +87,7 @@ function markText(mark, { guardedAllowed = false, screenAllowed = false } = {}) 
   return [CLEAR_TEXT.notes, guardedAllowed || screenAllowed ? CLEAR_TEXT.allowedPaths : CLEAR_TEXT.paths, CLEAR_TEXT.sensitive].join(' · ');
 }
 
-const standInLine = (code, { repoName }) => STAND_IN_TEXT[code].replace('{repoName}', repoName);
+const standInLine = (code, values) => STAND_IN_TEXT[code].replace(/\{(repoName|handed|runs|limit)\}/g, (m, k) => (values[k] === undefined ? m : String(values[k])));
 
 // `WORDS` is read when the rows are built: answers.js may come to require this module, and a top-level require would cycle.
 function answerRows(offers, effectOf) {
@@ -94,11 +97,19 @@ function answerRows(offers, effectOf) {
 }
 
 // The Accept question's usual answer and the reason no stand-in answered, from its mark.
-function acceptVerdict(mark, repoName) {
+// `standIn`: the checkpoint's decision (#6813); one that did not answer names the reason, with the numbers it carries.
+function acceptVerdict(mark, repoName, standIn = null) {
+  if (standIn && standIn.answer === false) {
+    const { why, handed, runs, limit } = standIn;
+    return {
+      usual: mark.needsReading ? null : 'accept', usualWhy: mark.needsReading ? MARK_TEXT[mark.why[0]] : null,
+      standIn: why, standInText: standInLine(why, { repoName, handed, runs, limit }),
+    };
+  }
   if (mark.needsReading) {
     return { usual: null, usualWhy: MARK_TEXT[mark.why[0]], standIn: 'needs-reading', standInText: standInLine('needs-reading', { repoName }) };
   }
-  // "Clean accepts" starts off; the part "The stand-in Clean accepts" (#6813) replaces this branch when it lands.
+  // no decision on the checkpoint (a question composed before the stand-in decided): "Clean accepts" is off
   return { usual: 'accept', usualWhy: null, standIn: 'off', standInText: standInLine('off', { repoName }) };
 }
 
