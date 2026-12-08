@@ -15,7 +15,7 @@ const { execFileSync } = require('child_process');
 const { laneHome, machine } = require('./lib/lane/paths');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
-  LINUX_SWITCH_ALLOWED, ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause,
+  ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause, platformOffCause,
 } = require('./lib/lane/mode');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
@@ -44,6 +44,8 @@ function listSessionsWith({ runPs, readCwd, buildTimeMs }) {
     if (!Number.isInteger(pid) || pid <= 0 || Number.isNaN(startedMs)) continue;
     parsed += 1;
     const command = words.slice(6);
+    // A claude process carrying --chrome-native-host is the Chrome extension's native-messaging helper,
+    // not a Claude Code session, so it never runs the lane and is not listed.
     if (path.basename(command[0]) !== 'claude' || command.some((w) => w.startsWith('--chrome-native-host'))) continue;
     if (startedMs >= builtMs) continue;
     let name;
@@ -67,10 +69,10 @@ function psRunner(env, exec = execFileSync) {
   });
 }
 
-function readCwdOf(pid) {
+function readCwdOf(pid, env) {
   if (process.platform === 'linux') return fs.readlinkSync(`/proc/${pid}/cwd`);
   const out = execFileSync('lsof', ['-a', '-d', 'cwd', '-p', String(pid), '-Fn'], {
-    encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env,
   });
   const line = out.split('\n').find((l) => l.startsWith('n'));
   if (!line) throw new Error(`lsof printed no cwd for pid ${pid}`);
@@ -78,15 +80,20 @@ function readCwdOf(pid) {
 }
 
 // Does this main checkout set a suite limit: its declaration's concurrency.suiteSlots, or a
-// verify-suite-slots value from a source other than the schema default. Throws when the checkout
-// cannot be read (holdingPreview lists it as not checked).
+// verify-suite-slots value from a source other than the schema default. Throws when the checkout,
+// its declaration or its policy cannot be read or holds an invalid value (holdingPreview lists it as not checked): a limit
+// that cannot be read is not the same as no limit.
 function readLimit(mainCheckout, env) {
   fs.readdirSync(mainCheckout);
   const r = readDeclaration(resolveScopePath(DECLARATION_PATH, mainCheckout, mainCheckout));
-  if (r.ok && r.decl && r.decl.concurrency.suiteSlots != null) return true;
+  if (!r.ok) throw new Error(r.errors.join('; '));
+  if (r.decl && r.decl.concurrency.suiteSlots != null) return true;
   const { resolvePolicy, callerDeps } = require('./resolve-policy');
   const out = resolvePolicy({ keys: ['verify-suite-slots'] }, callerDeps({ cwd: mainCheckout, env, stderr: () => {} }));
-  return Boolean(out && out.code === 0 && out.result && out.result['verify-suite-slots'].source !== 'default');
+  if (!out || out.code !== 0 || !out.result) throw new Error(out && out.message ? out.message : 'could not resolve verify-suite-slots');
+  const entry = out.result['verify-suite-slots'];
+  if (entry.invalid) throw new Error('verify-suite-slots in policy.yml is not a valid value');
+  return entry.source !== 'default';
 }
 
 const realDeps = {
@@ -95,13 +102,13 @@ const realDeps = {
   env: process.env,
   platform: process.platform,
   now: () => Date.now(),
-  homedir: () => os.homedir(),
+  homeDir: () => os.homedir(),
   tmpdir: () => os.tmpdir(),
   hostname: () => os.hostname(),
   cores: () => (typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length),
-  listSessions: () => listSessionsWith({
-    runPs: psRunner(process.env),
-    readCwd: readCwdOf,
+  listSessions: (env = process.env) => listSessionsWith({
+    runPs: psRunner(env),
+    readCwd: (pid) => readCwdOf(pid, env),
     buildTimeMs: () => fs.statSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json')).mtimeMs,
   }),
   readLimit: (mainCheckout, env = process.env) => readLimit(mainCheckout, env),
@@ -110,7 +117,7 @@ const realDeps = {
 function homeOf(deps) {
   const env = deps.env;
   // os.homedir() only when no variable names the home (laneHome's last fallback).
-  const fallback = env.CT_LANE_HOME || env.HOME || env.USERPROFILE ? '' : deps.homedir();
+  const fallback = env.CT_LANE_HOME || env.HOME || env.USERPROFILE ? '' : deps.homeDir();
   return laneHome(env, fallback);
 }
 
@@ -129,6 +136,8 @@ const OFF_WHY = {
   linux: 'this is Linux',
 };
 
+const REFUSED_WORD = { windows: 'Windows', linux: 'Linux' };
+
 const unavailable = (deps, err) => {
   deps.stderr(`ct-lane: the machine lane is unavailable (${(err && err.code) || 'ERROR'}: ${err && err.message ? err.message : String(err)}). Nothing changed.\n`);
   return 1;
@@ -140,6 +149,12 @@ function sessionsLine(listed) {
   if (names.length === 0) return null;
   if (names.length === 1) return `1 session started before this build runs without the lane until it is restarted: ${names[0]}`;
   return `${names.length} sessions started before this build run without the lane until they are restarted: ${names.join(', ')}`;
+}
+
+// The second line a stored on-mode earns when this shell forces the lane off; null when none does.
+function offHereLine(stored, deps) {
+  const why = stored.mode !== 'off' && OFF_WHY[envOffCause({ env: deps.env, platform: deps.platform })];
+  return why ? `Here the lane behaves as off: ${why}.` : null;
 }
 
 function status(deps) {
@@ -154,8 +169,8 @@ function status(deps) {
     return unavailable(deps, err);
   }
   deps.stdout(`${modeLine(stored)}\n`);
-  const why = stored.mode !== 'off' && OFF_WHY[envOffCause({ env: deps.env, platform: deps.platform })];
-  if (why) deps.stdout(`Here the lane behaves as off: ${why}.\n`);
+  const offHere = offHereLine(stored, deps);
+  if (offHere) deps.stdout(`${offHere}\n`);
   return 0;
 }
 
@@ -182,7 +197,7 @@ function preview(deps) {
 
 function switchTo(value, deps) {
   if (value !== 'off') {
-    const refused = deps.platform === 'win32' ? 'Windows' : (!LINUX_SWITCH_ALLOWED && deps.platform === 'linux' ? 'Linux' : null);
+    const refused = REFUSED_WORD[platformOffCause(deps.platform)];
     if (refused) {
       deps.stderr(`ct-lane: switching the lane on is refused on ${refused} in this order. Nothing changed.\n`);
       return 2;
@@ -204,10 +219,12 @@ function switchTo(value, deps) {
     return unavailable(deps, err);
   }
   deps.stdout(`${modeLine(written.record)}\n`);
+  const offHere = offHereLine(written.record, deps);
+  if (offHere) deps.stdout(`${offHere}\n`);
   if (value === 'recording') {
     let listed;
     try {
-      listed = deps.listSessions();
+      listed = deps.listSessions(deps.env);
     } catch (err) {
       listed = { ok: false, reason: err && err.message ? err.message : String(err) };
     }

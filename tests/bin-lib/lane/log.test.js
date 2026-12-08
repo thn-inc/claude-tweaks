@@ -67,13 +67,14 @@ test('AC14.3: readLines skips unparseable lines and lines whose v is not 1', () 
 
 test('AC14.4: the first append of a day prunes files more than 90 days old and keeps one exactly 90 days old', () => {
   const home = tmpHome();
+  const now = () => Date.parse('2026-12-20T12:00:00.000Z');
   const dir = path.join(home, 'log');
   fs.mkdirSync(dir, { recursive: true });
   for (const n of ['2026-09-20.jsonl', '2026-09-21.jsonl', 'notes.jsonl', '2026-13-40.jsonl']) fs.writeFileSync(path.join(dir, n), '');
-  appendLine(home, mode('2026-12-20T10:00:00.000Z'));
+  appendLine(home, mode('2026-12-20T10:00:00.000Z'), { now });
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['2026-09-21.jsonl', '2026-12-20.jsonl', '2026-13-40.jsonl', 'notes.jsonl']);
   fs.writeFileSync(path.join(dir, '2026-09-20.jsonl'), '');
-  appendLine(home, mode('2026-12-20T11:00:00.000Z'));
+  appendLine(home, mode('2026-12-20T11:00:00.000Z'), { now });
   assert.ok(fs.existsSync(path.join(dir, '2026-09-20.jsonl')));
 });
 
@@ -106,4 +107,57 @@ test('appendLine never throws', () => {
   const r = appendLine(home, mode('2026-12-20T10:00:00.000Z'));
   assert.strictEqual(r.written, false);
   assert.strictEqual(typeof r.reason, 'string');
+});
+
+test('retention counts from the clock: a far-future stamped line makes its day file but prunes nothing real', () => {
+  const home = tmpHome();
+  const dir = path.join(home, 'log');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '2026-11-20.jsonl'), '');
+  const now = () => Date.parse('2026-12-20T10:00:00.000Z');
+  assert.deepStrictEqual(appendLine(home, mode('2099-01-01T00:00:00.000Z'), { now }), { written: true });
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['2026-11-20.jsonl', '2099-01-01.jsonl']);
+});
+
+test('a run line with many long commands is shrunk and written, not refused', () => {
+  const home = tmpHome();
+  const at = '2026-12-20T10:00:00.000Z';
+  const commands = Array.from({ length: 20 }, (_, i) => String(i).padStart(2, '0') + 'x'.repeat(1000));
+  assert.deepStrictEqual(appendLine(home, { event: 'run', at, commands }), { written: true });
+  const text = fs.readFileSync(logOf(home, '2026-12-20.jsonl'), 'utf8');
+  assert.ok(Buffer.byteLength(text) < MAX_LINE_BYTES);
+  const obj = JSON.parse(text);
+  assert.strictEqual(obj.commands.length, 20);
+  assert.ok(obj.commands.every((c) => c.length < COMMAND_CUT));
+  assert.ok(obj.commands[0].startsWith('00x'));
+});
+
+test('a perCommand list that alone overflows is dropped before commands are cut', () => {
+  const home = tmpHome();
+  const at = '2026-12-20T10:00:00.000Z';
+  const perCommand = Array.from({ length: 20 }, (_, i) => ({ name: 'p' + i + 'y'.repeat(300), cpuMs: i }));
+  assert.deepStrictEqual(appendLine(home, { event: 'run', at, commands: ['keep-me'], perCommand }), { written: true });
+  const obj = JSON.parse(fs.readFileSync(logOf(home, '2026-12-20.jsonl'), 'utf8'));
+  assert.strictEqual('perCommand' in obj, false);
+  assert.deepStrictEqual(obj.commands, ['keep-me']);
+});
+
+test('a line still over the bound after shrinking is refused as oversize and writes nothing', () => {
+  const home = tmpHome();
+  const at = '2026-12-20T10:00:00.000Z';
+  const r = appendLine(home, { event: 'run', at, commands: ['x'.repeat(1000)], perCommand: [{ name: 'y' }], other: 'z'.repeat(5000) });
+  assert.deepStrictEqual(r, { written: false, reason: 'oversize' });
+  assert.ok(!fs.existsSync(home));
+});
+
+test('the size bound is exclusive: a line of MAX_LINE_BYTES - 1 bytes is written, MAX_LINE_BYTES is refused', () => {
+  const at = '2026-12-20T10:00:00.000Z';
+  const sized = (bytes) => {
+    const base = Buffer.byteLength(JSON.stringify({ v: 1, event: 'run', at, pad: '' }) + '\n');
+    return { event: 'run', at, pad: 'p'.repeat(bytes - base) };
+  };
+  const ok = tmpHome();
+  assert.deepStrictEqual(appendLine(ok, sized(MAX_LINE_BYTES - 1)), { written: true });
+  assert.strictEqual(Buffer.byteLength(fs.readFileSync(logOf(ok, '2026-12-20.jsonl'), 'utf8')), MAX_LINE_BYTES - 1);
+  assert.deepStrictEqual(appendLine(tmpHome(), sized(MAX_LINE_BYTES)), { written: false, reason: 'oversize' });
 });

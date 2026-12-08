@@ -9,6 +9,7 @@ const { logDir } = require('./paths');
 const RETENTION_DAYS = 90;
 const MAX_LINE_BYTES = 4096;
 const COMMAND_CUT = 300;
+const SHRUNK_COMMAND_CUT = 80;
 const DAY_MS = 86400000;
 const JSONL_RE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 
@@ -104,14 +105,26 @@ function appendLine(home, line, { now } = {}) {
     if (Array.isArray(src.perCommand)) {
       src.perCommand = src.perCommand.map((p) => (p && typeof p === 'object' ? { ...p, name: cut(p.name) } : p));
     }
+    // The line's own at/askedAt picks its day file (a line belongs to the day it describes); the clock is
+    // only the fallback for a line with no usable stamp, and alone decides retention below.
+    const today = new Date((now || Date.now)()).toISOString().slice(0, 10);
     const stamp = src.at || src.askedAt;
     const claimed = stamp ? String(stamp).slice(0, 10) : '';
-    const day = isDay(claimed)
-      ? claimed
-      : new Date((now || Date.now)()).toISOString().slice(0, 10);
-    const text = JSON.stringify({ v: 1, ...src }) + '\n';
-    // "Under 4 KB": a line of MAX_LINE_BYTES or more (newline included) is too big.
-    if (Buffer.byteLength(text) >= MAX_LINE_BYTES) return { written: false, reason: 'oversize' };
+    const day = isDay(claimed) ? claimed : today;
+    // "Under 4 KB": a line of MAX_LINE_BYTES or more (newline included) is too big. Shrink in two steps,
+    // as test-cost/log.js does: drop perCommand, then cut each commands string shorter; then refuse.
+    const serialize = () => JSON.stringify({ v: 1, ...src }) + '\n';
+    const tooBig = (t) => Buffer.byteLength(t) >= MAX_LINE_BYTES;
+    let text = serialize();
+    if (tooBig(text) && src.perCommand !== undefined) {
+      delete src.perCommand;
+      text = serialize();
+    }
+    if (tooBig(text) && Array.isArray(src.commands)) {
+      src.commands = src.commands.map((c) => (typeof c === 'string' ? c.slice(0, SHRUNK_COMMAND_CUT) : c));
+      text = serialize();
+    }
+    if (tooBig(text)) return { written: false, reason: 'oversize' };
 
     const dir = logDir(home);
     const file = path.join(dir, `${day}.jsonl`);
@@ -123,7 +136,8 @@ function appendLine(home, line, { now } = {}) {
     } catch (e) {
       if (!e || e.code !== 'EEXIST') throw e;
     }
-    if (created) pruneOld(dir, day);
+    // Pruning runs only when this append created the day file, so it runs once per day (AC 14).
+    if (created) pruneOld(dir, today);
     fs.appendFileSync(file, text);
     return { written: true };
   } catch (e) {

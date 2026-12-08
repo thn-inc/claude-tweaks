@@ -44,8 +44,7 @@ function laneTmp(env, tmpdir) {
 
 const entriesDir = (tmp) => path.join(tmp, 'entries');
 
-function ensureEntriesDir(tmp, env) {
-  void env; // kept for the Interfaces contract (later callers pass it); do not delete
+function ensureEntriesDir(tmp) {
   const dir = entriesDir(tmp);
   try {
     ensureOwnDir(dir, TMP_VAR);

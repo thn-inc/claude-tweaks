@@ -31,7 +31,7 @@ test('AC15.1: defaults are <HOME>/.claude-tweaks/lane and <tmpdir>/ct-lane, neve
   assert.ok(!a.includes('/plug') && !t.includes('/plug'));
 });
 
-test('Review focus 2: an empty CT_LANE_HOME or CT_LANE_TMP falls back to the default', () => {
+test('an empty CT_LANE_HOME or CT_LANE_TMP falls back to the default', () => {
   assert.equal(P.laneHome({ CT_LANE_HOME: '', HOME: '/h' }, '/hd'), path.join('/h', '.claude-tweaks', 'lane'));
   assert.equal(P.laneTmp({ CT_LANE_TMP: '' }, '/t'), path.join('/t', 'ct-lane'));
 });
@@ -39,19 +39,19 @@ test('Review focus 2: an empty CT_LANE_HOME or CT_LANE_TMP falls back to the def
 test('AC15.2: the entries folder is created through ensureOwnDir naming CT_LANE_TMP', () => {
   const bad = scratchDir('ct-lane-');
   fs.writeFileSync(path.join(bad, 'entries'), 'x');
-  assert.throws(() => P.ensureEntriesDir(bad, {}), /set CT_LANE_TMP to a directory this user owns/);
+  assert.throws(() => P.ensureEntriesDir(bad), /set CT_LANE_TMP to a directory this user owns/);
   const tmp = path.join(scratchDir('ct-lane-'), 'fresh');
-  const dir = P.ensureEntriesDir(tmp, {});
+  const dir = P.ensureEntriesDir(tmp);
   assert.equal(dir, path.join(tmp, 'entries'));
   assert.ok(fs.statSync(dir).isDirectory());
   if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 });
 
-test('AC15.2: ensureOwnDir itself names CT_LANE_TMP for a symlinked entries folder', { skip: process.platform === 'win32' }, () => {
+test('AC15.2: ensureEntriesDir names CT_LANE_TMP for a symlinked entries folder', { skip: process.platform === 'win32' }, () => {
   const tmp = scratchDir('ct-lane-');
   const real = scratchDir('ct-lane-real-');
   fs.symlinkSync(real, path.join(tmp, 'entries'));
-  assert.throws(() => P.ensureEntriesDir(tmp, {}), /set CT_LANE_TMP to a directory this user owns/);
+  assert.throws(() => P.ensureEntriesDir(tmp), /set CT_LANE_TMP to a directory this user owns/);
 });
 
 test('tableFile names the table by the first 16 hex characters of sha256(repositoryKey)', () => {

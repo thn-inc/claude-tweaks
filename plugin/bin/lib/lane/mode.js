@@ -40,6 +40,7 @@ function readMode(home) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ModeUnreadableError('not a JSON object');
   if (v.v !== 1) throw new ModeUnreadableError(`v is ${JSON.stringify(v.v)}, not 1`);
   if (!MODES.includes(v.mode)) throw new ModeUnreadableError(`unknown mode ${JSON.stringify(v.mode)}`);
+  // A fourth unreadable case, added in the spec's Build Alignment section: a mode without a real date.
   if (typeof v.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(v.since) || Number.isNaN(Date.parse(v.since))) throw new ModeUnreadableError(`since ${JSON.stringify(v.since)} is not a date`);
   return { mode: v.mode, since: v.since, setBy: v.setBy === undefined ? null : v.setBy };
 }
@@ -52,13 +53,20 @@ function writeMode(home, mode, now, { machine, previous }) {
   return { record, logged };
 }
 
+// The platform a switch to on is refused on: 'windows' | 'linux' | null. The one place the refusal is decided.
+function platformOffCause(platform, { linuxAllowed = LINUX_SWITCH_ALLOWED } = {}) {
+  if (platform === 'win32') return 'windows';
+  if (!linuxAllowed && platform === 'linux') return 'linux';
+  return null;
+}
+
 // The environment and platform causes that force the lane off, in precedence order; null when none applies.
-function envOffCause({ env, platform, replSession = false }) {
+function envOffCause({ env, platform, replSession = false }, { replModeOff = REPL_MODE_OFF, linuxAllowed = LINUX_SWITCH_ALLOWED } = {}) {
   if (env.CI) return 'ci';
   if (env.CLAUDE_CODE_REMOTE) return 'cloud';
-  if (platform === 'win32') return 'windows';
-  if (!LINUX_SWITCH_ALLOWED && platform === 'linux') return 'linux';
-  if (REPL_MODE_OFF && replSession) return 'repl';
+  const platformCause = platformOffCause(platform, { linuxAllowed });
+  if (platformCause) return platformCause;
+  if (replModeOff && replSession) return 'repl';
   return null;
 }
 
@@ -94,6 +102,8 @@ function holdingPreview({ home, readLimit }) {
       continue;
     }
     if (!table || table.v !== 1 || typeof table.repositoryKey !== 'string' || typeof table.repository !== 'string') continue;
+    // Only a key ending in .git names a checkout whose main folder we can read; a bare repository or any
+    // other shape has none, so it is listed as not checked (spec AC 19).
     if (path.basename(table.repositoryKey) !== '.git') {
       notChecked.add(table.repository);
       continue;
@@ -111,4 +121,4 @@ function holdingPreview({ home, readLimit }) {
   return { noLimit: sorted(noLimit), notChecked: sorted(notChecked) };
 }
 
-module.exports = { MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, envOffCause, holdingPreview };
+module.exports = { MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, envOffCause, platformOffCause, holdingPreview };

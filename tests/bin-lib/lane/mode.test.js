@@ -8,7 +8,7 @@ const { lstatType } = require('../../../plugin/bin/lib/path-guard');
 const { readLines } = require('../../../plugin/bin/lib/lane/log');
 const { modeFile, weightsDir } = require('../../../plugin/bin/lib/lane/paths');
 const {
-  MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, envOffCause, holdingPreview,
+  MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, envOffCause, platformOffCause, holdingPreview,
 } = require('../../../plugin/bin/lib/lane/mode');
 
 function paths() {
@@ -143,7 +143,7 @@ test('readMode throws ModeUnreadableError when since is missing or not a date', 
   }
 });
 
-test('Review focus 1: a mode.json that is a directory is rethrown by readMode and unreadable for effectiveMode', () => {
+test('a mode.json that is a directory is rethrown by readMode and unreadable for effectiveMode', () => {
   const { home } = paths();
   fs.mkdirSync(modeFile(home), { recursive: true });
   assert.throws(() => readMode(home), (e) => !(e instanceof ModeUnreadableError) && e.code === 'EISDIR');
@@ -196,4 +196,17 @@ test('envOffCause: precedence order, null when nothing forces off', () => {
   assert.strictEqual(envOffCause({ env: { CLAUDE_CODE_REMOTE: '1' }, platform: 'win32' }), 'cloud');
   assert.strictEqual(envOffCause({ env: { CI: '' }, platform: 'win32' }), 'windows');
   assert.strictEqual(envOffCause({ env: {}, platform: 'darwin' }), null);
+});
+
+test('platformOffCause: windows always, linux only when not allowed, null elsewhere', () => {
+  assert.strictEqual(platformOffCause('linux', { linuxAllowed: false }), 'linux');
+  assert.strictEqual(platformOffCause('win32', { linuxAllowed: false }), 'windows');
+  assert.strictEqual(platformOffCause('darwin', { linuxAllowed: false }), null);
+  assert.strictEqual(platformOffCause('linux'), null);
+});
+
+test('envOffCause returns repl for a REPL session when the repl toggle is on, and linux when not allowed', () => {
+  assert.strictEqual(envOffCause({ env: {}, platform: 'darwin', replSession: true }, { replModeOff: true }), 'repl');
+  assert.strictEqual(envOffCause({ env: {}, platform: 'darwin', replSession: false }, { replModeOff: true }), null);
+  assert.strictEqual(envOffCause({ env: {}, platform: 'linux' }, { linuxAllowed: false }), 'linux');
 });

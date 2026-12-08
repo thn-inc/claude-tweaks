@@ -156,6 +156,20 @@ test('status: a stored recording on win32 prints the Windows second line', () =>
   assert.deepStrictEqual(lines(r.stdout), [RECORDING, 'Here the lane behaves as off: this is Windows.']);
 });
 
+test('switching to recording with CI set prints the stored line and the behaves-as-off line', () => {
+  const p = setup();
+  const r = lane(['mode', 'recording'], p, {}, { CI: '1' });
+  assert.strictEqual(r.code, 0);
+  assert.deepStrictEqual(lines(r.stdout), [RECORDING, 'Here the lane behaves as off: CI is set.']);
+});
+
+test('listSessions is called with the run\'s env', () => {
+  const p = setup();
+  let seen;
+  lane(['mode', 'recording'], p, { listSessions: (env) => { seen = env; return { ok: true, sessions: [] }; } }, { CT_MARK: 'x' });
+  assert.strictEqual(seen.CT_MARK, 'x');
+});
+
 test('status: a stored recording with nothing forcing off prints no second line', () => {
   const p = setup();
   assert.strictEqual(lane(['mode', 'recording'], p).code, 0);
@@ -179,6 +193,18 @@ function previewFixture(names, { extraTables = [] } = {}) {
     if (name === 'declared') {
       fs.mkdirSync(path.join(dir, '.claude-tweaks'));
       fs.writeFileSync(path.join(dir, '.claude-tweaks', 'verify-scope.json'), '{"checks":{"tests":"true"},"rules":[],"concurrency":{"suiteSlots":1}}');
+    }
+    if (name === 'policy-one') {
+      fs.mkdirSync(path.join(dir, '.claude-tweaks'));
+      fs.writeFileSync(path.join(dir, '.claude-tweaks', 'policy.yml'), 'verify-suite-slots: 1\n');
+    }
+    if (name === 'bad-scope') {
+      fs.mkdirSync(path.join(dir, '.claude-tweaks'));
+      fs.writeFileSync(path.join(dir, '.claude-tweaks', 'verify-scope.json'), '{ not json');
+    }
+    if (name === 'bad-policy') {
+      fs.mkdirSync(path.join(dir, '.claude-tweaks'));
+      fs.writeFileSync(path.join(dir, '.claude-tweaks', 'policy.yml'), 'verify-suite-slots: not-a-number\n');
     }
     if (name === 'policied') {
       fs.mkdirSync(path.join(dir, '.claude-tweaks'));
@@ -236,6 +262,19 @@ test('AC19.2: the preview prints the not-checked line after the note line', () =
   assert.strictEqual(r.stdout, [...HEAD,
     '- suites of these repositories, which set no limit, stop waiting for a slot and may run side by side: dispatch',
     NOTE, '  Not checked, because their checkout is gone or unreadable: bare, gone', TAIL].join('\n') + '\n');
+});
+
+test('the preview counts an explicit verify-suite-slots: 1 as a limit', () => {
+  const p = previewFixture(['policy-one']);
+  const r = previewRun(p);
+  assert.strictEqual(r.stdout, [...HEAD, '- no repository seen on this machine is without a suite limit', NOTE, TAIL].join('\n') + '\n');
+});
+
+test('the preview lists a repository with a malformed verify-scope.json or an unreadable policy.yml value as not checked', () => {
+  const p = previewFixture(['bad-scope', 'bad-policy']);
+  const r = previewRun(p);
+  assert.strictEqual(r.stdout, [...HEAD, '- no repository seen on this machine is without a suite limit', NOTE,
+    '  Not checked, because their checkout is gone or unreadable: bad-policy, bad-scope', TAIL].join('\n') + '\n');
 });
 
 test('AC5.4: the holding preview writes nothing', () => {
@@ -361,7 +400,7 @@ test('a log failure after the switch keeps the switch and warns', () => {
   assert.match(r.stderr, /^ct-lane: the mode line could not be logged \(.+\)\.\n$/);
 });
 
-test('Review focus 5: a second switch attempted inside the first\'s lock is refused', () => {
+test('a second switch attempted inside the first\'s lock is refused', () => {
   // The seam is `now`: lane.js reads deps.now() inside withLaneLock, as writeMode's argument.
   const p = setup();
   let inner = null;
