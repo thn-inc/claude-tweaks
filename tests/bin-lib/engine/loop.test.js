@@ -391,6 +391,15 @@ test('an unread issue this engine holds stays in the line event\'s unread list b
   assert.ok(r.lines.get(A).facts.unread.includes(55), 'the event keeps it');
 });
 
+test('an unread issue this engine holds without the claim label is not named in the printed line either', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) }, failHistoryCalls: [2] });
+  const r = loop.listCandidates({ github: failed.github, dir, checkpointOf: (item) => (item === `${A}#55` ? { item, last: null } : null) });
+  assert.deepStrictEqual([...r.unread.entries()], [[A, `${A}: could not read who granted #51, #52, #53, #54, #56, #57, #58, #59, #60; they are not taken this pass`]]);
+  assert.ok(r.lines.get(A).facts.unread.includes(55), 'the event keeps it');
+});
+
 test('AC13.5: the issues of a failed grant-history batch are named once in a line, not every pass, and are not listed', async (t) => {
   const A = 'acme/widgets';
   const dir = engineDir(t, [A]);

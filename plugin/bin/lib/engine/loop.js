@@ -153,7 +153,7 @@ function entryOf(issue, states) {
 // -> { note } | { items, unread, quiet, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
 // = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
 // entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order. `quiet`: the unread
-// numbers this engine holds (in work, so the pass does not say it is not taking them); they stay in `unread`.
+// numbers this engine holds a checkpoint for, labelled or not (in work, so the pass does not say it is not taking them); they stay in `unread`.
 function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null } = {}) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
@@ -180,7 +180,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const facts = { candidates: [], waiting: [], setAside: [], larger, capped: total > listed.length, unread };
   for (const i of asked) {
     const s = states.get(i.number);
-    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); if (claimed(i)) quiet.push(i.number); continue; }
+    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); if (held(i)) quiet.push(i.number); continue; }
     const entry = entryOf(i, s);
     if (s.get(LABELS.SET_ASIDE).on) {
       const cp = held(i);
