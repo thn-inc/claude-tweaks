@@ -4,6 +4,9 @@
 // AC18.2: this is a tripwire for NEW code, not a proof about every path at run time.
 // Its recall is limited on purpose, and it cannot see: a label name reached through
 // another variable, a path computed from parts, or a model following prose at run time.
+// Matcher limits too: a remove: list is cut at its first ']', so the label after a nested index
+// (remove: [list[0], 'set-aside']) is missed; a call's arguments end at the paren that balances,
+// counting parens inside string literals, so an unbalanced one in a string can end them early.
 // It reads call shapes in each plugin/bin .js file (through the shared comment stripper,
 // so a comment cannot hide or fake a site) and prose lines in each plugin/skills .md file.
 const { test } = require('node:test');
@@ -20,7 +23,8 @@ const BIN_DIR = path.join(REPO, 'plugin', 'bin');
 const SKILLS_DIR = path.join(REPO, 'plugin', 'skills');
 
 // The label, as code spells it: the literal or the vocabulary constant.
-const SET_ASIDE_ARG = '(?:set-aside|LABELS\\.SET_ASIDE|\\bSET_ASIDE\\b)';
+// A label that merely starts with the name (set-aside-x) is another label.
+const SET_ASIDE_ARG = '(?:set-aside(?![\\w-])|LABELS\\.SET_ASIDE\\b|\\bSET_ASIDE\\b)';
 
 function lineOf(code, index) {
   return code.slice(0, index).split('\n').length;
@@ -59,7 +63,7 @@ function deleteUses(code) {
 // encodeURIComponent form included).
 function deleteSites(code) {
   const out = [];
-  const re = new RegExp('/labels/(?:set-aside\\b|[^;]*?' + SET_ASIDE_ARG + ')');
+  const re = new RegExp('/labels/(?:set-aside(?![\\w-])|[^;]*?' + SET_ASIDE_ARG + ')');
   for (const m of code.matchAll(/\bDELETE\b/g)) {
     const st = statementAround(code, m.index);
     if (re.test(st.text)) out.push(site(code, m.index));
@@ -133,9 +137,9 @@ function scanSource(raw, matcher) {
 const JS_FILES = walk(BIN_DIR, '.js').map((abs) => ({ rel: rel(abs), raw: readText(abs) }));
 const MD_FILES = walk(SKILLS_DIR, '.md').map((abs) => ({ rel: rel(abs), text: readText(abs) }));
 
-function offendersIn(matcher) {
+function offendersIn(matcher, files = JS_FILES) {
   const out = [];
-  for (const f of JS_FILES) {
+  for (const f of files) {
     const r = scanSource(f.raw, matcher);
     if (r.verdict !== 'ok') out.push(f.rel + ': ' + r.message);
     for (const s of r.sites) out.push(f.rel + ':' + s.line + ': ' + s.text);
@@ -200,6 +204,9 @@ test('AC18.9: the walk matches files, and each matcher goes red on a planted sha
   one(removeLabelSites, "gh(['issue', 'edit', '1', '--remove-label', LABELS.SET_ASIDE]);");
   one(removeLabelSites, 'run("gh issue edit 1 --remove-label set-aside");');
   zero(removeLabelSites, "gh(['issue', 'edit', '1', '--remove-label', 'bot:in-progress']);");
+  zero(removeLabelSites, "gh(['issue', 'edit', '1', '--remove-label', 'set-aside-x']);"); // another label with the name as a prefix
+  zero(removeLabelSites, "// gh(['issue', 'edit', '1', '--remove-label', 'set-aside']);\nconst x = 1;"); // a commented-out site: the stripper hides it
+  zero(removeLabelSites, "/* gh(['issue', 'edit', '1', '--remove-label', 'set-aside']); */");
   assert.equal(scanSource("gh(['--remove-label', 'bot:blocked']);", removeLabelUses).sites.length, 1);
   // DELETE: literal path, constant, encodeURIComponent form, path before the method
   one(deleteSites, "api(['--method', 'DELETE', '" + slug + "1/labels/set-aside']);");
@@ -207,6 +214,7 @@ test('AC18.9: the walk matches files, and each matcher goes red on a planted sha
   one(deleteSites, "api(['-X', 'DELETE', `" + slug + "${n}/labels/${encodeURIComponent(LABELS.SET_ASIDE)}`]);");
   one(deleteSites, "api(['" + slug + "1/labels/set-aside', '--method', 'DELETE']);");
   zero(deleteSites, "api(['--method', 'DELETE', '" + slug + "1/labels/bot:in-progress']);");
+  zero(deleteSites, "api(['--method', 'DELETE', '" + slug + "1/labels/set-aside-x']);");
   assert.equal(scanSource("api(['--method', 'DELETE', '" + slug + "1/labels/ready']);", deleteUses).sites.length, 1);
   // mergeLabelNames remove: list
   one(mergeRemoveSites, "mergeLabelNames(cur, { remove: ['ready', 'set-aside'] });");
@@ -224,8 +232,10 @@ test('AC18.9: the walk matches files, and each matcher goes red on a planted sha
   // a mis-parse of the stripper is an offender, not a silent pass
   const misparse = "if (x) /[/*]/.test(x); const c = '--remove-label', d = 'set-aside'; /* c */";
   const r = scanSource(misparse, removeLabelSites);
-  assert.notEqual(r.verdict, 'ok');
+  assert.equal(r.verdict, 'misparsed');
   assert.equal(r.message, STRIPPER_VERDICT_MESSAGES[r.verdict]);
+  // and it reaches the report: the file is named with the verdict's message
+  assert.deepStrictEqual(offendersIn(removeLabelSites, [{ rel: 'planted.js', raw: misparse }]), ['planted.js: ' + STRIPPER_VERDICT_MESSAGES[r.verdict]]);
 });
 
 test('AC18.10: mergeLabelNames keeps set-aside when it removes another label', () => {
