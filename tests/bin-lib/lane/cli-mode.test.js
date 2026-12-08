@@ -142,6 +142,20 @@ test('status: a stored recording that CI forces to off prints the second line', 
   assert.deepStrictEqual(lines(r.stdout), [RECORDING, 'Here the lane behaves as off: CI is set.']);
 });
 
+test('status: a stored holding in a cloud session prints the cloud second line', () => {
+  const p = setup();
+  writeMode(p.home, 'holding', T18, { machine: 'mac', previous: 'off' });
+  const r = lane(['mode'], p, {}, { CLAUDE_CODE_REMOTE: '1' });
+  assert.strictEqual(lines(r.stdout)[1], 'Here the lane behaves as off: this is a cloud session (CLAUDE_CODE_REMOTE is set).');
+});
+
+test('status: a stored recording on win32 prints the Windows second line', () => {
+  const p = setup();
+  assert.strictEqual(lane(['mode', 'recording'], p).code, 0);
+  const r = lane(['mode'], p, { platform: 'win32' });
+  assert.deepStrictEqual(lines(r.stdout), [RECORDING, 'Here the lane behaves as off: this is Windows.']);
+});
+
 test('status: a stored recording with nothing forcing off prints no second line', () => {
   const p = setup();
   assert.strictEqual(lane(['mode', 'recording'], p).code, 0);
