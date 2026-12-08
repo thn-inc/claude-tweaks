@@ -35,12 +35,13 @@ const pulls = require('./pulls');
 const lock = require('./lock');
 const { accountsOf } = require('./account-pick');
 const pause = require('./pause');
+const checkpoint = require('./checkpoint');
 const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = require('./files');
 const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
-const { LABELS } = require('../issues/record-vocabulary');
+const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
 const oldCheck = require('./old-check');
@@ -86,10 +87,25 @@ function byText(a, b) {
   return a > b ? 1 : 0;
 }
 
-// A new array: every merge grant before every build-only grant; within each, the oldest grant first (ISO text compares as
-// time), an unknown grant time last; ties by issue number, then repository.
-function orderCandidates(list) {
+// The six labels a ready issue's place depends on, each read as its counted state (admin-labels.grantStates), never off the label
+// list; the priority names are the record vocabulary's. A set-aside or priority label no admin ever changed reads as off.
+const PRIORITY_LABELS = PRIORITIES.map((p) => `priority:${p}`);
+const SIX = [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, LABELS.SET_ASIDE, ...PRIORITY_LABELS];
+const UNSEEN_OFF = [LABELS.SET_ASIDE, ...PRIORITY_LABELS];
+const LARGER = TIERS.slice(1).map((t) => `size:${t}`);
+const RANK = { high: 0, medium: 1, low: 2 };
+
+// A new array: every item of a higher priority before a lower one when its repository has the switch on (`priorityFirst(repo)`;
+// `priorityOf(item)` -> 'high' | 'medium' | 'low' | null, null reading as medium); within a rank, every merge grant before every
+// build-only grant, the oldest grant first (ISO text compares as time), an unknown grant time last; ties by issue number, then
+// repository. An item of a repository with the switch off sorts at rank medium. That keeps one total order, and only which
+// repository goes first in a cycle can differ, because `makePicker` hands out at most one item per repository per cycle (its
+// `usedRepos`): the items of one repository still come in that repository's own order. The one place the order is decided.
+function orderCandidates(list, { priorityFirst = () => false, priorityOf = () => null } = {}) {
+  const rankOf = (item) => (priorityFirst(item.repo) ? RANK[priorityOf(item)] ?? RANK.medium : RANK.medium);
   return [...list].sort((a, b) => {
+    const rank = rankOf(a) - rankOf(b);
+    if (rank !== 0) return rank;
     if (a.merge !== b.merge) return a.merge ? -1 : 1;
     if (a.grantedAt !== b.grantedAt) {
       if (a.grantedAt === null) return 1;
@@ -100,13 +116,42 @@ function orderCandidates(list) {
   });
 }
 
-// One repository's candidates, or the note that says why it gives none this time. The open `size:low` issues are listed (one label
-// filter), those that are ready, single and unclaimed kept, and the state of `auto:build` and `auto:merge` on each read by
-// admin-labels.grantStates (never the labels the list carries): an issue whose `auto:build` is not counted on, or whose state
-// of either label could not be read, is not listed this pass. `auto:merge` counted on puts it in the merge lane, off in the
-// build lane; `grantedAt` is that lane's label's counted put-on time. `permissions` (login -> permission) is the pass's cache.
-// -> { items, unread }: `unread` lists the numbers whose state could not be read, so the pass can say so; they are never listed.
-function candidatesOf(github, repo, { permissions = new Map() } = {}) {
+// A label state's change as a `line` entry's counted item, and an uncounted change as its notCounted item.
+const countedOf = (label, s) => ({ label, on: s.on, at: s.at, by: s.by });
+const notCountedOf = (label, c) => ({ label, on: c.event === 'labeled', at: c.at, by: c.by });
+const byLabelThenAt = (a, b) => byText(a.label, b.label) || byText(a.at, b.at);
+
+// One asked issue's entry for the `line` event (the spec's entry table): `states` is its six counted states by label.
+function entryOf(issue, states) {
+  const build = states.get(LABELS.AUTO_BUILD);
+  const merge = states.get(LABELS.AUTO_MERGE);
+  const counted = SIX.filter((l) => states.get(l).at !== null).map((l) => countedOf(l, states.get(l))).sort(byLabelThenAt);
+  const notCounted = SIX.flatMap((l) => states.get(l).notCounted.map((c) => notCountedOf(l, c))).sort(byLabelThenAt);
+  return {
+    number: issue.number,
+    title: issue.title,
+    priority: PRIORITIES.find((p) => states.get(`priority:${p}`).on) || null,
+    merge: merge.on,
+    grantedAt: merge.on ? merge.at : (build.on ? build.at : null),
+    counted,
+    ...(notCounted.length ? { notCounted } : {}),
+  };
+}
+
+// One repository's candidates, or the note that says why it gives none this time. The open `ready` issues are listed (one label
+// filter, FETCH_LIMIT of them); the single ones (no parent, no sub-issues, not the Engine settings issue) are partitioned: the
+// `size:medium` and `size:high` ones are only counted (`larger`), the `size:low` ones are asked about, those that carry the
+// claim label only when `checkpointOf(repo#N)` finds this engine's checkpoint for them. The state of the six labels (`SIX`) on each
+// asked issue is read by admin-labels.grantStates (a set-aside or priority label no admin changed reads as off, `unseenAsOff`).
+// An asked issue with any of its six states null (a failed batch, an unreadable permission, a grant label unseen in a full window)
+// is `unread` and in no list. Else: set-aside counted on -> `setAside`, granted or not; else a claimed one is dropped; else
+// `auto:build` counted on -> a candidate (and an item: `auto:merge` counted on puts it in the merge lane, off in the build
+// lane; `grantedAt` is that lane's label's counted put-on time), off -> `waiting`. `permissions` (login -> permission) is the
+// pass's cache.
+// -> { note } | { items, unread, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
+// = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
+// entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order.
+function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null } = {}) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
   let card;
@@ -117,22 +162,33 @@ function candidatesOf(github, repo, { permissions = new Map() } = {}) {
   if (!verdict.ok) return { note: `${repo}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here` };
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
-  const listed = issues.listOpenIssues(github, repo, { labels: [SMALL], limit: FETCH_LIMIT }).issues;
-  const open = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0 && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
-  const states = open.length
-    ? grantStates({ github, slug: repo, numbers: open.map((i) => i.number), labels: [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE], permissions })
+  const { total, issues: listed } = issues.listOpenIssues(github, repo, { labels: [LABELS.READY], limit: FETCH_LIMIT });
+  const single = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0);
+  const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l))).length;
+  const claimed = (i) => i.labels.includes(claim.IN_PROGRESS_LABEL);
+  const held = (i) => checkpointOf(`${repo}#${i.number}`);
+  const asked = single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))).sort((a, b) => a.number - b.number);
+  const states = asked.length
+    ? grantStates({ github, slug: repo, numbers: asked.map((i) => i.number), labels: SIX, permissions, unseenAsOff: UNSEEN_OFF })
     : new Map();
   const items = [];
   const unread = [];
-  for (const i of open) {
-    const build = states.get(i.number).get(LABELS.AUTO_BUILD);
-    const merge = states.get(i.number).get(LABELS.AUTO_MERGE);
-    const verdict = grantVerdict(build, merge);
-    if (verdict === 'unreadable') unread.push(i.number);
-    if (verdict !== 'granted') continue;
-    items.push({ repo, number: i.number, merge: merge.on, grantedAt: merge.on ? merge.at : build.at });
+  const facts = { candidates: [], waiting: [], setAside: [], larger, capped: total > listed.length, unread };
+  for (const i of asked) {
+    const s = states.get(i.number);
+    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); continue; }
+    const entry = entryOf(i, s);
+    if (s.get(LABELS.SET_ASIDE).on) {
+      const cp = claimed(i) ? held(i) : null;
+      facts.setAside.push(cp && cp.last ? { ...entry, taken: cp.last.station } : entry);
+      continue;
+    }
+    if (claimed(i)) continue;
+    if (grantVerdict(s.get(LABELS.AUTO_BUILD), s.get(LABELS.AUTO_MERGE)) !== 'granted') { facts.waiting.push(entry); continue; }
+    facts.candidates.push(entry);
+    items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });
   }
-  return { items, unread };
+  return { items, unread, facts };
 }
 
 // The line for a repository whose issues' grant states could not be read, up to ten numbers named.
@@ -144,42 +200,65 @@ function unreadLine(repo, numbers) {
   return `${repo}: could not read who granted ${named}${more}; ${verb} not taken this pass`;
 }
 
-// -> { items, notes, unread, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
+// -> { items, notes, unread, repos, lines, settingsNumbers }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
 // this time, a Map<repo, line> of the repositories where some issue's grant state could not be read (those issues are not listed;
-// the repository's others are), and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
+// the repository's others are), and the repositories.json list read. `lines`: Map<repo, { priorityFirst, note } | { priorityFirst, facts }>,
+// one flat value per repository whose card or backlog was read (a card note included; `facts` is candidatesOf's), absent for a failed read,
+// a credential refusal and a repository in `skip`; `priorityFirst` is `settingsOf(repo)`, asked inside the same `try` as candidatesOf, and
+// the order switch of that repository's items (orderCandidates). `checkpointOf(item)`: this engine's checkpoint of "owner/repo#N" or null
+// (candidatesOf). `settingsNumbers`: Map<repo, number[]>, the caller's, which `settingsOf` fills; handed back as it is.
+// One repository's failure is its note; the others go on. A damaged
 // repositories.json throws. `permissions`: Map<repo, Map<login, permission>>, the pass's permission reads (candidatesOf). A repository in `skip` (the token
 // gate's, makeTokenGate) is not read: it gives no candidate and no note. `repos`: the list as the token gate read it this pass,
 // so a repository added in between is not read before the gate has asked about it; absent, repositories.json is read here.
 // `credential(repo, err)`: asked for a NoCredentialError from the read; true means it wrote the repository's credential wait
 // (the token gate's refused), and the repository gets no note.
-function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false }) {
+function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false, settingsOf = () => false, checkpointOf = () => null, settingsNumbers = new Map() }) {
   const all = [];
   const notes = new Map();
   const unread = new Map();
+  const lines = new Map();
+  const priorities = new Map(); // repo#N -> the item's priority
   for (const repo of repos) {
     if (skip.has(repo)) continue;
     let r;
+    let priorityFirst;
     if (!permissions.has(repo)) permissions.set(repo, new Map());
-    try { r = candidatesOf(github, repo, { permissions: permissions.get(repo) }); } catch (err) {
+    try {
+      r = candidatesOf(github, repo, { permissions: permissions.get(repo), checkpointOf });
+      priorityFirst = settingsOf(repo) === true;
+    } catch (err) {
       // by name, as run-item.js's failure tells it: a module loaded twice still matches
       if (err && err.name === 'NoCredentialError' && credential(repo, err)) continue;
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
     }
-    if (r.note) notes.set(repo, r.note);
-    else {
+    if (r.note) {
+      notes.set(repo, r.note);
+      if (priorityFirst !== undefined) lines.set(repo, { priorityFirst, note: r.note });
+    } else {
       all.push(...r.items);
+      for (const c of r.facts.candidates) priorities.set(`${repo}#${c.number}`, c.priority);
+      lines.set(repo, { priorityFirst, facts: r.facts });
       if (r.unread.length) unread.set(repo, unreadLine(repo, r.unread));
     }
   }
-  return { items: orderCandidates(all), notes, unread, repos };
+  const ordered = orderCandidates(all, {
+    priorityFirst: (repo) => lines.has(repo) && lines.get(repo).priorityFirst === true,
+    priorityOf: (item) => priorities.get(keyOf(item)) || null,
+  });
+  return { items: ordered, notes, unread, repos, lines, settingsNumbers };
 }
 
 // One pass's list -> { skip, list }: the token gate first (the repositories with no usable token, left out), then the
 // candidates of the others. repositories.json is read once, here, and listCandidates lists the same list; one that cannot be
 // read leaves nothing out, and listCandidates reads it again and says so as its note. A backlog read whose token GitHub
 // refused is the token gate's credential wait (tokenGate.refused), and its repository is left out of the rest of the pass.
+// The Engine settings issues of a repository are listed once, when its list is read: the numbers stay in `list.settingsNumbers`
+// for the settings upkeep, and readSettings reads the priority-first switch from them. A failed settings list leaves the
+// repository out of the map, and readSettings and the upkeep then list it themselves.
 function listPass({ github, dir, tokenGate }) {
   const permissions = new Map(); // one cache per pass: a login's permission in a repository is read once
+  const settingsNumbers = new Map();
   let listed = null;
   try { listed = paths.readRepositories(dir); } catch { /* listCandidates' note */ }
   const skip = listed ? tokenGate.pass(listed) : new Set();
@@ -188,11 +267,21 @@ function listPass({ github, dir, tokenGate }) {
     skip.add(repo);
     return true;
   };
+  const settingsOf = (repo) => {
+    try { settingsNumbers.set(repo, settings.settingsIssues(github, repo)); } catch (err) {
+      if (!(err instanceof claim.GithubError)) throw err; // a NoCredentialError is the token gate's
+    }
+    const s = settings.readSettings(github, repo, { numbers: settingsNumbers.get(repo) });
+    return s.ok && s.values['priority-first'] === true;
+  };
+  // one read of the checkpoints per pass, found by their item key
+  const held = new Map(checkpoint.readItems(dir).map((cp) => [cp.item, cp]));
+  const checkpointOf = (item) => held.get(item) || null;
   let list;
-  try { list = listCandidates({ github, dir, permissions, skip, credential, ...(listed ? { repos: listed } : {}) }); } catch (err) {
+  try { list = listCandidates({ github, dir, permissions, skip, credential, settingsOf, checkpointOf, settingsNumbers, ...(listed ? { repos: listed } : {}) }); } catch (err) {
     // with the list in hand nothing reads it again: the throw is a wait write that failed, which ends `engine run`
     if (listed) throw err;
-    list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]), unread: new Map() };
+    list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]), unread: new Map(), lines: new Map(), settingsNumbers: new Map() };
   }
   return { skip, list };
 }
@@ -491,7 +580,7 @@ async function runLoop(args, deps, engine) {
         };
         const failed = (write, detail) => say('failure', `${repo}: the Engine settings upkeep stopped at "${write}": ${collapse(detail, 200)}`);
         try {
-          const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say });
+          const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say, numbers: list.settingsNumbers.get(repo) });
           if (r && r.failure) failed(r.failure.write, r.failure.detail);
           else { // a condition or failure that is gone is news again when it comes back
             settingsNoted.delete(`${repo}:failure`);

@@ -102,8 +102,11 @@ function rowOf(node) {
 
 // -> Map<number, Map<label, labelState | null>>. One call per fifty numbers, each issue's last hundred label changes. A state is
 // null when its batch could not be read, a permission could not be read, or the window is full (`hasPreviousPage`) and holds no
-// counted change of that label (the one that counts may lie further back). Numbers are checked before they enter the query text.
-function grantStates({ github, slug, numbers, labels, permissions = new Map() }) {
+// counted change of that label (the one that counts may lie further back). A label named in `unseenAsOff` is the exception to
+// the last: a full window with no counted change keeps its state (`on: false`, `at: null`), for a label whose absence reads as
+// off (set-aside, a priority); the failed-batch and unreadable-permission nulls stay. Numbers are checked before they enter the
+// query text.
+function grantStates({ github, slug, numbers, labels, permissions = new Map(), unseenAsOff = [] }) {
   for (const n of numbers) if (!Number.isInteger(n) || n < 1 || n > GRAPHQL_INT_MAX) throw new TypeError(`${oneLine(String(n))} is not an issue number`);
   const [owner, name] = slug.split('/');
   const states = new Map(numbers.map((n) => [n, new Map(labels.map((l) => [l, null]))]));
@@ -124,7 +127,7 @@ function grantStates({ github, slug, numbers, labels, permissions = new Map() })
       const full = items.pageInfo ? items.pageInfo.hasPreviousPage === true : items.nodes.length >= WINDOW; // no pageInfo: a hundred nodes may be a cut window
       for (const label of labels) {
         const state = labelState(rows, label, permissionOf, isEngine);
-        if (state.unreadable !== null || (full && state.at === null)) continue;
+        if (state.unreadable !== null || (full && state.at === null && !unseenAsOff.includes(label))) continue;
         states.get(n).set(label, state);
       }
     }

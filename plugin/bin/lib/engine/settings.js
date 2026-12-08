@@ -152,11 +152,12 @@ function fold(judged) {
 
 // -> { ok: true, issue, values, from } | { ok: false, why }
 // `from` is the id of the comment in force for each setting (null for a default); an edited line that voided a setting is it.
-function readSettings(github, slug) {
+// `numbers`: the settingsIssues result of this pass, when the caller already listed it; absent, the issues are listed here.
+function readSettings(github, slug, { numbers } = {}) {
   let issue;
   let judged;
   try {
-    issue = findSettingsIssue(github, slug);
+    issue = numbers === undefined ? findSettingsIssue(github, slug) : (numbers.length ? numbers[0] : null);
     judged = issue === null ? [] : judge(github, slug, pulls.comments(github, slug, issue));
   } catch (e) {
     if (e instanceof GithubError) return { ok: false, why: e.message };
@@ -246,9 +247,10 @@ const eventKey = (slug, issue, setting, comment, voided, n) => crypto.createHash
 // One repository's upkeep of its Engine settings issue, in the contract's order: publish what a kill left pending, find the issue
 // (none: create the label and file it), rewrite its body when an older engine wrote it, read its comments once, reply to the lines
 // not taken, publish the lines newly taken. A refused write or a failed read returns at once with `failure: { write, detail }`,
-// nothing after it attempted. `say(kind, text)` is handed the lines for the maintainer (kind: 'twin' | 'author').
+// nothing after it attempted. `say(kind, text)` is handed the lines for the maintainer (kind: 'twin' | 'author'). `numbers`: the
+// settingsIssues result of this pass, when the loop already listed it; absent, the issues are listed here.
 // -> { issue, opened, rewritten, replied, published, failure? }
-function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
+function upkeep({ github, slug, dir, now, account, version, say = () => {}, numbers: listed }) {
   const out = { issue: null, opened: false, rewritten: false, replied: 0, published: 0 };
   const stop = (write, detail) => ({ ...out, failure: { write, detail } });
   const taken = readTaken(dir);
@@ -265,7 +267,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
   if (mine.pending.length) { appendPending(); save(); } // a kill between the write and the append: the same keys, so none repeats
 
   try {
-    let numbers = settingsIssues(github, slug);
+    let numbers = listed === undefined ? settingsIssues(github, slug) : [...listed];
     if (numbers.length === 0) {
       const label = issues.createLabel(github, slug, SETTINGS_LABEL);
       if (!label.ok) return stop('create a label', label.detail);
@@ -338,5 +340,5 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {} }) {
 
 module.exports = {
   SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS,
-  parseSetLine, defaultWords, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep,
+  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep,
 };

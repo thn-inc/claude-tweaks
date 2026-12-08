@@ -5,8 +5,8 @@
 // file reads the card's list directly.
 //
 // Offenders, over every lib/engine/*.js with comments stripped (the shared stripper):
-//   - an .includes( call whose arguments name AUTO_BUILD, AUTO_MERGE, LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, 'auto:build' or
-//     'auto:merge', in a file but admin-labels.js, facts.js and small-route.js (small-route.js is shared with v6's queue pull)
+//   - an .includes( call whose arguments name AUTO_BUILD, AUTO_MERGE, LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, 'auto:build',
+//     'auto:merge' (and, #6816, SET_ASIDE, 'set-aside' and 'priority:high|medium|low'), in a file but admin-labels.js, facts.js and small-route.js (small-route.js is shared with v6's queue pull)
 //   - a .guarded member read in a file but facts.js, and in check.js but on the one line that lists the card's globs
 //     against merge-sensitive-paths
 //   - a hasLabel( call whose arguments name one of those tokens, in the same files (admit.js's hasLabel wraps .includes( over
@@ -28,7 +28,7 @@ const GUARDED_ALLOWED = ['facts.js', 'check.js'];
 const CHECK_GUARDED_LINE = /listOf\(card\.guarded\)/;
 const FILES_FLOOR = 40;
 
-const GRANT_TOKEN = /\b(?:LABELS\s*\.\s*)?AUTO_(?:BUILD|MERGE)\b|(['"`])auto:(?:build|merge)\1/;
+const GRANT_TOKEN = /\b(?:LABELS\s*\.\s*)?(?:AUTO_(?:BUILD|MERGE)|SET_ASIDE)\b|(['"`])auto:(?:build|merge)\1|(['"`])set-aside\2|(['"`])priority:(?:high|medium|low)\3/;
 const lineOf = (text, offset) => text.slice(0, offset).split('\n').length;
 
 // The text between the parens opened at text[open], balanced; keep-mode text and blank-mode text have the same offsets.
@@ -103,6 +103,13 @@ test('the scan goes red for a planted grant read and a planted .guarded read (go
   for (const arg of ['AUTO_BUILD', 'AUTO_MERGE', 'LABELS.AUTO_MERGE', "'auto:build'", '"auto:merge"', '`auto:build`']) {
     assert.equal(offendersOf('x.js', `const a = labels.includes(${arg});`).length, 1, arg);
   }
+  // set-aside and the priorities are counted states too (#6816)
+  for (const arg of ['LABELS.SET_ASIDE', 'SET_ASIDE', "'set-aside'", "'priority:high'", '"priority:medium"', '`priority:low`']) {
+    assert.equal(offendersOf('x.js', `const a = labels.includes(${arg});`).length, 1, arg);
+  }
+  assert.equal(offendersOf('x.js', 'labels.includes(LABELS.SET_ASIDE)').length, 1);
+  assert.equal(offendersOf('x.js', "hasLabel(issue, 'priority:high')").length, 1);
+  assert.deepEqual(offendersOf('admin-labels.js', 'labels.includes(LABELS.SET_ASIDE)'), []);
   // a call split across lines, and a nested call inside the argument
   assert.equal(offendersOf('x.js', 'labels\n  .includes(\n    LABELS.AUTO_BUILD,\n  );').length, 1);
   assert.equal(offendersOf('x.js', 'a.includes(names(labels, LABELS.AUTO_MERGE));').length, 1);
