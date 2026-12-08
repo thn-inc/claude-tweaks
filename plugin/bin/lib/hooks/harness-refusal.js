@@ -32,19 +32,26 @@ const ISOLATION_CLAUSE = ' is isolated in the worktree ';
 const REFUSAL_SIGNATURE = 'Refusing to run it';
 const WORKTREE_GONE_SIGNATURE = 'Refusing to run there';
 
-// Signature tails, for the prefilter's noun-first check on the parsed `error` (#4523).
+// The lost-context template (#4525, Claude Code 2.1.302): "The working-directory isolation context for
+// this agent was lost, so this command would run in the parent session's directory instead of this agent's
+// worktree (…). Refusing to run it. Retry the command; …". It carries neither noun nor the isolation clause,
+// so it has its own start anchor; its tail is REFUSAL_SIGNATURE.
+const LOST_CONTEXT_PREFIX = 'The working-directory isolation context for this agent was lost';
+
+// Signature tails, for the prefilter's start-anchored check on the parsed `error` (#4523).
 const REFUSAL_SIGNATURES = Object.freeze([REFUSAL_SIGNATURE, WORKTREE_GONE_SIGNATURE]);
 
-// Fragments: the two nouns, the isolation clause, then the two signatures.
-const REFUSAL_FRAGMENTS = Object.freeze([SESSION_NOUN, AGENT_NOUN, ISOLATION_CLAUSE, REFUSAL_SIGNATURE, WORKTREE_GONE_SIGNATURE]);
+// Fragments: the two nouns, the isolation clause, the two signatures, then the lost-context prefix.
+const REFUSAL_FRAGMENTS = Object.freeze([SESSION_NOUN, AGENT_NOUN, ISOLATION_CLAUSE, REFUSAL_SIGNATURE, WORKTREE_GONE_SIGNATURE, LOST_CONTEXT_PREFIX]);
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 const HARNESS_ISOLATION_REFUSAL_RE = new RegExp(
-  '^(' + escapeRegex(SESSION_NOUN) + '|' + escapeRegex(AGENT_NOUN) + ')' + escapeRegex(ISOLATION_CLAUSE)
-  + '[\\s\\S]*?(' + escapeRegex(REFUSAL_SIGNATURE) + '|' + escapeRegex(WORKTREE_GONE_SIGNATURE) + ')',
+  '^(?:(' + escapeRegex(SESSION_NOUN) + '|' + escapeRegex(AGENT_NOUN) + ')' + escapeRegex(ISOLATION_CLAUSE)
+  + '[\\s\\S]*?(' + escapeRegex(REFUSAL_SIGNATURE) + '|' + escapeRegex(WORKTREE_GONE_SIGNATURE) + ')'
+  + '|(' + escapeRegex(LOST_CONTEXT_PREFIX) + ')[\\s\\S]*?' + escapeRegex(REFUSAL_SIGNATURE) + ')',
 );
 
 // Who was refused (`actor`) and by which template (`variant`), or null when the
@@ -53,6 +60,7 @@ function classifyRefusal(text) {
   if (typeof text !== 'string') return null;
   const m = HARNESS_ISOLATION_REFUSAL_RE.exec(text);
   if (!m) return null;
+  if (m[3]) return { actor: 'agent', variant: 'isolation-lost' };
   return {
     actor: m[1] === SESSION_NOUN ? 'session' : 'agent',
     variant: m[2] === WORKTREE_GONE_SIGNATURE ? 'worktree-gone' : 'guard',
@@ -60,6 +68,6 @@ function classifyRefusal(text) {
 }
 
 module.exports = {
-  SESSION_NOUN, AGENT_NOUN, ISOLATION_CLAUSE, REFUSAL_SIGNATURE, WORKTREE_GONE_SIGNATURE,
+  SESSION_NOUN, AGENT_NOUN, ISOLATION_CLAUSE, REFUSAL_SIGNATURE, WORKTREE_GONE_SIGNATURE, LOST_CONTEXT_PREFIX,
   REFUSAL_SIGNATURES, REFUSAL_FRAGMENTS, HARNESS_ISOLATION_REFUSAL_RE, classifyRefusal, escapeRegex,
 };
