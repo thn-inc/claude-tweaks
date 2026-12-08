@@ -114,3 +114,9 @@ test('a deputy answer is listed under the deputy, rule 1, with its decision and 
   ]);
   assert.ok(!lines.some((l) => /answer \d+ of the day/.test(l) && /#[12] /.test(l)), 'a deputy row carries no daily count');
 });
+
+test('a deputy decided event with no hold prints without the text undefined', () => {
+  const { hold: _hold, ...noHold } = byDeputy(1, 10);
+  const lines = block([planned(1), land(1), noHold]);
+  assert.strictEqual(lines[2], '    2026-12-08 10:10  claude-tweaks #1  change at a hold');
+});

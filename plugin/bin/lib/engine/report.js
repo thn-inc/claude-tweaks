@@ -124,6 +124,9 @@ function blockTokens(worker) {
   return out;
 }
 
+// The tokens of a block's blockTokens result, every model and kind.
+const tokenCount = (tokens) => Object.values(tokens).reduce((s, t) => s + shapes.TOKEN_KINDS.reduce((n, k) => n + t[k], 0), 0);
+
 // events -> { perEvent: Map<event, { points, tokens, byKind }>, unweighted: ['family/kind', ...] }. The points
 // are `baseline.pointsOf`'s, called once on the whole block and once per token kind; nothing here multiplies by a weight.
 function weigh(events, weights) {
@@ -133,11 +136,9 @@ function weigh(events, weights) {
     if (!e.worker) continue;
     const tokens = blockTokens(e.worker);
     const byKind = {};
-    let total = 0;
     for (const kind of shapes.TOKEN_KINDS) {
       let sum = 0;
       for (const key of Object.keys(tokens)) sum += tokens[key][kind];
-      total += sum;
       if (weights === null) byKind[kind] = sum;
       else {
         const one = {};
@@ -152,7 +153,7 @@ function weigh(events, weights) {
         for (const kind of shapes.TOKEN_KINDS) if (tokens[key][kind] > 0) unweighted.add(`${key}/${kind}`);
       }
     }
-    perEvent.set(e, { points: weights === null ? null : baseline.pointsOf(tokens, weights), tokens: total, byKind });
+    perEvent.set(e, { points: weights === null ? null : baseline.pointsOf(tokens, weights), tokens: tokenCount(tokens), byKind });
   }
   return { perEvent, unweighted: [...unweighted].sort() };
 }
@@ -362,7 +363,8 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   const loopEvents = loop.flatMap((f) => f.events);
   const loopWorker = loop.flatMap(workerEvents);
   // the deputy's own calls are spend of the item (totalOf, dearestItem) but no step's: they are out of the step figures
-  const stepWorker = loopWorker.filter((e) => !deputyDay.isCall(e));
+  const stepEventsOf = (f) => workerEvents(f).filter((e) => !deputyDay.isCall(e));
+  const stepWorker = loop.flatMap(stepEventsOf);
   const totalSpend = merged.length ? sum(loop.map(totalOf)) / merged.length : null;
 
   // Refused at admit, "N of M": M is the distinct items the loop looked at in the period (a `refused` event, or a
@@ -390,7 +392,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   // Dearest step: one station.step of one item, summed over all its tries.
   const stepTotals = new Map();
   for (const f of loop) {
-    for (const e of workerEvents(f).filter((x) => !deputyDay.isCall(x))) {
+    for (const e of stepEventsOf(f)) {
       const k = `${f.key} ${stepOf(e)}`;
       stepTotals.set(k, (stepTotals.get(k) || 0) + valueOf(e));
     }
@@ -487,7 +489,9 @@ function standsFigures({ facts, weighed, now, repos }) {
 
 // The deputy's section (#6815): the last 7 UTC days (today and the six before) up to `now`. What it answered and passed on and the
 // two warnings are deputy-day's; the day's points are this machine's own, across every repository (one events file), in tokens
-// when there is no weights file. One limit row per repository the 7 days name, or that has a `deputy-points` setting: the newest of its events.
+// when there is no weights file. Its window runs to the report's own `now`; the answered-for-you block above runs to the newest
+// event's time (facts.now), which a report read days after the last event shows differently: that block's clock is the older reading
+// and stays so, since its tests pin real dates against an absent `now`. One limit row per repository the 7 days name, or that has a `deputy-points` setting: the newest of its events.
 const DEPUTY_DAYS = 7;
 const dateOf = (t) => new Date(t).toISOString().slice(0, 10);
 function deputyFigures({ facts, w, now }) {
@@ -495,10 +499,10 @@ function deputyFigures({ facts, w, now }) {
   const today = dateOf(nowMs);
   const since = dateOf(nowMs - (DEPUTY_DAYS - 1) * DAY_MS);
   const { byKind, passedByKind, byFailing, warnings } = deputyDay.answersByCause({ events: facts.events, since });
-  const tokenTotal = (worker) => Object.values(blockTokens(worker)).reduce((s, t) => s + shapes.TOKEN_KINDS.reduce((n, k) => n + t[k], 0), 0);
-  const day = deputyDay.pointsToday({ events: facts.events, weights: w, today, ...(w ? {} : { cost: tokenTotal }) });
+  const day = deputyDay.pointsToday({ events: facts.events, weights: w, today, ...(w ? {} : { cost: (worker) => tokenCount(blockTokens(worker)) }) });
+  // a setting dated after `now` is not in force yet
   const isLimit = (e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'deputy-points' && typeof e.repo === 'string'
-    && (e.item === null || e.item === undefined) && typeof e.value === 'string';
+    && (e.item === null || e.item === undefined) && typeof e.value === 'string' && Date.parse(e.at) <= nowMs;
   const named = facts.events.filter((e) => typeof e.repo === 'string' && dateOf(Date.parse(e.at)) >= since && Date.parse(e.at) <= nowMs);
   const limits = [...new Set([...named, ...facts.events.filter(isLimit)].map((e) => e.repo))].sort().map((repo) => {
     const sets = facts.events.filter((e) => isLimit(e) && e.repo === repo);
@@ -684,7 +688,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
     out.push(`  "${titleOf(by)}", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
     for (const a of mine) {
       // the deputy's event carries no daily count (only Clean accepts' does): its row names the decision and the hold instead
-      const what = a.by === 'deputy' ? `${safe(a.decision, 40)} at a ${safe(a.hold, 40)} hold` : `accept · answer ${a.count} of the day`;
+      const what = a.by === 'deputy' ? `${safe(a.decision, 40)} at a ${typeof a.hold === 'string' ? `${safe(a.hold, 40)} ` : ''}hold` : `accept · answer ${a.count} of the day`;
       out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  ${what}`);
     }
   }

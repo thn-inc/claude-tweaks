@@ -1289,3 +1289,11 @@ test('with no weights file the Deputy section counts tokens and says so', async 
   const block = deputyBlock(r.text);
   assert.deepStrictEqual(block.slice(-4), ['  tokens today', '    own calls 1,230 · trips 0 · total 1,230', limitRow('r', '0.10 (default)'), '  tokens only: no weights file']);
 });
+
+test('a deputy-points setting dated after the report\'s now is not the limit in force', async () => {
+  const set = (value, at) => ev('decided', { item: null, at, decision: 'set', by: 'maintainer', setting: 'deputy-points', value, settingsIssue: 1, settingsComment: 2 });
+  const base = [planned(1, 0), work(1, 0.1, 1), land(1, 2), DEPUTY_DECIDED(11, 0, { at: DAY_AT(30) })];
+  const limitOf = async (list) => deputyBlock((await deputyRun(list)).text).find((l) => l.startsWith('    limit in '));
+  assert.strictEqual(await limitOf([...base, set('0.25', DAY_AT(29)), set('0.9', '2027-01-05T10:00:00.000Z')]), limitRow('r', '0.25'));
+  assert.strictEqual(await limitOf([...base, set('0.9', '2027-01-05T10:00:00.000Z')]), limitRow('r', '0.10 (default)'));
+});
