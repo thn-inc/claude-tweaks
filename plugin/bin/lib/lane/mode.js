@@ -1,0 +1,106 @@
+'use strict';
+// The machine lane's mode file (order #6852): off | recording | holding, who may be off for what
+// reason, and the preview of which repositories a switch to holding would leave unlimited.
+// Readers never create anything; callers of writeMode hold withLaneLock.
+const fs = require('node:fs');
+const path = require('node:path');
+const { writeFileAtomic } = require('../atomic-write');
+const { modeFile, weightsDir } = require('./paths');
+const { appendLine } = require('./log');
+
+const MODES = ['off', 'recording', 'holding'];
+// docs/reference/heavy-run-lane-probes.md ## Results row "linux": pass, measured 2026-12-08
+const LINUX_SWITCH_ALLOWED = true;
+// docs/reference/heavy-run-lane-probes.md ## Results row "repl-mode": pass, measured 2026-12-08
+const REPL_MODE_OFF = false;
+
+class ModeUnreadableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ModeUnreadableError';
+    this.code = 'MODE_UNREADABLE';
+  }
+}
+
+function readMode(home) {
+  const file = modeFile(home);
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { mode: 'off', since: null, setBy: null };
+    throw err;
+  }
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new ModeUnreadableError(`${file} is not valid JSON`);
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ModeUnreadableError(`${file} is not a JSON object`);
+  if (v.v !== 1) throw new ModeUnreadableError(`${file} has version ${JSON.stringify(v.v)}, expected 1`);
+  if (!MODES.includes(v.mode)) throw new ModeUnreadableError(`${file} has unknown mode ${JSON.stringify(v.mode)}`);
+  return { mode: v.mode, since: v.since === undefined ? null : v.since, setBy: v.setBy === undefined ? null : v.setBy };
+}
+
+function writeMode(home, mode, now, { machine, previous }) {
+  const record = { v: 1, mode, since: new Date(now).toISOString(), setBy: 'person' };
+  fs.mkdirSync(home, { recursive: true });
+  writeFileAtomic(modeFile(home), JSON.stringify(record));
+  const logged = appendLine(home, { event: 'mode', at: record.since, machine, mode, previous }, { now: () => now });
+  return { record, logged };
+}
+
+function effectiveMode({ home, env, platform, replSession = false }) {
+  const off = (offBecause) => ({ mode: 'off', offBecause });
+  if (env.CI) return off('ci');
+  if (env.CLAUDE_CODE_REMOTE) return off('cloud');
+  if (platform === 'win32') return off('windows');
+  if (!LINUX_SWITCH_ALLOWED && platform === 'linux') return off('linux');
+  if (REPL_MODE_OFF && replSession) return off('repl');
+  let stored;
+  try {
+    stored = readMode(home);
+  } catch {
+    return off('unreadable');
+  }
+  return { mode: stored.mode, offBecause: null };
+}
+
+function holdingPreview({ home, readLimit }) {
+  const dir = weightsDir(home);
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { noLimit: [], notChecked: [] };
+    throw err;
+  }
+  const noLimit = new Set();
+  const notChecked = new Set();
+  for (const name of names.filter((n) => n.endsWith('.json'))) {
+    let table;
+    try {
+      table = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!table || table.v !== 1 || typeof table.repositoryKey !== 'string' || typeof table.repository !== 'string') continue;
+    if (path.basename(table.repositoryKey) !== '.git') {
+      notChecked.add(table.repository);
+      continue;
+    }
+    let limited;
+    try {
+      limited = readLimit(path.dirname(table.repositoryKey));
+    } catch {
+      notChecked.add(table.repository);
+      continue;
+    }
+    if (limited === false) noLimit.add(table.repository);
+  }
+  const sorted = (s) => [...s].sort((a, b) => a.localeCompare(b, 'en'));
+  return { noLimit: sorted(noLimit), notChecked: sorted(notChecked) };
+}
+
+module.exports = { MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, holdingPreview };
