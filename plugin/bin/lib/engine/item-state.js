@@ -280,11 +280,12 @@ async function hold(s, desc) {
   const deputy = require('./deputy');
   let got;
   try { got = await deputy.run(s, checkpoint.readCheckpoint(s.itemDir), { ...desc, where }); } catch (err) {
-    // as below: a hold that throws leaves no engine behind, except a deputy call under way, which resume() ends
-    try { const now = checkpoint.readCheckpoint(s.itemDir); if (!(now.deputyCall && now.deputyCall.step === 'calling')) put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+    // as below: a hold that throws leaves no engine behind. A deputy call it cut off is ended first, as a restart ends one
+    // (a later pass of this same process is no restart); one that cannot be ended keeps `engine`, for resume() to end
+    try { const now = checkpoint.readCheckpoint(s.itemDir); if (!(now.deputyCall && now.deputyCall.step === 'calling') || deputy.cutOff(s, now)) put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
     throw err;
   }
-  if (got.answered) return got.result;
+  if (got.answered || got.ended) return got.result;
   const called = got.outcome !== 'not-called';
   return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText }, {
     deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing },

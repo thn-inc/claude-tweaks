@@ -11,6 +11,7 @@
 //   answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions
 //                                              the event, the comment and its marker, the notice, the rule's text and the instructions
 //   consider, run, resume, unfinished          whether a hold is called on, the call and its fixed order, and the order resumed after a kill
+//   cutOff                                     a call a throw cut off, ended in this process as a restart would end it
 // Load order: settings.js and word.js require this module at their top, and item-state.js inside hold(), so only modules that
 // never require it are required here at the top; the rest (settings, item-state, worker, review, step-start, accept,
 // deputy-day, resume, account-pick) are required where they are used.
@@ -165,9 +166,12 @@ const ERROR_WORDS = Object.freeze({
   'carry-refused': 'its answer run again could not be carried out, so the hold is yours',
 });
 
+// A points limit as the settings issue words it: two decimals at least (0.1 reads 0.10), a third kept when it is set.
+const pointsWord = (n) => (typeof n === 'number' && Number.isFinite(n) && Number(n.toFixed(2)) === n ? n.toFixed(2) : n);
+
 function standInText(code, { repoName, handed, runs, limit, cause } = {}) {
   if (!Object.hasOwn(STAND_IN_TEXT, code)) return question.standInLine(code, { repoName, handed, runs, limit });
-  const values = { repoName, handed, runs, limit, cause: Object.hasOwn(ERROR_WORDS, cause) ? ERROR_WORDS[cause] : ERROR_WORDS['call-failed'] };
+  const values = { repoName, handed, runs, limit: pointsWord(limit), cause: Object.hasOwn(ERROR_WORDS, cause) ? ERROR_WORDS[cause] : ERROR_WORDS['call-failed'] };
   return STAND_IN_TEXT[code].replace(/\{(repoName|handed|runs|limit|cause)\}/g, (m, k) => (values[k] === undefined ? m : String(values[k])));
 }
 
@@ -306,7 +310,8 @@ async function consider(s, cp, desc) {
   const [model, effort] = String(cp.models.read).split('/');
   const picked = await require('./item-state').peekPick(s, model);
   if (!picked.ok) return no('no-account');
-  const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3) : [];
+  // they go on the call's events, which leave this machine: a failing line can name a path of it
+  const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3).map((l) => s.scrub(l)) : [];
   return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing };
 }
 
@@ -350,13 +355,19 @@ async function launch(s, cp, c, name) {
 }
 
 // The deputy on one hold, in a fixed order, each step recorded before the next starts. -> { answered: true, result } (the
-// carry's result; null: the phase goes on) | { answered: false, outcome, cause, standIn, standInText, block, reading, points,
+// carry's result; null: the phase goes on) | { ended: true, result } (a stop of the engine, or the sweep before the launch
+// held: what the phase returns, no question posted) | { answered: false, outcome, cause, standIn, standInText, block, reading, points,
 // failing, notice? } (the question is posted as usual, with these).
 async function run(s, cp, desc) {
   const c = await consider(s, cp, desc);
   if (!c.call) return c.cause === 'already-asked' ? repeated(s, cp.deputyCall) : noAnswer(s, { outcome: 'not-called', ...c });
   const state = require('./item-state');
   const { reason, where } = desc;
+  // before the launch, as before Build's and Review's: no process an earlier one started may still write
+  const swept = await s.trips.accountFor(s, checkpoint.readCheckpoint(s.itemDir), CALL);
+  if (swept) return { ended: true, result: swept };
+  // a stop of the engine before anything of the call is written: the next run raises the hold again and calls
+  if (await state.stopped(s.signal)) return { ended: true, result: state.interruptedEnd(s) };
   const ask = (cp.asked || 0) + 1;
   const starts = (checkpoint.readCheckpoint(s.itemDir).starts || 0) + 1;
   const name = `deputy-${s.number}-${starts}`;
@@ -365,6 +376,15 @@ async function run(s, cp, desc) {
   // the intent: a restart's sweep finds the process by the worker record, and resume() ends a call cut off here
   state.put(s, { starts, deputyCall: { ...base, step: 'calling', standIn: null }, worker: { name, step: 'deputy.call', try: 1, tally }, ...state.running(s) });
   const r = await launch(s, checkpoint.readCheckpoint(s.itemDir), c, name);
+  // a stop or a pause during the call: one `interrupted` event with its tokens, the call failed, and no question posted now;
+  // the next run raises the hold again and `already-asked` posts it, as after a restart. A silence is a failed call.
+  const halted = await state.stopped(s.signal);
+  if (halted || (r && r.outcome === 'interrupted' && r.reason !== 'silence')) {
+    const why = halted ? state.stopReason(s.signal) : r.reason;
+    endCall(s, checkpoint.readCheckpoint(s.itemDir).deputyCall, why, s.trips.tallyBlock(tally, { outcome: 'interrupted', reason: why }));
+    s.say(`${state.stepColumn(CALL)}stopped (${why}); the call is counted as failed and its question is asked on the next run`);
+    return { ended: true, result: state.interruptedEnd(s) };
+  }
   const block = s.trips.tallyBlock(tally, r ? undefined : { outcome: 'died', reason: 'launch-error' });
   const text = r && r.outcome === 'ended' ? require('./review').replyText(r.outputFile) : null;
   let verdict = { cause: 'call-failed', reading: null };
@@ -468,13 +488,29 @@ async function resumeCall(s, cp) {
   if (require('./resume').isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive }) !== true) return null;
   const held = await s.trips.accountFor(s, cp, CALL, { all: true });
   if (held) return held;
-  const { tally, ...call } = cp.deputyCall;
+  const { tally } = cp.deputyCall;
   const block = typeof tally === 'string' ? s.trips.tallyBlock(tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
-  const state = require('./item-state');
-  state.mv(s, { deputyCall: { ...call, step: 'failed', standIn: 'error', cause: 'call-failed', points: 0, reading: null }, worker: null, engine: null },
-    { kind: 'interrupted', ...CALL, try: 1, reason: 'engine-restart', ...(block ? { worker: block } : {}) });
-  s.say(`${state.stepColumn(CALL)}the engine was stopped here; the call is counted as failed and the question goes to you`);
+  endCall(s, cp.deputyCall, 'engine-restart', block);
+  s.say(`${require('./item-state').stepColumn(CALL)}the engine was stopped here; the call is counted as failed and the question goes to you`);
   return null;
+}
+
+// A call that ended without its reply being read (a restart, a stop, a throw): one `interrupted` event at deputy · call with
+// `reason` and the tally's block, and the call failed, its tally dropped from the record (its tokens are on that event).
+function endCall(s, call, reason, block) {
+  const { tally, ...rest } = call;
+  require('./item-state').mv(s, { deputyCall: { ...rest, step: 'failed', standIn: 'error', cause: 'call-failed', points: 0, reading: null }, worker: null, engine: null },
+    { kind: 'interrupted', ...CALL, try: 1, reason, ...(block ? { worker: block } : {}) });
+}
+
+// A call this process cut off by a throw after its launch (hold's guard): ended here as a restart would end it, with reason
+// launch-error, so a later pass of this same process, which is no restart, does not call again. -> true when it was ended.
+function cutOff(s, cp) {
+  const call = cp && cp.deputyCall;
+  if (!call || call.step !== 'calling') return false;
+  const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally, { outcome: 'died', reason: 'launch-error' }) : null;
+  endCall(s, call, 'launch-error', block);
+  return true;
 }
 
 // An answer recorded and not yet carried out (its hold still set), or a refused run-again whose question is not yet moved.
@@ -502,5 +538,5 @@ const instructions = () => files.readText(INSTRUCTIONS);
 module.exports = {
   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, STAND_IN_TEXT, ERROR_WORDS, NOTE_HEADING,
   kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions,
-  consider, run, resume, unfinished,
+  consider, run, resume, unfinished, cutOff,
 };

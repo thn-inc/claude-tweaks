@@ -172,7 +172,9 @@ test('the error stand-in text names each of the causes by its phrase, never its 
 test('standInText: the deputy\'s own wording for the shared codes, not-handed-over from the question table', () => {
   assert.strictEqual(deputy.standInText('off', { repoName: 'repo' }), 'the deputy is off in repo');
   assert.strictEqual(deputy.standInText('older-rule', { repoName: 'repo', handed: 2, runs: 1 }), 'the deputy is off in repo: you handed over rule 2; this engine runs rule 1');
-  assert.strictEqual(deputy.standInText('over-limit', { limit: 0.1 }), 'the deputy used its 0.1 points for today on this machine');
+  assert.strictEqual(deputy.standInText('over-limit', { limit: 0.1 }), 'the deputy used its 0.10 points for today on this machine');
+  assert.strictEqual(deputy.standInText('over-limit', { limit: 2 }), 'the deputy used its 2.00 points for today on this machine');
+  assert.strictEqual(deputy.standInText('over-limit', { limit: 0.125 }), 'the deputy used its 0.125 points for today on this machine', 'a third decimal is kept');
   assert.strictEqual(deputy.standInText('not-sure', {}), 'the deputy passed this on to you');
   assert.strictEqual(deputy.standInText('not-handed-over', {}), question.STAND_IN_TEXT['not-handed-over']);
   for (const code of ['off', 'older-rule', 'over-limit', 'error', 'not-sure', 'not-handed-over']) {
@@ -536,7 +538,7 @@ async function thirdTripWorld(t, replies, output = 'not ok 1 - adds two numbers\
   const w = world(t, { ghCap: 2000 });
   weights(w);
   w.queue.push(edit());
-  w.testQueue.push({ result: { outcome: 'failed', output } });
+  w.testQueue.push({ result: { outcome: 'failed', output: typeof output === 'function' ? output(w.dir) : output } });
   const launch = deputyLaunch(w, replies);
   const twoTrips = (s, cp) => { if (cp.roundTrips !== 2 && !cp.held && !cp.deputyAnswered) checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { roundTrips: 2 }), w.ctx().now); return afterTest(s, cp); };
   const r = await goWith(w, launch, { deps: { beforeStep: twoTrips } });
@@ -671,7 +673,7 @@ test('AC7.1: today at the 0.10 default with events of today summing to 0.10 call
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
   const held = kinds(w, 'held')[0];
   assert.strictEqual(launch.calls.length, 0);
-  assert.deepStrictEqual([held.deputy.cause, held.question.standIn, held.question.standInText], ['over-limit', 'over-limit', 'the deputy used its 0.1 points for today on this machine']);
+  assert.deepStrictEqual([held.deputy.cause, held.question.standIn, held.question.standInText], ['over-limit', 'over-limit', 'the deputy used its 0.10 points for today on this machine']);
 });
 
 test('AC7.2: a Build trip the deputy started earlier that day still launches its next worker', async (t) => {
@@ -1147,4 +1149,116 @@ test('a hold with no found line posts with an empty held line whoever answers: t
   assert.deepStrictEqual([w.cp().held.reason, w.cp().held.text], ['ceiling', '']);
   assert.strictEqual(kinds(w, 'held').length, 1);
   assert.ok(!kinds(w, 'held')[0].text.includes('undefined'), kinds(w, 'held')[0].text);
+});
+
+
+// ---- the whole-branch review's findings (#6815) ----
+
+// What useDeputy's readSettings gives by default, for a box.read that does something first.
+const useDeputyValues = () => ({ ok: true, issue: 11, values: { deputy: { on: true, rule: 1 }, 'deputy-points': 0.10, 'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, 'priority-first': false }, from: {} });
+
+// A launcher that fires the engine's stop (`reason`: a restart's or a pause) while the deputy's call runs: the call ends
+// interrupted, as worker.js ends one on an aborted signal.
+function stoppingLaunch(w, ac, why) {
+  const inner = deputyLaunch(w, [{ reply: '', outcome: 'interrupted', reason: why === 'pause' ? 'pause' : 'engine-restart' }]);
+  const fn = async (o, deps) => {
+    if (String(o.name).startsWith('deputy-')) ac.abort(why);
+    return inner(o, deps);
+  };
+  fn.calls = inner.calls;
+  return fn;
+}
+
+for (const why of ['stop', 'pause']) {
+  test('a ' + why + ' during the deputy\'s call writes one interrupted event at deputy · call with its tokens and posts no question; the next run posts it once without a second call', async (t) => {
+    useDeputy(t);
+    const { w, launch } = ceilingWorld(t);
+    const ac = new AbortController();
+    const stopping = stoppingLaunch(w, ac, why);
+    const r = await goWith(w, stopping, { signal: ac.signal });
+    assert.strictEqual(r.end, 'interrupted', JSON.stringify(r));
+    assert.strictEqual(stopping.calls.length, 1);
+    const reason = why === 'pause' ? 'pause' : 'engine-restart';
+    const cut = kinds(w, 'interrupted');
+    assert.deepStrictEqual(cut.map((e) => [e.station, e.step, e.reason]), [['deputy', 'call', reason]]);
+    assert.deepStrictEqual(cut[0].worker.tokens, { input: 3000, output: 200, cacheWrite: 0, cacheRead: 0 });
+    assert.deepStrictEqual(shapes.validateEvent(cut[0]).errors, []);
+    assert.deepStrictEqual([kinds(w, 'held'), questionComments(w)], [[], []], 'no question while the engine stops');
+    assert.ok(!w.lines.some((l) => l.includes('held (')), w.lines.join('\n'));
+    assert.deepStrictEqual([w.cp().deputyCall.step, w.cp().deputyCall.cause, w.cp().engine], ['failed', 'call-failed', null]);
+    const again = await goWith(w, launch);
+    assert.deepStrictEqual([again.end, again.reason], ['held', 'ceiling'], JSON.stringify(again));
+    assert.strictEqual(launch.calls.length, 0, 'not called again');
+    assert.strictEqual(questionComments(w).length, 1);
+    const held = kinds(w, 'held')[0];
+    assert.deepStrictEqual([held.deputy.outcome, held.deputy.cause, held.question.standIn], ['failed', 'call-failed', 'error']);
+    assert.ok(!('worker' in held), 'the tokens are on the interrupted event only');
+  });
+}
+
+test('a stop before the deputy\'s launch writes no call and posts no question; the next run calls once', async (t) => {
+  const ac = new AbortController();
+  const box = useDeputy(t);
+  const { w, launch } = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });
+  // the settings read is the deputy's own, after the phase's stop checks: the stop comes between it and the launch
+  box.read = () => { ac.abort('stop'); box.read = null; return useDeputyValues(); };
+  const r = await goWith(w, launch, { signal: ac.signal });
+  assert.strictEqual(r.end, 'interrupted', JSON.stringify(r));
+  assert.strictEqual(launch.calls.length, 0);
+  assert.strictEqual(w.cp().deputyCall, undefined);
+  assert.deepStrictEqual([kinds(w, 'held'), kinds(w, 'interrupted'), questionComments(w)], [[], [], []]);
+  const again = await goWith(w, launch);
+  assert.deepStrictEqual([again.end, again.reason], ['held', 'ceiling'], JSON.stringify(again));
+  assert.strictEqual(launch.calls.length, 1);
+  assert.strictEqual(questionComments(w).length, 1);
+});
+
+test('the failing lines the deputy was shown reach the call\'s record and its events with this machine\'s paths scrubbed', async (t) => {
+  useDeputy(t);
+  const { w } = await thirdTripWorld(t, ['ANSWER: pass\nREASON: not sure'], (dir) => 'not ok 1 - reads ' + path.join(dir, 'x.js') + '\n');
+  const line = 'not ok 1 - reads ' + path.join('<engine folder>', 'x.js');
+  const held = kinds(w, 'held')[0];
+  assert.deepStrictEqual(held.deputy.failing, [line], JSON.stringify(held.deputy));
+  assert.deepStrictEqual(w.cp().deputyCall.failing, [line]);
+  assert.ok(!JSON.stringify(w.events()).includes(w.dir), 'no event holds the engine folder');
+});
+
+test('a throw after the deputy\'s launch ends the call in this process: a later pass of the same engine makes no second call', async (t) => {
+  useDeputy(t);
+  const { w, launch } = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });
+  const review = require(path.join(LIB, 'engine', 'review'));
+  const thrown = t.mock.method(review, 'replyText', () => { throw new Error('the reply could not be read'); });
+  await goWith(w, launch);
+  assert.strictEqual(launch.calls.length, 1);
+  thrown.mock.restore();
+  assert.deepStrictEqual([w.cp().deputyCall.step, w.cp().deputyCall.cause, w.cp().engine], ['failed', 'call-failed', null]);
+  const cut = kinds(w, 'interrupted');
+  assert.deepStrictEqual(cut.map((e) => [e.station, e.step, e.reason]), [['deputy', 'call', 'launch-error']]);
+  assert.deepStrictEqual(cut[0].worker.tokens, { input: 3000, output: 200, cacheWrite: 0, cacheRead: 0 });
+  const r = await goWith(w, launch); // the same pid and boot: no restart
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
+  assert.strictEqual(launch.calls.length, 1, 'not called again');
+  assert.strictEqual(kinds(w, 'interrupted').length, 1);
+  assert.strictEqual(questionComments(w).length, 1);
+});
+
+test('a process an earlier step left recorded is swept before the deputy\'s launch, as before Build\'s', async (t) => {
+  const box = useDeputy(t);
+  const { w, launch } = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });
+  const workers = path.join(w.itemDir, 'workers');
+  // planted at the deputy's settings read, after Build's own sweeps
+  box.read = () => {
+    box.read = null;
+    fs.writeFileSync(path.join(workers, 'test-dddd.pid.json'), JSON.stringify({ pid: 92004, started: 'started-92004' }));
+    w.processes.push({ pid: 92004, ppid: 1, started: 'started-92004' });
+    return useDeputyValues();
+  };
+  const atKill = [];
+  const realKill = w.workerDeps.kill;
+  w.workerDeps.kill = (pid, signal) => { atKill.push([pid, launch.calls.length]); realKill(pid, signal); };
+  const r = await goWith(w, launch);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
+  assert.deepStrictEqual(atKill.filter(([pid]) => pid === 92004).map(([, calls]) => calls), [0], 'killed before the call');
+  assert.ok(!fs.existsSync(path.join(workers, 'test-dddd.pid.json')));
+  assert.strictEqual(launch.calls.length, 1);
 });

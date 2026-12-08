@@ -736,7 +736,7 @@ function deputyLines({ deputy, out, value, safe, tokens }) {
   const short = (l) => String(l.repo).split('/').pop();
   for (const l of deputy.limits) {
     const full = deputy.limits.some((o) => o !== l && short(o) === short(l));
-    out.push(row(`    limit in ${safe(full ? String(l.repo) : short(l), 60)}`, l.limit === null ? '0.10 (default)' : safe(l.limit, 20)));
+    out.push(row(`    limit in ${safe(full ? String(l.repo) : short(l), 60)}`, l.limit === null ? `${require('./settings').defaultWords('deputy-points')} (default)` : safe(l.limit, 20)));
   }
   if (tokens) out.push('  tokens only: no weights file');
   for (const warning of deputy.warnings) out.push(`  ${warning}`);
