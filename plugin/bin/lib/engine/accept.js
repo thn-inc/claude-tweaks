@@ -39,7 +39,7 @@ const holds = require('./holds');
 const question = require('./question');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, parseAnswer, answerHead } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, pickupOf, behindOf, interruptedCarry, otherReplies, refusalKey, parseAnswer, answerHead } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -315,7 +315,7 @@ function finish(s, verdict) {
 // An accept opens the window instead of ending the item: one move records `verdict` and `afterAccept` (until, offers),
 // then only the working copy is removed, the checkpoint stays. `lastAnswer` is past everything this read saw, so a later
 // window pass reads nothing from before the acceptance. `newest` is the newest comment id of the read.
-function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) {
+function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pick = {} }) {
   // either verdict leaves no pull request of its own open: the folder holds its only record
   closeRevert(s, cp);
   if (verdict === 'accept') {
@@ -331,12 +331,12 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) 
     const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
     const past = Math.max(cp.lastAnswer || 0, cp.question.id, lastAnswer || 0, newest || 0);
-    mv(s, { question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past }, { ...decidedEvent(ASK, verdict), openUntil: until, openTo: offers });
+    mv(s, { question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past }, { ...decidedEvent(ASK, verdict, pick), openUntil: until, openTo: offers });
     workspace.removeCopy(s.itemDir);
     sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
     return acceptedEnd();
   }
-  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict));
+  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict, pick));
   return finish(s, verdict);
 }
 
@@ -350,7 +350,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest }) 
 // (`lastAnswer` past it), the question stays. A failed write otherwise is a fault of the setup at `accept · ask` before
 // any move: no reply, the answer read again next pass (the claim is adopted, the reopen and the label removal repeat
 // harmlessly, the reply is found by its marker). -> null: the loop goes on.
-async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse, offers, inWindow }) {
+async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse, offers, inWindow, pick }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const takes = takesLine(offers);
@@ -398,12 +398,12 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
     material: () => ({ ...materialOf(s, cp), note }),
     patch: {
       branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null, screenTouched: null, squashedByEngine: null,
-      lastAnswer: id, takeOut: null, changedAfterMerge: (cp.changedAfterMerge || 0) + 1,
+      lastAnswer: id, takeOut: null, pickup: pick, changedAfterMerge: (cp.changedAfterMerge || 0) + 1,
       // in the window `question` is null: a stand-in is the marker drive reads to write the lost `decided` after a kill (answers.finishDecided)
       ...(inWindow ? { verdict: null, afterAccept: null, question: { id: self, kind: 'accept', offers, where: { station: ASK.station, step: ASK.step } } } : {}),
     },
   });
-  mv(s, { question: null }, decidedEvent(ASK, 'change'));
+  mv(s, { question: null, pickup: null }, decidedEvent(ASK, 'change', { ...pick, ...behindOf(s) }));
   return out;
 }
 
@@ -450,7 +450,7 @@ async function carryAnswer(s, cp, { found, all, mine, reply, batch, newest, offe
       const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
       if (!off.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be taken off: ${off.detail}`, ASK);
     }
-    return cutRevert(s, cp, { answer: c.id, note: parsed.note, others: () => { superseded(); already(); } });
+    return cutRevert(s, cp, { answer: c.id, answeredAt: pickupOf(c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
   }
   const replied = () => {
     reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
@@ -465,9 +465,9 @@ async function carryAnswer(s, cp, { found, all, mine, reply, batch, newest, offe
     const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
     // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
     // count and any take-out record all come from it, and the trip back rewrites the item from it
-    return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, offers, inWindow });
+    return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse, offers, inWindow, pick: pickupOf(c) });
   }
-  return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id, newest });
+  return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id, newest, pick: pickupOf(c) });
 }
 
 // A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a

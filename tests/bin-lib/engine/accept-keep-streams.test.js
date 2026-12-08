@@ -36,7 +36,8 @@ test('AC1.1: an item that ends at Accept keeps its Build streams byte for byte',
 });
 
 test('AC7.1: the events of an end at Accept are the same with and without a copy', async (t) => {
-  const bare = (w) => w.events().map(({ key, at, ...rest }) => rest);
+  // the pickup fields name the answering comment (decided-pickup.test.js pins them); this test compares the arms' other fields
+  const bare = (w) => w.events().map(({ key, at, answer: _answer, answeredAt: _answeredAt, ...rest }) => rest);
   const ended = async (stub) => {
     const { w } = await asked(t);
     if (stub) t.mock.method(workspace, 'keepBuildStreams', () => ({ copied: 0, keptDir: null }));

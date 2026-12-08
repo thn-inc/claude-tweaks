@@ -8,10 +8,11 @@ const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { HOLDS, offersFor, questionText } = require(path.join(LIB, 'engine', 'holds'));
+const { HOLDS, offersFor, questionText, ruleFor, RAN_RULE } = require(path.join(LIB, 'engine', 'holds'));
 const { makeState, hold, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { WORDS } = require(path.join(LIB, 'engine', 'answers'));
 const { world, SLUG } = require('./engine-world');
 
 // The fixed rule texts, written out here so a change to the table is a change to this test.
@@ -97,8 +98,9 @@ test('a reviewer\'s reading made only of references says so instead of an empty 
 test('merge is offered only at the facts step, for the three facts that hold', () => {
   for (const reason of Object.keys(HOLDS)) {
     const fact = ['guarded-file', 'no-merge-grant', 'screen-path'].includes(reason);
-    assert.deepStrictEqual(offersFor(reason, { atFacts: true }), fact ? ['merge', 'change', 'stop'] : ['change', 'stop'], reason);
-    assert.deepStrictEqual(offersFor(reason, { atFacts: false }), ['change', 'stop'], reason);
+    const unmerged = reason === 'no-ci-run' ? ['run-again', 'change', 'stop'] : ['change', 'stop'];
+    assert.deepStrictEqual(offersFor(reason, { atFacts: true }), fact ? ['merge', 'change', 'stop'] : unmerged, reason);
+    assert.deepStrictEqual(offersFor(reason, { atFacts: false }), unmerged, reason);
   }
   assert.throws(() => offersFor('accept', { atFacts: true }), /no row/);
 });
@@ -437,4 +439,45 @@ test('a question found already posted still returns its block', (t) => {
   assert.strictEqual(b.id, a.id);
   assert.ok(b.question && b.question.needsReading === true);
   assert.deepStrictEqual(b.question, a.question);
+});
+
+// ---- #6809: run-again ----
+const RAN = ['run-again', 'change', 'stop'];
+const RAN_LINE = 'The rule for this kind of hold: stop, unless the failures are not the change\'s own; then run again once their cause is gone.';
+
+test('AC1.1 AC1.2 AC1.3: run-again is offered by cause', () => {
+  for (const cause of ['tests-failed', 'ci-red']) assert.deepStrictEqual(offersFor('third-trip-back', { cause }), RAN, cause);
+  assert.deepStrictEqual(offersFor('no-ci-run'), RAN);
+  assert.deepStrictEqual(offersFor('third-trip-back'), ['change', 'stop']);
+  for (const cause of ['finding', 'conflict', 'convention-not-read']) assert.deepStrictEqual(offersFor('third-trip-back', { cause }), ['change', 'stop'], cause);
+});
+
+test('AC3.2: no offer set holds both merge and run-again', () => {
+  for (const reason of Object.keys(HOLDS)) {
+    for (const cause of [null, 'tests-failed', 'ci-red', 'finding', 'conflict', 'convention-not-read']) {
+      for (const atFacts of [false, true]) {
+        const offers = offersFor(reason, { atFacts, cause });
+        assert.ok(!(offers.includes('merge') && offers.includes('run-again')), `${reason} ${cause} ${atFacts}`);
+      }
+    }
+  }
+});
+
+test('AC4.1 AC4.2 AC4.3: the run-again line names the step it runs again, before change, under the run rule', () => {
+  const at = (station, cause) => questionText(input('third-trip-back', { station, cause, offers: offersFor('third-trip-back', { cause }) })).split('\n');
+  const test_ = at('test', 'tests-failed');
+  const i = test_.findIndex((l) => l.startsWith('  /answer run-again'));
+  assert.ok(i >= 0 && test_[i].endsWith(WORDS['run-again'].test), test_.join('\n'));
+  assert.ok(i < test_.findIndex((l) => l.startsWith('  /answer change')));
+  assert.ok(test_.includes(RAN_LINE));
+  const ci = at('merge', 'ci-red');
+  assert.ok(ci.find((l) => l.startsWith('  /answer run-again')).endsWith(WORDS['run-again'].ci));
+  const finding = at('review', 'finding');
+  assert.ok(!finding.some((l) => l.includes('/answer run-again')));
+  assert.ok(finding.includes('The rule for this kind of hold: stop.'));
+  assert.strictEqual(ruleFor('third-trip-back', 'finding'), 'stop.');
+  assert.strictEqual(ruleFor('no-ci-run'), 'stop.');
+  assert.strictEqual(ruleFor('third-trip-back', 'ci-red'), RAN_RULE);
+  assert.ok(!RAN_RULE.includes('@'));
+  assert.strictEqual(RAN_LINE, `The rule for this kind of hold: ${RAN_RULE}`);
 });
