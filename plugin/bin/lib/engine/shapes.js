@@ -269,7 +269,9 @@ const MARK_REASONS = Object.freeze([
   'review-note', 'sensitive', 'not-read', 'guarded-file', 'guarded-not-recorded', 'screen-path', 'screen-not-recorded',
   'changed-after-merge', 'history-unread', 'deputy-answered', 'not-the-acceptance',
 ]);
-const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over']);
+const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit']);
+// Who a `decided` event is by: the maintainer, or the stand-in "Clean accepts" (#6813). Add-only.
+const DECIDED_BY = Object.freeze(['maintainer', 'clean-accepts']);
 const QUESTION_REQUIRED = Object.freeze([
   'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
 ]);
@@ -284,7 +286,7 @@ const EVENT_VOCABULARY = Object.freeze({
   waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
-  decided: { setting: SETTING_NAMES },
+  decided: { setting: SETTING_NAMES, by: DECIDED_BY },
 });
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
@@ -309,6 +311,7 @@ const FIELD_TYPES = Object.freeze({
     setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
     version: ['string'], knows: ['array'], question: ['object'],
     openUntil: ['string'], openTo: ['array'],
+    rule: ['integer'], count: ['integer'], comment: ['integer'], notice: ['object'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -994,7 +997,7 @@ module.exports = {
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
-  MARK_REASONS, STAND_IN_REASONS, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
+  MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

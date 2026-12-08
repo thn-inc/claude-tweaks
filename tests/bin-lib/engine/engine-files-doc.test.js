@@ -84,6 +84,7 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting causes:'), [...S.WAIT_CAUSES], 'waiting causes');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting agent:'), [...S.WAIT_AGENT], 'waiting agent');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Decided by:'), [...S.DECIDED_BY], 'decided by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
@@ -210,6 +211,7 @@ test('the pin goes red when a kind or field drifts', () => {
     'the null-repo rule removed': text.replace('A null `repo` with an `item` fails.', ''),
     'a mark reason dropped': text.replace(', `not-the-acceptance`\n', '\n'),
     'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
+    'a decided-by value removed': text.replace('Decided by: `maintainer`, `clean-accepts`', 'Decided by: `maintainer`'),
     'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
     'the noteMax counting sentence removed': text.replace('counted in UTF-16 code units', 'counted in characters'),
     'the add-only sentence removed': text.replace('are add-only: a new code is a contract change that needs a release note.', 'may change freely.'),

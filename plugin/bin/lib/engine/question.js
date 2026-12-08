@@ -22,6 +22,9 @@ const STAND_IN_TEXT = Object.freeze({
   'needs-reading': 'it needs reading',
   off: 'the stand-in "Clean accepts" is off in {repoName}',
   'not-handed-over': 'no stand-in answers this kind of question',
+  error: 'the engine could not read the settings, so "Clean accepts" did not answer',
+  'older-rule': 'you handed over rule {handed} of "Clean accepts"; this engine runs rule {runs}',
+  'over-limit': '"Clean accepts" used its {limit} answers for today on this machine',
 });
 
 const INPUTS = Object.freeze(['accepting', 'heldReasons', 'notes', 'readings', 'guardedTouched', 'screenTouched',
@@ -84,7 +87,7 @@ function markText(mark, { guardedAllowed = false, screenAllowed = false } = {}) 
   return [CLEAR_TEXT.notes, guardedAllowed || screenAllowed ? CLEAR_TEXT.allowedPaths : CLEAR_TEXT.paths, CLEAR_TEXT.sensitive].join(' · ');
 }
 
-const standInLine = (code, { repoName }) => STAND_IN_TEXT[code].replace('{repoName}', repoName);
+const standInLine = (code, values) => STAND_IN_TEXT[code].replace(/\{(repoName|handed|runs|limit)\}/g, (m, k) => (values[k] === undefined ? m : String(values[k])));
 
 // `WORDS` is read when the rows are built: answers.js may come to require this module, and a top-level require would cycle.
 function answerRows(offers, effectOf) {

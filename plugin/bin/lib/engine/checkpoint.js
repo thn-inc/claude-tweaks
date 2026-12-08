@@ -17,7 +17,8 @@
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
-// afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread);
+// afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
+// standIn (null, {by, answer: true, rule, day, count, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
 // and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
@@ -30,7 +31,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -44,6 +45,11 @@ const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged',
 // The window an accept verdict opened: {until, offers}.
 const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
   && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
+// The stand-in's decision (#6813): a yes carries the rule, the day and the day's count; a no carries why no stand-in answered.
+const isInt = (v) => Number.isInteger(v);
+const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && (v.comment === undefined || isInt(v.comment)) && (v.answer === true
+  ? isInt(v.rule) && isStr(v.day) && isInt(v.count)
+  : v.answer === false && STAND_IN_REASONS.includes(v.why) && ['handed', 'runs', 'limit'].every((k) => v[k] === undefined || isInt(v[k])));
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -84,6 +90,7 @@ const ADDITIVE = Object.freeze({
   baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
   changedAfterMerge: [isCount, 'a non-negative integer'],
   afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
+  standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, comment?} with integer rule and count, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons and integer handed, runs and limit'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
