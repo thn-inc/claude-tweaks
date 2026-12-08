@@ -2919,6 +2919,20 @@ test('AC12.1: the loop runs upkeep once per cycle for each repository mayTake al
   assert.strictEqual(w.upkeepCalls[0].dir, w.dir);
 });
 
+test('one pass with the real upkeep reads the settings issue\'s comments once per repository, and applies what it read', async (t) => {
+  const w = upkeepWorld(t);
+  w.issues.set(50, W.goodIssue({ number: 50, title: 'Engine settings', body: 'text', labels: ['engine-settings'] }));
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 50, id: 1, login: 'boss', type: 'User', body: '/set priority-first on' });
+  const commentReads = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a) === `repos/${W.SLUG}/issues/50/comments`) && !x.args.includes('--method')).length;
+  const reads = [];
+  await linePasses(w, 2, () => reads.push(commentReads()));
+  reads.push(commentReads());
+  assert.deepStrictEqual(reads, [1, 2], 'one read of the comments in each pass, not two');
+  assert.deepStrictEqual(linesOf(w).map((e) => e.orderBy), ['priority'], 'the switch read from them is applied');
+  assert.ok(w.events().some((e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'priority-first'), 'the upkeep judged the same comments and published the line');
+});
+
 test('AC12.1: a repository mayTake refuses gets no upkeep, and engine once makes none', async (t) => {
   const refused = upkeepWorld(t, { granted: false });
   refused.permissions['engine-bot'] = 'admin';
@@ -3224,6 +3238,22 @@ test('AC5.1-AC5.4: set aside follows the counted state of set-aside', (t) => {
   assert.deepStrictEqual(facts.setAside[0].counted, [{ label: 'auto:build', on: true, at: at('08:00'), by: 'maintainer' }, { label: 'set-aside', on: true, at: at('09:00'), by: 'maintainer' }]);
 });
 
+test('an admin\'s set-aside that an admin took off again puts the item back in line, not in setAside', (t) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(1, SHAPED), iss(2, [...SHAPED, 'set-aside'])] },
+    history: { [A]: {
+      1: [row('auto:build', '08:00'), row('set-aside', '09:00'), row('set-aside', '10:00', { event: 'unlabeled' })],
+      2: [row('auto:build', '08:00'), row('set-aside', '09:00')],
+    } },
+    permissions: { maintainer: 'admin' },
+  });
+  const { facts } = loop.listCandidates({ github, dir }).lines.get(A);
+  assert.deepStrictEqual([numbersOf(facts.candidates), numbersOf(facts.setAside)], [[1], [2]], 'the admin\'s own removal undoes it');
+});
+
 test('AC6.1-AC6.2: an issue in a failed grant-history batch, or whose set-aside labeler cannot be read, is no candidate, in no list, and unread', (t) => {
   const A = ORDER_A;
   const dir = engineDir(t, [A]);
@@ -3273,7 +3303,7 @@ test('AC10.4a: an issue carrying bot:in-progress reaches setAside with taken whe
 });
 
 // the paging fake of the fetch-limit test: a hundred a page, totalCount as given, every issue small, granted and ready
-function pagedGithub(count) {
+function pagedGithub(count, totalCount = count) {
   const all = Array.from({ length: count }, (_, i) => iss(i + 1, SHAPED));
   const f = fakeGithub({ cards: { [ORDER_A]: CARD }, issues: { [ORDER_A]: all } });
   const base = f.github.api;
@@ -3284,7 +3314,7 @@ function pagedGithub(count) {
     const from = cursor ? Number(cursor.slice('endCursor='.length)) : 0;
     const nodes = all.slice(from, from + 100).map((i) => ({ number: i.number, title: 't', labels: { nodes: i.labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
     const more = from + 100 < count;
-    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: count, pageInfo: { hasNextPage: more, endCursor: String(from + 100) }, nodes } } } }), failure: null, status: null };
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount, pageInfo: { hasNextPage: more, endCursor: String(from + 100) }, nodes } } } }), failure: null, status: null };
   };
   return f;
 }
@@ -3297,6 +3327,9 @@ test('AC13.1-AC13.3a: 1,001 ready issues read 1,000, the candidates come from th
   assert.strictEqual(over.capped, true);
   const under = loop.listCandidates({ github: pagedGithub(1000).github, dir }).lines.get(ORDER_A).facts;
   assert.deepStrictEqual([under.candidates.length, under.capped], [1000, false]);
+  // an issue that closed after the first page: the first page's totalCount still says 1,001, the last page says no more
+  const closed = loop.listCandidates({ github: pagedGithub(1000, 1001).github, dir }).lines.get(ORDER_A).facts;
+  assert.deepStrictEqual([closed.candidates.length, closed.capped], [1000, false], 'capped follows the last page, not the first page\'s total');
 });
 
 test('AC16.2: sixty small single ready issues make exactly 2 read the grant history calls, six labels or two', (t) => {
@@ -3564,16 +3597,29 @@ test('AC9.1: a card that is off writes one line event with the note, empty lists
   await linePasses(w, 1);
   assert.strictEqual(linesOf(w).length, 2, 'a changed note is one more');
   assert.match(linesOf(w)[1].note, /project card/);
+  w.files.delete(CARD_PATH);
+  await linePasses(w, 2);
+  const missing = linesOf(w);
+  assert.strictEqual(missing.length, 3, 'a missing card is one more, and no second while it stays');
+  assert.deepStrictEqual([missing[2].note, missing[2].line, missing[2].waiting, missing[2].setAside, missing[2].larger], [`${W.SLUG}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here`, [], [], [], 0]);
 });
 
 // the world's list of ready issues, made to fail or to report more issues than it returns
-function tweakList(w, { fail = () => false, total = () => 0 } = {}) {
+function tweakList(w, { fail = () => false, more = () => false } = {}) {
   const exec = w.exec;
   w.exec = (file, args, o) => {
     const isList = file === 'gh' && args.some((a) => typeof a === 'string' && a.includes('labels:["ready"]'));
     if (isList && fail()) return { code: 1, signal: null, stdout: '', stderr: 'gh: boom', error: 'exited with 1' };
     const r = exec(file, args, o);
-    if (isList && total()) { const j = JSON.parse(r.stdout); j.data.repository.issues.totalCount += total(); return { ...r, stdout: JSON.stringify(j) }; }
+    if (isList && more() && !args.some((a) => String(a).startsWith('endCursor='))) { // a full window of 1,000 whose last page says there is another
+      const j = JSON.parse(r.stdout);
+      const list = j.data.repository.issues;
+      for (let i = list.nodes.length; i < 1000; i++) list.nodes.push({ number: 10000 + i, title: 'pad', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 } });
+      list.pageInfo = { hasNextPage: true, endCursor: 'more' };
+      return { ...r, stdout: JSON.stringify(j) };
+    }
+
+    return r;
     return r;
   };
   w.github = w.makeGithub();
@@ -3607,7 +3653,7 @@ test('AC13.2, AC13.3: the cap line is printed once and again only after a pass w
   const w = loopWorld(t);
   const capped = [true, true, false, true];
   let n0 = 0;
-  tweakList(w, { total: () => (capped[n0] ? 1 : 0) });
+  tweakList(w, { more: () => capped[n0] });
   const c = await linePasses(w, 4, (n) => { n0 = n; });
   const said = `${W.SLUG}: more than 1000 ready issues; the oldest were not read this pass\n`;
   assert.strictEqual(c.out.filter((l) => l === said).length, 2, textOf(c.out));

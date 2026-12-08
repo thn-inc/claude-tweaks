@@ -165,7 +165,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   if (!verdict.ok) return { note: `${repo}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here` };
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
-  const { total, issues: listed } = issues.listOpenIssues(github, repo, { labels: [LABELS.READY], limit: FETCH_LIMIT });
+  const { more, issues: listed } = issues.listOpenIssues(github, repo, { labels: [LABELS.READY], limit: FETCH_LIMIT });
   const single = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0);
   const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l))).length;
   const claimed = (i) => i.labels.includes(claim.IN_PROGRESS_LABEL);
@@ -177,7 +177,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const items = [];
   const unread = [];
   const quiet = [];
-  const facts = { candidates: [], waiting: [], setAside: [], larger, capped: total > listed.length, unread };
+  const facts = { candidates: [], waiting: [], setAside: [], larger, capped: more, unread };
   for (const i of asked) {
     const s = states.get(i.number);
     if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); if (held(i)) quiet.push(i.number); continue; }
@@ -280,6 +280,7 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
 function listPass({ github, dir, tokenGate, may = () => true }) {
   const permissions = new Map(); // one cache per pass: a login's permission in a repository is read once
   const settingsNumbers = new Map();
+  const settingsReads = new Map(); // repo -> readSettings' result, for the upkeep: the comments are read and judged once a pass
   let listed = null;
   try { listed = paths.readRepositories(dir); } catch { /* listCandidates' note */ }
   const skip = listed ? tokenGate.pass(listed) : new Set();
@@ -294,6 +295,7 @@ function listPass({ github, dir, tokenGate, may = () => true }) {
       if (!(err instanceof claim.GithubError)) throw err; // a NoCredentialError is the token gate's
     }
     const s = settings.readSettings(github, repo, { numbers: settingsNumbers.get(repo) });
+    settingsReads.set(repo, s);
     return s.ok && s.values['priority-first'] === true;
   };
   // one read of the checkpoints per pass, found by their item key
@@ -305,6 +307,7 @@ function listPass({ github, dir, tokenGate, may = () => true }) {
     if (listed) throw err;
     list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]), unread: new Map(), lines: new Map(), settingsNumbers: new Map() };
   }
+  list.settingsReads = settingsReads;
   return { skip, list };
 }
 
@@ -689,7 +692,7 @@ async function runLoop(args, deps, engine) {
         };
         const failed = (write, detail) => say('failure', `${repo}: the Engine settings upkeep stopped at "${write}": ${collapse(detail, 200)}`);
         try {
-          const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say, numbers: list.settingsNumbers.get(repo) });
+          const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say, numbers: list.settingsNumbers.get(repo), read: list.settingsReads && list.settingsReads.get(repo) });
           if (r && r.failure) failed(r.failure.write, r.failure.detail);
           else { // a condition or failure that is gone is news again when it comes back
             settingsNoted.delete(`${repo}:failure`);

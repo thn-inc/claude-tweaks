@@ -736,6 +736,12 @@ test('AC5.3a: an admin\'s set-aside that a non-admin took off still refuses', ()
   assert.deepStrictEqual(printed, ['#7  set-aside was taken off by drive-by, who has no admin rights: not counted']);
 });
 
+test('an admin\'s set-aside that an admin took off again admits the item', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z'), asideEvent(21, 'unlabeled', 'build-admin', '2026-12-05T09:00:00Z')] });
+  assert.strictEqual(run(w).ok, true);
+  assert.deepStrictEqual(eventLines(w), [], 'no refused event');
+});
+
 test('AC7.4: a set-aside labeler whose permission cannot be read throws GithubError, writes no event and claims nothing', () => {
   const w = world({ events: [asideEvent(20, 'labeled', 'ghost', '2026-12-04T09:00:00Z')], permissions: { 'build-admin': 'admin', ghost: 'down' } });
   assert.throws(() => run(w), (err) => err instanceof GithubError && /set-aside label of acme\/widgets#7/.test(err.message));
