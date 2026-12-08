@@ -83,11 +83,11 @@ function driverAdmitted(flat, singles) {
   });
 }
 
+const isSettingsIssue = (i) => i.labels.includes(LABELS.ENGINE_SETTINGS);
+
 // The policy text on main, one list call, and the open single issues: the one reader both checkRepository and compareAdmissions
 // use. `isHeld(i)` says the engine holds a checkpoint for the issue (so a bot:in-progress label there is its own, not a
 // session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
-const isSettingsIssue = (i) => i.labels.includes(LABELS.ENGINE_SETTINGS);
-
 function readSingles({ github, slug, dir }) {
   if (typeof dir !== 'string' || dir === '') throw new TypeError('readSingles: dir is required'); // readItems would read nothing and hide every held issue
   const policyFile = github.fileAtMain(slug, POLICY_PATH);
