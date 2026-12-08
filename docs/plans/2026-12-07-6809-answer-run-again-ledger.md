@@ -18,3 +18,4 @@
 | 14 | build | Task 5 review minor: the AC17.2 test discarded go(w)'s result | fixed | Fixed in e3d948db99: the test captures the result and asserts it is neither faulted nor held |
 | 15 | build | Build deviation — the spec's downgrade claim is wrong: apply or decline at the Review Console (staged/build-deviation-1.md) | open | — |
 | 16 | build/skill | engine-crash-and-signal-tests: a decided event written in the same move as the patch that clears held must read that patch (behindOf(s, patch)), since the on-disk checkpoint still shows the hold — an enrichment worth documenting beside the move rule | observation | Skill observation for /wrap-up's Skills curation |
+| 17 | review/hindsight | Hindsight (approach): the re-plan kept the KNOWS entry out of scope after #6807 merged; no step re-resolves "the part built second" duties against merged siblings | deferred | staged/reflect-1.md (Destination: record) — the KNOWS entry itself was fixed in review (f5cf3b0) |
