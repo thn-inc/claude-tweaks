@@ -38,9 +38,9 @@ The REPL-mode file has `"1"` and adds a second PreToolUse hook, `printenv > <scr
 | subagent-interactive | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
 | repl-mode | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
 | identical-calls | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| short-process-build | 2026-12-08 (re-run with finished-children CPU) | 2.1.339 (Claude Code); no session ran | macOS (Darwin 27.2.0) | pass |
+| short-process-build | 2026-12-08 | 2.1.339 (Claude Code); no session ran | macOS (Darwin 27.2.0) | pass |
 | bang-command | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
-| linux | 2026-12-08 (re-run with finished-children CPU) | 2.1.339 (Claude Code); no session ran | Linux (`node:20` under Docker on macOS) | pass |
+| linux | 2026-12-08 | 2.1.339 (Claude Code); no session ran | Linux (`node:20` under Docker on macOS) | pass |
 | room-rule | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | macOS (Darwin 27.2.0) | pending — sampling until 2026-12-09 04:32 UTC |
 
 ## subagent-interactive
@@ -121,7 +121,7 @@ Method that passed: each PreToolUse spawns a detached claimer that polls every 5
 
 ## short-process-build
 
-Pass, on the re-run with finished-children CPU (2026-12-08, `claude --version` `2.1.339 (Claude Code)`).
+Pass, on the re-run with finished-children CPU (2026-12-08). `claude --version` on the re-run date printed `2.1.339 (Claude Code)`; the sampling runs started no Claude Code session.
 
 - default build (`node tools/lane-probes/cpu-sampling.js`, folder `<worktree>`): missed 3.4% — pass
 - real build (`node tools/lane-probes/cpu-sampling.js --command "npm test"`, folder `<worktree>`): missed 1.3% — pass
@@ -138,15 +138,22 @@ sampled 8.0 core-s · operating system 144.5 core-s · missed 94.4% · verdict: 
 sampled 296.9 core-s · operating system 1607.8 core-s · missed 81.5% · verdict: fail
 ```
 
-The same script on one long busy process came within 3.0%, and on two within 5.9%: the miss was processes that start and end between samples. The `live only` figure on the re-run shows the same miss (96.4%, 83.7%); the verdict is judged on the finished-children figure.
+As a check that the sampler was not broken, the same script on one long busy process came within 3.0%, and on two within 5.9% (`sampled 1.3 core-s · operating system 1.4 core-s · missed 3.0% · verdict: pass`; `sampled 4.7 … 5.0 core-s · missed 5.9%`): the miss was processes that start and end between samples. The `live only` figure on the re-run shows the same miss (96.4%, 83.7%); the verdict is judged on the finished-children figure.
 
 No dispatch worktree on this machine has a pnpm workspace with a `web` package (the `web` packages found are plain `next build` apps in another project's `/flow` worktrees with no workspace root), so the real build is `npm test` in this checkout.
 
-Method that passed, for Watcher (#6857): once a second the sampler lists the run's descendants and, for each, reads its own CPU plus the CPU of its finished, waited-for children, and sums each process's growth (the largest value seen per pid).
+Method that passed, for Watcher (#6857): once a second the sampler lists the descendants of the run's shell alive at that instant (the shell wrapper itself excluded), reads each one's own CPU plus the CPU of its finished, waited-for children (cutime/cstime), and sums them over those processes; the run's figure is the largest such per-second sum. A per-pid maximum would be wrong: a child counted at its own peak is counted again once it ends and is reaped into its parent's finished-children CPU. The per-pid last-seen own CPU feeds only the `live only` figure.
 
 - Reader per platform: Linux `/proc/<pid>/stat` fields 14/15 (utime/stime) and 16/17 (cutime/cstime), in clock ticks from `getconf CLK_TCK` (read once); macOS `ps -axww -o pid=,ppid=,time=,command=` with `LC_ALL=C` for the process list, and `proc_pid_rusage` (flavor `RUSAGE_INFO_V1`) for own and finished-children CPU.
 - How the macOS call is made: one `/usr/bin/osascript -l JavaScript -e <script> <pid> <pid> …` call per reading over all the run's pids, the script using `ObjC.bindFunction` for `proc_pid_rusage` and `mach_timebase_info` (to turn mach ticks into time), pids in parent-before-child order so a child reaped between reads cannot count twice.
-- What one reading costs: measured on this Mac, 20 calls over three pids, median 30.7 ms (29.1–36.4) and in a second batch 32.1 ms (30.0–39.4); one osascript process is started per reading. Linux starts no process per reading.
+- What one reading costs: measured on this Mac (20 calls each; the 3-pid set includes pid 1, which is not readable, so 2 were read), one osascript process started per reading; Linux starts no process per reading:
+
+  ```text
+  3 pids (2 read): 20 calls, median 35.5 ms, range 33.4-51.7 ms
+  200 pids (200 read): 20 calls, median 61.8 ms, range 59.4-76.1 ms
+  3 pids (2 read): 20 calls, median 36.6 ms, range 34.5-46.1 ms
+  ```
+
 - What it still misses: a run's last second (work after the final sample), processes that outlive the shell (never waited for, so never in a parent's children figure), and work inside Docker (the container's processes are not descendants of the shell).
 
 Two small biases in the sampling tools: `room-samples` divides a second's idle time by a fixed 1000 ms, so an interval that drifts past 1 s reads slightly high (it barely moves the `>=` threshold); `cpu-sampling` keys CPU by pid, so a reused pid overwrites an earlier process's figure (negligible at 2000 processes).
