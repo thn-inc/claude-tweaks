@@ -69,18 +69,9 @@ const unreadableError = (slug, number, login) => new GithubError(`the ${BUILD_LA
 // too, so a login is asked once. Throws GithubError when the labeler's permission cannot be read.
 function buildGrant({ github, slug, number, permissions = new Map() }) {
   const events = pulls.issueEvents(github, slug, number);
-  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), lazyEngineMatcher(github, slug));
+  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), pulls.engineMatcher(github, slug));
   if (state.unreadable !== null) throw unreadableError(slug, number, state.unreadable);
   return state;
-}
-
-// pulls.engineMatcher's predicate, read on the first person asked about: an issue with no label change reads no login.
-function lazyEngineMatcher(github, slug) {
-  let matches = null;
-  return (login) => {
-    if (matches === null) matches = pulls.engineMatcher(github, slug);
-    return matches(login);
-  };
 }
 
 function cachedPermission(github, slug, permissions) {
@@ -110,7 +101,7 @@ function grantStates({ github, slug, numbers, labels, permissions = new Map() })
   const [owner, name] = slug.split('/');
   const states = new Map(numbers.map((n) => [n, new Map(labels.map((l) => [l, null]))]));
   const permissionOf = cachedPermission(github, slug, permissions);
-  const isEngine = lazyEngineMatcher(github, slug);
+  const isEngine = pulls.engineMatcher(github, slug);
   for (let i = 0; i < numbers.length; i += HISTORY_BATCH) {
     const batch = numbers.slice(i, i + HISTORY_BATCH);
     const query = `query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ ${batch.map((n) => `i${n}: issue(number:${n}){ ${HISTORY_FIELDS} }`).join(' ')} } }`;

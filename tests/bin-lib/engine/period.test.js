@@ -312,7 +312,7 @@ function hub(spec) {
     throw new Error(`unexpected ${method} ${p}`);
   };
   const github = {
-    host: 'github.com', api, isEngine: (login) => login === 'engine-bot',
+    host: 'github.com', api, isEngine: (login) => login === 'engine-bot', engineMatcher: () => (login) => login === 'engine-bot',
     defaultBranch: () => 'trunk',
     fileAtMain: (slug, file) => { const r = s.repos[slug]; const body = r && r.branches.trunk[file]; return body === undefined ? null : { text: body, sha7: 'abcdef0' }; },
     issue: () => { throw new Error('an issue body was read'); },

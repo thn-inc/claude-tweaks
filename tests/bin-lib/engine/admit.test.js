@@ -46,6 +46,7 @@ function world(opts = {}) {
   w.github = {
     host: 'github.com',
     isEngine: () => false,
+    engineMatcher: () => () => false,
     issue: (slug, n) => {
       w.reads.push(`issue ${slug}#${n}`);
       const i = w.issues.get(n);

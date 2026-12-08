@@ -59,6 +59,7 @@ test('loop candidatesOf takes what isSmallRoute admits once the grant is counted
   ];
   const github = {
     isEngine: () => false,
+    engineMatcher: () => () => false,
     fileAtMain: () => ({ text: card, sha7: 'aaaaaaa' }),
     api: (args, call) => {
       if (/collaborators\/maintainer\/permission$/.test(String(args[0]))) return { stdout: JSON.stringify({ permission: 'admin', role_name: 'admin' }), failure: null, status: null };
