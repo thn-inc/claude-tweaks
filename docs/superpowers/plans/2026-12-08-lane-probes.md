@@ -241,6 +241,51 @@ Runs only once `~/.cache/claude-tweaks-lane-probes/room-samples.jsonl` spans at 
 - [ ] **Step 3: Verify** — `grep -E '^\| room-rule \|' docs/reference/heavy-run-lane-probes.md` shows the shares, no `pending`.
 - [ ] **Step 4: Commit** — `git commit -m "Record room-rule shares from 20 hours of samples (#6853)" docs/reference/heavy-run-lane-probes.md`
 
+### Task 7: Finished-children reading (design amendment, issue comment 7515383014)
+
+**Role:** integration
+**Review risk:** high
+
+**Files:**
+- Modify: `tools/lane-probes/proc-read.js`
+- Modify: `tools/lane-probes/cpu-sampling.js`
+- Modify: `tests/lane-probes/cpu-sampling.test.js`
+- Modify: `docs/plugin-structure.md` (the lane-probes/ entry's proc-read.js and cpu-sampling.js descriptions only)
+
+**Interfaces:**
+- Consumes: `listProcesses`, `descendantsOf`, `parseProcStat` (Task 2); `formatResult` (Task 2).
+- Produces (proc-read): `parseProcStat(text, clkTck) -> { ppid, cpuMs, childCpuMs }|null` (childCpuMs = (cutime + cstime) from fields 16 and 17, post-paren indices 13 and 14, in ms; a stat too short for them gives null); `decodeRusage(text: string) -> Map<pid, { cpuMs, childCpuMs }>` (the helper's output: first line the base64 `mach_timebase_info` struct (numer, denom as uint32 LE), then one line per pid `<pid> <rc> <base64 rusage_info_v1>`; own = u64 at byte 16 + 24, child = u64 at byte 96 + 104 (struct indices 0,1 and 10,11 after the 16-byte uuid), mach units × numer / denom / 1e6 → ms; a row with rc ≠ 0 or a short buffer is left out); `childTotals(pids: number[], { platform?, execFile?, fs? }) -> Map<pid, { cpuMs, childCpuMs }>` (Linux: from `/proc/<pid>/stat`; macOS: ONE `/usr/bin/osascript -l JavaScript` call for all pids per reading, the JXA source binding `proc_pid_rusage` (flavor 1, RUSAGE_INFO_V1, 320-byte buffer) and `mach_timebase_info` with `ObjC.bindFunction`, kept as a constant in proc-read.js (no new file), passed with `-e` when osascript hands argv to `run(argv)` that way, else via a temp file the call removes; an empty pid list makes no call; a failed call gives an empty Map).
+- Produces (cpu-sampling): `formatResult(sampledCoreS, osCoreS, liveOnlyCoreS?) -> string` — with two arguments, unchanged (AC7 tests stand). With the third, the verdict line is judged on `sampledCoreS` (the finished-children figure) and ` · live only <l> core-s (missed <m>%)` is appended, l and m one decimal (`n/a` when the OS figure is 0/null). Per sample, the finished-children figure is the sum over the run's live descendants of the wrapper shell (wrapper excluded, as for the live figure) of `cpuMs + childCpuMs` from `childTotals`; the reported figure is its maximum over the samples. The live-only figure is computed as before.
+
+Spec: "Design Amendment (2026-12-08, issue comment 7515383014)" in the spec copy.
+
+- [ ] **Step 1: Write the failing tests** in `tests/lane-probes/cpu-sampling.test.js`:
+  - `parseProcStat reads finished-children CPU` — `'1234 (my ) proc) S 77 0 0 0 -1 0 0 0 0 0 250 50 100 20'` at clkTck 100 gives `{ ppid: 77, cpuMs: 3000, childCpuMs: 1200 }`.
+  - `decodeRusage converts mach units with the timebase` — a hand-built helper output (timebase numer 125, denom 3; one pid row with user 3e9, system 1e9, child user 6e9, child system 3e9 mach units) gives `cpuMs` 166666.667 → assert to the nearest ms, `childCpuMs` 375000; a row with rc -1 is left out.
+  - `childTotals on linux reads cutime and cstime` — fake fs, two pids.
+  - `childTotals on darwin makes one osascript call for all pids` — fake execFile records calls: exactly one, `/usr/bin/osascript` with `-l JavaScript` and both pids as arguments; returns a canned helper output; the Map holds both pids.
+  - `formatResult judges the finished-children figure and prints live only beside it` — `formatResult(9.0, 10, 0.6)` equals `sampled 9.0 core-s · operating system 10.0 core-s · missed 10.0% · verdict: pass · live only 0.6 core-s (missed 94.0%)`.
+- [ ] **Step 2: Run to see them fail** — `node --test tests/lane-probes/cpu-sampling.test.js`; Expected: FAIL on the new tests.
+- [ ] **Step 3: Implement** the interfaces above; wire `run()` to print the three-argument line.
+- [ ] **Step 4: Live check** — on this Mac, `childTotals([process.pid])` through a one-line node script returns a Map entry with a finite cpuMs (record the call's wall time over 5 calls); record the run in `synthetic-load.jsonl` when it puts load on the machine.
+- [ ] **Step 5: Run to see them pass** — `node --test tests/lane-probes/cpu-sampling.test.js`, then `node tools/run-tests.js tests/lane-probes/judge.test.js tests/lane-probes/cpu-sampling.test.js tests/lane-probes/room-samples.test.js`.
+- [ ] **Step 6: Update the docs/plugin-structure.md entry** for proc-read.js (adds finished-children totals: /proc fields 16-17, macOS proc_pid_rusage via osascript) and cpu-sampling.js (prints the finished-children figure judged and the live-only figure beside it).
+- [ ] **Step 7: Commit** — `git commit -m "Read finished-children CPU in lane-probes — /proc cutime/cstime, proc_pid_rusage via osascript (#6853)"`
+
+### Task 8: Re-run short-process-build and linux with the new reading
+
+**Role:** judgment
+**Review risk:** high
+
+**Files:**
+- Modify: `docs/reference/heavy-run-lane-probes.md`
+
+- [ ] **Step 1: Re-run short-process-build** — `node tools/lane-probes/cpu-sampling.js` (default build) and `node tools/lane-probes/cpu-sampling.js --command "npm test"` in this checkout, each recorded in `synthetic-load.jsonl`. Pass: finished-children figure missed ≤ 20% in both.
+- [ ] **Step 2: Re-run linux** — `docker run --rm -v <worktree>:/repo:ro node:20 node /repo/tools/lane-probes/cpu-sampling.js` and the shell-claim self-test, recorded. Pass: `verdict: pass` and the self-test `yes`.
+- [ ] **Step 3: Update the doc** — new verdicts in the two Results rows; each section keeps its first measurement (94.4%, 81.5%, 97.6%) as the reason the reading changed; the `short-process-build` section states the method that passed for Watcher (#6857): the reader per platform, how the macOS call is made (one osascript call per reading over the run's pids, ObjC.bindFunction of proc_pid_rusage/mach_timebase_info), what one reading costs (measured time per call; one process started per reading), and what the reading still misses (a run's last second, processes that outlive the shell, work inside Docker). A row that still fails keeps its consequence ("goes back to the maintainer" / "switching the lane on is refused on Linux") and the run stops there.
+- [ ] **Step 4: Verify** — the Step 8 checks of Task 5 (7 rows; no `/Users/`; no plugin/ diff).
+- [ ] **Step 5: Commit** — `git commit -m "Record re-run of short-process-build and linux with finished-children CPU (#6853)"`
+
 ## Spec coverage map
 
 | Clause | Where |
