@@ -350,7 +350,6 @@ test('a missing or unparseable run.at is stored as now', () => {
   }
 });
 
-const { spawn } = require('child_process');
 const TABLE_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/table.js');
 const TEST = '. · npm test';
 const declared = (over = {}) => ({ source: 'declared', workers: 6, wallMs: 30000, cpuMs: 90000, exitCode: 0, takesLaneItself: true, ...over });
@@ -433,7 +432,7 @@ test("AC16.1: a second writer attempted between the first writer's read and its 
 });
 
 const child = (args, script) => new Promise((resolve, reject) => {
-  const c = spawn(process.execPath, ['-e', script, ...args], { windowsHide: true, timeout: 60000, killSignal: 'SIGKILL' });
+  const c = cp.spawn(process.execPath, ['-e', script, ...args], { windowsHide: true, timeout: 60000, killSignal: 'SIGKILL' });
   let out = '';
   let err = '';
   c.stdout.on('data', (b) => { out += b; });

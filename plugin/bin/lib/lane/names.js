@@ -100,7 +100,7 @@ const numbered = (w) => (w === FILES ? w : w.replace(DIGITS_RE, NUMBER));
 
 function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathImpl = path } = {}) {
   let start = cwd;
-  try { start = fs.realpathSync(cwd); } catch { start = cwd; }
+  try { start = fs.realpathSync(cwd); } catch { /* keep cwd */ }
   const segments = [];
   let whole = false;
   forEachShellSegment(callText, start, (t, effCwd, quoting, again) => {

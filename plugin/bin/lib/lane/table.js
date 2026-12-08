@@ -125,7 +125,6 @@ function updateTable(home, key, { now = Date.now(), waitMs, read = fs.readFileSy
 }
 
 function nominate(home, key, repository, names, { now = Date.now(), waitMs, read } = {}) {
-  checkNow(now);
   return updateTable(home, key, { now, waitMs, read }, (table) => {
     const added = {};
     for (const name of names) {

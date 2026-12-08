@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const cp = require('child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { gitRepo, linkedWorktreeOf, fixtureGit } = require('../../helpers/git-fixtures');
 const P = require('../../../plugin/bin/lib/lane/paths');
 const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
 
@@ -89,9 +91,6 @@ test('withLaneLock refuses a second holder while the first holds it', () => {
     assert.throws(() => withLaneLock(home, () => 1, { waitMs: 0 }), { code: 'LOCK_TIMEOUT' });
   });
 });
-
-const cp = require('child_process');
-const { gitRepo, linkedWorktreeOf, fixtureGit } = require('../../helpers/git-fixtures');
 
 // Ground truth runs hermetic (git-ground-truth-test-env rule 2), with the discovery variables removed.
 const HERMETIC = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
