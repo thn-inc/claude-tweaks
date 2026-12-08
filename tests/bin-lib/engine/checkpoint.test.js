@@ -471,3 +471,20 @@ test('readAll lists the readable checkpoints in folder order, skips hidden and e
   assert.deepStrictEqual(cp.readAll(dir, { accept: (c) => c.item === 'acme/b#1' }).map((c) => c.item), ['acme/b#1']);
   assert.deepStrictEqual(cp.readAll(path.join(dir, 'none')), []);
 });
+
+test('deputyCall and deputyAnswered validate, including step refused and posted true; wrong types and steps fail; question id null only beside step decided', () => {
+  const call = { ask: 2, hold: 'no-ci-run', step: 'passed', standIn: null, tally: 't', points: 1, reading: 'r', failing: ['a'] };
+  const round = (extra) => { const { i } = item(); cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW); return cp.readCheckpoint(i); };
+  assert.deepStrictEqual(round({ deputyCall: call }).deputyCall, call);
+  for (const step of ['calling', 'failed', 'decided', 'commented', 'refused']) round({ deputyCall: { ...call, step } });
+  round({ deputyCall: { ...call, step: 'refused', standIn: 'not-sure', answer: 'run-again', posted: true } });
+  round({ deputyCall: null, deputyAnswered: null });
+  assert.deepStrictEqual(round({ deputyAnswered: { ask: 2, hold: 'no-ci-run', decision: 'change' } }).deputyAnswered, { ask: 2, hold: 'no-ci-run', decision: 'change' });
+  for (const bad of [{ ...call, step: 'later' }, { ...call, ask: 0 }, { ...call, hold: 'nope' }, { ...call, standIn: 'sleepy' }, { ...call, failing: ['a', 'b', 'c', 'd'] }, { ...call, posted: false }, { ...call, answer: 'merge' }, 'x']) refuses('deputyCall', bad);
+  for (const bad of [{ ask: 2, hold: 'no-ci-run', decision: 'merge' }, { ask: 0, hold: 'no-ci-run', decision: 'change' }, { ask: 2, hold: 'x', decision: 'change' }]) refuses('deputyAnswered', bad);
+  const q = { id: null, kind: 'no-ci-run', offers: ['run-again'] };
+  round({ question: q, deputyCall: { ...call, step: 'decided' } });
+  assert.throws(() => cp.writeCheckpoint(item().i, cp.bump(EXAMPLE, { question: q }), NOW), /question.id may be null/);
+  assert.throws(() => cp.writeCheckpoint(item().i, cp.bump(EXAMPLE, { question: q, deputyCall: { ...call, step: 'commented' } }), NOW), /question.id/);
+  assert.throws(() => cp.writeCheckpoint(item().i, cp.bump(EXAMPLE, { question: { ...q, id: 0 }, deputyCall: { ...call, step: 'decided' } }), NOW), /question must be/);
+});

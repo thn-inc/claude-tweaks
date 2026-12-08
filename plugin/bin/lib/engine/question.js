@@ -25,6 +25,7 @@ const STAND_IN_TEXT = Object.freeze({
   error: 'the engine could not read the settings, so "Clean accepts" did not answer',
   'older-rule': 'you handed over rule {handed} of "Clean accepts"; this engine runs rule {runs}',
   'over-limit': '"Clean accepts" used its {limit} answers for today on this machine',
+  'not-sure': 'the stand-in was not sure',
 });
 
 const INPUTS = Object.freeze(['accepting', 'heldReasons', 'notes', 'readings', 'guardedTouched', 'screenTouched',

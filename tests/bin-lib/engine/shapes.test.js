@@ -979,7 +979,7 @@ test('AC12.2: a missing QUESTION_REQUIRED field is rejected', () => {
 });
 
 test('AC12.3: standIn outside STAND_IN_REASONS is rejected', () => {
-  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit']);
+  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
   for (const v of Q.STAND_IN_REASONS) {
     const e = withQuestion((q) => { q.standIn = v; });
     assert.strictEqual(Q.validateEvent(e).ok, true, v);
@@ -1179,4 +1179,37 @@ test('AC15.2: the example file gains exactly a line event and a refused event wi
 test('LINE_PRIORITIES equals PRIORITIES of the record vocabulary (shapes.js imports nothing, so the copy is pinned here)', () => {
   const { PRIORITIES } = require(path.join(LIB, 'issues', 'record-vocabulary'));
   assert.deepStrictEqual([...LINE_PRIORITIES], PRIORITIES);
+});
+
+const DEPUTY_BASE = {
+  v: 2, key: 'k1', at: '2026-12-09T11:41:30.000Z', repo: 'thn-inc/claude-tweaks', item: 7002, order: null, account: 'a1',
+  kind: 'decided', decision: 'run-again', by: 'deputy', text: 'the deputy answered',
+};
+const DEPUTY_OBJ = { rule: 1, outcome: 'passed', cause: 'answered', reading: 'looks fine', points: 1.5, failing: ['a', 'b'] };
+
+test('AC18.1: validateEvent refuses a decided event whose by is outside maintainer, clean-accepts, deputy', () => {
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, by: 'x' }).ok, false);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, by: 'deputy' }).ok, true);
+});
+
+test('the deputy event fields validate and wrong types fail', () => {
+  const good = { hold: 'no-ci-run', note: 'n', why: 'w', quoted: 3, points: 2.5, failing: ['a'], deputy: DEPUTY_OBJ };
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, ...good }).ok, true);
+  const bad = { hold: 5, note: 5, why: 5, quoted: 'x', points: 'x', failing: 'x', deputy: 'x' };
+  for (const [k, v] of Object.entries(bad)) assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, [k]: v }).ok, false, k);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, failing: ['a', 'b', 'c', 'd'] }).ok, false);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, hold: 'nope' }).ok, false);
+  const withDeputy = (d) => Q.validateEvent({ ...DEPUTY_BASE, deputy: { ...DEPUTY_OBJ, ...d } }).ok;
+  assert.strictEqual(withDeputy({ outcome: 'maybe' }), false);
+  assert.strictEqual(withDeputy({ points: null }), false);
+  assert.strictEqual(withDeputy({ outcome: 'not-called', points: null, reading: null }), true);
+  assert.strictEqual(withDeputy({ outcome: 'not-called', points: 1 }), false);
+  assert.strictEqual(withDeputy({ outcome: 'failed', points: 0, reading: null }), true);
+  assert.strictEqual(withDeputy({ rule: 0 }), false);
+  assert.strictEqual(withDeputy({ failing: ['a', 'b', 'c', 'd'] }), false);
+});
+
+test('AC19.4: STAND_IN_REASONS includes not-sure', () => {
+  assert.ok(Q.STAND_IN_REASONS.includes('not-sure'));
+  assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused']);
 });

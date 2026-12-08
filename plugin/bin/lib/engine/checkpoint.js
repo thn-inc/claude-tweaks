@@ -54,6 +54,14 @@ const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atL
     && optional(atLeast(1), v.handed) && optional(atLeast(1), v.runs) && optional(atLeast(0), v.limit)
     && (v.limit === undefined || v.why === 'over-limit')
     && ((v.handed === undefined && v.runs === undefined) || v.why === 'older-rule'));
+const STEPS_DEPUTY = ['calling', 'passed', 'failed', 'decided', 'commented', 'refused'];
+const isHeld = (v) => HELD_REASONS.includes(v);
+const isDeputyCall = (v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && STEPS_DEPUTY.includes(v.step)
+  && (v.standIn === null || STAND_IN_REASONS.includes(v.standIn))
+  && optional(isStr, v.cause) && optional((a) => a === 'run-again' || a === 'change', v.answer) && optional(isStr, v.note) && optional(isStr, v.why)
+  && optional((q) => Array.isArray(q) && q.every(isStr), v.quotes) && optional((p) => typeof p === 'number' && Number.isFinite(p), v.points)
+  && optional(orNull(isStr), v.reading) && optional(isStr, v.tally) && optional((f) => Array.isArray(f) && f.length <= 3 && f.every(isStr), v.failing)
+  && optional(isStr, v.text) && optional((p) => p === true, v.posted);
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -75,7 +83,7 @@ const ADDITIVE = Object.freeze({
     && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)),
   'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
   ciOnMain: [orNull(isStr), 'a string or null'],
-  question: [orNull((v) => isObject(v) && Number.isInteger(v.id) && v.id >= 1 && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
+  question: [orNull((v) => isObject(v) && (v.id === null || (Number.isInteger(v.id) && v.id >= 1)) && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
     && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from run-again, merge, change, stop, accept, take-out and a where of {station, step}'],
   lastAnswer: [orNull((v) => Number.isInteger(v) && v >= 1), 'an integer of 1 or more or null'],
   mergeCommit: [orNull(isStr), 'a string or null'],
@@ -95,6 +103,8 @@ const ADDITIVE = Object.freeze({
   changedAfterMerge: [isCount, 'a non-negative integer'],
   afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
   standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, markText?, comment?} with rule, count and comment of 1 or more and markText a string, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
+  deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings and posted true'],
+  deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
@@ -103,6 +113,10 @@ function checkpointErrors(checkpoint) {
   if (!isObject(checkpoint)) return errors;
   for (const [key, [check, what]] of Object.entries(ADDITIVE)) {
     if (key in checkpoint && !check(checkpoint[key])) errors.push(`${key} must be ${what}`);
+  }
+  // A `question` with a null id is the deputy's, asked before its comment has an id: only beside a decided call.
+  if (isObject(checkpoint.question) && checkpoint.question.id === null && !(isObject(checkpoint.deputyCall) && checkpoint.deputyCall.step === 'decided')) {
+    errors.push('question.id may be null only while deputyCall.step is decided');
   }
   if (isObject(checkpoint.restarts)) {
     for (const [k, v] of Object.entries(checkpoint.restarts)) {
