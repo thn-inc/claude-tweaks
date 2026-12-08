@@ -40,7 +40,7 @@ function readMode(home) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ModeUnreadableError('not a JSON object');
   if (v.v !== 1) throw new ModeUnreadableError(`v is ${JSON.stringify(v.v)}, not 1`);
   if (!MODES.includes(v.mode)) throw new ModeUnreadableError(`unknown mode ${JSON.stringify(v.mode)}`);
-  if (typeof v.since !== 'string' || Number.isNaN(Date.parse(v.since))) throw new ModeUnreadableError(`since ${JSON.stringify(v.since)} is not a date`);
+  if (typeof v.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(v.since) || Number.isNaN(Date.parse(v.since))) throw new ModeUnreadableError(`since ${JSON.stringify(v.since)} is not a date`);
   return { mode: v.mode, since: v.since, setBy: v.setBy === undefined ? null : v.setBy };
 }
 

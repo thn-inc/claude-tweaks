@@ -96,6 +96,7 @@ test('AC20.2: listSessionsWith names a session whose working folder cannot be re
     '  102 Mon Dec  7 08:00:00 2026 /Users/x/.local/bin/claude --resume',
     '  103 Mon Dec  7 07:00:00 2026 claude',
     '  104 Mon Dec  7 06:00:00 2026 claude --chrome-native-host',
+    '  107 Mon Dec  7 06:30:00 2026 claude --chrome-native-host=chrome-extension://abc/',
     '  105 Mon Dec  7 06:00:00 2026 node foo',
     '  106 Tue Dec  8 12:00:00 2026 claude',
     'garbage line',
@@ -210,6 +211,19 @@ test('AC5.4: the holding preview writes nothing', () => {
   }
   assert.deepStrictEqual(calls, []);
   assert.deepStrictEqual(results.map((r) => r.code), [0, 0]);
+  // The real readLimit (declaration + policy read) under the trap too.
+  const q = previewFixture(['claude-tweaks', 'declared', 'policied']);
+  const realCalls = [];
+  for (const n of names) fs[n] = (...args) => { realCalls.push(n); throw new Error(`trapped ${n}`); };
+  let real;
+  try {
+    real = previewRun(q);
+  } finally {
+    for (const n of names) fs[n] = saved[n];
+  }
+  assert.deepStrictEqual(realCalls, []);
+  assert.strictEqual(real.code, 0);
+  assert.ok(real.stdout.includes('may run side by side: claude-tweaks\n'), real.stdout);
 });
 
 test('AC6.1: ct-lane mode holding --confirm switches and logs previous', () => {

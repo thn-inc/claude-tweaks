@@ -136,7 +136,7 @@ test('ModeUnreadableError messages name the problem without the path', () => {
 });
 
 test('readMode throws ModeUnreadableError when since is missing or not a date', () => {
-  for (const since of [undefined, null, 5, 'yesterday-ish']) {
+  for (const since of [undefined, null, 5, '5', 'yesterday-ish']) {
     const { home } = paths();
     rawMode(home, JSON.stringify({ v: 1, mode: 'recording', since, setBy: 'person' }));
     assert.throws(() => readMode(home), (e) => e instanceof ModeUnreadableError && /is not a date$/.test(e.message), String(since));

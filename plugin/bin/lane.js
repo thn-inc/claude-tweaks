@@ -40,7 +40,7 @@ function listSessionsWith({ runPs, readCwd, buildTimeMs }) {
     const startedMs = Date.parse(words.slice(1, 6).join(' '));
     if (!Number.isInteger(pid) || pid <= 0 || Number.isNaN(startedMs)) continue;
     const command = words.slice(6);
-    if (path.basename(command[0]) !== 'claude' || command.includes('--chrome-native-host')) continue;
+    if (path.basename(command[0]) !== 'claude' || command.some((w) => w.startsWith('--chrome-native-host'))) continue;
     if (startedMs >= builtMs) continue;
     let name;
     try {
@@ -227,4 +227,4 @@ function run(argv, deps = realDeps) {
 
 module.exports = { run, realDeps, SUBCOMMANDS, USAGE, listSessionsWith };
 
-if (require.main === module) process.exitCode = run(process.argv.slice(2));
+if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);
