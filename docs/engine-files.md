@@ -56,7 +56,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of fourteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of fifteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -74,6 +74,7 @@ The closed set of fourteen kinds. A line of `events.jsonl` is one JSON object wi
 | `resumed` | `by`, `text` |
 | `word` | `version`, `knows` |
 | `line` | `orderBy`, `line`, `waiting`, `setAside`, `larger` |
+| `measured` | `reading`, `final`, `merged` |
 
 A `word` event is the engine's own word: it says which engine version runs and what that engine knows, and is not a move.
 
@@ -174,6 +175,41 @@ An entry of `line`, `waiting` or `setAside`, every field checked:
 | `counted` | array of `{label, on, at, by}`: `label` and `at` strings, `on` a boolean, `by` a string or `null`; the counted change of each label the engine goes by that has one |
 | `notCounted` | optional array of the same shape: the changes listed after the counted one |
 | `taken` | optional string, only on a `setAside` entry: the station of this engine's checkpoint for the item |
+
+## The measured event
+
+A `measured` event is the engine's reading of how the stand-ins did in one repository: the numbers for the first 10, 20 or 30 items merged since a stand-in was switched on. It is about a repository, so `repo` is set and `item` is null; a `measured` event with a null `repo` or a non-null `item` fails (#6814).
+
+| Field | Required | Type | Meaning | Across machines |
+|---|---|---|---|---|
+| `reading` | yes | integer, 10, 20 or 30 | the merged items the reading covers | identity |
+| `final` | yes | boolean | 7 days have passed since the last of its items was accepted | per machine |
+| `merged` | yes | integer | merged items in the reading (equals `reading`) | summed |
+| `switchedOn` | no | string | S, the switch-on time | per machine |
+| `unit` | no | `points` or `tokens` | the spend unit | per machine; only `points` readings are summed |
+| `questions` | no | object | kind key → count | summed per key |
+| `answers` | no | object | `by` value → count | summed per key |
+| `overruled` | no | integer | stand-in answers he overruled | summed |
+| `spend` | no | object | cause key → spend | summed per key |
+| `before` | no | object | `{merged, questions, spend}` for the items before S, `questions` and `spend` shaped as above | summed per field |
+| `marked` | no | object | `{asked, marked, acceptedClean, notMarked}` | summed per field |
+| `answerToEffect` | no | object | `{count, medianMs, mostMs}` | per machine |
+| `waitingForYou` | no | integer | percent of the span | per machine |
+| `perDay` | no | array | 7 entries `{date, spend, merged}` | summed per date |
+| `leftOut` | no | integer | items this machine left out | summed |
+| `finalOn` | no | string, `YYYY-MM-DD` | the day the reading turns final; absent while an item is not accepted | per machine |
+
+Measure units: `points`, `tokens`.
+
+Question kinds: `accept-marked`, `accept-unmarked`, `accept-no-mark`, `merge-no-grant`, `merge-guarded`, `hold`, `unknown`.
+
+Spend causes: `change-at-hold`, `after-acceptance`, `rest`.
+
+Question kinds are the keys of `questions` and `before.questions`; spend causes are the keys of `spend` and `before.spend`. A question's kind follows the held reason it was asked under: an Accept question by its mark (`accept-marked` needs no reading, `accept-unmarked` needs reading, `accept-no-mark` carries no mark), `no-merge-grant` as `merge-no-grant`, `guarded-file` and `screen-path` as `merge-guarded`, the other holds on the way to Merge (`findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run`) as `hold`, and any other reason as `unknown`. A spend cause is the decision that sent the item back: a `change` of yours at a hold (`change-at-hold`), an overrule or a take-out after an acceptance (`after-acceptance`), and everything else (`rest`).
+
+A reading is identified by the machine whose events file carried the event, together with `repo` and `reading`; for each such reading the newest `measured` event by `at` replaces every earlier one. Its `key` is a random event key and never identifies a reading.
+
+Summed fields are counts and spend, which a reader may add across machines; per-machine fields are a ratio, a median, a time or a state, shown beside the machine and never added up.
 
 ## The Engine settings issue
 
@@ -306,7 +342,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of fourteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word` or `line` that checks `kind` rejects a `word` or `line` event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
+- The event kinds are a closed set of fifteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line` or `measured` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

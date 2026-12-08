@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 20);
+  assert.strictEqual(parsed.length, 21);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -158,7 +158,7 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 14);
+  assert.strictEqual(EVENT_KINDS.length, 15);
 });
 
 const refusedLine = () => EVENTS.find((e) => e.kind === 'refused');
@@ -1034,10 +1034,10 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
-    'paused', 'resumed', 'word', 'line',
+    'paused', 'resumed', 'word', 'line', 'measured',
   ]);
 });
 
@@ -1082,10 +1082,10 @@ test('AC2.1: the knows list is open', () => {
   assert.deepStrictEqual(validateEvent(wordEvent({ knows: [{ name: 'something-later' }] })), { ok: true, errors: [] });
 });
 
-test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line', () => {
+test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line, measured from #6814', () => {
   assert.deepStrictEqual([...EVENT_KINDS].sort(), [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-    'refused', 'paused', 'resumed', 'word', 'line',
+    'refused', 'paused', 'resumed', 'word', 'line', 'measured',
   ].sort());
 });
 

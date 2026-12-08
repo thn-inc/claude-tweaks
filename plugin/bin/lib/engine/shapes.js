@@ -229,7 +229,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed', 'word', 'line',
+  'refused', 'paused', 'resumed', 'word', 'line', 'measured',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -247,6 +247,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   resumed: Object.freeze(['by', 'text']),
   word: Object.freeze(['version', 'knows']),
   line: Object.freeze(['orderBy', 'line', 'waiting', 'setAside', 'larger']),
+  measured: Object.freeze(['reading', 'final', 'merged']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
@@ -282,6 +283,10 @@ const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
 // The two orders a `line` event's `orderBy` names (#6816).
 const LINE_ORDER_BY = Object.freeze(['grant', 'priority']);
+// The spend units a `measured` event's `unit` names (#6814).
+const MEASURE_UNITS = Object.freeze(['points', 'tokens']);
+// The item counts a `measured` reading is taken at; measure.js reads them from here.
+const MEASURE_READINGS = Object.freeze([10, 20, 30]);
 const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
@@ -291,6 +296,7 @@ const EVENT_VOCABULARY = Object.freeze({
   resumed: { by: PAUSE_BY },
   decided: { setting: SETTING_NAMES, by: DECIDED_BY },
   line: { orderBy: LINE_ORDER_BY },
+  measured: { unit: MEASURE_UNITS },
 });
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
@@ -319,6 +325,11 @@ const FIELD_TYPES = Object.freeze({
     // the `line` event's own fields (#6816)
     orderBy: ['string'], line: ['array'], waiting: ['array'], setAside: ['array'], larger: ['integer'],
     wouldBe: ['array'], moved: ['integer'], note: ['string'], capped: ['boolean'], unread: ['array'],
+    // the `measured` event's own fields (#6814)
+    reading: ['integer'], final: ['boolean'], merged: ['integer'], switchedOn: ['string'], unit: ['string'],
+    questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
+    marked: ['object'], answerToEffect: ['object'], waitingForYou: ['integer'], perDay: ['array'], leftOut: ['integer'],
+    finalOn: ['string'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -584,6 +595,17 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     for (const field of ['larger', 'moved']) {
       if (isInt(event[field]) && event[field] < 0) errors.push(`${field} must not be negative`);
     }
+  }
+  if (event.kind === 'measured') {
+    // A reading is about one repository: a repo, no item.
+    if (event.repo === null || (event.item !== undefined && event.item !== null)) {
+      errors.push('measured event requires a non-null repo and a null item');
+    }
+    if (isInt(event.reading) && !MEASURE_READINGS.includes(event.reading)) errors.push('reading must be 10, 20 or 30');
+    for (const field of ['merged', 'overruled', 'leftOut']) {
+      if (isInt(event[field]) && event[field] < 0) errors.push(`${field} must not be negative`);
+    }
+    if (isInt(event.reading) && isInt(event.merged) && event.merged !== event.reading) errors.push('merged must equal reading');
   }
   for (const [field, list] of Object.entries(EVENT_VOCABULARY[event.kind] || {})) {
     if (typeof event[field] === 'string' && !list.includes(event[field])) {
@@ -1064,7 +1086,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
+  MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,

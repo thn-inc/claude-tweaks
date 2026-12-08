@@ -47,6 +47,7 @@ const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
 const oldCheck = require('./old-check');
+const report = require('./report');
 const check = require('./check');
 const word = require('./word');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
@@ -482,6 +483,40 @@ function installedVersionOf(deps) {
   return () => readInstalledVersion({ env: deps.env, homedir: os.homedir, readFile: (p) => fs.readFileSync(p, 'utf8'), realpath, cwd: deps.cwd });
 }
 
+// The stand-ins measure's readings (#6814), published as `measured` events at most once every ten minutes. `state` is
+// { next, last }: the earliest time of the next pass and the text of each reading last written (key: `repo reading`), both
+// in memory, so a new engine start writes every reading once more. A fault in the measure never stops the loop: a failed read
+// is said once and tried again at the next ten-minute check; a reading that cannot be written is not remembered, so the next
+// pass tries it again. -> { worked, appended }
+const MEASURE_EVERY_MS = 10 * 60 * 1000;
+function publishMeasures({ dir, now, account, state, say, scrub = pathScrubber(dir, { engineFolder: false }), read = report.measuredEventsOf, append = events.appendEvent }) {
+  const t = msOf(now);
+  if (t < state.next) return { worked: false, appended: 0 };
+  state.next = t + MEASURE_EVERY_MS;
+  const text = (err) => collapse(scrub(String(err && err.message || err)), 200);
+  let bodies;
+  try { bodies = read(dir, { now: t }); } catch (err) { say(`the stand-ins measure could not be worked out: ${text(err)}`); return { worked: true, appended: 0 }; }
+  let appended = 0;
+  try {
+    for (const body of bodies) {
+      const key = `${body.repo} ${body.reading}`;
+      const seen = JSON.stringify(body);
+      if (state.last.get(key) === seen) continue;
+      try {
+        append({ dir, event: body, now, account });
+      } catch (err) {
+        // an event the writer refused or an fs fault (EACCES, ENOSPC); a Node ERR_ code is a programming fault and stops the pass
+        if (!(err && (err.code === 'EVENT_INVALID' || (typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code))))) throw err;
+        say(`a stand-ins reading could not be written: ${text(err)}`);
+        continue;
+      }
+      state.last.set(key, seen);
+      appended += 1;
+    }
+  } catch (err) { say(`the stand-ins readings could not be published: ${text(err)}`); }
+  return { worked: true, appended };
+}
+
 // `engine run` -> Promise<exit code>: 0 at a version exit, 1 when another engine holds the lock, 2 for any argument or no
 // engine folder, 129/130/143 for a signal. `engine` is engine.js's { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP,
 // retryPauseComment }: its exit code per signal, the waits a turn stays up for, and the retry of a self-pause comment that did
@@ -546,6 +581,8 @@ async function runLoop(args, deps, engine) {
     const orderSaid = lineOrdersOf(dir);
     const cappedSaid = new Set(); // repositories whose cap line was printed and have had no uncapped read since
     const eventScrub = pathScrubber(dir); // a line event leaves the machine
+    const measuredState = { next: 0, last: new Map() }; // publishMeasures' memory, empty at every start
+    let measuredSaid = null; // the last measure fault line printed
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
@@ -706,6 +743,11 @@ async function runLoop(args, deps, engine) {
           failed('a read', err.message);
         }
       }
+
+      publishMeasures({
+        dir, now: deps.now, account, state: measuredState, read: deps.measuredEventsOf || report.measuredEventsOf, scrub: sayScrub,
+        say: (l) => { if (measuredSaid !== l) { measuredSaid = l; out(l); } },
+      });
 
       const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);
@@ -941,7 +983,7 @@ function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
 
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
-  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, listPass, lineEventOf, canonicalLine, loginWaitOf, makePicker, runLoop,
+  readInstalledVersion, installedVersionOf, MEASURE_EVERY_MS, publishMeasures, orderCandidates, listCandidates, listPass, lineEventOf, canonicalLine, loginWaitOf, makePicker, runLoop,
   ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, TOKEN_READ_SCOPE, TOKEN_READ_WAIT_TEXT, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
   loopMayTake, makeRepoGate, makeTokenGate,
 };

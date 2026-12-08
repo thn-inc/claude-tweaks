@@ -8,6 +8,7 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 const { listTestFiles } = require(path.join(ROOT, 'tools', 'run-tests'));
 const S = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'shapes'));
+const M = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'measure'));
 
 const DOC = path.join(ROOT, 'docs', 'engine-files.md');
 const docText = () => readText(DOC);
@@ -96,6 +97,9 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Setting names:'), [...S.SETTING_NAMES], 'setting names');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
+  assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
+  assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
+  assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes("counted in UTF-16 code units (JavaScript's `note.length`)"), 'the document states how noteMax is counted');
   assert.ok(kindsText.includes('Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note.'), 'the document states the add-only rule');
@@ -240,6 +244,9 @@ test('the pin goes red when a kind or field drifts', () => {
     'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
     'a decided-by value removed': text.replace('Decided by: `maintainer`, `clean-accepts`', 'Decided by: `maintainer`'),
     'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'a measure unit dropped': text.replace('Measure units: `points`, `tokens`', 'Measure units: `points`'),
+    'a question kind dropped': text.replace(', `hold`, `unknown`.', ', `hold`.'),
+    'a spend cause added': text.replace('Spend causes: `change-at-hold`', 'Spend causes: `change-at-hold`, `idle`'),
     'the noteMax counting sentence removed': text.replace('counted in UTF-16 code units', 'counted in characters'),
     'the add-only sentence removed': text.replace('are add-only: a new code is a contract change that needs a release note.', 'may change freely.'),
     'screenTouched removed from the checkpoint paragraph': text.replace('`screenTouched` is `null` or the pull request', '`screenOnly` is `null` or the pull request'),
