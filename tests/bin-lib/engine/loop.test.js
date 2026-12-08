@@ -786,7 +786,7 @@ test('AC4.1: the loop touches the liveness file every 30 seconds', async (t) => 
   w.tick(30000);
   c.every[0].fn();
   assert.strictEqual(mtime(w.dir), W.START + 30000);
-  assert.deepStrictEqual(w.events().filter((e) => e.kind !== 'word'), [], 'a touch writes no event');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind !== 'word' && e.kind !== 'line'), [], 'a touch writes no event');
   assert.strictEqual(w.events().filter((e) => e.kind === 'word').length, 1, 'one word: the clock stands still');
 });
 
@@ -3353,4 +3353,192 @@ test('AC12: a set-aside issue this engine holds a checkpoint for carries taken e
   writeItemCheckpoint({ dir, now: Date.now() }, A, 7);
   const { facts } = loop.listPass({ github, dir, tokenGate: noGate }).list.lines.get(A);
   assert.deepStrictEqual(facts.setAside.map((e) => [e.number, e.taken]), [[7, 'build'], [8, undefined]]);
+});
+
+// ---- the line event (#6816): its text, its write rule, the cap line ----
+
+const settingsModule = require(path.join(LIB, 'engine', 'settings'));
+const linesOf = (w, repo = W.SLUG) => w.events().filter((e) => e.kind === 'line' && e.repo === repo);
+// `passes` passes of the loop over a world that picks nothing; `between(n)` changes the world after the n-th pass
+async function linePasses(w, passes, between = () => {}, extra = {}) {
+  const c = loopCli(w, { ...extra, onSleep: (_c, n) => { if (n >= passes) return 'stop'; between(n); return null; } });
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
+  return c;
+}
+const lineOf = (t, { cards, issues, history = {}, settingsOf = () => false, checkpointOf = () => null, permissions }) => {
+  const A = ORDER_A;
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({ cards: cards || { [A]: CARD }, issues: { [A]: issues }, history: { [A]: history }, ...(permissions ? { permissions } : {}) });
+  return { r: loop.listCandidates({ github, dir, settingsOf, checkpointOf }), A };
+};
+
+test('AC10.1, AC10.6, AC11.1-AC11.3: line is the picker\'s walk of the repository; orderBy follows the switch; wouldBe and moved only with grant', (t) => {
+  const grant = lineOf(t, { issues: orderIssues, history: orderHistory });
+  const e = loop.lineEventOf(grant.A, grant.r.lines.get(grant.A));
+  assert.deepStrictEqual([e.kind, e.repo, e.item, e.orderBy], ['line', grant.A, null, 'grant']);
+  assert.deepStrictEqual(numbersOf(e.line), grant.r.items.map((i) => i.number), 'the picker\'s walk');
+  assert.deepStrictEqual(numbersOf(e.line), [1, 2, 3, 4]);
+  assert.deepStrictEqual(e.wouldBe, [2, 3, 4, 1], 'the same candidates sorted with priority on');
+  assert.strictEqual(e.moved, 4, 'every position differs');
+  assert.ok(e.line.every((x) => !('repo' in x)), 'the repository is stripped from the entries');
+  const prio = lineOf(t, { issues: orderIssues, history: orderHistory, settingsOf: () => true });
+  const p = loop.lineEventOf(prio.A, prio.r.lines.get(prio.A));
+  assert.strictEqual(p.orderBy, 'priority');
+  assert.deepStrictEqual(numbersOf(p.line), [2, 3, 4, 1]);
+  assert.deepStrictEqual(numbersOf(p.line), prio.r.items.map((i) => i.number));
+  assert.ok(!('wouldBe' in p) && !('moved' in p), 'neither with orderBy priority');
+  const same = lineOf(t, { issues: [iss(2, SHAPED), iss(3, SHAPED)], history: { 2: [row('auto:build', '08:00')], 3: [row('auto:build', '09:00')] } });
+  assert.strictEqual(loop.lineEventOf(same.A, same.r.lines.get(same.A)).moved, 0, 'nothing moves');
+});
+
+test('AC11.4: an empty line gives wouldBe [] and moved 0', (t) => {
+  const g = lineOf(t, { issues: [] });
+  const e = loop.lineEventOf(g.A, g.r.lines.get(g.A));
+  assert.deepStrictEqual([e.line, e.wouldBe, e.moved, e.larger], [[], [], 0, 0]);
+});
+
+test('AC10.2-AC10.5, AC12: waiting, setAside and larger, a claimed issue with no checkpoint, and taken only on an entry this engine holds', (t) => {
+  const claimedAside = [...SHAPED, 'bot:in-progress', 'set-aside'];
+  const g = lineOf(t, {
+    issues: [iss(9, ['ready', 'size:low']), iss(1, [...SHAPED, 'set-aside']), iss(2, ['ready', 'size:low', 'set-aside']), iss(3, SHAPED), iss(7, claimedAside), iss(8, claimedAside), iss(5, ['ready', 'size:medium']), iss(6, ['ready', 'size:high'])],
+    history: { 1: [row('auto:build', '08:00'), row('set-aside', '09:00')], 2: [row('set-aside', '09:00')], 7: [row('auto:build', '08:00'), row('set-aside', '09:00')], 8: [row('auto:build', '08:00'), row('set-aside', '09:00')] },
+    checkpointOf: (item) => (item === `${ORDER_A}#8` ? { last: { station: 'review' } } : null),
+  });
+  const e = loop.lineEventOf(g.A, g.r.lines.get(g.A));
+  assert.deepStrictEqual(numbersOf(e.line), [3]);
+  assert.deepStrictEqual(numbersOf(e.waiting), [9], 'no counted build grant');
+  assert.deepStrictEqual(numbersOf(e.setAside), [1, 2, 8], 'granted or not, in number order; #7 is claimed by another and left out');
+  assert.strictEqual(e.larger, 2);
+  assert.deepStrictEqual(e.setAside.map((x) => x.taken), [undefined, undefined, 'review'], 'taken only for the item this engine holds');
+  assert.ok(!('taken' in e.setAside[0]));
+  assert.ok(!('capped' in e) && !('unread' in e));
+});
+
+test('a title over 100 characters is cut in the event, the same cut the canonical text uses', (t) => {
+  const g = lineOf(t, { issues: [iss(1, SHAPED)] });
+  const v = g.r.lines.get(g.A);
+  v.facts.candidates[0].title = `${'x'.repeat(60)}   ${'y'.repeat(80)}`;
+  const e = loop.lineEventOf(g.A, v);
+  assert.strictEqual(e.line[0].title.length, 100);
+  assert.ok(e.line[0].title.endsWith('...'));
+  assert.ok(loop.canonicalLine(e).includes(JSON.stringify(e.line[0].title)));
+  assert.strictEqual(loop.canonicalLine({ ...e, line: [{ ...e.line[0], title: v.facts.candidates[0].title }] }), loop.canonicalLine(e), 'cut either way');
+});
+
+test('capped and unread are in the event only when set', (t) => {
+  const over = pagedGithub(1001);
+  const dir = engineDir(t, [ORDER_A]);
+  const e = loop.lineEventOf(ORDER_A, loop.listCandidates({ github: over.github, dir }).lines.get(ORDER_A));
+  assert.strictEqual(e.capped, true);
+  const under = loop.lineEventOf(ORDER_A, loop.listCandidates({ github: pagedGithub(5).github, dir }).lines.get(ORDER_A));
+  assert.ok(!('capped' in under), 'under the cap capped is absent');
+  const bad = lineOf(t, { issues: [iss(1, SHAPED), iss(2, SHAPED)], history: { 2: [row('auto:build', '08:00'), row('set-aside', '09:00', { by: 'ghost' })] } });
+  assert.deepStrictEqual(loop.lineEventOf(bad.A, bad.r.lines.get(bad.A)).unread, [2]);
+});
+
+test('AC8.1: the write rule compares canonical text: the same facts handed in another order give the same text', (t) => {
+  const entry = (n, extra = {}) => ({ number: n, title: `T${n}`, priority: null, merge: false, grantedAt: at('08:00'), counted: [{ label: 'auto:build', on: true, at: at('08:00'), by: 'maintainer' }, { label: 'size:low', on: true, at: at('07:00'), by: 'maintainer' }], ...extra });
+  const counted = [{ label: 'set-aside', on: true, at: at('09:00'), by: 'maintainer' }];
+  const notCounted = [{ label: 'set-aside', on: false, at: at('10:00'), by: 'x' }, { label: 'priority:high', on: true, at: at('09:30'), by: 'y' }, { label: 'priority:high', on: false, at: at('09:10'), by: 'y' }];
+  const a = { orderBy: 'grant', line: [entry(1), entry(2)], waiting: [entry(3), entry(4)], setAside: [entry(5, { notCounted, taken: 'build' }), entry(6)], larger: 1, wouldBe: [2, 1], moved: 2, unread: [8, 9] };
+  const shuffled = {
+    unread: [9, 8], moved: 2, wouldBe: [2, 1], larger: 1, orderBy: 'grant',
+    setAside: [{ taken: 'build', notCounted: [...notCounted].reverse(), ...entry(5), counted: [...entry(5).counted].reverse() }, entry(6)].reverse(),
+    waiting: [entry(4), entry(3)], line: [{ ...entry(1), counted: [...entry(1).counted].reverse() }, entry(2)],
+  };
+  assert.strictEqual(loop.canonicalLine(shuffled), loop.canonicalLine(a));
+  assert.notStrictEqual(loop.canonicalLine({ ...a, line: [entry(2), entry(1)] }), loop.canonicalLine(a), 'the walk itself is part of the text');
+  assert.notStrictEqual(loop.canonicalLine({ ...a, setAside: [entry(5, { notCounted, taken: 'review' }), entry(6)] }), loop.canonicalLine(a));
+});
+
+test('AC8.2-AC8.5: the first pass writes exactly one line event, repo set, item null; an unchanged second pass none; a label change one; a title change one', async (t) => {
+  const first = loopWorld(t);
+  await linePasses(first, 1);
+  const one = linesOf(first);
+  assert.strictEqual(first.events().filter((e) => e.kind === 'line').length, 1);
+  assert.deepStrictEqual([one[0].repo, one[0].item, one[0].orderBy], [W.SLUG, null, 'grant']);
+  assert.deepStrictEqual(numbersOf(one[0].line), [7]);
+
+  const same = loopWorld(t);
+  await linePasses(same, 3);
+  assert.strictEqual(linesOf(same).length, 1, 'three passes over an unchanged backlog and setting');
+
+  const label = loopWorld(t);
+  await linePasses(label, 3, (n) => { if (n === 2) label.issues.get(7).labels = label.issues.get(7).labels.filter((l) => l !== 'size:low'); });
+  assert.deepStrictEqual(linesOf(label).map((e) => numbersOf(e.line)), [[7], []], 'one label change, one event');
+
+  const title = loopWorld(t);
+  await linePasses(title, 3, (n) => { if (n === 2) title.issues.get(7).title = 'Renamed thing'; });
+  assert.deepStrictEqual(linesOf(title).map((e) => e.line[0].title), ['Do a thing', 'Renamed thing'], 'only a title changed, one event');
+});
+
+test('AC8.6: a pass with a new permission cache that gives the same states writes none', async (t) => {
+  const w = loopWorld(t);
+  const permissionReads = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => /\/permission$/.test(String(a)))).length;
+  const reads = [];
+  await linePasses(w, 3, () => reads.push(permissionReads()));
+  reads.push(permissionReads());
+  assert.ok(reads[2] > reads[0], `each pass reads its permissions again: ${reads}`);
+  assert.strictEqual(linesOf(w).length, 1);
+});
+
+test('AC9.1: a card that is off writes one line event with the note, empty lists and larger 0, and no second while the note stays', async (t) => {
+  const w = loopWorld(t);
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  await linePasses(w, 3);
+  const got = linesOf(w);
+  assert.strictEqual(got.length, 1);
+  assert.deepStrictEqual([got[0].note, got[0].line, got[0].waiting, got[0].setAside, got[0].larger, got[0].orderBy], [`switched off in ${W.SLUG}: nothing new is taken`, [], [], [], 0, 'grant']);
+  w.files.set(CARD_PATH, { text: 'engine: [', sha7: '3fa9c02' });
+  await linePasses(w, 1);
+  assert.strictEqual(linesOf(w).length, 2, 'a changed note is one more');
+  assert.match(linesOf(w)[1].note, /project card/);
+});
+
+// the world's list of ready issues, made to fail or to report more issues than it returns
+function tweakList(w, { fail = () => false, total = () => 0 } = {}) {
+  const exec = w.exec;
+  w.exec = (file, args, o) => {
+    const isList = file === 'gh' && args.some((a) => typeof a === 'string' && a.includes('labels:["ready"]'));
+    if (isList && fail()) return { code: 1, signal: null, stdout: '', stderr: 'gh: boom', error: 'exited with 1' };
+    const r = exec(file, args, o);
+    if (isList && total()) { const j = JSON.parse(r.stdout); j.data.repository.issues.totalCount += total(); return { ...r, stdout: JSON.stringify(j) }; }
+    return r;
+  };
+  w.github = w.makeGithub();
+}
+
+test('AC9.2, AC9.3: a failed list read writes no line event that pass, and its last one stands', async (t) => {
+  const w = loopWorld(t);
+  let failing = false;
+  tweakList(w, { fail: () => failing });
+  await linePasses(w, 4, (n) => { failing = n === 1 || n === 2; });
+  assert.strictEqual(linesOf(w).length, 1, 'pass 1 wrote it; the two failed passes none; the unchanged fourth none');
+});
+
+test('AC10.4 at run time and the note line: a card that goes off after the switch was on keeps orderBy priority, and a note line never flips the order on its own', async (t) => {
+  const w = loopWorld(t);
+  let on = true;
+  t.mock.method(settingsModule, 'readSettings', () => ({ ok: true, values: { 'priority-first': on } }));
+  const upkeep = () => null;
+  await linePasses(w, 3, (n) => {
+    if (n === 1) w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+    if (n === 2) on = false;
+  }, { upkeep });
+  assert.deepStrictEqual(linesOf(w).map((e) => [e.orderBy, e.note === undefined ? null : 'note']), [['priority', null], ['priority', 'note']], 'the note line carries the last order written; the switch is not read for it');
+  const fresh = loopWorld(t);
+  fresh.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  await linePasses(fresh, 1);
+  assert.strictEqual(linesOf(fresh)[0].orderBy, 'grant', 'no line written before: grant');
+});
+
+test('AC13.2, AC13.3: the cap line is printed once and again only after a pass without the cap; capped is in the event only while capped', async (t) => {
+  const w = loopWorld(t);
+  const capped = [true, true, false, true];
+  let n0 = 0;
+  tweakList(w, { total: () => (capped[n0] ? 1 : 0) });
+  const c = await linePasses(w, 4, (n) => { n0 = n; });
+  const said = `${W.SLUG}: more than 1000 ready issues; the oldest were not read this pass\n`;
+  assert.strictEqual(c.out.filter((l) => l === said).length, 2, textOf(c.out));
+  assert.deepStrictEqual(linesOf(w).map((e) => e.capped), [true, undefined, true]);
 });

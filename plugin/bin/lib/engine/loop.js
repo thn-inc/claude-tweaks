@@ -296,6 +296,62 @@ function listPass({ github, dir, tokenGate }) {
   return { skip, list };
 }
 
+// ---- the `line` event (#6816): each repository's line, written when it changes ----
+
+// An entry's keys in the entry table's order, the title cut to 100 characters; the counted and uncounted changes by label,
+// then time. A key the entry lacks (notCounted, taken) stays out.
+const CHANGE_KEYS = ['label', 'on', 'at', 'by'];
+const onlyKeys = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+const changesOf = (list) => [...list].sort(byLabelThenAt).map((c) => onlyKeys(c, CHANGE_KEYS));
+const ENTRY_KEYS = ['number', 'title', 'priority', 'merge', 'grantedAt', 'counted', 'notCounted', 'taken'];
+function entryText(e) {
+  const out = onlyKeys(e, ENTRY_KEYS);
+  out.title = collapse(e.title, 100);
+  out.counted = changesOf(e.counted);
+  if (e.notCounted) out.notCounted = changesOf(e.notCounted);
+  return out;
+}
+const byNumber = (a, b) => a.number - b.number;
+
+// One repository's `list.lines` value -> its `line` event: the picker's walk of its candidates (orderCandidates over the
+// repository's own entries), what waits, what is set aside, the larger count, the grant-order comparison, the cap and the
+// unread numbers. A note value (a card that gives none: its settings were not read, `priorityFirst` null) has empty lists
+// and the order `noteOrderBy` names, the last one written for this repository, so a note never flips the report's order.
+function lineEventOf(repo, v, { scrub = (s) => s, noteOrderBy = 'grant' } = {}) {
+  const base = { kind: 'line', repo, item: null };
+  if (v.facts === undefined) return { ...base, orderBy: noteOrderBy, note: scrub(v.note), line: [], waiting: [], setAside: [], larger: 0 };
+  const f = v.facts;
+  const orderBy = v.priorityFirst ? 'priority' : 'grant';
+  const entries = f.candidates.map((e) => ({ ...entryText(e), repo }));
+  const walk = (priorityFirst) => orderCandidates(entries, { priorityFirst: () => priorityFirst, priorityOf: (e) => e.priority });
+  const line = walk(v.priorityFirst === true).map(({ repo: _repo, ...e }) => e);
+  const event = {
+    ...base, orderBy, line, waiting: f.waiting.map(entryText).sort(byNumber), setAside: f.setAside.map(entryText).sort(byNumber), larger: f.larger,
+  };
+  if (orderBy === 'grant') {
+    event.wouldBe = walk(true).map((e) => e.number);
+    event.moved = event.wouldBe.filter((n, i) => n !== line[i].number).length;
+  }
+  if (f.capped) event.capped = true;
+  if (f.unread.length) event.unread = [...f.unread].sort((a, b) => a - b);
+  return event;
+}
+
+// The text two `line` events are compared by: the same facts give the same text however their changes or lists came in
+// (`waiting`, `setAside` and `unread` by number; `line` keeps the picker's walk).
+function canonicalLine(event) {
+  const out = { orderBy: event.orderBy };
+  if (event.note !== undefined) out.note = event.note;
+  out.line = event.line.map(entryText);
+  out.waiting = event.waiting.map(entryText).sort(byNumber);
+  out.setAside = event.setAside.map(entryText).sort(byNumber);
+  out.larger = event.larger;
+  if (event.wouldBe) { out.wouldBe = event.wouldBe; out.moved = event.moved; }
+  if (event.capped) out.capped = event.capped;
+  if (event.unread) out.unread = [...event.unread].sort((a, b) => a - b);
+  return JSON.stringify(out);
+}
+
 // Once a cycle, after the list: every open loop wait is asked about again, so it does not outlive its cause while its
 // repository has no candidate. On repositories.json with its card on (no note this cycle): the cycle's `may` reads it (`ok`
 // ends the waits, a refusal keeps the admin wait, unreadable keeps counting). Off repositories.json: the gate forgets it
@@ -456,6 +512,10 @@ async function runLoop(args, deps, engine) {
     const noted = new Map(); // repository -> the last note printed for it
     const settingsNoted = new Map(); // `repository:kind` -> the last settings line printed for it, never pruned (a pruned entry would print again every cycle)
     const unreadNoted = new Map(); // repository -> the last unread-grant line printed for it
+    const lineSaid = new Map(); // repository -> the canonical text of the last `line` event written for it (a repository not read this pass keeps its entry)
+    const orderSaid = new Map(); // repository -> the `orderBy` of that event
+    const cappedSaid = new Set(); // repositories whose cap line was printed and have had no uncapped read since
+    const eventScrub = pathScrubber(dir); // a line event leaves the machine
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
@@ -575,6 +635,18 @@ async function runLoop(args, deps, engine) {
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
       for (const repo of [...unreadNoted.keys()]) if (!list.unread.has(repo)) unreadNoted.delete(repo);
       for (const [repo, line] of list.unread) if (unreadNoted.get(repo) !== line) { unreadNoted.set(repo, line); out(line); }
+      for (const [repo, v] of list.lines) {
+        const event = lineEventOf(repo, v, { scrub: eventScrub, noteOrderBy: orderSaid.get(repo) || 'grant' });
+        const text = canonicalLine(event);
+        if (lineSaid.get(repo) !== text) {
+          events.appendEvent({ dir, event, now: deps.now, account });
+          lineSaid.set(repo, text);
+          orderSaid.set(repo, event.orderBy);
+        }
+        if (v.facts && v.facts.capped) {
+          if (!cappedSaid.has(repo)) { cappedSaid.add(repo); out(`${repo}: more than ${FETCH_LIMIT} ready issues; the oldest were not read this pass`); }
+        } else if (v.facts) cappedSaid.delete(repo);
+      }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
       // the Engine settings issue of each repository the loop may take: opened, kept current, its lines answered and published
       for (const repo of list.repos || []) {
@@ -839,7 +911,7 @@ function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
 
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
-  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, listPass, loginWaitOf, makePicker, runLoop,
+  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, listPass, lineEventOf, canonicalLine, loginWaitOf, makePicker, runLoop,
   ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, TOKEN_READ_SCOPE, TOKEN_READ_WAIT_TEXT, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
   loopMayTake, makeRepoGate, makeTokenGate,
 };
