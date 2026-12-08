@@ -198,3 +198,129 @@ test('readTable falls back to the key when a v:1 file lacks repositoryKey', () =
   put(h, '{"v":1,"rows":{}}');
   assert.equal(T.readTable(h, KEY, { now: NOW }).repositoryKey, KEY);
 });
+
+const run = (cpuMs, wallMs, withRoom, over = {}) => ({ at: iso(NOW), wallMs, cpuMs, withRoom, startsDocker: false, ...over });
+const learn = (h, name, runs, t0 = NOW) => {
+  T.nominate(h, KEY, 'dispatch', [name], { now: t0 });
+  let out = null;
+  runs.forEach((r, i) => { out = T.recordMeasurement(h, KEY, name, r, { now: t0 + (i + 1) * 1000 }); });
+  return out;
+};
+const three = (cpuMs, wallMs, withRoom) => [1, 2, 3].map(() => run(cpuMs, wallMs, withRoom));
+
+test('AC10.1: three runs of 11 300 cpu-ms over 8 200 wall-ms with room judge heavy, weight 1, usualRunMs 8200', () => {
+  const r = learn(home(), BUILD, three(11300, 8200, true));
+  assert.deepEqual([r.state, r.weight, r.usualRunMs, r.costMedianMs, r.reason, r.judgedAt], ['heavy', 1, 8200, 11300, null, iso(NOW + 3000)]);
+  assert.equal(learn(home(), BUILD, three(11300, 8200, true).slice(0, 2)).state, 'measuring');
+});
+test('AC10.2: three of 96 000 cpu-ms over 41 000 wall-ms with room judge heavy, weight 2', () => {
+  assert.equal(learn(home(), BUILD, three(96000, 41000, true)).weight, 2);
+});
+test('AC10.3: with only two of the three runs having room it is heavy with weight 1', () => {
+  const r = learn(home(), BUILD, [run(96000, 41000, true), run(96000, 41000, true), run(96000, 41000, false)]);
+  assert.deepEqual([r.state, r.weight], ['heavy', 1]);
+});
+
+test('AC11.1: three runs of 3 000 cpu-ms judge not-heavy, under-cost, judgedAt set', () => {
+  const r = learn(home(), BUILD, three(3000, 4000, true));
+  assert.deepEqual([r.state, r.reason, r.judgedAt], ['not-heavy', 'under-cost', iso(NOW + 3000)]);
+});
+test('AC11.2: through the real writers, that row reads as unknown 7 days and one second later, and nominate resets it', () => {
+  const h = home();
+  learn(h, BUILD, three(3000, 4000, true));
+  const later = NOW + 3000 + 7 * DAY + 1000;
+  assert.equal(T.readTable(h, KEY, { now: later }).rows[BUILD].state, 'unknown');
+  assert.equal(T.nominate(h, KEY, 'dispatch', [BUILD], { now: later })[BUILD].state, 'measuring');
+});
+
+test('AC12.1: 40 000 cpu-ms over 300 000 wall-ms with room (0.13 cores) judge not-heavy, idles', () => {
+  const r = learn(home(), BUILD, three(40000, 300000, true));
+  assert.deepEqual([r.state, r.reason], ['not-heavy', 'idles']);
+});
+test('AC12.2: the same three with no room judge heavy, weight 1', () => {
+  const r = learn(home(), BUILD, three(40000, 300000, false));
+  assert.deepEqual([r.state, r.weight, r.reason], ['heavy', 1, null]);
+});
+
+test('AC13.1: a heavy row becomes not-heavy, under-cost, at the write that takes its recent median under 5 000', () => {
+  const h = home();
+  learn(h, BUILD, three(11300, 8200, true));
+  let r;
+  for (let i = 0; i < 3; i++) r = T.recordMeasurement(h, KEY, BUILD, run(1000, 8200, true), { now: NOW + 10000 + i });
+  assert.equal(r.state, 'heavy'); // median (1000 + 11300) / 2 = 6150
+  r = T.recordMeasurement(h, KEY, BUILD, run(1000, 8200, true), { now: NOW + 20000 });
+  assert.deepEqual([r.state, r.reason, r.judgedAt], ['not-heavy', 'under-cost', iso(NOW + 20000)]);
+});
+test('AC13.2: a cpuMs: null run counts for the usual run time but not for cost or weight', () => {
+  const h = home();
+  learn(h, BUILD, three(96000, 41000, true));
+  const r = T.recordMeasurement(h, KEY, BUILD, run(null, 60000, true), { now: NOW + 9000 });
+  assert.deepEqual([r.usualRunMs, r.costMedianMs, r.weight, r.runs.length], [60000, 96000, 2, 4]);
+});
+
+test('AC14.1: startsDocker holds while any of the last 20 runs has it', () => {
+  const h = home();
+  let r = learn(h, BUILD, [run(1000, 1000, true, { startsDocker: true })]);
+  assert.equal(r.startsDocker, true);
+  for (let i = 0; i < 19; i++) r = T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true), { now: NOW + 5000 + i });
+  assert.equal(r.startsDocker, true);
+  r = T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true), { now: NOW + 6000 });
+  assert.deepEqual([r.startsDocker, r.runs.length], [false, 20]);
+});
+
+test('AC21.1: a measuring row whose three runs all have cpuMs null stays measuring', () => {
+  assert.equal(learn(home(), BUILD, three(null, 5000, true)).state, 'measuring');
+});
+test('AC21.2: a heavy row whose recent runs all have cpuMs null keeps its state and weight', () => {
+  const h = home();
+  const nulls = [1, 2, 3].map(() => ({ ...run(null, 41000, true), workers: null, exitCode: 0 }));
+  put(h, table({ [BUILD]: row({ weight: 2, usualRunMs: 41000, runs: nulls }) }));
+  const r = T.recordMeasurement(h, KEY, BUILD, run(null, 41000, true), { now: NOW });
+  assert.deepEqual([r.state, r.weight, r.costMedianMs, r.judgedAt], ['heavy', 2, null, iso(NOW)]);
+});
+
+test('AC22.1: an even count takes the mean of the two middle values (4 000, 4 000, 6 000 plus 6 000 is 5 000: stays heavy)', () => {
+  const h = home();
+  const runs = [4000, 4000, 6000].map((c) => ({ ...run(c, 5000, false), workers: null, exitCode: 0 }));
+  put(h, table({ [BUILD]: row({ weight: 1, runs }) }));
+  const r = T.recordMeasurement(h, KEY, BUILD, run(6000, 5000, false), { now: NOW });
+  assert.deepEqual([r.state, r.costMedianMs], ['heavy', 5000]);
+});
+
+test('AC23.1: on a declared or gate row recordMeasurement leaves the file byte-identical and returns null', () => {
+  for (const source of ['declared', 'gate']) {
+    const h = home();
+    put(h, table({ [BUILD]: row({ source, weight: 6, nominatedAt: null }) }));
+    const before = disk(h);
+    assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true), { now: NOW }), null);
+    assert.equal(disk(h), before);
+  }
+});
+test('AC23.2: on a not-heavy row inside its 7 days it appends and recomputes, keeping state, reason and judgedAt', () => {
+  const h = home();
+  learn(h, BUILD, three(3000, 4000, true));
+  const r = T.recordMeasurement(h, KEY, BUILD, run(3000, 90000, true, { startsDocker: true }), { now: NOW + DAY });
+  assert.deepEqual([r.state, r.reason, r.judgedAt, r.runs.length, r.usualRunMs, r.costMedianMs, r.startsDocker],
+    ['not-heavy', 'under-cost', iso(NOW + 3000), 4, 90000, 3000, true]);
+});
+test('AC23.3: for a name the table does not hold it writes nothing and returns null', () => {
+  const h = home();
+  assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true), { now: NOW }), null);
+  assert.equal(fs.existsSync(tableFile(h, KEY)), false);
+  T.nominate(h, KEY, 'dispatch', ['other'], { now: NOW });
+  const before = disk(h);
+  assert.equal(T.recordMeasurement(h, KEY, BUILD, run(1000, 1000, true), { now: NOW }), null);
+  assert.equal(disk(h), before);
+});
+// Plan review: invalid numbers
+test('a NaN, Infinity or negative cpuMs is stored as null and judged as no reading; a non-finite or negative wallMs throws', () => {
+  for (const bad of [NaN, Infinity, -1]) {
+    const h = home();
+    T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
+    let r;
+    for (let i = 0; i < 3; i++) r = T.recordMeasurement(h, KEY, BUILD, run(bad, 8200, true), { now: NOW + i });
+    assert.deepEqual([r.state, r.costMedianMs, r.runs.map((x) => x.cpuMs)], ['measuring', null, [null, null, null]], String(bad));
+    assert.throws(() => T.recordMeasurement(h, KEY, BUILD, run(1000, bad, true), { now: NOW + 9 }), TypeError, String(bad));
+  }
+  assert.throws(() => T.recordMeasurement(home(), KEY, BUILD, run(1000, undefined, true), { now: NOW }), TypeError);
+});

@@ -7,7 +7,7 @@ const fs = require('fs');
 const { tableFile, weightsDir, TABLE_RUNS_KEPT } = require('./paths');
 const { withLaneLock } = require('./lock');
 const { writeFileAtomic } = require('../atomic-write');
-const { waitBoundMs } = require('./wait-bound');
+const { waitBoundMs, usualRunMs } = require('./wait-bound');
 
 const HEAVY_COST_MS = 5000;
 const JUDGE_AFTER = 3;
@@ -141,4 +141,48 @@ function nominate(home, key, repository, names, { now = Date.now(), waitMs, read
   });
 }
 
-module.exports = { HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, isUnknown, readTable, lookupCall, updateTable, nominate };
+// The middle value of a sorted copy, or the mean of the two middle values for
+// an even count; NaN for no values.
+function median(numbers) {
+  const s = [...numbers].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+// Every derived field from row.runs, never incrementally.
+function recompute(row) {
+  const costs = row.runs.filter((r) => isCount(r.cpuMs)).map((r) => r.cpuMs);
+  row.usualRunMs = usualRunMs(row.runs);
+  row.costMedianMs = costs.length === 0 ? null : Math.round(median(costs));
+  row.startsDocker = row.runs.some((r) => isPlain(r) && r.startsDocker === true);
+}
+
+function judge(row, now) {
+  const numbered = row.runs.filter((r) => isCount(r.cpuMs));
+  const before = row.state;
+  if (median(numbered.map((r) => r.cpuMs)) < HEAVY_COST_MS) Object.assign(row, { state: 'not-heavy', reason: 'under-cost' });
+  else {
+    const roomy = numbered.filter((r) => r.withRoom && r.wallMs > 0);
+    const rate = roomy.length >= JUDGE_AFTER ? median(roomy.map((r) => r.cpuMs / r.wallMs)) : null;
+    if (rate !== null && rate < IDLE_CORES) Object.assign(row, { state: 'not-heavy', reason: 'idles' });
+    else Object.assign(row, { state: 'heavy', reason: null, weight: rate === null ? 1 : Math.max(1, Math.round(rate)) });
+  }
+  if (row.state !== before) row.judgedAt = new Date(now).toISOString();
+}
+
+function recordMeasurement(home, key, name, run, { now = Date.now(), waitMs, read } = {}) {
+  checkNow(now);
+  if (!isPlain(run) || !isCount(run.wallMs)) throw new TypeError('run.wallMs must be a finite non-negative number of milliseconds');
+  const entry = { at: run.at, wallMs: run.wallMs, cpuMs: isCount(run.cpuMs) ? run.cpuMs : null, withRoom: run.withRoom === true, startsDocker: run.startsDocker === true, workers: null, exitCode: null };
+  return updateTable(home, key, { now, waitMs, read }, (table) => {
+    const row = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
+    if (!isPlain(row) || row.source === 'declared' || row.source === 'gate') return null;
+    row.runs = [...row.runs, entry].slice(-RECENT);
+    recompute(row);
+    const numbered = row.runs.filter((r) => isCount(r.cpuMs)).length;
+    if ((row.state === 'measuring' && numbered >= JUDGE_AFTER) || (row.state === 'heavy' && numbered > 0)) judge(row, now);
+    return row;
+  });
+}
+
+module.exports = { HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, isUnknown, readTable, lookupCall, updateTable, nominate, recordMeasurement, recompute, median };
