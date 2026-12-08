@@ -321,6 +321,17 @@ test('AC11.2: a decided event with no answeredAt is left out of both and of the 
   assert.deepStrictEqual(run(base()).answerToEffect, { count: 0, medianMs: null, mostMs: null });
 });
 
+test('AC11.3: an even count takes the mean of the two middle gaps', () => {
+  assert.deepStrictEqual(run(base({ extra: [
+    dec(101, 25, 'accept', 'maintainer', { answeredAt: at(25 - 10 / 60) }),
+    dec(102, 35, 'accept', 'maintainer', { answeredAt: at(35 - 40 / 60) }),
+  ] })).answerToEffect, { count: 2, medianMs: 25000, mostMs: 40000 });
+});
+test('AC11.4: an answer on a named item stays out of the time from an answer to its effect', () => {
+  const named = [ev('planned', { item: 7, at: at(20), mode: 'named' }), dec(7, 25, 'merge', 'maintainer', { answeredAt: at(25 - 90 / 60) })];
+  assert.deepStrictEqual(gaps(named), { count: 3, medianMs: 40000, mostMs: 70000 });
+});
+
 test('AC13.1: left out', () => {
   assert.strictEqual(run(base()).leftOut, 0);
 });
@@ -350,8 +361,11 @@ test('AC14.1: perDay covers the last 7 UTC dates ending on the date of the newes
   assert.strictEqual(plain.length, 7);
   assert.strictEqual(plain[6].date, '2026-12-01');
   assert.strictEqual(plain[0].date, '2026-11-25');
-  const later = run(base({ extra: [ev('measured', { item: null, at: at(2 * 24 * 60 + 5) })] })).perDay;
+  const later = run(base({ extra: [ev('waiting', { repo: null, item: null, reason: 'tokens', at: at(2 * 24 * 60 + 5) })] })).perDay;
   assert.strictEqual(later[6].date, '2026-12-03');
+  // the engine's own `measured` event is no newer event: it never moves the 7 dates
+  const own = run(base({ extra: [ev('measured', { item: null, at: at(2 * 24 * 60 + 5) })] })).perDay;
+  assert.strictEqual(own[6].date, '2026-12-01');
 });
 test('AC14.2: each date has that date\'s worker points and that date\'s land count', () => {
   const day = run(base()).perDay[6];
@@ -413,6 +427,33 @@ test('readings hands timeSplit all of the machine\'s events and each span\'s bou
   assert.ok(calls.some((c) => c.start === T0 + (-1000 + 1) * MIN && c.end === Date.parse(switchOn.at)));
   assert.strictEqual(out.readings[0].waitingForYou, 42);
   assert.strictEqual(out.readings[0].before.waitingForYou, 42);
+});
+
+test('AC9.4: a zero before spend per merged item gives a bound of 0, and any spend after is over it', () => {
+  const r = first(base({ beforeN: 3, beforePoints: 0 }));
+  assert.strictEqual(r.before.perMerged, 0);
+  assert.strictEqual(r.bound, 0);
+  assert.strictEqual(r.overBound, true);
+});
+
+test('AC8.3: a before item taken out after the switch-on keeps its spend in the before span only', () => {
+  const plain = first(base({ beforeN: 3 }));
+  const taken = first(base({ beforeN: 3, extra: [dec(1, 50, 'take-out')] }));
+  near(taken.spendTotal, plain.spendTotal);
+  near(taken.before.perMerged, plain.before.perMerged);
+});
+
+test('readings count only this repository\'s loop items', () => {
+  const other = [
+    ev('planned', { repo: 'o/x', item: 7, at: at(45) }), ev('finished', { repo: 'o/x', item: 7, at: at(50) }),
+    ev('held', { repo: 'o/x', item: 7, at: at(51), station: 'accept', reason: 'accept', question: { needsReading: false, standIn: 'off' } }),
+    ev('planned', { item: 8, at: at(45), mode: 'named' }), land(8, 52),
+    held(8, 53, { station: 'accept', reason: 'accept', question: { needsReading: false } }),
+  ];
+  const plain = run(base());
+  const out = run(base({ extra: other }));
+  assert.deepStrictEqual([out.merged, out.pending, out.leftOut], [plain.merged, plain.pending, plain.leftOut]);
+  near(out.readings[0].spendTotal, plain.readings[0].spendTotal);
 });
 
 test('boundaries: no merged item after switch-on gives no readings; an empty before gives no bound', () => {

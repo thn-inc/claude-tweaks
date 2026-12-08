@@ -2,12 +2,13 @@
 // The stand-ins measure (#6814): what Clean accepts' switch-on changed, worked out from the events alone.
 // It reads the facts and the per-event weights the report already holds (`report.itemFacts`, `report.weigh`) and
 // writes nothing. Points come in through `weighed` only; `isLand` and `timeSplit` are handed in, so this
-// module requires only ./files and never report.js.
+// module requires only ./files and ./shapes, and never report.js.
 const files = require('./files');
+const shapes = require('./shapes');
 
 const DAY_MS = 86400000;
 const WINDOW = 30;
-const READING_SIZES = Object.freeze([10, 20, 30]);
+const READING_SIZES = shapes.MEASURE_READINGS;
 
 // A held reason to its kind key. `accept` is a marker: the question block of the `held` event picks the key.
 const KIND_OF = Object.freeze({
@@ -103,6 +104,10 @@ function recordOf(fact, { isLand, valueOf }) {
     if (e.kind === 'stopped' && end === null) end = ms(e);
     const value = valueOf(e);
     if (value === null) continue;
+    // The cause table in the spec's Technical Approach, keyed on the latest `decided` event before this one: a
+    // Change of the maintainer's with no acceptance before it is `change-at-hold`; a Change or Take out of his after
+    // an acceptance (whoever gave it) is `after-acceptance`; everything else is `rest`, on purpose: no answer yet,
+    // Merge, Stop, Accept, a Take out with no acceptance before it, and any answer by someone other than him.
     let cause = 'rest';
     if (last && last.by === 'maintainer') {
       if (last.decision === 'change' && !acceptSeenBefore(decided, last)) cause = 'change-at-hold';
@@ -179,10 +184,11 @@ function finalityOf(records, now) {
   return { final: now >= finalAt, notAccepted: 0, finalOn: dateOf(finalAt) };
 }
 
-function answerToEffectOf(events, repo, switchOn) {
+// Over the loop items' answers only: a named item's answer stays apart, as everywhere in the measure.
+function answerToEffectOf(events, repo, switchOn, loopItems) {
   const from = Date.parse(switchOn.at);
   const gaps = events.filter((e) => e.kind === 'decided' && e.repo === repo && ms(e) >= from && e.by === 'maintainer'
-    && e.item !== null && e.item !== undefined && typeof e.answeredAt === 'string')
+    && loopItems.has(e.item) && typeof e.answeredAt === 'string')
     .map((e) => ms(e) - Date.parse(e.answeredAt)).filter((g) => Number.isFinite(g)).sort((a, b) => a - b);
   if (gaps.length === 0) return { count: 0, medianMs: null, mostMs: null };
   const mid = gaps.length >> 1;
@@ -210,6 +216,9 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
   const counted = [];
   let leftOut = 0;
   let pending = 0;
+  // An item with no Accept question yet is pending, not left out: the question is asked after the merge, so every
+  // item passes through this state, and nothing yet shows whether the engine that took it reads stand-ins. It joins
+  // `counted` or `leftOut` once its question is asked; the block prints the pending count meanwhile.
   for (const r of after) {
     if (hasStandIn(r)) counted.push(r);
     else if (r.accepts.length > 0) leftOut += 1;
@@ -218,8 +227,10 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
   const beforeItems = landed.filter((r) => r.land < switchMs).slice(-WINDOW);
 
   const stoppedIn = (inside, taken) => records.filter((r) => !taken.has(r) && r.end !== null && inside(r.end));
-  const spanSpend = (merged, inside) => {
-    const taken = new Set(merged);
+  // `counted` holds items whose spend another span already counts: a before item taken out or stopped after the
+  // switch-on stays in the before span only, so no item's spend is in both.
+  const spanSpend = (merged, inside, counted = []) => {
+    const taken = new Set([...merged, ...counted]);
     const spend = spendOf([...merged, ...stoppedIn(inside, taken)]);
     const total = sum(spend);
     return { spend, total, perMerged: merged.length === 0 ? null : total / merged.length };
@@ -241,14 +252,14 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
       spend: s.spend, perMerged: s.perMerged, waitingForYou: waitingOf(start, switchMs),
     };
   }
-  const bound = before.merged === 0 || !before.perMerged ? null : before.perMerged * 1.1;
+  const bound = before.perMerged === null ? null : before.perMerged * 1.1;
 
   const readingList = [];
   for (const size of READING_SIZES) {
     if (counted.length < size) break;
     const its = counted.slice(0, size);
     const end = its[size - 1].land;
-    const s = spanSpend(its, (t) => t >= switchMs && t <= end);
+    const s = spanSpend(its, (t) => t >= switchMs && t <= end, beforeItems);
     const q = questionsOf(its);
     const fin = finalityOf(its, nowMs);
     readingList.push({
@@ -259,7 +270,8 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
     });
   }
 
-  const newest = facts.events.reduce((m, e) => Math.max(m, ms(e)), -Infinity);
+  // `measured` events are the engine's own publication and never move the 7 dates, as they never move the period's now
+  const newest = facts.events.reduce((m, e) => (e.kind === 'measured' ? m : Math.max(m, ms(e))), -Infinity);
   const perDay = [];
   if (Number.isFinite(newest)) {
     for (let i = 6; i >= 0; i--) {
@@ -276,7 +288,7 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
 
   return {
     unit, merged: counted.length, pending, before, readings: readingList, leftOut, perDay,
-    marked: markedOf(counted), answerToEffect: answerToEffectOf(facts.events, repo, switchOn),
+    marked: markedOf(counted), answerToEffect: answerToEffectOf(facts.events, repo, switchOn, new Set(items.map((f) => f.number))),
   };
 }
 

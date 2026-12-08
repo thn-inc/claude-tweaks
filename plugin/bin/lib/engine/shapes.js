@@ -285,6 +285,8 @@ const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'de
 const LINE_ORDER_BY = Object.freeze(['grant', 'priority']);
 // The spend units a `measured` event's `unit` names (#6814).
 const MEASURE_UNITS = Object.freeze(['points', 'tokens']);
+// The item counts a `measured` reading is taken at; measure.js reads them from here.
+const MEASURE_READINGS = Object.freeze([10, 20, 30]);
 const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
@@ -599,7 +601,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     if (event.repo === null || (event.item !== undefined && event.item !== null)) {
       errors.push('measured event requires a non-null repo and a null item');
     }
-    if (isInt(event.reading) && ![10, 20, 30].includes(event.reading)) errors.push('reading must be 10, 20 or 30');
+    if (isInt(event.reading) && !MEASURE_READINGS.includes(event.reading)) errors.push('reading must be 10, 20 or 30');
     for (const field of ['merged', 'overruled', 'leftOut']) {
       if (isInt(event[field]) && event[field] < 0) errors.push(`${field} must not be negative`);
     }
@@ -1084,7 +1086,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  MEASURE_UNITS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
+  MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,

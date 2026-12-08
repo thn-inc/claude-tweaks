@@ -738,6 +738,7 @@ function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
   const avg = (key) => (days.length ? days.reduce((s, x) => s + x[key], 0) / days.length : null);
   out.push(row('  spend per day, last 7 days', `${value(avg('spend'))} ${tokens ? 'tokens' : 'points'} a day · ${count(avg('merged'))} merged items a day`));
   if (tokens) out.push('  spend in tokens: no weights file');
+  if (result.pending >= 1) out.push(`  not counted yet: ${plural(result.pending, 'merged item', 'merged items')} not asked the Accept question yet`);
   if (result.leftOut >= 1) {
     out.push(`  left out: ${result.leftOut} items this machine took with an engine that does not read stand-ins ${machine ? `(machine ${safe(machine.slice(0, 4), 8)}…)` : '(machine id not recorded)'}`);
   }

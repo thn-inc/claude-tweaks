@@ -299,6 +299,14 @@ test('a malformed rule number leaves the rule out of the heading', async () => {
   assert.strictEqual(blockOf(r.lines, 'r')[0], 'stand-ins measure · r · Clean accepts on since 2026-12-01');
 });
 
+test('a merged item not asked the Accept question yet prints as not counted yet', async () => {
+  const extra = [planned(50, 200), work(50, 0.1, 202), land(50, 205)];
+  const r = await runOnce(writtenFolder(scenario({ extra })));
+  assert.ok(blockOf(r.lines, 'r ·').includes('  not counted yet: 1 merged item not asked the Accept question yet'), r.text);
+  const plain = await runOnce(writtenFolder(scenario()));
+  assert.ok(!blockOf(plain.lines, 'r ·').some((l) => l.startsWith('  not counted yet')), plain.text);
+});
+
 test('two repositories with one name under different owners print the full slug', async () => {
   const extra = [setting('on rule 1', 0, 'x/r'), planned(1, 16, 'x/r'), land(1, 17, 'x/r')];
   const r = await runOnce(writtenFolder(scenario({ extra })));

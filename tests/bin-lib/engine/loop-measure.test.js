@@ -65,23 +65,22 @@ test('AC17.1: after an engine start the first pass appends exactly one measured 
   assert.strictEqual(measuredIn(dir).pop().reading, 10);
 });
 
-test('AC17.2: a later pass with the same content appends none; a date move costs one extra append, then none', () => {
+test('AC17.2: a later pass with the same content appends none, and its own append on a later date adds none', () => {
   const dir = seed(scenario());
   const h = rig(dir);
   h.pass();
   h.t += 11 * MIN;
   assert.deepStrictEqual(h.pass(), { worked: true, appended: 0 });
   assert.strictEqual(measuredIn(dir).length, 1);
-  // a first append on a later UTC date than every seeded event moves perDay's last date: one more append, then none
+  // a first append on a later UTC date than every seeded event leaves perDay's dates where they were: the engine's
+  // own `measured` event never moves them, so the next pass appends none
   const dir2 = seed(scenario());
   const h2 = rig(dir2);
   h2.t = T0 + DAY + 60 * MIN;
   assert.strictEqual(h2.pass().appended, 1);
   h2.t += 11 * MIN;
-  assert.strictEqual(h2.pass().appended, 1);
-  h2.t += 11 * MIN;
   assert.strictEqual(h2.pass().appended, 0);
-  assert.strictEqual(measuredIn(dir2).length, 2);
+  assert.strictEqual(measuredIn(dir2).length, 1);
 });
 
 test('AC17.3: a pass after the content changed (the reading turned final) appends exactly one', () => {
