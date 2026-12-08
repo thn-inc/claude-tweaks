@@ -338,7 +338,8 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pi
     sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
     return acceptedEnd();
   }
-  mv(s, { ...patch, question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, event || decidedEvent(ASK, verdict, pick));
+  const { lastAnswer: _own, ...patchKept } = patch; // this branch's `lastAnswer` is its own: a caller's never moves it
+  mv(s, { ...patchKept, question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, event || decidedEvent(ASK, verdict, pick));
   return finish(s, verdict);
 }
 
