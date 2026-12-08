@@ -82,8 +82,8 @@ const real = (p) => {
 
 const READ_LIMIT = 4096;
 
-// Reads at most READ_LIMIT bytes of a regular file without ever blocking on a pipe: O_NONBLOCK open, then fstat on the
-// descriptor. ENOENT is told apart from every other failure.
+// Reads at most READ_LIMIT bytes of a regular file without ever blocking on a pipe:
+// O_NONBLOCK open, then fstat on the descriptor. ENOENT is told apart from every other failure.
 function readRegular(p) {
   let fd;
   try {

@@ -196,7 +196,9 @@ test('an empty commondir, or a .git file longer than the read bound, reads as nu
   const main = fs.realpathSync(gitRepo());
   const wt = linkedWorktreeOf(main);
   const big = linkedWorktreeOf(main);
-  fs.writeFileSync(path.join(big, '.git'), 'gitdir: ' + 'x'.repeat(5000) + '\n');
+  // a gitdir that does resolve, padded past the read bound, so only the bound makes the answer null
+  fs.writeFileSync(path.join(big, '.git'), 'gitdir: ' + './'.repeat(2100) + adminOf(big) + '\n');
+
   fs.writeFileSync(path.join(adminOf(wt), 'commondir'), '\n');
   assert.equal(P.repositoryKey(wt), null);
   assert.equal(P.repositoryKey(big), null);
@@ -204,11 +206,11 @@ test('an empty commondir, or a .git file longer than the read bound, reads as nu
 
 test('a stat error other than ENOENT/ENOTDIR reads as null and does not walk up', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'needs POSIX permissions and a non-root user' }, () => {
   const main = fs.realpathSync(gitRepo());
-  const inner = path.join(main, 'locked', 'inner');
+  const inner = path.join(main, 'locked', 'inner'); // the locked folder itself is the cwd: its realpath works, its .git stat is EACCES
   fs.mkdirSync(inner, { recursive: true });
   fs.chmodSync(path.join(main, 'locked'), 0);
   try {
-    assert.equal(P.repositoryKey(inner), null);
+    assert.equal(P.repositoryKey(path.join(main, 'locked')), null);
   } finally {
     fs.chmodSync(path.join(main, 'locked'), 0o755);
   }
