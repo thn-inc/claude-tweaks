@@ -249,7 +249,17 @@ test('AC13.1: a heavy row becomes not-heavy, under-cost, at the write that takes
   for (let i = 0; i < 3; i++) r = T.recordMeasurement(h, KEY, BUILD, run(1000, 8200, true), { now: NOW + 10000 + i });
   assert.equal(r.state, 'heavy'); // median (1000 + 11300) / 2 = 6150
   r = T.recordMeasurement(h, KEY, BUILD, run(1000, 8200, true), { now: NOW + 20000 });
-  assert.deepEqual([r.state, r.reason, r.judgedAt], ['not-heavy', 'under-cost', iso(NOW + 20000)]);
+  assert.deepEqual([r.state, r.reason, r.judgedAt, r.weight], ['not-heavy', 'under-cost', iso(NOW + 20000), null]);
+});
+test('table.js exports no writer frame or judgement internals', () => {
+  for (const name of ['updateTable', 'recompute', 'median', 'isUnknown']) assert.equal(Object.hasOwn(T, name), false, name);
+});
+test('a heavy row judged not-heavy, idles, drops its weight', () => {
+  const h = home();
+  assert.equal(learn(h, BUILD, three(96000, 41000, true)).weight, 2);
+  let r;
+  for (let i = 0; i < 4; i++) r = T.recordMeasurement(h, KEY, BUILD, run(40000, 300000, true), { now: NOW + 10000 + i });
+  assert.deepEqual([r.state, r.reason, r.weight], ['not-heavy', 'idles', null]);
 });
 test('AC13.2: a cpuMs: null run counts for the usual run time but not for cost or weight', () => {
   const h = home();

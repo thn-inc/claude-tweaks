@@ -162,11 +162,11 @@ function recompute(row) {
 function judge(row, now) {
   const numbered = numberedRuns(row);
   const before = row.state;
-  if (median(numbered.map((r) => r.cpuMs)) < HEAVY_COST_MS) Object.assign(row, { state: 'not-heavy', reason: 'under-cost' });
+  if (median(numbered.map((r) => r.cpuMs)) < HEAVY_COST_MS) Object.assign(row, { state: 'not-heavy', reason: 'under-cost', weight: null });
   else {
     const roomy = numbered.filter((r) => r.withRoom && r.wallMs > 0);
     const rate = roomy.length >= JUDGE_AFTER ? median(roomy.map((r) => r.cpuMs / r.wallMs)) : null;
-    if (rate !== null && rate < IDLE_CORES) Object.assign(row, { state: 'not-heavy', reason: 'idles' });
+    if (rate !== null && rate < IDLE_CORES) Object.assign(row, { state: 'not-heavy', reason: 'idles', weight: null });
     else Object.assign(row, { state: 'heavy', reason: null, weight: rate === null ? 1 : Math.max(1, Math.round(rate)) });
   }
   if (row.state !== before) row.judgedAt = new Date(now).toISOString();
@@ -209,4 +209,4 @@ function writeDeclared(home, key, repository, name, { source, workers, wallMs, c
   });
 }
 
-module.exports = { writeDeclared, HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, isUnknown, readTable, lookupCall, updateTable, nominate, recordMeasurement, recompute, median };
+module.exports = { writeDeclared, HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, readTable, lookupCall, nominate, recordMeasurement };
