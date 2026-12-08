@@ -54,6 +54,18 @@ const NEW_PR = PR + 1;
 const stopAtOpen = (s, cp) => (merge.phaseOfMerge(cp) === 'open' && !cp.held ? { end: 'at-open', reason: null } : null);
 const pullCloses = (w, number) => w.pullPatches.filter((p) => p.number === number && p.state === 'closed').length;
 
+// Runs until the first close of the pull request, then throws: the process is killed after the close and before anything else.
+async function killAfterClose(w) {
+  let dead = false;
+  const api = (args, call) => {
+    const res = w.github.api(args, call);
+    if (!dead && args.includes('PATCH') && args.some((a) => /\/pulls\/50$/.test(a))) { dead = true; throw new Error('killed here'); }
+    return res;
+  };
+  await go(w, { ctx: { github: { ...w.github, api } } });
+  assert.ok(dead, 'killed after the close');
+}
+
 // Held third-trip-back at merge · ci by a red run, with two trips used.
 async function heldRed(t) {
   const w = await opened(t);
@@ -177,14 +189,7 @@ test('AC14.1 AC14.2 AC14.3: run-again at CI whose push is refused waits on setup
 test('AC15.1 AC15.2 AC15.3: a kill after the close and before the reply: no second close, one reply, one decided, one new pull request', async (t) => {
   const w = await heldNoRun(t);
   comment(w, '/answer run-again');
-  let dead = false;
-  const api = (args, call) => {
-    const res = w.github.api(args, call);
-    if (!dead && args.includes('PATCH') && args.some((a) => /\/pulls\/50$/.test(a))) { dead = true; throw new Error('killed here'); }
-    return res;
-  };
-  await go(w, { ctx: { github: { ...w.github, api } } });
-  assert.ok(dead, 'killed after the close');
+  await killAfterClose(w);
   assert.deepStrictEqual([w.pulls.get(PR).state, replies(w).length, Boolean(w.cp().held)], ['closed', 0, true]);
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
@@ -199,14 +204,7 @@ test('AC15.4: main moved and a kill right after the close, before the push: the 
   const before = w.cp();
   trunkCommit(w);
   comment(w, '/answer run-again');
-  let dead = false;
-  const api = (args, call) => {
-    const res = w.github.api(args, call);
-    if (!dead && args.includes('PATCH') && args.some((a) => /\/pulls\/50$/.test(a))) { dead = true; throw new Error('killed here'); }
-    return res;
-  };
-  await go(w, { ctx: { github: { ...w.github, api } } });
-  assert.ok(dead, 'killed after the close');
+  await killAfterClose(w);
   assert.deepStrictEqual([w.pulls.get(PR).state, replies(w).length, Boolean(w.cp().held), w.remoteBranch(before.branch)], ['closed', 0, true, before.commit], 'closed, nothing pushed');
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
