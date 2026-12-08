@@ -494,11 +494,14 @@ test('AC9.3: a PermissionDenied payload for a routed command turns routing off e
   }));
   const tmpDir = path.join(base, 'tmp');
   const home = path.join(base, 'home');
+  // An empty fixture CLAUDE_CONFIG_DIR, so the rule comes from the checkout's settings alone.
+  const config = path.join(base, 'claude-config');
   fs.mkdirSync(tmpDir);
   fs.mkdirSync(home);
+  fs.mkdirSync(config);
   fs.mkdirSync(path.join(root, '.claude'));
   fs.writeFileSync(path.join(root, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: [RULE] } }));
-  const env = hookEnv({ TMPDIR: tmpDir, TEMP: tmpDir, HOME: home, USERPROFILE: home });
+  const env = hookEnv({ TMPDIR: tmpDir, TEMP: tmpDir, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config });
   writeSession('s1', env, { v: 1, routing: 'on' });
   const input = JSON.stringify({ session_id: 's1', cwd: root, hook_event_name: 'PermissionDenied', tool_name: 'Bash', permission_mode: 'auto', tool_input: { command: 'npm test' } });
   const r = await runHookCli(['permission-denied'], { input, cwd: root, env });

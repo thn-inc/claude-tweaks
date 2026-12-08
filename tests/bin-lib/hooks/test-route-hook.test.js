@@ -35,11 +35,14 @@ function fixture() {
   const tmp = path.join(base, 'tmp');
   const home = path.join(base, 'home');
   const pluginRoot = path.join(base, 'plugin');
+  // An empty fixture CLAUDE_CONFIG_DIR, so holdsRule never reads the developer's own user settings.
+  const config = path.join(base, 'claude-config');
   fs.mkdirSync(tmp);
   fs.mkdirSync(home);
+  fs.mkdirSync(config);
   fs.mkdirSync(path.join(pluginRoot, '.claude-plugin'), { recursive: true });
   fs.writeFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '9.9.9' }));
-  return { base, root, tmp, home, pluginRoot, env: hookEnv({ TMPDIR: tmp, TEMP: tmp, HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot }) };
+  return { base, root, tmp, home, pluginRoot, env: hookEnv({ TMPDIR: tmp, TEMP: tmp, HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_CONFIG_DIR: config }) };
 }
 
 function payload(cwd, command, extra = {}) {
