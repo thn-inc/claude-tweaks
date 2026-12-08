@@ -1439,6 +1439,16 @@ test('AC1.1 AC1.2: under an admin fixed token the loop takes nothing in the repo
   assert.strictEqual(permReads(w), 1);
 });
 
+test('AC16: a repository the admin gate refuses makes no Engine settings list call in the pass (runLoop hands the gate to listPass)', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const listed = (label) => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes(`labels:["${label}"]`))).length;
+  // mutation: drop `may: gateMay` from runLoop's listPass call -> one settings list per cycle here
+  assert.deepStrictEqual([listed('ready'), listed('engine-settings')], [2, 0], textOf(c.out));
+});
+
 test('AC2.1 AC2.2: under a write token the loop takes items as before and reads the permission once', async (t) => {
   const w = loopWorld(t);
   w.issues.set(8, W.goodIssue({ number: 8 }));

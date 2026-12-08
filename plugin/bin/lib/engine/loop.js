@@ -208,7 +208,8 @@ function unreadLine(repo, numbers) {
 // this time, a Map<repo, line> of the repositories where some issue's grant state could not be read (those issues are not listed;
 // the repository's others are), and the repositories.json list read. `lines`: Map<repo, { priorityFirst, note } | { priorityFirst, facts }>,
 // one flat value per repository whose card or backlog was read (a card note included, with `priorityFirst: null`: its settings are not read; `facts` is candidatesOf's), absent for a failed read,
-// a credential refusal and a repository in `skip`; `priorityFirst` is `settingsOf(repo)`, asked only for a repository with no note (a failure of it reads as off, never as a backlog note), and
+// a credential refusal and a repository in `skip`; `priorityFirst` is `settingsOf(repo)`, asked only for a repository with no note (a failure of it reads as off, never as a backlog note),
+// and null when it was not asked: a card note, or a repository the loop's gate refuses this pass (`settingsOf` answers null), and
 // the order switch of that repository's items (orderCandidates). `checkpointOf(item)`: this engine's checkpoint of "owner/repo#N" or null
 // (candidatesOf). `settingsNumbers`: Map<repo, number[]>, the caller's, which `settingsOf` fills; handed back as it is.
 // One repository's failure is its note; the others go on. A damaged
