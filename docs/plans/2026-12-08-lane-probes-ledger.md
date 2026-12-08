@@ -12,3 +12,5 @@
 | 8 | build | SDD ruling — Task 6 rewritten — room-rule split to #6882 per hub answer 1025 (human) — if wrong, #6882 is closed and Task 6 reverts to the 20-hour fill: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
 | 9 | build | SDD ruling — minors (bare code fence, run-time line order) left as is — cosmetic, brief allows it — costs nothing if wrong: ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 10 | build | proc-read.js read-order comment broke mid-sentence (Task 7 minor) | fixed | fixed in eff538e87 |
+| 11 | build | hook-log.js header comment omits the end-line-on-every-firing and no-CLAUDE_PID error line (Task 4 minor) | fixed | fixed in 264e9a5c15 (final fix wave) |
+| 12 | build | heavy-run-lane-probes.md 'driver pid N' label named the forked claude pid (Task 5 minor) | fixed | fixed in 264e9a5c15 (final fix wave) |
