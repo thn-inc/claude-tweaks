@@ -3,7 +3,9 @@ files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/merge.js
   - plugin/bin/lib/engine/facts.js
+  - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/holds.js
+  - plugin/bin/lib/engine/question.js
   - plugin/bin/lib/engine/answers.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/workspace.js
@@ -11,8 +13,10 @@ files:
   - plugin/bin/lib/engine/failing-output.js
   - plugin/bin/lib/engine/run-item.js
   - plugin/bin/lib/engine/step-start.js
+  - plugin/bin/lib/engine/checkpoint.js
   - tests/bin-lib/engine/merge.test.js
   - tests/bin-lib/engine/answers.test.js
+  - tests/bin-lib/engine/merge-run-again.test.js
   - tests/bin-lib/engine/end.test.js
 ---
 
@@ -31,7 +35,7 @@ files:
 - **Should feel:** hands-off. One pull request, one CI run per pass, and nothing pushed to the branch while the pull request is open.
 - **Should understand:**
   - A red, cancelled or timed-out run closes the pull request and sends the item back to Build with the failing job's output, which leads with the failure blocks found anywhere in the job's log, then its totals, then the log's end: `ci-red → back to build`.
-  - No run ten minutes after the pull request opened holds the item (`no-ci-run`).
+  - No run ten minutes after the pull request opened holds the item (`no-ci-run`). That hold, and a third trip back for red CI, also offer `/answer run-again` (step 3).
   - A workflow that starts on a push instead of a pull request is a fault of the setup, named once.
 - **Red flags:**
   - A second pull request on the same pass.
@@ -43,29 +47,36 @@ files:
 - **Action:** read it. All six `yes` lands the item as one squash merge, pinned to the head the facts were checked on.
 - **Should feel:** checkable. Every `no` names the file, the run or the label that decided it.
 - **Should understand:**
-  - The card, the guarded globs and the screen globs are read from main as it is now.
+  - The card, the guarded globs and the screen globs are read from main as it is now. The guarded globs are the card's list plus the engine's own, fixed in code: the project card, `plugin/bin/engine.js`, `plugin/bin/lib/engine/**` and `plugin/engine/**`. A change to any of them is held `guarded-file` even when the card's list is edited or emptied, and the `no guarded file` detail ends `or the engine's own guarded files` (#6812).
+  - `granted to merge` counts `auto:merge` only as the last change an account with admin rights made to it, on or off. A put-on by a non-admin, a bot or a deleted account is not counted; a non-admin's take-off is not counted either, and the detail ends `; taken off since by an account without admin rights, not counted`.
   - A conflict with main closes the pull request and starts Build again on a fresh branch from main (`conflict`).
   - A head that moved after the facts were read is never merged.
 - **Red flags:**
   - A merge with any fact `no`.
+  - A change to the engine's own code or the project card merged without the maintainer's `merge` answer.
+  - `granted to merge` read from a label a non-admin put on, or failed because a non-admin took it off after an admin put it on.
   - A merge of a commit other than the one the facts saw.
 
 ### 3. Answer the question on the issue
-- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold and the answers it takes.
-- **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`. The engine reads it the next time it runs on the machine, and once a minute while it stays up for a waiting item.
+- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold, `Needs reading: yes (…)` with the reason no stand-in may answer it (`a guarded file`, `a screen path`, or `not the acceptance question`), the line `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.`, and the answers it takes.
+- **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`, or `/answer run-again` where the question offers it. The engine reads it the next time it runs on the machine, and every half minute while it stays up, also while a worker builds or tests another item (#6806).
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
   - When that update merges main in, the item's base moves with it. The checkpoint's `base` and the working copy's `refs/engine/base` become the merge's second parent, the main the branch now holds, in the same move that records the merged commit. If a later trip back fails Test again, the engine compares the failure with that main and not with the older one. A failure the merged main shows too waits on the setup. A failure it does not show trips back.
   - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
+  - `run-again` is offered only where the hold comes from a run and not from the change: a third trip back for failing tests or red CI (whose rule then reads `stop, unless the failures are not the change's own; then run again once their cause is gone.`), and `no-ci-run`. It starts no worker and counts no trip. At CI it closes the pull request, brings the branch up to date with main and opens a new pull request whose CI run is read; a red run of the same commit under the earlier pull request is never read as the new one's (#6809). At Test it brings the branch up to date with main and runs Test again on it; while a worker builds another item, it waits for Test behind that item (`answer-while-the-engine-builds-another-item-6806.md`, step 3). If the step fails again, the same kind of question comes back. When main conflicts with the branch, nothing runs: one reply says `answer change to have a build settle the conflict`, and the question stays open.
+  - The hold's `held` event carries the same rule, answers, mark and note limit as a `question` block, so the hub can draw the answers without reading the comment. A note over 2,000 characters (counted in UTF-16 code units) draws one refusal reply and changes nothing.
   - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. Two answers waiting in one read carry out the newer and tell the older `A later /answer to this question replaced this one; this /answer was not carried out.` An answer after the question was answered draws `This question was already answered; this /answer was not carried out.` The one exception to newest-wins: an answer whose `Carried out` reply was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told it was already answered. If that re-run is refused, the refusal is posted as a second reply on the same answer.
 - **Red flags:**
   - An answer from a non-admin carried out.
+  - A hold's question that says `Needs reading: no`, or whose `/answer` lines differ from the answers its `held` event carries.
   - Two `Carried out` replies, or one carried out twice after a restart.
   - An older `/answer` carried out ahead of a newer one that waited in the same read.
   - An answer whose re-run after a restart was refused, with `Carried out` still its last reply.
   - A reply that names an account or mentions anyone.
+  - A `run-again` that launches a worker, counts a trip or writes `sent-back`, or whose new pull request's CI is judged on the earlier pull request's red run.
   - After a `merge` answer brought the branch up to date, a later Test failure judged against the base the item had before the merge. For example, a failure main has since fixed is charged to the item, or the item waits on a red base that main no longer has.
 
 ### 4. Act by hand instead
@@ -81,10 +92,11 @@ files:
 
 ### 5. See the item end
 - **URL:** the line `merged as {sha7} (pull request #{n})`, or for an end without a merge a closing comment on the issue
-- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, or a removed `auto:build`) first closes the pull request when there is one, then posts one closing comment: `The engine has stopped this item: {why}. Nothing was merged.`, then `Its branch {branch} is kept, at {sha7}.` (or `No commit of it was pushed.`), `Pull request #{n} is closed.` when there was one, and `If it is admitted again, it starts on a fresh branch from main.` The item's line reads `stopped: {why}; nothing was merged`.
+- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, or `auto:build` taken off by an account with admin rights) first closes the pull request when there is one, then posts one closing comment: `The engine has stopped this item: {why}. Nothing was merged.`, then `Its branch {branch} is kept, at {sha7}.` (or `No commit of it was pushed.`), `Pull request #{n} is closed.` when there was one, and `If it is admitted again, it starts on a fresh branch from main.` The item's line reads `stopped: {why}; nothing was merged`.
 - **Should feel:** final and tidy. After an end without a merge nothing of the item is left on the machine but its kept Build streams, and the branch is kept for a human to pick up. After a merge only the checkpoint stays, for Accept.
 - **Should understand:**
   - A kill at any point in an end is finished by the next run, with one closing comment, one close and one claim release.
+  - Before each step up to land the engine reads `auto:build` as the last change an admin made to it. A non-admin taking it off does not end the item: the terminal prints once `#N  auto:build was taken off by {login}, who has no admin rights: not counted` and the item goes on (#6812).
   - Before the item's folder is removed at an end without a merge, its Build workers' streams (`workers/build-*.out.jsonl` and their `.tally.jsonl`) are copied to `kept-streams/{repository name}-{issue number}-{run}/` in the engine's folder, as at Accept (#6544). A copy that fails prints one terminal line, `the Build streams could not be kept (…); the item's folder is removed all the same`, writes no event, and the end goes on.
   - A pull request that fails to close, or a `ready` that fails to come off after `stop`, keeps the claim and the item's folder. The line says so (`…; the next run closes it again`), and the next run repeats the end from there.
   - An end repeated after its closing comment failed to post, which finds the issue claimed again by another run since, posts no comment and leaves `ready` and the new claim alone: `the closing comment is not posted: the issue has been claimed again since`.
@@ -106,4 +118,8 @@ files:
 - Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 3 says a refused re-run of such an answer is posted as a second reply on it.
 - Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
 - Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.
+- Updated during the build of #6806 (run `2026-12-07T150639-spec-6806`): step 3 says answers are read every half minute, also while a worker runs.
 - Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 3 says a `merge` answer's update also moves the item's base to the merged main, so later Test failures are compared with the main the item now contains.
+- Updated during the build of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says the engine's own code and the card are always guarded and `granted to merge` counts only an admin's last change; step 5 says only an admin's take-off of `auto:build` ends the item, and a non-admin's prints a not-counted line.
+- Updated during the build of #6808 (run `2026-12-07T153958-spec-6808`): step 3 says a hold's question carries `Needs reading: yes (…)` and the note limit, and its `held` event carries the same as a `question` block.
+- Updated during the build of #6809 (run `2026-12-07T210703-spec-6809`): steps 1 and 3 say a third trip back for red CI and `no-ci-run` offer `/answer run-again`, which runs CI again on a new pull request with no worker and no trip.

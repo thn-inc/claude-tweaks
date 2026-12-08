@@ -24,7 +24,7 @@ files:
 - **Should feel:** Settled. A shape only gains fields, nothing is renamed, and every validator accepts unknown extra fields.
 - **Should understand:**
   - A field that a release-1 file lacks can never become required. Release-1 files would then fail.
-  - Closed value sets, such as refused reasons and waiting reasons, may gain a value but never lose one. The event kinds are the exception: adding or removing a kind turns the compatibility test red, because a new kind is a contract change.
+  - Closed value sets, such as refused reasons and waiting reasons, may gain a value but never lose one. The event kinds follow the same rule: removing a release-1 kind turns the compatibility test red, while adding one passes it. A new kind is still a contract change that needs a release note and a row in the Event kinds table.
   - A known field's type never changes.
   - A new shape gets its own example file, a row in `tests/bin-lib/engine/example-table.js`, and its file name in `AFTER_RELEASE_1` in `release-compat.test.js`. Release 1 has shipped, so the file is never copied into `release-1/`.
 - **Red flags:**
@@ -38,14 +38,14 @@ files:
   - `{LIST} gained required field {field}`: a field was made required.
   - `FIELD_TYPES.{shape}.{field} changed`: a known field's type changed.
   - `{SET} lost value {value}`: a value was removed from a closed set.
-  - `the closed set of kinds is unchanged`: an event kind was added or removed.
+  - `a release-1 event kind was removed: {kind}`: an event kind that release 1 had is no longer in the closed set. Adding a kind is allowed.
   - A release-1 file name with a `{ ok: false, errors: [...] }` diff: an old example no longer validates.
   - `example {file} has no frozen copy: list it in AFTER_RELEASE_1 until a release freezes it`: a new example's table row has no matching entry in `AFTER_RELEASE_1`.
   - `AFTER_RELEASE_1 lists {file}, which is not in the example table`: a stale name was left behind after an example was renamed or removed.
   - `{file} is frozen in release 1 and also listed in AFTER_RELEASE_1`: a new example was copied into `release-1/`. Delete that copy and keep the name listed.
   - `release-1 file {file} has no validator in the example table`: a frozen file lost its table row.
 - **Should feel:** Pinpointed. Each message names the list, shape or set and the field or value.
-- **Should understand:** The event kinds are a closed set of twelve. A new kind is a contract change: it needs a release note, and a copy of the validator in another repository rejects it until that copy is updated. A later release adds its own `release-2/` fixture directory beside `release-1/`; it never edits the release-1 snapshot.
+- **Should understand:** The event kinds are a closed set of fifteen. A new kind is a contract change: it needs a release note, and a copy of the validator in another repository rejects it until that copy is updated. A later release adds its own `release-2/` fixture directory beside `release-1/`; it never edits the release-1 snapshot.
 - **Red flags:**
   - A message with no field or value named.
   - Widening a frozen literal in the test (`REQUIRED_1`, `FIELD_TYPES_1`, `VALUE_SETS_1`) to match the new code.
@@ -62,3 +62,6 @@ files:
 ## Origin
 - Created during the build of #6382, which added the engine's shared file shapes as tested examples, validators, the `docs/engine-files.md` path and shape list, and the frozen release-1 fixture with its compatibility test.
 - Updated during the build of #6456. It added the four hub-credential shapes after release 1 shipped, plus `AFTER_RELEASE_1` and its four coverage messages in `release-compat.test.js`.
+- Updated during the build of #6807, which added the `word` kind: the compatibility test now fails only when a release-1 event kind is removed, and the closed set holds thirteen kinds.
+- Updated during the build of #6816, which added the `line` kind: the closed set now holds fourteen kinds.
+- Updated during the build of #6814, which added the `measured` kind: the closed set now holds fifteen kinds.

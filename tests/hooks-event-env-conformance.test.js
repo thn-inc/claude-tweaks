@@ -37,6 +37,7 @@ const EVENT_MODULES = [
   'plugin/bin/lib/hooks/pre-tool-use.js',
   'plugin/bin/lib/hooks/post-tool-use.js',
   'plugin/bin/lib/hooks/post-tool-use-failure.js',
+  'plugin/bin/lib/hooks/permission-denied.js',
   'plugin/bin/lib/hooks/session-end.js',
   'plugin/bin/lib/hooks/pre-compact.js',
   'plugin/bin/lib/hooks/subagent-stop.js',
@@ -47,6 +48,9 @@ const EVENT_MODULES = [
   'plugin/bin/lib/hooks/inflight-pr-gate.js',
   'plugin/bin/lib/hooks/gh-read-gate.js',
   'plugin/bin/lib/hooks/named-run.js',
+  'plugin/bin/lib/hooks/test-route.js',
+  'plugin/bin/lib/hooks/test-route-session.js',
+  'plugin/bin/lib/hooks/test-route-gate.js',
 ];
 const CALL_NAMES = ['repoInfo', 'runGit', 'writeRunState', 'resolveIntegrationBranch', 'preferRemoteTrackingRef'];
 
@@ -59,6 +63,7 @@ const FLOORS = {
   'plugin/bin/lib/hooks/pre-tool-use.js': { repoInfo: 9, runGit: 11, writeRunState: 5, resolveIntegrationBranch: 2, preferRemoteTrackingRef: 1 },
   'plugin/bin/lib/hooks/post-tool-use.js': { repoInfo: 0, runGit: 5, writeRunState: 1, resolveIntegrationBranch: 1, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/post-tool-use-failure.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
+  'plugin/bin/lib/hooks/permission-denied.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/session-end.js': { repoInfo: 0, runGit: 0, writeRunState: 1, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/pre-compact.js': { repoInfo: 0, runGit: 0, writeRunState: 1, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/subagent-stop.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
@@ -69,6 +74,9 @@ const FLOORS = {
   'plugin/bin/lib/hooks/inflight-pr-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/gh-read-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/named-run.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
+  'plugin/bin/lib/hooks/test-route.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
+  'plugin/bin/lib/hooks/test-route-session.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
+  'plugin/bin/lib/hooks/test-route-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
 };
 
 function lineOf(src, offset) {

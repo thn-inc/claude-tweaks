@@ -80,7 +80,7 @@ files:
 ### 5. Switch the loop on — `.claude-tweaks/project-card.yml`
 - **URL:** a pull request that changes `engine:` and `merge-grants-from:` on the card
 - **Action:** set `engine: on` and set `merge-grants-from` to today's date. Open the pull request and merge it by hand.
-- **Should feel:** deliberate. The card is on its own guarded list and in `merge-sensitive-paths`, so v6's merge check holds the pull request for a human.
+- **Should feel:** deliberate. The engine guards the card in code, whatever the card's `guarded` list says, so it never merges a change to it without the maintainer's answer; the card is also in `merge-sensitive-paths`, so v6's merge check holds the pull request for a human.
 - **Should understand:**
   - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
   - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
@@ -103,5 +103,6 @@ files:
 - Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.
 - Updated during the build of #6500 (run `2026-12-03T041245-record-6500`), which splits a shared session between its record runs by working folder: step 3 now says how a session's tokens are shared out and what each record lists. Its real-input baseline run counted 30 records.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block and the loop's start-up token-read try: step 1 says the keychain credential goes in the login keychain, and step 4 says what `engine check` shows before the card is switched on and what `engine run` prints when the read is not denied.
+- Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 5 says the engine guards the card in code, not only through the card's own `guarded` list.
 - Updated during the build of #6459 (run `2026-12-03T081827-spec-6459`), which rewrote `docs/engine-setup.md` for both identity paths and the first day, and added the identity proof: step 1 points to the first day and the proof.
 - Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on, with #6458's additions, is now step 5), and the convention documents' upkeep now also needs a rescore.

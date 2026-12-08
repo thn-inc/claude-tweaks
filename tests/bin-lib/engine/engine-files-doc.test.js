@@ -8,6 +8,7 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 const { listTestFiles } = require(path.join(ROOT, 'tools', 'run-tests'));
 const S = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'shapes'));
+const M = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'measure'));
 
 const DOC = path.join(ROOT, 'docs', 'engine-files.md');
 const docText = () => readText(DOC);
@@ -19,6 +20,8 @@ const SHAPE_ROWS = {
   'worker block': { list: S.WORKER_REQUIRED, version: '—' },
   'finished worker block': { list: S.FINISHED_WORKER_REQUIRED, version: '—' },
   readings: { list: S.READINGS_REQUIRED, version: '—' },
+  question: { list: S.QUESTION_REQUIRED, version: '—' },
+  'question answer': { list: S.QUESTION_ANSWER_REQUIRED, version: '—' },
   'handoff card': { list: S.CARD_LABELS, version: 'CARD {n}' },
   findings: { list: S.FINDINGS_REQUIRED, version: 'v' },
   finding: { list: S.FINDING_REQUIRED, version: '—' },
@@ -66,6 +69,11 @@ function lineNames(text, heading, prefix) {
   return ticked(line.slice(prefix.length));
 }
 
+const COUNT_WORDS = {
+  9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen', 15: 'fifteen', 16: 'sixteen',
+  17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty',
+};
+
 function assertDocMatchesCode(text) {
   const kindRows = tableRows(text, 'Event kinds');
   const kinds = kindRows.map((r) => strip(r[0]));
@@ -82,16 +90,49 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting causes:'), [...S.WAIT_CAUSES], 'waiting causes');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting agent:'), [...S.WAIT_AGENT], 'waiting agent');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Decided by:'), [...S.DECIDED_BY], 'decided by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Setting names:'), [...S.SETTING_NAMES], 'setting names');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
+  assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
+  assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
+  assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
   const kindsText = section(text, 'Event kinds').join('\n');
+  assert.ok(kindsText.includes("counted in UTF-16 code units (JavaScript's `note.length`)"), 'the document states how noteMax is counted');
+  assert.ok(kindsText.includes('Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note.'), 'the document states the add-only rule');
+  assert.ok(section(text, 'Required fields').join('\n').includes('`screenTouched` is `null` or the pull request\'s files that matched the card\'s screen paths'), 'the checkpoint paragraph names screenTouched');
   assert.ok(kindsText.includes('`agent` is allowed only beside `cause`'), 'the document states the waiting agent rule');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
   assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
   assert.ok(kindsText.includes('A null `repo` with an `item` fails.'), 'the document states that a null repo with an item fails');
   assert.ok(kindsText.includes('A `refused` event is about one item, so its `repo` and `item` must not be null.'), 'the document states the refused rule');
   assert.ok(kindsText.includes('This supersedes the earlier rule that `repo` and `item` are never null.'), 'the document states the supersession');
+
+  // the line event's field table and its entry table (#6816): names, types and optionality equal shapes.js
+  const both = tableRows(text, 'The line event');
+  const entryAt = both.findIndex((row) => strip(row[0]) === 'Field');
+  const lineRows = both.slice(0, entryAt);
+  const lineFields = lineRows.map((r) => strip(r[0]));
+  assert.deepStrictEqual(lineFields, ['orderBy', 'line', 'waiting', 'setAside', 'larger', 'wouldBe', 'moved', 'note', 'capped', 'unread'], 'the line event fields');
+  for (const row of lineRows) {
+    const name = strip(row[0]);
+    const type = strip(row[1]);
+    assert.strictEqual(type.split(/[ ,]/)[0], S.FIELD_TYPES.event[name][0], `type of line field ${name}`);
+    assert.strictEqual(/\boptional\b/.test(type), !S.EVENT_KIND_REQUIRED.line.includes(name), `optionality of line field ${name}`);
+  }
+  assert.deepStrictEqual(S.EVENT_KIND_REQUIRED.line, lineFields.filter((f) => !/\boptional\b/.test(strip(lineRows[lineFields.indexOf(f)][1]))), 'required line fields');
+  assert.deepStrictEqual(ticked(lineRows[0][1]), [...S.LINE_ORDER_BY], 'orderBy values');
+  const entryRows = both.slice(entryAt + 2);
+  const entryNames = entryRows.map((r) => strip(r[0]));
+  assert.deepStrictEqual(entryNames, [...S.LINE_ENTRY_REQUIRED, 'notCounted', 'taken'], 'the entry fields');
+  for (const row of entryRows) {
+    const optional = /\boptional\b/.test(strip(row[1]));
+    assert.strictEqual(optional, !S.LINE_ENTRY_REQUIRED.includes(strip(row[0])), `optionality of entry field ${strip(row[0])}`);
+  }
+  assert.deepStrictEqual(ticked(entryRows[entryNames.indexOf('priority')][1]).filter((w) => w !== 'null'), [...S.LINE_PRIORITIES], 'entry priorities');
 
   const shapeRows = tableRows(text, 'Required fields');
   assert.deepStrictEqual(shapeRows.map((r) => strip(r[0])).sort(), Object.keys(SHAPE_ROWS).sort(), 'shape rows');
@@ -126,7 +167,6 @@ function assertDocMatchesCode(text) {
     section(text, 'Versions and change').join('\n').includes('a `finished` event for a step the process data does not know passes'),
     'the document states the unknown-step rule',
   );
-  const COUNT_WORDS = { 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen' };
   assert.ok(
     section(text, 'Versions and change').join('\n').includes(`closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`),
     `the document states the closed set is ${S.EVENT_KINDS.length} kinds (${COUNT_WORDS[S.EVENT_KINDS.length]})`,
@@ -146,7 +186,7 @@ test('AC5.1: the document names every decided shared-file path', () => {
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json', '`liveness`',
     'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
-    'base-tests.json', 'base-test.out',
+    'base-tests.json', 'base-test.out', 'settings-taken.json',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
@@ -200,7 +240,21 @@ test('the pin goes red when a kind or field drifts', () => {
     'the refused rule removed': text.replace('A `refused` event is about one item', 'A `refused` event is about an item'),
     'the supersedes sentence removed': text.replace('This supersedes', 'This replaces'),
     'the null-repo rule removed': text.replace('A null `repo` with an `item` fails.', ''),
-    'the kind count changed': text.replace('are a closed set of twelve kinds', 'are a closed set of nine kinds'),
+    'a mark reason dropped': text.replace(', `not-the-acceptance`\n', '\n'),
+    'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
+    'a decided-by value removed': text.replace('Decided by: `maintainer`, `clean-accepts`', 'Decided by: `maintainer`'),
+    'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'a measure unit dropped': text.replace('Measure units: `points`, `tokens`', 'Measure units: `points`'),
+    'a question kind dropped': text.replace(', `hold`, `unknown`.', ', `hold`.'),
+    'a spend cause added': text.replace('Spend causes: `change-at-hold`', 'Spend causes: `change-at-hold`, `idle`'),
+    'the noteMax counting sentence removed': text.replace('counted in UTF-16 code units', 'counted in characters'),
+    'the add-only sentence removed': text.replace('are add-only: a new code is a contract change that needs a release note.', 'may change freely.'),
+    'screenTouched removed from the checkpoint paragraph': text.replace('`screenTouched` is `null` or the pull request', '`screenOnly` is `null` or the pull request'),
+    'noteMax removed from the question row': text.split('\n')
+      .map((l) => (l.startsWith('| `question` |') ? l.replace(', `noteMax`', '') : l)).join('\n'),
+    'effect removed from the question answer row': text.split('\n')
+      .map((l) => (l.startsWith('| `question answer` |') ? l.replace(', `effect`', '') : l)).join('\n'),
+    'the kind count changed': text.replace(`are a closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`, 'are a closed set of nine kinds'),
     'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),

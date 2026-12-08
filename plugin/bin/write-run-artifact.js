@@ -14,6 +14,11 @@
 // are text: a reviewer prompt, a review) and writes it to
 // <run-dir>/<artifact> (create or overwrite); --delete removes it, and is
 // idempotent — an absent file is still exit 0.
+// --evidence (#4671) switches --name to a free bare file name written under
+// <run-dir>/artifacts/ (a captured test output, a revised PR summary), so it
+// survives a handoff and archives with the run dir. The name must have no path
+// separator, no "..", and not start with "."; otherwise exit 2, nothing written.
+// It never reaches the three allowlisted top-level names: those stay as they were.
 // Exit 0 on success (echoes the written/removed file's path — the run dir's
 // realpath, which can differ from the --run input string; a --delete of an
 // already-absent file appends " (already absent)"); 2 on a malformed
@@ -29,13 +34,14 @@ const fs = require('fs');
 const { resolveTarget } = require('./lib/stage-item/write');
 const {
   ARTIFACT_NAMES, isArtifactName, writeArtifact, deleteArtifact,
+  isEvidenceName, writeEvidence, deleteEvidence,
 } = require('./lib/run-artifact/write');
 
-const USAGE = 'usage: write-run-artifact.js --run <run-dir> --name <artifact> (--file <src> | --delete) [--help]\n';
+const USAGE = 'usage: write-run-artifact.js --run <run-dir> --name <artifact> (--file <src> | --delete) [--evidence] [--help]\n';
 
 function parseArgs(argv) {
   const o = {
-    run: null, name: null, file: null, delete: false, help: false,
+    run: null, name: null, file: null, delete: false, evidence: false, help: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -45,6 +51,7 @@ function parseArgs(argv) {
     else if (a === '--name') o.name = next();
     else if (a === '--file') o.file = next();
     else if (a === '--delete') o.delete = true;
+    else if (a === '--evidence') o.evidence = true;
     else return { error: `unknown argument: ${a}` };
   }
   return o;
@@ -65,7 +72,9 @@ function run(argv, deps = realDeps) {
   if (o.help) { deps.stdout(USAGE); return 0; }
   if (!o.run) return usageError('--run <run-dir> is required');
   if (!o.name) return usageError('--name <artifact> is required');
-  if (!isArtifactName(o.name)) return usageError(`--name must be one of: ${ARTIFACT_NAMES.join(', ')} (got ${JSON.stringify(o.name)})`);
+  if (o.evidence) {
+    if (!isEvidenceName(o.name)) return usageError(`--name with --evidence must be a bare file name: no path separator, no "..", not hidden (got ${JSON.stringify(o.name)})`);
+  } else if (!isArtifactName(o.name)) return usageError(`--name must be one of: ${ARTIFACT_NAMES.join(', ')} (got ${JSON.stringify(o.name)}); other evidence goes under artifacts/ with --evidence`);
   if (o.file && o.delete) return usageError('--file and --delete are mutually exclusive');
   if (!o.file && !o.delete) return usageError('one of --file <src> or --delete is required');
 
@@ -90,10 +99,10 @@ function run(argv, deps = realDeps) {
 
   try {
     if (o.delete) {
-      const result = deleteArtifact({ runDir: target.dir, name: o.name });
+      const result = (o.evidence ? deleteEvidence : deleteArtifact)({ runDir: target.dir, name: o.name });
       deps.stdout(result.file + (result.existed ? '' : ' (already absent)') + '\n');
     } else {
-      const result = writeArtifact({ runDir: target.dir, name: o.name, content });
+      const result = (o.evidence ? writeEvidence : writeArtifact)({ runDir: target.dir, name: o.name, content });
       deps.stdout(result.file + '\n');
     }
   } catch (err) {

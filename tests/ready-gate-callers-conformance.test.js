@@ -163,6 +163,7 @@ const READY_PATH_ROSTER = {
   'bin/lib/engine/end.js': "not a ready path: removes the label, only on a maintainer's stop answer that ends the item",
   'bin/lib/engine/check.js': 'not a ready path: reads the label to count the issues that are ready (engine check)',
   'bin/lib/engine/period.js': 'a born-ready write by a fixed body: files the keep phase-1 record with ready, a neutral, single-reading body that holds no ambiguity (engine period keep)',
+  'bin/lib/engine/loop.js': 'not a ready path: reads the label so the engine loop\'s candidates keep only ready issues',
   'bin/lib/engine/small-route.js': 'not a ready path: reads the label so the small route (the engine loop\'s candidates and v6\'s queue-pull engine-small exclusion) keeps only ready issues',
   'bin/lib/issues/build-authority.js': 'not a ready path: reads the label',
   'bin/lib/issues/record-vocabulary.js': 'not a ready path: names the label',

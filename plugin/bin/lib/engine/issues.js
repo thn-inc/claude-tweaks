@@ -6,7 +6,6 @@
 const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
-const { GRAPHQL_INT_MAX } = require('../issues/cross-repo-refs');
 
 const failed = (r) => r.failure !== null || r.status !== null;
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
@@ -28,6 +27,21 @@ function postComment(github, slug, number, body) {
   return failed(r) ? { ok: false, detail: `the comment on #${number}: ${why(r)}` } : { ok: true };
 }
 
+// A label of the repository (idempotent: GitHub's 422 naming `already_exists` is a label that is there, so ok).
+// -> { ok: true } | { ok: false, detail }
+function createLabel(github, slug, name) {
+  const r = github.api(['--method', 'POST', `repos/${slug}/labels`, '-f', `name=${name}`], 'create a label');
+  if (!failed(r)) return { ok: true };
+  if (r.status === 422 && /already_exists/.test(String(r.error || ''))) return { ok: true };
+  return { ok: false, detail: `creating the label ${name}: ${why(r)}` };
+}
+
+// -> { ok: true } | { ok: false, detail }
+function editIssueBody(github, slug, number, body) {
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', `body=${body}`], 'edit the body of an issue');
+  return failed(r) ? { ok: false, detail: `editing the body of #${number}: ${why(r)}` } : { ok: true };
+}
+
 // -> { ok: true } | { ok: false, detail }
 function closePull(github, slug, pr) {
   const r = github.api(['--method', 'PATCH', `repos/${slug}/pulls/${pr}`, '-f', 'state=closed'], 'close a pull request');
@@ -46,6 +60,7 @@ function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
   const [owner, name] = slug.split('/');
   const issues = [];
   let total = 0;
+  let more = false;
   let cursor = null;
   for (let first = true; ; first = false) {
     const r = github.api(['graphql', '-f', `query=${OPEN_ISSUES_QUERY(labels)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'list open issues');
@@ -68,41 +83,13 @@ function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
       });
     }
     const info = list.pageInfo;
-    if (issues.length >= limit || !info || info.hasNextPage !== true) break;
+    more = !!info && info.hasNextPage === true;
+    if (issues.length >= limit || !more) break;
     // a page that says there is more with no new cursor would be read again for ever
     if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) throw new GithubError(what, 'GitHub said there are more issues without a cursor to read them');
     cursor = info.endCursor;
   }
-  return { total, issues };
+  return { total, issues, more }; // `more`: the last page read said there is another (the read stopped at the limit)
 }
 
-// When `label` was last put on each of `numbers`: GraphQL aliases over the issues' label events, fifty per call, never naming
-// `body`. -> Map<number, { at, by } | null>: null when the issue has no such event in its last hundred, GitHub has no such
-// issue, or the call or its answer could not be read (a batch that fails gives null for its numbers and the next goes on).
-// The numbers are checked to be issue numbers before they go into the query text; `label` is matched here, never sent.
-const HISTORY_BATCH = 50;
-const HISTORY_FIELDS = 'timelineItems(itemTypes:[LABELED_EVENT], last:100){ nodes{ ... on LabeledEvent{ createdAt actor{ login } label{ name } } } }';
-
-function grantHistory(github, slug, numbers, label) {
-  for (const n of numbers) if (!Number.isInteger(n) || n < 1 || n > GRAPHQL_INT_MAX) throw new TypeError(`${oneLine(String(n))} is not an issue number`);
-  const [owner, name] = slug.split('/');
-  const map = new Map(numbers.map((n) => [n, null]));
-  for (let i = 0; i < numbers.length; i += HISTORY_BATCH) {
-    const batch = numbers.slice(i, i + HISTORY_BATCH);
-    const query = `query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ ${batch.map((n) => `i${n}: issue(number:${n}){ ${HISTORY_FIELDS} }`).join(' ')} } }`;
-    const r = github.api(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`], 'read the grant history');
-    if (failed(r)) continue;
-    let repository;
-    try { repository = JSON.parse(r.stdout).data.repository; } catch { continue; }
-    if (!repository || typeof repository !== 'object') continue;
-    for (const n of batch) {
-      const nodes = repository[`i${n}`] && repository[`i${n}`].timelineItems && repository[`i${n}`].timelineItems.nodes;
-      if (!Array.isArray(nodes)) continue;
-      const last = nodes.filter((e) => e && e.label && e.label.name === label && typeof e.createdAt === 'string').pop();
-      if (last) map.set(n, { at: last.createdAt, by: last.actor && typeof last.actor.login === 'string' ? last.actor.login : null });
-    }
-  }
-  return map;
-}
-
-module.exports = { issueLabels, postComment, closePull, listOpenIssues, grantHistory };
+module.exports = { issueLabels, createLabel, editIssueBody, postComment, closePull, listOpenIssues };

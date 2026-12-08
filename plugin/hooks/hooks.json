@@ -124,6 +124,14 @@
         ]
       }
     ],
+    "PermissionDenied": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "permission-denied"] }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

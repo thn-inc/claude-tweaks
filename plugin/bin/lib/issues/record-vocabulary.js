@@ -19,12 +19,14 @@ const CEREMONY_TIERS = ['fast-lane', 'standard'];
 const LABELS = {
   READY: 'ready',
   PARKED: 'parked',
+  SET_ASIDE: 'set-aside',
   AUTO_BUILD: 'auto:build',
   AUTO_MERGE: 'auto:merge',
   BOT_IN_PROGRESS: 'bot:in-progress',
   BOT_BLOCKED: 'bot:blocked',
   BOT_PARKED: 'bot:parked',
   WONTFIX: 'wontfix',
+  ENGINE_SETTINGS: 'engine-settings',
   SOLUTION_UNJUSTIFIED: 'solution:unjustified',
   // Read-side legacy fallback — PERMANENT cross-project support (other repos' records keep framing:baked labels, pre-rename); removable only at a major version that drops pre-rename repo support. [IL-85] Never emitted.
   FRAMING_BAKED: 'framing:baked',

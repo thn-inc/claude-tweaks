@@ -1,0 +1,4 @@
+Probe of 2026-12-07, two Bash calls from this design session.
+call 1: echo $$ printed 7968; ps showed pid 7968, parent 68421, command: /bin/zsh -c source <shell snapshot> ... && eval '<the call's text>' < /dev/null && pwd -P >| <cwd file>
+parent 68421 was the session's own claude process.
+call 2: echo $$ printed 8087.
