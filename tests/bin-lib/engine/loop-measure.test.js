@@ -189,6 +189,30 @@ test('a Node ERR_ code from the append side is a programming fault: it stops the
   assert.ok(h.said[0].startsWith('the stand-ins readings could not be published: '), h.said[0]);
 });
 
+test('an fs fault (EACCES) on one body is said once, the next body is still tried, and the first is retried next pass', () => {
+  const dir = seed(scenario());
+  const one = report.measuredEventsOf(dir, { now: AFTER })[0];
+  const bodies = [one, { ...one, reading: 20, merged: 20 }];
+  let failFirst = true;
+  const written = [];
+  const h = rig(dir, {
+    read: () => bodies,
+    append: (args) => {
+      if (failFirst && args.event.reading === 10) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      written.push(args.event.reading);
+    },
+  });
+  assert.deepStrictEqual(h.pass(), { worked: true, appended: 1 });
+  assert.deepStrictEqual(written, [20]);
+  assert.strictEqual(h.said.length, 1);
+  assert.ok(h.said[0].startsWith('a stand-ins reading could not be written: '), h.said[0]);
+  assert.deepStrictEqual([...h.state.last.keys()], [`${one.repo} 20`]);
+  failFirst = false;
+  h.t += 11 * MIN;
+  assert.deepStrictEqual(h.pass(), { worked: true, appended: 1 });
+  assert.deepStrictEqual(written, [20, 10]);
+});
+
 test('without a scrub handed in, the pass scrubs the home out of a line', () => {
   const dir = seed(scenario());
   const home = os.homedir();
