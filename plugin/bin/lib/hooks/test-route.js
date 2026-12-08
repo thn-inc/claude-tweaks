@@ -1326,13 +1326,18 @@ function programHoldsSlash(text) {
 
 // The declared words of every cache entry when the payload's checkout has a current entry, else
 // null (a miss: no session id, no readable session file, no entry keyed by exactly the cwd's
-// canonical checkout root, or a declaration whose mtime or size differs from the entry's).
+// canonical checkout root, or a declaration whose mtime or size differs from the entry's; a payload
+// with no absolute cwd misses too). An absolute cwd in no checkout is a hit with no declared words:
+// decide declares nothing there, and a `cd`/`pushd`, a program word holding `/` and every trigger
+// word still send the call full.
 function cachedDeclaredWords(input, env, lstat) {
+  if (typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd)) return null;
+  const root = checkoutRoot(input.cwd);
+  if (root === null) return [];
   const session = readSession(input.session_id, env);
   const map = session && isPlainObject(session.declaredWords) ? session.declaredWords : null;
   if (!map) return null;
-  const root = checkoutRoot(input.cwd);
-  if (root === null || !Object.prototype.hasOwnProperty.call(map, root)) return null;
+  if (!Object.prototype.hasOwnProperty.call(map, root)) return null;
   const entry = map[root];
   if (!isPlainObject(entry) || typeof entry.decl !== 'string') return null;
   let mtimeMs = null;

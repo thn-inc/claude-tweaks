@@ -869,8 +869,8 @@ const TEST_ROUTE_EXTRA = [
   "bash -c 'make test'", 'sh -c "cd sub && make test"', './scratch.sh', '/tmp/x.sh', 'source /tmp/x.sh', '. /tmp/x.sh', 'bash /tmp/x.sh',
   'node /tmp/x.js', 'python3 /tmp/x.py', 'cd sub && bash ../x.sh', 'FOO=1 ./scratch.sh', 'ls | /tmp/x.sh', '! /tmp/x.sh', 'time /tmp/x.sh',
   'timeout 5 npm test', 'env CI=1 npm test', 'nice npm test', 'xargs npm test', "sh -c 'npm test'", 'bash -c "npm test"',
-  // One command per trigger word that no other line above has as its only trigger word (decide acts on the
-  // first four, and leaves the last three with nothing logged: the word is a superset member, not a rule's).
+  // One command per trigger word that no other line above has as its only trigger word (the sole-trigger
+  // test below asserts every trigger word has such a line).
   'mocha tests/a.test.js', 'CT_TEST_RUN_DIRECT=1 make test', 'zsh -c "make test"', "dash -c 'make test'",
   'python /tmp/x.py', 'ct-test-run -- make test', 'bunx run test',
 ];
@@ -951,6 +951,24 @@ test('the cache is read and each miss sends the call full', () => {
   // A cd may reach an uncached checkout.
   assert.strictEqual(run('cd sub && make build', hit), true, 'cd');
   assert.strictEqual(run('pushd sub', hit), true, 'pushd');
+});
+
+test('#6630: a cwd outside any git checkout is a cache hit with no declared words, and decide agrees', () => {
+  const { decide, checkoutRoot } = require('../plugin/bin/lib/hooks/test-route');
+  const nogit = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prefilter-nogit-')));
+  after(() => fs.rmSync(nogit, { recursive: true, force: true }));
+  assert.strictEqual(checkoutRoot(nogit), null, 'precondition: the folder sits in no git checkout');
+  // No session id and no session file: the hit needs neither.
+  const run = (command) => shouldRunFull('pre-tool-use', { ...bash(command), cwd: nogit }, { env: CACHE_ENV });
+  for (const command of ['ls -la', 'make build', 'make test', 'echo hi | head -1']) assert.strictEqual(run(command), false, command);
+  for (const command of ['npm test', 'cd /tmp && make test', 'pushd /tmp', './x.sh', 'bash -c "make test"']) assert.strictEqual(run(command), true, command);
+  // Every corpus command decide acts on or logs at that cwd still takes the full path.
+  for (const command of [...TEST_ROUTE_CORPUS, ...TEST_ROUTE_EXTRA]) {
+    const payload = { ...bash(command), cwd: nogit, permission_mode: 'default' };
+    const out = decide(payload, { env: CACHE_ENV, homeDir: () => SANDBOX, session: null });
+    if (out.action === 'leave' && !out.reason) continue;
+    assert.strictEqual(shouldRunFull('pre-tool-use', payload, { env: CACHE_ENV }), true, `${command} (${out.action} ${out.reason || ''})`);
+  }
 });
 
 // A fresh checkout whose cache entry holds `words`; `declare: false` leaves it with no declaration file.
