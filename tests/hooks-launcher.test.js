@@ -18,6 +18,10 @@ const { chmodDenialSkip } = require('./helpers/root');
 const { INTERACTION_STYLE_DIRECTIVE } = require('../plugin/bin/lib/hooks/interaction-style');
 const { NODE_OFF_PATH_WARNING } = require('../plugin/bin/lib/hooks/session-start');
 
+const { runHookCli, hookEnv } = require('./helpers/hook-event');
+const { DENIED_LINE } = require('../plugin/bin/lib/hooks/permission-denied');
+const { readSession, writeSession, RULE } = require('../plugin/bin/lib/hooks/test-route');
+
 const ROOT = path.resolve(__dirname, '..');
 const LAUNCHER_ARG = path.join(ROOT, 'plugin') + '/bin/hooks.sh';
 const HOOKS_JS = path.join(ROOT, 'plugin', 'bin', 'hooks.js');
@@ -415,7 +419,7 @@ perShell('hooks.sh AC4.1: no node: session-start prints one warning object', (sh
 perShell('hooks.sh AC8.1: no node: every event but session-start is silent', (sh) => {
   const main = gitRepo();
   const env = noNodeEnv(tmp('hl-home-'));
-  for (const event of ['user-prompt-submit', 'pre-tool-use', 'session-end', 'pre-compact', 'post-tool-use', 'post-tool-use-failure', 'subagent-stop']) {
+  for (const event of ['user-prompt-submit', 'pre-tool-use', 'session-end', 'pre-compact', 'post-tool-use', 'post-tool-use-failure', 'permission-denied', 'subagent-stop']) {
     const r = runLauncher(sh, [event], { input: JSON.stringify({ tool_name: 'Bash', tool_input: {}, cwd: main }), cwd: main, env });
     assert.equal(r.status, 0, event + ': ' + r.stderr);
     assert.equal(r.stdout, '', event);
@@ -434,6 +438,7 @@ const HOOKS_JSON_MATCHERS = [
   ...['Bash', 'Write', 'Skill', 'AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
     .map((m) => ['PostToolUse', m]),
   ['PostToolUseFailure', 'Bash'],
+  ['PermissionDenied', 'Bash'],
   ['SubagentStop', null],
 ];
 
@@ -475,6 +480,31 @@ test('AC1.4: turning one per-call registration back to shell form fails the form
 test('AC1: an event outside the three session events is held to exec form', () => {
   assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', 'permission-denied'] }] }] } });
   assert.throws(() => assertRegistrationForm({ hooks: { PermissionDenied: [{ hooks: [{ type: 'command', command: 'sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" permission-denied' }] }] } }), assert.AssertionError);
+});
+
+test('AC9.3: a PermissionDenied payload for a routed command turns routing off end to end', async () => {
+  const base = fs.realpathSync(tmp('hl-pd-'));
+  const root = path.join(base, 'repo');
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({
+    checks: { tests: { unit: 'npm test' } },
+    rules: [{ match: '**', suites: ['unit'], static: true }],
+    testRuns: { commands: [{ run: 'npm test' }], files: ['tests/**/*.test.js'], ignore: [] },
+  }));
+  const tmpDir = path.join(base, 'tmp');
+  const home = path.join(base, 'home');
+  fs.mkdirSync(tmpDir);
+  fs.mkdirSync(home);
+  fs.mkdirSync(path.join(root, '.claude'));
+  fs.writeFileSync(path.join(root, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: [RULE] } }));
+  const env = hookEnv({ TMPDIR: tmpDir, TEMP: tmpDir, HOME: home, USERPROFILE: home });
+  writeSession('s1', env, { v: 1, routing: 'on' });
+  const input = JSON.stringify({ session_id: 's1', cwd: root, hook_event_name: 'PermissionDenied', tool_name: 'Bash', permission_mode: 'auto', tool_input: { command: 'npm test' } });
+  const r = await runHookCli(['permission-denied'], { input, cwd: root, env });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).systemMessage, DENIED_LINE);
+  assert.equal(readSession('s1', env).routing, 'off');
 });
 
 // AC10.1: session-start saves process.execPath where the launcher's second

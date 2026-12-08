@@ -60,7 +60,7 @@ const { closeRunState } = require('./lib/hooks/close-run-state');
 const { teardownRun } = require('./lib/hooks/teardown-run');
 const { deriveBranch, repoRootOf } = require('./lib/hooks/run-integrity');
 
-const EVENTS = ['session-start', 'session-end', 'pre-compact', 'pre-tool-use', 'post-tool-use', 'post-tool-use-failure', 'subagent-stop', 'user-prompt-submit'];
+const EVENTS = ['session-start', 'session-end', 'pre-compact', 'pre-tool-use', 'post-tool-use', 'post-tool-use-failure', 'permission-denied', 'subagent-stop', 'user-prompt-submit'];
 
 // The write-only, janitorial half of reconcile/index.js's ALL_CHECKS — run
 // by the `reconcile-background` subcommand below, off session-start.js's hot
@@ -90,6 +90,7 @@ const EVENT_MODULES = {
   'pre-tool-use': () => require('./lib/hooks/pre-tool-use'),
   'post-tool-use': () => require('./lib/hooks/post-tool-use'),
   'post-tool-use-failure': () => require('./lib/hooks/post-tool-use-failure'),
+  'permission-denied': () => require('./lib/hooks/permission-denied'),
   'subagent-stop': () => require('./lib/hooks/subagent-stop'),
   'user-prompt-submit': () => require('./lib/hooks/user-prompt-submit'),
 };
