@@ -541,6 +541,12 @@ test('a -c text\'s own cwd decides: an unknown one is left, a non-declaring chec
   assert.equal(elsewhere.worktree, fs.realpathSync.native(other.root));
   // The text's own cd within this checkout is still this checkout.
   assert.equal(run(fx, 'bash -c \'cd sub && npm test\'').worktree, fs.realpathSync.native(fx.root));
+  // After `cd … || true` the walk visits `npm test` under both cwds: one segment whose visits sit in two
+  // checkouts is unknown.
+  const split = run(fx, `bash -c ${shellQuote(`cd ${path.join(other.root, 'sub')} || true; npm test`)}`);
+  assert.equal(split.action, 'leave');
+  assert.equal(split.reason, 'checkout-unknown');
+  assert.equal(split.spelling, 'npm test');
 });
 
 // A folder outside every checkout holding the named files, and the path of each.

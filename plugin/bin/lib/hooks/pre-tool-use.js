@@ -2710,13 +2710,6 @@ function run(ctx, deps = {}) {
   return withRouting(ctx, { ...out, exit: 0, json }, deps);
 }
 
-// #4028: an outcome with no decision in its hookSpecificOutput (no deny, no other decision)
-// carries the guard normalizer's updatedInput, any systemMessage kept. Never a
-// permissionDecision: the harness guard re-checks the rewritten command, and an
-// `allow` here would skip the permission prompt for it. A full-path Bash call
-// reaches here because bash-prefilter.js's own rewrite runs only on its skip path.
-// Required lazily inside the try: a load-time fault in guard-rewrite.js must
-// cost only the rewrite, never this module's load (every deny gate above).
 // #6630: a typed, declared test command is routed to `ct-test-run -- <command>`; a shape the hook
 // cannot route is denied. A deny from any gate above wins (an outcome holding hookSpecificOutput is
 // returned untouched). test-route.js is required lazily inside the try, so a load or run fault costs
@@ -2750,6 +2743,13 @@ function withRouting(ctx, out, deps) {
   return withGuardRewrite(ctx, out);
 }
 
+// #4028: an outcome with no decision in its hookSpecificOutput (no deny, no other decision)
+// carries the guard normalizer's updatedInput, any systemMessage kept. Never a
+// permissionDecision: the harness guard re-checks the rewritten command, and an
+// `allow` here would skip the permission prompt for it. A full-path Bash call
+// reaches here because bash-prefilter.js's own rewrite runs only on its skip path.
+// Required lazily inside the try: a load-time fault in guard-rewrite.js must
+// cost only the rewrite, never this module's load (every deny gate above).
 function withGuardRewrite(ctx, out) {
   const existing = out.json && out.json.hookSpecificOutput;
   // A decision, or an input rewrite another gate already made, stands alone; an output carrying only
