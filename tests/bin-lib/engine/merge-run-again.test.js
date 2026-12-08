@@ -6,34 +6,13 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { world, runWith, cardText } = require('./engine-world');
 
-const GH_CAP = 2000;
-const RUN = 4411;
-const JOB = 9001;
-const PR = 50;
-const FINDINGS = { v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] };
-
-const bounded = (t) => world(t, { ghCap: GH_CAP, autoCi: false, granted: false, untilMerge: false });
-// A run ends where Test has passed, as in merge.test.js: a trip back reads as Build and Test again.
-const afterTest = (s, cp) => (checkpoint.phaseOf(cp) === 'review' ? { end: 'tested', reason: null } : null);
-async function go(w, extra = {}) {
-  const r = await runWith(w, runItem, { ...extra, deps: { beforeStep: afterTest, ...(extra.deps || {}) } });
-  assert.strictEqual(w.overCap, false, `the run made more than ${GH_CAP} gh calls: it looped (${JSON.stringify(r)})`);
-  return r;
-}
-const edit = (file = 'src/a.js', text = 'the change') => ({
-  act: ({ workDir }) => { fs.mkdirSync(path.dirname(path.join(workDir, file)), { recursive: true }); fs.appendFileSync(path.join(workDir, file), `// ${text}\n`); },
-  card: cardText('done'),
-});
-const opens = (w) => w.writes.filter((x) => x.method === 'POST' && /\/pulls$/.test(x.path));
-const kinds = (w, kind) => w.events().filter((e) => e.kind === kind);
-const last = (w) => { const l = w.cp().last; return `${l.station} · ${l.step}`; };
+const { bounded, go, edit, FINDINGS, RUN, JOB, PR, opens, kinds, last } = require('./merge-harness');
+const { trunkCommit } = require('./run-item-harness');
 const comment = (w, body, login = 'boss', type = 'User') => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login, type, body }); return id; };
 const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply')).map((c) => c.body.split('\n')[0]);
 const decisions = (w) => kinds(w, 'decided').map((e) => [e.decision, e.by]);
@@ -58,12 +37,6 @@ async function opened(t) {
 function ciRun(w, { conclusion = 'success' } = {}) {
   w.runs.push({ id: RUN, event: 'pull_request', status: 'completed', conclusion, headSha: w.cp().commit, workflow: 'test.yml' });
   w.jobs.set(RUN, [{ id: JOB, name: 'test', status: 'completed', conclusion }]);
-}
-function trunkCommit(w, file = null, text = 'elsewhere\n') {
-  if (file) { fs.mkdirSync(path.dirname(path.join(w.seed, file)), { recursive: true }); fs.writeFileSync(path.join(w.seed, file), text); w.sh(w.seed, 'add', '-A'); }
-  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
-  w.sh(w.seed, 'push', 'origin', 'trunk');
-  return w.remoteBranch('trunk');
 }
 // A writer without admin rights pushes one commit on top of the held branch.
 function foreignPush(w, branch) {
@@ -232,7 +205,7 @@ test('AC16.1: no run for the new pull request in ten minutes holds no-ci-run aga
   assert.strictEqual(kinds(w, 'sent-back').length, 0);
 });
 
-test('AC11.5: run-again at CI that meets a conflict with main is refused, the pull request already closed', async (t) => {
+test('AC11.5: run-again at CI that meets a conflict with main is refused, and the pull request stays open', async (t) => {
   const w = await heldNoRun(t);
   const before = w.cp();
   trunkCommit(w, 'src/a.js', 'the same place, another way\n');
@@ -240,7 +213,8 @@ test('AC11.5: run-again at CI that meets a conflict with main is refused, the pu
   const id = comment(w, '/answer run-again');
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'no-ci-run'], JSON.stringify(r));
-  assert.strictEqual(w.pulls.get(PR).state, 'closed', 'bringUpToDate closed it through beforeMerge');
+  assert.strictEqual(w.pulls.get(PR).state, 'open', 'nothing runs on a conflict: the pull request is closed only just before a push');
+  assert.strictEqual(w.writes.filter((x) => x.method === 'PATCH' && x.path.endsWith(`/pulls/${PR}`)).length, 0, 'no close call');
   const rs = replies(w);
   assert.strictEqual(rs.length, 1, JSON.stringify(rs));
   assert.ok(rs[0].startsWith('This /answer could not be carried out: main conflicts with the branch, so the step cannot run again on it; answer change to have a build settle the conflict. The question is still open.'), rs[0]);

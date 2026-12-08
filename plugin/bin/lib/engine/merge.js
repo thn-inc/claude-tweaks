@@ -113,7 +113,14 @@ function closedByOther(s, cp, pr) {
   return `pull request #${cp.pr} was closed, not by the engine and not by an account with admin rights; the engine does not go on from it`;
 }
 
-// After a run-again at CI the checkpoint names the runs of this commit already read: both steps leave them out (never a time comparison).
+// The card workflow's runs of the item's commit: what the CI and facts steps read, and what a run-again at CI records as seen.
+const commitRuns = (s, cp, workflow) => pulls.runsFor(s.github, s.slug, { workflow, headSha: cp.commit });
+// A run-again at CI records the ids of this commit's runs (`ciSeen`) before its new pull request opens; both steps leave them
+// out through unseenRuns (never a time comparison).
+function seenRuns(s, cp) {
+  const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
+  return { commit: cp.commit, runs: commitRuns(s, cp, ci.workflow).map((r) => r.id) };
+}
 const unseenRuns = (cp, runs) => {
   const seen = cp.ciSeen && cp.ciSeen.commit === cp.commit ? cp.ciSeen.runs : [];
   return runs.filter((r) => !seen.includes(r.id));
@@ -125,7 +132,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   const other = closedByOther(s, cp, pr);
   if (other) return waitSetup(s, other, CI);
   const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
-  const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit });
+  const runs = commitRuns(s, cp, ci.workflow);
   // A run started by a push is a fault of the setup, not a wait: the engine reads only the run its pull request started
   // (the card's `starts-on: pull-request`), and a workflow that starts on every push is the repository's to change, which
   // no Build worker can mend (spec Non-Goals: no change to any workflow file).
@@ -239,7 +246,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   }
   const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
   const events = pulls.issueEvents(s.github, s.slug, s.number);
-  const run = latest(unseenRuns(cp, pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit })).filter((r) => r.event === 'pull_request'));
+  const run = latest(unseenRuns(cp, commitRuns(s, cp, card.ci.workflow)).filter((r) => r.event === 'pull_request'));
   const jobs = run && run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
   const rows = facts.check({
     grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => pulls.permissionOf(s.github, s.slug, login) },
@@ -415,4 +422,4 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   return cleanUpStep(s, cp);
 }
 
-module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip };
+module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip, seenRuns };

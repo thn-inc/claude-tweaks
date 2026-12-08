@@ -366,17 +366,20 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
 }
 
 // run-again (#6809): the step the hold was raised at runs again on the branch brought up to date with main, with no worker
-// and no trip (never tripBack: roundTrips, visit and ends stay). In order, as carryMerge: the branch's head checked (at CI the
-// pull request closed once it is known to be the engine's), the update pushed, the reply, then one move. A conflict with
-// main is refused, not tripped: the question promised no worker and no trip, so change or stop is still to be answered.
+// and no trip (never tripBack: roundTrips, visit and ends stay). In order, as carryMerge: the branch's head checked, the update
+// pushed, the reply, then one move. At CI the pull request is closed only once main is known to merge cleanly: just before the
+// update's push, or after an update that found the branch current. A conflict with main is refused, not tripped, and leaves the
+// pull request open: the question promised no worker and no trip, so change or stop is still to be answered.
 // At CI the move clears the pull request and sets `last` at review · read, so the next pass opens a new one whose run is read.
 // When main had not moved the new pull request's commit is the old one's: the ids of that commit's runs are recorded first
 // (`ciSeen`, a read that fails before the reply), and the CI step never reads them. A no-ci-run hold's repository wait is
 // ended before the reply and the move: a kill after it carries the answer out again (an unreplied answer, or interruptedCarry).
 function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
-  const { state, start, workspace, checkpoint, shapes } = lazy();
+  const { state, start, workspace, shapes, merge } = lazy();
   const atCi = where.station === 'merge';
-  const r = start.bringUpToDate(s, cp, atCi ? { beforeMerge: () => state.closePullIfOpen(s, cp.pr, where) } : {});
+  let closed = false;
+  const closePull = () => { if (!closed) { state.closePullIfOpen(s, cp.pr, where); closed = true; } };
+  const r = start.bringUpToDate(s, cp, atCi ? { beforePush: closePull } : {});
   const notCarried = (why, said) => {
     refuse(REPLY.notCarried(why, takesLine(cp.question.offers)));
     state.put(s, { lastAnswer: self });
@@ -392,11 +395,8 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick }) {
   if (r.state === 'push-refused') return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
   const merged = r.state === 'merged';
   if (atCi) {
-    let ciSeen = null;
-    if (!merged) {
-      const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
-      ciSeen = { commit: cp.commit, runs: pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit }).map((run) => run.id) };
-    }
+    closePull(); // a no-op when the push already closed it
+    const ciSeen = merged ? null : merge.seenRuns(s, cp);
     if (cp.question.kind === 'no-ci-run') state.endWaits(s, 'repo');
     replied();
     state.mv(s, {
