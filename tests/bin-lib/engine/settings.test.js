@@ -7,6 +7,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const settings = require(path.join(LIB, 'engine', 'settings'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const standInRule = require(path.join(LIB, 'engine', 'stand-in'));
+const deputy = require(path.join(LIB, 'engine', 'deputy'));
 
 const { parseSetLine, defaultWords, readSettings, renderText, versionOf, judge, DEFAULTS } = settings;
 const SLUG = 'acme/widgets';
@@ -291,7 +292,7 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
   assert.ok(plain.split('\n')[0].includes(SLUG) && plain.split('\n')[0].includes('6.192.0'));
   const lineCount = plain.split('\n').filter((l) => l.startsWith('- `/set ')).length;
   assert.strictEqual(lineCount, 8);
-  assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }]);
+  assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }, { standIn: 'deputy', number: 1, text: deputy.ruleText() }]);
   assert.ok(!renderText({ slug: SLUG, version: '6.192.0', rules: [] }).includes('\nRule '));
   const rules = [{ standIn: 'clean-accepts', number: 4, text: 'Accept an item whose checks are green.' }, { standIn: 'deputy', number: 2, text: 'Answer a merge question.' }];
   const text = renderText({ slug: SLUG, version: '6.192.0', rules });
@@ -307,7 +308,8 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
 test('AC15.1: the shipped RULE_TEXTS print Rule 1 of "Clean accepts" with the rule text; a deputy entry prints Rule 1 of the deputy', () => {
   const plain = renderText({ slug: SLUG, version: '6.192.0' });
   assert.ok(plain.split('\n').includes('Rule 1 of "Clean accepts": ' + standInRule.RULE.text));
-  assert.ok(plain.includes('/set clean-accepts on rule 1') && plain.includes('/set deputy on rule {n}'));
+  assert.ok(plain.includes('/set clean-accepts on rule 1') && plain.includes('/set deputy on rule 1'));
+  assert.ok(plain.split('\n').includes('Rule 1 of the deputy: ' + deputy.ruleText()));
   const withDeputy = renderText({ slug: SLUG, version: '6.192.0', rules: [{ standIn: 'deputy', number: 1, text: 'Answer a merge question.' }] });
   assert.ok(withDeputy.split('\n').includes('Rule 1 of the deputy: Answer a merge question.'));
   assert.ok(!plain.includes('(clean-accepts)'));

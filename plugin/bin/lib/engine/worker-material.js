@@ -7,7 +7,7 @@
 // saying how much was cut (a `failing-output` that holds failure blocks is cut to those blocks first, then the tail);
 // any other kind over its limit refuses the visit before a worker starts.
 const files = require('./files');
-const { leadWithFailures } = require('./failing-output');
+const { leadWithFailures, isBannerLine: isFailingBanner } = require('./failing-output');
 
 // Kinds that are cut, not refused: the end of a failing output or of an earlier try is what matters. A kind is cut only
 // where the step has a limit for it.
@@ -50,6 +50,9 @@ function cutTail(kind, value, limit) {
   return { text: `[${kind}: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${tail}`, size: tail.length };
 }
 
+// Whether a line is one the engine wrote when it cut a kind (the line above, or one of failing-output.js' banners), never a line of the material.
+const isBannerLine = (line) => /^\[[a-z-]+: the first \d+ characters are cut; the last \d+ follow\]$/.test(String(line).trim()) || isFailingBanner(line);
+
 const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${printable(item.read)}\n${textOf(item)}` : textOf(item));
 
 function fillBrief(brief, values) {
@@ -80,4 +83,4 @@ function materialSections({ limits, material }) {
 
 function setup(detail, extra = {}) { return { setupFault: true, detail: collapse(detail, 400), ...extra }; }
 
-module.exports = { CUT_KINDS, itemsOf, checkLimits, fillBrief, materialSections, setup };
+module.exports = { CUT_KINDS, itemsOf, checkLimits, fillBrief, materialSections, setup, isBannerLine };

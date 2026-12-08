@@ -2176,3 +2176,41 @@ test('the not-counted line is said once for the process: a second turn (a fresh 
   assert.strictEqual(grantStep(stateOf(w), {}), null);
   assert.deepStrictEqual(w.lines.filter((l) => l.includes('serial-remover')), ['#7  auto:build was taken off by serial-remover, who has no admin rights: not counted']);
 });
+
+// ---- #6815: the deputy's one answer survives a stop and a new admission ----
+
+test('AC10.2: after a stop and a new admission the checkpoint holds deputyAnswered seeded from the engine-deputy marker', async (t) => {
+  const deputy = require(path.join(LIB, 'engine', 'deputy'));
+  const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  // the deputy's answer, as the engine posted it: its comment ends in the real marker
+  const text = deputy.commentText({ repoName: 'widgets', number: 7, station: 'build', title: HOLDS.ceiling.title, answer: 'change', note: 'read the top part', why: 'the card says so' });
+  w.comments.push({ number: 7, id: 10, login: 'engine-bot', type: 'Bot', body: `${text}\n${deputy.markerLine('widgets', 7, 1, 'ceiling')}` });
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const SEEDED = { ask: 1, hold: 'ceiling', decision: 'change' };
+  assert.deepStrictEqual(w.cp().deputyAnswered, SEEDED);
+  assert.strictEqual(w.cp().asked, 2, 'the question after the deputy answer is q2');
+  // the maintainer stops it: the item folder and its checkpoint are gone
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.ok(!fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), 'the stop removed the checkpoint');
+  // made ready again and admitted again: the new checkpoint is seeded from the marker, not from the old checkpoint
+  w.issues.get(7).labels.push(LABELS.READY);
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const again = await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.ok(first, `admitted again: ${JSON.stringify(again)}`);
+  assert.deepStrictEqual([first.deputyAnswered, first.asked], [SEEDED, 2]);
+});
+
+test('AC10.2: an admission with no engine-deputy marker seeds deputyAnswered null', async (t) => {
+  const w = world(t);
+  w.comments.push({ number: 7, id: 10, login: 'someone', type: 'User', body: '<!-- engine-deputy widgets#7 q1 ceiling -->' });
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.deepStrictEqual([first.deputyAnswered, first.asked], [null, 0]);
+});

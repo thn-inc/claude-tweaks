@@ -487,4 +487,8 @@ function leadWithFailures(text, limit) {
   return composeFailingOutput(collector.result(), { tail: whole.slice(-limit), total: whole.length, limit });
 }
 
-module.exports = { createFailureCollector, composeFailingOutput, leadWithFailures };
+// Whether a line is one the engine wrote itself when it cut an output (the header, the more-failed line and the tail line above),
+// never a line of the output: what a reader quoting the output must not count.
+const isBannerLine = (line) => { const l = String(line).trim(); return HEADER_LINE.test(l) || MORE_LINE.test(l) || TAIL_LINE.test(l); };
+
+module.exports = { createFailureCollector, composeFailingOutput, leadWithFailures, isBannerLine };

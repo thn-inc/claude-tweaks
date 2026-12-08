@@ -296,3 +296,17 @@ test('AC7.1: plugin-structure names the new directories and npm test finds the n
     assert.ok(found.includes(`tests/bin-lib/engine/${f}.test.js`), `${f}.test.js is discovered`);
   }
 });
+
+test('AC18.2 and AC19.4: the doc names deputy in Decided by, not-sure in Stand-in reasons, and the deputy fields, keys and markers', () => {
+  const text = docText();
+  const paragraph = (name, needle) => {
+    const p = section(text, name).join('\n').split(/\n\n/).find((x) => x.includes(needle));
+    assert.ok(p, needle);
+    return p;
+  };
+  const deputy = paragraph('Event kinds', 'A `decided` event by the deputy');
+  for (const w of ['`hold`', '`why`', '`quoted`', '`points`', '`failing`', 'engine-deputy', 'engine-notice deputy rule']) assert.ok(deputy.includes(w), w);
+  const checkpoint = paragraph('Required fields', '`deputyCall` is');
+  for (const w of ['`deputyCall`', '`deputyAnswered`', 'engine-deputy']) assert.ok(checkpoint.includes(w), w);
+  assert.ok(text.includes('plugin/engine/deputy.md'));
+});

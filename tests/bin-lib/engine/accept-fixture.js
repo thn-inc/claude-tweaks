@@ -27,8 +27,9 @@ const answer = (w, body, { login = 'boss', type = 'User', ...rest } = {}) => {
 // An item taken through Build, Test, Review and Merge for real, stopped where Accept begins; the squash is planted as a
 // real commit on trunk and recorded as the merge commit, and the issue is closed, as the merge leaves it.
 async function toAccept(t, opts = {}) {
-  const { reviewReply, ...worldOpts } = opts;
+  const { reviewReply, comments = [], ...worldOpts } = opts;
   const w = world(t, { labelsTrack: true, untilMerge: false, ghCap: 2000, ...worldOpts });
+  w.comments.push(...comments); // on the issue before its admission
   w.queue.push(edit());
   if (reviewReply) w.reviewQueue.push({ reply: reviewReply });
   const r = await runWith(w, runItem, { deps: { beforeStep: atAccept } });

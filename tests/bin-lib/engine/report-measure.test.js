@@ -155,7 +155,8 @@ test('AC15.6: report-expected.txt is updated with the new block', () => {
   assert.strictEqual(lines[i - 2], '  "Clean accepts": none');
   assert.strictEqual(lines[i - 1], '');
   assert.strictEqual(lines[i + 1], '');
-  assert.ok(lines[i + 2].startsWith('small items merged in the period, by lane'));
+  assert.strictEqual(lines[i + 2], 'deputy · last 7 days');
+  assert.ok(lines[lines.indexOf('', i + 2) + 1].startsWith('small items merged in the period, by lane'));
 });
 
 test('AC9.2: a reading above the bound renders over the bound and one line per cause', async () => {
@@ -164,7 +165,19 @@ test('AC9.2: a reading above the bound renders over the bound and one line per c
   const i = block.findIndex((l) => l.startsWith('  spend per merged item'));
   assert.ok(i >= 0, r.text);
   assert.match(block[i], /over the bound/);
-  assert.deepStrictEqual(block.slice(i + 1, i + 4).map((l) => l.trim().replace(/\s+\S+$/, '')), measure.CAUSES.map((c) => measure.CAUSE_LABEL[c]));
+  assert.deepStrictEqual(block.slice(i + 1, i + 1 + measure.CAUSES.length).map((l) => l.trim().replace(/\s+\S+$/, '')), measure.CAUSES.map((c) => measure.CAUSE_LABEL[c]));
+});
+
+test('#6815: the deputy\'s own calls and the trips its answer started are two cause rows, and the deputy is a column of the answers by who', async () => {
+  const call = E('decided', {
+    item: 1, minutes: 16, station: 'build', step: 'implement', decision: 'change', by: 'deputy', hold: 'ceiling', rule: 1, comment: 5, text: 't', failing: [],
+    worker: work(1, 1, 0).worker,
+  });
+  const r = await runOnce(writtenFolder(scenario({ extra: [call] })));
+  const block = blockOf(r.lines, 'r ·');
+  assert.match(lineOf(block, "    the deputy's own calls"), /\s0\.100$/);
+  assert.match(lineOf(block, "    trips the deputy's answers started"), /\s0\.010$/);
+  assert.match(lineOf(block, '  answers per merged item, by who'), /you 0\.3 · Clean accepts 1 · the deputy 0\.1$/);
 });
 
 test('AC9.3: a reading at or under the bound has no over the bound text', async () => {
@@ -201,7 +214,7 @@ test('AC4.4 — answers per merged item: each answers count is divided by merged
   const r = await runOnce(writtenFolder(scenario()));
   const block = blockOf(r.lines, 'r ·');
   // three maintainer answers and ten stand-in answers over ten merged items
-  assert.match(lineOf(block, '  answers per merged item, by who'), /you 0\.3 · Clean accepts 1$/);
+  assert.match(lineOf(block, '  answers per merged item, by who'), /you 0\.3 · Clean accepts 1 · the deputy 0$/);
   assert.match(lineOf(block, '  stand-in answers overruled'), /0 of 10$/);
 });
 

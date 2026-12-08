@@ -24,7 +24,7 @@ files:
 - **Action:** open the Engine settings issue. With none open, the loop creates the label and files the issue on its next cycle.
 - **Should feel:** self-explanatory. The body lists the eight lines the engine takes for the five settings, with their defaults, and says how a line counts.
 - **Should understand:**
-  - Each rule a stand-in runs is printed as a paragraph, for example `Rule 1 of "Clean accepts": it accepts when review left no note, …`; `/set clean-accepts on rule 1` hands over exactly that rule (journey `let-the-stand-in-accept-a-clean-item-6813`).
+  - Each rule a stand-in runs is printed as a paragraph, for example `Rule 1 of "Clean accepts": it accepts when review left no note, …` or `Rule 1 of the deputy: where Test or CI failed three times or no CI run started it answers "run again"; …`; `/set clean-accepts on rule 1` and `/set deputy on rule 1` hand over exactly that rule (journeys `let-the-stand-in-accept-a-clean-item-6813` and `let-the-deputy-steer-a-held-item-6815`).
   - Defaults: clean-accepts off, its limit 20 a day, the deputy off, its points 0.10 a day, "Take priority first" off.
   - The body ends in a marker `<!-- engine-settings {version} -->`. A newer engine rewrites the body. An older engine leaves it alone.
   - When two open issues carry the label, the one with the lower number counts. The loop prints a line naming both numbers.
@@ -35,11 +35,12 @@ files:
 
 ### 2. Type a line
 - **URL:** a new comment on the issue
-- **Action:** post a comment whose first line is, for example, `/set deputy points 0.25` or `/set clean-accepts on rule 1`.
+- **Action:** post a comment whose first line is, for example, `/set deputy points 0.25`, `/set deputy on rule 1` or `/set clean-accepts on rule 1`.
 - **Should feel:** immediate and plain. One line, one setting, read the next time an engine asks for a value.
 - **Should understand:**
   - Only the first line counts. A comment whose first line does not start with `/set` is not a setting.
   - The newest line for a setting wins. A line for one setting leaves the others as they were.
+  - `/set deputy points {x}` takes 0 to 10 with up to three decimals: the points the deputy may start calls for in a day, for each engine machine.
   - Only an admin's line counts. A line from someone else or from a bot changes nothing, either way.
   - `/set priority-first on` changes the order the loop takes a repository's items in: `priority:high` before medium (and no priority) before `priority:low`, then today's order. `off` puts today's order back. The next `line` event in `events.jsonl` says `orderBy: priority` (or `grant`), and `engine report` names the day; see `set-an-item-aside-and-take-priority-first-6816.md`.
 - **Red flags:**
@@ -78,3 +79,4 @@ files:
 - Created during the build of #6811 (run `2026-12-07T160942-spec-6811`).
 - Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says each rule a stand-in runs is printed as `Rule {n} of {stand-in}: …`.
 - Updated during the build of #6816 (run `2026-12-08T064654-spec-6816`): step 2 says `priority-first` now changes the order the loop takes items in, and where to see it. `files:` adds `plugin/bin/lib/engine/report.js`.
+- Updated during the build of #6815 (run `2026-12-08T154436-spec-6815`): step 1 shows the deputy's rule paragraph, step 2 the `/set deputy` lines.

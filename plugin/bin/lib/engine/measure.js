@@ -1,8 +1,8 @@
 'use strict';
 // The stand-ins measure (#6814): what Clean accepts' switch-on changed, worked out from the events alone.
 // It reads the facts and the per-event weights the report already holds (`report.itemFacts`, `report.weigh`) and
-// writes nothing. Points come in through `weighed` only; `isLand` and `timeSplit` are handed in, so this
-// module requires only ./files and ./shapes, and never report.js.
+// writes nothing. Points come in through `weighed` only; `isLand`, `isCall` (a deputy call, #6815) and `timeSplit` are
+// handed in, so this module requires only ./files and ./shapes, and never report.js.
 const files = require('./files');
 const shapes = require('./shapes');
 
@@ -34,13 +34,15 @@ const KIND_LABEL = Object.freeze({
   hold: 'holds on the way to Merge',
   unknown: 'questions of no recorded kind',
 });
-const CAUSES = Object.freeze(['change-at-hold', 'after-acceptance', 'rest']);
+const CAUSES = Object.freeze(['change-at-hold', 'after-acceptance', 'deputy-calls', 'deputy-trips', 'rest']);
 const CAUSE_LABEL = Object.freeze({
   'change-at-hold': 'trips after a Change of yours at a hold',
   'after-acceptance': 'trips after an overrule or a take-out',
+  'deputy-calls': "the deputy's own calls",
+  'deputy-trips': "trips the deputy's answers started",
   rest: 'the rest',
 });
-const ANSWER_BY = Object.freeze({ maintainer: 'you', 'clean-accepts': 'Clean accepts' });
+const ANSWER_BY = Object.freeze({ maintainer: 'you', 'clean-accepts': 'Clean accepts', deputy: 'the deputy' });
 
 const ms = (e) => Date.parse(e.at);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -81,7 +83,8 @@ const sum = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
 const spendKeys = () => Object.fromEntries(CAUSES.map((c) => [c, 0]));
 
 // One record per loop item: its land time, worker events with their cause, decided list, Accept questions, end.
-function recordOf(fact, { isLand, valueOf }) {
+// `isCall` says whether an event is one of the deputy's own calls (report.js hands deputy-day's in).
+function recordOf(fact, { isLand, isCall, valueOf }) {
   const evs = fact.events;
   const landEvent = evs.find(isLand);
   const decided = [];
@@ -95,6 +98,11 @@ function recordOf(fact, { isLand, valueOf }) {
       decided.push(e);
       last = e;
       if (e.decision === 'take-out' && end === null) end = ms(e);
+      // the deputy's answer carries its call's worker block: that spend is the deputy's own
+      if (isCall(e)) {
+        const spent = valueOf(e);
+        if (spent !== null) workers.push({ event: e, value: spent, cause: 'deputy-calls', at: ms(e) });
+      }
       continue;
     }
     if (e.kind === 'held') {
@@ -106,10 +114,13 @@ function recordOf(fact, { isLand, valueOf }) {
     if (value === null) continue;
     // The cause table in the spec's Technical Approach, keyed on the latest `decided` event before this one: a
     // Change of the maintainer's with no acceptance before it is `change-at-hold`; a Change or Take out of his after
-    // an acceptance (whoever gave it) is `after-acceptance`; everything else is `rest`, on purpose: no answer yet,
-    // Merge, Stop, Accept, a Take out with no acceptance before it, and any answer by someone other than him.
+    // an acceptance (whoever gave it) is `after-acceptance`; the deputy's own call is `deputy-calls` and any other worker
+    // event after its newest answer is `deputy-trips`; everything else is `rest`, on purpose: no answer yet, Merge, Stop,
+    // Accept, a Take out with no acceptance before it, and any answer by someone other than him or the deputy.
     let cause = 'rest';
-    if (last && last.by === 'maintainer') {
+    if (isCall(e)) cause = 'deputy-calls';
+    else if (last && last.by === 'deputy') cause = 'deputy-trips';
+    else if (last && last.by === 'maintainer') {
       const afterAcceptance = acceptSeenBefore(decided, last);
       if (last.decision === 'change') cause = afterAcceptance ? 'after-acceptance' : 'change-at-hold';
       else if (last.decision === 'take-out' && afterAcceptance) cause = 'after-acceptance';
@@ -197,7 +208,7 @@ function answerToEffectOf(events, repo, switchOn, loopItems) {
   return { count: gaps.length, medianMs: Math.round(median), mostMs: gaps[gaps.length - 1] };
 }
 
-function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
+function readings({ facts, weighed, repo, switchOn, now, isLand, isCall = () => false, timeSplit }) {
   const nowMs = files.msOf(now);
   const perEvent = weighed.perEvent;
   const rows = [...perEvent.values()];
@@ -208,7 +219,7 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) {
     return (unit === 'points' ? row.points : row.tokens) ?? 0;
   };
   const items = [...facts.items.values()].filter((f) => f.mode === 'loop' && f.takenAt !== null && f.repo === repo);
-  const records = items.map((f) => recordOf(f, { isLand, valueOf }));
+  const records = items.map((f) => recordOf(f, { isLand, isCall, valueOf }));
   const landed = records.map((r, i) => ({ r, i })).filter(({ r }) => r.land !== null)
     .sort((a, b) => (a.r.land - b.r.land) || (a.i - b.i)).map(({ r }) => r);
   const switchMs = Date.parse(switchOn.at);
