@@ -192,7 +192,8 @@ const countBy = (list) => {
 //  - working: a `started` event, ended by the same item's next finished, interrupted, sent-back, held or stopped;
 //  - waiting for you: a `held` event, ended by the same item's next decided or stopped;
 //  - waiting for tokens: a `waiting` event for tokens or allowance, ended by the next event that is not a `waiting`
-//    one in its scope (the item's, the repository's when it names no item, any when it names no repository).
+//    one in its scope (the item's, the repository's when it names no item, any when it names no repository); a `line`
+//    event is skipped as well, so a repository's line never ends the wait.
 function timeSplit(events, start, now) {
   const empty = { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null };
   if (start === null || now === null || now <= start) return empty;

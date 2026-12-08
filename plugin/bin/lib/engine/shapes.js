@@ -278,6 +278,8 @@ const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The five settings the engine's settings issue carries; a `decided` set event names one.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
+// The two orders a `line` event's `orderBy` names (#6816).
+const LINE_ORDER_BY = Object.freeze(['grant', 'priority']);
 const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
@@ -286,7 +288,7 @@ const EVENT_VOCABULARY = Object.freeze({
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
   decided: { setting: SETTING_NAMES },
-  line: { orderBy: ['grant', 'priority'] },
+  line: { orderBy: LINE_ORDER_BY },
 });
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
@@ -311,6 +313,7 @@ const FIELD_TYPES = Object.freeze({
     setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
     version: ['string'], knows: ['array'], question: ['object'],
     openUntil: ['string'], openTo: ['array'],
+    // the `line` event's own fields (#6816)
     orderBy: ['string'], line: ['array'], waiting: ['array'], setAside: ['array'], larger: ['integer'],
     wouldBe: ['array'], moved: ['integer'], note: ['string'], capped: ['boolean'], unread: ['array'],
   }),
@@ -1069,5 +1072,6 @@ module.exports = {
   TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
   REPORT_MACHINE, REPORT_LIST, REPORT_STATES, TOKEN_REPORT_REQUIRED, REPORT_ENTRY_REQUIRED, REFUSED_ENTRY_REQUIRED,
   validateGithubTokenReport,
+  LINE_ORDER_BY, LINE_PRIORITIES, LINE_ENTRY_REQUIRED,
   PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard, isDay,
 };

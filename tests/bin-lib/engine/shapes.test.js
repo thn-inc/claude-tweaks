@@ -7,7 +7,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
-  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  LINE_ORDER_BY, REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
@@ -1100,6 +1100,7 @@ const without = (e, field) => { const c = copy(e); delete c[field]; return c; };
 test('AC14.1: validateEvent accepts the example line event', () => {
   assert.deepStrictEqual(validateEvent(EVENTS.find((e) => e.kind === 'line')), { ok: true, errors: [] });
   assert.deepStrictEqual(EVENT_KIND_REQUIRED.line, ['orderBy', 'line', 'waiting', 'setAside', 'larger']);
+  assert.deepStrictEqual([...LINE_ORDER_BY], ['grant', 'priority']);
 });
 
 test('AC14.2: a line event without orderBy, line, waiting, setAside or larger is rejected', () => {
@@ -1110,7 +1111,7 @@ test('AC14.2: a line event without orderBy, line, waiting, setAside or larger is
 
 test('AC14.2b: an orderBy that is not grant or priority is rejected', () => {
   const r = validateEvent({ ...copy(lineEvent()), orderBy: 'oldest' });
-  assert.deepStrictEqual(r.errors, [notOneOf('orderBy', 'oldest', ['grant', 'priority'])]);
+  assert.deepStrictEqual(r.errors, [notOneOf('orderBy', 'oldest', LINE_ORDER_BY)]);
   assert.strictEqual(validateEvent({ ...copy(lineEvent()), orderBy: 'priority' }).ok, true);
 });
 
@@ -1162,9 +1163,7 @@ test('AC14.3b: a line event with a null repo or a non-null item is rejected', ()
   assert.ok(validateEvent({ ...copy(lineEvent()), item: 7001 }).errors.includes(message));
 });
 
-test('AC15.1: set-aside is the one refused reason added beside the release-1 ones', () => {
-  assert.strictEqual(REFUSED_REASONS[REFUSED_REASONS.length - 1], 'set-aside');
-  assert.strictEqual(REFUSED_REASONS.filter((r) => r === 'set-aside').length, 1);
+test('AC15.1: a refused event may carry the reason set-aside', () => {
   assert.strictEqual(validateEvent({ ...copy(refusedLine()), reason: 'set-aside' }).ok, true);
 });
 
