@@ -82,7 +82,8 @@ async function run(argv, deps = {}) {
         const desc = descendantsOf(child.pid, list());
         for (const p of desc) last.set(p.pid, p.cpuMs);
         let sum = 0;
-        // pids parent-before-child (see childTotals); known = this sample's own read
+        // pids in descendantsOf order (parent first); on Linux known = this sample's own read,
+        // in ascending pid order — see childTotals for the wraparound double-count risk
         for (const v of totals(desc.map((p) => p.pid), { known: desc }).values()) sum += v.cpuMs + v.childCpuMs;
         if (sum > finishedMs) finishedMs = sum;
       } catch (_e) { /* one failed sample is a miss, not a stop */ }

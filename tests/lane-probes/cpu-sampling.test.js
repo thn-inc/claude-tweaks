@@ -146,9 +146,14 @@ test('childTotals on darwin makes one osascript call for all pids', () => {
 test('childTotals on linux reuses the sample read and reads CLK_TCK once', () => {
   let reads = 0;
   const fakeFs = { readFileSync: () => { reads++; return '30 (c) S 1 0 0 0 -1 0 0 0 0 0 10 0 0 0'; } };
-  const m = childTotals([10, 30], { platform: 'linux', fs: fakeFs, execFile: () => '100\n', known: [{ pid: 10, cpuMs: 5, childCpuMs: 7 }] });
+  let tickCalls = 0;
+  const execFile = () => { tickCalls++; return '100\n'; };
+  const m = childTotals([10, 30], { platform: 'linux', fs: fakeFs, execFile, known: [{ pid: 10, cpuMs: 5, childCpuMs: 7 }] });
+  childTotals([30], { platform: 'linux', fs: fakeFs, execFile });
+  listProcesses({ platform: 'linux', fs: { readdirSync: () => [], readFileSync: () => '' }, execFile });
+  assert.strictEqual(tickCalls, 1);
   assert.deepStrictEqual([...m.entries()], [[10, { cpuMs: 5, childCpuMs: 7 }], [30, { cpuMs: 100, childCpuMs: 0 }]]);
-  assert.strictEqual(reads, 1);
+  assert.strictEqual(reads, 2);
 });
 
 test('formatResult judges the finished-children figure and prints live only beside it', () => {
