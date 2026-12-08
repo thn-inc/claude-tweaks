@@ -13,3 +13,4 @@
 | 9 | build | SDD ruling — final-review Minor 4 (a decision at 23:59 resumed after midnight lands its event next day : ratify or reverse at the Review Console (staged/sdd-ruling-8.md) | open | — |
 | 10 | build | SDD ruling — final-review Important 1 fixed by clearing standIn where take-out resets verdict (keeps AC: ratify or reverse at the Review Console (staged/sdd-ruling-9.md) | open | — |
 | 11 | build | SDD ruling — Task 4 review: Critical carried to Task 5 (fixed there); usedToday throw reported as error: ratify or reverse at the Review Console (staged/sdd-ruling-10.md) | open | — |
+| 12 | build/skill | engine-crash-and-signal-tests could add: a count read from both events.jsonl and checkpoints must skip a checkpoint whose pending event is already appended (kill after the append, before pending is cleared), or it double-counts | observation | For /wrap-up's Skills curation row. |
