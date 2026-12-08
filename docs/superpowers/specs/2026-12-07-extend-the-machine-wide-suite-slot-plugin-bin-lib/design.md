@@ -266,6 +266,13 @@ What each part owns ("The chosen way, in full" under Approaches says what is bui
 Status: done
 Approved: 2026-12-08 — digest sha256:811359603695d60b5be087a0df0ae73acfe5de16794176f0fbdf1ebc20c965ce
 
+## Filing
+Status: done
+Parent: thn-inc/claude-tweaks#6852
+Blockers check: 35 rows checked, 8 flagged — kept
+Part check: not run — readers used
+Plan at specify: on
+
 ## Decisions
 
 - 2026-12-07 — The problem wording is confirmed, with the addition that repositories and conditions differ and change over time — by: maintainer
@@ -331,3 +338,9 @@ Approved: 2026-12-08 — digest sha256:811359603695d60b5be087a0df0ae73acfe5de167
 - 2026-12-08 — filing: the parts share hot files with open records (hooks.js, verify.js, docs/hooks.md, verify/slot.js and others); the parts are kept as approved and no blocked-by link is written for it, the recommended answer under the maintainer's delegation. #6636 edits the test path beside part 8, and #5168, #5210 and #5169 edit the slot code beside parts 4 and 8 — by: maintainer
 - 2026-12-08 — filing: judged risk is high for Hook records heavy runs, Hook holds heavy runs and Test path and gate take the lane, medium for Lane queue and state, Watcher and Queue pull waits for the lane, low for the rest; the risk-flag classifier found no flag in any part body and none was added — by: model
 - 2026-12-08 — details the part bodies settle that the design left open: redirections are not part of a command's name and a command run outside the worktree is named `<outside>`; a call's usual run time is the sum of its heavy commands'; weight is the rounded median of cores per second over runs with room, at least 1; the lane's log is kept 90 days; a slot holder outside the lane counts as half the cores; the watcher polls every 50 ms for 5 seconds, then every second; queue pull prints one line only after a wait and only the drain's first rank call waits; `ct-lane state` exits 1 when the lane is unavailable; the replay's today pass takes today's suite slot for a stand-in whose recorded run took one, matched through the test-cost log; the readout's per-command table is behind `--by-command`; the session list of `ct-lane mode recording` names sessions by working folder — by: model
+- 2026-12-08 — filed: parent thn-inc/claude-tweaks#6852 and the fifteen parts as #6853 to #6867, with native sub-issue and blocked-by links; no auto:build, auto:merge or bot label was added by the filing — by: model
+- 2026-12-08 — the filing's review pass left an Open Questions table in every part (270 rows, about 80 rated high). Each row was answered from the design, the storyboard or a sibling part, settled as a builder-level rule that keeps every acceptance criterion and the storyboard, or dropped as a repeat; no part's name, size, scope or blockers changed, and the parts were settled in dependency order so that each reuses the names the parts before it fixed (#6854 for entries, log lines and the mode file; #6855 for names, table rows and the wait bound; #6856 for the queue and state; #6857 for what the watcher writes). The rules are in each part's body. Taken under the maintainer's delegation of recommended answers — by: model
+- 2026-12-08 — rules from that pass a maintainer may want to know: the hook's refusal of an agent's mode change is best-effort (it does not catch `bash -c`, a script or a direct write to the mode file); the Bash PreToolUse hook gets an explicit 360-second time limit; a probe that cannot run counts as failed; the first-holds notice is remembered per repository in the lane's home folder; the replay's gate uses one run of each pass and a fixed 5% margin — by: model
+- 2026-12-08 — plan-at-specify restored after filing — by: model
+- 2026-12-08 — no part was planned at filing, although the filing ran with plan-at-specify on: a stored plan stays valid only while none of the files it edits changes on main (plugin/bin/lib/plan-store/check.js), every part edits docs/plugin-structure.md, and all but the first wait for parts that merge before them, so each plan would be discarded at build. Each part is planned by its own build — by: model
+- 2026-12-08 — #6853 to #6865 carry `ready` (each body passes the ready gate with no open question). The two reminders, #6866 and #6867, are left without `ready` and without a build grant, so nothing treats them as buildable — by: model
