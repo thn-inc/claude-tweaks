@@ -342,7 +342,9 @@ async function launch(s, cp, c, name) {
       ...(c.model.effort ? { effort: c.model.effort } : {}), ...(env ? { env } : {}), ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
     };
     return await (s.deps.launchWorker || require('./worker').launchWorker)(opts, s.deps.workerDeps);
-  } catch {
+  } catch (err) {
+    // said once, so a fault of the code is seen beyond deputy.cause; the call is a failed one
+    s.say(s.scrub(`the deputy's call could not be launched: ${require('./item-state').messageOf(err)}`));
     return null;
   }
 }
@@ -385,14 +387,14 @@ async function run(s, cp, desc) {
   const points = block ? require('./deputy-day').blockPoints(block, c.weights) : 0;
   const lines = commentText({ repoName: repoOf(s), number: s.number, station: where.station, title: holds.HOLDS[reason].title, answer: reply.answer, note: reply.note, why: reply.why });
   const comment = `${s.scrub(holds.quiet(lines))}\n${markerLine(repoOf(s), s.number, ask, reason)}`;
-  const kept = { where: { station: where.station, step: where.step }, found: desc.found, checked: desc.checked, ...(desc.cause ? { cause: desc.cause } : {}), ...(desc.pr ? { pr: desc.pr } : {}) };
+  const kept = { where: { station: where.station, step: where.step }, found: Array.isArray(desc.found) ? desc.found : [], checked: desc.checked, ...(desc.cause ? { cause: desc.cause } : {}), ...(desc.pr ? { pr: desc.pr } : {}) };
   state.put(s, {
     deputyCall: {
       ...base, step: 'decided', standIn: null, answer: reply.answer, ...(typeof reply.note === 'string' ? { note: reply.note } : {}), ...(typeof reply.why === 'string' ? { why: reply.why } : {}),
       quotes: reply.quotes, points, text: comment, desc: kept,
     },
     deputyAnswered: { ask, hold: reason, decision: reply.answer },
-    held: { reason, text: files.collapse(s.scrub(desc.found[0]), 400) },
+    held: { reason, text: Array.isArray(desc.found) && typeof desc.found[0] === 'string' ? files.collapse(s.scrub(desc.found[0]), 400) : '' },
     question: { id: null, kind: reason, offers: holds.offersFor(reason, { atFacts: desc.atFacts, cause: desc.cause }), where: kept.where },
     asked: ask, asking: null, worker: null, engine: null,
   });
@@ -432,8 +434,11 @@ async function carryOn(s) {
     return answers.changeTrip(s, cp, { id, note: [{ read: NOTE_HEADING, text: call.note }], where, tripBack: s.trips.tripBack, materialOf: s.trips.materialOf, event });
   }
   let refused = false;
-  const reply = answers.replier(s, pulls.comments(s.github, s.slug, s.number), answers.engineOf(s.github, s.slug), where);
-  const refuse = (text) => { refused = true; reply(`c${id}`, text); };
+  // the comments are read for the refusal's reply only, never for a run-again carried out
+  const refuse = (text) => {
+    refused = true;
+    answers.replier(s, pulls.comments(s.github, s.slug, s.number), answers.engineOf(s.github, s.slug), where)(`c${id}`, text);
+  };
   const out = await answers.carryRunAgain(s, cp, { id, self: id, where, replied: () => {}, refuse, event });
   if (!refused) return out;
   // the intent first: the usual question about to be posted; deputyAnswered stays, the deputy has answered once

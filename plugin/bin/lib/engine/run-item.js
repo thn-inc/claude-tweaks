@@ -882,6 +882,8 @@ async function drive(s) {
     // with from the recorded step, after the pause and the grant were asked, as a maintainer's answer is carried after them
     if (deputy.unfinished(cp)) {
       const out = await deputy.resume(s, cp);
+      // the item moved past a fault of the setup (a comment post that failed), or ended: its setup wait ends, as a phase's does
+      if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup');
       if (out) return { ...out, taken: true };
       continue;
     }

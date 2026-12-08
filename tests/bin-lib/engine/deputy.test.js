@@ -889,7 +889,7 @@ for (const [label, reply] of [['passed', 'ANSWER: pass\nREASON: not sure'], ['fa
 }
 
 // A red CI hold at merge · ci whose branch was moved on GitHub by someone else: a run-again the engine refuses.
-async function refusedWorld(t, { kill = null } = {}) {
+async function refusedWorld(t, { kill = null, github = null } = {}) {
   const mh = require('./merge-harness');
   const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
   useDeputy(t);
@@ -917,7 +917,8 @@ async function refusedWorld(t, { kill = null } = {}) {
   w.sh(c, 'push', '-q', 'origin', w.cp().branch);
   const launch = deputyLaunch(w, [RUN_AGAIN('not ok 3 - the service timed out')]);
   const k = kill ? killedAt(w, kill) : null;
-  const r = await mh.go(w, { ...(k ? { ctx: { github: k.github } } : {}), deps: { launchWorker: launch } });
+  const gh = github ? github(w) : (k ? k.github : null);
+  const r = await mh.go(w, { ...(gh ? { ctx: { github: gh } } : {}), deps: { launchWorker: launch } });
   return { w, launch, r, k, mh };
 }
 const refusals = (w) => mine(w).filter((c) => c.body.startsWith('This /answer could not be carried out'));
@@ -954,13 +955,17 @@ test('a refused run-again leaves deputyAnswered set: a later hold calls zero tim
   const s = { slug: SLUG, number: 7, deps: { launchWorker: launch } };
   const got = await deputy.run(s, cp, { reason: 'no-ci-run', where: shapes.STEPS.CI, found: ['no run'], checked: 'none' });
   assert.deepStrictEqual([got.cause, got.standIn, launch.calls.length], ['already-answered', 'not-handed-over', 0]);
-  // the Accept question's mark, read with the checkpoint's deputyAnswered as accept.js' gather reads it
-  const mark = question.markOf({
-    accepting: true, heldReasons: [], notes: 0, readings: { sensitive: false }, guardedTouched: [], screenTouched: [], allowedReasons: [], changedAfterMerge: false,
-    deputyAnswered: cp.deputyAnswered != null,
-  });
-  assert.strictEqual(mark.needsReading, true);
-  assert.deepStrictEqual(mark.why, ['deputy-answered']);
+  // the Accept question, asked by the real Accept path (accept.js gather) of an item whose checkpoint holds that deputyAnswered
+  t.mock.restoreAll();
+  useDeputy(t, { on: false });
+  const { toAccept, run: runAccept, writeCp } = require('./accept-fixture');
+  const acc = await toAccept(t);
+  writeCp(acc.w, { deputyAnswered: cp.deputyAnswered });
+  await runAccept(acc.w);
+  const asked = kinds(acc.w, 'held').filter((e) => e.reason === 'accept');
+  assert.strictEqual(asked.length, 1);
+  assert.strictEqual(asked[0].question.needsReading, true);
+  assert.ok(asked[0].question.why.includes('deputy-answered'), JSON.stringify(asked[0].question.why));
 });
 
 test('a kill between the refusal put and the question move resumes to exactly one engine-question comment and one held event carrying the deputy object and the call worker block', async (t) => {
@@ -1058,4 +1063,69 @@ test('an answer recorded before a kill is not carried out when the build grant w
   const r = await goWith(w, launch, { deps: { beforeStep: grantStep } });
   assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
   assert.deepStrictEqual([deputyComments(w).length, kinds(w, 'sent-back').length, deputyDecided(w).length], [0, 0, 0]);
+});
+
+test('a refused carry after a failed comment post ends the setup wait that post opened', async (t) => {
+  // the deputy's comment post fails once: a fault of the setup at the hold's step, its wait open
+  const failOnce = (w) => {
+    let failed = false;
+    const api = (args, call) => {
+      if (!failed && args.includes('POST') && args.some((a) => String(a).startsWith('body=') && String(a).includes('<!-- engine-deputy'))) {
+        failed = true;
+        return { stdout: '', stderr: 'gh: Server Error (HTTP 502)', failure: 'HTTP 502', status: 502, error: 'HTTP 502' };
+      }
+      return w.github.api(args, call);
+    };
+    return { ...w.github, api };
+  };
+  const { w, r, mh, launch } = await refusedWorld(t, { github: failOnce });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  const scope = 'setup:' + SLUG + '#7';
+  assert.ok(events.readWaiting(w.dir)[scope], 'the setup wait is open');
+  assert.strictEqual(w.cp().deputyCall.step, 'decided');
+  // the next run posts the comment, the run-again is refused, and the usual question is asked
+  const again = await mh.go(w, { deps: { launchWorker: launch } });
+  assert.deepStrictEqual([again.end, again.reason], ['held', 'third-trip-back'], JSON.stringify(again));
+  assert.deepStrictEqual([deputyComments(w).length, refusals(w).length, questionComments(w).length], [1, 1, 1]);
+  assert.strictEqual(events.readWaiting(w.dir)[scope], undefined, 'no stale setup wait');
+});
+
+test('a launch that throws is said once, scrubbed, and is a failed call', async (t) => {
+  useDeputy(t);
+  const { w } = ceilingWorld(t);
+  const launch = async (o, deps) => {
+    if (String(o.name).startsWith('deputy-')) throw new Error('a coding error at ' + w.dir + '/x');
+    return w.launch(o, deps);
+  };
+  const r = await goWith(w, launch);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const said = w.lines.filter((l) => l.includes("the deputy's call could not be launched"));
+  assert.strictEqual(said.length, 1, w.lines.join('\n'));
+  assert.ok(said[0].includes('a coding error at <engine folder>/x') && !said[0].includes(w.dir), said[0]);
+  assert.deepStrictEqual([kinds(w, 'held')[0].deputy.cause, kinds(w, 'held')[0].deputy.outcome], ['call-failed', 'failed']);
+});
+
+test('a hold whose found lines are empty is answered with an empty held line, never the text undefined', async (t) => {
+  useDeputy(t);
+  const { w } = ceilingWorld(t, { replies: [CHANGE] });
+  w.queue.push(edit('p3'));
+  const launch = deputyLaunch(w, [CHANGE]);
+  const helds = [];
+  const realWrite = checkpoint.writeCheckpoint;
+  t.mock.method(checkpoint, 'writeCheckpoint', (dir, cp, now) => {
+    if (cp && cp.deputyCall && cp.deputyCall.step === 'decided') helds.push([cp.held.text, cp.deputyCall.desc.found]);
+    return realWrite(dir, cp, now);
+  });
+  // the ceiling hold asked of the deputy straight, with no found line, when Build's two tries have ended
+  let got = null;
+  const probe = async (s, cp) => {
+    if (got || !cp.ends || cp.ends.length < 2 || cp.held) return null;
+    got = await deputy.run(s, cp, { reason: 'ceiling', where: shapes.STEPS.IMPLEMENT, found: [], checked: 'both tries of build · implement ended' });
+    return { end: 'probed' };
+  };
+  const r = await goWith(w, launch, { deps: { beforeStep: probe } });
+  assert.strictEqual(r.end, 'probed', JSON.stringify(r));
+  assert.strictEqual(got.answered, true);
+  assert.deepStrictEqual(helds[0], ['', []]);
+  assert.strictEqual(deputyDecided(w).length, 1);
 });

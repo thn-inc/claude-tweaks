@@ -57,7 +57,7 @@ const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atL
 const STEPS_DEPUTY = ['calling', 'passed', 'failed', 'decided', 'commented', 'refused'];
 const isHeld = (v) => HELD_REASONS.includes(v);
 // The hold's question as the deputy keeps it from `decided` on, so a refused run-again posts it after a restart.
-const isCallDesc = (v) => isObject(v) && isObject(v.where) && isStr(v.where.station) && isStr(v.where.step) && Array.isArray(v.found) && v.found.length > 0 && v.found.every(isStr)
+const isCallDesc = (v) => isObject(v) && isObject(v.where) && isStr(v.where.station) && isStr(v.where.step) && Array.isArray(v.found) && v.found.every(isStr)
   && isStr(v.checked) && optional(isStr, v.cause) && optional(isObject, v.pr);
 const isDeputyCall = (v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && STEPS_DEPUTY.includes(v.step)
   && (v.standIn === null || STAND_IN_REASONS.includes(v.standIn))
