@@ -315,7 +315,6 @@ test('a green base while baseRed is set trips the item back, and the trip clears
   assert.deepStrictEqual([cp.baseRed, cp.roundTrips], [null, 1]);
 });
 
-
 // ---- #6809: /answer run-again at Test ----
 
 const comment = (w, body, login = 'boss', type = 'User') => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login, type, body }); return id; };
