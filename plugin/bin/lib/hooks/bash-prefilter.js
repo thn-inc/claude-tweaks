@@ -51,7 +51,7 @@
 const fs = require('fs');
 const path = require('path');
 const { GUARDED_PROGRAM_WORDS, GH_PR_LIFECYCLE, GH_READ_GROUPS, forEachShellSegment, redirectRawTargets, resolveWriteTarget } = require('./git-command');
-const { SESSION_NOUN, AGENT_NOUN, REFUSAL_SIGNATURES } = require('./harness-refusal');
+const { SESSION_NOUN, AGENT_NOUN, LOST_CONTEXT_PREFIX, REFUSAL_SIGNATURES } = require('./harness-refusal');
 
 // Both word sets come from git-command.js, where the parsers that key on these
 // words live (#3092): pre-tool-use runs every guard family, post-tool-use only the
@@ -196,8 +196,9 @@ function shouldRunFull(event, input, deps = {}) {
 function failureCarriesRefusal(input) {
   if (!input || typeof input !== 'object' || typeof input.error !== 'string') return false;
   const { error } = input;
-  return (error.startsWith(SESSION_NOUN) || error.startsWith(AGENT_NOUN))
-    && REFUSAL_SIGNATURES.some((signature) => error.includes(signature));
+  // #4525: the lost-context template begins with its own prefix and ends REFUSAL_SIGNATURES[0].
+  return ((error.startsWith(SESSION_NOUN) || error.startsWith(AGENT_NOUN) || error.startsWith(LOST_CONTEXT_PREFIX))
+    && REFUSAL_SIGNATURES.some((signature) => error.includes(signature)));
 }
 
 // #6630: a routed call whose `ct-test-run` is not found fails with that text in `error`; the handler

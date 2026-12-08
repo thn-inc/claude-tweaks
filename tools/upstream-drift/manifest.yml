@@ -472,4 +472,8 @@ dependencies:
         claims: "the noun worktree-gone refusal the hook logs keeps its outside that worktree. Refusing to run there. wording"
         upstream-path: "."
         must-match: "outside that worktree. Refusing to run there."
+      - file: "plugin/bin/lib/hooks/harness-refusal.js"
+        claims: "the lost-context refusal the hook logs as variant isolation-lost opens The working-directory isolation context for this agent was lost (LOST_CONTEXT_PREFIX, #4525)"
+        upstream-path: "."
+        must-match: "The working-directory isolation context for this agent was lost"
     fixtures: []
