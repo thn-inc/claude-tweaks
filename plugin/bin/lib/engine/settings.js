@@ -14,6 +14,7 @@ const period = require('./period');
 const { GithubError } = require('./claim');
 const { SETTING_NAMES } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
+const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
 
 const SETTINGS_LABEL = LABELS.ENGINE_SETTINGS;
 const SETTINGS_TITLE = 'Engine settings';
@@ -26,8 +27,11 @@ const DEFAULTS = Object.freeze({
   'priority-first': false,
 });
 
-// [{ standIn: 'clean-accepts' | 'deputy', number, text }], filled by the stand-in parts.
-const RULE_TEXTS = [];
+// [{ standIn: 'clean-accepts' | 'deputy', number, text }], one entry per stand-in rule, each added by the part that builds the stand-in.
+const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }];
+
+// How a rule's paragraph names its stand-in: Rule 1 of "Clean accepts": …, Rule 1 of the deputy: …
+const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', deputy: 'the deputy' });
 
 // ---- the grammar ----
 
@@ -189,7 +193,7 @@ function renderText({ slug, version, rules = RULE_TEXTS }) {
     const n = r ? String(r.number) : '{n}';
     return `- \`${line.replace('{n}', n)}\`: ${effect.replace('{n}', n)}`;
   });
-  const paragraphs = rules.map((r) => `Rule ${r.number} (${r.standIn}): ${r.text}`);
+  const paragraphs = rules.map((r) => `Rule ${r.number} of ${STAND_IN_TITLES[r.standIn] || r.standIn}: ${r.text}`);
   return [
     `# Engine settings for ${slug} (engine ${version})`,
     '',

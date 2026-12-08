@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const events = require('../../../plugin/bin/lib/engine/events');
+const shapes = require('../../../plugin/bin/lib/engine/shapes');
+const standInRule = require('../../../plugin/bin/lib/engine/stand-in');
 const files = require('../../../plugin/bin/lib/engine/files');
 const { KNOWS, sayWord } = require('../../../plugin/bin/lib/engine/word');
 
@@ -102,5 +104,12 @@ test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is p
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue']);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts']);
+});
+
+test('AC15.1: KNOWS holds clean-accepts with the rule number, and a word event carrying it passes validateEvent', () => {
+  assert.deepStrictEqual(KNOWS.find((e) => e.name === 'clean-accepts'), { name: 'clean-accepts', rule: standInRule.RULE.number });
+  assert.strictEqual(KNOWS.find((e) => e.name === 'clean-accepts').rule, 1);
+  const event = { v: 2, key: 'a'.repeat(16), at: new Date(T0).toISOString(), order: null, account: 'x', kind: 'word', repo: null, item: null, version: '6.192.0', knows: [...KNOWS] };
+  assert.deepStrictEqual(shapes.validateEvent(event), { ok: true, errors: [] });
 });
