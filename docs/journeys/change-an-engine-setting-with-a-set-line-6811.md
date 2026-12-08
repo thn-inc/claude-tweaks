@@ -23,6 +23,7 @@ files:
 - **Action:** open the Engine settings issue. With none open, the loop creates the label and files the issue on its next cycle.
 - **Should feel:** self-explanatory. The body lists the eight lines the engine takes for the five settings, with their defaults, and says how a line counts.
 - **Should understand:**
+  - Each rule a stand-in runs is printed as a paragraph, for example `Rule 1 of "Clean accepts": it accepts when review left no note, …`; `/set clean-accepts on rule 1` hands over exactly that rule (journey `let-the-stand-in-accept-a-clean-item-6813`).
   - Defaults: clean-accepts off, its limit 20 a day, the deputy off, its points 0.10 a day, "Take priority first" off.
   - The body ends in a marker `<!-- engine-settings {version} -->`. A newer engine rewrites the body. An older engine leaves it alone.
   - When two open issues carry the label, the one with the lower number counts. The loop prints a line naming both numbers.
@@ -72,3 +73,4 @@ files:
 ## Origin
 
 - Created during the build of #6811 (run `2026-12-07T160942-spec-6811`).
+- Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says each rule a stand-in runs is printed as `Rule {n} of {stand-in}: …`.
