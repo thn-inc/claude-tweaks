@@ -732,6 +732,58 @@ test('AC1.1: the report computed from the example events matches the checked-in 
   assert.strictEqual(r.text, readText(EXPECTED));
 });
 
+// ---- Task 5 (#6816): the order-change lines and the time split ----
+const lineEv = (repo, orderBy, minutes) => ({ repo, item: null, kind: 'line', orderBy, line: [], waiting: [], setAside: [], larger: 0, minutes });
+// A folder whose events.jsonl the real writer wrote; each entry's `minutes` (from T0) is its time.
+const writtenFolder = (list) => {
+  const dir = engineFolder();
+  for (const { minutes, ...event } of list) events.appendEvent({ dir, event, now: () => new Date(T0 + minutes * MIN), account: 'a1' });
+  return dir;
+};
+const startedAt = (item, minutes) => ({ repo: 'o/r', item, kind: 'started', station: 'build', step: 'implement', try: 1, due: iso(T0 + 60 * MIN), minutes });
+const planAt = (item, minutes) => ({ repo: 'o/r', item, kind: 'planned', ...KIND_FIELDS.planned, minutes });
+const orderLines = (t) => t.split('\n').filter((l) => / the line takes /.test(l));
+
+test('AC17.1: one line per change of orderBy, naming the repository, the new order and the UTC date of its first event', async () => {
+  const r = await runOnce(writtenFolder([
+    planAt(1, 0), lineEv('o/r', 'grant', 1), lineEv('o/r', 'priority', 2), lineEv('o/r', 'priority', 3),
+    { ...lineEv('o/r', 'grant', 4), minutes: 24 * 60 + 5 }, lineEv('x/y', 'grant', 6), { ...lineEv('x/y', 'priority', 7), minutes: 2 * 24 * 60 },
+  ]));
+  assert.deepStrictEqual(orderLines(r.text), [
+    'o/r: the line takes priority first since 2026-12-01',
+    'o/r: the line takes the oldest grant first again since 2026-12-02',
+    'x/y: the line takes priority first since 2026-12-03',
+  ]);
+  const all = r.text.split('\n');
+  assert.ok(all[all.indexOf(orderLines(r.text)[2]) + 1].startsWith('events read '));
+});
+
+test('AC17.2: a first line event with priority prints a line', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), lineEv('o/r', 'priority', 1)]));
+  assert.deepStrictEqual(orderLines(r.text), ['o/r: the line takes priority first since 2026-12-01']);
+});
+
+test('AC17.3: a first line event with grant prints none', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), lineEv('o/r', 'grant', 1), lineEv('o/r', 'grant', 2)]));
+  assert.deepStrictEqual(orderLines(r.text), []);
+});
+
+test('AC17.4: no line events, no such line', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), startedAt(1, 5)]));
+  assert.deepStrictEqual(orderLines(r.text), []);
+});
+
+test('AC17.5: line events do not end a repository-level tokens wait: same split as without them, none of an unknown kind', async () => {
+  const base = [planAt(1, 0), { repo: 'o/r', item: null, kind: 'waiting', reason: 'tokens', minutes: 10 }];
+  const tail = [startedAt(1, 40), { repo: 'o/r', item: 1, kind: 'stopped', minutes: 50 }];
+  const withLines = await runOnce(writtenFolder([...base, lineEv('o/r', 'grant', 15), lineEv('o/r', 'grant', 20), ...tail]));
+  const without = await runOnce(writtenFolder([...base, ...tail]));
+  const split = (t) => t.split('\n').find((l) => l.startsWith("  the loop's time"));
+  assert.ok(split(without.text).includes('waiting for tokens'));
+  assert.strictEqual(split(withLines.text), split(without.text));
+  assert.ok(withLines.text.includes('of an unknown kind 0'));
+});
+
 test('AC6.1: the report writes nothing to GitHub', async () => {
   const r = await runOnce(exampleFolder());
   const argvs = r.calls.filter((c) => c.args).map((c) => c.args);

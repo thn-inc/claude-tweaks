@@ -209,7 +209,7 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);
@@ -502,6 +502,19 @@ function credentialMeasure({ events, facts, chosenAt }) {
   return out;
 }
 
+// Per repository, one row for each `line` event whose orderBy differs from the one before it; the order before a
+// repository's first line event is `grant`, so a first `grant` is no change. `events` is in time order.
+function orderChanges(events) {
+  const previous = new Map();
+  const rows = [];
+  for (const e of events) {
+    if (e.kind !== 'line') continue;
+    if (e.orderBy !== (previous.get(e.repo) || 'grant')) rows.push({ repo: e.repo, orderBy: e.orderBy, date: e.at.slice(0, 10) });
+    previous.set(e.repo, e.orderBy);
+  }
+  return rows;
+}
+
 function render({ figures: fig, readResult, unweighted = [], lanes, credential = { reachable: 0, unreachable: 0, taken: 0 } }) {
   const { header, measure, guards, named } = fig;
   const inputs = readResult.inputs || {};
@@ -601,6 +614,9 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   else out.push(`credential waits with the hub reachable: ${credential.reachable} (with the hub unreachable: ${credential.unreachable}; items the loop took under the hub's identity: ${credential.taken})`);
   out.push('');
 
+  for (const c of orderChanges(readResult.events)) {
+    out.push(`${safe(c.repo, 60)}: the line takes ${c.orderBy === 'priority' ? 'priority first' : 'the oldest grant first again'} since ${c.date}`);
+  }
   out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
   for (const m of readResult.malformed) out.push(`  line ${m.line}: ${files.collapse(m.error, 160)}`);
   for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${safe(u.kind, 60)} is not one the report knows`);
@@ -700,4 +716,4 @@ async function runReport(args, deps) {
   return 0;
 }
 
-module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
