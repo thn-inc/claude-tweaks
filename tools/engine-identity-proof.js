@@ -459,6 +459,7 @@ const GROUPS = [
       // every change on the proof's label is the engine's own: read as such here, so ownActs alone judges the spellings
       const asEngine = Object.create(github);
       asEngine.isEngine = () => true;
+      asEngine.engineMatcher = () => () => true; // the grant readers compare through engineMatcher
       c.v.grant = await c.step('read the grant history', () => grantStates({ github: asEngine, slug, numbers: [n], labels: [LABEL] }).get(n).get(LABEL));
       await c.step('find the pull request of a commit', () => pulls.closingPull(github, slug, n));
       await c.step('find a merged pull request', () => {
