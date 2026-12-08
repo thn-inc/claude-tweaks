@@ -60,10 +60,13 @@ function classifyRefusal(text) {
   if (typeof text !== 'string') return null;
   const m = HARNESS_ISOLATION_REFUSAL_RE.exec(text);
   if (!m) return null;
-  if (m[3]) return { actor: 'agent', variant: 'isolation-lost' };
+  // The lost-context template carries no noun (m[1] unset): it is always the agent.
+  let variant = 'guard';
+  if (m[3]) variant = 'isolation-lost';
+  else if (m[2] === WORKTREE_GONE_SIGNATURE) variant = 'worktree-gone';
   return {
     actor: m[1] === SESSION_NOUN ? 'session' : 'agent',
-    variant: m[2] === WORKTREE_GONE_SIGNATURE ? 'worktree-gone' : 'guard',
+    variant,
   };
 }
 
