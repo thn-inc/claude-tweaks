@@ -51,7 +51,9 @@ function hasBareSubstitution(quoting) {
 }
 
 // An arithmetic command word: `((…))`, or the C-style loop header `for((…`. The walker splits a
-// header's `;` into segments of their own, so the segments after `for((` up to its `do` are no command.
+// header into segments of their own at `;`, `&&`, `||` and `|`, and drops its closing `))`, so every
+// segment after `for((` up to the body's opener (a bare `do` or `{`) is no command. With no opener
+// later in the call the header is malformed and nothing after it is skipped.
 const ARITHMETIC_RE = /^(?:for)?\(\(/;
 const BODY_OPENERS = new Set(['do', '{']);
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
@@ -93,22 +95,25 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     return [{ name: displayName(folder, words), folder, words }];
   }
   const out = [];
-  let headerPiecesLeft = 0; // the `;`-split pieces of a `for((…))` header still to skip
-  for (const { t, effCwd, quoting } of segments) {
-    let kept = dropRedirections(t.map((_, i) => i), quoting);
-    let lead = 0;
-    while (lead < kept.length && isLeadAssignment(quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
-    if (headerPiecesLeft > 0) {
-      // A header holds at most two `;`; its pieces end early at the body's opener (empty pieces are not handed).
-      const opensBody = lead < kept.length && isBareIn(BODY_OPENERS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]]);
-      if (!opensBody) { headerPiecesLeft -= 1; continue; }
-      headerPiecesLeft = 0;
-    }
+  for (const s of segments) {
+    s.kept = dropRedirections(s.t.map((_, i) => i), s.quoting);
+    s.lead = 0;
+    while (s.lead < s.kept.length && isLeadAssignment(s.quoting.raw[s.kept[s.lead]], s.quoting.spanKinds[s.kept[s.lead]])) s.lead += 1;
+    s.opensBody = s.lead < s.kept.length && isBareIn(BODY_OPENERS, s.quoting.raw[s.kept[s.lead]], s.quoting.spanKinds[s.kept[s.lead]]);
+  }
+  // nextBody[k]: the index of the first segment after k that opens a body, or -1 (one backward pass).
+  const nextBody = new Array(segments.length).fill(-1);
+  for (let k = segments.length - 2; k >= 0; k -= 1) nextBody[k] = segments[k + 1].opensBody ? k + 1 : nextBody[k + 1];
+  let skipBefore = 0; // segments before this index are pieces of a `for((…))` header
+  for (const [k, s] of segments.entries()) {
+    if (k < skipBefore) continue;
+    const { t, effCwd, quoting } = s;
+    let { kept, lead } = s;
     while (lead < kept.length && isBareIn(OPENER_WORDS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
     kept = kept.slice(lead);
     if (kept.length === 0 || LEAD_DIRECTORY_WORDS.has(t[kept[0]])) continue;
     if (isBare(quoting.spanKinds[kept[0]]) && ARITHMETIC_RE.test(quoting.raw[kept[0]])) {
-      if (quoting.raw[kept[0]].startsWith('for')) headerPiecesLeft = 2;
+      if (quoting.raw[kept[0]].startsWith('for') && nextBody[k] !== -1) skipBefore = nextBody[k];
       continue;
     }
     if (isBareIn(HEADER_WORDS, quoting.raw[kept[0]], quoting.spanKinds[kept[0]])) continue;

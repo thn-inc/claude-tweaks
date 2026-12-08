@@ -120,6 +120,15 @@ test('compound keywords: a brace-bodied arithmetic loop names its body and what 
   assert.deepEqual(names('for((i=0;i<3;i++)) { npm test; }; ls'), ['. · npm test', '. · ls']);
   assert.deepEqual(names('for((;;)); do npm test; done'), ['. · npm test']);
 });
+test('compound keywords: arithmetic header split at && || |', () => {
+  assert.deepEqual(names('for((i=0;i<3&&j<2;i++)); do npm test; done'), ['. · npm test']);
+  assert.deepEqual(names('for((i=0;i<3||j<2;i++)); do npm test; done'), ['. · npm test']);
+  assert.deepEqual(names('for((i=0;i<(3|1);i++)); do npm test; done'), ['. · npm test']);
+  assert.deepEqual(names('for((i=0;i<3;i|=1)); do npm test; done'), ['. · npm test']);
+});
+test('compound keywords: an arithmetic header with no body skips nothing after it', () => {
+  assert.deepEqual(names('for((i=0;i<3;i++)); npm test; ls'), ['. · i<<n>', '. · i++', '. · npm test', '. · ls']);
+});
 test('compound keywords: an arithmetic command after an opener is no command', () => {
   assert.deepEqual(names('while ((i<3)); do ls; done'), ['. · ls']);
   assert.deepEqual(names('if ((x>1)); then ls; fi'), ['. · ls']);
