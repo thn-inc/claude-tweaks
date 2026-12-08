@@ -25,7 +25,8 @@ const WHY = Object.freeze(['error', 'off', 'older-rule', 'needs-reading', 'over-
 
 // settings: { on, rule, limit } | { unreadable }; needsReading: the mark's verdict; used: answers given today.
 function decide({ settings, needsReading, used, rule = RULE }) {
-  if (settings && settings.unreadable !== undefined) return { answer: false, why: 'error' };
+  // fail closed: settings that are not an object, are marked unreadable, or carry a limit that is not an integer never answer
+  if (settings === null || typeof settings !== 'object' || settings.unreadable !== undefined || !Number.isInteger(settings.limit)) return { answer: false, why: 'error' };
   if (!settings.on) return { answer: false, why: 'off' };
   if (settings.rule !== rule.number) return { answer: false, why: 'older-rule', handed: settings.rule, runs: rule.number };
   if (needsReading) return { answer: false, why: 'needs-reading' };
@@ -33,8 +34,8 @@ function decide({ settings, needsReading, used, rule = RULE }) {
   return { answer: true, rule: rule.number, count: used + 1 };
 }
 
-// The UTC date of an ISO time.
-const dayOf = (at) => new Date(Date.parse(at)).toISOString().slice(0, 10);
+// The UTC date of an ISO time, or null when it does not parse.
+const dayOf = (at) => { const ms = Date.parse(at); return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : null; };
 
 // A checkpoint's decision to answer whose event is not appended yet: no verdict, or the stand-in's own event still pending.
 const openDecision = (cp) => !cp.verdict || Boolean(cp.pending && cp.pending.by === 'clean-accepts');

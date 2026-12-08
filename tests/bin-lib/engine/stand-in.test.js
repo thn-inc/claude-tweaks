@@ -44,6 +44,12 @@ test('AC1.3: decide checks needs-reading before the limit, off before the limit,
   assert.deepStrictEqual(standIn.decide({ settings: ON, needsReading: false, used: 0, rule: two }), { answer: false, why: 'older-rule', handed: 1, runs: 2 });
 });
 
+test('AC1.2: settings that are not an object, or whose limit is not an integer, are error and never answer', () => {
+  for (const settings of [null, undefined, 'on', { ...ON, limit: '20' }, { ...ON, limit: undefined }, { ...ON, limit: 2.5 }, { ...ON, limit: NaN }]) {
+    assert.deepStrictEqual(standIn.decide({ settings, needsReading: false, used: 0 }), { answer: false, why: 'error' }, JSON.stringify(settings));
+  }
+});
+
 test('AC1: RULE is the frozen rule 1 descriptor', () => {
   assert.ok(Object.isFrozen(standIn.RULE));
   assert.deepStrictEqual({ ...standIn.RULE, text: undefined }, { name: 'clean-accepts', number: 1, answers: 'accept', reads: 'the mark needs no reading', text: undefined });
@@ -94,6 +100,14 @@ test('AC2.3: usedToday ignores yesterday\'s and unanswered decisions, and takes 
   const cp = (n, s) => ({ item: `${SLUG}#${n}`, standIn: s });
   assert.strictEqual(standIn.usedToday({ dir, slug: SLUG, number: 99, now: NOW, checkpoints: [cp(5, standInKey), cp(99, standInKey), { item: 'bad' }], events: [decided(), decided({ repo: 'x/y' })] }), 2);
   assert.strictEqual(standIn.usedToday({ dir: tmp(), slug: SLUG, number: 1, now: NOW }), 0);
+});
+
+test('AC2.3: an event whose at does not parse is skipped, and a standIn.day that is not a string is not counted', () => {
+  assert.strictEqual(standIn.dayOf('not a time'), null);
+  assert.strictEqual(standIn.dayOf(undefined), null);
+  const cp = (n, day) => ({ item: `${SLUG}#${n}`, standIn: { ...standInKey, day } });
+  const events = [decided({ at: 'garbage' }), decided({ at: undefined }), decided({ at: 12 }), decided()];
+  assert.strictEqual(standIn.usedToday({ dir: tmp(), slug: SLUG, number: 99, now: NOW, events, checkpoints: [cp(1, 20261208), cp(2, null), cp(3, undefined), cp(4, TODAY)] }), 2);
 });
 
 test('AC2: helpers dayOf, markerLine and noticeMarker are literal', () => {
