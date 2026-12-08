@@ -266,11 +266,11 @@ function callInput(s, cp, desc, kind) {
   });
 }
 
-// The notice on the settings issue for a rule number this engine does not run (accept.js' settingsNotice, which says a
+// The notice on the settings issue for a rule number this engine does not run (settings.js' settingsNotice, which says a
 // failure once and returns null).
 function noticeFor(s, issue, handed) {
   const text = noticeText({ repoName: repoOf(s), handed, runs: RULE });
-  return require('./accept').settingsNotice(s, issue, { standIn: 'deputy', text, handed, runs: RULE });
+  return require('./settings').settingsNotice(s, issue, { standIn: 'deputy', text, handed, runs: RULE });
 }
 
 // Whether the deputy is called on this hold, checked in this order. -> { call: true, kind, allowed, shown, text, weights,

@@ -1,6 +1,6 @@
 'use strict';
 // The Engine settings issue: the maintainer's typed /set lines, read into the five settings (#6811).
-// Only the reader and the text live here; the grammar, the defaults and the judging order are the contract in
+// Only the reader, the text and the stand-ins' notice on the issue (settingsNotice) live here; the grammar, the defaults and the judging order are the contract in
 // docs/engine-files.md ("The Engine settings issue"). Reading follows answers.js: the first line only, an admin's word only,
 // an edited comment counts for nothing as a value (it voids its setting instead), the engine's own comments never read.
 const path = require('node:path');
@@ -12,7 +12,8 @@ const events = require('./events');
 const files = require('./files');
 const period = require('./period');
 const { GithubError } = require('./claim');
-const { SETTING_NAMES } = require('./shapes');
+const { SETTING_NAMES, parseEventLines } = require('./shapes');
+const holds = require('./holds');
 const { LABELS } = require('../issues/record-vocabulary');
 const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
 const deputy = require('./deputy-rule');
@@ -345,7 +346,33 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {}, numb
   }
 }
 
+// The notice on the settings issue when the maintainer handed over another rule number: found by its marker among the engine's
+// own comments, else posted (it passes holds.quiet before its marker line and s.scrub, as every posted text does). The `held`
+// event carries it when this pass posted it, or found it and no event of this machine names its comment yet. A notice that
+// cannot be made is said once and never stops the question. `text` is the stand-in's notice, its marker its last line: accept.js
+// posts "Clean accepts"' through here, and the deputy (#6815) its own with `standIn: 'deputy'`.
+function settingsNotice(s, issue, { standIn, text, handed, runs }) {
+  if (!Number.isInteger(issue)) return null;
+  const lines = text.split('\n');
+  const marker = lines.pop();
+  let found;
+  let named = false;
+  try {
+    const isMine = pulls.engineMatcher(s.github, s.slug);
+    found = pulls.comments(s.github, s.slug, issue).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
+    if (found) named = parseEventLines(files.readText(path.join(s.dir, 'events.jsonl')) || '').some((l) => l.event && l.event.notice && l.event.notice.comment === found.id);
+  } catch (e) {
+    s.say(s.scrub(`the notice on the settings issue could not be looked for: ${e && e.message ? e.message : String(e)}`));
+    return null;
+  }
+  if (found) return named ? null : { standIn, handed, runs, comment: found.id };
+  const posted = pulls.postComment(s.github, s.slug, issue, s.scrub(`${holds.quiet(lines.join('\n'))}\n${marker}`));
+  if (!posted.ok) { s.say(s.scrub(`the notice on the settings issue could not be posted: ${posted.detail}`)); return null; }
+  if (!Number.isInteger(posted.id)) { s.say('the notice on the settings issue could not be posted: GitHub reported no comment id'); return null; }
+  return { standIn, handed, runs, comment: posted.id };
+}
+
 module.exports = {
   SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS,
-  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep,
+  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep, settingsNotice,
 };
