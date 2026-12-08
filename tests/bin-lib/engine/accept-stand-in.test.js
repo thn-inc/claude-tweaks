@@ -435,7 +435,7 @@ test('AC16: B, carried out by the half-minute read while A\'s worker runs, is de
 
 // ---- a change at Accept clears the stand-in's decision (#6813) ----
 
-const { atAccept, edit, sentBacks, runOn, runOut } = require('./accept-fixture');
+const { atAccept, edit, sentBacks, runOn, runOut, closings } = require('./accept-fixture');
 
 // The stand-in accepted, an admin answered /answer change inside the window, and the item was built again and merged to where Accept begins.
 async function rebuiltAfterChange(t, word = 'change fix the empty list') {
@@ -477,6 +477,7 @@ test('AC13: a change at Accept after a stand-in acceptance clears standIn in the
   const held = helds(w).slice(heldsBefore);
   assert.strictEqual(held.length, 1);
   assert.strictEqual(held[0].question.standIn, 'needs-reading');
+  assert.ok(w.cp().standIn && typeof w.cp().standIn === 'object', 'the rebuilt item has a fresh decision');
   assert.notStrictEqual(w.cp().standIn.answer, true);
 });
 
@@ -493,4 +494,5 @@ test('AC14.2: an admin\'s /answer take-out inside the window after a stand-in ac
   answer(w, '/answer take-out it broke the empty list');
   await runOut(w);
   assert.deepStrictEqual(decideds(w).map((e) => [e.by, e.decision]), [['clean-accepts', 'accept'], ['maintainer', 'take-out']]);
+  assert.strictEqual(closings(w).length, 1, 'the take-out was carried out: the item is closed out with the taken-out comment');
 });
