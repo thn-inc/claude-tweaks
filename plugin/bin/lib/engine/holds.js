@@ -6,6 +6,7 @@
 const { WORDS, NOTE_MAX, runAgainStep } = require('./answers');
 const question = require('./question');
 const pulls = require('./pulls');
+const deputyRule = require('./deputy-rule');
 const { neutralize } = require('../driver/events');
 
 const ALL = ['merge', 'change', 'stop'];
@@ -60,8 +61,8 @@ const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoNa
 function highestAsk(comments, isMine, repoName, number) {
   const escaped = String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
-  // the deputy's marker by its own reader, so its grammar lives in deputy.js alone (required here: deputy.js requires this file)
-  const deputyRe = require('./deputy').markerPattern(repoName, number);
+  // the deputy's marker by its own reader, so its grammar lives in deputy-rule.js alone
+  const deputyRe = deputyRule.markerPattern(repoName, number);
   let highest = 0;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
@@ -74,16 +75,15 @@ function highestAsk(comments, isMine, repoName, number) {
 }
 // The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
 // comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
-// `asked`, so a new grant never earns a second deputy answer. deputy.js requires this file at its top: it is required here.
+// `asked`, so a new grant never earns a second deputy answer.
 function deputyAnswered(comments, isMine, repoName, number) {
-  const deputy = require('./deputy');
-  const re = deputy.markerPattern(repoName, number);
+  const re = deputyRule.markerPattern(repoName, number);
   let found = null;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
     for (const line of String(c.body).split(/\r?\n/)) {
       const m = re.exec(line);
-      if (m && Object.hasOwn(deputy.ALLOWED, m[2])) found = { ask: Number(m[1]), hold: m[2], decision: deputy.ALLOWED[m[2]] };
+      if (m && Object.hasOwn(deputyRule.ALLOWED, m[2])) found = { ask: Number(m[1]), hold: m[2], decision: deputyRule.ALLOWED[m[2]] };
     }
   }
   return found;

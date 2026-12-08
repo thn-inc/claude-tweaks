@@ -88,6 +88,9 @@ function markText(mark, { guardedAllowed = false, screenAllowed = false } = {}) 
   return [CLEAR_TEXT.notes, guardedAllowed || screenAllowed ? CLEAR_TEXT.allowedPaths : CLEAR_TEXT.paths, CLEAR_TEXT.sensitive].join(' · ');
 }
 
+// The marker line of a stand-in's notice on the settings issue; `standIn` is the stand-in's name in it (clean-accepts, deputy).
+const noticeMarker = (standIn, handed, runs) => `<!-- engine-notice ${standIn} rule ${handed} to ${runs} -->`;
+
 const standInLine = (code, values) => STAND_IN_TEXT[code].replace(/\{(repoName|handed|runs|limit)\}/g, (m, k) => (values[k] === undefined ? m : String(values[k])));
 
 // `WORDS` is read when the rows are built: answers.js may come to require this module, and a top-level require would cycle.
@@ -142,4 +145,4 @@ function lines(b, { accepting }) {
   ];
 }
 
-module.exports = { MARK_TEXT, STAND_IN_TEXT, markOf, markText, standInLine, answerRows, acceptVerdict, notAcceptanceMark, heldVerdict, block, lines };
+module.exports = { MARK_TEXT, STAND_IN_TEXT, markOf, markText, standInLine, noticeMarker, answerRows, acceptVerdict, notAcceptanceMark, heldVerdict, block, lines };

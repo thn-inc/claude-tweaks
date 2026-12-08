@@ -15,7 +15,7 @@ const { GithubError } = require('./claim');
 const { SETTING_NAMES } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
-const deputy = require('./deputy');
+const deputy = require('./deputy-rule');
 
 const SETTINGS_LABEL = LABELS.ENGINE_SETTINGS;
 const SETTINGS_TITLE = 'Engine settings';
