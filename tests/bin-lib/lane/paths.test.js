@@ -197,7 +197,7 @@ test('an empty commondir, or a .git file longer than the read bound, reads as nu
   const wt = linkedWorktreeOf(main);
   const big = linkedWorktreeOf(main);
   // a gitdir that does resolve, padded past the read bound, so only the bound makes the answer null
-  fs.writeFileSync(path.join(big, '.git'), 'gitdir: ' + './'.repeat(2100) + adminOf(big) + '\n');
+  fs.writeFileSync(path.join(big, '.git'), 'gitdir: ' + '/.'.repeat(2100) + adminOf(big) + '\n');
 
   fs.writeFileSync(path.join(adminOf(wt), 'commondir'), '\n');
   assert.equal(P.repositoryKey(wt), null);
