@@ -16,3 +16,5 @@
 | 12 | build | SDD ruling — Minor 1 (a conflict at CI closes the PR and the refusal reply does not say so): ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
 | 13 | build | SDD ruling — Minor 2 (third-trip-back HOLDS row lists UNMERGED): ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 14 | build | Task 5 review minor: the AC17.2 test discarded go(w)'s result | fixed | Fixed in e3d948db99: the test captures the result and asserts it is neither faulted nor held |
+| 15 | build | Build deviation — the spec's downgrade claim is wrong: apply or decline at the Review Console (staged/build-deviation-1.md) | open | — |
+| 16 | build/skill | engine-crash-and-signal-tests: a decided event written in the same move as the patch that clears held must read that patch (behindOf(s, patch)), since the on-disk checkpoint still shows the hold — an enrichment worth documenting beside the move rule | observation | Skill observation for /wrap-up's Skills curation |
