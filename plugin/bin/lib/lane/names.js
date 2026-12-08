@@ -12,7 +12,7 @@ const OUTSIDE = '<outside>';
 const FILES = '<files>';
 const NUMBER = '<n>';
 
-const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const DIGITS_RE = /\d+/g;
 const BLANKS_RE = /\s+/;
 const LEAD_DIRECTORY_WORDS = new Set(['cd', 'pushd', 'popd']);
@@ -58,17 +58,23 @@ function hasBareSubstitution(quoting) {
 // newline before the `{`), so a brace body can show no opener: then the header is taken to be the
 // `for((` piece and at most the two after it (its `;`-split shape) whose first word looks arithmetic
 // (it holds one of = < > + - * / % ! & | ^, or is all digits; a piece of assignments alone counts),
-// stopping early at a plain command word or a compound start. A header with an empty piece
-// (`for((;;))`, whose empty pieces the walker hands as no segment) thus names its body. Residual
-// limits, invisible in the segments: a header split at `&&`, `||` or `|` and followed by a stripped
-// brace leaks its pieces after the second, and a piece that is a bare name (`i` of `i|=1`) leaks; a
-// body command whose first word holds one of those characters (`./run.sh`, `docker-compose`) right
-// after a header with an empty piece and a stripped brace is skipped as a header piece.
+// stopping early at a plain command word or a compound start. A word holding none of = < > + * % ! & | ^
+// that starts with ./, ../, / or ~/ or holds two letters, -, two letters (`./run.sh`, `/usr/bin/env`,
+// `docker-compose`) never looks arithmetic. A header with an empty piece (`for((;;))`, whose empty
+// pieces the walker hands as no segment) thus names its body. Residual limits, invisible in the
+// segments: a header split at `&&`, `||` or `|` and followed by a stripped brace leaks its pieces
+// after the second, and a piece that is a bare name (`i` of `i|=1`) leaks; right after a header with
+// an empty piece and a stripped brace, a header piece subtracting multi-letter names
+// (`for((;max-cur;cur++))`) leaks, and a body command whose first word holds an operator character
+// (`g++`, `! cmd`) is skipped as a header piece.
 const ARITHMETIC_RE = /^(?:for)?\(\(/;
 const BODY_OPENERS = new Set(['do', '{']);
 const COMPOUND_STARTS = new Set(['if', 'while', 'until', ...HEADER_WORDS]);
 const HEADER_PIECES = 2;
 const ARITHMETIC_PIECE_RE = /[=<>+\-*/%!&|^]|^\d+$/;
+const OPERATOR_RE = /[=<>+*%!&|^]/;
+const COMMAND_SHAPE_RE = /^(?:\.{1,2}\/|\/|~\/)|[A-Za-z]{2}-[A-Za-z]{2}/;
+const looksArithmetic = (w) => ARITHMETIC_PIECE_RE.test(w) && (OPERATOR_RE.test(w) || !COMMAND_SHAPE_RE.test(w));
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
 const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
@@ -116,7 +122,7 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     const bareFirst = first !== -1 && isBare(s.quoting.spanKinds[first]);
     s.opensBody = bareFirst && BODY_OPENERS.has(s.quoting.raw[first]);
     s.startsCompound = bareFirst && (COMPOUND_STARTS.has(s.quoting.raw[first]) || s.quoting.raw[first].startsWith('for(('));
-    s.looksArithmetic = first === -1 || (bareFirst && ARITHMETIC_PIECE_RE.test(s.quoting.raw[first]));
+    s.looksArithmetic = first === -1 || (bareFirst && looksArithmetic(s.quoting.raw[first]));
   }
   // nextBody[k]: the index of the first segment after k that opens a body, or -1 when none does before
   // a segment that starts another compound command (one backward pass).

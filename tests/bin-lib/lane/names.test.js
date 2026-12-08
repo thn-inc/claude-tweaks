@@ -62,6 +62,7 @@ test('AC19.1: a folder the walker cannot place (cd -, cd to an unset variable) i
   assert.deepEqual(names('cd - && npm test'), ['<outside> · npm test']);
   assert.deepEqual(names('cd $DIR && npm test'), ['<outside> · npm test']);
 });
+test('a leading NAME+=value is dropped like NAME=value', () => assert.deepEqual(names('PATH+=:/opt/x npm test'), ['. · npm test']));
 test('AC19.2: FOO=1 cd apps/web is still a cd', () => assert.deepEqual(names('FOO=1 cd apps/web && pnpm vitest run'), ['apps/web · pnpm vitest run']));
 test('AC19.3: cd x || y leaves y in the first folder', () => assert.deepEqual(names('cd apps/web || pnpm vitest run'), ['. · pnpm vitest run']));
 
@@ -140,6 +141,10 @@ test('compound keywords: a header with an empty piece and a stripped brace names
   assert.deepEqual(names('for((;;)); { npm test; ls; pwd; }'), ['. · npm test', '. · ls', '. · pwd']);
   assert.deepEqual(names('for((i=0;;i++)); { npm test; ls; }'), ['. · npm test', '. · ls']);
   assert.deepEqual(names('for((;i<3;)); { a; b; }'), ['. · a', '. · b']);
+});
+test('compound keywords: after an empty-piece header and a stripped brace, a path or a two-letter-hyphen word is a body command', () => {
+  assert.deepEqual(names('for((;;)); { ./run.sh; }'), ['. · ./run.sh']);
+  assert.deepEqual(names('for((;;)); { docker-compose up; }'), ['. · docker-compose up']);
 });
 test('compound keywords: a compound command right after a header with a stripped brace stops the piece skip', () => {
   assert.deepEqual(names('for((;;)); { while x; do y; done; }'), ['. · x', '. · y']);
