@@ -646,6 +646,7 @@ const SCRIPT_EXT_RE = /\.(sh|bash|zsh|js|mjs|cjs|py)$/;
 const SCRIPT_EXT_KIND = Object.freeze({ sh: 'shell', bash: 'shell', zsh: 'shell', js: 'js', mjs: 'js', cjs: 'js', py: 'py' });
 const SHELL_POSITION_CHARS = new Set([';', '&', '|', '(', '{', '`']);
 const SHELL_POSITION_WORDS = new Set(['then', 'do', 'else', 'if', 'elif', 'while', 'until', '!', 'time']);
+const COMMENT_START = new Set([' ', '\t', '\n', '\r', ';', '&', '|', '(', ')']);
 const JS_PROCESS_CALLS = new Set(['execSync', 'exec', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
 const PY_PROCESS_CALLS = new Set(['subprocess.run', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.Popen', 'os.system']);
 const SCRIPT_MAX_BYTES = 262144;
@@ -910,8 +911,9 @@ function wholeRunAt(text, at, words) {
 
 // Whether `at` (on the line starting at `ls`) is a shell command position: the line start, or after
 // `;`, `&`, `|`, `(`, `{` or a backtick (so `&&`, `||` and `$(` too), or after a word that leaves the
-// shell at a command position (`then`, `do`, `else`, `if`, `elif`, `while`, `until`, `!`, `time`),
-// with leading assignment words skipped. A run after `ct-test-run --` is at none of these.
+// shell at a command position (`then`, `do`, `else`, `if`, `elif`, `while`, `until`, `!`, `time`)
+// when that word itself stands at a command position (so `echo time npm test` is at none), with leading
+// assignment words skipped. A run after `ct-test-run --` is at none of these.
 function shellCommandPosition(text, ls, at) {
   let j = at;
   for (;;) {
@@ -920,16 +922,45 @@ function shellCommandPosition(text, ls, at) {
     let k = j;
     while (k > ls && text[k - 1] !== ' ' && text[k - 1] !== '\t') k -= 1;
     const word = text.slice(k, j);
-    if (SHELL_POSITION_WORDS.has(word)) return true;
-    if (!ASSIGNMENT_RE.test(word)) return false;
+    if (!SHELL_POSITION_WORDS.has(word) && !ASSIGNMENT_RE.test(word)) return false;
     j = k;
   }
 }
 
-// The first declared `run` a shell script starts: at a command position, not inside a `#` comment
-// (a `#` at a line start or after a blank, quotes not read, so a quoted `#` errs toward allowing).
-// After a heredoc opener (`<<`) the rest of the text may be a body: nothing there counts. Linear:
-// line starts and comment starts are found once per line as the hits move forward.
+// Reads `text` on from `st.pos` to `at`, keeping `st.quote` (the open quote: `'`, `"`, `$'` or '') and
+// `st.comment` (inside a `#` comment) current. true when `at` is plain shell text: outside every quote and
+// comment and not escaped. Called with `at` moving forward, so a whole scan reads each character once.
+// A substitution inside double quotes (`"$(npm test)"`) is not read: a hit there is allowed, the side a
+// deny takes on doubt.
+function plainAt(text, st, at) {
+  let i = st.pos;
+  while (i < at) {
+    const c = text[i];
+    if (st.comment) {
+      if (c === '\n') st.comment = false;
+      i += 1;
+    } else if (st.quote === "'") {
+      if (c === "'") st.quote = '';
+      i += 1;
+    } else if (c === '\\') {
+      i += 2;
+    } else if (st.quote) {
+      if (c === st.quote.slice(-1)) st.quote = '';
+      i += 1;
+    } else {
+      if (c === "'" || c === '"') st.quote = c === "'" && text[i - 1] === '$' ? "$'" : c;
+      else if (c === '#' && (i === 0 || COMMENT_START.has(text[i - 1]))) st.comment = true;
+      i += 1;
+    }
+  }
+  st.pos = i;
+  return i === at && !st.quote && !st.comment;
+}
+
+// The first declared `run` a shell script starts: at a command position, as plain shell text (outside
+// quotes and `#` comments, read from the text's start by plainAt). After a heredoc opener (`<<`) the rest
+// of the text may be a body: nothing there counts. Linear: line starts and the quote state are read once
+// per declared command as the hits move forward.
 function shellRun(text, commands) {
   const { splitWords } = require('../test-runs/declared');
   const heredoc = text.indexOf('<<');
@@ -938,8 +969,7 @@ function shellRun(text, commands) {
     if (!words.length) continue;
     let ls = 0;
     let nextNl = text.indexOf('\n');
-    let commentLine = -1;
-    let commentAt = -1;
+    const st = { pos: 0, quote: '', comment: false };
     for (let at = text.indexOf(words[0]); at >= 0; at = text.indexOf(words[0], at + 1)) {
       // Deliberately fails open: past the first `<<` nothing counts, so a here-string (`<<<`) or an
       // arithmetic shift (`$(( 1 << 2 ))`) also stops the scan and a later run is allowed.
@@ -949,18 +979,7 @@ function shellRun(text, commands) {
         nextNl = text.indexOf('\n', ls);
       }
       if (!wholeRunAt(text, at, words)) continue;
-      if (commentLine !== ls) {
-        commentLine = ls;
-        commentAt = -1;
-        const le = nextNl < 0 ? text.length : nextNl;
-        for (let i = ls; i < le; i += 1) {
-          if (text[i] === '#' && (i === ls || text[i - 1] === ' ' || text[i - 1] === '\t')) {
-            commentAt = i;
-            break;
-          }
-        }
-      }
-      if (commentAt >= 0 && commentAt < at) continue;
+      if (!plainAt(text, st, at)) continue;
       if (shellCommandPosition(text, ls, at)) return command.run;
     }
   }

@@ -723,6 +723,21 @@ test('a shell script starts a declared command only at a command position, outsi
   ]);
 });
 
+// The quote state is read from the script's start, and a position word counts only at a command position.
+// bash 3.2, bash 5 and zsh each run a stub npm for every refused row and for none of the allowed ones,
+// except `echo "$(npm test)"`: all three run it, and it is allowed on purpose (a substitution inside double
+// quotes is not read; a deny takes the allow side on doubt).
+test('#6630: a shell script\'s declared command inside quotes or after a non-command position word is allowed', () => {
+  scriptCases(fixture(), 's.sh', [
+    ['x="npm test"', false], ['echo "Check if npm test passes"', false], ['echo "a | npm test"', false],
+    ['printf "%s\\n" "(npm test)"', false], ['echo time npm test', false], ["x='npm test'", false], ["echo 'a; npm test'", false],
+    ['echo then npm test', false], ['echo "line one\nnpm test"', false], ['echo "a\\" ; npm test"', false], ['echo a#"b; npm test"', false],
+    ['echo "$(npm test)"', false],
+    ['npm test', true], ['echo "it\'s"; npm test', true], ["# don't\nnpm test", true], ['echo "a" ; npm test', true],
+    ['echo \\"; npm test', true], ['echo a#b; npm test', true], ['x=$(npm test)', true], ['if true; then npm test; fi', true],
+  ]);
+});
+
 test('a JavaScript script starts a declared command only in a process-start call\'s string argument', () => {
   scriptCases(fixture(), 's.js', [
     ["require('child_process').execSync('npm test ' + f);", true],
