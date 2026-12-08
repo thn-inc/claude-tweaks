@@ -14,6 +14,7 @@ const accept = require(path.join(LIB, 'engine', 'accept'));
 const settings = require(path.join(LIB, 'engine', 'settings'));
 const standInMod = require(path.join(LIB, 'engine', 'stand-in'));
 const questionMod = require(path.join(LIB, 'engine', 'question'));
+const files = require(path.join(LIB, 'engine', 'files'));
 const findings = require(path.join(LIB, 'engine', 'findings'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG, MACHINE_ID } = require('./engine-world');
@@ -273,11 +274,17 @@ test('AC6.3: a kill after the decision and before the question\'s move: the limi
 test('AC7: a mark that cannot be worked out is asked as needs-reading, never accepted (a throw on the first read, a throw on every read, no mark, a non-boolean needsReading)', async (t) => {
   const cases = [
     ['gather\'s reads throw on every call', (tt) => tt.mock.method(findings, 'readFindings', () => { throw new Error('unreadable'); })],
+    ['readCard throws on every call', (tt) => tt.mock.method(checkpoint, 'readCard', () => { throw new Error('unreadable'); }), ['not-read']],
+    ['the events read of gather throws on every call', (tt) => {
+      const real = files.readText;
+      // only gather's own read (itemEvents) throws: usedToday reads the same file
+      tt.mock.method(files, 'readText', (p, ...rest) => { if (String(p).endsWith('events.jsonl') && new Error().stack.includes('itemEvents')) throw new Error('unreadable'); return real(p, ...rest); });
+    }, ['not-read']],
     ['markOf throws on every call', (tt) => tt.mock.method(questionMod, 'markOf', () => { throw new Error('no'); })],
     ['markOf gives no mark', (tt) => tt.mock.method(questionMod, 'markOf', () => undefined)],
     ['markOf gives a non-boolean needsReading', (tt) => tt.mock.method(questionMod, 'markOf', () => ({ needsReading: 'no', why: [] }))],
   ];
-  for (const [name, stub] of cases) {
+  for (const [name, stub, why] of cases) {
     await t.test(name, async (tt) => {
       useSettings(tt);
       const { w } = await toAccept(tt);
@@ -289,6 +296,7 @@ test('AC7: a mark that cannot be worked out is asked as needs-reading, never acc
       const h = w.events().slice(events).filter((e) => e.kind === 'held');
       assert.strictEqual(h.length, 1);
       assert.strictEqual(h[0].question.standIn, 'needs-reading');
+      if (why) assert.deepStrictEqual(h[0].question.why, why);
       assert.strictEqual(standIns(w).length, 0);
       assert.strictEqual(decideds(w).length, 0);
     });
