@@ -149,7 +149,7 @@ Expected: FAIL after Step 1
 
 - [ ] **Step 3: Implement `carryRunAgain(s, cp, { id, self, where, replied, refuse })`** in `answers.js` (`lazy()` for `state`, `start`, `workspace`, `shapes`):
   1. `const atCi = where.station === 'merge'`. At Test no `beforeMerge`.
-  2. `const r = start.bringUpToDate(s, cp, atCi ? { beforeMerge: () => state.closePullIfOpen(s, cp.pr, where) } : {})`.
+  2. `const r = start.bringUpToDate(s, cp, atCi ? { beforePush: closePull } : {})`, where `closePull` closes the pull request once (`state.closePullIfOpen`); at CI it is also called after a `current` or `merged` result (changed at review: `beforeMerge` closed it before a conflict was known).
   3. `moved` and `conflict`: refuse as in Global Constraints (`refuse(...)`, `state.put(s, { lastAnswer: self })`, `s.say(s.scrub(...))`, `return null`). `push-refused`: `return state.waitSetup(s, r.detail || \`the branch ${cp.branch} could not be pushed\`, where, { suffix: state.PUSH_REFUSED_SUFFIX })`.
   4. `current` or `merged` at Test: `replied()`, then `state.mv(s, { lastAnswer: id, held: null, question: null, updating: null, baseRed: null, ...(r.state === 'merged' ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}) }, decidedEvent(where, 'run-again'))`. Leave `last` alone: `phaseOf` runs Test next (`checkpoint.js:210`). Say `answer carried out: run-again; Test runs again on {branch}` (short commit added when `merged`) through `s.scrub`; return `null`.
   5. The CI branch (`atCi`) throws `new Error('run-again at CI')` for now; Task 4 writes it.
@@ -224,7 +224,7 @@ Expected: PASS.
   - `AC14.1 AC14.2 AC14.3`: main moved and the push refused (the harness's push-refusal switch, as at `run-item-update-from-main.test.js:243`): the result is `waiting` `setup` at `merge · ci`, hold and question stay, the old pull request `closed`, no reply posted; once the push is allowed the next pass carries the same answer out with one reply and one new pull request.
   - `AC15.1 AC15.2 AC15.3`: a kill after `closePullIfOpen` and before the reply (in-process, per `engine-crash-and-signal-tests`): the next pass makes no second close call, posts one reply, writes one `decided`, opens one pull request.
   - `AC16.1`: after a run-again, no `pull_request` run for the new pull request for 10 minutes (`w.tick`): held `no-ci-run` with offers `['run-again','change','stop']`.
-  - `AC11.5`: a conflicting main at CI: `bringUpToDate` has already closed the pull request through `beforeMerge`, so assert it is `closed`, one refusal reply, the hold open with the same question.
+  - `AC11.5`: a conflicting main at CI: the pull request stays `open` and no close call is made (changed at review), one refusal reply, the hold open with the same question.
   - `AC9.3`: a kill between `endWaits` and the move at a `no-ci-run` hold (faked in-process per `engine-crash-and-signal-tests`, then a second pass): the second pass carries the answer out once, one reply, one `decided`, and no open `repo` wait.
   - `AC18.1` in `tests/bin-lib/engine/report.test.js`, beside `:190`: a `held` event followed by a `decided` event with `decision: 'run-again'` is not counted as held now (`report.js:76-78` needs no change).
 
