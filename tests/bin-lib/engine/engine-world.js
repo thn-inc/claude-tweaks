@@ -34,6 +34,22 @@ const PLAN_BAD = 'gh: Upgrade to GitHub Pro or make this repository public to en
 
 const hermetic = (home) => ({ PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
+// `auto:build` (#6812): an issue that carries it has, until a test gives it history of its own, one `labeled` by BUILD_ADMIN, in
+// its REST events and in its GraphQL label events; a test's own `auto:build` rows replace the default.
+const BUILD_ADMIN = 'build-admin';
+const BUILD_GRANT_AT = '2026-12-01T09:00:00Z';
+const carriesBuild = (w, number) => !!w.issues.has(number) && w.issues.get(number).labels.includes(LABELS.AUTO_BUILD);
+function eventRows(w, number) {
+  const rows = w.events_.filter((e) => e.number === undefined || e.number === number);
+  if (!carriesBuild(w, number) || rows.some((e) => e.label && e.label.name === LABELS.AUTO_BUILD)) return rows;
+  return [{ id: 2, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: BUILD_ADMIN, type: 'User' }, created_at: BUILD_GRANT_AT, number }, ...rows];
+}
+function grantRows(w, number) {
+  const rows = (w.grants || {})[number] || [];
+  if (!carriesBuild(w, number) || rows.some((e) => e.name === LABELS.AUTO_BUILD)) return rows;
+  return [{ at: BUILD_GRANT_AT, name: LABELS.AUTO_BUILD, by: BUILD_ADMIN }, ...rows];
+}
+
 const goodIssue = (extra = {}) => ({
   number: 7, title: 'Do a thing', body: 'A body.\n\n### Key Files\n\n- `src/a.js`\n', state: 'OPEN',
   labels: [LABELS.READY, `size:${TIERS[0]}`, LABELS.AUTO_BUILD], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra,
@@ -111,6 +127,9 @@ function world(t, opts = {}) {
     // a matching call with the integration 403 (and, for the --include replay, the header that says what it needs).
     // `claimsBranch` models the claims-registry branch: 'present' makes it before the run, 'created' makes it when the first claim is written (as ensureClaimsBranch does); unset, the world has none and never makes one.
     branchFiles: new Map(), releases: [],
+    // `auto:build` (#6812): an issue that carries it has, until a test gives it history of its own, one `labeled` by an admin, in
+    // the REST events (w.events_) and the GraphQL label events (w.grants: number -> [{ at, name, by, event?, actorType? }], `event:
+    // 'unlabeled'` for a removal); the account reads `admin` in every world, whatever `granted` says.
     autoCi: true, granted: true, untilMerge: true, ...opts,
   };
   if (w.granted) {
@@ -344,7 +363,7 @@ function world(t, opts = {}) {
         return ok('');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);
-      if (m) return lineList(w.issues.has(Number(m[1])) ? w.events_.filter((e) => e.number === undefined || e.number === Number(m[1])) : (w.prEvents.get(Number(m[1])) || []));
+      if (m) return lineList(w.issues.has(Number(m[1])) ? eventRows(w, Number(m[1])) : (w.prEvents.get(Number(m[1])) || []));
       // the identity proof's reads and ref writes: the pull requests of a commit, releases, a comparison, a branch made at a sha, the branches under a prefix
       m = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/pulls$/.exec(p);
       if (m) return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.mergeCommit === m[1]).map((pr) => ({ number: pr.number, merge_commit_sha: pr.mergeCommit }))));
@@ -361,7 +380,8 @@ function world(t, opts = {}) {
       if (m) return ok(run('git', ['for-each-ref', '--format=%(refname)', `refs/heads/${m[1].split('/').map(decodeURIComponent).join('/')}*`], { cwd: bare, env: hermetic(home) }).stdout);
       m = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(p);
       if (m) {
-        const permission = w.permissions[decodeURIComponent(m[1])];
+        const asked = decodeURIComponent(m[1]);
+        const permission = w.permissions[asked] || (asked === BUILD_ADMIN ? 'admin' : undefined);
         return permission ? ok(JSON.stringify({ permission, role_name: permission })) : bad('gh: Not Found (HTTP 404)');
       }
       if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
@@ -421,8 +441,9 @@ function world(t, opts = {}) {
         if (query.includes('timelineItems')) {
           const repository = {};
           for (const g of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
-            const rows = (w.grants || {})[Number(g[2])] || [];
-            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.map((e) => ({ createdAt: e.at, actor: { login: e.by || 'boss' }, label: { name: e.name } })) } };
+            const rows = grantRows(w, Number(g[2]));
+            const kind = (e) => (e.event === 'unlabeled' ? 'UnlabeledEvent' : 'LabeledEvent');
+            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.slice(-100).map((e) => ({ __typename: kind(e), createdAt: e.at, actor: e.by === null ? null : { __typename: e.actorType || 'User', login: e.by || 'boss' }, label: { name: e.name } })), pageInfo: { hasPreviousPage: rows.length > 100 } } };
           }
           return ok(JSON.stringify({ data: { repository } }));
         }

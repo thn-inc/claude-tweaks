@@ -59,8 +59,6 @@ const identity = require('./identity');
 const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
-const issuesMod = require('./issues');
-const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
@@ -71,7 +69,7 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
@@ -158,7 +156,7 @@ function endUnheld(s, lacksGrant = null) {
   if (seen.state !== 'own') return null;
   if (lacksGrant) {
     let granted;
-    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch (err) {
+    try { granted = buildGrantOf(s).on; } catch (err) {
       if (err && err.name === 'NoCredentialError') throw err;
       return null;
     }
@@ -179,13 +177,13 @@ function grantStep(s, cp) {
   if (cp.ending) return endMod.endFor(s, cp.ending.reason);
   const mergePhase = merge.phaseOfMerge(cp);
   if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
-  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endMod.endFor(s, 'grant-removed');
+  if (!buildGrantOf(s).on) return endMod.endFor(s, 'grant-removed');
   return null;
 }
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker, say: s.sayLine, permissions: s.permissions });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too

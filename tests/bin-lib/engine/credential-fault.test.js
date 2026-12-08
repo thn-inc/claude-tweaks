@@ -230,11 +230,11 @@ test('endUnheld: a refused label read of an own-claimed item with no checkpoint 
   await to(w, 'workspace'); // admitted and claimed by this machine's engine
   fs.rmSync(w.itemDir, { recursive: true, force: true }); // no checkpoint here: naming it is asking
   const i = w.issues.get(7);
-  i.labels = i.labels.filter((l) => !l.startsWith('size:')); // refused not-small, so the grant is read from the labels
-  const labelRead = (args) => args.includes('GET') && args.some((a) => /\/issues\/7\/labels$/.test(a)); // issues.js's issueLabels
+  i.labels = i.labels.filter((l) => !l.startsWith('size:')); // refused not-small, so the grant is read from the issue's label events
+  const labelRead = (args) => args.some((a) => /\/issues\/7\/events$/.test(a)); // pulls.issueEvents, which admin-labels.buildGrant reads
   let asked = false;
   await assertDirect(w, refusingApi(w, (args) => { if (labelRead(args)) asked = true; return labelRead(args); }));
-  assert.strictEqual(asked, true, 'the labels were read');
+  assert.strictEqual(asked, true, 'the label events were read');
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
 });
 

@@ -331,6 +331,39 @@ test('AC7.2: a grant put on by an account without admin rights holds and asks me
   assert.deepStrictEqual(w.cp().question.offers, ['merge', 'change', 'stop']);
 });
 
+test('AC8.1: an admin put auto:merge on and a non-admin took it off: the issue no longer carries it and the grant fact still passes', async (t) => {
+  const w = await opened(t);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_MERGE);
+  w.events_.push({ id: 2, event: 'unlabeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'dev', type: 'User' }, created_at: '2026-12-17T09:00:00Z' });
+  w.permissions.dev = 'write';
+  ciRun(w);
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  const row = w.lines.find((l) => /^#7 {2}granted to merge/.test(l));
+  assert.ok(row && /yes/.test(row) && row.includes('taken off since by an account without admin rights, not counted'), String(row));
+});
+
+test('AC19.2: an auto:merge put on under the engine\'s own login is not counted, whatever GitHub reports for that login', async (t) => {
+  const w = await opened(t, { granted: false });
+  const issue = w.issues.get(7);
+  issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'engine-bot', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions['engine-bot'] = 'admin';
+  // an earlier change by a person, so the probe below sees the permission reads that do happen
+  w.events_.push({ id: 0, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'dev', type: 'User' }, created_at: '2026-12-15T09:00:00Z' });
+  w.permissions.dev = 'write';
+  ciRun(w);
+  const asked = [];
+  const github = { ...w.github, api: (args, call) => { if (args.some((a) => /\/collaborators\/[^/]+\/permission$/.test(a))) asked.push(args.join(' ')); return w.github.api(args, call); } };
+  const r = await go(w, { ctx: { github } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-merge-grant']);
+  assert.strictEqual(merges(w).length, 0);
+  assert.ok(questions(w)[0].body.includes('auto:merge was put on by an account without admin rights'), questions(w)[0].body);
+  assert.ok(asked.some((a) => a.includes('/dev/')), 'the probe sees the permission reads that do happen');
+  assert.ok(!asked.some((a) => a.includes('engine-bot')), `the engine's login was asked about: ${asked.join(', ')}`);
+});
+
 test('a conflict with main closes the pull request and sends the item back to Build on a fresh branch', async (t) => {
   const w = await opened(t);
   const old = w.cp();
@@ -695,6 +728,66 @@ test('the facts pass that goes on to land records the diff\'s guarded files, as 
   assert.deepStrictEqual(clean.cp().guardedTouched, []);
 });
 
+const CARD_FILE = '.claude-tweaks/project-card.yml';
+const noCardGuards = (w) => w.files.set(CARD_FILE, { ...w.files.get(CARD_FILE), text: w.files.get(CARD_FILE).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+
+test('AC2.1 AC2.2 AC2.3: under a card that guards nothing, a change to the engine\'s own code or to the card is held guarded-file naming the path', async (t) => {
+  for (const file of ['plugin/bin/lib/engine/facts.js', CARD_FILE]) {
+    await t.test(file, async (tt) => {
+      const w = await opened(tt, { file });
+      noCardGuards(w);
+      assert.ok(w.files.get(CARD_FILE).text.includes('guarded: []'));
+      ciRun(w);
+      const r = await go(w);
+      assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+      assert.ok(questions(w)[0].body.includes(`1 guarded file: \`${file}\``), questions(w)[0].body);
+      assert.strictEqual(merges(w).length, 0);
+    });
+  }
+});
+
+// Held at facts for a file of the engine's own list under a card that guards nothing, answered merge after main moved: the branch
+// is brought up to date and the new pull request waits on CI, so the next facts pass reads the answer.
+async function engineFileAnswered(t, file) {
+  const w = await opened(t, { file });
+  noCardGuards(w);
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  trunkCommit(w);
+  comment(w, '/answer merge');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  return w;
+}
+const newRunGreen = (w) => {
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+};
+
+test('AC3.1 AC4.1: after a merge answer the guarded fact passes as allowed by the answer, the engine\'s own file lands and is recorded', async (t) => {
+  const FILE = 'plugin/engine/process.json';
+  const w = await engineFileAnswered(t, FILE);
+  newRunGreen(w);
+  w.lines.length = 0;
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.ok(w.lines.some((l) => /no guarded file\s+yes\s+\(allowed by your answer\)/.test(l)), w.lines.join('\n'));
+  assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file']);
+  assert.deepStrictEqual(w.cp().guardedTouched, [FILE]);
+  assert.strictEqual(merges(w).length, 1);
+});
+
+test('AC3.2: a change to the same engine file after the merge answer is asked again, the hash covering the engine\'s list', async (t) => {
+  const FILE = 'plugin/engine/process.json';
+  const w = await engineFileAnswered(t, FILE);
+  // the file's patch changes before the next facts pass
+  w.pulls.get(w.cp().pr).files = [{ filename: FILE, patch: '@@ a different change', sha: null }];
+  newRunGreen(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+  assert.strictEqual(merges(w).length, 0);
+  assert.strictEqual(questions(w).length, 2);
+});
+
 test('guardedTouched is judged by the card before the merge: a change that edits the guarded list is not judged by its own edit', async (t) => {
   const w = await opened(t, { file: GUARDED });
   ciRun(w);
@@ -702,7 +795,7 @@ test('guardedTouched is judged by the card before the merge: a change that edits
   comment(w, '/answer merge');
   const CARD = '.claude-tweaks/project-card.yml';
   // the merge brings the change's own edit of the card: no guarded glob is left on the default branch afterwards
-  w.onMerge = () => w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  w.onMerge = () => noCardGuards(w);
   assert.strictEqual((await go(w)).end, 'merged');
   assert.ok(w.files.get(CARD).text.includes('guarded: []'), 'the hook rewrote the card after the merge');
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
@@ -752,7 +845,7 @@ test('a kill between the merge call and land\'s move keeps the guarded list read
   assert.strictEqual(last(w), 'merge · facts', 'killed before the move');
   // the card on main is changed afterwards: the list is not read again
   const CARD = '.claude-tweaks/project-card.yml';
-  w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  noCardGuards(w);
   assert.strictEqual((await go(w)).end, 'merged');
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
   assert.strictEqual(w.cp().squashedByEngine, false, 'found merged already: not counted as the engine\'s (fail closed)');
@@ -1529,6 +1622,67 @@ test('one item goes through Build, Test, Review and Merge with the real findings
   assert.strictEqual(cp.mergeCommit, w.pulls.get(cp.pr).mergeCommit);
   assert.deepStrictEqual(cp.last, { station: 'merge', step: 'clean-up', try: 1 });
 });
+
+// #6812: auto:build counts only from an account that holds admin rights. The world's default grant is an admin's; these tests give
+// the issue a history of its own and take the label off the way the history says.
+function takenOff(w, by, permission) {
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  w.events_.push(
+    { id: 3, number: 7, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' },
+    { id: 4, number: 7, event: 'unlabeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: by, type: 'User' }, created_at: '2026-12-02T09:00:00Z' },
+  );
+  if (permission !== undefined) w.permissions[by] = permission;
+}
+
+test('AC10.3: a non-admin taking auto:build off does not stop the item at a merge step, and the engine says so once', async (t) => {
+  const w = await opened(t);
+  takenOff(w, 'drive-by', 'read');
+  ciRun(w);
+  w.lines.length = 0;
+  const r = await go(w);
+  assert.notStrictEqual(r.end, 'stopped', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'stopped'), []);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('not counted')), ['#7  auto:build was taken off by drive-by, who has no admin rights: not counted']);
+  assert.notStrictEqual(last(w), 'merge · open', 'a later Merge step was reached');
+});
+
+test('AC10.3: an admin taking auto:build off ends the item at the next merge step with grant-removed', async (t) => {
+  const w = await opened(t);
+  takenOff(w, 'build-admin');
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+  assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.station, e.step, e.reason]), [['merge', 'open', 'grant-removed']]);
+});
+
+test('AC12.1: a labeler whose permission cannot be read stops the run at a merge step with nothing changed', async (t) => {
+  const w = await opened(t);
+  takenOff(w, 'ghost');
+  ciRun(w);
+  const writes = w.writes.length;
+  const r = await go(w);
+  assert.strictEqual(r.end, 'faulted', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'stopped'), []);
+  assert.strictEqual(w.writes.length, writes);
+  assert.ok(fs.existsSync(w.itemDir), 'the item stays at its checkpoint');
+});
+
+// an admin's removal ends the item at each of Merge's steps before the merge
+for (const phase of ['open', 'ci', 'facts', 'land']) {
+  test(`AC10.3: an admin taking auto:build off ends the item at merge · ${phase} with grant-removed`, async (t) => {
+    const w = phase === 'open' ? await reviewed(t) : await opened(t);
+    const before = { open: null, ci: { station: 'merge', step: 'open', try: 1 }, facts: { station: 'merge', step: 'ci', try: 1 }, land: { station: 'merge', step: 'facts', try: 1 } }[phase];
+    if (before && phase !== 'ci') fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: before }));
+    assert.strictEqual(merge.phaseOfMerge(w.cp()), phase);
+    takenOff(w, 'build-admin');
+    ciRun(w);
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+    assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.station, e.step, e.reason]), [[...{ open: ['review', 'read'], ci: ['merge', 'open'], facts: ['merge', 'ci'], land: ['merge', 'facts'] }[phase], 'grant-removed']]); // the event names the step last done
+    assert.strictEqual(merges(w).length, 0);
+  });
+}
 
 // #6809 AC17.1 AC17.2 AC17.3 AC17.4: after a run-again at CI the step leaves out the runs ciSeen names for this commit.
 const seenRuns = (w, commit, runs) => checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { ciSeen: { commit, runs } }), w.ctx().now);

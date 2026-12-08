@@ -50,6 +50,9 @@ When a repository has no token it says why, in the engine's own words first and 
 | the maintainer (an admin), with a `/set` comment on the Engine settings issue | a setting |
 | any other account without admin rights, with an `/answer` comment | refused in one reply |
 | any other account, with a `/set` comment on the Engine settings issue | refused in one reply |
+| any account without admin rights, a bot, a deleted account or the engine itself, putting a grant label on or taking it off | nothing: the change is not counted |
+
+A grant label (`auto:build`, `auto:merge`) counts only as the last change an admin made to it, on or off: the engine reads the issue's label events, skips every change that is not an admin's, and takes the last one left. A label a person without admin rights put on stays uncounted, and so does one a bot, a deleted account or the engine itself put on; when the newest such change goes against the counted state (a put-on while the label counts as off, a take-off while it counts as on), the engine says so once, in one line. Rights are judged when the engine reads, not when the label was changed, so an account that lost admin rights since no longer counts. An issue whose label events cannot be read is not taken that pass.
 
 So whatever is done under the app's login, whoever did it, is never an answer or a grant. To answer or stop an item, the maintainer acts under their own login. The permission GitHub reports for the bot may be `admin`, and nothing rests on it: the test is the login. A pull request a hub job closes is no `stop`, and an issue the hub closes for a withdrawn inbox item is a close under the engine's own login, which the engine never reads as one.
 
@@ -163,7 +166,7 @@ The project card ships `engine: off`, and `merge-grants-from: 9999-12-31`, a dat
 
 When the identity, the weights file and the baseline are in place, and the briefs are scored, edit `.claude-tweaks/project-card.yml`: set `engine: on`, and set `merge-grants-from` to that day (`{YYYY-MM-DD}`). Grants given on or after that day may merge without asking; earlier ones are still asked.
 
-Make the change through a pull request a human merges. The card is on its own guarded list, so the engine never edits it and a merge-sensitive-paths check holds the pull request for review.
+Make the change through a pull request a human merges. The engine guards its own files in code, whatever the card's `guarded` list says: the card, `plugin/bin/engine.js`, `plugin/bin/lib/engine/**` and `plugin/engine/**` are added to the card's list at Merge, so a pull request touching any of them is held for a human answer, and a merge-sensitive-paths check holds the pull request for review too.
 
 The loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open: it works the repositories on the engine's list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`, and a loop typed by hand never exits for a new plugin version (`docs/journeys/run-the-engine-loop-6393.md`). The machine agent starts the loop with `CLAUDE_TWEAKS_ENGINE_WATCHED=1`; only such a loop exits (code 0) at a step's end when the installed plugin version changes, so the agent can start the new one.
 
