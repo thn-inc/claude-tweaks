@@ -58,18 +58,21 @@ function plainId(sessionId) {
   return SESSION_ID_RE.test(id) ? id : null;
 }
 
-// The session's file under envTmpdir(env), or null for an empty id or one that is not a plain name.
-function sessionFilePath(sessionId, env) {
+// The session's file named `<prefix><id><extension>` under envTmpdir(env), or null for an empty id or
+// one that is not a plain name.
+function sessionPath(sessionId, env, extension) {
   requireEnv(env, 'test-route');
   const id = plainId(sessionId);
-  return id ? path.join(envTmpdir(env), `${FILE_PREFIX}${id}.json`) : null;
+  return id ? path.join(envTmpdir(env), `${FILE_PREFIX}${id}${extension}`) : null;
+}
+
+function sessionFilePath(sessionId, env) {
+  return sessionPath(sessionId, env, '.json');
 }
 
 // The session's routing-off marker beside its file, or null when the file has no path.
 function offMarkerPath(sessionId, env) {
-  requireEnv(env, 'test-route');
-  const id = plainId(sessionId);
-  return id ? path.join(envTmpdir(env), `${FILE_PREFIX}${id}.off`) : null;
+  return sessionPath(sessionId, env, '.off');
 }
 
 function ownedText(p) {

@@ -1221,7 +1221,10 @@ function bashWords(seg) {
   const program = words[0];
   const qualified = program.includes('/') && baseName(program) !== '';
   if (qualified) words[0] = baseName(program);
-  return { words, why: qualified ? 'path-qualified' : glued ? 'glued-redirect' : null };
+  let why = null;
+  if (qualified) why = 'path-qualified';
+  else if (glued) why = 'glued-redirect';
+  return { words, why };
 }
 
 // The line's first program word for the unread-line log, leading assignments skipped, or undefined
