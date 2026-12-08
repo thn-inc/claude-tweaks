@@ -1262,3 +1262,22 @@ test('a process an earlier step left recorded is swept before the deputy\'s laun
   assert.ok(!fs.existsSync(path.join(workers, 'test-dddd.pid.json')));
   assert.strictEqual(launch.calls.length, 1);
 });
+
+test('a launcher that ended while the engine\'s signal was aborted is still answered: its reply is used and no interrupted event is written', async (t) => {
+  useDeputy(t);
+  const { w } = ceilingWorld(t);
+  const ac = new AbortController();
+  const inner = deputyLaunch(w, ['ANSWER: pass\nREASON: not sure']);
+  const late = async (o, deps) => {
+    const out = await inner(o, deps);
+    if (String(o.name).startsWith('deputy-')) ac.abort('stop'); // after the call ended, before its reply is read
+    return out;
+  };
+  await goWith(w, late, { signal: ac.signal });
+  assert.strictEqual(inner.calls.length, 1);
+  assert.deepStrictEqual(kinds(w, 'interrupted').filter((e) => e.station === 'deputy'), []);
+  assert.deepStrictEqual([w.cp().deputyCall.step, w.cp().deputyCall.cause, w.cp().deputyCall.reading], ['passed', 'passed', 'not sure']);
+  const held = kinds(w, 'held')[0];
+  assert.deepStrictEqual([held.deputy.outcome, held.deputy.cause], ['passed', 'passed']);
+  assert.ok(held.worker, 'the call\'s tokens are on its held event');
+});

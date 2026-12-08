@@ -378,7 +378,9 @@ async function run(s, cp, desc) {
   const r = await launch(s, checkpoint.readCheckpoint(s.itemDir), c, name);
   // a stop or a pause during the call: one `interrupted` event with its tokens, the call failed, and no question posted now;
   // the next run raises the hold again and `already-asked` posts it, as after a restart. A silence is a failed call.
-  const halted = await state.stopped(s.signal);
+  // the signal is read only when the launcher gave no end or an interrupted one: a call that ended keeps its reply, its one
+  // event the one its outcome names, as Build's afterWorker reads it
+  const halted = (!r || r.outcome === 'interrupted') && await state.stopped(s.signal);
   if (halted || (r && r.outcome === 'interrupted' && r.reason !== 'silence')) {
     const why = halted ? state.stopReason(s.signal) : r.reason;
     endCall(s, checkpoint.readCheckpoint(s.itemDir).deputyCall, why, s.trips.tallyBlock(tally, { outcome: 'interrupted', reason: why }));
