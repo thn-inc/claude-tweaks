@@ -145,6 +145,21 @@ test('AC9.2: the next declared test call in that session is left and reported ro
   assert.strictEqual(out.reason, 'routing-off');
 });
 
+test('a failing command that only quotes the not-found text leaves routing on', async () => {
+  const fx = notFoundFixture();
+  fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));
+  const input = JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'node --test x' }, error: NOT_FOUND_ERRORS.bash, session_id: NOT_FOUND_SID, cwd: fx.repo, is_interrupt: false });
+  const res = await runHookCli(['post-tool-use-failure'], { input, cwd: fx.repo, env: fx.env });
+  assert.strictEqual(res.stdout, '');
+  assert.strictEqual(readSession(NOT_FOUND_SID, fx.env).routing, 'on');
+});
+
+test('a first not-found failure with no session file writes the v: 1 shape', async () => {
+  const fx = notFoundFixture();
+  await failEvent(fx, NOT_FOUND_ERRORS.bash);
+  assert.deepStrictEqual(readSession(NOT_FOUND_SID, fx.env), { v: 1, routing: 'off', reason: 'not-found' });
+});
+
 test('an ordinary failure leaves routing on and prints nothing', async () => {
   const fx = notFoundFixture();
   fs.writeFileSync(fx.file, JSON.stringify({ v: 1, routing: 'on', declaredWords: {} }));

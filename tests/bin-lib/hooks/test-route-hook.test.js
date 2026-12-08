@@ -69,6 +69,22 @@ test('AC1.1 end to end: the hook prints updatedInput with every other field kept
   assert.deepEqual(readLines(fx.root), []);
 });
 
+test('AC9 end to end: after a not-found failure the next declared call is left as typed and logged unrouted routing-off', async () => {
+  const fx = fixture();
+  const fail = JSON.stringify({ hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'ct-test-run -- npm test' }, error: 'bash: ct-test-run: command not found', session_id: 's1', cwd: fx.root });
+  const failed = await runHookCli(['post-tool-use-failure'], { input: fail, cwd: fx.root, env: fx.env });
+  assert.equal(failed.code, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fx.tmp, 'claude-tweaks-test-route-s1.json'), 'utf8')).routing, 'off');
+  const out = await hook(fx, payload(fx.root, 'npm test tests/a.test.js'));
+  assert.ok(!out.json || !out.json.hookSpecificOutput || !out.json.hookSpecificOutput.updatedInput, 'left as typed');
+  const lines = readLines(fx.root);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(
+    { tool: lines[0].tool, event: lines[0].event, reason: lines[0].reason, spelling: lines[0].spelling },
+    { tool: 'hook', event: 'unrouted', reason: 'routing-off', spelling: 'npm test' },
+  );
+});
+
 test('AC3.1 end to end: a bypass writes one bypass line', async () => {
   const fx = fixture();
   const out = await hook(fx, payload(fx.root, 'CT_TEST_RUN_DIRECT=1 npm test'));

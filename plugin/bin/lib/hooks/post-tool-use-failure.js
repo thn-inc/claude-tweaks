@@ -20,14 +20,19 @@ const COMMAND_EXCERPT_CHARS = 200;
 const TEST_RUN_NOT_FOUND_RE = /(?:^|[\s:])ct-test-run: (?:command )?not found|command not found: ct-test-run(?:\s|$)/;
 const NOT_FOUND_LINE = "claude-tweaks: ct-test-run was not found on this session's PATH, so test runs are not routed in this session. Type the command again.";
 
+const CT_TEST_RUN_WORD_RE = /(?:^|[\s;&|(])ct-test-run(?:\s|$)/;
+
 // The line to print when this failure turns routing off, else null (no match, already off, or the write failed).
 function routingOffLine(ctx, input) {
   if (typeof input.error !== 'string' || !TEST_RUN_NOT_FOUND_RE.test(input.error)) return null;
+  // `error` is the command's whole output, so only a call that ran ct-test-run (the routed rewrite starts with it) counts.
+  const typed = input.tool_input && input.tool_input.command;
+  if (typeof typed !== 'string' || !CT_TEST_RUN_WORD_RE.test(typed)) return null;
   const { readSession, writeSession } = require('./test-route');
   const sid = input.session_id;
   const session = readSession(sid, ctx.env);
   if (session && session.routing === 'off') return null;
-  return writeSession(sid, ctx.env, { routing: 'off', reason: 'not-found' }) ? NOT_FOUND_LINE : null;
+  return writeSession(sid, ctx.env, { v: 1, routing: 'off', reason: 'not-found' }) ? NOT_FOUND_LINE : null;
 }
 
 function run(ctx) {

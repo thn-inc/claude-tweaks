@@ -186,7 +186,8 @@ function shouldRunFull(event, input, deps = {}) {
 // only acts on the harness worktree-isolation refusal, whose text always carries
 // one of these phrases (harness-refusal.js's REFUSAL_SIGNATURES, the tails of
 // post-tool-use-failure.js's HARNESS_ISOLATION_REFUSAL_RE; #3819 added the
-// worktree-gone one), or a `ct-test-run: not found` failure (#6630, failureIsMissingTestRun). The gate mirrors the matcher's start anchor (#4523): the parsed
+// worktree-gone one), or a `ct-test-run: not found` failure (#6630, failureIsMissingTestRun).
+// The gate mirrors the matcher's start anchor (#4523): the parsed
 // `error` must begin with a noun and carry a signature (a JSON-escaped spelling is
 // decoded in `error`).
 // Unparseable input skips: the handler does nothing with it either.
