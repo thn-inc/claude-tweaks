@@ -6,13 +6,14 @@
 const { WORDS, NOTE_MAX, runAgainStep } = require('./answers');
 const question = require('./question');
 const pulls = require('./pulls');
+const deputyRule = require('./deputy-rule');
 const { neutralize } = require('../driver/events');
 
 const ALL = ['merge', 'change', 'stop'];
 const UNMERGED = ['change', 'stop'];
 const RUN_AGAIN = ['run-again', ...UNMERGED];
 // What a run, not the change, can cause: a third trip back for failing tests or red CI (the cause tripBack passes), and a CI run that never started.
-const RAN_CAUSES = ['tests-failed', 'ci-red'];
+const RAN_CAUSES = Object.freeze(['tests-failed', 'ci-red']);
 const RAN_RULE = 'stop, unless the failures are not the change\'s own; then run again once their cause is gone.'; // no @: quiet() escapes it in the comment only
 
 const HOLDS = Object.freeze(Object.fromEntries(Object.entries({
@@ -56,19 +57,36 @@ const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoNa
 // Question numbers continue across admissions of one issue: `asked` is seeded at admission from the issue's
 // comments (run-item.js admitPath), because a checkpoint does not outlive its admission and a repeated number
 // would find an earlier admission's question comment and post nothing. This reads the highest number the
-// engine's own question, accept and withdrawn markers already hold; `isMine` is the engine matcher.
+// engine's own question, accept, withdrawn and deputy markers already hold; `isMine` is the engine matcher.
 function highestAsk(comments, isMine, repoName, number) {
   const escaped = String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
+  // the deputy's marker by its own reader, so its grammar lives in deputy-rule.js alone
+  const deputyRe = deputyRule.markerPattern(repoName, number);
   let highest = 0;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
     for (const line of String(c.body).split(/\r?\n/)) {
-      const m = re.exec(line);
+      const m = re.exec(line) || deputyRe.exec(line);
       if (m) highest = Math.max(highest, Number(m[1]));
     }
   }
   return highest;
+}
+// The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
+// comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
+// `asked`, so a new grant never earns a second deputy answer.
+function deputyAnswered(comments, isMine, repoName, number) {
+  const re = deputyRule.markerPattern(repoName, number);
+  let found = null;
+  for (const c of comments) {
+    if (!isMine(c.login)) continue;
+    for (const line of String(c.body).split(/\r?\n/)) {
+      const m = re.exec(line);
+      if (m && Object.hasOwn(deputyRule.ALLOWED, m[2])) found = { ask: Number(m[1]), hold: m[2], decision: deputyRule.ALLOWED[m[2]] };
+    }
+  }
+  return found;
 }
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
@@ -81,8 +99,9 @@ const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${St
 const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
 // What a model wrote, before it goes into the question: the driver's neutralize (not a list of our own), which removes
 // every reference GitHub would link or backlink (#N, GH-N, owner/repo#N, an owner/repo/issues/N path, an issue or pull
-// request URL, a closing keyword) and escapes a comment opener. It makes the text one line. quiet still runs over the whole.
-const modelText = (text) => neutralize(String(text));
+// request URL, a closing keyword) and escapes a comment opener. It makes the text one line. A link or an image written in
+// markdown (`[text](url)`, `![x](url)`) gets a space between its `]` and its `(`, and a `<` becomes `&lt;` (no raw HTML tag), so it renders as plain text. quiet still runs over the whole.
+const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (').replace(/</g, '&lt;');
 // modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
 // a caller chooses its fallback from what neutralize left, not from the raw text.
 const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
@@ -104,10 +123,11 @@ const effectFor = (pr, station) => (w) => {
 // `question.rule` both come from this one value (AC6).
 const ruleOf = (reason, rule, cause = null) => (rule === undefined ? ruleFor(reason, cause) : rule);
 
-// The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path.
-function holdBlock({ rule, offers, pr, mark, station }) {
+// The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path. `standIn` and
+// `standInText`, when given (the deputy's, #6815), stand in place of the held verdict's.
+function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
   return question.block({
-    rule, rows: question.answerRows(offers, effectFor(pr, station)), mark, ...question.heldVerdict(), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
+    rule, rows: question.answerRows(offers, effectFor(pr, station)), mark, ...question.heldVerdict(), ...(standIn ? { standIn, standInText } : {}), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
   });
 }
 
@@ -135,7 +155,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null } = desc;
+  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -143,7 +163,7 @@ function ask(s, cp, desc) {
   const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
-  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station });
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
   const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, cause, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
@@ -169,4 +189,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, deputyAnswered, withdrawnLine };

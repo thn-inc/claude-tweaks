@@ -1499,3 +1499,16 @@ test('AC11.2: a change note over the limit on the Accept question is refused in 
     assert.strictEqual(checkpoint.readMaterial(w.itemDir).note, LIMIT_NOTES[name], name);
   }
 });
+
+test('AC10.3: the Accept question of an item seeded with deputyAnswered needs reading with deputy-answered in why', async (t) => {
+  const deputy = require(path.join(LIB, 'engine', 'deputy'));
+  const text = deputy.commentText({ repoName: 'widgets', number: 7, station: 'build', title: 'two tries ended at a ceiling or with a partial card', answer: 'change', note: 'read the top part', why: 'the card says so' });
+  // an earlier admission's deputy answer: the real admission seeds the checkpoint from its marker
+  const { w } = await toAccept(t, { comments: [{ number: 7, id: 10, login: 'engine-bot', type: 'Bot', body: `${text}\n${deputy.markerLine('widgets', 7, 1, 'ceiling')}` }] });
+  assert.deepStrictEqual(w.cp().deputyAnswered, { ask: 1, hold: 'ceiling', decision: 'change' });
+  await run(w);
+  const q = helds(w)[0].question;
+  assert.strictEqual(q.needsReading, true);
+  assert.deepStrictEqual(q.why, ['deputy-answered']);
+  assert.ok(questions(w)[0].body.includes('Needs reading: yes'), questions(w)[0].body);
+});

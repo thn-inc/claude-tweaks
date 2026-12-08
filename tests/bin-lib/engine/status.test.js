@@ -557,6 +557,18 @@ test('rows of a dead engine are not shown as running: the step the checkpoint is
   assert.ok(parts(ask(w)).sections[1].includes('   try 1   started 10:00, due by '), 'with the engine alive it is running');
 });
 
+test('a running deputy call shows its own start and no due time, not the last worker\'s', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  const startedAt = new Date(w.now + 5 * 60 * 1000).toISOString();
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: { name: 'deputy-7-1', step: 'deputy.call', try: 1, tally: 'workers/deputy-7-1.tally.jsonl', started: startedAt } }, now(w));
+  w.alivePids.add(w.pid);
+  const row = parts(ask(w)).sections[1];
+  assert.ok(row.includes('deputy · call   try 1   started ' + startedAt.slice(11, 16)), row);
+  assert.ok(!row.includes('due by'), row);
+});
+
 test('a worker row left by a dead engine is not running while a different engine runs: the step the checkpoint is at', async (t) => {
   const w = world(t);
   await killMidBuild(w, 7);

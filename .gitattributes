@@ -11,3 +11,5 @@ tests/bin-lib/release-local/fixtures/release-please-*.md -text
 tests/fixtures/test-impact/docs/copied/** -text
 # Sourced by the hook's sh on every Bash call (#5794): a CRLF checkout would be a syntax error in every line.
 tools/direct-test-run-guard.sh text eol=lf
+# Pinned by the sha256 of its raw bytes (stand-in-rule.test.js) and sent to the model as is: LF on every platform.
+plugin/engine/deputy.md text eol=lf

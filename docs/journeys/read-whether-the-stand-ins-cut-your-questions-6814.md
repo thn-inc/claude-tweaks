@@ -45,9 +45,10 @@ files:
 
 ### 3. Read who answered, the overrules and the waiting
 - **URL:** `answers per merged item, by who`, `stand-in answers overruled`, `acceptances asked since marking began`, `time from an answer to its effect`, `the loop's time waiting for you`
-- **Action:** read the newest reading's answers by `you` and `Clean accepts`, how many stand-in acceptances he overruled with Change or Take out, the acceptances marked "needs no reading" that he accepted with nothing changed, the median and longest time from an answer comment to its effect, and the waiting share against before.
+- **Action:** read the newest reading's answers by `you`, `Clean accepts` and `the deputy`, how many stand-in acceptances he overruled with Change or Take out, the acceptances marked "needs no reading" that he accepted with nothing changed, the median and longest time from an answer comment to its effect, and the waiting share against before.
 - **Should feel:** a check on trust. An overrule count above zero is a reason to read the rule again.
 - **Should understand:**
+  - An answer the deputy gave counts under `the deputy` in the answers by who. It is not a Clean accepts answer, and the deputy is not what switches the block on.
   - The waiting share is machine-wide: it is the whole loop's time on this machine, not this repository's alone.
   - The time from an answer to its effect counts only answers read from a comment, on this repository's loop items.
 - **Red flags:**
@@ -58,13 +59,14 @@ files:
 - **Action:** compare each reading's spend per merged item with the 30 items before; the bound is a tenth above that figure.
 - **Should feel:** sober. A reading above the bound reads `over the bound {b}: before {x}` in place of `before {x} · bound {b}`.
 - **Should understand:**
-  - The split always follows: trips after a Change of yours at a hold, trips after an overrule or a take-out, and the rest.
+  - The split always follows: trips after a Change of yours at a hold, trips after an overrule or a take-out, the deputy's own calls, trips the deputy's answers started, and the rest. A trip belongs to the newest answer before it, so a trip after a deputy answer is the deputy's until you answer.
   - The 7 days end on the date of the newest event other than the engine's own `measured` events.
   - A before item taken out or stopped after the switch-on counts in the before figure only.
   - A zero spend per item before gives a bound of 0: any spend after reads over it.
   - Without a weights file the figures are tokens and the block says `spend in tokens: no weights file`.
 - **Red flags:**
   - A spend line with no split under it.
+  - The deputy's calls or trips left in the rest.
   - A tokens figure labelled points.
 
 ### 5. Know when a reading is final and what was left out
@@ -81,3 +83,4 @@ files:
 
 ## Origin
 - Created during the build of #6814 (run `2026-12-08T124653-spec-6814`): the stand-ins measure block in `engine report`, `measure.js`, and the `measured` event the loop publishes.
+- Updated during the build of #6815 (run `2026-12-08T154436-spec-6815`): step 3 adds the deputy to the answers by who, step 4 adds its two spend causes (see `let-the-deputy-steer-a-held-item-6815`).

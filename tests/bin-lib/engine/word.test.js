@@ -9,6 +9,7 @@ const shapes = require('../../../plugin/bin/lib/engine/shapes');
 const standInRule = require('../../../plugin/bin/lib/engine/stand-in');
 const files = require('../../../plugin/bin/lib/engine/files');
 const { KNOWS, sayWord } = require('../../../plugin/bin/lib/engine/word');
+const deputy = require('../../../plugin/bin/lib/engine/deputy');
 
 const T0 = Date.parse('2026-12-07T12:00:00.000Z');
 const made = [];
@@ -110,7 +111,7 @@ test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is p
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'set-aside', 'priority-first']);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first']);
 });
 
 test('AC15.1: KNOWS holds clean-accepts with the rule number, and a word event carrying it passes validateEvent', () => {
@@ -118,4 +119,28 @@ test('AC15.1: KNOWS holds clean-accepts with the rule number, and a word event c
   assert.strictEqual(KNOWS.find((e) => e.name === 'clean-accepts').rule, 1);
   const event = { v: 2, key: 'a'.repeat(16), at: new Date(T0).toISOString(), order: null, account: 'x', kind: 'word', repo: null, item: null, version: '6.192.0', knows: [...KNOWS] };
   assert.deepStrictEqual(shapes.validateEvent(event), { ok: true, errors: [] });
+});
+
+test('KNOWS holds deputy with the rule number, and a word event carrying it passes validateEvent', () => {
+  assert.deepStrictEqual(KNOWS.find((e) => e.name === 'deputy'), { name: 'deputy', rule: deputy.RULE });
+  assert.strictEqual(KNOWS.find((e) => e.name === 'deputy').rule, 1);
+  const event = { v: 2, key: 'a'.repeat(16), at: new Date(T0).toISOString(), order: null, account: 'x', kind: 'word', repo: null, item: null, version: '6.192.0', knows: [...KNOWS] };
+  assert.deepStrictEqual(shapes.validateEvent(event), { ok: true, errors: [] });
+});
+
+test('settings, word, item-state, answers, holds and deputy each load first in a fresh require cache', () => {
+  const dir = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
+  const saved = { ...require.cache };
+  try {
+    for (const first of ['settings', 'word', 'item-state', 'answers', 'holds', 'deputy']) {
+      for (const name of Object.keys(require.cache)) if (name.startsWith(dir)) delete require.cache[name];
+      require(path.join(dir, first));
+      const fresh = (name) => require(path.join(dir, name));
+      assert.ok(fresh('settings').RULE_TEXTS.some((r) => r.standIn === 'deputy' && r.number === 1 && r.text === fresh('deputy').ruleText()), first);
+      assert.ok(fresh('word').KNOWS.some((k) => k.name === 'deputy' && k.rule === 1), first);
+    }
+  } finally {
+    for (const name of Object.keys(require.cache)) if (name.startsWith(dir)) delete require.cache[name];
+    Object.assign(require.cache, saved);
+  }
 });
