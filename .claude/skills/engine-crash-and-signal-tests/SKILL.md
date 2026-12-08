@@ -26,6 +26,8 @@ The whole enumeration is a scratch check for a review. Commit the points that we
 
 `checkpoint.move` writes the checkpoint with `pending`, appends the event by its key, then clears `pending`; `replayPending` completes it. A new move goes through `mv`, never a checkpoint write followed by its own event append. Every path that starts an engine replays the pending event of every item, the held and tested ones too (`e0b2307af0`).
 
+An event field worked out from the checkpoint reads the state its move writes, not the one on disk. `mv` writes the patch and the event together, so while the event is being built the file still holds the state before the patch. #6809's run-again at Test clears `held` in the same move whose `decided` event carries `behind`, and `behindOf` in `plugin/bin/lib/engine/answers.js` asks whether the item is still held: read from disk alone, it saw the hold and left `behind` out. It now takes the move's patch and lays it over what it read (`behindOf(s, patch)`). A `change` answer's `decided` event goes in a later move than its trip back, so its `behindOf(s)` already reads the trip back's checkpoint. Pin: `tests/bin-lib/engine/answer-read-engine.test.js` ("run-again on B held at Test is carried out while A's worker runs ...", which asserts `behind` on the decided event).
+
 ### A GitHub write before its move names itself first, or is read back
 
 A post, a push or a close on GitHub is not part of a move, so a kill between the write and the move that records it repeats the write or loses it. #6386's Merge station closes each such window one of two ways, and a new write picks one:
