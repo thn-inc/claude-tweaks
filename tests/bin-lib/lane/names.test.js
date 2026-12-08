@@ -112,6 +112,10 @@ test('compound keywords: a loop header and its closer are no command, do runs it
   assert.deepEqual(names('for f in a b; do npm test; done'), ['. · npm test']);
   assert.deepEqual(names('while pnpm build; do sleep 1; done'), ['. · pnpm build', '. · sleep <n>']);
 });
+test('compound keywords: arithmetic for loop', () => {
+  assert.deepEqual(names('for((i=0;i<3;i++)); do npm test; done'), ['. · npm test']);
+  assert.deepEqual(names('(( x++ )) && ls'), ['. · ls']);
+});
 test('compound keywords: if and then are dropped, fi is no command', () => {
   assert.deepEqual(names('if true; then npm test; fi'), ['. · true', '. · npm test']);
 });

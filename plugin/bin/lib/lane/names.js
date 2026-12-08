@@ -50,6 +50,9 @@ function hasBareSubstitution(quoting) {
   return false;
 }
 
+// An arithmetic command word: `((…))`, or the C-style loop header `for((…`. The walker splits a
+// header's `;` into segments of their own, so the segments after `for((` up to its `do` are no command.
+const ARITHMETIC_RE = /^(?:for)?\(\(/;
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
 const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
@@ -89,10 +92,18 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     return [{ name: displayName(folder, words), folder, words }];
   }
   const out = [];
+  let inLoopHeader = false;
   for (const { t, effCwd, quoting } of segments) {
     let kept = dropRedirections(t.map((_, i) => i), quoting);
     let lead = 0;
     while (lead < kept.length && isLeadAssignment(quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
+    if (lead < kept.length) {
+      const first = quoting.raw[kept[lead]];
+      const bare = isBare(quoting.spanKinds[kept[lead]]);
+      if (inLoopHeader && !(bare && first === 'do')) continue;
+      inLoopHeader = false;
+      if (bare && ARITHMETIC_RE.test(first)) { inLoopHeader = first.startsWith('for'); continue; }
+    }
     while (lead < kept.length && isBareIn(OPENER_WORDS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
     kept = kept.slice(lead);
     if (kept.length === 0 || LEAD_DIRECTORY_WORDS.has(t[kept[0]])) continue;
