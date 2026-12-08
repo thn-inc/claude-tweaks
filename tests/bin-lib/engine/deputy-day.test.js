@@ -136,11 +136,11 @@ test('AC15.4: an event dated eight days ago counts toward neither warning', () =
   const events = [
     answered(1, old, { failing: ['f'] }), answered(2, old, { failing: ['f'] }), answered(3, D('08'), { failing: ['f'] }),
   ];
-  const out = day.answersByCause({ events, since: D('02') });
+  const out = day.answersByCause({ events, since: '2026-12-02' });
   assert.deepStrictEqual(out.byKind, { ceiling: 1 });
   assert.deepStrictEqual(out.byFailing, { f: 1 });
   assert.deepStrictEqual(out.warnings, []);
-  assert.deepStrictEqual(day.answersByCause({ events, since: Date.parse(D('01')) }).warnings.length, 2);
+  assert.deepStrictEqual(day.answersByCause({ events, since: '2026-12-01' }).warnings.length, 2);
 });
 
 test('C2: byFailing counts answered and refused deputy holds; byKind never counts a refusal, a pass or a failed call', () => {
@@ -155,6 +155,27 @@ test('C2: byFailing counts answered and refused deputy holds; byKind never count
   assert.deepStrictEqual(out.byFailing, { f: 2 });
   const three = [...events.slice(0, 2), held(5, D('08'), { outcome: 'refused', failing: ['f'] })];
   assert.deepStrictEqual(day.answersByCause({ events: three, since: SINCE }).warnings.length, 1);
+});
+
+test('answersByCause takes a UTC date as since and refuses any other form', () => {
+  for (const bad of [Date.parse(D('01')), D('01'), new Date(D('01')), undefined, '12-01']) {
+    assert.throws(() => day.answersByCause({ events: [], since: bad }), /UTC date as since/, String(bad));
+  }
+  assert.deepStrictEqual(day.answersByCause({ events: [], since: '2026-12-01' }), { byKind: {}, passedByKind: {}, byFailing: {}, warnings: [] });
+});
+
+test('passedByKind counts the items the deputy passed on, by the hold\'s kind, once each; a pass is no answer', () => {
+  const passes = (item, at) => ({ ...held(item, at, { outcome: 'passed' }), reason: 'ceiling' });
+  const events = [passes(1, D('08')), passes(1, D('08', '11')), passes(2, D('08')), { ...passes(3, D('08')), reason: 'no-ci-run' }, passes(4, D('01')), ...ANSWERED_ON([5])];
+  const out = day.answersByCause({ events, since: SINCE });
+  assert.deepStrictEqual(out.passedByKind, { ceiling: 2, 'no-ci-run': 1 });
+  assert.deepStrictEqual(out.byKind, { ceiling: 1 });
+});
+
+test('pointsToday takes a cost function for a caller with no weights, and still charges calls and trips apart', () => {
+  const events = [answered(1, D('08', '10'), { points: 0.5 }), finished(1, D('08', '11'), 2)];
+  const out = day.pointsToday({ events, weights: null, today, cost: () => 7 });
+  assert.deepStrictEqual(out, { own: 7, trips: 7, total: 14 });
 });
 
 test('AC9.1: readWeights gives missing with no weights.json and invalid for a bad one', () => {

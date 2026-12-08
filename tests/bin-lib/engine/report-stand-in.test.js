@@ -96,3 +96,21 @@ test('standInAnswers keeps only the decided events not given by the maintainer',
   assert.strictEqual(got.length, 1);
   assert.strictEqual(got[0].by, 'clean-accepts');
 });
+
+// ---- #6815: the deputy's answers ----
+const byDeputy = (item, minutes, fields = {}) => ev('decided', {
+  item, station: 'build', step: 'implement', decision: 'change', by: 'deputy', hold: 'ceiling', rule: 1, comment: 900 + item, text: 'Answered for you', failing: [], at: at(minutes), ...fields,
+});
+
+test('a deputy answer is listed under the deputy, rule 1, with its decision and its hold', () => {
+  const lines = block([planned(1), planned(2), land(1), land(2), byDeputy(1, 10), byDeputy(2, 20, { decision: 'run-again', hold: 'no-ci-run' }), byStandIn(3, 15, 1, 4)]);
+  assert.deepStrictEqual(lines, [
+    'answered for you · last 7 days',
+    '  "Clean accepts", rule 1: 1 answer',
+    '    2026-12-08 10:15  claude-tweaks #3  accept · answer 4 of the day',
+    '  "the deputy", rule 1: 2 answers',
+    '    2026-12-08 10:20  claude-tweaks #2  run-again at a no-ci-run hold',
+    '    2026-12-08 10:10  claude-tweaks #1  change at a ceiling hold',
+  ]);
+  assert.ok(!lines.some((l) => /answer \d+ of the day/.test(l) && /#[12] /.test(l)), 'a deputy row carries no daily count');
+});

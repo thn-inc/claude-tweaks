@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 21);
+  assert.strictEqual(parsed.length, 24);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -1212,4 +1212,17 @@ test('the deputy event fields validate and wrong types fail', () => {
 test('AC19.4: STAND_IN_REASONS includes not-sure', () => {
   assert.ok(Q.STAND_IN_REASONS.includes('not-sure'));
   assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused']);
+});
+
+test('AC18.1: validateEvent accepts the two new example lines', () => {
+  const answer = EVENTS.find((e) => e.kind === 'decided' && e.by === 'deputy');
+  const pass = EVENTS.find((e) => e.kind === 'held' && e.deputy && typeof e.deputy === 'object');
+  assert.ok(answer && pass, 'the examples hold a deputy answer and a deputy pass');
+  assert.deepStrictEqual(Q.validateEvent(answer), { ok: true, errors: [] });
+  assert.deepStrictEqual(Q.validateEvent(pass), { ok: true, errors: [] });
+  for (const key of ['hold', 'rule', 'comment', 'text', 'note', 'why', 'quoted', 'points', 'failing', 'worker']) assert.ok(key in answer, `the answer carries ${key}`);
+  assert.deepStrictEqual([pass.deputy.outcome, pass.question.standIn, typeof pass.worker], ['passed', 'not-sure', 'object']);
+  // neither is a loop item's, and the pass is closed by a later decided of its item: no report guard moves for them
+  for (const e of [answer, pass]) assert.ok(!EVENTS.some((p) => p.kind === 'planned' && p.item === e.item), String(e.item));
+  assert.ok(EVENTS.some((d) => d.kind === 'decided' && d.item === pass.item && Date.parse(d.at) > Date.parse(pass.at)));
 });

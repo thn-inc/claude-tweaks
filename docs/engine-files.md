@@ -190,7 +190,7 @@ A `measured` event is the engine's reading of how the stand-ins did in one repos
 | `switchedOn` | no | string | S, the switch-on time | per machine |
 | `unit` | no | `points` or `tokens` | the spend unit | per machine; only `points` readings are summed |
 | `questions` | no | object | kind key → count | summed per key |
-| `answers` | no | object | `by` value → count | summed per key |
+| `answers` | no | object | `by` value → count; a key is `maintainer`, `clean-accepts` or `deputy` | summed per key |
 | `overruled` | no | integer | stand-in answers he overruled | summed |
 | `spend` | no | object | cause key → spend | summed per key |
 | `before` | no | object | `{merged, questions, spend}` for the items before S, `questions` and `spend` shaped as above | summed per field |
@@ -205,9 +205,9 @@ Measure units: `points`, `tokens`.
 
 Question kinds: `accept-marked`, `accept-unmarked`, `accept-no-mark`, `merge-no-grant`, `merge-guarded`, `hold`, `unknown`.
 
-Spend causes: `change-at-hold`, `after-acceptance`, `rest`.
+Spend causes: `change-at-hold`, `after-acceptance`, `deputy-calls`, `deputy-trips`, `rest`.
 
-Question kinds are the keys of `questions` and `before.questions`; spend causes are the keys of `spend` and `before.spend`. A question's kind follows the held reason it was asked under: an Accept question by its mark (`accept-marked` needs no reading, `accept-unmarked` needs reading, `accept-no-mark` carries no mark), `no-merge-grant` as `merge-no-grant`, `guarded-file` and `screen-path` as `merge-guarded`, the other holds on the way to Merge (`findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run`) as `hold`, and any other reason as `unknown`. A spend cause is the decision that sent the item back: a `change` of yours at a hold (`change-at-hold`), an overrule or a take-out after an acceptance (`after-acceptance`), and everything else (`rest`).
+Question kinds are the keys of `questions` and `before.questions`; spend causes are the keys of `spend` and `before.spend`. A question's kind follows the held reason it was asked under: an Accept question by its mark (`accept-marked` needs no reading, `accept-unmarked` needs reading, `accept-no-mark` carries no mark), `no-merge-grant` as `merge-no-grant`, `guarded-file` and `screen-path` as `merge-guarded`, the other holds on the way to Merge (`findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run`) as `hold`, and any other reason as `unknown`. A spend cause is the decision that sent the item back: a `change` of yours at a hold (`change-at-hold`), an overrule or a take-out after an acceptance (`after-acceptance`), a call of the deputy's own (its `decided` event, its `held` event with a `deputy` object, or an `interrupted` event at `deputy · call`, each with a worker block: `deputy-calls`), every other worker event after the deputy's newest answer in its item (`deputy-trips`), and everything else (`rest`).
 
 A reading is identified by the machine whose events file carried the event, together with `repo` and `reading`; for each such reading the newest `measured` event by `at` replaces every earlier one. Its `key` is a random event key and never identifies a reading.
 

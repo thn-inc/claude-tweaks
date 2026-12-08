@@ -307,7 +307,7 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
     put(s, { engine: null });
     throw new SetupFault(`the question could not be posted: ${asked.detail}`, where);
   }
-  const one = collapse(s.scrub(found[0]), 400);
+  const one = Array.isArray(found) && typeof found[0] === 'string' ? collapse(s.scrub(found[0]), 400) : '';
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   const call = posted && cp.deputyCall ? { deputyCall: { ...cp.deputyCall, posted: true } } : {};
   mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call },

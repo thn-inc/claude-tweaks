@@ -12,6 +12,7 @@ const paths = require('./paths');
 const period = require('./period');
 const identity = require('./identity');
 const measureLib = require('./measure');
+const deputyDay = require('./deputy-day');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -156,6 +157,7 @@ function weigh(events, weights) {
   return { perEvent, unweighted: [...unweighted].sort() };
 }
 
+// A file's text through its validator -> { ok: parsed } | { missing: true } | { invalid: text }. deputy-day's readWeights reads weights.json through it.
 function readJson(text, validate) {
   if (text === null) return { missing: true };
   let parsed;
@@ -347,7 +349,7 @@ function verdictFigures(facts, verdicts, comparison) {
 
 // The decided events the maintainer did not give (the stand-in's answers), from the last 7 days up to `nowMs`, newest first.
 const STAND_IN_DAYS = 7;
-const STAND_IN_TITLES = { 'clean-accepts': 'Clean accepts' };
+const STAND_IN_TITLES = { 'clean-accepts': 'Clean accepts', deputy: 'the deputy' };
 function standInAnswers(events, nowMs) {
   if (nowMs === null || nowMs === undefined) return [];
   return events
@@ -359,6 +361,8 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   const workers = shapes.workerSteps(proc);
   const loopEvents = loop.flatMap((f) => f.events);
   const loopWorker = loop.flatMap(workerEvents);
+  // the deputy's own calls are spend of the item (totalOf, dearestItem) but no step's: they are out of the step figures
+  const stepWorker = loopWorker.filter((e) => !deputyDay.isCall(e));
   const totalSpend = merged.length ? sum(loop.map(totalOf)) / merged.length : null;
 
   // Refused at admit, "N of M": M is the distinct items the loop looked at in the period (a `refused` event, or a
@@ -386,7 +390,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   // Dearest step: one station.step of one item, summed over all its tries.
   const stepTotals = new Map();
   for (const f of loop) {
-    for (const e of workerEvents(f)) {
+    for (const e of workerEvents(f).filter((x) => !deputyDay.isCall(x))) {
       const k = `${f.key} ${stepOf(e)}`;
       stepTotals.set(k, (stepTotals.get(k) || 0) + valueOf(e));
     }
@@ -397,7 +401,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
 
   const byKind = [...workers.keys()].map((step) => {
     const kinds = {};
-    for (const e of loopWorker) {
+    for (const e of stepWorker) {
       if (stepOf(e) !== step) continue;
       for (const [k, v] of Object.entries(weighed.perEvent.get(e).byKind)) kinds[k] = (kinds[k] || 0) + v;
     }
@@ -472,13 +476,35 @@ function laneFigures({ facts, period, inWindow, totalOf }) {
 
 // -> [{ repo, switchOn, result }], one per slug of `repos`, sorted by slug; `switchOn` and `result` are null when the
 // repository's Clean accepts was never switched on. The readings are measure.js's; this only hands it the report's own
-// weighing, `isLand` and `timeSplit`.
+// weighing, `isLand`, `isCall` (the deputy's, #6815) and `timeSplit`.
 function standsFigures({ facts, weighed, now, repos }) {
   return [...repos].sort().map((repo) => {
     const switchOn = measureLib.switchOnOf(facts.events, repo);
-    const result = switchOn ? measureLib.readings({ facts, weighed, repo, switchOn, now, isLand, timeSplit }) : null;
+    const result = switchOn ? measureLib.readings({ facts, weighed, repo, switchOn, now, isLand, isCall: deputyDay.isCall, timeSplit }) : null;
     return { repo, switchOn, result };
   });
+}
+
+// The deputy's section (#6815): the last 7 UTC days (today and the six before) up to `now`. What it answered and passed on and the
+// two warnings are deputy-day's; the day's points are this machine's own, across every repository (one events file), in tokens
+// when there is no weights file. One limit row per repository the 7 days name, or that has a `deputy-points` setting: the newest of its events.
+const DEPUTY_DAYS = 7;
+const dateOf = (t) => new Date(t).toISOString().slice(0, 10);
+function deputyFigures({ facts, w, now }) {
+  const nowMs = files.msOf(now);
+  const today = dateOf(nowMs);
+  const since = dateOf(nowMs - (DEPUTY_DAYS - 1) * DAY_MS);
+  const { byKind, passedByKind, byFailing, warnings } = deputyDay.answersByCause({ events: facts.events, since });
+  const tokenTotal = (worker) => Object.values(blockTokens(worker)).reduce((s, t) => s + shapes.TOKEN_KINDS.reduce((n, k) => n + t[k], 0), 0);
+  const day = deputyDay.pointsToday({ events: facts.events, weights: w, today, ...(w ? {} : { cost: tokenTotal }) });
+  const isLimit = (e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'deputy-points' && typeof e.repo === 'string'
+    && (e.item === null || e.item === undefined) && typeof e.value === 'string';
+  const named = facts.events.filter((e) => typeof e.repo === 'string' && dateOf(Date.parse(e.at)) >= since && Date.parse(e.at) <= nowMs);
+  const limits = [...new Set([...named, ...facts.events.filter(isLimit)].map((e) => e.repo))].sort().map((repo) => {
+    const sets = facts.events.filter((e) => isLimit(e) && e.repo === repo);
+    return { repo, limit: sets.length ? sets[sets.length - 1].value : null };
+  });
+  return { byKind, passedByKind, byFailing, warnings, day, limits };
 }
 
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
@@ -491,7 +517,7 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   const repos = input.period ? [...new Set(facts.events.filter((e) => e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
     .map((e) => e.repo))] : [];
   const stands = standsFigures({ facts, weighed, now, repos });
-  return { header: headerFigures(input), measure, guards, stands, ...laneFigures(input) };
+  return { header: headerFigures(input), measure, guards, stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
 }
 
 // ---- the render ----
@@ -657,7 +683,9 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
     const mine = answers.filter((a) => a.by === by && a.rule === rule);
     out.push(`  "${titleOf(by)}", rule ${rule}: ${plural(mine.length, 'answer', 'answers')}`);
     for (const a of mine) {
-      out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  accept · answer ${a.count} of the day`);
+      // the deputy's event carries no daily count (only Clean accepts' does): its row names the decision and the hold instead
+      const what = a.by === 'deputy' ? `${safe(a.decision, 40)} at a ${safe(a.hold, 40)} hold` : `accept · answer ${a.count} of the day`;
+      out.push(`    ${a.at.slice(0, 10)} ${a.at.slice(11, 16)}  ${safe(String(a.repo).split('/').pop(), 80)} #${a.item}  ${what}`);
     }
   }
   out.push('');
@@ -668,6 +696,8 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
     const full = stands.some((o) => o !== stand && shortName(o) === shortName(stand));
     standLines({ stand, out, value, count, safe, machine, tokens: tokensOnly, full });
   }
+
+  deputyLines({ deputy: fig.deputy, out, value, safe, tokens: tokensOnly });
 
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
@@ -684,6 +714,29 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   for (const k of unweighted) out.push(`  no weight for ${safe(k)}`);
   out.push("points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub");
   return `${out.join('\n')}\n`;
+}
+
+// The deputy's section (#6815), its lines pushed on `out`, then a blank line. Texts read from events go through `safe`.
+function deputyLines({ deputy, out, value, safe, tokens }) {
+  out.push('deputy · last 7 days');
+  const kinds = [...new Set([...Object.keys(deputy.byKind), ...Object.keys(deputy.passedByKind)])].sort();
+  out.push('  answered and passed, by kind of hold');
+  for (const k of kinds) out.push(`    ${safe(k, 40)}: answered ${plural(deputy.byKind[k] || 0, 'item', 'items')} · passed ${plural(deputy.passedByKind[k] || 0, 'item', 'items')}`);
+  if (!kinds.length) out.push('    none');
+  out.push('  by first failing line');
+  const lines = Object.entries(deputy.byFailing).sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1));
+  for (const [line, n] of lines) out.push(`    ${safe(line, 60)}: ${plural(n, 'item', 'items')}`);
+  if (!lines.length) out.push('    none');
+  out.push(tokens ? '  tokens today' : '  points today');
+  out.push(`    own calls ${value(deputy.day.own)} · trips ${value(deputy.day.trips)} · total ${value(deputy.day.total)}`);
+  const short = (l) => String(l.repo).split('/').pop();
+  for (const l of deputy.limits) {
+    const full = deputy.limits.some((o) => o !== l && short(o) === short(l));
+    out.push(row(`    limit in ${safe(full ? String(l.repo) : short(l), 60)}`, l.limit === null ? '0.10 (default)' : safe(l.limit, 20)));
+  }
+  if (tokens) out.push('  tokens only: no weights file');
+  for (const warning of deputy.warnings) out.push(`  ${warning}`);
+  out.push('');
 }
 
 // One repository's stand-ins measure block (#6814), its lines pushed on `out`, then a blank line. Every text read from
@@ -857,4 +910,4 @@ function measuredEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

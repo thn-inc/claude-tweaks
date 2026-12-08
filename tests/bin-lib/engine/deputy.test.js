@@ -1129,3 +1129,22 @@ test('a hold whose found lines are empty is answered with an empty held line, ne
   assert.deepStrictEqual(helds[0], ['', []]);
   assert.strictEqual(deputyDecided(w).length, 1);
 });
+
+test('a hold with no found line posts with an empty held line whoever answers: the deputy off gives \'\', never the text undefined', async (t) => {
+  useDeputy(t, { on: false });
+  const { w, launch } = ceilingWorld(t, { replies: [] });
+  // the ceiling hold raised straight, with no found line, when Build's two tries have ended
+  const itemState = require('../../../plugin/bin/lib/engine/item-state');
+  let raised = false;
+  const probe = async (s, cp) => {
+    if (raised || !cp.ends || cp.ends.length < 2 || cp.held) return null;
+    raised = true;
+    await itemState.hold(s, { reason: 'ceiling', where: shapes.STEPS.IMPLEMENT, found: [], checked: 'both tries of build · implement ended' });
+    return { end: 'probed' };
+  };
+  const r = await goWith(w, launch, { deps: { beforeStep: probe } });
+  assert.strictEqual(r.end, 'probed', JSON.stringify(r));
+  assert.deepStrictEqual([w.cp().held.reason, w.cp().held.text], ['ceiling', '']);
+  assert.strictEqual(kinds(w, 'held').length, 1);
+  assert.ok(!kinds(w, 'held')[0].text.includes('undefined'), kinds(w, 'held')[0].text);
+});
