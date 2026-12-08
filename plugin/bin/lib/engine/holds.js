@@ -12,7 +12,7 @@ const ALL = ['merge', 'change', 'stop'];
 const UNMERGED = ['change', 'stop'];
 const RUN_AGAIN = ['run-again', ...UNMERGED];
 // What a run, not the change, can cause: a third trip back for failing tests or red CI (the cause tripBack passes), and a CI run that never started.
-const RAN_CAUSES = ['tests-failed', 'ci-red'];
+const RAN_CAUSES = Object.freeze(['tests-failed', 'ci-red']);
 const RAN_RULE = 'stop, unless the failures are not the change\'s own; then run again once their cause is gone.'; // no @: quiet() escapes it in the comment only
 
 const HOLDS = Object.freeze(Object.fromEntries(Object.entries({
@@ -169,4 +169,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };

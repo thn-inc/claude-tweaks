@@ -15,6 +15,7 @@ const { GithubError } = require('./claim');
 const { SETTING_NAMES } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
+const deputy = require('./deputy');
 
 const SETTINGS_LABEL = LABELS.ENGINE_SETTINGS;
 const SETTINGS_TITLE = 'Engine settings';
@@ -28,7 +29,7 @@ const DEFAULTS = Object.freeze({
 });
 
 // [{ standIn: 'clean-accepts' | 'deputy', number, text }], one entry per stand-in rule, each added by the part that builds the stand-in.
-const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }];
+const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }, { standIn: 'deputy', number: deputy.RULE, text: deputy.ruleText() }];
 
 // How a rule's paragraph names its stand-in: Rule 1 of "Clean accepts": …, Rule 1 of the deputy: …
 const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', deputy: 'the deputy' });
