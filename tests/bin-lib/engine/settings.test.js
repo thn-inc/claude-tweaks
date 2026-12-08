@@ -356,7 +356,7 @@ function repoWorld({ issues = [], comments = {}, permissions = { boss: 'admin' }
     }
     if (method !== 'GET') {
       w.writes.push(call);
-      if (w.fail[call]) return { stdout: null, failure: 'http', status: w.fail[call], error: `HTTP ${w.fail[call]}`};
+      if (w.fail[call]) return { stdout: null, failure: 'http', status: w.fail[call], error: `HTTP ${w.fail[call]}` };
     }
     if (method === 'POST' && /\/labels$/.test(p)) {
       if (w.labels.includes(field(args, 'name'))) return { stdout: null, failure: 'http', status: 422, error: 'HTTP 422: {"errors":[{"code":"already_exists"}]}' };
@@ -693,8 +693,7 @@ test('a commenter whose permission cannot be read stops the upkeep with nothing 
 });
 
 test('M5: a change back to an earlier in-force line is published again: A, then B, then B deleted, makes three events', (t) => {
-  const w = GOOD_ISSUE([comment(1, '/set deputy points 1'), comment(2, '/set deputy points 2')]);
-  w.comments[7] = [w.comments[7][0]];
+  const w = GOOD_ISSUE([comment(1, '/set deputy points 1')]);
   const s = setup(t, w);
   s.run();
   w.comments[7].push(comment(2, '/set deputy points 2'));
