@@ -9,6 +9,7 @@ const report = require(path.join(LIB, 'engine', 'report'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const measure = require(path.join(LIB, 'engine', 'measure'));
+const deputyDay = require(path.join(LIB, 'engine', 'deputy-day'));
 const { readText } = require('../../helpers/read-skill');
 const EXAMPLE_WEIGHTS = JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'weights.json')));
 
@@ -67,7 +68,7 @@ const run = (list, { now = NOW, weights = EXAMPLE_WEIGHTS, timeSplit = () => ({ 
   if (patchFacts) patchFacts(facts);
   return measure.readings({
     facts, weighed: report.weigh(sorted, weights), repo: 'o/r', switchOn: measure.switchOnOf(sorted, 'o/r'),
-    now, isLand: report.isLand, timeSplit,
+    now, isLand: report.isLand, isCall: deputyDay.isCall, timeSplit,
   });
 };
 const first = (list, opts) => run(list, opts).readings[0];
@@ -408,7 +409,8 @@ test('KIND_LABEL and CAUSE_LABEL hold the spec\'s labels', () => {
     'merge-guarded': 'merges of a guarded file or screen path', hold: 'holds on the way to Merge', unknown: 'questions of no recorded kind',
   });
   assert.deepStrictEqual(measure.CAUSE_LABEL, {
-    'change-at-hold': 'trips after a Change of yours at a hold', 'after-acceptance': 'trips after an overrule or a take-out', rest: 'the rest',
+    'change-at-hold': 'trips after a Change of yours at a hold', 'after-acceptance': 'trips after an overrule or a take-out', 'deputy-calls': "the deputy's own calls",
+    'deputy-trips': "trips the deputy's answers started", rest: 'the rest',
   });
   assert.deepStrictEqual(Object.keys(measure.KIND_LABEL), [...measure.KIND_ORDER]);
 });
@@ -484,4 +486,53 @@ test('boundaries: switchOnOf', () => {
   });
   assert.strictEqual(measure.switchOnOf([setOn(1, 'off')], 'o/r'), null);
   assert.strictEqual(measure.switchOnOf([], 'o/r'), null);
+});
+
+// ---- #6815: the deputy's rows ----
+const DEPUTY_OBJ = { rule: 1, outcome: 'passed', cause: 'no-quote', reading: null, points: 0.05, failing: [] };
+const spendWorker = (points) => worker({ tokens: { input: 0, output: Math.round((points / 0.8) * M), cacheWrite: 0, cacheRead: 0 } });
+// Item 101 (lands at minute 20): a held pass with a worker block (0.05), the deputy's answer with a worker block (0.03) and a
+// Build worker event after it (0.2); the item's own earlier worker event (0.1) stays in rest.
+const deputyItem = () => base({ extra: [
+  held(101, 16, { station: 'build', step: 'implement', reason: 'ceiling', deputy: DEPUTY_OBJ, worker: spendWorker(0.05) }),
+  dec(101, 18, 'change', 'deputy', { station: 'build', step: 'implement', hold: 'ceiling', worker: spendWorker(0.03) }),
+  work(101, 0.2, 19),
+] });
+
+test('AC20.1: spend deputy-calls and deputy-trips equal those events points, rest holds neither, and the keys of spend add up to the total', () => {
+  const r = first(deputyItem());
+  near(r.spend['deputy-calls'], 0.05 + 0.03);
+  near(r.spend['deputy-trips'], 0.2);
+  near(r.spend.rest, 1);
+  near(Object.values(r.spend).reduce((a, b) => a + b, 0), r.spendTotal);
+  assert.deepStrictEqual(Object.keys(r.spend), [...measure.CAUSES]);
+  assert.deepStrictEqual([...measure.CAUSES].slice(-3), ['deputy-calls', 'deputy-trips', 'rest']);
+});
+
+test('AC20.2: the answers by who show the deputy decided event under the deputy', () => {
+  const r = first(deputyItem());
+  assert.strictEqual(r.answers.deputy, 1);
+  assert.strictEqual(measure.ANSWER_BY.deputy, 'the deputy');
+});
+
+test('an interrupted event at deputy · call with a worker block is deputy-calls; one at another step is rest', () => {
+  const list = base({ extra: [
+    ev('interrupted', { item: 101, at: at(16), station: 'deputy', step: 'call', reason: 'engine-restart', worker: spendWorker(0.07) }),
+    ev('interrupted', { item: 102, at: at(26), station: 'review', step: 'read', reason: 'engine-restart', worker: spendWorker(0.09) }),
+  ] });
+  const r = first(list);
+  near(r.spend['deputy-calls'], 0.07);
+  near(r.spend.rest, 1 + 0.09);
+});
+
+test('a worker event after a later maintainer decided is not the deputy trip; a deputy trip ends at the next decided', () => {
+  const list = base({ extra: [
+    dec(101, 16, 'change', 'deputy', { station: 'build', step: 'implement', worker: spendWorker(0.03) }),
+    work(101, 0.2, 17),
+    dec(101, 18, 'change'),
+    work(101, 0.4, 19),
+  ] });
+  const r = first(list);
+  near(r.spend['deputy-trips'], 0.1 + 0.2); // the item's own worker event at minute 17 follows the deputy's answer too
+  near(r.spend['change-at-hold'], 0.4);
 });

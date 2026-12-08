@@ -25,6 +25,7 @@ const STAND_IN_TEXT = Object.freeze({
   error: 'the engine could not read the settings, so "Clean accepts" did not answer',
   'older-rule': 'you handed over rule {handed} of "Clean accepts"; this engine runs rule {runs}',
   'over-limit': '"Clean accepts" used its {limit} answers for today on this machine',
+  'not-sure': 'the stand-in was not sure',
 });
 
 const INPUTS = Object.freeze(['accepting', 'heldReasons', 'notes', 'readings', 'guardedTouched', 'screenTouched',
@@ -87,7 +88,14 @@ function markText(mark, { guardedAllowed = false, screenAllowed = false } = {}) 
   return [CLEAR_TEXT.notes, guardedAllowed || screenAllowed ? CLEAR_TEXT.allowedPaths : CLEAR_TEXT.paths, CLEAR_TEXT.sensitive].join(' · ');
 }
 
-const standInLine = (code, values) => STAND_IN_TEXT[code].replace(/\{(repoName|handed|runs|limit)\}/g, (m, k) => (values[k] === undefined ? m : String(values[k])));
+// The marker line of a stand-in's notice on the settings issue; `standIn` is the stand-in's name in it (clean-accepts, deputy).
+const noticeMarker = (standIn, handed, runs) => `<!-- engine-notice ${standIn} rule ${handed} to ${runs} -->`;
+
+// A stand-in's line: `table`'s text for `code` with each placeholder of `keys` filled from `values`; one with no value stays as
+// written. The deputy passes its own table and keys (deputy.js' standInText).
+const STAND_IN_KEYS = Object.freeze(['repoName', 'handed', 'runs', 'limit']);
+const standInLine = (code, values, { table = STAND_IN_TEXT, keys = STAND_IN_KEYS } = {}) => table[code]
+  .replace(/\{(\w+)\}/g, (m, k) => (keys.includes(k) && values[k] !== undefined ? String(values[k]) : m));
 
 // `WORDS` is read when the rows are built: answers.js may come to require this module, and a top-level require would cycle.
 function answerRows(offers, effectOf) {
@@ -141,4 +149,4 @@ function lines(b, { accepting }) {
   ];
 }
 
-module.exports = { MARK_TEXT, STAND_IN_TEXT, markOf, markText, standInLine, answerRows, acceptVerdict, notAcceptanceMark, heldVerdict, block, lines };
+module.exports = { MARK_TEXT, STAND_IN_TEXT, STAND_IN_KEYS, markOf, markText, standInLine, noticeMarker, answerRows, acceptVerdict, notAcceptanceMark, heldVerdict, block, lines };

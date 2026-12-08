@@ -284,29 +284,10 @@ function decideStandIn(s, cp, n) {
   return { standIn, notice };
 }
 
-// The notice on the settings issue when the maintainer handed over another rule number: found by its marker among the engine's
-// own comments, else posted (it passes holds.quiet before its marker line and s.scrub, as every posted text does). The `held`
-// event carries it when this pass posted it, or found it and no event of this machine names its comment yet. A notice that
-// cannot be made is said once and never stops the question.
+// "Clean accepts"' notice.
 function noticeOnSettings(s, issue, handed, runs, rule) {
-  if (!Number.isInteger(issue)) return null;
-  const lines = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs, rule }).split('\n');
-  const marker = lines.pop();
-  let found;
-  let named = false;
-  try {
-    const isMine = pulls.engineMatcher(s.github, s.slug);
-    found = pulls.comments(s.github, s.slug, issue).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
-    if (found) named = shapes.parseEventLines(files.readText(path.join(s.dir, 'events.jsonl')) || '').some((l) => l.event && l.event.notice && l.event.notice.comment === found.id);
-  } catch (e) {
-    s.say(s.scrub(`the notice on the settings issue could not be looked for: ${e && e.message ? e.message : String(e)}`));
-    return null;
-  }
-  if (found) return named ? null : { standIn: 'clean-accepts', handed, runs, comment: found.id };
-  const posted = pulls.postComment(s.github, s.slug, issue, s.scrub(`${holds.quiet(lines.join('\n'))}\n${marker}`));
-  if (!posted.ok) { s.say(s.scrub(`the notice on the settings issue could not be posted: ${posted.detail}`)); return null; }
-  if (!Number.isInteger(posted.id)) { s.say('the notice on the settings issue could not be posted: GitHub reported no comment id'); return null; }
-  return { standIn: 'clean-accepts', handed, runs, comment: posted.id };
+  const text = standInModule.noticeText({ repoName: s.slug.split('/')[1], handed, runs, rule });
+  return settingsModule.settingsNotice(s, issue, { standIn: 'clean-accepts', text, handed, runs });
 }
 
 // A decision recorded as `older-rule` whose question was not moved yet (a kill between the put and the move): the notice is looked
@@ -439,7 +420,7 @@ function verdictFromLabels({ events, labels, mine, since, admin }) {
 function labelVerdict(github, slug, number, cp, all, mine) {
   const labels = issues.issueLabels(github, slug, number);
   if (!labels.includes(ACCEPT_APPROVED) && !labels.includes(ACCEPT_CHANGES_REQUESTED)) return { labels, verdict: null };
-  const question = all.find((c) => c.id === cp.question.id);
+  const question = cp.question.id === null ? undefined : all.find((c) => c.id === cp.question.id);
   const verdict = verdictFromLabels({
     events: pulls.issueEvents(github, slug, number), labels, mine, since: question ? question.createdAt : null,
     admin: (actor) => whoseWord(github, slug, actor) === 'admin',
@@ -485,7 +466,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pi
     const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
     // `cp.question` is null when the stand-in answers (it asks no question); `past || null` stores null for 0, no answer read yet
-    const past = Math.max(cp.lastAnswer || 0, cp.question ? cp.question.id : 0, lastAnswer || 0, newest || 0);
+    const past = Math.max(cp.lastAnswer || 0, cp.question && Number.isInteger(cp.question.id) ? cp.question.id : 0, lastAnswer || 0, newest || 0);
     mv(s, { ...patch, question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past || null }, { ...(event || decidedEvent(ASK, verdict, pick)), openUntil: until, openTo: offers });
     workspace.removeCopy(s.itemDir);
     sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
@@ -549,7 +530,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   const startTree = workspace.headTree({ exec: s.exec, github: s.github, workDir: made.workDir });
   replied();
   // `question` stays until the decided event below clears it
-  const out = tripBack(s, cp, {
+  const out = await tripBack(s, cp, {
     reason: 'change', where: ASK, tryNo: 1, startTree, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
     patch: {
@@ -649,7 +630,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   if (verdict !== null) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
-    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: () => reply(`q${cp.question.id}-${key}`, text) });
+    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: () => reply(`q${cp.question.id === null ? 0 : cp.question.id}-${key}`, text) });
   }
   if (!labels.includes(ACCEPT_PENDING)) {
     const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);

@@ -164,10 +164,10 @@ function heldNothing(w) {
 }
 const RUNNING = { engine: { pid: 4242, bootId: 'boot-A' } };
 
-test('a question that cannot be posted holds nothing', (t) => {
+test('a question that cannot be posted holds nothing', async (t) => {
   const { w, s } = seeded(t, RUNNING);
   w.commentsDown = true;
-  assert.throws(() => hold(s, desc()), (err) => err instanceof SetupFault && /the question could not be posted: comment: /.test(err.message) && err.where === shapes.STEPS.IMPLEMENT);
+  await assert.rejects(() => hold(s, desc()), (err) => err instanceof SetupFault && /the question could not be posted: comment: /.test(err.message) && err.where === shapes.STEPS.IMPLEMENT);
   heldNothing(w);
 });
 
@@ -179,41 +179,41 @@ test('a post that reports no comment id is not asked', (t) => {
   assert.deepStrictEqual(r, { ok: false, detail: 'GitHub reported no comment id' });
 });
 
-test('a failing clear of the engine does not mask the error that ended the question', chmodDenialSkip('permission bits do not stop this user'), (t) => {
+test('a failing clear of the engine does not mask the error that ended the question', chmodDenialSkip('permission bits do not stop this user'), async (t) => {
   const { w, s } = seeded(t, RUNNING);
   w.commentReadsDown = true;
   // the folder turns read-only at the comments read: `asking` was written before it, the clear after it is refused
   const real = s.github;
   s.github = { ...real, api: (args, call) => { if (args.some((a) => /\/comments$/.test(a))) fs.chmodSync(w.itemDir, 0o500); return real.api(args, call); } };
   try {
-    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
+    await assert.rejects(() => hold(s, desc()), (err) => err.name === 'GithubError');
   } finally { fs.chmodSync(w.itemDir, 0o700); }
 });
 
-test('a question line printed to the terminal is cut at 300 characters, keeping its spaces', (t) => {
+test('a question line printed to the terminal is cut at 300 characters, keeping its spaces', async (t) => {
   const { w, s } = seeded(t);
-  hold(s, desc({ found: ['the worker met a gap it cannot settle: which?', `long  ${'y'.repeat(400)}`] }));
+  await hold(s, desc({ found: ['the worker met a gap it cannot settle: which?', `long  ${'y'.repeat(400)}`] }));
   const long = w.lines.find((l) => l.includes('long  yyy'));
   assert.ok(long, w.lines.join('\n'));
   assert.strictEqual(long.length, 300);
   assert.ok(long.endsWith('...') && long.includes('long  y'));
 });
 
-test('a question whose comments or own login cannot be read holds nothing: the read\'s GitHub error is thrown', (t) => {
+test('a question whose comments or own login cannot be read holds nothing: the read\'s GitHub error is thrown', async (t) => {
   for (const down of ['commentReadsDown', 'userDown']) {
     const { w, s } = seeded(t, RUNNING);
     w[down] = true;
     // the own login is read when a comment is compared with it, so one comment is there to be compared
     w.comments.push({ number: 7, id: ++w.commentIds, login: 'someone', type: 'User', body: 'hello' });
-    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError', down);
+    await assert.rejects(() => hold(s, desc()), (err) => err.name === 'GithubError', down);
     heldNothing(w);
   }
 });
 
-test('an event text over 4,000 characters is cut at a whole line, and the event validates', (t) => {
+test('an event text over 4,000 characters is cut at a whole line, and the event validates', async (t) => {
   const { w, s } = seeded(t);
   const found = Array.from({ length: 30 }, (_, i) => `${String(i).padStart(2, '0')} ${'x'.repeat(196)}`);
-  hold(s, desc({ found }));
+  await hold(s, desc({ found }));
   const held = w.events().find((e) => e.kind === 'held');
   const posted = questions(w)[0].body;
   assert.ok(posted.length > 4000 && held.text.length <= 4000 && held.text.length > 3500, `${posted.length} ${held.text.length}`);
@@ -222,30 +222,30 @@ test('an event text over 4,000 characters is cut at a whole line, and the event 
   assert.strictEqual(shapes.validateEvent(held).ok, true);
 });
 
-test('the terminal shows the question with its columns, and not its marker', (t) => {
+test('the terminal shows the question with its columns, and not its marker', async (t) => {
   const { w, s } = seeded(t);
-  hold(s, desc());
+  await hold(s, desc());
   assert.ok(w.lines.includes('#7    /answer change <note>    back to Build with your note, then Test, Review and Merge again'), w.lines.join('\n'));
   assert.ok(w.lines.includes('#7  Held at Build · widgets #7 · the worker met a gap it cannot settle'), w.lines.join('\n'));
   assert.ok(!w.lines.some((l) => l.includes('engine-question')), w.lines.join('\n'));
 });
 
-test('the question names no local path', (t) => {
+test('the question names no local path', async (t) => {
   const { w, s } = seeded(t);
-  const r = hold(s, desc({ found: [`the worker met a gap it cannot settle: is ${w.dir}/x right?`] }));
+  const r = await hold(s, desc({ found: [`the worker met a gap it cannot settle: is ${w.dir}/x right?`] }));
   const held = w.events().find((e) => e.kind === 'held');
   for (const text of [held.text, questions(w)[0].body, r.text, w.cp().held.text]) {
     assert.ok(text.includes('<engine folder>/x') && !text.includes(w.dir), text);
   }
 });
 
-test('a second hold of the same reason in the same visit posts a new question', (t) => {
+test('a second hold of the same reason in the same visit posts a new question', async (t) => {
   const { w, s } = seeded(t);
-  const r = hold(s, desc());
+  const r = await hold(s, desc());
   assert.deepStrictEqual([r.end, r.reason, r.text], ['held', 'gap', 'the worker met a gap it cannot settle: which?']);
   assert.strictEqual(w.cp().asked, 1);
   const firstId = w.cp().question.id;
-  hold(s, desc());
+  await hold(s, desc());
   assert.strictEqual(w.cp().asked, 2);
   const posted = questions(w);
   assert.deepStrictEqual(posted.map((c) => c.body.split('\n').pop()), ['<!-- engine-question widgets#7 q1 gap -->', '<!-- engine-question widgets#7 q2 gap -->']);
@@ -284,7 +284,7 @@ test('quiet leaves no @ that could start a mention, whatever the backticks, line
   assert.deepStrictEqual(live('ask @someone, `@other`, a@b'), [4, 15, 25]);
 });
 
-test('a model\'s text posted in a question notifies no one: every @ is quieted, once, over the joined lines', (t) => {
+test('a model\'s text posted in a question notifies no one: every @ is quieted, once, over the joined lines', async (t) => {
   const Z = '\u200B';
   // found lines whose backticks pair across the join: quieting each piece apart left `@x` live here
   const joined = questionText({ ...input('gap'), found: ['a ` b', 'ask @x `c'], reading: '@a@b; `@kept`; mail a@b.example' });
@@ -293,7 +293,7 @@ test('a model\'s text posted in a question notifies no one: every @ is quieted, 
   assert.ok(joined.includes(`  ask @${Z}x \`c`) && joined.includes(`"@${Z}a@${Z}b; '@${Z}kept'; mail a@${Z}b.example"`), joined);
   assert.ok(joined.endsWith('\n<!-- engine-question widgets#7 q1 gap -->'), 'the marker line stays byte-exact');
   const { w, s } = seeded(t);
-  hold(s, desc({
+  await hold(s, desc({
     found: ['the worker met a gap it cannot settle: ask @someone first?', "the worker's own suggested reading: as @org/team said"],
     reading: 'ping @alice@mastodon.social',
   }));
@@ -351,11 +351,11 @@ const answerRowsOf = (body) => {
 const heldOf = (w) => w.events().filter((e) => e.kind === 'held').pop();
 const NOTE_LINE = 'A note is at most 2,000 characters; a longer one is not carried out and the question stays open.';
 
-test('AC5.1: every hold reason raises a held event whose block needs reading, with the why AC4 gives', (t) => {
+test('AC5.1: every hold reason raises a held event whose block needs reading, with the why AC4 gives', async (t) => {
   const { NOTE_MAX } = require(path.join(LIB, 'engine', 'answers'));
   for (const reason of Object.keys(HOLDS)) {
     const { w, s } = seeded(t);
-    hold(s, desc({ reason }));
+    await hold(s, desc({ reason }));
     const q = heldOf(w).question;
     assert.strictEqual(q.needsReading, true, reason);
     assert.deepStrictEqual(q.why, ['guarded-file', 'screen-path'].includes(reason) ? [reason] : ['not-the-acceptance'], reason);
@@ -363,16 +363,16 @@ test('AC5.1: every hold reason raises a held event whose block needs reading, wi
     assert.strictEqual(shapes.validateEvent(heldOf(w)).ok, true, reason);
   }
   const { w, s } = seeded(t);
-  hold(s, desc({ reason: 'no-merge-grant', atFacts: true, extra: { reasons: ['screen-path', 'no-merge-grant', 'guarded-file'] } }));
+  await hold(s, desc({ reason: 'no-merge-grant', atFacts: true, extra: { reasons: ['screen-path', 'no-merge-grant', 'guarded-file'] } }));
   assert.deepStrictEqual(heldOf(w).question.why, ['guarded-file', 'screen-path']);
   const lines = questions(w)[0].body.split('\n');
   assert.ok(lines.includes('Needs reading: yes (a guarded file · a screen path)'), lines.join('\n'));
 });
 
-test('AC6.1: question.rule is the rule the comment prints, from the table or from a passed rule', (t) => {
+test('AC6.1: question.rule is the rule the comment prints, from the table or from a passed rule', async (t) => {
   const { w, s } = seeded(t);
-  hold(s, desc({ reason: 'gap' }));
-  hold(s, desc({ reason: 'third-trip-back', rule: 'the rule this run passed.' }));
+  await hold(s, desc({ reason: 'gap' }));
+  await hold(s, desc({ reason: 'third-trip-back', rule: 'the rule this run passed.' }));
   const posted = questions(w).map((c) => c.body);
   const ruleLine = (body) => body.split('\n').find((l) => l.startsWith('The rule for this kind of hold: ')).slice('The rule for this kind of hold: '.length);
   const events = w.events().filter((e) => e.kind === 'held');
@@ -382,9 +382,9 @@ test('AC6.1: question.rule is the rule the comment prints, from the table or fro
   assert.strictEqual(events[1].question.rule, ruleLine(posted[1]));
 });
 
-test('AC6.1: a passed rule holding a machine path reaches question.rule scrubbed, equal to the comment\'s rule line', (t) => {
+test('AC6.1: a passed rule holding a machine path reaches question.rule scrubbed, equal to the comment\'s rule line', async (t) => {
   const { w, s } = seeded(t);
-  hold(s, desc({ reason: 'third-trip-back', rule: `stop, and read ${w.dir}/notes first.` }));
+  await hold(s, desc({ reason: 'third-trip-back', rule: `stop, and read ${w.dir}/notes first.` }));
   const posted = questions(w)[0].body;
   const line = posted.split('\n').find((l) => l.startsWith('The rule for this kind of hold: ')).slice('The rule for this kind of hold: '.length);
   const q = w.events().find((e) => e.kind === 'held').question;
@@ -392,23 +392,23 @@ test('AC6.1: a passed rule holding a machine path reaches question.rule scrubbed
   assert.strictEqual(q.rule, line);
 });
 
-test('AC6.2: question.answers are the comment\'s /answer rows, with and without a pull request', (t) => {
+test('AC6.2: question.answers are the comment\'s /answer rows, with and without a pull request', async (t) => {
   for (const pr of [null, { number: 52, open: true }]) {
     const { w, s } = seeded(t);
-    hold(s, desc({ reason: 'guarded-file', atFacts: true, pr }));
+    await hold(s, desc({ reason: 'guarded-file', atFacts: true, pr }));
     assert.deepStrictEqual(heldOf(w).question.answers, answerRowsOf(questions(w)[0].body));
     assert.strictEqual(heldOf(w).question.answers.length, 3);
   }
-  const withPr = seeded(t); hold(withPr.s, desc({ pr: { number: 52, open: true } }));
-  const without = seeded(t); hold(without.s, desc());
+  const withPr = seeded(t); await hold(withPr.s, desc({ pr: { number: 52, open: true } }));
+  const without = seeded(t); await hold(without.s, desc());
   const stop = (x) => heldOf(x.w).question.answers.find((r) => r.word === 'stop').effect;
   assert.notStrictEqual(stop(withPr), stop(without));
 });
 
-test('AC7.2, AC8.2, AC10.2: a hold has no usual answer, no stand-in, and the note limit under its rule', (t) => {
+test('AC7.2, AC8.2, AC10.2: a hold has no usual answer, no stand-in, and the note limit under its rule', async (t) => {
   const { STAND_IN_TEXT } = require(path.join(LIB, 'engine', 'question'));
   const { w, s } = seeded(t);
-  hold(s, desc());
+  await hold(s, desc());
   const q = heldOf(w).question;
   assert.deepStrictEqual([q.usual, q.usualWhy, q.standIn, q.standInText], [null, null, 'not-handed-over', STAND_IN_TEXT['not-handed-over']]);
   const body = questions(w)[0].body;
@@ -421,9 +421,9 @@ test('AC7.2, AC8.2, AC10.2: a hold has no usual answer, no stand-in, and the not
   assert.ok(lines.includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), 'column width kept');
 });
 
-test('AC15.2: the block holds no reading, found or checked text', (t) => {
+test('AC15.2: the block holds no reading, found or checked text', async (t) => {
   const { w, s } = seeded(t);
-  hold(s, desc({ found: ['FOUNDMARK line'], checked: 'CHECKEDMARK', reading: 'READINGMARK' }));
+  await hold(s, desc({ found: ['FOUNDMARK line'], checked: 'CHECKEDMARK', reading: 'READINGMARK' }));
   const strings = [];
   JSON.stringify(heldOf(w).question, (k, v) => { if (typeof v === 'string') strings.push(v); return v; });
   assert.ok(strings.length > 5);
@@ -480,4 +480,44 @@ test('AC4.1 AC4.2 AC4.3: the run-again line names the step it runs again, before
   assert.strictEqual(ruleFor('third-trip-back', 'ci-red'), RAN_RULE);
   assert.ok(!RAN_RULE.includes('@'));
   assert.strictEqual(RAN_LINE, `The rule for this kind of hold: ${RAN_RULE}`);
+});
+
+// ---- #6815: the deputy's marker ----
+
+const deputyMod = require(path.join(LIB, 'engine', 'deputy'));
+// A deputy answer's comment as the engine posts it: the text, then the real marker line.
+const deputyComment = (ask, hold = 'ceiling', login = 'engine-bot', number = 7) => cmt(`Answered for you · widgets #${number} · by the deputy (a model)\n${deputyMod.markerLine('widgets', number, ask, hold)}`, login);
+
+test('AC13.1: highestAsk returns the q of an engine-deputy marker when it is the highest', () => {
+  const { highestAsk } = require(path.join(LIB, 'engine', 'holds'));
+  assert.strictEqual(highestAsk([cmt(qn('ceiling', 1)), deputyComment(2)], mineLogin, 'widgets', 7), 2);
+  assert.strictEqual(highestAsk([deputyComment(4, 'no-ci-run')], mineLogin, 'widgets', 7), 4);
+  // a deputy marker below a question's does not lower it; another issue's, or one not by the engine, is not counted
+  assert.strictEqual(highestAsk([deputyComment(1), cmt(qn('gap', 3))], mineLogin, 'widgets', 7), 3);
+  assert.strictEqual(highestAsk([cmt(qn('ceiling', 1)), deputyComment(5, 'ceiling', 'someone'), deputyComment(6, 'ceiling', 'engine-bot', 8)], mineLogin, 'widgets', 7), 1);
+});
+
+test('AC13.2: a question asked after a deputy answer takes the next number', (t) => {
+  const { w, s } = seeded(t);
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  w.comments.push({ number: 7, id: 5, type: 'Bot', ...deputyComment(2) });
+  const asked = holds.highestAsk(w.comments, mineLogin, 'widgets', 7);
+  assert.strictEqual(asked, 2);
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  const a = holds.ask(s, { ...cp, asked }, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(a.ask, 3);
+  assert.ok(a.text.endsWith('<!-- engine-question widgets#7 q3 gap -->'), a.text);
+});
+
+test('deputyAnswered reads the newest engine-deputy marker of the engine own comments only', () => {
+  const { deputyAnswered } = require(path.join(LIB, 'engine', 'holds'));
+  assert.strictEqual(deputyAnswered([], mineLogin, 'widgets', 7), null);
+  assert.strictEqual(deputyAnswered([cmt(qn('ceiling', 1))], mineLogin, 'widgets', 7), null);
+  assert.deepStrictEqual(deputyAnswered([deputyComment(1)], mineLogin, 'widgets', 7), { ask: 1, hold: 'ceiling', decision: 'change' });
+  // the newest of the engine's own, its decision the one rule 1 allows the hold; another login's and another issue's are not read
+  const list = [deputyComment(1), deputyComment(2, 'no-ci-run'), deputyComment(3, 'no-valid-card', 'someone'), deputyComment(4, 'ceiling', 'engine-bot', 8)];
+  assert.deepStrictEqual(deputyAnswered(list, mineLogin, 'widgets', 7), { ask: 2, hold: 'no-ci-run', decision: 'run-again' });
+  assert.strictEqual(deputyAnswered([deputyComment(3, 'no-valid-card', 'someone')], mineLogin, 'widgets', 7), null);
+  // a marker counts only as a whole line
+  assert.strictEqual(deputyAnswered([cmt(`see ${deputyMod.markerLine('widgets', 7, 1, 'ceiling')} above`)], mineLogin, 'widgets', 7), null);
 });

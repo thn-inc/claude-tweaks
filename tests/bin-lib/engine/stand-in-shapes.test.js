@@ -29,7 +29,7 @@ const DECIDED = {
 
 test('AC12.1: a decided event by the stand-in, with rule, count and comment, validates', () => {
   assert.deepStrictEqual(shapes.validateEvent(DECIDED), { ok: true, errors: [] });
-  assert.deepStrictEqual(shapes.DECIDED_BY, ['maintainer', 'clean-accepts']);
+  assert.deepStrictEqual(shapes.DECIDED_BY, ['maintainer', 'clean-accepts', 'deputy']);
   assert.strictEqual(shapes.validateEvent({ ...DECIDED, notice: { comment: 5 } }).ok, true);
   assert.strictEqual(shapes.validateEvent({ ...DECIDED, by: 'maintainer' }).ok, true);
 });
@@ -84,7 +84,7 @@ test('AC12.3: the standIn checkpoint key takes null, a yes and a no, and nothing
 });
 
 test('the three new reasons are on STAND_IN_REASONS and each has a text, in the same order', () => {
-  assert.deepStrictEqual(shapes.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit']);
+  assert.deepStrictEqual(shapes.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
   assert.deepStrictEqual(Object.keys(q.STAND_IN_TEXT), [...shapes.STAND_IN_REASONS]);
 });
 
