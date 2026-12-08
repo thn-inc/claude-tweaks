@@ -107,6 +107,8 @@ function driverAdmitted(flat, singles) {
   });
 }
 
+const isSettingsIssue = (i) => i.labels.includes(LABELS.ENGINE_SETTINGS);
+
 // The policy text on main, one list call, and the open single issues: the one reader both checkRepository and compareAdmissions
 // use. `isHeld(i)` says the engine holds a checkpoint for the issue (so a bot:in-progress label there is its own, not a
 // session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
@@ -119,7 +121,7 @@ function readSingles({ github, slug, dir }) {
   const damaged = new Set();
   const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
-  const singles = all.issues.slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
   return { flat, limit, all, singles, isHeld };
 }
@@ -159,7 +161,7 @@ function checkRepository({ github, slug, dir }) {
   const { card, refusal } = readCard({ github, slug });
   if (card === undefined) return { lines: [refusal], code: 1 };
   const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
-  const total = Math.max(all.total, all.issues.length);
+  const total = Math.max(all.total, all.issues.length) - all.issues.filter(isSettingsIssue).length; // the settings issue is no single issue, so it is no part of the count either
 
   const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [], unreadable: [] };
   const { rows: rowOfIssue, merges } = grantRows({ github, slug, list: singles, isHeld });

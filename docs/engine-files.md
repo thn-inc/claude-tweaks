@@ -23,6 +23,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `waiting.json` | In the engine's folder; the waits that have started and not ended, so an event is written once per wait; each entry is `{since, event, appended}`, and a credential wait's entry also holds `failedExpiresAt`, the expiry of the token that failed (never the token); a setup wait of a worker that could not log in also holds `login`, the account it could not log in on (#6668); a new reason or cause for the same scope is a new wait, and so is, for a wait started with `replace` (a red base at `test · affected`, and the push waits of the update that brings main in after one, #6572), a changed text or step: the open wait is ended first, so one scope can show two `waiting` events of the same reason in a row | the engine | the engine |
 | `requests/` | In the engine's folder; one JSON file per hand-over request, `{repo, numbers}`, and `host` when the checkout it was typed in is not on github.com; an `unchecked` key written by an older `engine once` is ignored | `engine once` | the running engine, which consumes it |
 | `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, taken}`, and `host` when it is not github.com; an `unchecked` key written by an older `engine once` is ignored | `engine once` | the engine; `engine report`, read-only, for the host of each repository it reads (#6394) |
+| `settings-taken.json` | In the engine's folder, per machine: `{v, repos}`, where each repository's entry is `{issue, taken, pending}`: `issue` is the number of the Engine settings issue in use, `taken` the comment last published for each setting, `{comment, voided, n}` (the comment's id, whether that edited line voided the setting, and how many times this machine has published the setting on this issue, which goes into the event's key so a change back to an earlier line is published again), and `pending` the `decided` set events written here with their keys before they are appended, `[{key, event}]`, so a kill between the write and the append loses none and repeats none | the engine, through the settings upkeep | the engine |
 | `pause.json` | In the engine's folder; present while the machine is paused: `{by: 'maintainer'\|'engine', now, at}`, and for the engine's own pause `reason` (`silence`\|`restart`), `cause` (the fault's text), `item`, `host` (the item's host, always written; the retry of the comment builds its client from it), `step`, `commented` and, for a silence, `outputs`. Survives a restart and a login. A file that does not parse reads as a pause | `engine pause`, and the engine for its own pause | every `engine` command; `engine resume` removes it |
 | `comment-posting` | In the engine's folder, for the moment an engine posts the self-pause comment: a create-only marker so two starts never both post it. Removed after the post; one a kill stranded is taken over once it is five minutes old | the engine | the engine |
 | `liveness` | In the engine's folder; touched every 30 seconds by every engine process, the loop and `engine once` alike, from a worker thread. It is not an event | the engine | `engine status`; cc-router's agent, which treats it as stale after two minutes |
@@ -127,11 +128,36 @@ Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-li
 
 Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
 
+Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`
+
 Mark reasons: `review-note`, `sensitive`, `not-read`, `guarded-file`, `guarded-not-recorded`, `screen-path`, `screen-not-recorded`, `changed-after-merge`, `history-unread`, `deputy-answered`, `not-the-acceptance`
 
 Stand-in reasons: `needs-reading`, `off`, `not-handed-over`
 
 A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before. A `held` event may carry a `question` block, optional, holding only the engine's own words: `rule` is the rule text the hold was raised with; `answers` lists the answers the question takes, in the engine's order, each as `word`, `usage` and `effect`, equal to the comment's `/answer` lines (an `effect` printed over two lines is one line here, the newline made a space); `usual` is `null` or `accept`, `accept` only on an `accept` hold that needs no reading, and `usualWhy` is then `null` and otherwise `null` or the engine's words for there being no usual answer; `needsReading` says whether the change needs a reading, and `why` lists its Mark reasons, empty exactly when `needsReading` is `false`; `markText` is the engine's one line for the mark; `standIn` is one of Stand-in reasons, why no stand-in answered, and `standInText` the engine's words for it, which a reader that meets a `standIn` code it does not know draws instead; `noteMax` is the longest note an answer may carry, counted in UTF-16 code units (JavaScript's `note.length`), so a reader counts a note the same way before it sends one. Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note. A `waiting` event may carry `cause`, one of Waiting causes, and `agent`, one of Waiting agent; `agent` is allowed only beside `cause`, and a `waiting` event with neither validates as before.
+
+A `decided` event with `decision` `set` says the engine took a line of the Engine settings issue. It is about a repository (`item` is null) and `by` is `maintainer`. It carries four optional fields: `setting`, one of Setting names; `value`, a string holding the line's words after the setting name (`on rule 1`, `off`, `20`, `0.10`; for a setting an edit voided, the words of its default); `settingsIssue`, the issue's number; and `settingsComment`, an integer, the id of the comment in force. A decided event without these fields validates as before.
+
+## The Engine settings issue
+
+Each repository the engine runs in has one open issue labelled `engine-settings` and titled `Engine settings`; the oldest open issue with the label is the one in use. The engine opens it, writes its text and rewrites the text when a newer engine runs there. Its last line is the marker `<!-- engine-settings {version} -->`, `{version}` being `major.minor.patch`, optionally followed by a prerelease suffix. The marker's form is a contract: a later form is added beside this one, and readers keep reading this one. An engine rewrites the text only when the marker's version is lower than its own, and leaves it alone when its own version is unknown.
+
+The maintainer changes a setting by typing one line as the first line of a comment on that issue. The line is lowercase, its words one or more spaces or tabs apart; a number has digits only, no sign, and a point needs a digit on both sides. An admin's comment that was not edited counts, and the newest such line for a setting is in force. A line the engine cannot read changes nothing, and the engine replies to it once.
+
+| Line | Setting | Value |
+|---|---|---|
+| `/set clean-accepts on rule {n}` | `clean-accepts` | on, with rule `n`, a whole number 1 to 999 |
+| `/set clean-accepts off` | `clean-accepts` | off |
+| `/set clean-accepts limit {n}` | `clean-accepts-limit` | `n`, a whole number 0 to 1000, answers a day for each machine |
+| `/set deputy on rule {n}` | `deputy` | on, with rule `n`, a whole number 1 to 999 |
+| `/set deputy off` | `deputy` | off |
+| `/set deputy points {x}` | `deputy-points` | `x`, a number 0 to 10 with at most three decimals, points a day for each machine |
+| `/set priority-first on` | `priority-first` | on |
+| `/set priority-first off` | `priority-first` | off |
+
+Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off. A default is published only when an edit voids a line; otherwise no event carries it.
+
+Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue` and `settingsComment` reach it only once its Stand-ins page adds them there.
 
 ## Required fields
 

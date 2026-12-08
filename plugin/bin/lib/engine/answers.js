@@ -528,4 +528,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
+module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, edited };

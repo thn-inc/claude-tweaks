@@ -36,7 +36,8 @@ const lock = require('./lock');
 const { accountsOf } = require('./account-pick');
 const pause = require('./pause');
 const liveness = require('./liveness');
-const { collapse, hhmm, msOf } = require('./files');
+const { collapse, hhmm, msOf, engineVersion } = require('./files');
+const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -117,7 +118,7 @@ function candidatesOf(github, repo, { permissions = new Map() } = {}) {
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
   const listed = issues.listOpenIssues(github, repo, { labels: [SMALL], limit: FETCH_LIMIT }).issues;
-  const open = listed.filter((i) => i.parent === null && i.subIssues === 0 && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
+  const open = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0 && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
   const states = open.length
     ? grantStates({ github, slug: repo, numbers: open.map((i) => i.number), labels: [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE], permissions })
     : new Map();
@@ -354,6 +355,7 @@ async function runLoop(args, deps, engine) {
     const waited = new Set();
     const stayUp = new Set(engine.STAY_UP);
     const noted = new Map(); // repository -> the last note printed for it
+    const settingsNoted = new Map(); // `repository:kind` -> the last settings line printed for it, never pruned (a pruned entry would print again every cycle)
     const unreadNoted = new Map(); // repository -> the last unread-grant line printed for it
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
@@ -475,6 +477,34 @@ async function runLoop(args, deps, engine) {
       for (const repo of [...unreadNoted.keys()]) if (!list.unread.has(repo)) unreadNoted.delete(repo);
       for (const [repo, line] of list.unread) if (unreadNoted.get(repo) !== line) { unreadNoted.set(repo, line); out(line); }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
+      // the Engine settings issue of each repository the loop may take: opened, kept current, its lines answered and published
+      for (const repo of list.repos || []) {
+        // a note means the repository's card or backlog does not let the engine act there this pass (the rule sweepLoopWaits applies too): no upkeep
+        if (list.notes.has(repo) || !mayTake(repo)) continue;
+        const saidNow = new Set();
+        const say = (kind, text) => {
+          const k = `${repo}:${kind}`;
+          saidNow.add(kind);
+          if (settingsNoted.get(k) === text) return;
+          settingsNoted.set(k, text);
+          out(collapse(sayScrub(text), 300));
+        };
+        const failed = (write, detail) => say('failure', `${repo}: the Engine settings upkeep stopped at "${write}": ${collapse(detail, 200)}`);
+        try {
+          const r = (deps.upkeep || settings.upkeep)({ github, slug: repo, dir, now: deps.now, account, version: engineVersion(), say });
+          if (r && r.failure) failed(r.failure.write, r.failure.detail);
+          else { // a condition or failure that is gone is news again when it comes back
+            settingsNoted.delete(`${repo}:failure`);
+            for (const kind of ['twin', 'author']) if (!saidNow.has(kind)) settingsNoted.delete(`${repo}:${kind}`);
+          }
+        } catch (err) {
+          // by name, as listCandidates asks it: a credential fault goes to the token gate, which writes the wait and leaves the repository out of the pass
+          const credential = err && err.name === 'NoCredentialError';
+          if (!credential && !(err instanceof claim.GithubError)) throw err;
+          if (credential && tokenGate.refused(repo, err)) { skip.add(repo); continue; }
+          failed('a read', err.message);
+        }
+      }
 
       const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);

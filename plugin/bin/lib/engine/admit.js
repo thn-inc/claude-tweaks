@@ -233,6 +233,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
   if (issue.state !== 'OPEN') return { ok: false, gone: true, text: `${where} is closed` };
 
+  if (hasLabel(issue, LABELS.ENGINE_SETTINGS)) return { ok: false, gone: true, text: `${where} is the Engine settings issue, never an item` };
   if (!hasLabel(issue, SMALL)) return refusal(ctx, 'not-small', `${where} is not labelled ${SMALL}`);
   if (!hasLabel(issue, LABELS.READY)) return refusal(ctx, 'not-ready', `${where} is not labelled ${LABELS.READY}`);
   const grant = buildGrant({ github, slug, number, permissions }); // GithubError when a labeler's permission cannot be read

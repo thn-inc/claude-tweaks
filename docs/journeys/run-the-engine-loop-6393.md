@@ -9,6 +9,7 @@ files:
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/identity.js
   - plugin/bin/lib/engine/word.js
+  - plugin/bin/lib/engine/settings.js
   - plugin/bin/lib/engine/admin-labels.js
   - tests/bin-lib/engine/loop.test.js
 ---
@@ -41,6 +42,7 @@ files:
 - **Action:** grant items (`auto:build`, and `auto:merge` for those that may merge) and wait. When nothing is admissible the loop polls every 30 seconds.
 - **Should feel:** orderly. Items granted to merge go first, oldest counted grant first, then items granted only to build; ties go by issue number; the order is one order across repositories.
 - **Should understand:**
+  - Each cycle, before its turn, the loop keeps each repository's Engine settings issue: it opens the issue, rewrites the body when its own engine is newer, replies once to each `/set` line it did not take, and publishes each line it took as a `decided` event. A repository with a note (card off, missing or invalid, or a backlog that could not be read) gets no upkeep that cycle; see `change-an-engine-setting-with-a-set-line-6811.md`.
   - One item at a time per repository; different repositories take turns in the same loop.
   - A grant counts only as the last change an account with admin rights made to the label, on or off (#6812). The loop lists the repository's open `size:low` issues and reads each label's history: an item whose `auto:build` only a non-admin put on is not taken, and one whose admin grant a non-admin took off is still taken, its grant time the admin's put-on. An issue whose label history cannot be read on a pass is not taken on that pass and is read again on the next; the loop prints `{owner/name}: could not read who granted #N; it is not taken this pass` once, not every 30 seconds.
   - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.
@@ -118,3 +120,4 @@ files:
 - Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 2 says a worker that cannot log in makes its item wait on the account with no try used, the loop admits nothing new meanwhile, and the item is tried again on the next cycle, then backing off to at most every 30 minutes.
 - Updated during the build of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says the loop counts a grant only as an admin's last change to the label and lists by size, so a non-admin's take-off does not drop an item. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.
 - Updated during the build of #6807 (run `2026-12-07T150709-spec-6807`): step 5 says the loop writes a `word` event (version and what it knows) at its first pass and at most once a minute when quiet, and `engine once` writes none. `files:` adds `plugin/bin/lib/engine/word.js`.
+- Updated during the build of #6811 (run `2026-12-07T160942-spec-6811`): step 2 says the loop keeps each repository's Engine settings issue once per cycle. `files:` adds `plugin/bin/lib/engine/settings.js`.

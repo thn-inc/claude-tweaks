@@ -121,6 +121,16 @@ test('with every call answered it exits 0 and its last line is identity proof: g
   assert.equal(merged[0].mergeMethod, 'squash');
 });
 
+test('it creates the engine-settings label twice (the second a 422 already_exists) and edits the proof\'s issue body', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  assert.ok(w.repoLabels && w.repoLabels.has('engine-settings'), 'the label was created');
+  assert.equal(r.seen.filter((name) => name === 'create a label').length, 2);
+  assert.ok(r.seen.includes('edit the body of an issue'));
+  assert.ok([...w.issues.values()].some((i) => i.number >= 900 && /Edited by the proof/.test(i.body)), 'the proof issue body was edited');
+});
+
 test('a refused call is named with what GitHub says it needs', async (t) => {
   const w = setup(t);
   w.refuse = { call: /actions\/runs\/\d+\/jobs/, needs: 'statuses=read' };

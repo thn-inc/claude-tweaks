@@ -279,6 +279,13 @@ test('an issue that is closed, missing or a pull request is gone: no event, no c
   assert.throws(() => run(w), GithubError);
 });
 
+test('AC13.3: admit on an engine-settings issue is gone, with its text, and writes no refused event', () => {
+  const w = withIssue(world(), { labels: [LABELS.READY, SMALL, LABELS.AUTO_BUILD, LABELS.ENGINE_SETTINGS] });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.gone, r.text], [false, true, `${SLUG}#7 is the Engine settings issue, never an item`]);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
 function seedItem(w, number, patch = {}, repo = SLUG) {
   const example = JSON.parse(fs.readFileSync(path.join(ENGINE, 'examples', 'checkpoint.json'), 'utf8'));
   const item = checkpoint.itemDir(w.dir, repo.split('/')[1], number);

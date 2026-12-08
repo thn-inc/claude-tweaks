@@ -224,6 +224,13 @@ function world(t, opts = {}) {
         w.branchFiles.set(`${branch}\0${file}`, Buffer.from(fields.content, 'base64').toString('utf8'));
         return ok(JSON.stringify({ content: { path: file }, commit: { sha: remoteSha(branch) } }));
       }
+      // POST of a repository label (issues.js's createLabel): the first create of a name is a 201, a repeat is GitHub's 422 naming already_exists
+      if (method === 'POST' && /^repos\/[^/]+\/[^/]+\/labels$/.test(p)) {
+        w.repoLabels = w.repoLabels || new Set();
+        if (w.repoLabels.has(fields.name)) return { code: 1, signal: null, stdout: '{"message":"Validation Failed","errors":[{"resource":"Label","code":"already_exists","field":"name"}],"status":"422"}', stderr: 'gh: Validation Failed (HTTP 422)', error: 'exited with 1' };
+        w.repoLabels.add(fields.name);
+        return ok(JSON.stringify({ name: fields.name }));
+      }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
       // a GET of the labels (issues.js's issueLabels, --paginate --slurp): the issue's labels as one page of label objects
       if (m && method === 'GET' && !m[2]) { w.labelReads = (w.labelReads || 0) + 1; const i = w.issues.get(Number(m[1])); return ok(JSON.stringify([(i ? i.labels : []).map((name) => ({ name }))])); }
@@ -247,6 +254,7 @@ function world(t, opts = {}) {
         if (w.reopenDown) return bad('gh: Server Error (HTTP 502)');
         const i = w.issues.get(Number(m[1]));
         if (i && fields.state) i.state = String(fields.state).toUpperCase();
+        if (i && fields.body !== undefined) i.body = fields.body; // editIssueBody
         if (w.botSpellings && fields.state) w.events_.push({ id: ++w.eventIds, event: fields.state === 'closed' ? 'closed' : 'reopened', actor: { login: fields.state === 'closed' ? SPELL.close : SPELL.rest, type: 'Bot' }, created_at: new Date(w.now).toISOString(), number: Number(m[1]) });
         return ok('{}');
       }
@@ -428,7 +436,7 @@ function world(t, opts = {}) {
         if (w.realReads && /issue\(number:\$number\)\{ number title/.test(query)) {
           const i = w.issues.get(Number(fields.number));
           if (!i) return { code: 1, signal: null, stdout: JSON.stringify({ data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: 'Could not resolve to an Issue' }] }), stderr: 'gh: Could not resolve to an Issue', error: 'exited with 1' };
-          return ok(JSON.stringify({ data: { repository: { issue: { number: i.number, title: i.title, body: i.body, state: i.state, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues }, blockedBy: i.blockedBy } } } }));
+          return ok(JSON.stringify({ data: { repository: { issue: { number: i.number, title: i.title, body: i.body, state: i.state, author: i.author ? { login: i.author } : null, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues }, blockedBy: i.blockedBy } } } }));
         }
         if (query.includes('timelineItems')) {
           const repository = {};

@@ -87,6 +87,7 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Setting names:'), [...S.SETTING_NAMES], 'setting names');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
   const kindsText = section(text, 'Event kinds').join('\n');
@@ -153,7 +154,7 @@ test('AC5.1: the document names every decided shared-file path', () => {
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json', '`liveness`',
     'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
-    'base-tests.json', 'base-test.out',
+    'base-tests.json', 'base-test.out', 'settings-taken.json',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }

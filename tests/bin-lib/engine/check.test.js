@@ -180,6 +180,22 @@ test('each open single issue lands in one count row', async (t) => {
   ]);
 });
 
+test('AC13.2: engine check\'s rows count an engine-settings issue in no row and the singles count excludes it', async (t) => {
+  const { w, f } = fixture(t, { issues: [...ISSUES, issue(30, [...SHAPED, 'auto:build', 'engine-settings'])] });
+  const { lines } = direct(w, f);
+  assert.deepStrictEqual(lines, direct(fixture(t).w, fixture(t).f).lines);
+  assert.strictEqual(lines[0], `${SLUG}: 8 open single issues`);
+  assert.ok(lines.includes(row(3, 'small, ready and granted', '(each is checked in full when its turn comes)')), 'the row an auto:build issue would reach does not count it');
+});
+
+test('AC13.2: an engine-settings issue is dropped before the limit, so it takes no slot from the singles counted', async (t) => {
+  const g = (n) => issue(n, [...SHAPED, 'auto:build']);
+  const { w, f } = fixture(t, { policy: 'backlog-fetch-limit: 3\n', issues: [issue(30, [...SHAPED, 'auto:build', 'engine-settings']), g(31), g(32), g(33)] });
+  const { lines } = direct(w, f);
+  assert.ok(lines[0].startsWith(`${SLUG}: 3 open single issues`), lines[0]);
+  assert.ok(lines.includes(row(3, 'small, ready and granted', '(each is checked in full when its turn comes)')), lines.join('\n'));
+});
+
 test('a bot:in-progress issue the engine holds a checkpoint for is no claimed-by-a-session row', async (t) => {
   const { w, f } = fixture(t);
   const item = path.join(w.dir, 'items', 'widgets-17');
@@ -247,6 +263,12 @@ test('over the backlog-fetch-limit the header says N of at least M counted', asy
   assert.strictEqual(lines[1], row(3, 'small, ready and granted', '(each is checked in full when its turn comes)'));
   const whole = fixture(t);
   assert.ok(!direct(whole.w, whole.f).lines[0].includes('counted'));
+});
+
+test('AC13.2: with the settings issue among exactly backlog-fetch-limit singles, the header does not say counted', async (t) => {
+  const g = (n) => issue(n, [...SHAPED, 'auto:build']);
+  const { w, f } = fixture(t, { policy: 'backlog-fetch-limit: 3\n', issues: [issue(30, [...SHAPED, 'auto:build', 'engine-settings']), g(31), g(32), g(33)] });
+  assert.strictEqual(direct(w, f).lines[0], `${SLUG}: 3 open single issues`);
 });
 
 test('the limit bounds the fetch: pages stop once backlog-fetch-limit issues are in hand, and the list is asked for newest first', async (t) => {

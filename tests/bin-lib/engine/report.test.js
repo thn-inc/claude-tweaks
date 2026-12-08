@@ -619,6 +619,16 @@ test('time split: a machine-scope token wait ends at the next non-waiting event 
   assert.strictEqual(f.guards.time.nothingToTake, 50);
 });
 
+test('AC14.1: a decided set event in a repository does not end that repository\'s token wait', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { item: null, reason: 'tokens', at: at(0) }),
+    ev('decided', { item: null, decision: 'set', by: 'maintainer', setting: 'deputy', value: 'off', settingsIssue: 7, settingsComment: 9, at: at(10) }),
+    ev('refused', { item: 5, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
 test('header day counts from period start, capped at 28', () => {
   assert.strictEqual(fig([planned(1, 0), land(1, 2 * 24 * 60 + 60)]).header.day, 3);
   assert.strictEqual(fig([planned(1, 0)]).header.day, 1);

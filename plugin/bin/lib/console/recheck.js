@@ -16,7 +16,7 @@ const { parseAcceptanceCriteria } = require('../wrap-up/packet-gather');
 
 const RECHECK_CAP = 5;
 const HUNK_BYTE_CAP = 24000;
-const EXCLUDED_LABELS = ['parent-issue', 'bot:in-progress', 'digest'];
+const EXCLUDED_LABELS = ['parent-issue', 'bot:in-progress', 'digest', 'engine-settings'];
 
 // A bullet, optionally a task checkbox, with text. A bare `- [ ]` is no item: the lookahead stops the text group
 // re-reading the empty box itself as the item's text.
