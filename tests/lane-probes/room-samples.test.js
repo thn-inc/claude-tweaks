@@ -72,3 +72,54 @@ test('--sample appends one line per tick and stops at the end', async () => {
   t += 20 * 3600e3; tick();
   assert.equal(await p, 0);
 });
+
+test('a step of exactly 1500 ms does not split a series; 1501 ms does', () => {
+  const mk = (gap) => { const r = rows(100, () => 2); for (let i = 50; i < 100; i++) r[i].t += gap - 1000; return report(r).join('\n'); };
+  assert.ok(mk(1500).includes('runs of 41 s: 100.0% (60 of 60 start seconds)'));
+  assert.ok(mk(1501).includes('runs of 41 s: 100.0% (20 of 20 start seconds)'));
+});
+
+test('--hours 20 is accepted', () => {
+  const o = cap();
+  o.deps.now = () => BASE; o.deps.cpus = () => [{ times: { idle: 0 } }]; o.deps.setInterval = () => 1;
+  const p = run(['--sample', '--out', 'f', '--hours', '20'], o.deps);
+  assert.ok(p instanceof Promise);
+  assert.equal(o.err, '');
+});
+
+test('an unreadable --exclude file exits 1', () => {
+  const o = cap({ s: jsonl(rows(10, () => 2)) });
+  assert.equal(run(['--report', 's', '--exclude', 'nope'], o.deps), 1);
+  assert.equal(o.out, '');
+});
+
+test('--sample keeps going across ticks until now() passes the end', async () => {
+  const o = cap();
+  let t = BASE; let tick; let done = false;
+  o.deps.now = () => t; o.deps.cpus = () => [{ times: { idle: 0 } }]; o.deps.setInterval = (fn) => { tick = fn; return 1; };
+  const p = run(['--sample', '--out', 'f', '--hours', '20'], o.deps).then((c) => { done = true; return c; });
+  for (let i = 0; i < 3; i++) { t += 1000; tick(); }
+  await Promise.resolve();
+  assert.equal(done, false);
+  assert.equal(o.appended.length, 3);
+  t = BASE + 20 * 3600e3; tick();
+  assert.equal(await p, 0);
+  assert.equal(o.appended.length, 4);
+});
+
+test('an empty samples file prints the n/a first line', () => {
+  const o = cap({ s: '' });
+  assert.equal(run(['--report', 's'], o.deps), 0);
+  assert.equal(o.out.split('\n')[0], 'hours sampled: 0.00 (first n/a, last n/a)');
+});
+
+test('--sample with an unwritable --out names the file on stderr and exits 1', async () => {
+  const o = cap();
+  o.deps.now = () => BASE; o.deps.cpus = () => [{ times: { idle: 0 } }];
+  let tick; o.deps.setInterval = (fn) => { tick = fn; return 1; };
+  o.deps.appendFile = () => { throw new Error('EACCES'); };
+  const p = run(['--sample', '--out', '/nope/f', '--hours', '20'], o.deps);
+  tick();
+  assert.equal(await p, 1);
+  assert.match(o.err, /\/nope\/f/);
+});

@@ -88,7 +88,14 @@ function run(argv, d = {}) {
         const cur = deps.cpus().map((c) => c.times.idle);
         const idleCores = idleCoresBetween(prev, cur);
         prev = cur;
-        deps.appendFile(out, JSON.stringify({ t: now, idleCores }) + '\n');
+        try {
+          deps.appendFile(out, JSON.stringify({ t: now, idleCores }) + '\n');
+        } catch (e) {
+          deps.stderr(`cannot write ${out}: ${e.message}\n`);
+          if (typeof timer === 'object' && timer) clearInterval(timer);
+          resolve(1);
+          return;
+        }
         if (now >= end) { if (typeof timer === 'object' && timer) clearInterval(timer); resolve(0); }
       }, 1000);
     });
