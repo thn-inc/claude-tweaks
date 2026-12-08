@@ -156,6 +156,7 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], perm
   };
   const github = {
     isEngine: (login) => login === 'engine-bot',
+    engineMatcher: () => (login) => login === 'engine-bot',
     fileAtMain: (slug, p) => {
       calls.push(['fileAtMain', slug, p]);
       assert.strictEqual(p, CARD_PATH);
@@ -367,6 +368,25 @@ test('AC13.5: an issue in a failed batch, or with a full window and no counted c
     full: { [A]: [5, 6, 7] },
   });
   assert.deepStrictEqual(keys(loop.listCandidates({ github: f.github, dir }).items), [`${A}#6 merge ${at('09:30')}`], 'a full window with a counted change of each label is listed; #7 has a counted auto:merge and a full auto:build window with no counted change, so it is not');
+});
+
+test('AC13.5: the issues of a failed grant-history batch are named once in a line, not every pass, and are not listed', async (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const failed = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: Array.from({ length: 60 }, (_, i) => iss(i + 1, SHAPED)) }, failHistoryCalls: [2] });
+  const { unread } = loop.listCandidates({ github: failed.github, dir });
+  assert.deepStrictEqual([...unread.entries()], [[A, `${A}: could not read who granted #51, #52, #53, #54, #55, #56, #57, #58, #59, #60; they are not taken this pass`]]);
+  const w = loopWorld(t);
+  const exec = w.exec;
+  w.exec = (file, args, o) => (file === 'gh' && args.some((a) => typeof a === 'string' && a.includes('timelineItems'))
+    ? { code: 1, signal: null, stdout: '', stderr: 'gh: boom', error: 'exited with 1' }
+    : exec(file, args, o));
+  w.github = w.makeGithub(); // the world's client for its own repository holds the exec it was made over
+  const handed = [];
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) }); // two passes, nothing changed between them
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine((lp) => { handed.push(lp.pick(() => true)); })), 130, textOf(c.out));
+  assert.deepStrictEqual(handed, [null, null], 'the grant state could not be read: nothing is taken');
+  assert.strictEqual(c.out.filter((l) => l === `${W.SLUG}: could not read who granted #7; it is not taken this pass\n`).length, 1, textOf(c.out));
 });
 
 test('AC13.6-13.8: the auto:merge state picks the lane, and a state that cannot be read lists nothing', (t) => {

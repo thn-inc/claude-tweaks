@@ -36,7 +36,8 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   // the admin test for labels (#6812): the counted change is the newest one by an account that holds admin rights today.
   // The issue's own labels are not read: once a non-admin took the label off, the issue no longer carries it and the
-  // counted state still holds. permissionOf maps a GitHub failure to null itself; any other throw is a defect and passes.
+  // counted state still holds. permissionOf maps a GitHub failure to null itself; any other throw is a defect and passes. The caller
+  // owns the engine exclusion: this takes no login, so its permissionOf answers 'none' for the engine's own (merge.js).
   const state = labelState(events, LABEL, permissionOf);
   const lastPut = [...state.notCounted].reverse().find((c) => c.event === 'labeled');
   if (!state.on && state.by !== null) return fail(`${LABEL} was taken off by an account with admin rights`);

@@ -233,6 +233,7 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   const run = latest(pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit }).filter((r) => r.event === 'pull_request'));
   const jobs = run && run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
   const rows = facts.check({
+    // facts.grant takes no engine login: this wrap keeps the engine's own auto:merge change from counting (criterion 19); admin-labels' isEngine argument does the same for the other readers
     grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => (pulls.isEngine(s.github, s.slug, login) ? 'none' : pulls.permissionOf(s.github, s.slug, login)) },
     ci: { run, jobs, job: card.ci.job, headSha: pr.headSha },
     conflict: { mergeable: pr.mergeable, mergeableState: pr.mergeableState },

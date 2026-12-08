@@ -7,6 +7,7 @@
 //   buildGrant({ github, slug, number, permissions })   the state of `auto:build` on one issue, read from its events
 //   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
 //   noticeNotCounted(say, number, label, state, seen)   one line per change that was not counted
+//   grantVerdict(build, merge)                           'unreadable' | 'granted' | 'ungranted' from one issue's two grant states
 const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const pulls = require('./pulls');
@@ -68,9 +69,18 @@ const unreadableError = (slug, number, login) => new GithubError(`the ${BUILD_LA
 // too, so a login is asked once. Throws GithubError when the labeler's permission cannot be read.
 function buildGrant({ github, slug, number, permissions = new Map() }) {
   const events = pulls.issueEvents(github, slug, number);
-  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), (login) => pulls.isEngine(github, slug, login));
+  const state = labelState(events, BUILD_LABEL, cachedPermission(github, slug, permissions), lazyEngineMatcher(github, slug));
   if (state.unreadable !== null) throw unreadableError(slug, number, state.unreadable);
   return state;
+}
+
+// pulls.engineMatcher's predicate, read on the first person asked about: an issue with no label change reads no login.
+function lazyEngineMatcher(github, slug) {
+  let matches = null;
+  return (login) => {
+    if (matches === null) matches = pulls.engineMatcher(github, slug);
+    return matches(login);
+  };
 }
 
 function cachedPermission(github, slug, permissions) {
@@ -100,7 +110,7 @@ function grantStates({ github, slug, numbers, labels, permissions = new Map() })
   const [owner, name] = slug.split('/');
   const states = new Map(numbers.map((n) => [n, new Map(labels.map((l) => [l, null]))]));
   const permissionOf = cachedPermission(github, slug, permissions);
-  const isEngine = (login) => pulls.isEngine(github, slug, login);
+  const isEngine = lazyEngineMatcher(github, slug);
   for (let i = 0; i < numbers.length; i += HISTORY_BATCH) {
     const batch = numbers.slice(i, i + HISTORY_BATCH);
     const query = `query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ ${batch.map((n) => `i${n}: issue(number:${n}){ ${HISTORY_FIELDS} }`).join(' ')} } }`;
@@ -124,6 +134,13 @@ function grantStates({ github, slug, numbers, labels, permissions = new Map() })
   return states;
 }
 
+// One issue's two grant states (grantStates) -> 'unreadable' when either is null (not read this pass), else 'granted' when
+// `auto:build` is counted on and 'ungranted' when it is counted off: the one rule `engine check` and the loop both apply.
+function grantVerdict(build, merge) {
+  if (!build || !merge) return 'unreadable';
+  return build.on ? 'granted' : 'ungranted';
+}
+
 const moduleSeen = new Set();
 
 // One line per change that was not counted and that decides how the label stands: the newest uncounted change, when its
@@ -144,4 +161,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, buildGrant, grantStates, noticeNotCounted };
+module.exports = { labelState, buildGrant, grantStates, grantVerdict, noticeNotCounted };

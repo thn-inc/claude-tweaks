@@ -9,10 +9,12 @@
 //     'auto:merge', in a file but admin-labels.js, facts.js and small-route.js (small-route.js is shared with v6's queue pull)
 //   - a .guarded member read in a file but facts.js, and in check.js but on the one line that lists the card's globs
 //     against merge-sensitive-paths
+//   - a hasLabel( call whose arguments name one of those tokens, in the same files (admit.js's hasLabel wraps .includes( over
+//     an issue's labels, so it would read the presence again)
 //   - a text the stripper mis-parses, in either mode
 // Recall limits: a label name reached through another local (const want = LABELS.AUTO_BUILD; x.includes(want)), a
-// computed member (card['guarded']), and an .includes( on a line another name wraps. The floor below keeps the matcher
-// from going blind without a red.
+// computed member (card['guarded']), an .includes( on a line another name wraps, a grant label handed to a wrapper other than
+// hasLabel(, and a hasLabel( whose label arrives through a local. The floor below keeps the matcher from going blind without a red.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -39,7 +41,7 @@ function argsAt(blank, keep, open) {
   return keep.slice(open + 1);
 }
 
-// -> { verdicts, includes, guarded }: the sites of one file's text, each { line, text }
+// -> { verdicts, includes, wrapped, guarded }: the sites of one file's text, each { line, text }
 function sitesOf(raw) {
   const keep = stripComments(raw);
   const blank = stripComments(raw, { literals: 'blank' });
@@ -53,16 +55,22 @@ function sitesOf(raw) {
     const open = m.index + m[0].length - 1;
     if (GRANT_TOKEN.test(argsAt(blank, keep, open))) includes.push({ line: lineOf(keep, m.index), text: lineText(m.index) });
   }
+  const wrapped = [];
+  for (const m of blank.matchAll(/\bhasLabel\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    if (GRANT_TOKEN.test(argsAt(blank, keep, open))) wrapped.push({ line: lineOf(keep, m.index), text: lineText(m.index) });
+  }
   const guarded = [];
   for (const m of blank.matchAll(/\.\s*guarded\b/g)) guarded.push({ line: lineOf(keep, m.index), text: lineText(m.index) });
-  return { verdicts, includes, guarded };
+  return { verdicts, includes, wrapped, guarded };
 }
 
 // The offenders of one file, by name and text. One function for the tree and for every self-test.
 function offendersOf(name, raw) {
-  const { verdicts, includes, guarded } = sitesOf(raw);
+  const { verdicts, includes, wrapped, guarded } = sitesOf(raw);
   const out = verdicts.map((v) => `${name}:${v.line}  ${v.text}`);
   if (!INCLUDES_ALLOWED.includes(name)) for (const s of includes) out.push(`${name}:${s.line}  .includes( takes a grant label: read it through admin-labels`);
+  if (!INCLUDES_ALLOWED.includes(name)) for (const s of wrapped) out.push(`${name}:${s.line}  hasLabel( takes a grant label: read it through admin-labels`);
   for (const s of guarded) {
     const ok = name === 'facts.js' || (name === 'check.js' && CHECK_GUARDED_LINE.test(s.text));
     if (!ok) out.push(`${name}:${s.line}  a .guarded member is read: use facts.guardedGlobs(card)`);
@@ -98,6 +106,14 @@ test('the scan goes red for a planted grant read and a planted .guarded read (go
   // a call split across lines, and a nested call inside the argument
   assert.equal(offendersOf('x.js', 'labels\n  .includes(\n    LABELS.AUTO_BUILD,\n  );').length, 1);
   assert.equal(offendersOf('x.js', 'a.includes(names(labels, LABELS.AUTO_MERGE));').length, 1);
+  // the hasLabel( wrapper over .includes( (admit.js), in every call shape the .includes( rule reads
+  assert.deepEqual(offendersOf('admit.js', 'const on = hasLabel(issue, LABELS.AUTO_BUILD);'), ['admit.js:1  hasLabel( takes a grant label: read it through admin-labels']);
+  for (const arg of ['AUTO_MERGE', 'LABELS.AUTO_BUILD', "'auto:merge'", '"auto:build"', '`auto:merge`']) {
+    assert.equal(offendersOf('x.js', `const a = hasLabel(issue, ${arg});`).length, 1, `hasLabel( ${arg}`);
+  }
+  assert.equal(offendersOf('x.js', 'issue\n  .hasLabel(\n    issue,\n    LABELS.AUTO_BUILD,\n  );').length, 1);
+  assert.deepEqual(offendersOf('small-route.js', 'hasLabel(issue, LABELS.AUTO_BUILD)'), []);
+  assert.deepEqual(offendersOf('admit.js', "const hasLabel = (issue, name) => issue.labels.includes(name); hasLabel(issue, LABELS.READY); // hasLabel(i, 'auto:build')"), []);
   // a second .guarded in check.js is an offender, the allowed line is not
   assert.deepEqual(offendersOf('check.js', 'const a = listOf(card.guarded);'), []);
   assert.equal(offendersOf('check.js', 'const a = listOf(card.guarded);\nconst b = card.guarded;').length, 1);

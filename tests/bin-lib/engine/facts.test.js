@@ -121,6 +121,11 @@ test('AC8.4 AC8.5: no change fails with the label text, an unreadable permission
   assert.deepEqual(facts.grant(G({ permissionOf: perms({}) })), { ok: false, detail: "the labeler's permission could not be read" });
 });
 
+test('an admin put auto:merge on and a login whose permission reads null took it off: it fails, the permission could not be read', () => {
+  const events = [labeled('2026-12-15T09:00:00Z'), unlabeled('2026-12-16T09:00:00Z', user('ghost'))];
+  assert.deepEqual(facts.grant(G({ labels: [], events, permissionOf: perms({ boss: 'admin' }) })), { ok: false, detail: "the labeler's permission could not be read" });
+});
+
 test('a permissionOf that throws a defect is not read as an unreadable permission', () => {
   assert.throws(() => facts.grant(G({ permissionOf: () => { throw new TypeError('defect'); } })), TypeError);
 });

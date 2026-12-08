@@ -41,7 +41,7 @@ const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
-const { grantStates } = require('./admin-labels');
+const { grantStates, grantVerdict } = require('./admin-labels');
 const oldCheck = require('./old-check');
 const check = require('./check');
 const word = require('./word');
@@ -104,6 +104,7 @@ function orderCandidates(list) {
 // admin-labels.grantStates (never the labels the list carries): an issue whose `auto:build` is not counted on, or whose state
 // of either label could not be read, is not listed this pass. `auto:merge` counted on puts it in the merge lane, off in the
 // build lane; `grantedAt` is that lane's label's counted put-on time. `permissions` (login -> permission) is the pass's cache.
+// -> { items, unread }: `unread` lists the numbers whose state could not be read, so the pass can say so; they are never listed.
 function candidatesOf(github, repo, { permissions = new Map() } = {}) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
@@ -121,17 +122,25 @@ function candidatesOf(github, repo, { permissions = new Map() } = {}) {
     ? grantStates({ github, slug: repo, numbers: open.map((i) => i.number), labels: [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE], permissions })
     : new Map();
   const items = [];
+  const unread = [];
   for (const i of open) {
     const build = states.get(i.number).get(LABELS.AUTO_BUILD);
     const merge = states.get(i.number).get(LABELS.AUTO_MERGE);
-    if (!build || !merge || !build.on) continue;
+    const verdict = grantVerdict(build, merge);
+    if (verdict === 'unreadable') unread.push(i.number);
+    if (verdict !== 'granted') continue;
     items.push({ repo, number: i.number, merge: merge.on, grantedAt: merge.on ? merge.at : build.at });
   }
-  return { items };
+  return { items, unread };
 }
 
-// -> { items, notes, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
-// this time, and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
+// The line for a repository whose issues' grant states could not be read, up to ten numbers named.
+const UNREAD_SHOWN = 10;
+const unreadLine = (repo, numbers) => `${repo}: could not read who granted ${numbers.slice(0, UNREAD_SHOWN).map((n) => `#${n}`).join(', ')}${numbers.length > UNREAD_SHOWN ? ` and ${numbers.length - UNREAD_SHOWN} more` : ''}; ${numbers.length === 1 ? 'it is' : 'they are'} not taken this pass`;
+
+// -> { items, notes, unread, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
+// this time, a Map<repo, line> of the repositories where some issue's grant state could not be read (those issues are not listed;
+// the repository's others are), and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
 // repositories.json throws. `permissions`: Map<repo, Map<login, permission>>, the pass's permission reads (candidatesOf). A repository in `skip` (the token
 // gate's, makeTokenGate) is not read: it gives no candidate and no note. `repos`: the list as the token gate read it this pass,
 // so a repository added in between is not read before the gate has asked about it; absent, repositories.json is read here.
@@ -140,6 +149,7 @@ function candidatesOf(github, repo, { permissions = new Map() } = {}) {
 function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false }) {
   const all = [];
   const notes = new Map();
+  const unread = new Map();
   for (const repo of repos) {
     if (skip.has(repo)) continue;
     let r;
@@ -150,9 +160,12 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
     }
     if (r.note) notes.set(repo, r.note);
-    else all.push(...r.items);
+    else {
+      all.push(...r.items);
+      if (r.unread.length) unread.set(repo, unreadLine(repo, r.unread));
+    }
   }
-  return { items: orderCandidates(all), notes, repos };
+  return { items: orderCandidates(all), notes, unread, repos };
 }
 
 // One pass's list -> { skip, list }: the token gate first (the repositories with no usable token, left out), then the
@@ -173,7 +186,7 @@ function listPass({ github, dir, tokenGate }) {
   try { list = listCandidates({ github, dir, permissions, skip, credential, ...(listed ? { repos: listed } : {}) }); } catch (err) {
     // with the list in hand nothing reads it again: the throw is a wait write that failed, which ends `engine run`
     if (listed) throw err;
-    list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
+    list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]), unread: new Map() };
   }
   return { skip, list };
 }
@@ -336,6 +349,7 @@ async function runLoop(args, deps, engine) {
     const waited = new Set();
     const stayUp = new Set(engine.STAY_UP);
     const noted = new Map(); // repository -> the last note printed for it
+    const unreadNoted = new Map(); // repository -> the last unread-grant line printed for it
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
@@ -453,6 +467,8 @@ async function runLoop(args, deps, engine) {
       const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
+      for (const repo of [...unreadNoted.keys()]) if (!list.unread.has(repo)) unreadNoted.delete(repo);
+      for (const [repo, line] of list.unread) if (unreadNoted.get(repo) !== line) { unreadNoted.set(repo, line); out(line); }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
 
       const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });

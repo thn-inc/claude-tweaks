@@ -118,6 +118,7 @@ function client({ rows = [], table = ADMINS, engine = () => false } = {}) {
   return {
     calls,
     isEngine: (actor) => engine(actor),
+    engineMatcher: () => (actor) => engine(actor),
     api(args, call) {
       calls.push(call);
       if (call === 'read the history of an issue') return ok(eventsJson(rows).join('\n'));
@@ -167,6 +168,7 @@ function graph(answer, table = ADMINS) {
   return {
     graphql, permissionReads,
     isEngine: () => false,
+    engineMatcher: () => () => false,
     api(args, call) {
       if (call === 'read the grant history') { graphql.push(args); return answer(args, graphql.length); }
       if (call === 'read a commenter\'s permission') {
@@ -293,4 +295,13 @@ test('noticeNotCounted: says nothing when nothing was left uncounted, or when th
   adminLabels.noticeNotCounted(say, 7, 'auto:build', { on: true, at: T(1), by: 'boss', notCounted: [], unreadable: null }, new Set());
   adminLabels.noticeNotCounted(say, 7, 'auto:build', { on: true, at: T(1), by: 'boss', notCounted: [notCounted('labeled', 'reader', 'User')], unreadable: null }, new Set());
   assert.deepStrictEqual(say.out, []);
+});
+
+test('grantVerdict: a state that was not read is unreadable, otherwise auto:build decides', () => {
+  const on = { on: true };
+  const off = { on: false };
+  assert.equal(adminLabels.grantVerdict(on, on), 'granted');
+  assert.equal(adminLabels.grantVerdict(on, off), 'granted');
+  assert.equal(adminLabels.grantVerdict(off, on), 'ungranted');
+  for (const [build, merge] of [[null, on], [on, null], [null, null], [undefined, on]]) assert.equal(adminLabels.grantVerdict(build, merge), 'unreadable');
 });

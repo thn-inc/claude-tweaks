@@ -18,7 +18,7 @@ const { collapse } = require('./files');
 const claim = require('./claim');
 const facts = require('./facts');
 const issues = require('./issues');
-const { grantStates } = require('./admin-labels');
+const { grantStates, grantVerdict } = require('./admin-labels');
 const pulls = require('./pulls');
 const { CLAIMS_BRANCH } = require('../issues/claims');
 const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
@@ -81,11 +81,9 @@ function grantRows({ github, slug, list, isHeld }) {
   for (const i of small) {
     const build = states.get(i.number).get(LABELS.AUTO_BUILD);
     const merge = states.get(i.number).get(LABELS.AUTO_MERGE);
-    if (!build || !merge) rows.set(i.number, 'unreadable');
-    else {
-      rows.set(i.number, build.on ? 'granted' : 'ungranted');
-      if (build.on) merges.set(i.number, merge);
-    }
+    const verdict = grantVerdict(build, merge);
+    rows.set(i.number, verdict);
+    if (verdict === 'granted') merges.set(i.number, merge);
   }
   return { rows, merges };
 }

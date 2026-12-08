@@ -602,7 +602,7 @@ test('every GraphQL query the engine sends is well formed: braces and parenthese
   const g = grantApi(() => answerOf({ issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }));
   issuesModule.listOpenIssues(g, SLUG);
   issuesModule.listOpenIssues(g, SLUG, { labels: ['ready', 'size:{x}'] });
-  adminLabels.grantStates({ github: { api: g.api, isEngine: () => false }, slug: SLUG, numbers: [3, 5], labels: ['auto:build', 'auto:merge'] });
+  adminLabels.grantStates({ github: { api: g.api, isEngine: () => false, engineMatcher: () => () => false }, slug: SLUG, numbers: [3, 5], labels: ['auto:build', 'auto:merge'] });
   const all = [...queriesIn(sent), ...queriesIn(g.calls)];
   assert.strictEqual(all.length, 4, all.join('\n'));
   for (const q of all) assert.ok(balanced(q), q);
