@@ -159,8 +159,8 @@ test('formatResult judges the finished-children figure and prints live only besi
 test('run keeps the maximum over samples of the descendants finished-children sums, wrapper excluded', async () => {
   const { EventEmitter } = require('node:events');
   const table = { 100: [9000, 9000], 101: [500, 500], 102: [250, 250], 103: [1500, 500] };
-  const samples = [[{ pid: 100, ppid: 1 }, { pid: 103, ppid: 100 }],
-    [{ pid: 100, ppid: 1 }, { pid: 101, ppid: 100 }, { pid: 102, ppid: 101 }]];
+  const samples = [[{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 103, ppid: 100, cpuMs: 100 }],
+    [{ pid: 100, ppid: 1, cpuMs: 9000 }, { pid: 101, ppid: 100, cpuMs: 200 }, { pid: 102, ppid: 101, cpuMs: 300 }]];
   let n = 0;
   const lines = [];
   await run([], {
@@ -170,5 +170,5 @@ test('run keeps the maximum over samples of the descendants finished-children su
     childTotals: (pids) => new Map(pids.map((p) => [p, { cpuMs: table[p][0], childCpuMs: table[p][1] }])),
     intervalMs: 40, out: (s) => lines.push(s), err: () => {},
   });
-  assert.ok(lines.join('').startsWith('sampled 2.0 core-s · operating system n/a'), lines.join(''));
+  assert.strictEqual(lines.join(''), 'sampled 2.0 core-s · operating system n/a · missed n/a · verdict: fail · live only 0.6 core-s (missed n/a)\n');
 });
