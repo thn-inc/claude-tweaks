@@ -616,7 +616,7 @@ const LAUNCHER_DOC_PATTERNS = [
   [/reads stdin to EOF, always exits 0, and prints only a fixed JSON literal/, 'no-node invariant'],
   [/`session-start` prints one `hookSpecificOutput\.additionalContext`/, 'warn event'],
   [/A hit that cannot run `hooks\.js`/, 'unrunnable hit'],
-  [/Every other event prints nothing/, 'silent events'],
+  [/`session-end`, `pre-compact`, `post-tool-use`, `post-tool-use-failure`, `permission-denied` and `subagent-stop` print nothing/, 'silent events'],
   [/Git Bash is needed only for the three session events/, 'Windows session-only'],
   [/"`sh -c` on macOS and Linux, Git Bash on Windows, or PowerShell when Git Bash isn't installed"/, 'Windows shells'],
   [/code\.claude\.com\/docs\/en\/hooks\.md, "Exec form and shell form"/, 'Windows source'],
