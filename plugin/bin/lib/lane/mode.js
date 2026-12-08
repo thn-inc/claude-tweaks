@@ -52,13 +52,20 @@ function writeMode(home, mode, now, { machine, previous }) {
   return { record, logged };
 }
 
+// The environment and platform causes that force the lane off, in precedence order; null when none applies.
+function envOffCause({ env, platform, replSession = false }) {
+  if (env.CI) return 'ci';
+  if (env.CLAUDE_CODE_REMOTE) return 'cloud';
+  if (platform === 'win32') return 'windows';
+  if (!LINUX_SWITCH_ALLOWED && platform === 'linux') return 'linux';
+  if (REPL_MODE_OFF && replSession) return 'repl';
+  return null;
+}
+
 function effectiveMode({ home, env, platform, replSession = false }) {
   const off = (offBecause) => ({ mode: 'off', offBecause });
-  if (env.CI) return off('ci');
-  if (env.CLAUDE_CODE_REMOTE) return off('cloud');
-  if (platform === 'win32') return off('windows');
-  if (!LINUX_SWITCH_ALLOWED && platform === 'linux') return off('linux');
-  if (REPL_MODE_OFF && replSession) return off('repl');
+  const cause = envOffCause({ env, platform, replSession });
+  if (cause) return off(cause);
   let stored;
   try {
     stored = readMode(home);
@@ -104,4 +111,4 @@ function holdingPreview({ home, readLimit }) {
   return { noLimit: sorted(noLimit), notChecked: sorted(notChecked) };
 }
 
-module.exports = { MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, holdingPreview };
+module.exports = { MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, envOffCause, holdingPreview };

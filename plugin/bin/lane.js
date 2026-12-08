@@ -15,7 +15,7 @@ const { execFileSync } = require('child_process');
 const { laneHome, machine } = require('./lib/lane/paths');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
-  LINUX_SWITCH_ALLOWED, ModeUnreadableError, readMode, writeMode, holdingPreview, effectiveMode,
+  LINUX_SWITCH_ALLOWED, ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause,
 } = require('./lib/lane/mode');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
@@ -153,14 +153,9 @@ function status(deps) {
     }
     return unavailable(deps, err);
   }
-  const eff = stored.mode !== 'off' ? effectiveMode({ home: homeOf(deps), env: deps.env, platform: deps.platform }) : null;
-  if (eff && eff.offBecause === 'unreadable') { // the file went unreadable between the two reads
-    deps.stderr('ct-lane: the mode file is unreadable. The lane behaves as off. To reset it: ct-lane mode off\n');
-    return 1;
-  }
   deps.stdout(`${modeLine(stored)}\n`);
-  const why = eff && OFF_WHY[eff.offBecause];
-  if (eff && eff.mode === 'off' && why) deps.stdout(`Here the lane behaves as off: ${why}.\n`);
+  const why = stored.mode !== 'off' && OFF_WHY[envOffCause({ env: deps.env, platform: deps.platform })];
+  if (why) deps.stdout(`Here the lane behaves as off: ${why}.\n`);
   return 0;
 }
 

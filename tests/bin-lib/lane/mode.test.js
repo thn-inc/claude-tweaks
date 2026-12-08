@@ -8,7 +8,7 @@ const { lstatType } = require('../../../plugin/bin/lib/path-guard');
 const { readLines } = require('../../../plugin/bin/lib/lane/log');
 const { modeFile, weightsDir } = require('../../../plugin/bin/lib/lane/paths');
 const {
-  MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, holdingPreview,
+  MODES, LINUX_SWITCH_ALLOWED, REPL_MODE_OFF, ModeUnreadableError, readMode, writeMode, effectiveMode, envOffCause, holdingPreview,
 } = require('../../../plugin/bin/lib/lane/mode');
 
 function paths() {
@@ -189,4 +189,11 @@ test('holdingPreview with no weights folder is empty and creates nothing', () =>
   const { home } = paths();
   assert.deepStrictEqual(holdingPreview({ home, readLimit: () => false }), { noLimit: [], notChecked: [] });
   assert.strictEqual(lstatType(home).type, 'missing');
+});
+
+test('envOffCause: precedence order, null when nothing forces off', () => {
+  assert.strictEqual(envOffCause({ env: { CI: '1' }, platform: 'win32' }), 'ci');
+  assert.strictEqual(envOffCause({ env: { CLAUDE_CODE_REMOTE: '1' }, platform: 'win32' }), 'cloud');
+  assert.strictEqual(envOffCause({ env: { CI: '' }, platform: 'win32' }), 'windows');
+  assert.strictEqual(envOffCause({ env: {}, platform: 'darwin' }), null);
 });
