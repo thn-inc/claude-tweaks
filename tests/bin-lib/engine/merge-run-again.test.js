@@ -194,6 +194,29 @@ test('AC15.1 AC15.2 AC15.3: a kill after the close and before the reply: no seco
   assert.deepStrictEqual([opens(w).length, w.cp().pr], [2, NEW_PR]);
 });
 
+test('AC15.4: main moved and a kill right after the close, before the push: the next pass merges again, one close, one reply, one new pull request', async (t) => {
+  const w = await heldNoRun(t);
+  const before = w.cp();
+  trunkCommit(w);
+  comment(w, '/answer run-again');
+  let dead = false;
+  const api = (args, call) => {
+    const res = w.github.api(args, call);
+    if (!dead && args.includes('PATCH') && args.some((a) => /\/pulls\/50$/.test(a))) { dead = true; throw new Error('killed here'); }
+    return res;
+  };
+  await go(w, { ctx: { github: { ...w.github, api } } });
+  assert.ok(dead, 'killed after the close');
+  assert.deepStrictEqual([w.pulls.get(PR).state, replies(w).length, Boolean(w.cp().held), w.remoteBranch(before.branch)], ['closed', 0, true, before.commit], 'closed, nothing pushed');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  assert.strictEqual(pullCloses(w, PR), 1, 'no second close call');
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer run-again.']);
+  assert.deepStrictEqual(decisions(w), [['run-again', 'maintainer']]);
+  assert.notStrictEqual(w.cp().commit, before.commit, 'main brought in');
+  assert.deepStrictEqual([opens(w).length, w.cp().pr], [2, NEW_PR]);
+});
+
 test('AC16.1: no run for the new pull request in ten minutes holds no-ci-run again, offering run-again', async (t) => {
   const w = await heldRed(t);
   comment(w, '/answer run-again');
