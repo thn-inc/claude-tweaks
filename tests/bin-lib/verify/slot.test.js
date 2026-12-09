@@ -312,3 +312,66 @@ test('#5761 AC12.1: a quick-lane wait prints "verify.js [quick lane]: waiting fo
   h.release();
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('AC2.1: limitSet false and a holding lane take no slot, write no wait line and set HELD and CT_TEST_WORKERS = workerCap(cores, 1) (#6860)', () => {
+  const dir = path.join(tmpSlotDir(), 'never-created');
+  const { h, proc, env } = hold(dir, { slots: 3, limitSet: false, laneHolds: () => true, env: { CT_TEST_SUITE_SLOT_DIR: dir } });
+  assert.strictEqual(h.laneHeld, true);
+  assert.strictEqual(h.lane, null);
+  assert.strictEqual(h.waitedMs, 0);
+  assert.strictEqual(env.CT_TEST_SUITE_SLOT_HELD, '1');
+  assert.strictEqual(env.CT_TEST_WORKERS, String(workerCap(16, 1)));
+  assert.strictEqual(fs.existsSync(dir), false, 'no lock dir, no waits/');
+  assert.strictEqual(proc.listenerCount('exit'), 0);
+  h.release();
+  h.release();
+  assert.ok(!('CT_TEST_SUITE_SLOT_HELD' in env));
+  assert.ok(!('CT_TEST_WORKERS' in env));
+});
+
+test('a caller-set CT_TEST_WORKERS wins under a lane-held hold and is kept on release (#6860)', () => {
+  const dir = path.join(tmpSlotDir(), 'never-created');
+  const { h, env } = hold(dir, {
+    limitSet: false, laneHolds: () => true, env: { CT_TEST_SUITE_SLOT_DIR: dir, CT_TEST_WORKERS: '3' },
+  });
+  assert.strictEqual(env.CT_TEST_WORKERS, '3');
+  h.release();
+  assert.strictEqual(env.CT_TEST_WORKERS, '3');
+  assert.ok(!('CT_TEST_SUITE_SLOT_HELD' in env));
+});
+
+test('AC4.6: limitSet true never asks the lane and takes the slot as today (#6860)', () => {
+  const dir = tmpSlotDir();
+  let calls = 0;
+  const { h } = hold(dir, { limitSet: true, laneHolds: () => { calls += 1; return true; } });
+  assert.strictEqual(calls, 0);
+  assert.strictEqual(h.index, 0);
+  assert.ok(!h.laneHeld);
+  h.release();
+});
+
+test('AC16.1: CT_TEST_SUITE_SLOT_HELD=1 returns null before asking the lane (#6860)', () => {
+  const dir = path.join(tmpSlotDir(), 'never-created');
+  let calls = 0;
+  const { h } = hold(dir, {
+    limitSet: false, laneHolds: () => { calls += 1; return true; }, env: { CT_TEST_SUITE_SLOT_DIR: dir, CT_TEST_SUITE_SLOT_HELD: '1' },
+  });
+  assert.strictEqual(h, null);
+  assert.strictEqual(calls, 0);
+});
+
+test('a laneHolds that throws takes the slot as today (#6860)', () => {
+  const dir = tmpSlotDir();
+  const { h } = hold(dir, { limitSet: false, laneHolds: () => { throw new Error('lane read failed'); } });
+  assert.strictEqual(h.index, 0);
+  assert.ok(!h.laneHeld);
+  h.release();
+});
+
+test('a lane that does not hold (laneHolds false) takes the slot as today (#6860)', () => {
+  const dir = tmpSlotDir();
+  const { h } = hold(dir, { limitSet: false, laneHolds: () => false });
+  assert.strictEqual(h.index, 0);
+  assert.ok(!h.laneHeld);
+  h.release();
+});

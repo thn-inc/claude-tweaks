@@ -78,15 +78,48 @@ function workerCap(cores, slots) {
 // Otherwise adjudicate()'s own handler, registered later, removes its scratch worktree and exits,
 // and the 'exit' hook releases the slot after that removal (#5150). The acquire wait is
 // synchronous: no check runs while a run waits. A lock dir it cannot use throws
-// SlotUnavailableError. `cores` defaults to the core count, read only once a slot is held, from
+// SlotUnavailableError. When `limitSet` is false and the injected `laneHolds()` answers true (a throw
+// reads as false; this module never requires test-runs/lane.js, which would cycle through lane/weight.js,
+// #6860) the machine's lane holds the call: no slot is taken, no wait line is written, no handler is
+// registered, and the hold is `{ laneHeld: true, lane: null, waitedMs: 0, release }` — callers read it
+// as no slot. `cores` defaults to the core count, read only once a slot is held, from
 // `osImpl.availableParallelism()`, or `osImpl.cpus().length` on a Node without it (before 18.14).
+function laneAnswers(laneHolds) {
+  try {
+    return laneHolds() === true;
+  } catch {
+    return false;
+  }
+}
+
+// The lane-held hold: the same env the slot hold sets (HELD, and a one-slot worker cap unless the caller set one).
+function laneHeldHold(env, cpuCount) {
+  const prior = { CT_TEST_SUITE_SLOT_HELD: env.CT_TEST_SUITE_SLOT_HELD, CT_TEST_WORKERS: env.CT_TEST_WORKERS };
+  env.CT_TEST_SUITE_SLOT_HELD = '1';
+  if (env.CT_TEST_WORKERS === undefined) env.CT_TEST_WORKERS = String(workerCap(cpuCount, 1));
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  };
+  return {
+    laneHeld: true, lane: null, waitedMs: 0, release,
+  };
+}
+
 function holdSlot({
   lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
   cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,
   sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   log = (l) => process.stderr.write(`${l}\n`), proc = process, maxWaitMs = null, tool = 'verify.js',
+  laneHolds = () => false, limitSet = true,
 }) {
   if (env.CT_TEST_SUITE_SLOT_HELD === '1' || lane === null) return null;
+  if (!limitSet && laneAnswers(laneHolds)) return laneHeldHold(env, cores ?? coreCount(osImpl));
   const base = defaultSlotBase(env, tmpdir);
   const startedMs = now();
   const waitLog = {
