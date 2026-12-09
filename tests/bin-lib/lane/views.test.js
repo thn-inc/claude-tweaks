@@ -178,3 +178,112 @@ test('lists: running ties by start time, commands joined by +', () => {
   assert.ok(rows[0].includes('early') && rows[0].includes('a \u00b7 x + b \u00b7 y'));
   assert.ok(rows[1].includes('late'));
 });
+
+// --- weightsTable ---
+const T0 = '2026-12-09T10:00:00Z';
+const wrow = (over) => ({ state: 'heavy', source: 'learned', nominatedAt: T0, judgedAt: T0, reason: null, weight: 1, usualRunMs: 8000, costMedianMs: 11000, startsDocker: false, takesLaneItself: false, runs: [], ...over });
+const cpu = (n, x) => Array.from({ length: n }, () => ({ at: T0, wallMs: 1000, cpuMs: x }));
+const W_OPTS = { machine: 'thomas-mbp', cores: 12, repository: 'dispatch', now: Date.parse('2026-12-10T00:00:00Z') };
+const item = (name, over, runCount = 0) => ({ name, row: wrow(over), runCount });
+const heavyItems = (n) => Array.from({ length: n }, (_, i) => item('h' + String(i).padStart(2, '0'), { runs: cpu(1, 100000 - i) }));
+const fixtureRows = () => [
+  item('. \u00b7 pnpm --filter web exec tsc --noEmit', { weight: 1, usualRunMs: 8000, costMedianMs: 11000, runs: cpu(1, 400) }, 301),
+  item('apps/web \u00b7 pnpm vitest run', { weight: 4, usualRunMs: 41000, costMedianMs: 96000, runs: cpu(1, 300) }, 988),
+  item('. \u00b7 pnpm --filter hub exec tsc --noEmit', { weight: 1, usualRunMs: 22000, costMedianMs: 27000, runs: cpu(1, 200) }, 111),
+  item('apps/web \u00b7 pnpm vitest run <files>', { weight: 1, usualRunMs: 9000, costMedianMs: 9000, runs: cpu(1, 100) }, 2310),
+  item('m1', { state: 'measuring', runs: cpu(1, 10) }),
+  ...['n1', 'n2', 'n3', 'n4'].map((n) => item(n, { state: 'not-heavy', reason: 'under-cost' })),
+];
+const lastCol = (out, name) => out.split('\n').find((l) => l.startsWith(name + ' ') || l.startsWith(name + '  ')).split(/ {2,}/).pop();
+
+test('AC6.1 AC6.2 AC6.3: header, column line and heavy rows', () => {
+  const out = V.weightsTable(fixtureRows(), W_OPTS);
+  assert.equal(out, [
+    'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 4 heavy commands (--all shows 5 more: 1 being measured, 4 not heavy)',
+    'command                                  weight  usual run  cost per run   runs  how it got here',
+    '. \u00b7 pnpm --filter web exec tsc --noEmit       1        8 s     11 core-s    301  learned',
+    'apps/web \u00b7 pnpm vitest run                    4       41 s     96 core-s    988  learned',
+    '. \u00b7 pnpm --filter hub exec tsc --noEmit       1       22 s     27 core-s    111  learned',
+    'apps/web \u00b7 pnpm vitest run <files>            1        9 s      9 core-s  2,310  learned',
+  ].join('\n'));
+});
+
+test('AC6.4 AC17.2: 25 heavy rows cut to 20', () => {
+  const rows = [...heavyItems(25), item('m1', { state: 'measuring' }), ...['n1', 'n2', 'n3', 'n4'].map((n) => item(n, { state: 'not-heavy', reason: 'idles' }))];
+  const lines = V.weightsTable(rows, W_OPTS).split('\n');
+  assert.equal(lines[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 25 heavy commands (--all shows 10 more: 5 heavy, 1 being measured, 4 not heavy)');
+  assert.equal(lines.length, 1 + 1 + 20);
+});
+
+test('AC17.1: --all lifts the cut', () => {
+  const rows = [...heavyItems(25), item('m1', { state: 'measuring' }), ...['n1', 'n2', 'n3', 'n4'].map((n) => item(n, { state: 'not-heavy', reason: 'idles' }))];
+  const lines = V.weightsTable(rows, { ...W_OPTS, all: true }).split('\n');
+  assert.equal(lines[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 25 heavy commands, 1 being measured, 4 not heavy');
+  assert.equal(lines.length, 2 + 30);
+});
+
+test('AC17.3 AC17.4 AC17.5: only heavy rows; empty table', () => {
+  const h = 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 3 heavy commands';
+  assert.equal(V.weightsTable(heavyItems(3), W_OPTS).split('\n')[0], h);
+  assert.equal(V.weightsTable(heavyItems(3), { ...W_OPTS, all: true }).split('\n')[0], h);
+  assert.equal(V.weightsTable([], W_OPTS), 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 0 heavy commands');
+  assert.equal(V.weightsTable([heavyItems(1)[0]], W_OPTS).split('\n')[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 1 heavy command');
+});
+
+test('AC7.1 AC7.2 AC7.3 AC7.4 AC7.5: reason forms', () => withTZ('UTC', () => {
+  const out = V.weightsTable([
+    item('a-meas', { state: 'measuring', runs: cpu(1, 10) }),
+    item('b-under', { state: 'not-heavy', reason: 'under-cost', judgedAt: '2026-12-10T12:00:00Z' }),
+    item('c-idle', { state: 'not-heavy', reason: 'idles' }),
+    item('d-dock', { state: 'not-heavy', reason: 'under-cost', startsDocker: true }),
+    item('e-heavy', { startsDocker: true }),
+  ], { ...W_OPTS, all: true });
+  assert.equal(lastCol(out, 'a-meas'), 'being measured: 1 of 3 runs, outside the lane');
+  assert.equal(lastCol(out, 'b-under'), 'not heavy: under 5 core-s; looked at again from 12-17');
+  assert.equal(lastCol(out, 'c-idle'), 'not heavy: it idles (under half a core on a machine with room)');
+  assert.equal(lastCol(out, 'd-dock'), 'not heavy as measured, but it starts Docker: its work runs where the lane cannot measure it');
+  assert.equal(lastCol(out, 'e-heavy'), 'learned; it starts Docker: its work runs where the lane cannot measure it');
+}));
+
+test('AC18.1 AC18.2 AC18.3: more row forms', () => {
+  const out = V.weightsTable([
+    item('a-meas', { state: 'measuring', startsDocker: true, runs: cpu(1, 10) }),
+    item('b-unk', { state: 'unknown', reason: 'idles' }),
+    item('c-decl', { source: 'declared' }),
+    item('d-gate', { source: 'gate', startsDocker: true }),
+  ], { ...W_OPTS, all: true });
+  assert.equal(lastCol(out, 'a-meas'), 'being measured: 1 of 3 runs, outside the lane; it starts Docker: its work runs where the lane cannot measure it');
+  assert.equal(lastCol(out, 'b-unk'), 'not heavy: it idles (under half a core on a machine with room)');
+  assert.equal(lastCol(out, 'c-decl'), 'declared test command');
+  assert.equal(lastCol(out, 'd-gate'), 'gate; it starts Docker: its work runs where the lane cannot measure it');
+  assert.ok(out.split('\n')[0].endsWith('2 heavy commands, 1 being measured, 1 not heavy'));
+});
+
+test('AC18.4 AC18.5: looked-at-again date is local', () => {
+  const rows = [item('x', { state: 'not-heavy', reason: 'under-cost', judgedAt: '2026-12-10T23:30:00Z' })];
+  const o = { ...W_OPTS, all: true };
+  assert.ok(withTZ('UTC', () => V.weightsTable(rows, o)).endsWith('looked at again from 12-17'));
+  assert.ok(withTZ('Asia/Tokyo', () => V.weightsTable(rows, o)).endsWith('looked at again from 12-18'));
+});
+
+test('AC20.1 AC20.2: the runs column is the larger count', () => {
+  const out = V.weightsTable([item('big', { runs: cpu(20, 10) }, 2310), item('decl', { source: 'declared', runs: cpu(3, 10) }, 0)], W_OPTS);
+  assert.match(out, /big .* 2,310  learned/);
+  assert.match(out, /decl .* 3  declared test command/);
+});
+
+test('weights: groups and order', () => {
+  const rows = [
+    item('z-not', { state: 'not-heavy', reason: 'idles' }), item('a-not', { state: 'unknown', reason: 'idles' }),
+    item('m-b', { state: 'measuring' }), item('m-a', { state: 'measuring' }),
+    item('h-low', { runs: cpu(2, 10) }), item('h-b', { runs: cpu(1, 500) }), item('h-a', { runs: cpu(1, 500) }), item('h-top', { runs: [{ at: T0, wallMs: 1, cpuMs: 900 }, { at: T0, wallMs: 1 }] }),
+  ];
+  const names = V.weightsTable(rows, { ...W_OPTS, all: true }).split('\n').slice(2).map((l) => l.split(' ')[0]);
+  assert.deepEqual(names, ['h-top', 'h-a', 'h-b', 'h-low', 'm-a', 'm-b', 'a-not', 'z-not']);
+});
+
+test('weights: missing figures print a dash', () => {
+  const out = V.weightsTable([item('r', { weight: null, usualRunMs: null, costMedianMs: undefined })], W_OPTS);
+  assert.ok(!out.includes('NaN'));
+  assert.equal(out.split('\n')[2].split(/ {2,}/).join('|'), 'r|\u2014|\u2014|\u2014|0|learned');
+});

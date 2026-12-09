@@ -1,6 +1,8 @@
 'use strict';
 // Pure rendering helpers for ct-lane's read-only views: formatting, today's figures, the off and unavailable lines.
 
+const { HEAVY_COST_MS, JUDGE_AFTER, NOT_HEAVY_DAYS } = require('./table');
+
 const OFF_REASONS = {
   ci: ' (CI is set)',
   cloud: ' (in a cloud sandbox)',
@@ -162,4 +164,62 @@ function allLists(view) {
   ].join('\n');
 }
 
-module.exports = { summaryLine, allLists, formatDuration, formatCount, formatDemand, plural, layout, todayFigures, todayDays, offLine, unavailableLine };
+const DOCKER_NOTE = 'it starts Docker: its work runs where the lane cannot measure it';
+const COLUMNS = ['command', 'weight', 'usual run', 'cost per run', 'runs', 'how it got here'];
+const HEAVY_CUT = 20;
+
+const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const numbered = (row) => (row.runs || []).filter((r) => Number.isFinite(r.cpuMs));
+
+function lookedAgain(judgedAt) {
+  const at = Date.parse(judgedAt);
+  if (!Number.isFinite(at)) return '';
+  const d = new Date(at + NOT_HEAVY_DAYS * 86400000);
+  return '; looked at again from ' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function howItGotHere(row) {
+  const docker = row.startsDocker ? '; ' + DOCKER_NOTE : '';
+  if (row.state === 'heavy') {
+    const source = row.source === 'declared' ? 'declared test command' : row.source === 'gate' ? 'gate' : 'learned';
+    return source + docker;
+  }
+  if (row.state === 'measuring') return 'being measured: ' + numbered(row).length + ' of ' + JUDGE_AFTER + ' runs, outside the lane' + docker;
+  if (row.startsDocker) return 'not heavy as measured, but ' + DOCKER_NOTE;
+  if (row.reason === 'idles') return 'not heavy: it idles (under half a core on a machine with room)';
+  if (row.reason === 'under-cost') return 'not heavy: under ' + (HEAVY_COST_MS / 1000) + ' core-s' + lookedAgain(row.judgedAt);
+  return 'not heavy';
+}
+
+function weightsTable(rows, { machine, cores, repository, all = false } = {}) {
+  const heavy = rows.filter((r) => r.row.state === 'heavy')
+    .map((r) => ({ ...r, cost: numbered(r.row).reduce((s, x) => s + x.cpuMs, 0) }))
+    .sort((a, b) => b.cost - a.cost || byName(a, b));
+  const measuring = rows.filter((r) => r.row.state === 'measuring').sort(byName);
+  const rest = rows.filter((r) => r.row.state !== 'heavy' && r.row.state !== 'measuring').sort(byName);
+  const shown = all ? heavy : heavy.slice(0, HEAVY_CUT);
+  const cut = heavy.length - shown.length;
+  const others = [];
+  if (measuring.length) others.push(formatCount(measuring.length) + ' being measured');
+  if (rest.length) others.push(formatCount(rest.length) + ' not heavy');
+  let header = machine + ' (' + cores + ' cores) \u00b7 ' + repository + ' \u00b7 ' + formatCount(heavy.length) + (heavy.length === 1 ? ' heavy command' : ' heavy commands');
+  if (all) {
+    if (others.length) header += ', ' + others.join(', ');
+  } else {
+    const more = [...(cut ? [formatCount(cut) + ' heavy'] : []), ...others];
+    if (more.length) header += ' (--all shows ' + formatCount(cut + measuring.length + rest.length) + ' more: ' + more.join(', ') + ')';
+  }
+  if (!rows.length) return header;
+  const body = [...shown, ...(all ? [...measuring, ...rest] : [])].map(({ name, row, runCount }) => [
+    name,
+    Number.isFinite(row.weight) ? String(row.weight) : '\u2014',
+    formatDuration(row.usualRunMs),
+    Number.isFinite(row.costMedianMs) ? formatCount(row.costMedianMs / 1000) + ' core-s' : '\u2014',
+    formatCount(Math.max(runCount || 0, (row.runs || []).length)),
+    howItGotHere(row),
+  ]);
+  if (!body.length) return header;
+  return [header, ...layout([COLUMNS, ...body], { right: new Set([1, 2, 3, 4]) })].join('\n');
+}
+
+module.exports = { weightsTable, summaryLine, allLists, formatDuration, formatCount, formatDemand, plural, layout, todayFigures, todayDays, offLine, unavailableLine };
