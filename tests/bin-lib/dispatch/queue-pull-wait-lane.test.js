@@ -329,6 +329,7 @@ test('AC6.3: readState throwing or returning nothing — exit 0, empty stdout, p
     });
     assert.equal(r.code, 0);
     assert.equal(r.stdout, '');
+    assert.equal(r.stderr, '');
     assert.equal(fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8'), plain);
   }
 }));
@@ -358,6 +359,7 @@ function laneFixture(mode, { ci = false, waitSeconds = 180 } = {}) {
   const cwd = gitRepo();
   const sessionId = `qp-wait-lane-real-${process.pid}-${cliSession += 1}`;
   const paths = sessionPaths(sessionId);
+  try {
   fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
   const now = Date.now();
   withLaneLock(p.home, () => writeMode(p.home, mode, now, { machine: 'mac', previous: 'off' }));
@@ -380,8 +382,10 @@ function laneFixture(mode, { ci = false, waitSeconds = 180 } = {}) {
   const result = spawnSync(process.execPath, [CLI_PATH, '--rank', '--wait-lane', String(waitSeconds)], {
     cwd, env, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true,
   });
-  dropSession(sessionId);
   return { result, elapsed: Date.now() - started, home: p.home };
+  } finally {
+    dropSession(sessionId);
+  }
 }
 function claimHeldLines(home) {
   const dir = path.join(home, 'log');
@@ -426,14 +430,16 @@ test('Global constraint: --help and a plain --rank never load plugin/bin/lib/lan
       const path = require('path');
       const cli = require(${JSON.stringify(CLI_PATH)});
       const env = { CLAUDE_CODE_SESSION_ID: ${JSON.stringify(sessionId)} };
-      cli.run(['--help'], { stdout() {} });
-      cli.run(['--rank'], { stdout() {}, stderr() {}, env });
+      const codes = [cli.run(['--help'], { stdout() {} }), cli.run(['--rank'], { stdout() {}, stderr() {}, env })];
       ${extra}
-      console.log(Object.keys(require.cache).filter((k) => k.includes(path.join('lib', 'lane') + path.sep)).length);`;
+      const lane = Object.keys(require.cache).filter((k) => k.includes(path.join('lib', 'lane') + path.sep)).length;
+      console.log(JSON.stringify({ codes, lane }));`;
     const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 20000, windowsHide: true });
     assert.equal(r.status, 0, r.stderr);
-    return Number(r.stdout.trim());
+    const seen = JSON.parse(r.stdout.trim());
+    assert.ok(seen.codes.length >= 2 && seen.codes.every((c) => c === 0), `exit codes ${JSON.stringify(seen.codes)}`);
+    return seen.lane;
   };
   assert.equal(count(''), 0);
-  assert.ok(count("cli.run(['--rank', '--wait-lane', '1'], { stdout() {}, stderr() {}, env, sleep() {}, now: () => 0, readState: () => ({ hold: false }) });") > 0);
+  assert.ok(count("codes.push(cli.run(['--rank', '--wait-lane', '1'], { stdout() {}, stderr() {}, env, sleep() {}, now: () => 0, readState: () => ({ hold: false }) }));") > 0);
 }));

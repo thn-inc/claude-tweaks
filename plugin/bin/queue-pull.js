@@ -99,8 +99,8 @@ const USAGE = `usage:
 (the input-path flags, valid only with it, default to the session-scoped paths, except
 --foreign-states, which has no default: pass it whenever the agent wrote one). --rank picks the
 next group and writes dispatch-next-pick.json (stdout stays empty). --wait-lane waits up to <seconds>
-while the machine lane holds this repository's claims, then ranks; it prints one pick: line when it waited. Omit --priority when no
-filter is set: an empty value exits 1. A value flag may be given only once.
+while the machine lane holds this repository's claims, then ranks; it prints one pick: line when it
+waited. Omit --priority when no filter is set: an empty value exits 1. A value flag may be given only once.
 The --in-flight-claims file must cover the claim of every record in the --in-flight-raw file:
 the pull prints no claim-targets list (mcp-transport.md Step 2's Claim reads), and a
 number left out reads as a failed claim read (an AUTO line; that record counts as not in flight).
