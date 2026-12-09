@@ -179,7 +179,7 @@ function waitForRoom({ entry, deps }) {
   }
 }
 
-// The running entry whose recorded shell is pid itself or one of its ancestors, or null. Takes no lock.
+// The running entry whose recorded shell is in the chain of pid then its ancestors (pid itself included), or null. Takes no lock.
 function findHoldingEntry({ pid, deps }) {
   const { reapGone } = require('./state');
   const d = laneDeps(deps);

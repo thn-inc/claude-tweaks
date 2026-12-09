@@ -145,7 +145,6 @@ test('laneDeps fills only absent keys', () => {
   assert.equal(Q.laneDeps({ platform: 'x' }).platform, 'x');
 });
 
-
 // ---- waitForRoom and findHoldingEntry (Task 4) ----
 const os = require('os');
 const { spawn } = require('child_process');
@@ -378,7 +377,7 @@ test('a vanished own entry returns unavailable', () => {
   const r = Q.waitForRoom({ entry: me, deps: f.deps });
   assert.equal(r.startedWithoutRoom, false);
   assert.equal(r.entryId, null);
-  assert.equal(typeof r.unavailable, 'string');
+  assert.equal(r.unavailable, 'ERROR: the lane entry ' + me.id + ' vanished while waiting');
 });
 
 test('AC22.1: waitForRoom writes nothing to stdout or stderr', () => {
@@ -413,6 +412,7 @@ test('AC8.1 AC8.2 AC8.3: findHoldingEntry returns the running entry whose shell 
   const holding = put(f, { state: 'running', shellPid: 400, startedAt: new Date(T0).toISOString() });
   assert.equal(Q.findHoldingEntry({ pid: 500, deps: f.deps }).id, holding.id);
   assert.equal(Q.findHoldingEntry({ pid: 999, deps: f.deps }), null);
+  assert.equal(Q.findHoldingEntry({ pid: 400, deps: f.deps }).id, holding.id, 'the asking pid itself is in the chain');
   const g = lane();
   g.deps.listProcesses = () => [{ pid: 500, ppid: 400 }, { pid: 400, ppid: 1 }];
   put(g, { state: 'running', shellPid: null, startedAt: new Date(T0).toISOString() });
