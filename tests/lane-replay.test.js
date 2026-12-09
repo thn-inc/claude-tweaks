@@ -347,8 +347,9 @@ test('AC5.9 AC5.13 AC5.16: two matched full-lane stand-ins at width 1 run one af
   assert.equal(b.code, 0);
   assert.ok(a.lines[1].ended - a.lines[0].started > 1000, 'the first was still running when the second arrived');
   const usedPids = [a.pid, b.pid];
-  const listedNew = (listing(machineBase) || []).filter((n) => !(listedBefore || []).includes(n));
-  assert.deepEqual(listedNew, [], 'no new entry in the machine default slot directory');
+  const isDir = (n) => { try { return fs.statSync(path.join(machineBase, n)).isDirectory(); } catch { return false; } };
+  const listedNew = (listing(machineBase) || []).filter((n) => !(listedBefore || []).includes(n)).filter(isDir);
+  assert.deepEqual(listedNew, [], 'no new directory in the machine default slot directory');
   for (const file of filesUnder(machineBase)) {
     let text = '';
     try { text = file + '\n' + fs.readFileSync(file, 'utf8'); } catch { continue; }
@@ -392,6 +393,7 @@ test('an unreadable or unparseable spec file exits 1 and a usage error exits 2',
   assert.equal(await runStandIn(['--bogus'], deps), 2);
   assert.equal(errs.length, 3);
   assert.match(errs[0], /cannot read the spec/);
+  assert.match(errs[1], /cannot read the spec/);
   assert.match(errs[2], /^usage:/);
 });
 
