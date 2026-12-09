@@ -253,3 +253,152 @@ test('defaultRoots: CLAUDE_CONFIG_DIR wins over ~/.claude, and every account get
   assert.deepEqual(defaultRoots({ env: {}, home, readdir: fs.readdirSync }), [path.join(home, '.claude', 'projects'), path.join(home, '.claude-accounts', 'acc1', 'projects')]);
   assert.equal(defaultRoots({ env: { CLAUDE_CONFIG_DIR: '/c' }, home, readdir: fs.readdirSync })[0], path.join('/c', 'projects'));
 });
+
+// --- joining calls to the lane and placing each long call ---
+const { execFileSync } = require('child_process');
+const L = require('../tools/lane-readout');
+const DAY = 86400000;
+function repo() {
+  const dir = fs.realpathSync(scratchDir('ct-lane-readout-'));
+  execFileSync('git', ['init', '-q', dir], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  return { dir, key: L.callContext({ cwd: dir, command: 'true' }).repo.key, worktree: path.basename(dir) };
+}
+let seq = 0;
+const mkCall = (r, extra = {}) => ({ id: 'c' + seq++, sessionId: 'S', cwd: r.dir, command: 'npm test', startMs: T0, endMs: T0 + 60000, durMs: 60000, day: '2026-12-10', ...extra });
+const sessionsOf = (o = { S: '6.2.0' }) => new Map(Object.entries(o).map(([id, v]) => [id, { name: 'n-' + id, version: v }]));
+const laneOf = (calls, lines, { sessions = sessionsOf(), rows = {} } = {}) => {
+  const matches = L.matchRuns(calls, lines);
+  return { matches, sessions, minVersion: L.lowestRunVersion(calls, matches, sessions), rowsFor: () => rows };
+};
+const lineFor = (r, extra = {}) => runLine({ askedAt: iso(T0), repositoryKey: r.key, worktree: r.worktree, commands: ['npm test'], ...extra });
+const judged = (state, ms) => ({ state, judgedAt: iso(ms) });
+
+test('AC3.1: a 29.9 s call adds nothing to long-call time and a 30 s call adds its whole duration', () => {
+  const r = repo();
+  const d = L.coverageDay([mkCall(r, { durMs: 29900 }), mkCall(r, { durMs: 30000 })], laneOf([], []));
+  assert.equal(d.longMs, 30000);
+  assert.equal(d.seenMs + d.olderMs + d.measuringMs, d.longMs);
+});
+
+test('AC4.1, AC4.5: (a) a matched run line without the measuring mark places the call as seen', () => {
+  const r = repo();
+  const c = mkCall(r);
+  assert.equal(L.place(c, laneOf([c], [lineFor(r)])), 'seen');
+});
+
+test('AC4.2, AC4.6: (b) a matched run line with "measuring": true places it under commands still being measured', () => {
+  const r = repo();
+  const c = mkCall(r);
+  assert.equal(L.place(c, laneOf([c], [lineFor(r, { measuring: true })])), 'measuring');
+});
+
+test('AC4.3, AC4.4, AC4.7: (c) a session on a version lower than the lowest version among sessions with a lane run line, or with no readable version, places it under sessions started before the build', () => {
+  const r = repo();
+  const owner = mkCall(r, { sessionId: 'A' });
+  const low = mkCall(r, { sessionId: 'B', startMs: T0 + 60000 });
+  const none = mkCall(r, { sessionId: 'C', startMs: T0 + 60000 });
+  const same = mkCall(r, { sessionId: 'D', startMs: T0 + 60000 });
+  const lane = laneOf([owner, low, none, same], [lineFor(r)], { sessions: sessionsOf({ A: '6.10.0', B: '6.9.9', C: null, D: '6.10.0' }) });
+  assert.equal(lane.minVersion, '6.10.0');
+  assert.equal(L.place(low, lane), 'older');
+  assert.equal(L.place(none, lane), 'older');
+  assert.equal(L.place(same, lane), 'measuring');
+  const d = L.coverageDay([owner, low, none, same], lane);
+  assert.deepEqual(d.olderSessions, [{ name: 'n-B', ms: 60000 }, { name: 'n-C', ms: 60000 }]);
+  // no session owns a matched run line: only an unreadable version is older
+  const bare = laneOf([low, none], [], { sessions: sessionsOf({ B: '1.0.0', C: null }) });
+  assert.equal(bare.minVersion, null);
+  assert.equal(L.place(low, bare), 'measuring');
+  assert.equal(L.place(none, bare), 'older');
+});
+
+test('AC4.8: (d) every command judged before the tool_use timestamp places it as seen; one judged a second after does not', () => {
+  const r = repo();
+  const c = mkCall(r, { command: 'npm test && npm run lint' });
+  const names = L.callContext(c).names;
+  assert.equal(names.length, 2);
+  const before = Object.fromEntries(names.map((n) => [n, judged('heavy', T0 - 1000)]));
+  assert.equal(L.place(c, laneOf([c], [], { rows: before })), 'seen');
+  const after = { ...before, [names[1]]: judged('heavy', T0 + 1000) };
+  assert.equal(L.place(c, laneOf([c], [], { rows: after })), 'measuring');
+});
+
+test('AC4.9: (e) a nominated, measuring or unknown command places it under commands still being measured', () => {
+  const r = repo();
+  const c = mkCall(r);
+  const name = L.callContext(c).names[0];
+  for (const state of ['nominated', 'measuring', 'unknown']) {
+    assert.equal(L.place(c, laneOf([c], [], { rows: { [name]: { state, nominatedAt: iso(T0 - DAY), judgedAt: iso(T0 - DAY) } } })), 'measuring', state);
+  }
+  assert.equal(L.place(c, laneOf([c], [], { rows: {} })), 'measuring');
+  assert.ok(L.coverageDay([c], laneOf([c], [], { rows: {} })).measuringNames.has(name));
+});
+
+test('AC4.10: a not-heavy judgement counts only within 7 days before the call; a heavy one has no age limit', () => {
+  const t = T0;
+  assert.equal(L.isJudged(judged('not-heavy', t - 7 * DAY), t), true);
+  assert.equal(L.isJudged(judged('not-heavy', t - 7 * DAY - 1), t), false);
+  assert.equal(L.isJudged(judged('heavy', t - 30 * DAY), t), true);
+});
+
+test('AC4.5: rules apply in order a, b, c, d, e — a matched run line wins over an older session', () => {
+  const r = repo();
+  const c = mkCall(r, { sessionId: 'X' });
+  const lane = laneOf([c], [lineFor(r)], { sessions: sessionsOf({ X: null }) });
+  assert.equal(L.place(c, lane), 'seen');
+});
+
+test('match: within 2 s and same repositoryKey and worktree; equal command names win over nearer askedAt; each run line matches one call', () => {
+  const r = repo();
+  const c = mkCall(r);
+  assert.equal(L.matchRuns([c], [lineFor(r, { askedAt: iso(T0 + 2000) })]).size, 1);
+  assert.equal(L.matchRuns([c], [lineFor(r, { askedAt: iso(T0 + 2001) })]).size, 0);
+  assert.equal(L.matchRuns([c], [lineFor(r, { repositoryKey: '/other/.git' })]).size, 0);
+  assert.equal(L.matchRuns([c], [lineFor(r, { worktree: 'other' })]).size, 0);
+  const near = lineFor(r, { askedAt: iso(T0 + 100), commands: ['npm run lint'] });
+  const named = lineFor(r, { askedAt: iso(T0 + 1500), commands: [{ name: L.callContext(c).names[0], cpuMs: 1 }] });
+  assert.equal(L.matchRuns([c], [near, named]).get(c.id), named);
+  const c2 = mkCall(r, { startMs: T0 + 10 });
+  const m = L.matchRuns([c, c2], [lineFor(r)]);
+  assert.equal(m.size, 1);
+  assert.ok(m.has(c.id));
+});
+
+test('reaped worktree: a call whose cwd is gone takes its repository from the nearest existing ancestor and is judged against that table', () => {
+  const r = repo();
+  const c = mkCall(r, { cwd: path.join(r.dir, 'gone', 'deeper') });
+  const ctx = L.callContext(c);
+  assert.deepEqual(ctx.repo, { key: r.key, worktree: null });
+  const keys = [];
+  const lane = { ...laneOf([c], []), rowsFor: (k) => { keys.push(k); return { [ctx.names[0]]: judged('heavy', T0 - 1) }; } };
+  assert.equal(L.place(c, lane), 'seen');
+  assert.deepEqual(keys, [r.key]);
+  assert.equal(L.matchRuns([c], [lineFor(r, { worktree: 'anything' })]).size, 1);
+});
+
+test('bad table: an unparseable table or v: 2 reads as no rows', () => {
+  const rows = { 'npm test': judged('heavy', T0) };
+  const home = laneHomeWith({ tables: { '/a/.git': { v: 1, rows }, '/b/.git': { v: 2, rows } } });
+  fs.writeFileSync(tableFile(home, '/c/.git'), '{not json');
+  const rowsFor = L.tableRows(home);
+  assert.deepEqual(rowsFor('/a/.git'), rows);
+  assert.deepEqual(rowsFor('/b/.git'), {});
+  assert.deepEqual(rowsFor('/c/.git'), {});
+  assert.deepEqual(rowsFor('/missing/.git'), {});
+});
+
+test('AC5.1: a day counts at seen exactly 90% of long-call time and not at 89.99%', () => {
+  const r = repo();
+  const seenLane = (calls, lines) => laneOf(calls, lines);
+  const s1 = mkCall(r, { durMs: 900000 });
+  const m1 = mkCall(r, { durMs: 100000, startMs: T0 + 60000 });
+  const d1 = L.coverageDay([s1, m1], seenLane([s1, m1], [lineFor(r)]));
+  assert.equal(d1.seenMs, 900000);
+  assert.equal(d1.counts, true);
+  const s2 = mkCall(r, { durMs: 899900 });
+  const m2 = mkCall(r, { durMs: 100100, startMs: T0 + 60000 });
+  const d2 = L.coverageDay([s2, m2], seenLane([s2, m2], [lineFor(r)]));
+  assert.equal(d2.seenMs + d2.measuringMs + d2.olderMs, d2.longMs);
+  assert.equal(d2.counts, false);
+  assert.equal(L.coverageDay([], laneOf([], [])).counts, false);
+});

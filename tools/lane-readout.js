@@ -265,6 +265,164 @@ function readTranscripts(roots, deps, { explicit = false } = {}) {
   return { ok: true, calls, sessions, minutes };
 }
 
+const { repositoryOf, tableFile } = require('../plugin/bin/lib/lane/paths');
+const { commandsOf } = require('../plugin/bin/lib/lane/names');
+const { NOT_HEAVY_DAYS } = require('../plugin/bin/lib/lane/table');
+
+const MATCH_WINDOW_MS = 2000;
+const LONG_CALL_MS = 30000;
+const contexts = new WeakMap();
+
+// A call's command names and repository. A cwd that no longer exists (a reaped worktree) takes its
+// repository key from the nearest existing ancestor, with worktree null and the cwd as worktree root.
+function callContext(call, fsDeps = {}) {
+  if (contexts.has(call)) return contexts.get(call);
+  const realpath = fsDeps.realpath || fs.realpathSync;
+  const cwd = call.cwd;
+  let repo = null;
+  let worktreeRoot = cwd;
+  if (typeof cwd === 'string' && cwd) {
+    let gone = false;
+    try { realpath(cwd); } catch { gone = true; }
+    if (!gone) {
+      const r = repositoryOf(cwd);
+      if (r) { repo = { key: r.key, worktree: r.worktree }; worktreeRoot = r.worktreeRoot; }
+    } else {
+      let dir = cwd;
+      for (;;) {
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+        let exists = true;
+        try { realpath(dir); } catch { exists = false; }
+        if (!exists) continue;
+        const r = repositoryOf(dir);
+        if (r) repo = { key: r.key, worktree: null };
+        break;
+      }
+    }
+  }
+  let names = [];
+  if (typeof call.command === 'string' && typeof cwd === 'string' && cwd) {
+    names = commandsOf(call.command, { cwd, worktreeRoot }).map((c) => c.name);
+  }
+  const ctx = { names, repo };
+  contexts.set(call, ctx);
+  return ctx;
+}
+
+const runNames = (line) => (Array.isArray(line.commands) ? line.commands : [])
+  .map((c) => (typeof c === 'string' ? c : c && typeof c === 'object' ? c.name : null))
+  .filter((n) => typeof n === 'string');
+const sameNames = (a, b) => { const x = [...a].sort(); const y = [...b].sort(); return x.length === y.length && x.every((n, i) => n === y[i]); };
+
+// Joins each call to at most one run line and each run line to at most one call: within 2 s, same
+// repository (and worktree when the call's is known); equal command names win over a nearer askedAt.
+function matchRuns(calls, runLines, fsDeps) {
+  const lines = runLines.filter((l) => l && l.event === 'run' && Number.isFinite(Date.parse(l.askedAt)));
+  const used = new Set();
+  const out = new Map();
+  for (const c of [...calls].sort((a, b) => a.startMs - b.startMs)) {
+    const ctx = callContext(c, fsDeps);
+    let best = null;
+    for (const l of lines) {
+      if (used.has(l)) continue;
+      const gap = Math.abs(Date.parse(l.askedAt) - c.startMs);
+      if (gap > MATCH_WINDOW_MS) continue;
+      if (ctx.repo && (l.repositoryKey !== ctx.repo.key || (ctx.repo.worktree !== null && l.worktree !== ctx.repo.worktree))) continue;
+      const cand = { l, gap, same: sameNames(ctx.names, runNames(l)) };
+      if (!best || (cand.same && !best.same) || (cand.same === best.same && cand.gap < best.gap)) best = cand;
+    }
+    if (best) { used.add(best.l); out.set(c.id, best.l); }
+  }
+  return out;
+}
+
+function isJudged(row, tMs) {
+  if (!row || typeof row !== 'object') return false;
+  const at = Date.parse(row.judgedAt);
+  if (!Number.isFinite(at) || at > tMs) return false;
+  if (row.state === 'heavy') return true;
+  return row.state === 'not-heavy' && tMs - at <= NOT_HEAVY_DAYS * DAY_MS;
+}
+
+function compareVersions(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+// The lowest readable version among sessions owning a matched run line; null when none.
+function lowestRunVersion(calls, matches, sessions) {
+  let low = null;
+  for (const c of calls) {
+    if (!matches.has(c.id)) continue;
+    const s = sessions.get(c.sessionId);
+    const v = s && s.version;
+    if (v && (low === null || compareVersions(v, low) < 0)) low = v;
+  }
+  return low;
+}
+
+// Rules in order: (a) matched, not measuring -> seen; (b) matched, measuring -> measuring; (c) session on an
+// older or unreadable version -> older; (d) every command judged before the call -> seen; (e) measuring.
+function place(call, lane) {
+  const m = lane.matches.get(call.id);
+  if (m) return m.measuring === true ? 'measuring' : 'seen';
+  const s = lane.sessions.get(call.sessionId);
+  const v = s ? s.version : null;
+  if (!v || (lane.minVersion && compareVersions(v, lane.minVersion) < 0)) return 'older';
+  const ctx = callContext(call, lane.fsDeps);
+  if (ctx.repo && ctx.names.length) {
+    const rows = lane.rowsFor(ctx.repo.key);
+    if (ctx.names.every((n) => Object.hasOwn(rows, n) && isJudged(rows[n], call.startMs))) return 'seen';
+  }
+  return 'measuring';
+}
+
+// One day's long-call time split three ways; the parts add up to longMs exactly.
+function coverageDay(calls, lane) {
+  const day = { longMs: 0, seenMs: 0, olderMs: 0, measuringMs: 0, olderSessions: [], measuringNames: new Set(), counts: false };
+  const older = new Map();
+  for (const c of calls) {
+    if (!(c.durMs >= LONG_CALL_MS)) continue;
+    day.longMs += c.durMs;
+    const where = place(c, lane);
+    if (where === 'seen') day.seenMs += c.durMs;
+    else if (where === 'older') {
+      day.olderMs += c.durMs;
+      const s = lane.sessions.get(c.sessionId);
+      const name = s ? s.name : String(c.sessionId).slice(0, 8);
+      older.set(name, (older.get(name) || 0) + c.durMs);
+    } else {
+      day.measuringMs += c.durMs;
+      for (const n of callContext(c, lane.fsDeps).names) day.measuringNames.add(n);
+    }
+  }
+  day.olderSessions = [...older].map(([name, ms]) => ({ name, ms }));
+  day.counts = day.longMs > 0 && day.seenMs * 10 >= day.longMs * 9;
+  return day;
+}
+
+// rowsFor over the raw table files (not table.js readTable, which rewrites state by today's clock).
+function tableRows(home, readFile = fs.readFileSync) {
+  const cache = new Map();
+  return (key) => {
+    if (cache.has(key)) return cache.get(key);
+    let rows = {};
+    try {
+      const t = JSON.parse(readFile(tableFile(home, key), 'utf8'));
+      if (t && t.v === 1 && t.rows && typeof t.rows === 'object' && !Array.isArray(t.rows)) rows = t.rows;
+    } catch { rows = {}; }
+    cache.set(key, rows);
+    return rows;
+  };
+}
+
 function run(argv, deps = {}) {
   const env = deps.env || process.env;
   const d = {
@@ -309,6 +467,7 @@ function run(argv, deps = {}) {
   return 0;
 }
 
-module.exports = { run, parseArgs, phases, readLane, dayOf, median, defaultRoots, readTranscripts, USAGE };
+module.exports = { run, parseArgs, phases, readLane, dayOf, median, defaultRoots, readTranscripts, USAGE,
+  MATCH_WINDOW_MS, LONG_CALL_MS, callContext, matchRuns, isJudged, compareVersions, lowestRunVersion, place, coverageDay, tableRows };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));
