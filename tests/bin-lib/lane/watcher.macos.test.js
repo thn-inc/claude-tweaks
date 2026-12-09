@@ -28,7 +28,6 @@ test.after(() => {
 });
 
 const BURN = (ms) => '"' + process.execPath + '" -e "const e=Date.now()+' + ms + ';while(Date.now()<e){}"';
-
 // A stand-in session: waits 300 ms, spawns /bin/sh -c <text>, prints "ended" when the shell ends and
 // exits 3 s later.
 const STAND_IN = [
@@ -45,7 +44,10 @@ async function followed(text) {
   const env = { ...process.env, CT_LANE_HOME: path.join(tmp, 'home'), CT_LANE_TMP: path.join(tmp, 'tmp') };
   const session = spawn(process.execPath, ['-e', STAND_IN, text], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   pids.push(session.pid);
-  const shellEnded = new Promise((resolve) => session.stdout.once('data', () => resolve(Date.now())));
+  const shellEnded = new Promise((resolve, reject) => {
+    session.stdout.once('data', resolve);
+    session.once('exit', () => reject(new Error('the stand-in session exited before its shell ended')));
+  });
   const exited = new Promise((resolve) => session.once('exit', resolve));
   const cwd = tmp;
   const spec = {
@@ -66,19 +68,19 @@ async function followed(text) {
   return { got, entries: readEntries(entriesDir(env.CT_LANE_TMP)) };
 }
 
-test('AC13.1: one shell burning about 2 s of CPU gets one done line', DARWIN, async () => {
-  const { got, entries } = await followed(BURN(2200) + '; true');
+test('AC13.1: one shell burning about 2 s of CPU gets one done line', DARWIN, async (t) => {
+  const { got, entries } = await followed(BURN(3200) + '; sleep 2; true');
   assert.strictEqual(got.length, 1);
   assert.strictEqual(got[0].ended, 'done');
   assert.ok(got[0].cpuMs >= 1500, 'cpuMs ' + got[0].cpuMs);
-  console.log('AC13.1 cpuMs', got[0].cpuMs);
+  t.diagnostic('cpuMs ' + got[0].cpuMs);
   assert.deepStrictEqual(entries, []);
 });
 
-test('AC13.2: two commands of short processes are counted through finished-children CPU', DARWIN, async () => {
+test('AC13.2: two commands of short processes are counted through finished-children CPU', DARWIN, async (t) => {
   const loop = 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ' + BURN(30) + '; done';
   const { got } = await followed(loop + '; ' + loop + '; true');
   assert.strictEqual(got.length, 1);
   assert.ok(got[0].cpuMs >= 1500, 'cpuMs ' + got[0].cpuMs);
-  console.log('AC13.2 cpuMs', got[0].cpuMs);
+  t.diagnostic('cpuMs ' + got[0].cpuMs);
 });
