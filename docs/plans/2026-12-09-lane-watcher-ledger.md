@@ -9,3 +9,4 @@
 | 5 | build | SDD ruling — Task 4: keep the two inline ENOENT rethrow guards (no helper): ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
 | 6 | build | SDD ruling — Task 8 AC13.1 burns BURN(3200); sleep 2 instead of a ~2.2 s burn: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
 | 7 | build | SDD ruling — Unbounded shell search kept per AC 3; bounding/cancel belongs to Hook records heavy runs: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
+| 8 | build/skill | lock-race-test-seam extends: a wx claim with a stale-takeover lock (plugin/bin/lib/lane/watcher.js claimShell) was proven by a seeded interleaving harness over an fs fake (480 orderings, tests/bin-lib/lane/watcher.test.js), not file-lock.js's read seam — a wrinkle the skill does not yet name | open | — |
