@@ -12,9 +12,9 @@ files:
 # Measure the Heavy-Run Lane's Premises Before Building It
 
 **Persona:** the maintainer about to build the machine-wide heavy-run lane (#6852). Before any lane code is written, they must know whether a waiting PreToolUse hook stays outside a Bash call's time limit in a subagent of an interactive session and in REPL mode, whether a watcher can find each call's own shell, whether once-a-second sampling sees a build's CPU, and how often the machine has a core to spare.
-**Goal:** one `## Results` row per probe in `docs/reference/heavy-run-lane-probes.md`, each `pass` or `fail` (the room rule: its shares, or `pending` while its 20-hour window is measured elsewhere, as #6882 does for #6853), with the raw evidence beside it, so the later parts read verdicts instead of re-measuring.
+**Goal:** one `## Results` row per probe in `docs/reference/heavy-run-lane-probes.md`, each `pass` or `fail` (the room rule: its shares from at least 20 kept hours in place of a verdict), with the raw evidence beside it, so the later parts read verdicts instead of re-measuring.
 **Entry point:** a terminal on the machine, `claude` logged in, Docker running, and `tools/lane-probes/` in a checkout.
-**Success state:** seven Results rows, every `fail` row carrying its consequence in the order's words, a `pending` row naming the record that finishes it, no local path in the doc, and `git diff --name-only origin/main...HEAD -- plugin/` printing nothing.
+**Success state:** seven Results rows, every `fail` row carrying its consequence in the order's words, the room-rule row carrying its shares, no local path in the doc, and `git diff --name-only origin/main...HEAD -- plugin/` printing nothing.
 
 ## Steps
 
@@ -57,7 +57,7 @@ files:
 - **URL:** `room-samples.js --sample --out <file> [--hours <n>]`, then `--report <file> --exclude <synthetic-load.jsonl>`
 - **Action:** leave the sampler running at least 20 hours of ordinary use, then report.
 - **Should feel:** like a plain record of the machine's day: seconds with a core idle, and for runs of 8, 41 and 150 s the share of starts at which every sample had one.
-- **Should understand:** `--exclude` drops the probes' own load plus 60 s after each; a dropped stretch or a gap over 1500 ms splits runs; `hours sampled` counts kept samples. For #6853 the 20-hour report moved to #6882: the `## room-rule` section carries an interim report labelled as not the 20-hour measurement, and the row reads `pending`.
+- **Should understand:** `--exclude` drops the probes' own load plus 60 s after each; a dropped stretch or a gap over 1500 ms splits runs; `hours sampled` counts kept samples. For #6853 the 20-hour report moved to #6882, which filled the row with the shares and the `## room-rule` section with the window, the excluded intervals, the machine's load from `load-log.jsonl`, and the scratch sampler that produced the samples.
 - **Red flags:** a report from under 20 hours recorded as the row's shares, or synthetic load left in the window.
 
 ### 6. Write the results — `docs/reference/heavy-run-lane-probes.md`
@@ -69,3 +69,4 @@ files:
 
 ## Origin
 - Created during the build of #6853 (run `2026-12-08T082611-spec-6853`), the first part of the heavy-run lane order #6852.
+- Updated during the build of #6882 (run `2026-12-09T051542-spec-6882`): the room-rule row moved from `pending` to its 20-hour shares.
