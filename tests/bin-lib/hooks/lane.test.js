@@ -3,7 +3,12 @@
 // refusal's matcher cases; the dispatcher-level cases are in tests/hooks-lane-recording.test.js.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { modeChangeRefusal } = require('../../../plugin/bin/lib/hooks/lane');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { modeChangeRefusal, beforeCall, callMarkerPath } = require('../../../plugin/bin/lib/hooks/lane');
+const { repositoryOf, tableFile, modeFile } = require('../../../plugin/bin/lib/lane/paths');
 
 const reason = (value) => `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode ${value}`;
 
@@ -30,4 +35,164 @@ test('modeChangeRefusal: allowed shapes return null', () => {
   ]) {
     assert.strictEqual(modeChangeRefusal(command, '/tmp'), null, command);
   }
+});
+
+// ---- beforeCall ----
+
+const NOW = Date.parse('2026-12-09T12:00:00.000Z');
+const heavy = (weight) => ({ state: 'heavy', weight, usualRunMs: 60000 });
+
+// A fixture: a git repository, a lane home and tmp, an optional mode and table, a recording spawn.
+function fixture({ mode = 'recording', rows = {} } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-before-')));
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(path.join(repoDir, 'apps', 'web'), { recursive: true });
+  execFileSync('git', ['init', '-q', repoDir]);
+  const home = path.join(root, 'home');
+  const tmp = path.join(root, 'tmp');
+  fs.mkdirSync(home, { recursive: true });
+  if (mode) fs.writeFileSync(modeFile(home), JSON.stringify({ v: 1, mode, since: '2026-12-01T00:00:00.000Z', setBy: 'person' }));
+  const repo = repositoryOf(repoDir);
+  fs.mkdirSync(path.dirname(tableFile(home, repo.key)), { recursive: true });
+  fs.writeFileSync(tableFile(home, repo.key), JSON.stringify({ v: 1, repositoryKey: repo.key, repository: repo.repository, rows }));
+  const spawned = [];
+  const spawn = (...args) => { spawned.push(args); return { pid: 99, on() {}, unref() {} }; };
+  const env = { CT_LANE_HOME: home, CT_LANE_TMP: tmp, CLAUDE_PID: '4242' };
+  const run = ({ command, finalCommand = command, input = {}, envOver = {}, deps = {} } = {}) => beforeCall({
+    input: { cwd: repoDir, session_id: 's1', tool_use_id: 'toolu_01', tool_input: { command }, ...input },
+    cwd: repoDir, env: { ...env, ...envOver }, homeDir: () => home, finalCommand,
+  }, { spawn, now: () => NOW, platform: 'darwin', tmpdir: () => path.join(root, 'os-tmp'), ...deps });
+  const specOf = (i = 0) => JSON.parse(fs.readFileSync(spawned[i][1][1], 'utf8'));
+  const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []);
+  return { root, repoDir, home, tmp, spawned, run, specOf, files, env };
+}
+
+const TYPED = 'cd apps/web && pnpm vitest run 2>&1 | tail -3';
+const WEB = 'apps/web · pnpm vitest run';
+
+test('AC1: mode off starts nothing and writes nothing', () => {
+  const f = fixture({ mode: null, rows: { [WEB]: heavy(4) } });
+  const before = f.files(f.home);
+  assert.strictEqual(f.run({ command: TYPED }), undefined);
+  assert.strictEqual(f.spawned.length, 0);
+  assert.deepStrictEqual(f.files(f.home), before);
+  assert.deepStrictEqual(f.files(f.tmp), []);
+});
+
+test('AC2: a heavy call starts one watcher with the spec fields', () => {
+  const f = fixture({ rows: { [WEB]: heavy(4) } });
+  assert.strictEqual(f.run({ command: TYPED }), undefined);
+  assert.strictEqual(f.spawned.length, 1);
+  const [exec, args, opts] = f.spawned[0];
+  assert.strictEqual(exec, process.execPath);
+  assert.strictEqual(args[0], path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane-watcher.js'));
+  assert.strictEqual(path.dirname(args[1]), path.join(f.tmp, 'watcher-specs'));
+  assert.strictEqual(opts.detached, true);
+  assert.strictEqual(opts.stdio, 'ignore');
+  assert.strictEqual(opts.windowsHide, true);
+  const spec = f.specOf();
+  assert.strictEqual(spec.v, 1);
+  assert.strictEqual(spec.weight, 4);
+  assert.strictEqual(spec.waitedMs, 0);
+  assert.strictEqual(spec.startedWithoutRoom, false);
+  assert.strictEqual(spec.entryId, null);
+  assert.strictEqual(spec.mode, 'recording');
+  assert.strictEqual(spec.asker, 'main');
+  assert.strictEqual(spec.callId, 'toolu_01');
+  assert.strictEqual(spec.sessionPid, 4242);
+  assert.strictEqual(spec.askedAt, new Date(NOW).toISOString());
+  assert.deepStrictEqual(spec.commands.map((c) => [c.name, c.state]), [[WEB, 'heavy'], ['apps/web · tail -<n>', 'unknown']]);
+  assert.strictEqual(spec.callMarker, path.join(f.tmp, 'calls', 'toolu_01'));
+  assert.ok(fs.existsSync(spec.callMarker));
+});
+
+test('AC3: two heavy commands start one watcher with the heaviest weight', () => {
+  const f = fixture({ rows: { '. · pnpm exec tsc --noEmit': heavy(1), '. · pnpm vitest run': heavy(4) } });
+  f.run({ command: 'pnpm exec tsc --noEmit && pnpm vitest run' });
+  assert.strictEqual(f.spawned.length, 1);
+  assert.strictEqual(f.specOf().weight, 4);
+});
+
+test('AC4: measuring only starts a watcher with weight null; unknown and not-heavy start none', () => {
+  const f = fixture({ rows: { '. · a': { state: 'measuring' }, '. · b': { state: 'not-heavy', judgedAt: new Date(NOW).toISOString() } } });
+  f.run({ command: 'a' });
+  assert.strictEqual(f.spawned.length, 1);
+  assert.strictEqual(f.specOf().weight, null);
+  assert.strictEqual(f.specOf().commands[0].state, 'measuring');
+  f.run({ command: 'b' });
+  f.run({ command: 'zzz' });
+  assert.strictEqual(f.spawned.length, 1);
+});
+
+test('AC16: the watcher gets finalCommand, names come from the typed text', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  f.run({ command: 'npm test', finalCommand: 'ct-test-run -- npm test' });
+  const spec = f.specOf();
+  assert.strictEqual(spec.callText, 'ct-test-run -- npm test');
+  assert.deepStrictEqual(spec.commands.map((c) => c.name), ['. · npm test']);
+});
+
+test('AC17: the session pid', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  f.run({ command: 'npm test' });
+  assert.strictEqual(f.specOf(0).sessionPid, 4242);
+  f.run({ command: 'npm test', envOver: { CLAUDE_PID: undefined }, deps: { parentPid: 77 } });
+  assert.strictEqual(f.specOf(1).sessionPid, 77);
+  let n = 2;
+  for (const bad of ['', '0', 'abc', '12x']) {
+    f.run({ command: 'npm test', envOver: { CLAUDE_PID: bad }, deps: { parentPid: 77 } });
+    assert.strictEqual(f.specOf(n).sessionPid, 77, bad);
+    n += 1;
+  }
+  f.run({ command: 'npm test', envOver: { CLAUDE_PID: '1' } });
+  assert.strictEqual(f.specOf(n).sessionPid, 1);
+  const count = f.spawned.length;
+  f.run({ command: 'npm test', envOver: { CLAUDE_PID: 'abc' }, deps: { parentPid: 0 } });
+  assert.strictEqual(f.spawned.length, count);
+});
+
+test('AC17: a cwd in no repository starts nothing and writes nothing', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-outside-'));
+  f.run({ command: 'npm test', input: { cwd: outside } });
+  assert.strictEqual(f.spawned.length, 0);
+  assert.deepStrictEqual(f.files(f.tmp), []);
+});
+
+test('subagent call: asker subagent, agentId kept', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  f.run({ command: 'npm test', input: { agent_id: 'agent-7' } });
+  assert.strictEqual(f.specOf().asker, 'subagent');
+  assert.strictEqual(f.specOf().agentId, 'agent-7');
+});
+
+test('Review Focus 2: an unsafe tool_use_id writes no marker and still starts the watcher', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  for (const [i, id] of ['../x', '', undefined].entries()) {
+    f.run({ command: 'npm test', input: { tool_use_id: id } });
+    assert.strictEqual(f.spawned.length, i + 1);
+    assert.strictEqual(f.specOf(i).callMarker, null);
+  }
+  assert.deepStrictEqual(f.files(f.tmp).filter((n) => !n.startsWith('watcher-specs')), []);
+  assert.strictEqual(callMarkerPath('/t', 'a/b'), null);
+  assert.strictEqual(callMarkerPath('/t', 'ok_1-2'), path.join('/t', 'calls', 'ok_1-2'));
+});
+
+test('a failed spawn removes the marker; an old marker is pruned', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  const calls = path.join(f.tmp, 'calls');
+  fs.mkdirSync(calls, { recursive: true });
+  const old = path.join(calls, 'old');
+  fs.writeFileSync(old, '{}');
+  const past = new Date(NOW - 2 * 3600 * 1000);
+  fs.utimesSync(old, past, past);
+  f.run({ command: 'npm test', deps: { spawn: () => ({ on() {}, unref() {} }) } });
+  assert.deepStrictEqual(fs.readdirSync(calls), []);
+});
+
+test('Review Focus 3: an unreadable lane fails quiet', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  const lane = { readTable: () => { throw new Error('boom'); } };
+  assert.strictEqual(f.run({ command: 'npm test', deps: { lane } }), undefined);
+  assert.strictEqual(f.spawned.length, 0);
 });

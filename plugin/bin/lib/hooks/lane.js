@@ -62,4 +62,120 @@ function modeChangeRefusal(command, cwd) {
   }
 }
 
-module.exports = { modeChangeRefusal, REFUSAL_PREFIX };
+// ---- Before a call ----
+
+const CALL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const MARKER_KEEP_MS = 60 * 60 * 1000;
+
+// The F4 marker's path for a call, or null when the id is not a safe file name.
+function callMarkerPath(tmp, callId) {
+  return typeof callId === 'string' && CALL_ID_RE.test(callId) ? path.join(tmp, 'calls', callId) : null;
+}
+
+// Whether the lane is on for this call: { on: false } | { on: true, mode, home, tmp }. Lane modules load
+// only after the mode is known to be on, so a call with the lane off costs one small require.
+function laneOn(ctx, deps = {}) {
+  const os = require('os');
+  const env = ctx.env || {};
+  const lane = deps.lane || {};
+  const { laneHome, laneTmp } = require('../lane/paths');
+  const home = laneHome(env, ctx.homeDir());
+  const effectiveMode = lane.effectiveMode || require('../lane/mode').effectiveMode;
+  const { mode } = effectiveMode({ home, env, platform: deps.platform ?? process.platform, replSession: false });
+  if (mode === 'off') return { on: false };
+  const tmpdir = typeof deps.tmpdir === 'function' ? deps.tmpdir : os.tmpdir;
+  return { on: true, mode, home, tmp: laneTmp(env, tmpdir()) };
+}
+
+// Removes markers more than an hour old. Every error is ignored.
+function pruneMarkers(dir, now) {
+  const fs = require('fs');
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.lstatSync(file).mtimeMs > MARKER_KEEP_MS) fs.unlinkSync(file);
+    } catch { /* gone, or not ours to remove */ }
+  }
+}
+
+// PreToolUse on Bash: start one watcher for a call that holds a heavy or measuring command, and write
+// the call's F4 marker first. Returns undefined; a fault anywhere ends the step quietly.
+function beforeCall(ctx, deps = {}) {
+  try {
+    const state = laneOn(ctx, deps);
+    if (!state.on) return undefined;
+    const fs = require('fs');
+    const lane = deps.lane || {};
+    const { repositoryOf, TMP_VAR } = require('../lane/paths');
+    const input = ctx.input || {};
+    const cwd = input.cwd ?? ctx.cwd;
+    const repo = (lane.repositoryOf || repositoryOf)(cwd);
+    if (!repo) return undefined;
+    const typed = input.tool_input && input.tool_input.command;
+    if (typeof typed !== 'string') return undefined;
+    const now = (typeof deps.now === 'function' ? deps.now : Date.now)();
+    const commands = (lane.commandsOf || require('../lane/names').commandsOf)(typed, { cwd, worktreeRoot: repo.worktreeRoot });
+    const { readTable, lookupCall } = require('../lane/table');
+    const table = (lane.readTable || readTable)(state.home, repo.key, { now });
+    const placed = (lane.lookupCall || lookupCall)(table, commands);
+    if (placed.heavyNames.length === 0 && placed.measuringNames.length === 0) return undefined;
+    const env = ctx.env || {};
+    const sessionPid = (lane.claudePid || require('../run-liveness/process-probe').claudePid)(env)
+      ?? (deps.parentPid !== undefined ? deps.parentPid : process.ppid);
+    if (!Number.isInteger(sessionPid) || sessionPid <= 0) return undefined;
+    const stateOf = (name) => (placed.heavyNames.includes(name) ? 'heavy'
+      : placed.measuringNames.includes(name) ? 'measuring'
+        : placed.unknownNames.includes(name) ? 'unknown' : 'not-heavy');
+    const askedAt = new Date(now).toISOString();
+    const callId = input.tool_use_id;
+    const { ensureOwnDir } = require('../suite-slot');
+    let marker = callMarkerPath(state.tmp, callId);
+    if (marker !== null) {
+      try {
+        const dir = path.dirname(marker);
+        ensureOwnDir(dir, TMP_VAR);
+        pruneMarkers(dir, now);
+        fs.writeFileSync(marker, JSON.stringify({ v: 1, callId, sessionPid, at: askedAt }), { mode: 0o600 });
+      } catch {
+        marker = null;
+      }
+    }
+    const agentId = input.agent_id ?? null;
+    const spec = {
+      v: 1,
+      sessionPid,
+      sessionId: input.session_id ?? null,
+      callId: callId ?? null,
+      callText: ctx.finalCommand,
+      cwd,
+      agentId,
+      asker: agentId ? 'subagent' : 'main',
+      repositoryKey: repo.key,
+      repository: repo.repository,
+      worktree: repo.worktree,
+      mode: state.mode,
+      askedAt,
+      waitedMs: 0,
+      startedWithoutRoom: false,
+      entryId: null,
+      weight: placed.weight,
+      commands: commands.map((c) => ({ name: c.name, words: c.words, state: stateOf(c.name) })),
+      callMarker: marker,
+    };
+    const overrides = { env };
+    if (typeof deps.spawn === 'function') overrides.spawn = deps.spawn;
+    if (typeof deps.tmpdir === 'function') overrides.tmpdir = deps.tmpdir;
+    if (typeof deps.now === 'function') overrides.now = deps.now;
+    const started = (lane.startWatcher || require('../../lane-watcher').startWatcher)(spec, overrides);
+    if (!started || started.started !== true) {
+      if (marker !== null) { try { fs.unlinkSync(marker); } catch { /* already gone */ } }
+    }
+  } catch {
+    /* a lane fault never breaks a call */
+  }
+  return undefined;
+}
+
+module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, callMarkerPath };
