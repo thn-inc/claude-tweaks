@@ -4,6 +4,7 @@ files:
   - plugin/bin/lane.js
   - plugin/bin/lib/lane/state.js
   - plugin/bin/lib/lane/queue.js
+  - plugin/bin/lib/lane/weight.js
   - plugin/bin/lib/suite-slot.js
 ---
 
