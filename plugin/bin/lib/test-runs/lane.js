@@ -13,13 +13,16 @@
 // destructure here would see an unfinished export object whenever path.js is loaded first.
 
 const os = require('os');
+const path = require('path');
 const { effectiveMode } = require('../lane/mode');
 const { findHoldingEntry, waitForRoom } = require('../lane/queue');
-const { laneHome, laneTmp, ensureEntriesDir, repositoryOf } = require('../lane/paths');
+const { laneHome, laneTmp, ensureEntriesDir, entriesDir, repositoryOf, machine } = require('../lane/paths');
 const { commandsOf } = require('../lane/names');
 const { writeEntry, newEntryId, takeForRemoval, readEntries } = require('../lane/entries');
 const { appendLine, readLines } = require('../lane/log');
 const { readTable, writeDeclared } = require('../lane/table');
+const { waitBoundMs } = require('../lane/wait-bound');
+const { laneCapacity } = require('../lane/weight');
 const { withLaneLock } = require('../lane/lock');
 const { isPidAlive } = require('../suite-slot');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('../verify/declaration');
@@ -165,6 +168,114 @@ function gateWeight(checks) {
   }
 }
 
+// The row's weight in this repository's weights table, or null (no row, no repository, unreadable).
+function rowWeight({ cwd, name, env, deps }) {
+  try {
+    const row = tableRow({ cwd, name, env, deps });
+    return row && Number.isFinite(row.weight) ? row.weight : null;
+  } catch {
+    return null;
+  }
+}
+
+function tableRow({ cwd, name, env, deps }) {
+  const d = laneDefaults(deps);
+  const repo = repositoryOf(cwd);
+  if (!repo || name === null || name === undefined) return null;
+  const table = d.readTable(laneHome(env, d.homedir), repo.key, { now: d.now() });
+  return Object.hasOwn(table.rows, name) ? table.rows[name] : null;
+}
+
+const NO_HOLD = () => ({ startedWithoutRoom: false, waitedMs: 0, release() {} });
+
+// Takes the lane for a run that already holds its slot: one kind "self" entry, and on release one run line.
+// holding waits for room (at most the row's wait bound, then starts without room); recording only writes the
+// running entry. A no-op hold on mode off, no repository, no name, or any failure.
+function takeLaneAfterSlot({ cwd, name, weight, mode, env, deps }) {
+  try {
+    if ((mode !== 'holding' && mode !== 'recording') || name === null || name === undefined) return NO_HOLD();
+    const d = laneDefaults(deps);
+    const repo = repositoryOf(cwd);
+    if (!repo) return NO_HOLD();
+    const home = laneHome(env, d.homedir);
+    const tmp = laneTmp(env, d.tmpdir);
+    const row = tableRow({ cwd, name, env, deps: d });
+    const askedAt = new Date(d.now()).toISOString();
+    const entry = {
+      v: 1, id: d.newEntryId({ now: d.now() }), kind: 'self', state: 'waiting', pid: process.pid, shellPid: null,
+      callId: null, sessionId: null, asker: null, agentId: null, repositoryKey: repo.key, repository: repo.repository,
+      worktree: repo.worktree, commands: [name], weight,
+      waitBoundMs: waitBoundMs(row && Number.isFinite(row.usualRunMs) ? row.usualRunMs : null),
+      askedAt, startedAt: null, mode,
+    };
+    let waitedMs = 0;
+    let startedWithoutRoom = false;
+    if (mode === 'holding') {
+      const r = d.waitForRoom({ entry, deps: queueDeps(env, d) });
+      if (r.unavailable) return NO_HOLD();
+      waitedMs = r.waitedMs;
+      startedWithoutRoom = r.startedWithoutRoom === true;
+    } else {
+      d.writeEntry(d.ensureEntriesDir(tmp), { ...entry, state: 'running', startedAt: askedAt });
+    }
+    const file = path.join(entriesDir(tmp), entry.id + '.json');
+    let released = false;
+    return {
+      startedWithoutRoom, waitedMs,
+      release({ wallMs, cpuMs }) {
+        if (released) return;
+        released = true;
+        try {
+          if (!d.takeForRemoval(file)) return;
+          const line = {
+            event: 'run', askedAt, machine: machine({ hostname: d.hostname, cores: laneCapacity({ osImpl: d.osImpl }) }).name,
+            mode, repository: repo.repository, repositoryKey: repo.key, worktree: repo.worktree, asker: null,
+            commands: [name], weight, waitedMs,
+          };
+          if (startedWithoutRoom) line.startedWithoutRoom = true;
+          Object.assign(line, { wallMs, cpuMs, perCommand: [{ name, cpuMs }], withRoom: false, startsDocker: false, ended: 'done' });
+          d.appendLine(home, line, { now: d.now });
+        } catch { /* the lane fails open */ }
+      },
+    };
+  } catch {
+    return NO_HOLD();
+  }
+}
+
+function writeRow({ cwd, name, source, workers, wallMs, cpuMs, exitCode, takesLaneItself, mode, env, deps }) {
+  try {
+    if (mode === 'off' || name === null || name === undefined) return null;
+    const d = laneDefaults(deps);
+    const repo = repositoryOf(cwd);
+    if (!repo) return null;
+    return d.writeDeclared(laneHome(env, d.homedir), repo.key, repo.repository, name,
+      { source, workers, wallMs, cpuMs, exitCode, takesLaneItself }, { now: d.now() });
+  } catch {
+    return null;
+  }
+}
+
+// A declared test command's row: heavy from its first run, weight = workers.
+function writeDeclaredRow({ cwd, name, workers, costLine, takesLaneItself, mode, env, deps }) {
+  const c = costLine || {};
+  const cpuMs = Number.isFinite(c.cpuUserMs) && Number.isFinite(c.cpuSystemMs) ? c.cpuUserMs + c.cpuSystemMs : null;
+  return writeRow({ cwd, name, source: 'declared', workers, wallMs: c.wallMs, cpuMs, exitCode: c.exitCode, takesLaneItself, mode, env, deps });
+}
+
+// The gate's one row, named by its own call: weight from the checks' cores, cpu the sum of their cpu.
+function writeGateRow({ cwd, name, checks, wallMs, exitCode, takesLaneItself, mode, env, deps }) {
+  let cpuMs = null;
+  try {
+    for (const check of checks) {
+      const c = check && check.cost;
+      if (c && Number.isFinite(c.cpuUserMs) && Number.isFinite(c.cpuSystemMs)) cpuMs = (cpuMs || 0) + c.cpuUserMs + c.cpuSystemMs;
+    }
+  } catch { cpuMs = null; }
+  return writeRow({ cwd, name, source: 'gate', workers: gateWeight(checks), wallMs, cpuMs, exitCode, takesLaneItself, mode, env, deps });
+}
+
 module.exports = {
+  rowWeight, takeLaneAfterSlot, writeDeclaredRow, writeGateRow,
   repositorySetLimit, readPolicyEntry, readLimitSet, laneDefaults, queueDeps, laneMode, laneHoldsCall, ownCallName, gateWeight,
 };

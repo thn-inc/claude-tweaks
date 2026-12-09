@@ -184,3 +184,180 @@ test('AC8.1: gateWeight — stage 1 sums, later checks count alone, rounded, at 
   assert.equal(gateWeight([{ name: 'tests', durationMs: 0, cost: null }]), 1);
   assert.equal(gateWeight([]), 1);
 });
+
+// ---- the lane after the slot and the weights-table rows (#6860) ----
+const { takeLaneAfterSlot, writeDeclaredRow, writeGateRow, rowWeight } = lane;
+const { writeDeclared, readTable } = require('../../../plugin/bin/lib/lane/table');
+const { readLines } = require('../../../plugin/bin/lib/lane/log');
+const { readEntries } = require('../../../plugin/bin/lib/lane/entries');
+const { entriesDir } = require('../../../plugin/bin/lib/lane/paths');
+
+const NAME = '. · ct-test-run -- npm test';
+
+function afterSlotWorld(opts) {
+  const fx = laneFixture(opts);
+  const repo = repoDir();
+  const slotDir = scratchDir('ct-lane-slot-', { realpath: true });
+  const env = { ...laneChildEnv(fx.env), CT_TEST_SUITE_SLOT_DIR: slotDir };
+  const c = clock();
+  const deps = { now: c.now, sleep: c.sleep, isAlive: () => true, osImpl: { availableParallelism: () => 4 }, listProcesses: () => [] };
+  return { fx, repo, env, c, deps, key: repositoryOf(repo).key };
+}
+const todayLines = (home) => readLines(home, { from: '1970-01-01', to: '2999-12-31' });
+const entryFiles = (tmp) => fs.readdirSync(entriesDir(tmp)).filter((f) => f.endsWith('.json'));
+
+test('AC5.2: a full lane and a 41 s usual run wait 82,000 fake ms, then start without room', POSIX, () => {
+  const w = afterSlotWorld();
+  const repo = repositoryOf(w.repo);
+  writeDeclared(w.fx.home, w.key, repo.repository, NAME, { source: 'declared', workers: 2, wallMs: 41000, cpuMs: 1, exitCode: 0 });
+  w.fx.holdCall({ shellPid: 123, weight: 4 });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 2, mode: 'holding', env: w.env, deps: w.deps });
+  assert.equal(h.waitedMs, 82000);
+  assert.equal(h.startedWithoutRoom, true);
+  h.release({ wallMs: 5000, cpuMs: 9000 });
+  const runs = todayLines(w.fx.home).filter((l) => l.event === 'run');
+  assert.equal(runs.length, 1);
+  const line = runs[0];
+  assert.equal(line.waitedMs, 82000);
+  assert.equal(line.startedWithoutRoom, true);
+  assert.equal(line.weight, 2);
+  assert.equal(line.asker, null);
+  assert.deepEqual(line.commands, [NAME]);
+  assert.equal(line.wallMs, 5000);
+  assert.equal(line.cpuMs, 9000);
+  assert.deepEqual(line.perCommand, [{ name: NAME, cpuMs: 9000 }]);
+  assert.equal(line.withRoom, false);
+  assert.equal(line.startsDocker, false);
+  assert.equal(line.ended, 'done');
+  assert.equal(typeof line.machine, 'string');
+  assert.equal(entryFiles(w.fx.tmp).length, 1, 'only the call entry remains');
+  assert.equal(readEntries(entriesDir(w.fx.tmp))[0].entry.kind, 'call');
+});
+
+test('AC5.2: with no row the entry waits waitBoundMs(null) = 20,000 ms', POSIX, () => {
+  const w = afterSlotWorld();
+  w.fx.holdCall({ shellPid: 123, weight: 4 });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 2, mode: 'holding', env: w.env, deps: w.deps });
+  assert.equal(h.waitedMs, 20000);
+  assert.equal(h.startedWithoutRoom, true);
+  h.release({ wallMs: 1, cpuMs: 1 });
+});
+
+test('AC6.1: recording writes a running entry at once and one run line with "waitedMs":0 on release', POSIX, () => {
+  const w = afterSlotWorld({ mode: 'recording' });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 2, mode: 'recording', env: w.env, deps: w.deps });
+  const live = readEntries(entriesDir(w.fx.tmp)).map((r) => r.entry);
+  assert.equal(live.length, 1);
+  assert.equal(live[0].kind, 'self');
+  assert.equal(live[0].state, 'running');
+  assert.equal(live[0].pid, process.pid);
+  assert.equal(live[0].shellPid, null);
+  h.release({ wallMs: 10, cpuMs: 20 });
+  assert.equal(readEntries(entriesDir(w.fx.tmp)).length, 0);
+  const runs = todayLines(w.fx.home).filter((l) => l.event === 'run');
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].waitedMs, 0);
+  assert.equal('startedWithoutRoom' in runs[0], false);
+});
+
+test('AC6.2: mode off writes no entry and no line', POSIX, () => {
+  const w = afterSlotWorld({ mode: 'off' });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 2, mode: 'off', env: w.env, deps: w.deps });
+  assert.deepEqual({ w: h.waitedMs, s: h.startedWithoutRoom }, { w: 0, s: false });
+  h.release({ wallMs: 1, cpuMs: 1 });
+  assert.equal(fs.existsSync(entriesDir(w.fx.tmp)), false);
+  assert.deepEqual(todayLines(w.fx.home).filter((l) => l.event === 'run'), []);
+});
+
+test('a null name (no single command found) takes nothing, like the rows', POSIX, () => {
+  const w = afterSlotWorld({ mode: 'recording' });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: null, weight: 2, mode: 'recording', env: w.env, deps: w.deps });
+  h.release({ wallMs: 1, cpuMs: 1 });
+  assert.equal(fs.existsSync(entriesDir(w.fx.tmp)), false);
+  assert.deepEqual(todayLines(w.fx.home).filter((l) => l.event === 'run'), []);
+});
+
+test('release writes its line once: a second release, or an entry already taken, writes nothing', POSIX, () => {
+  const w = afterSlotWorld({ mode: 'recording' });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'recording', env: w.env, deps: w.deps });
+  h.release({ wallMs: 1, cpuMs: 1 });
+  h.release({ wallMs: 1, cpuMs: 1 });
+  assert.equal(todayLines(w.fx.home).filter((l) => l.event === 'run').length, 1);
+  const g = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'recording', env: w.env, deps: w.deps });
+  for (const f of entryFiles(w.fx.tmp)) fs.unlinkSync(path.join(entriesDir(w.fx.tmp), f));
+  g.release({ wallMs: 1, cpuMs: 1 });
+  assert.equal(todayLines(w.fx.home).filter((l) => l.event === 'run').length, 1);
+});
+
+test('an unavailable lane (home is a regular file) returns a no-op hold and never throws', POSIX, () => {
+  const w = afterSlotWorld();
+  const file = path.join(scratchDir('ct-lane-file-', { realpath: true }), 'home');
+  fs.writeFileSync(file, 'x');
+  const env = { ...w.env, CT_LANE_HOME: file };
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'holding', env, deps: w.deps });
+  assert.equal(h.waitedMs, 0);
+  assert.equal(h.startedWithoutRoom, false);
+  assert.doesNotThrow(() => h.release({ wallMs: 1, cpuMs: 1 }));
+});
+
+test('AC7.1 AC7.2 AC7.3: writeDeclaredRow — source declared, heavy, weight = workers, the cost line run, the mark only with a limit', POSIX, () => {
+  for (const mode of ['recording', 'holding']) {
+    for (const limit of [true, false]) {
+      const w = afterSlotWorld({ mode });
+      const costLine = { wallMs: 1200, cpuUserMs: 400, cpuSystemMs: 300, exitCode: 1 };
+      const row = writeDeclaredRow({ cwd: w.repo, name: NAME, workers: 3, costLine, takesLaneItself: limit, mode, env: w.env, deps: w.deps });
+      assert.ok(row, mode);
+      const stored = readTable(w.fx.home, w.key).rows[NAME];
+      assert.equal(stored.source, 'declared');
+      assert.equal(stored.state, 'heavy');
+      assert.equal(stored.weight, 3);
+      assert.equal(stored.takesLaneItself, limit);
+      const last = stored.runs.at(-1);
+      assert.deepEqual({ w: last.wallMs, c: last.cpuMs, e: last.exitCode, k: last.workers }, { w: 1200, c: 700, e: 1, k: 3 });
+    }
+  }
+  const w = afterSlotWorld({ mode: 'off' });
+  assert.equal(writeDeclaredRow({ cwd: w.repo, name: NAME, workers: 3, costLine: { wallMs: 1, cpuUserMs: 1, cpuSystemMs: 1, exitCode: 0 }, takesLaneItself: true, mode: 'off', env: w.env, deps: w.deps }), null);
+  assert.equal(fs.existsSync(path.join(w.fx.home, 'weights')), false);
+});
+
+test('writeDeclaredRow: a half-measured cost line has cpuMs null; a null name writes nothing', POSIX, () => {
+  const w = afterSlotWorld();
+  writeDeclaredRow({ cwd: w.repo, name: NAME, workers: 1, costLine: { wallMs: 5, cpuUserMs: 4, cpuSystemMs: null, exitCode: 0 }, takesLaneItself: false, mode: 'recording', env: w.env, deps: w.deps });
+  assert.equal(readTable(w.fx.home, w.key).rows[NAME].runs.at(-1).cpuMs, null);
+  assert.equal(rowWeight({ cwd: w.repo, name: NAME, env: w.env, deps: w.deps }), 1);
+  assert.equal(rowWeight({ cwd: w.repo, name: 'nope', env: w.env, deps: w.deps }), null);
+  assert.equal(writeDeclaredRow({ cwd: w.repo, name: null, workers: 1, costLine: { wallMs: 5 }, takesLaneItself: false, mode: 'recording', env: w.env, deps: w.deps }), null);
+});
+
+test('AC8.2 AC8.3 AC8.4: writeGateRow — one gate row per name, a second run updates it, off writes none', POSIX, () => {
+  const w = afterSlotWorld();
+  const c = (name, cores) => ({ name, durationMs: 10000, cost: { cpuUserMs: cores * 10000, cpuSystemMs: 0 } });
+  const checks = [c('types', 3.0), c('lint', 2.0), c('tests', 4.2)];
+  const args = { cwd: w.repo, name: NAME, checks, wallMs: 9000, exitCode: 0, takesLaneItself: true, mode: 'recording', env: w.env, deps: w.deps };
+  const row = writeGateRow(args);
+  assert.equal(row.weight, 5);
+  const first = readTable(w.fx.home, w.key).rows[NAME];
+  assert.equal(first.source, 'gate');
+  assert.equal(first.weight, 5);
+  assert.equal(first.runs[0].cpuMs, 92000);
+  writeGateRow(args);
+  const t = readTable(w.fx.home, w.key);
+  assert.equal(Object.keys(t.rows).length, 1);
+  assert.equal(t.rows[NAME].runs.length, 2);
+  for (const n of ['types', 'lint', 'tests']) assert.equal(Object.hasOwn(t.rows, n), false);
+  const off = afterSlotWorld({ mode: 'off' });
+  assert.equal(writeGateRow({ ...args, cwd: off.repo, mode: 'off', env: off.env, deps: off.deps }), null);
+  assert.equal(fs.existsSync(path.join(off.fx.home, 'weights')), false);
+  const none = writeGateRow({ ...args, checks: [{ name: 'tests', durationMs: 0, cost: null }], cwd: w.repo });
+  assert.equal(none.runs.at(-1).cpuMs, null);
+});
+
+test('a row write that fails (weights folder is a file) returns null and never throws', POSIX, () => {
+  const w = afterSlotWorld();
+  fs.mkdirSync(w.fx.home, { recursive: true });
+  fs.writeFileSync(path.join(w.fx.home, 'weights'), 'x');
+  const costLine = { wallMs: 1, cpuUserMs: 1, cpuSystemMs: 1, exitCode: 0 };
+  assert.equal(writeDeclaredRow({ cwd: w.repo, name: NAME, workers: 1, costLine, takesLaneItself: false, mode: 'recording', env: w.env, deps: w.deps }), null);
+  assert.equal(writeGateRow({ cwd: w.repo, name: NAME, checks: [], wallMs: 1, exitCode: 0, takesLaneItself: false, mode: 'recording', env: w.env, deps: w.deps }), null);
+});
