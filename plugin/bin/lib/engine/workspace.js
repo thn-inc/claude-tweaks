@@ -645,7 +645,7 @@ const SHA40 = /^[0-9a-f]{40}$/;
 function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, reason }) {
   try {
     let cp;
-    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${itemDir}: ${err && err.message}`); }
+    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${err && err.message} (${itemDir})`); }
     const run = cp ? runOf(cp.branch) : null;
     if (run === null) return { kept: [], keptDir: null };
     const from = cp.pushed === true && SHA40.test(cp.commit) ? cp.commit : (SHA40.test(cp.base) ? cp.base : null);
@@ -655,15 +655,22 @@ function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, 
     const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } };
     const kept = [];
     if (reason !== 'take-out' && from !== null && lstatType(path.join(workDir, '.git')).type === 'directory') {
+      // a kill during an earlier add left a stale lock; the engine holds the machine lock, so none is live (as restoreTree)
+      clearIndexLock(workDir);
       const tree = stageTree({ exec, github, workDir });
       // git writes the patch itself: exec's stdout is decoded as UTF-8, which would alter a text file holding other bytes
       const tmp = path.join(itemDir, '.work.patch.tmp');
       fs.rmSync(tmp, { force: true });
-      const r = gitIn(workDir, exec, github).call(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', `--output=${tmp}`, '--end-of-options', from, tree, '--']);
-      if (r.error === 'ENOBUFS') throw new Error(`${itemDir}: the diff is larger than the output git may hand back`);
-      if (r.code !== 0 || r.error) throw new Error(`${itemDir}: git diff failed: ${failText(github, r)}`);
       try {
-        if (lstatType(tmp).type === 'file' && fs.statSync(tmp).size > 0 && copyRegularFile(tmp, path.join(keptDir, 'work.patch'), beforeWrite)) kept.push('work.patch');
+        const r = gitIn(workDir, exec, github).call(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', `--output=${tmp}`, '--end-of-options', from, tree, '--']);
+        if (r.code !== 0 || r.error) throw new Error(`git diff failed: ${failText(github, r)} (${itemDir})`);
+        // the temp is the engine's own file in its own folder: renamed into the kept folder (same file system), never read into memory
+        if (lstatType(tmp).type === 'file' && fs.statSync(tmp).size > 0) {
+          fs.chmodSync(tmp, 0o600);
+          beforeWrite();
+          fs.renameSync(tmp, path.join(keptDir, 'work.patch'));
+          kept.push('work.patch');
+        }
       } finally { fs.rmSync(tmp, { force: true }); }
     }
     if (copyRegularFile(path.join(itemDir, 'handoff-card.txt'), path.join(keptDir, 'handoff-card.txt'), beforeWrite)) kept.push('handoff-card.txt');

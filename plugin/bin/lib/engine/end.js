@@ -7,7 +7,7 @@
 // things: its `stopped` event is at `accept · ask`, the item's own pull request (merged) is not closed, and its closing
 // comment and result name the revert pull request and its merge (the checkpoint's `takeOut`). Keep the API small:
 //
-//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub? })
+//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub?, exec? })
 //     -> { end: 'stopped', reason, text }
 //   An item with a checkpoint (a call that finds none touches no claim, pull request or label). `reason` is the stopped
 //   event's reason, `why` the clause the comment gives (WHY[reason]), `host`/`machine` this machine's name and id
@@ -209,14 +209,14 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   }
   if (postFailed) { print(text); return { end: 'stopped', reason, text }; }
   endWaits({ dir, slug, number, now, account });
-  const kept = workspace.keepBuildStreams({ dir, itemDir, slug, number });
-  if (kept.failed) print(`the Build streams could not be kept (${sayScrub(kept.failed)}); the item's folder is removed all the same`);
   const work = workspace.keepEndedWork({ exec, github, dir, itemDir, slug, number, reason });
   if (work.failed) {
     print(`the unpushed work could not be kept (${sayScrub(work.failed)}); the item's folder is kept, and the next run finishes the end`);
     print(text);
     return { end: 'stopped', reason, text };
   }
+  const kept = workspace.keepBuildStreams({ dir, itemDir, slug, number });
+  if (kept.failed) print(`the Build streams could not be kept (${sayScrub(kept.failed)}); the item's folder is removed all the same`);
   if (work.kept.length > 0) {
     const what = work.kept.map((f) => (f === 'work.patch' ? 'the unpushed work (work.patch)' : 'the handoff card')).join(' and ');
     print(`kept ${what} in ${sayScrub(work.keptDir)}`);

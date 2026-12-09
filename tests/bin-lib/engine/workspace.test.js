@@ -1557,5 +1557,30 @@ test('AC1.3: a text file with invalid UTF-8 bytes is kept byte for byte', (t) =>
   e.w.sh(fresh, 'checkout', e.w.base());
   e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
   assert.ok(fs.readFileSync(path.join(fresh, 'a.txt')).equals(latin1));
-  assert.strictEqual(fs.existsSync(path.join(e.itemDir || e.w.itemDir, '.work.patch.tmp')), false);
+  assert.strictEqual(fs.existsSync(path.join(e.w.itemDir, '.work.patch.tmp')), false);
+});
+
+test('a stale work/.git/index.lock (a kill during an earlier add) does not stop the keep', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  fs.writeFileSync(path.join(e.workDir, '.git', 'index.lock'), '');
+  assert.deepStrictEqual(ws.keepEndedWork(e.args), { kept: ['work.patch'], keptDir: e.keptDir });
+});
+
+test('a git diff that fails is { failed } with its own message first, and leaves no .work.patch.tmp', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  const exec = (f, a, o) => {
+    if (a.includes('diff')) {
+      const out = a.find((x) => x.startsWith('--output='));
+      fs.writeFileSync(out.slice('--output='.length), 'partial');
+      return { code: 128, signal: null, stdout: '', stderr: 'fatal: diff blew up', error: null };
+    }
+    return e.w.exec(f, a, o);
+  };
+  const r = ws.keepEndedWork({ ...e.args, exec });
+  assert.ok('failed' in r && !('kept' in r), JSON.stringify(r));
+  assert.ok(r.failed.startsWith('git diff failed:') && r.failed.includes('diff blew up'), r.failed);
+  assert.strictEqual(fs.existsSync(path.join(e.w.itemDir, '.work.patch.tmp')), false);
+  assert.strictEqual(fs.existsSync(path.join(e.keptDir, 'work.patch')), false);
 });

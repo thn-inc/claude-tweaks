@@ -300,6 +300,7 @@ test('AC1.1: a stop keeps the unpushed working copy as work.patch before the fol
 
 test('AC5.1: a keep that fails keeps the item folder, says so, and the next end finishes', (t) => {
   const { w, s } = seeded(t);
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'CARD 1\n');
   t.mock.method(workspace, 'keepEndedWork', () => ({ failed: 'boom' }));
   const r = endFor(s, 'stop');
   assert.strictEqual(r.end, 'stopped');
@@ -310,6 +311,16 @@ test('AC5.1: a keep that fails keeps the item folder, says so, and the next end 
   endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
   assert.strictEqual(fs.existsSync(w.itemDir), false, 'the next end finished');
   assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(fs.readFileSync(path.join(keptStreams(w), 'handoff-card.txt'), 'utf8'), 'CARD 1\n');
+});
+
+test('both keeps failing says only that the folder is kept', (t) => {
+  const { w, s } = seeded(t);
+  t.mock.method(workspace, 'keepEndedWork', () => ({ failed: 'boom' }));
+  t.mock.method(workspace, 'keepBuildStreams', () => ({ failed: 'bang' }));
+  endFor(s, 'stop');
+  assert.ok(!w.lines.some((l) => l.includes('removed all the same')), w.lines.join('\n'));
+  assert.ok(fs.existsSync(w.itemDir));
 });
 
 test('AC6.1: the kept line names the folder through sayScrub', (t) => {
