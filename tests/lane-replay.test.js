@@ -249,3 +249,169 @@ test('AC6.1 AC6.2 AC6.3: the holding bound uses the last 20 earlier runs of that
   assert.equal(holdingBound(lines, target, before), 46000); // p90 of the last 20 (6000..25000), nearest rank = 23000
   assert.equal(holdingBound([], target, before), 20000);
 });
+
+// ---- Task 3: the stand-in controller and worker (#6864) ----
+const os = require('os');
+const { EventEmitter } = require('events');
+const { spawn: spawnChild, spawnSync } = require('child_process');
+const { burn, standIn } = require('../tools/lane-replay-stand-in');
+const { acquireSlot, slotLane, defaultSlotBase } = require('../plugin/bin/lib/suite-slot');
+const { entriesDir } = require('../plugin/bin/lib/lane/paths');
+
+const STAND_IN = path.join(__dirname, '..', 'tools', 'lane-replay-stand-in.js');
+const listing = (dir) => { try { return fs.readdirSync(dir).sort(); } catch { return null; } };
+const machineSlotsBefore = listing(defaultSlotBase(process.env, os.tmpdir()));
+
+function fakeSpawn(calls = []) {
+  return (cmd, args) => {
+    const child = new EventEmitter();
+    child.kill = () => {};
+    calls.push({ cmd, args, child });
+    setImmediate(() => child.emit('exit', 0));
+    return child;
+  };
+}
+
+function capture(over = {}) {
+  const lines = [];
+  const clock = { t: 1000000, sleeps: 0 };
+  return {
+    lines, clock,
+    deps: {
+      now: () => clock.t, sleep: (ms) => { clock.t += ms; clock.sleeps += 1; },
+      pid: 4242, isAlive: () => true, spawn: fakeSpawn(), stdout: (s) => lines.push(JSON.parse(s)),
+      env: {}, execPath: '/node', onSignal: () => {}, ...over,
+    },
+  };
+}
+
+function queueSpec(scratch, over = {}) {
+  return {
+    entry: {
+      kind: 'self', state: 'waiting', shellPid: null, callId: null, sessionId: null, asker: 'main', agentId: null,
+      repositoryKey: '/r/.git', repository: 'r', worktree: 'w', commands: ['npm test'], weight: 1, waitBoundMs: 5000,
+      startedAt: null, mode: 'holding',
+    },
+    home: path.join(scratch, 'lane-home'), tmp: path.join(scratch, 'lane-tmp'), slots: path.join(scratch, 'private-slots'), cores: 4, ...over,
+  };
+}
+
+test('AC17.1 AC17.2 AC17.3: a worker stops at the first reading at or above its share', () => {
+  const readings = () => { const us = [0, 40000, 80000, 120000]; let i = 0; return { cpuUsage: () => ({ user: us[i++], system: 0 }) }; };
+  assert.equal(burn(100, readings()), 4);
+  assert.equal(burn(80, readings()), 3);
+});
+
+test('AC5.1: a stand-in starts weight workers each with cpuMs / weight', async () => {
+  const calls = [];
+  const { lines, deps } = capture({ spawn: fakeSpawn(calls) });
+  const code = await standIn({ weight: 3, cpuMs: 900, slot: null, queue: null }, deps);
+  assert.equal(code, 0);
+  assert.equal(calls.length, 3);
+  for (const c of calls) {
+    assert.equal(c.cmd, '/node');
+    assert.deepEqual(c.args.slice(-2), ['--worker', '300']);
+  }
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].slotWaitMs, null);
+  assert.equal(typeof lines[0].started, 'number');
+  assert.equal(typeof lines[1].ended, 'number');
+});
+
+function runController(specFile, env) {
+  return new Promise((resolve) => {
+    const child = spawnChild(process.execPath, [STAND_IN, '--controller', specFile], { env, timeout: 60000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    child.stdout.on('data', (b) => { out += b; });
+    child.on('close', (code) => resolve({ code, lines: out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) }));
+  });
+}
+
+test('AC5.9 AC5.13: two matched full-lane stand-ins at width 1 run one after the other', async () => {
+  const scratch = scratchDir('ct-lr-si-');
+  const dir = slotLane(path.join(scratch, 'slots'), 'full').dir;
+  const spec = { weight: 1, cpuMs: 300, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
+  const files = [0, 1].map((i) => { const f = path.join(scratch, i + '.json'); fs.writeFileSync(f, JSON.stringify(spec)); return f; });
+  const env = { PATH: process.env.PATH, CT_TEST_SUITE_SLOT_DIR: path.join(scratch, 'slots') };
+  const first = runController(files[0], env);
+  await new Promise((r) => setTimeout(r, 1000));
+  const second = runController(files[1], env);
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.code, 0);
+  assert.equal(b.code, 0);
+  assert.ok(b.lines[0].started >= a.lines[1].ended, 'the second started at or after the first ended');
+});
+
+test('AC5.14 AC19.2: a quick-lane stand-in whose slot stays held starts 20 s after it arrived', async () => {
+  const scratch = scratchDir('ct-lr-si-');
+  const dir = slotLane(path.join(scratch, 'slots'), 'quick').dir;
+  const clock = { t: Date.now() };
+  const held = acquireSlot({ dir, slots: 1, pid: 4241, cwd: scratch, isAlive: (p) => p === 4241, now: () => clock.t, sleep: () => {}, log: () => {} });
+  assert.ok(held);
+  const { lines, deps } = capture({ now: () => clock.t, sleep: (ms) => { clock.t += ms; }, isAlive: (p) => p === 4241 });
+  const code = await standIn({ weight: 1, cpuMs: 10, slot: { dir, slots: 1, maxWaitMs: 20000 }, queue: null }, deps);
+  assert.equal(code, 0);
+  assert.equal(lines[0].slotWaitMs, 20000);
+  assert.ok(fs.existsSync(held), 'the holder keeps its slot');
+});
+
+test('AC5.16: the machine default slot directory is untouched', () => {
+  assert.deepEqual(listing(defaultSlotBase(process.env, os.tmpdir())), machineSlotsBefore);
+});
+
+test('AC6.4: an unavailable lane prints the reason and exits 1', async () => {
+  const scratch = scratchDir('ct-lr-si-');
+  const notDir = path.join(scratch, 'file');
+  fs.writeFileSync(notDir, 'x');
+  const calls = [];
+  const { lines, deps } = capture({ spawn: fakeSpawn(calls) });
+  const code = await standIn({ weight: 1, cpuMs: 10, slot: null, queue: queueSpec(scratch, { home: notDir }) }, deps);
+  assert.equal(code, 1);
+  assert.equal(lines.length, 1);
+  assert.equal(typeof lines[0].unavailable, 'string');
+  assert.ok(lines[0].unavailable.length > 0);
+  assert.equal(calls.length, 0);
+});
+
+test('AC6.8: a real slot holder on the machine does not delay a holding stand-in', async () => {
+  const scratch = scratchDir('ct-lr-si-');
+  const holderSlots = path.join(scratch, 'machine-slots');
+  const sleeper = spawnChild(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { timeout: 60000, killSignal: 'SIGKILL', stdio: 'ignore' });
+  try {
+    const lock = acquireSlot({ dir: slotLane(holderSlots, 'full').dir, slots: 1, pid: sleeper.pid, cwd: scratch, isAlive: () => true, now: Date.now, sleep: () => {}, log: () => {} });
+    assert.ok(lock);
+    const { lines, clock, deps } = capture({ env: { CT_TEST_SUITE_SLOT_DIR: holderSlots }, pid: process.pid, isAlive: undefined });
+    delete deps.isAlive;
+    const code = await standIn({ weight: 1, cpuMs: 10, slot: null, queue: queueSpec(scratch, { cores: 1 }) }, deps);
+    assert.equal(code, 0);
+    assert.equal(lines[0].startedWithoutRoom, false);
+    assert.equal(clock.sleeps, 0);
+  } finally {
+    sleeper.kill('SIGKILL');
+  }
+});
+
+test('AC5.4 AC6.5: a holding stand-in waits in the replay lane and removes its entry', async () => {
+  const scratch = scratchDir('ct-lr-si-');
+  const q = queueSpec(scratch, { cores: 4 });
+  const seen = [];
+  const calls = [];
+  const inner = fakeSpawn(calls);
+  const spawn = (...a) => {
+    const dir = entriesDir(q.tmp);
+    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.json'))) seen.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+    return inner(...a);
+  };
+  const { lines, deps } = capture({ spawn, pid: process.pid });
+  delete deps.isAlive;
+  const code = await standIn({ weight: 2, cpuMs: 20, slot: null, queue: q }, deps);
+  assert.equal(code, 0);
+  assert.equal(calls.length, 2);
+  assert.ok(seen.length >= 1, 'the entry was visible while the workers started');
+  assert.equal(seen[0].kind, 'self');
+  assert.equal(seen[0].mode, 'holding');
+  assert.equal(seen[0].pid, process.pid);
+  assert.equal(seen[0].state, 'running');
+  assert.deepEqual(fs.readdirSync(entriesDir(q.tmp)).filter((n) => n.endsWith('.json')), []);
+  assert.equal(lines[0].startedWithoutRoom, false);
+});
