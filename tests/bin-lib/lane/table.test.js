@@ -291,7 +291,7 @@ test('AC21.2: a heavy row whose recent runs all have cpuMs null keeps its state 
   const h = home();
   const nulls = [1, 2, 3].map(() => ({ ...run(null, 41000, true), workers: null, exitCode: 0 }));
   put(h, table({ [BUILD]: row({ weight: 2, usualRunMs: 41000, runs: nulls }) }));
-  const r = T.recordMeasurement(h, KEY, BUILD, run(null, 41000, true), { now: NOW });
+  const r = T.recordMeasurement(h, KEY, BUILD, run(null, 41000, true), { now: NOW + 1000 }); // a later now, so a rewritten judgedAt shows
   assert.deepEqual([r.state, r.weight, r.costMedianMs, r.judgedAt], ['heavy', 2, null, iso(NOW)]);
 });
 
