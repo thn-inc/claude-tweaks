@@ -262,11 +262,11 @@ const BULLET_N = (t) => lineStarting(t, '**`#N`** — direct.');
 function assertWaitLaneOnlyWhereAllowed(skill, others) {
   const loop = loopLine(skill);
   const next = nextBullet(skill);
+  assert.ok(!BULLET_N(skill).includes('--wait-lane'), 'the #N bullet must carry no --wait-lane');
+  for (const [name, text] of Object.entries(others)) assert.ok(!text.includes('--wait-lane'), `${name} must carry no --wait-lane`);
   for (const line of skill.split('\n')) {
     if (line.includes('--wait-lane')) assert.ok(line === loop || line === next, `--wait-lane on a line that is neither the Loop nor the next bullet: ${line.slice(0, 80)}`);
   }
-  assert.ok(!BULLET_N(skill).includes('--wait-lane'), 'the #N bullet must carry no --wait-lane');
-  for (const [name, text] of Object.entries(others)) assert.ok(!text.includes('--wait-lane'), `${name} must carry no --wait-lane`);
 }
 const WAIT_OTHERS = {
   'firing-exclusion.md': FIRING,
