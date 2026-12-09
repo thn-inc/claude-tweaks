@@ -8,11 +8,13 @@ const { laneHome, laneTmp, entriesDir, logDir, machine } = require('./paths');
 const { readEntries, takeForRemoval } = require('./entries');
 const { appendLine, readLines } = require('./log');
 const { effectiveMode } = require('./mode');
-const { laneCapacity, weightInUse, needsProcesses, laneDeps } = require('./queue');
+const { laneCapacity, weightInUse, needsProcesses, laneDeps } = require('./weight');
 const { listSlotHolders, defaultSlotBase } = require('../suite-slot');
 
 // A call entry is running with no shell recorded yet while its owner hands over to the shell.
 const HANDOVER_GRACE_MS = 30000;
+// Repository heavy (AC11): the median over the repository's worktrees of each worktree's held lane
+// weight (weight × run time) in the last 7 days is at least 5 core-minutes.
 const HEAVY_REPOSITORY_CORE_MS = 300000;
 const HEAVY_WINDOW_MS = 7 * 86400000;
 const DEMAND_WINDOW_MS = 60000;
@@ -70,6 +72,26 @@ function reapGone({ now, deps }) {
   return { removed };
 }
 
+// One reading of the lane's live load: reap gone owners, then the live entries, the slot holders and
+// the weight in use. readState and waitForRoom's admission both read the lane through it, so the
+// ct-lane state verdict and the admission decision always count the same things.
+function laneSnapshot({ tmp, now, deps }) {
+  const d = laneDeps(deps);
+  reapGone({ now, deps: d });
+  const entries = liveRows(readEntries(entriesDir(tmp), { isPidAlive: d.isAlive }), now).map((r) => r.entry);
+  const holders = listSlotHolders(defaultSlotBase(d.env, d.tmpdir), { isAlive: d.isAlive });
+  const processes = needsProcesses({ entries, holders }) ? d.listProcesses({ env: d.env }) : null;
+  const capacity = laneCapacity({ osImpl: d.osImpl });
+  const { inUse, outsideHolders } = weightInUse({ entries, holders, processes, capacity });
+  return { entries, capacity, inUse, outsideHolders };
+}
+
+// The time-average over the last minute of the weight asked for and not finished (AC10, AC21). A live
+// entry counts from its askedAt, so a waiting call is demand too; a run line counts over its whole span,
+// asked + waited + ran; an outside slot holder counts from its startedAt (the window start when that is
+// unreadable). A finished run is a log line and no longer an entry, so nothing counts twice. A
+// measuring run (one of a newly nominated command's first runs, which never waits) is not lane demand,
+// and claim-held, mode and outside-load lines are not runs.
 function demandLastMinute({ entries, lines, outsideHolders, now }) {
   const windowStart = now - DEMAND_WINDOW_MS;
   let integral = 0;
@@ -96,6 +118,11 @@ function median(values) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+// Whether a repository's runs are heavy (AC11, AC21): sum each worktree's counted runs, weight × wallMs,
+// over the last 7 days, and compare the median across worktrees that ran at least once. Measuring runs
+// are left out, as in demandLastMinute. The match is by repositoryKey when the caller has it, else by the
+// shown name, so two repositories whose main checkouts share a folder name count together on purpose
+// (`ct-lane state --repository <name>`); callers that hold the key pass it.
 function repositoryHeavy({ lines, repositoryKey, repository, now }) {
   if (!repositoryKey && !repository) return false;
   const perWorktree = new Map();
@@ -120,12 +147,7 @@ function readState({ repositoryKey, repository, now, deps } = {}) {
     const home = laneHome(d.env, d.homedir);
     const tmp = laneTmp(d.env, d.tmpdir);
     probeLane({ home, tmp, fs: d.fs });
-    reapGone({ now: at, deps: d });
-    const entries = liveRows(readEntries(entriesDir(tmp), { isPidAlive: d.isAlive }), at).map((r) => r.entry);
-    const holders = listSlotHolders(defaultSlotBase(d.env, d.tmpdir), { isAlive: d.isAlive });
-    const processes = needsProcesses({ entries, holders }) ? d.listProcesses({ env: d.env }) : null;
-    const capacity = laneCapacity({ osImpl: d.osImpl });
-    const { inUse, outsideHolders } = weightInUse({ entries, holders, processes, capacity });
+    const { entries, capacity, inUse, outsideHolders } = laneSnapshot({ tmp, now: at, deps: d });
     const waitingEntries = entries.filter((e) => e.state === 'waiting');
     const waitingWeight = waitingEntries.reduce((sum, e) => sum + e.weight, 0);
     const lines = readLines(home, { from: day(at - HEAVY_WINDOW_MS), to: day(at) });
@@ -164,5 +186,5 @@ function appendClaimHeld({ repository, repositoryKey, waitedMs, cleared, deps })
 
 module.exports = {
   HANDOVER_GRACE_MS, HEAVY_REPOSITORY_CORE_MS, HEAVY_WINDOW_MS, DEMAND_WINDOW_MS,
-  probeLane, reapGone, closingLine, demandLastMinute, repositoryHeavy, readState, appendClaimHeld, liveRows,
+  probeLane, reapGone, closingLine, laneSnapshot, demandLastMinute, repositoryHeavy, readState, appendClaimHeld, liveRows,
 };

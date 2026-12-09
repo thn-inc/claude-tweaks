@@ -261,6 +261,15 @@ test('AC21.2 AC21.3: one worktree of 5 core-minutes is heavy; 4 and 6 are heavy 
   assert.equal(S.repositoryHeavy({ lines: [...heavy([5]), onlyMeasuring], ...opts }), true);
 });
 
+test('repositoryHeavy leaves out a run line with no worktree, an empty worktree, or a weight × run time that is not a number', () => {
+  const opts = { repositoryKey: '/r/.git', now: T };
+  // Counted, either line would be a second worktree of 120 core-minutes, lifting the median of [4, 120] to 62.
+  assert.equal(S.repositoryHeavy({ lines: [...heavy([4]), runLine({ worktree: undefined, ...coreMin(120) })], ...opts }), false);
+  assert.equal(S.repositoryHeavy({ lines: [...heavy([4]), runLine({ worktree: '', ...coreMin(120) })], ...opts }), false);
+  // Counted, a weight that is not a number would turn w0's 6 core-minutes into NaN, which is never heavy.
+  assert.equal(S.repositoryHeavy({ lines: [...heavy([6]), runLine({ worktree: 'w0', weight: 'x' })], ...opts }), true);
+});
+
 function holdCase({ mode = 'holding', liveWeight = 24, coreMinutes = 6, env = {} } = {}) {
   const f = fixture({ env });
   withLaneLock(f.home, () => writeMode(f.home, mode, T - 3600000, { machine: 'mac', previous: null }));

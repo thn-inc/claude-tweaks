@@ -14,6 +14,7 @@ const { listSlotHolders } = require('../../../plugin/bin/lib/suite-slot');
 const { writeEntry, readEntries, takeForRemoval } = require('../../../plugin/bin/lib/lane/entries');
 const { ensureEntriesDir, entriesDir, lockPath } = require('../../../plugin/bin/lib/lane/paths');
 const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
+const { acquireLock, releaseLock } = require('../../../plugin/bin/lib/file-lock');
 const { waitBoundMs } = require('../../../plugin/bin/lib/lane/wait-bound');
 const { readState } = require('../../../plugin/bin/lib/lane/state');
 const { chmodDenialSkip } = require('../../helpers/root');
@@ -191,11 +192,19 @@ function put(f, over) {
 const entryFiles = (f) => { try { return fs.readdirSync(entriesDir(f.tmp)).filter((n) => n.endsWith('.json')); } catch { return []; } };
 const readFileEntry = (f, id) => JSON.parse(fs.readFileSync(path.join(entriesDir(f.tmp), id + '.json'), 'utf8'));
 
+test('listProcesses bounds the ps call with LIST_TIMEOUT_MS, so a hung ps cannot hold the lane lock', () => {
+  let seen = null;
+  const rows = Q.listProcesses({ env: {}, exec: (cmd, args, opts) => { seen = opts; return '  42     1\n'; } });
+  assert.deepEqual(rows, [{ pid: 42, ppid: 1 }]);
+  assert.equal(seen.timeout, Q.LIST_TIMEOUT_MS);
+  assert.equal(Q.LIST_TIMEOUT_MS, 2000);
+});
+
 function holdLock(home) {
-  const dir = lockPath(home);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, '.owner'), process.pid + '-held-by-test');
-  return () => fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(home, { recursive: true });
+  const held = acquireLock(lockPath(home), { waitMs: 0 });
+  assert.ok(held, 'the test could not take the lane lock');
+  return () => releaseLock(held);
 }
 
 test('AC4.1 AC4.2: a call that never gets room returns after its entry\'s waitBoundMs, marked running', () => {
