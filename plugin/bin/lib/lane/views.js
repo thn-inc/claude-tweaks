@@ -157,7 +157,7 @@ function allLists(view) {
     state.machine + ' \u00b7 ' + state.capacity + ' cores \u00b7 ' + state.mode + ' \u00b7 ' + (state.congested ? 'congested' : 'not congested')
       + ' (demand ' + formatDemand(state.demandLastMinute) + ' of ' + state.capacity + ' cores over the last minute)',
     '',
-    'running (' + state.running + ' of ' + state.capacity + ' cores)',
+    'running (' + formatCount(state.running) + ' of ' + formatCount(state.capacity) + ' cores)',
     ...(runLines.length ? runLines : none),
     '',
     'waiting for the machine (' + plural(state.waiting, 'call') + ', ' + formatCount(state.waitingWeight) + ' cores)',

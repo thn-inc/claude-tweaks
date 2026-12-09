@@ -300,6 +300,7 @@ test('thousands separators in the summary counts and the waiting heading', () =>
   const v = withState({ state: { running: 1200, waiting: 1500, waitingWeight: 3000 } });
   assert.ok(V.summaryLine(v).includes(' 1,500 waiting'));
   assert.ok(V.allLists(v).includes('waiting for the machine (1,500 calls, 3,000 cores)'));
+  assert.ok(V.allLists(withState({ state: { running: 1234, capacity: 2048 } })).includes('running (1,234 of 2,048 cores)'));
 });
 
 test('lists: an unparseable startedAt or askedAt sorts last', () => {
