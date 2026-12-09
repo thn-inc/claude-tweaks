@@ -463,13 +463,14 @@ function quietDeps(home, tmp, over = {}) {
   let k = 0;
   const frac = over.busy === undefined ? 0 : over.busy / 8;
   const sleeps = [];
+  const counts = { spawn: 0 };
   const deps = {
     stdout: (s) => { out.push(s); }, stderr: () => {}, env: { CT_LANE_HOME: home, CT_LANE_TMP: tmp }, homedir: home, tmpdir: tmp,
-    cores: 8, sleep: async (ms) => { sleeps.push(ms); out.push('sleep'); }, isAlive: (pid) => pid === 111,
+    cores: 8, sleep: async (ms) => { sleeps.push(ms); out.push('sleep'); if (over.onSleep) over.onSleep(sleeps.length); }, isAlive: (pid) => pid === 111,
     cpuTimes: () => { k++; return Array.from({ length: 8 }, () => ({ times: { user: k * 100 * frac, nice: 0, sys: 0, idle: k * 100 * (1 - frac), irq: 0 } })); },
-    spawn: () => { throw new Error('spawn must not be called'); },
+    spawn: () => { counts.spawn++; },
   };
-  return { deps, out, sleeps };
+  return { deps, out, sleeps, counts };
 }
 
 function seedDay(home) {
@@ -488,9 +489,10 @@ test('AC4.1 AC4.2 AC4.5: a live machine entry refuses the pass with exit 3 and n
   fs.mkdirSync(path.join(tmp, 'entries'), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'entries', 'a.json'), JSON.stringify({ v: 1, id: 'a', pid: 111 }));
   fs.writeFileSync(path.join(tmp, 'entries', 'b.json'), JSON.stringify({ v: 1, id: 'b', pid: 222 }));
-  const { deps, out } = quietDeps(home, tmp);
+  const { deps, out, counts } = quietDeps(home, tmp);
   const code = await run(['--day', '2026-12-01', '--pass', 'today'], deps);
   assert.equal(code, 3);
+  assert.equal(counts.spawn, 0);
   assert.equal(out[out.length - 1], 'not started: the machine is not quiet (1 heavy runs live, 0.0 of 8 cores busy). Run it when nothing else is building.\n');
   assert.equal(fs.existsSync(path.join(home, 'replay')), false);
 });
@@ -516,4 +518,17 @@ test('AC4.6: the quiet check takes 60 one-second samples', async () => {
   assert.equal(out.indexOf('sleep'), 0);
   assert.equal(out.lastIndexOf('sleep'), 59);
   assert.match(out[60], /^quiet: /);
+});
+
+test('AC4.1: a heavy run that starts during the sampling is counted', async () => {
+  const home = scratchDir('ct-lr-'); const tmp = scratchDir('ct-lr-tmp-');
+  seedDay(home);
+  const onSleep = (n) => {
+    if (n !== 1) return;
+    fs.mkdirSync(path.join(tmp, 'entries'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'entries', 'a.json'), JSON.stringify({ v: 1, id: 'a', pid: 111 }));
+  };
+  const { deps, out } = quietDeps(home, tmp, { onSleep });
+  assert.equal(await run(['--day', '2026-12-01', '--pass', 'today'], deps), 3);
+  assert.match(out[out.length - 1], /^not started: the machine is not quiet \(1 heavy runs live,/);
 });

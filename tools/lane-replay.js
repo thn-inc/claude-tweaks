@@ -273,7 +273,7 @@ function liveMachineRuns(deps) {
 }
 
 async function quietCheck(deps) {
-  const live = liveMachineRuns(deps).length;
+  const liveBefore = liveMachineRuns(deps).length;
   let prev = deps.cpuTimes();
   let sum = 0;
   for (let i = 0; i < 60; i++) {
@@ -283,6 +283,7 @@ async function quietCheck(deps) {
     prev = next;
   }
   const busy = sum / 60;
+  const live = Math.max(liveBefore, liveMachineRuns(deps).length);
   return { quiet: live === 0 && busy < 2, live, busy, cores: deps.cores };
 }
 
