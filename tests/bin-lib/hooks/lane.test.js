@@ -63,10 +63,16 @@ function fixture({ mode = 'recording', rows = {} } = {}) {
   const spawned = [];
   const spawn = (...args) => { spawned.push(args); return { pid: 99, on() {}, unref() {} }; };
   const env = { CT_LANE_HOME: home, CT_LANE_TMP: tmp, CLAUDE_PID: '4242' };
-  const run = ({ command, finalCommand = command, input = {}, envOver = {}, deps = {} } = {}) => beforeCall({
-    input: { cwd: repoDir, session_id: 's1', tool_use_id: 'toolu_01', tool_input: { command }, ...input },
-    cwd: repoDir, env: { ...env, ...envOver }, homeDir: () => home, finalCommand,
-  }, { spawn, now: () => NOW, platform: 'darwin', tmpdir: () => path.join(root, 'os-tmp'), ...deps });
+  const run = (opts = {}) => {
+    const { command, input = {}, envOver = {}, deps = {} } = opts;
+    const ctx = {
+      input: { cwd: repoDir, session_id: 's1', tool_use_id: 'toolu_01', tool_input: { command }, ...input },
+      cwd: repoDir, env: { ...env, ...envOver }, homeDir: () => home,
+    };
+    // A key present in opts (even undefined) is used as is; an absent key defaults to the typed command.
+    if ('finalCommand' in opts) { if (opts.finalCommand !== undefined) ctx.finalCommand = opts.finalCommand; } else ctx.finalCommand = command;
+    return beforeCall(ctx, { spawn, now: () => NOW, platform: 'darwin', tmpdir: () => path.join(root, 'os-tmp'), ...deps });
+  };
   const specOf = (i = 0) => JSON.parse(fs.readFileSync(spawned[i][1][1], 'utf8'));
   const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : []);
   return { root, repoDir, home, tmp, spawned, run, specOf, files, env };
@@ -245,6 +251,7 @@ test('AC6: a && b of 6 s adds only the unknown b', () => {
   const rows = tableOf(f);
   assert.strictEqual(rows['. · a'].state, 'heavy');
   assert.strictEqual(rows['. · b'].state, 'measuring');
+  assert.deepStrictEqual(Object.keys(rows).sort(), ['. · a', '. · b']);
 });
 
 test('AC5: a not-heavy row judged 8 days ago is nominated again; 6 days ago it is not', () => {
@@ -263,6 +270,7 @@ test('no numeric duration_ms writes nothing', () => {
   const before = fs.readFileSync(file);
   after_(f, { command: 'pnpm build', duration: '6000' });
   after_(f, { command: 'pnpm build', duration: null });
+  after_(f, { command: 'pnpm build', input: { duration_ms: undefined } });
   assert.ok(before.equals(fs.readFileSync(file)));
 });
 
@@ -278,7 +286,7 @@ test('AC17: afterCall in a cwd in no repository writes nothing', () => {
 
 test('F4: afterCall removes the call marker whatever the duration', () => {
   const f = fixture();
-  const marker = callMarkerPath(path.join(f.tmp), 'toolu_01');
+  const marker = callMarkerPath(f.tmp, 'toolu_01');
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '{}');
   after_(f, { command: 'ls', duration: 10 });
