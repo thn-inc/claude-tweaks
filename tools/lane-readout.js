@@ -138,7 +138,7 @@ function parseArgs(argv) {
   const out = { ok: true, coverage: false, day: null, byCommand: false, projectsDirs: [], help: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--help' || a === '-h') out.help = true;
+    if (a === '--help') out.help = true;
     else if (a === '--coverage') out.coverage = true;
     else if (a === '--by-command') out.byCommand = true;
     else if (a === '--day' || a === '--projects-dir') {

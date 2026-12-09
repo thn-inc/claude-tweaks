@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { run, phases } = require('../tools/lane-readout');
+const { run, phases, readLane } = require('../tools/lane-readout');
 const { logDir, tableFile, modeFile } = require('../plugin/bin/lib/lane/paths');
 
 const USAGE = 'usage: node tools/lane-readout.js [--coverage [--day <YYYY-MM-DD>]] [--by-command] [--projects-dir <dir>]... [--help]\n';
@@ -55,12 +55,17 @@ test('AC1.1: --help prints the usage line and exits 0', () => {
 });
 
 test('AC1.2, AC18.3: usage errors print the usage line on stderr and exit 2', () => {
-  for (const argv of [['--nope'], ['--projects-dir'], ['--coverage', '--day'], ['--coverage', '--day', '2026-13-40'], ['--day', '2026-12-10']]) {
+  for (const argv of [['--nope'], ['--projects-dir'], ['--coverage', '--day'], ['--coverage', '--day', '--by-command'], ['--projects-dir', '--coverage'], ['-h'], ['--help', '--nope'], ['--coverage', '--day', '2026-13-40'], ['--day', '2026-12-10']]) {
     const r = call(argv, { laneHome: laneHomeWith() });
     assert.equal(r.code, 2, argv.join(' '));
     assert.match(r.stderr, /^usage: node tools\/lane-readout\.js /);
     assert.equal(r.stdout, '');
   }
+});
+
+test('readLane: a lane home with no log folder is an empty, ok lane', () => {
+  const r = readLane({ now: () => NOW, laneHome: scratchDir('ct-lane-readout-'), readdir: fs.readdirSync });
+  assert.deepEqual(r, { ok: true, lines: [] });
 });
 
 test('AC2.1: a day whose run lines all say recording is a recording day, holding likewise', () => {
@@ -1086,15 +1091,28 @@ function hashTree(dir) {
   return out;
 }
 
+function dirsOf(dir) {
+  const out = [];
+  const walk = (p) => {
+    for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+      if (e.isDirectory()) { out.push(path.relative(dir, path.join(p, e.name))); walk(path.join(p, e.name)); }
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
 test('AC16.1: the verdict form and --coverage leave the mode file, tables and log files byte-identical', () => {
   const lines = [...burst(REC_DAYS[0], 3), ...burst(HOLD_DAYS[0], 3, { mode: 'holding' })];
   const home = laneHomeWith({ lines, mode: { mode: 'recording' }, tables: { '/r/.git': { npm: 1 } } });
   const projects = scratchDir('ct-lane-readout-');
   const before = hashTree(home);
+  const dirsBefore = dirsOf(home);
   assert.ok(Object.keys(before).length >= 3);
   for (const argv of [[], ['--coverage'], ['--by-command']]) {
     call([...argv, '--projects-dir', projects], { laneHome: home });
     assert.deepEqual(hashTree(home), before);
+    assert.deepEqual(dirsOf(home), dirsBefore);
   }
 });
 
