@@ -693,7 +693,7 @@ test('AC5.8 AC18.1 AC18.2 AC18.3: only the controllers touch the slot lock and t
     assert.equal(await run(['--day', D5, '--pass', pass], w.deps), 0, w.stderr);
     assert.equal(seen.length, 3);
     for (const s of seen) assert.deepEqual(s.files, []);
-    const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lane-replay.js'), 'utf8');
+    const src = readText(path.join(__dirname, '..', 'tools', 'lane-replay.js'));
     for (const fn of ['acquireSlot', 'releaseSlot', 'waitForRoom', 'takeForRemoval']) assert.ok(!new RegExp('\\b' + fn + '\\b').test(src), 'tools/lane-replay.js names ' + fn);
     const specs = seen.map((s) => s.rec.spec);
     const passDir = seen[0].passDir;
