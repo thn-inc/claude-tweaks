@@ -245,7 +245,7 @@ function takeLaneAfterSlot({ cwd, name, weight, mode, env, deps }) {
 
 function writeRow({ cwd, name, source, workers, wallMs, cpuMs, exitCode, takesLaneItself, mode, env, deps }) {
   try {
-    if (mode === 'off' || name === null || name === undefined) return null;
+    if ((mode !== 'recording' && mode !== 'holding') || name === null || name === undefined) return null;
     const d = laneDefaults(deps);
     const repo = repositoryOf(cwd);
     if (!repo) return null;

@@ -300,6 +300,27 @@ test('an unavailable lane (home is a regular file) returns a no-op hold and neve
   assert.doesNotThrow(() => h.release({ wallMs: 1, cpuMs: 1 }));
 });
 
+test('an unavailable answer from waitForRoom is a no-op hold: no wait reported, no entry, no line', POSIX, () => {
+  const w = afterSlotWorld();
+  const waitForRoom = () => ({ unavailable: 'X', waitedMs: 5, startedWithoutRoom: true });
+  const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'holding', env: w.env, deps: { ...w.deps, waitForRoom } });
+  assert.equal(h.waitedMs, 0);
+  assert.equal(h.startedWithoutRoom, false);
+  h.release({ wallMs: 1, cpuMs: 1 });
+  assert.equal(fs.existsSync(entriesDir(w.fx.tmp)), false);
+  assert.deepEqual(todayLines(w.fx.home).filter((l) => l.event === 'run'), []);
+});
+
+test('a row write with an omitted or unknown mode fails closed: null and no row', POSIX, () => {
+  const w = afterSlotWorld();
+  const costLine = { wallMs: 1, cpuUserMs: 1, cpuSystemMs: 1, exitCode: 0 };
+  for (const mode of [undefined, 'recordin', null]) {
+    assert.equal(writeDeclaredRow({ cwd: w.repo, name: NAME, workers: 1, costLine, takesLaneItself: false, mode, env: w.env, deps: w.deps }), null, String(mode));
+    assert.equal(writeGateRow({ cwd: w.repo, name: NAME, checks: [], wallMs: 1, exitCode: 0, takesLaneItself: false, mode, env: w.env, deps: w.deps }), null, String(mode));
+  }
+  assert.equal(fs.existsSync(path.join(w.fx.home, 'weights')), false);
+});
+
 test('AC7.1 AC7.2 AC7.3: writeDeclaredRow — source declared, heavy, weight = workers, the cost line run, the mark only with a limit', POSIX, () => {
   for (const mode of ['recording', 'holding']) {
     for (const limit of [true, false]) {
