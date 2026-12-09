@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const { scratchDir } = require('./helpers/tmp-dir');
+const { chmodDenialSkip } = require('./helpers/root');
 const os = require('os');
 const path = require('path');
 const sessionStart = require('../plugin/bin/lib/hooks/session-start');
@@ -1862,7 +1863,7 @@ test('#3845: the resume re-stamp fails open — unknown pid, fallback attributio
   assert.ok(!('ownerPid' in (await resumeStamp({ state: { ownerPid: undefined } }))), 'an unstamped run stays unstamped');
 });
 
-test('#6858: lane unavailable line joins additionalContext', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+test('#6858: lane unavailable line joins additionalContext', chmodDenialSkip('root bypasses mode bits'), async (t) => {
   const project = tmpProject();
   const root = scratchDir('ct-ss-lane-');
   const home = path.join(root, 'home');

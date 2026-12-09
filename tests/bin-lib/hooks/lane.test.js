@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { chmodDenialSkip } = require('../../helpers/root');
 const { modeChangeRefusal, beforeCall, afterCall, callMarkerPath, sessionStartLine } = require('../../../plugin/bin/lib/hooks/lane');
 const { repositoryOf, tableFile, modeFile } = require('../../../plugin/bin/lib/lane/paths');
 
@@ -309,7 +310,7 @@ test('F4: mode off removes no marker and writes nothing', () => {
 
 const LINE_START = 'claude-tweaks: the machine lane is unavailable (';
 const LINE_END = 'Heavy runs start without it. Tell the user this once, in your first reply.';
-const CANNOT_CHMOD = process.platform === 'win32' || process.getuid?.() === 0;
+const CANNOT_CHMOD = chmodDenialSkip('root bypasses mode bits').skip;
 
 // Makes the fixture's lane tmp folder and its entries/ unwritable; restored when the test ends.
 function lockTmp(t, f) {
