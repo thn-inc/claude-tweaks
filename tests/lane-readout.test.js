@@ -238,6 +238,15 @@ test('AC18.2: a transcript root unreadable for a reason other than absence exits
   assert.ok(r.stderr.includes('EACCES'));
 });
 
+test('defaultRoots: a stray file in the accounts directory is not a root and does not fail the read', () => {
+  const home = scratchDir('ct-lane-readout-');
+  fs.mkdirSync(path.join(home, '.claude-accounts', 'acc1'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude-accounts', '.DS_Store'), 'x');
+  const roots = defaultRoots({ env: {}, home, readdir: fs.readdirSync });
+  assert.equal(roots.some((r) => r.includes('.DS_Store')), false);
+  assert.equal(readTranscripts([path.join(home, '.claude-accounts', '.DS_Store', 'projects')], fsDeps(), { explicit: false }).ok, true);
+});
+
 test('defaultRoots: CLAUDE_CONFIG_DIR wins over ~/.claude, and every account gets a projects root', () => {
   const home = scratchDir('ct-lane-readout-');
   fs.mkdirSync(path.join(home, '.claude-accounts', 'acc1'), { recursive: true });

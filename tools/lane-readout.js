@@ -120,6 +120,7 @@ function defaultRoots({ env, home, readdir }) {
     names = [];
   }
   for (const n of names) {
+    if (typeof n.isDirectory === 'function' && !n.isDirectory()) continue;
     const name = typeof n === 'string' ? n : n.name;
     roots.push(path.join(home, '.claude-accounts', name, 'projects'));
   }
@@ -148,7 +149,7 @@ function transcriptFiles(roots, deps, explicit) {
     try {
       real = deps.realpath(root);
     } catch (err) {
-      if (err && err.code === 'ENOENT') {
+      if (err && (err.code === 'ENOENT' || (!explicit && err.code === 'ENOTDIR'))) {
         if (explicit) deps.stderr(`lane-readout: ${root} does not exist; nothing read from it.\n`);
         continue;
       }
