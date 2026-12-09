@@ -16,7 +16,7 @@ const { slotLane } = require('../../../plugin/bin/lib/suite-slot');
 
 const LANE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane.js');
 const { VIEW_USAGE, USAGE } = require(LANE);
-const T = Date.parse('2026-12-20T10:00:00Z');
+const T = new Date(2026, 11, 20, 12).getTime(); // local midday, so every stamp near T is the same local day in any zone
 const iso = (ms) => new Date(ms).toISOString();
 const OFF_TAIL = '. Nothing is recorded and nothing waits. To record: ct-lane mode recording\n';
 const UNAVAILABLE = /^thomas-mbp · the machine lane is unavailable \([A-Z]+: .+\)\. Heavy runs start without it and nothing is recorded\.\n$/;
