@@ -5,7 +5,7 @@ const {
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
-  callTextForms, findShell, claimShell, acquireShell, claimPath,
+  callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
 } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -248,24 +248,71 @@ test('findShell: an empty call text matches nothing', () => {
   assert.strictEqual(findShell({ sessionPid: 100, callText: '', processes: ps, claimed: new Set() }), null);
 });
 
-test('claimShell: two watchers racing on one stale claim leave exactly one owner', () => {
+test('claimShell: three watchers on one stale claim leave exactly one owner', () => {
   const { claimsDir, processes } = world();
   const file = claimPath(claimsDir, 201);
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
-  let nested = false;
-  const racing = { ...fs, readFileSync: (p, enc) => {
-    const text = fs.readFileSync(p, enc);
-    if (p === file && !nested) {
-      nested = true; // watcher 301 has read the stale claim; 302 now runs its whole claim before 301 acts
-      results.b = claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, now: NOW, fsImpl: racing });
-    }
-    return text;
-  } };
   const results = {};
-  results.a = claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl: racing });
-  assert.deepStrictEqual([results.a, results.b], [false, true]);
+  const run = (name, watcherPid, fsImpl) => {
+    results[name] = claimShell({ claimsDir, shellPid: 201, watcherPid, processes, now: NOW, fsImpl });
+  };
+  // B reads the stale claim, then A runs its whole claim; when B makes its first change (a rename
+  // aside or the takeover lock), C runs its whole claim.
+  let paused = false;
+  let cRan = false;
+  const afterFirstChange = () => {
+    if (cRan) return;
+    cRan = true;
+    run('c', 303, fs);
+  };
+  const racing = { ...fs,
+    readFileSync: (p, enc) => {
+      const text = fs.readFileSync(p, enc);
+      if (p === file && !paused) { paused = true; run('a', 301, fs); }
+      return text;
+    },
+    renameSync: (x, y) => { fs.renameSync(x, y); afterFirstChange(); },
+    writeFileSync: (p, j, o) => {
+      fs.writeFileSync(p, j, o);
+      if (String(p).endsWith('.takeover')) afterFirstChange();
+    },
+  };
+  run('b', 302, racing);
+  const winners = Object.keys(results).filter((k) => results[k]);
+  assert.strictEqual(winners.length, 1, JSON.stringify(results));
+  const owner = { a: 301, b: 302, c: 303 }[winners[0]];
   assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
-  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).watcherPid, 302);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).watcherPid, owner);
+});
+
+test('claimShell: a takeover lock left by another watcher leaves the shell taken', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  fs.writeFileSync(claimPath(claimsDir, 201) + '.takeover', '{}');
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 999);
+});
+
+test('acquireShell: a findShell that keeps returning a claimed pid ends with null', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, '{not json');
+  const stuck = () => 201;
+  assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW, findShellImpl: stuck }), null);
+});
+
+test('releaseClaim: removes only a claim that parses and holds this watcher', () => {
+  const { claimsDir } = world();
+  const file = claimPath(claimsDir, 201);
+  seed(claimsDir, 201, { v: 1, watcherPid: 302, shellPid: 201, claimedAt: 'x' });
+  assert.strictEqual(releaseClaim({ claimsDir, shellPid: 201, watcherPid: 301 }), false);
+  assert.ok(fs.existsSync(file));
+  seed(claimsDir, 201, '{not json');
+  assert.strictEqual(releaseClaim({ claimsDir, shellPid: 201, watcherPid: 301 }), false);
+  assert.ok(fs.existsSync(file));
+  seed(claimsDir, 201, { v: 1, watcherPid: 301, shellPid: 201, claimedAt: 'x' });
+  assert.strictEqual(releaseClaim({ claimsDir, shellPid: 201, watcherPid: 301 }), true);
+  assert.ok(!fs.existsSync(file));
+  assert.strictEqual(releaseClaim({ claimsDir, shellPid: 201, watcherPid: 301 }), false);
 });
 
 test('claimShell: losing the retry race after deleting a stale claim returns false', () => {
@@ -275,7 +322,7 @@ test('claimShell: losing the retry race after deleting a stale claim returns fal
   let writes = 0;
   const fsImpl = { ...real, writeFileSync: (p, j, o) => {
     writes += 1;
-    if (writes === 2) { const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; }
+    if (writes === 3) { const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; }
     return real.writeFileSync(p, j, o);
   }, readFileSync: real.readFileSync, unlinkSync: real.unlinkSync };
   assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl }), false);

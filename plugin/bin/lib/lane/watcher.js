@@ -206,64 +206,80 @@ function claimPath(claimsDir, shellPid) {
   return path.join(claimsDir, 'shell-' + shellPid + '.claim');
 }
 
-// One watcher per shell: an exclusive create. A claim whose watcher is gone (or is another
-// program) is stale: deleted, one more try. An unreadable claim is held, never deleted.
+// One watcher per shell: an exclusive create. A claim that reads stale (its watcher is gone, or is
+// another program) is taken over under a takeover lock, so two watchers never both replace it: the
+// lock is an exclusive create too, and while it exists (another watcher is mid-takeover, or died
+// mid-takeover) the shell counts as taken - one unmeasured call, never two watchers. Holding the
+// lock the claim is read again; only a claim that is still stale, or gone, is replaced. An
+// unreadable claim is held, never deleted.
 function claimShell({ claimsDir, shellPid, watcherPid, processes, now, fsImpl = nodeFs }) {
   const file = claimPath(claimsDir, shellPid);
-  const json = JSON.stringify({ v: 1, watcherPid, shellPid, claimedAt: new Date(now).toISOString() });
-  const create = () => {
+  const at = new Date(now).toISOString();
+  const create = (target, body) => {
     try {
-      fsImpl.writeFileSync(file, json, { flag: 'wx' });
+      fsImpl.writeFileSync(target, JSON.stringify(body), { flag: 'wx' });
       return true;
     } catch (e) {
       if (e && e.code === 'EEXIST') return false;
       throw e;
     }
   };
-  if (create()) return true;
-  let held;
+  const mine = { v: 1, watcherPid, shellPid, claimedAt: at };
+  if (create(file, mine)) return true;
+  // 'stale' | 'gone' | 'live' (a live lane-watcher.js, or unreadable: held)
+  const state = () => {
+    let held;
+    try {
+      held = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+    } catch (e) {
+      return e && e.code === 'ENOENT' ? 'gone' : 'live';
+    }
+    if (!held || typeof held !== 'object') return 'live';
+    const owner = processes.find((p) => p.pid === held.watcherPid);
+    return owner && owner.command.includes('lane-watcher.js') ? 'live' : 'stale';
+  };
+  if (state() !== 'stale') return false;
+  const lock = file + '.takeover';
+  if (!create(lock, { v: 1, watcherPid, claimedAt: at })) return false;
   try {
-    held = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
-  } catch (_e) {
-    return false;
+    const now2 = state();
+    if (now2 === 'live') return false;
+    try { fsImpl.unlinkSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+    return create(file, mine);
+  } finally {
+    try { fsImpl.unlinkSync(lock); } catch (_e) { /* already gone */ }
   }
-  if (!held || typeof held !== 'object') return false;
-  const owner = processes.find((p) => p.pid === held.watcherPid);
-  if (owner && owner.command.includes('lane-watcher.js')) return false;
-  // Take the stale claim by renaming it to a name only this call uses: of several watchers that read
-  // the same stale claim, one rename wins, and a later one finds no file (or a fresh claim). The
-  // renamed file is re-read; if it no longer holds the stale watcher it is another watcher's fresh
-  // claim, so it is linked back (link fails if the path was retaken) and the shell counts as taken.
-  const taken = file + '.stale-' + watcherPid + '-' + Math.random().toString(36).slice(2);
-  try {
-    fsImpl.renameSync(file, taken);
-  } catch (_e) {
-    return false;
-  }
-  let now2 = null;
-  try { now2 = JSON.parse(fsImpl.readFileSync(taken, 'utf8')); } catch (_e) { /* treated as not stale */ }
-  const stillStale = now2 && now2.watcherPid === held.watcherPid;
-  if (!stillStale) {
-    try { fsImpl.linkSync(taken, file); } catch (_e) { /* path retaken: that claim stands */ }
-  }
-  try { fsImpl.unlinkSync(taken); } catch (_e) { /* already gone */ }
-  return stillStale ? create() : false;
 }
 
-// Find the call's shell and claim it; a refused shell is set aside and the next one tried.
-function acquireShell({ sessionPid, callText, processes, claimsDir, watcherPid, now, fsImpl }) {
+// Remove this watcher's claim, and only a claim that parses and holds this watcherPid.
+function releaseClaim({ claimsDir, shellPid, watcherPid, fsImpl = nodeFs }) {
+  const file = claimPath(claimsDir, shellPid);
+  try {
+    const held = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+    if (!held || held.watcherPid !== watcherPid) return false;
+    fsImpl.unlinkSync(file);
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+// Find the call's shell and claim it; a refused shell is set aside and the next one tried. At most
+// one pass per process (plus one), so a findShell that repeats a pid cannot spin.
+function acquireShell({ sessionPid, callText, processes, claimsDir, watcherPid, now, fsImpl, findShellImpl = findShell }) {
   const claimed = new Set();
-  for (;;) {
-    const pid = findShell({ sessionPid, callText, processes, claimed });
+  for (let i = 0; i <= processes.length; i++) {
+    const pid = findShellImpl({ sessionPid, callText, processes, claimed });
     if (pid === null) return null;
     if (claimShell({ claimsDir, shellPid: pid, watcherPid, processes, now, fsImpl })) return pid;
     claimed.add(pid);
   }
+  return null;
 }
 
 module.exports = {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
-  callTextForms, findShell, claimShell, acquireShell, claimPath,
+  callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
 };
