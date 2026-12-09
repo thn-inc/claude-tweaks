@@ -17,6 +17,7 @@ const OUTSIDE_LOAD_EVERY_MS = 60000;
 const MINUTE_START_SLACK_MS = 2000;
 const MARKER_KEEP_MS = 600000;
 const CPU_TOTALS_TIMEOUT_MS = 5000;
+const TAKEOVER_LOCK_STALE_MS = 10000;
 
 const PS_TIME = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)(?:\.(\d+))?$/;
 const PS_LINE = /^[ \t]*(\d+)[ \t]+(\d+)[ \t]+(\S+)(?:[ \t]+(.*))?$/;
@@ -208,13 +209,18 @@ function claimPath(claimsDir, shellPid) {
 
 // One watcher per shell: an exclusive create. A claim that reads stale (its watcher is gone, or is
 // another program) is taken over under a takeover lock, so two watchers never both replace it: the
-// lock is an exclusive create too, and while it exists (another watcher is mid-takeover, or died
-// mid-takeover) the shell counts as taken - one unmeasured call, never two watchers. Holding the
-// lock the claim is read again; only a claim that is still stale, or gone, is replaced. An
-// unreadable claim is held, never deleted.
-function claimShell({ claimsDir, shellPid, watcherPid, processes, now, fsImpl = nodeFs }) {
+// lock is an exclusive create too, and while a fresh lock exists (another watcher is mid-takeover)
+// the shell counts as taken - one unmeasured call, never two watchers. A lock older than
+// TAKEOVER_LOCK_STALE_MS (its holder died; pids are reused) is renamed aside - one rename wins -
+// and the lock created once more. Holding the lock the claim is read again. Staleness is judged
+// against a listing taken after the claim was read (listProcesses; else the passed processes): a
+// watcher exists before it writes its claim, so that listing holds every live writer. An unreadable
+// claim is held, never deleted.
+function claimShell({ claimsDir, shellPid, watcherPid, processes, listProcesses, now, fsImpl = nodeFs }) {
   const file = claimPath(claimsDir, shellPid);
-  const at = new Date(now).toISOString();
+  const lock = file + '.takeover';
+  const nowMs = new Date(now).getTime();
+  const at = new Date(nowMs).toISOString();
   const create = (target, body) => {
     try {
       fsImpl.writeFileSync(target, JSON.stringify(body), { flag: 'wx' });
@@ -235,15 +241,29 @@ function claimShell({ claimsDir, shellPid, watcherPid, processes, now, fsImpl = 
       return e && e.code === 'ENOENT' ? 'gone' : 'live';
     }
     if (!held || typeof held !== 'object') return 'live';
-    const owner = processes.find((p) => p.pid === held.watcherPid);
+    const list = listProcesses ? listProcesses() : processes;
+    const owner = list.find((p) => p.pid === held.watcherPid);
     return owner && owner.command.includes('lane-watcher.js') ? 'live' : 'stale';
   };
+  const lockIsOld = () => {
+    let since = NaN;
+    try { since = Date.parse(JSON.parse(fsImpl.readFileSync(lock, 'utf8')).claimedAt); } catch (_e) { /* mtime below */ }
+    if (Number.isNaN(since)) {
+      try { since = fsImpl.statSync(lock).mtimeMs; } catch (_e) { return false; }
+    }
+    return nowMs - since > TAKEOVER_LOCK_STALE_MS;
+  };
   if (state() !== 'stale') return false;
-  const lock = file + '.takeover';
-  if (!create(lock, { v: 1, watcherPid, claimedAt: at })) return false;
+  const lockBody = { v: 1, watcherPid, claimedAt: at };
+  if (!create(lock, lockBody)) {
+    if (!lockIsOld()) return false;
+    const aside = lock + '.old-' + watcherPid + '-' + Math.random().toString(36).slice(2);
+    try { fsImpl.renameSync(lock, aside); } catch (_e) { return false; }
+    try { fsImpl.unlinkSync(aside); } catch (_e) { /* already gone */ }
+    if (!create(lock, lockBody)) return false;
+  }
   try {
-    const now2 = state();
-    if (now2 === 'live') return false;
+    if (state() === 'live') return false;
     try { fsImpl.unlinkSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
     return create(file, mine);
   } finally {
@@ -266,12 +286,12 @@ function releaseClaim({ claimsDir, shellPid, watcherPid, fsImpl = nodeFs }) {
 
 // Find the call's shell and claim it; a refused shell is set aside and the next one tried. At most
 // one pass per process (plus one), so a findShell that repeats a pid cannot spin.
-function acquireShell({ sessionPid, callText, processes, claimsDir, watcherPid, now, fsImpl, findShellImpl = findShell }) {
+function acquireShell({ sessionPid, callText, processes, listProcesses, claimsDir, watcherPid, now, fsImpl, findShellImpl = findShell }) {
   const claimed = new Set();
   for (let i = 0; i <= processes.length; i++) {
     const pid = findShellImpl({ sessionPid, callText, processes, claimed });
     if (pid === null) return null;
-    if (claimShell({ claimsDir, shellPid: pid, watcherPid, processes, now, fsImpl })) return pid;
+    if (claimShell({ claimsDir, shellPid: pid, watcherPid, processes, listProcesses, now, fsImpl })) return pid;
     claimed.add(pid);
   }
   return null;
@@ -279,7 +299,7 @@ function acquireShell({ sessionPid, callText, processes, claimsDir, watcherPid, 
 
 module.exports = {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
-  MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
+  MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS, TAKEOVER_LOCK_STALE_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
 };

@@ -5,7 +5,7 @@ const {
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
-  callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
+  callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim, TAKEOVER_LOCK_STALE_MS,
 } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -288,9 +288,75 @@ test('claimShell: three watchers on one stale claim leave exactly one owner', ()
 test('claimShell: a takeover lock left by another watcher leaves the shell taken', () => {
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
-  fs.writeFileSync(claimPath(claimsDir, 201) + '.takeover', '{}');
+  lockAged(claimsDir, 1000);
   assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 999);
+});
+
+test('claimShell: staleness is judged against a listing taken after the claim was read', () => {
+  const { claimsDir, processes } = world();
+  // watcher 303 started after this watcher's snapshot (processes) and already wrote its claim
+  seed(claimsDir, 201, { v: 1, watcherPid: 303, shellPid: 201, claimedAt: 'x' });
+  const fresh = processes.concat([proc(304, 1, 'node /x/lane-watcher.js')]);
+  const snapshot = processes.filter((p) => p.pid !== 303);
+  const listProcesses = () => fresh;
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes: snapshot, listProcesses, now: NOW }), false);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 303);
+  assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
+});
+
+test('claimShell: the listing is taken again under the takeover lock', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  let calls = 0;
+  // the first listing says 999 is gone; by the second, a lane-watcher runs as 999
+  const listProcesses = () => { calls += 1; return calls === 1 ? processes : processes.concat([proc(999, 1, 'node lane-watcher.js')]); };
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, listProcesses, now: NOW }), false);
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 999);
+  assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
+});
+
+const lockAged = (claimsDir, ms) => fs.writeFileSync(claimPath(claimsDir, 201) + '.takeover',
+  JSON.stringify({ v: 1, watcherPid: 999, claimedAt: new Date(NOW.getTime() - ms).toISOString() }));
+
+test('claimShell: a takeover lock older than TAKEOVER_LOCK_STALE_MS is replaced and the takeover proceeds', () => {
+  assert.strictEqual(TAKEOVER_LOCK_STALE_MS, 10000);
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  lockAged(claimsDir, 20000);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), true);
+  assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 301);
+});
+
+test('claimShell: a takeover lock younger than TAKEOVER_LOCK_STALE_MS means taken', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  lockAged(claimsDir, 1000);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.ok(fs.existsSync(claimPath(claimsDir, 201) + '.takeover'));
+});
+
+test('claimShell: two watchers racing on one old lock - at most one proceeds', () => {
+  const { claimsDir, processes } = world();
+  const lock = claimPath(claimsDir, 201) + '.takeover';
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  lockAged(claimsDir, 20000);
+  const results = {};
+  let paused = false;
+  const racing = { ...fs, readFileSync: (p, enc) => {
+    const text = fs.readFileSync(p, enc);
+    if (p === lock && !paused) {
+      paused = true;
+      results.b = claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, now: NOW, fsImpl: fs });
+    }
+    return text;
+  } };
+  results.a = claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl: racing });
+  assert.strictEqual([results.a, results.b].filter(Boolean).length, 1, JSON.stringify(results));
+  assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, results.b ? 302 : 301);
 });
 
 test('acquireShell: a findShell that keeps returning a claimed pid ends with null', () => {
