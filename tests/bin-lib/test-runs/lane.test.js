@@ -388,7 +388,6 @@ const { firstHoldNotice, collisionNotice, FIRST_HOLD_NOTICE } = lane;
 const { appendLine } = require('../../../plugin/bin/lib/lane/log');
 const { writeEntry, newEntryId } = require('../../../plugin/bin/lib/lane/entries');
 const { ensureEntriesDir } = require('../../../plugin/bin/lib/lane/paths');
-const { spawnSync } = require('node:child_process');
 
 const FIRST_TEXT = "verify: this machine's lane now holds heavy runs, so this repository's suites no longer wait for a slot and may run side by side. If they share a database or a port, set concurrency.suiteSlots: 1 in .claude-tweaks/verify-scope.json.";
 const noticesFile = (home) => path.join(home, 'notices.json');
@@ -561,4 +560,13 @@ test('a gate row counts as heavy, and an unreadable lane answers null', POSIX, (
   w.line({ commands: ['. · node <files> --local'] });
   assert.match(w.ask(), /flow-record-907/);
   assert.equal(collisionNotice({ repositoryKey: w.key, worktree: 'x', startMs: NaN, endMs: NaN, mode: 'holding', limitSet: false, env: w.env, deps: w.deps }), null);
+});
+
+test('a run asked at 23:58 UTC the day before is named by a check spanning 00:02 UTC (lines are filed by askedAt)', POSIX, () => {
+  const w = collisionWorld();
+  w.row();
+  const ask = Date.UTC(2026, 11, 8, 23, 58);
+  const chk = Date.UTC(2026, 11, 9, 0, 2);
+  w.line({ askedAt: new Date(ask).toISOString(), wallMs: 10 * 60000 });
+  assert.match(w.ask({ startMs: chk, endMs: chk + 60000 }), /\(flow-record-907, /);
 });

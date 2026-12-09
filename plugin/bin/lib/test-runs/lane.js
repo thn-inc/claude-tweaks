@@ -324,7 +324,7 @@ function collisionNotice({ repositoryKey, worktree, startMs, endMs, mode, limitS
     const heavy = (commands) => Array.isArray(commands) && commands.some((n) => Object.hasOwn(rows, n) && (rows[n].source === 'declared' || rows[n].source === 'gate'));
     const day = (ms) => new Date(ms).toISOString().slice(0, 10);
     const spans = [];
-    for (const l of d.readLines(home, { from: day(startMs), to: day(endMs) })) {
+    for (const l of d.readLines(home, { from: day(startMs - 86400000), to: day(endMs) })) {
       if (!l || l.event !== 'run') continue;
       const from = Date.parse(l.askedAt) + (Number.isFinite(l.waitedMs) ? l.waitedMs : 0);
       spans.push({ l, from, to: from + l.wallMs });
