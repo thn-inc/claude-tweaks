@@ -72,12 +72,12 @@ test('AC13.1 AC13.2: ct-lane state --repository dispatch prints one JSON line wi
   assert.strictEqual(parsed.v, 1);
 });
 
-test('AC14.1: a reader in another process sees congested and hold', { skip: process.platform !== 'darwin' && 'the lane is off off macOS' }, () => {
+test('AC14.1: a reader in another process sees congested and hold', { skip: process.platform === 'win32' && 'the lane is off on Windows' }, () => {
   const p = setup();
   const capacity = laneCapacity();
   const now = Date.now();
   setHolding(p, now);
-  waiting(p, now, 4 * capacity, 30000);
+  waiting(p, now, 2 * capacity, 120000); // asked before the minute window, so it counts whole whenever the child reads
   appendLine(p.home, runLine({ askedAt: iso(now - 86400000) }), { now: () => now });
   const r = child(['state', '--repository', 'dispatch'], p);
   assert.strictEqual(r.status, 0, r.stderr);
@@ -92,6 +92,7 @@ test('AC14.1b: the exact fixture gives demandLastMinute 24.5', () => {
   const p = setup();
   setHolding(p, T);
   waiting(p, T, 24, 30000);
+  appendLine(p.home, runLine({ askedAt: iso(T - 86400000) }), { now: () => T });
   appendLine(p.home, runLine({ askedAt: iso(T - 60000), weight: 25, waitedMs: 0, wallMs: 30000, repository: 'other', repositoryKey: '/o/.git' }), { now: () => T });
   const r = state(['state', '--repository', 'dispatch'], p);
   assert.strictEqual(r.code, 0, r.stderr);
@@ -99,6 +100,8 @@ test('AC14.1b: the exact fixture gives demandLastMinute 24.5', () => {
   assert.strictEqual(parsed.demandLastMinute, 24.5);
   assert.strictEqual(parsed.capacity, 12);
   assert.strictEqual(parsed.congested, true);
+  assert.strictEqual(parsed.repositoryHeavy, true);
+  assert.strictEqual(parsed.hold, true);
 });
 
 test('AC14.2: an unreadable lane prints the unavailable line on stdout, no JSON, exit 1', () => {

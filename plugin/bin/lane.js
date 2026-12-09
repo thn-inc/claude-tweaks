@@ -125,11 +125,14 @@ const realDeps = {
   readLimit: (mainCheckout, env = process.env) => readLimit(mainCheckout, env),
 };
 
-function homeOf(deps) {
+// os.homedir() only when no variable names the home (laneHome's last fallback).
+function homeFallback(deps) {
   const env = deps.env;
-  // os.homedir() only when no variable names the home (laneHome's last fallback).
-  const fallback = env.CT_LANE_HOME || env.HOME || env.USERPROFILE ? '' : deps.homeDir();
-  return laneHome(env, fallback);
+  return (env.CT_LANE_HOME || env.HOME || env.USERPROFILE) ? '' : deps.homeDir();
+}
+
+function homeOf(deps) {
+  return laneHome(deps.env, homeFallback(deps));
 }
 
 function modeLine(stored) {
@@ -276,11 +279,10 @@ function state(args, deps) {
     deps.stderr(`${STATE_USAGE}\n`);
     return 2;
   }
-  const home = deps.env.CT_LANE_HOME || deps.env.HOME || deps.env.USERPROFILE ? '' : deps.homeDir();
   const result = readState({
     ...which,
     deps: {
-      env: deps.env, tmpdir: deps.tmpdir(), homedir: home, now: deps.now, isAlive: deps.isAlive,
+      env: deps.env, tmpdir: deps.tmpdir(), homedir: homeFallback(deps), now: deps.now, isAlive: deps.isAlive,
       listProcesses: deps.listProcesses, osImpl: deps.osImpl, hostname: deps.hostname(), platform: deps.platform,
     },
   });
