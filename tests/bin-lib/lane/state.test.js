@@ -68,6 +68,37 @@ test('AC9.1: a waiting entry whose owner is dead is removed with no log line', (
   assert.deepEqual(logged(f.home), []);
 });
 
+test('a takeover landing between the read and the take puts the entry back: nothing removed, no watcher-gone line', () => {
+  const f = fixture();
+  const p = entry(f, { pid: DEAD, state: 'running', shellPid: 5151, startedAt: iso(T - 40000), weight: 4 });
+  const asked = [];
+  f.deps.isAlive = (pid) => {
+    asked.push(pid);
+    if (pid !== DEAD) return pid === LIVE;
+    if (asked.filter((x) => x === DEAD).length === 1) {
+      fs.writeFileSync(p, JSON.stringify({ ...JSON.parse(fs.readFileSync(p, 'utf8')), pid: LIVE }));
+    }
+    return false;
+  };
+  assert.deepEqual(S.reapGone({ now: f.now, deps: f.deps }), { removed: 0 });
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).pid, LIVE);
+  assert.equal(JSON.parse(fs.readFileSync(p, 'utf8')).state, 'running');
+  assert.deepEqual(logged(f.home), []);
+  const s = S.readState({ now: f.now, deps: f.deps });
+  assert.deepEqual(s.entries.map((e) => [e.pid, e.state, e.shellPid]), [[LIVE, 'running', 5151]]);
+});
+
+test('an entry still dead after the take is removed and logged as before', () => {
+  const f = fixture();
+  const p = entry(f, { pid: DEAD, state: 'running', shellPid: 5151, startedAt: iso(T - 40000), weight: 4 });
+  const asked = [];
+  f.deps.isAlive = (pid) => { asked.push(pid); return false; };
+  assert.deepEqual(S.reapGone({ now: f.now, deps: f.deps }), { removed: 1 });
+  assert.deepEqual(asked, [DEAD, DEAD]);
+  assert.equal(fs.existsSync(p), false);
+  assert.deepEqual(logged(f.home).map((l) => l.ended), ['watcher-gone']);
+});
+
 test('AC9.2: a running call entry with a recorded shellPid and a dead owner is removed and gets exactly one watcher-gone run line', () => {
   const f = fixture();
   const p = entry(f, { pid: DEAD, state: 'running', shellPid: 5151, askedAt: iso(T - 50000), startedAt: iso(T - 40000), weight: 4 });
