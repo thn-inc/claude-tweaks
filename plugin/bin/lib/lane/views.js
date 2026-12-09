@@ -89,4 +89,77 @@ function unavailableLine(machine, error) {
   return machine + ' \u00b7 the machine lane is unavailable (' + error + '). Heavy runs start without it and nothing is recorded.';
 }
 
-module.exports = { formatDuration, formatCount, formatDemand, plural, layout, todayFigures, todayDays, offLine, unavailableLine };
+const HOLDER_NOTE = '(slot holder outside the lane, counted at its worker bound)';
+
+function heavyRuns(n) {
+  return formatCount(n) + (n === 1 ? ' heavy run' : ' heavy runs');
+}
+
+function summaryLine(view) {
+  const { state, holders, today } = view;
+  const demand = formatDemand(state.demandLastMinute) + ' of ' + state.capacity + ' over the last minute';
+  const runningCount = state.entries.filter((e) => e.state === 'running').length + holders.length;
+  const parts = [heavyRuns(today.heavyRuns)];
+  if (today.heavyRuns > 0) {
+    parts.push('p90 wait ' + formatDuration(today.p90WaitMs));
+    parts.push(formatCount(today.startedWithoutRoom) + ' started without room');
+  }
+  parts.push(plural(today.claimsHeld, 'claim held'));
+  return [
+    state.machine,
+    state.capacity + ' cores',
+    state.mode,
+    (state.congested ? 'congested' : 'not congested') + ' (demand ' + demand + ')',
+    runningCount + ' running, ' + state.waiting + ' waiting',
+    'today: ' + parts.join(', '),
+  ].join(' \u00b7 ');
+}
+
+function entryRow(e, elapsed, note) {
+  return [
+    String(e.weight),
+    (e.commands || []).join(' + '),
+    e.repository || '\u2014',
+    e.worktree || '\u2014',
+    formatDuration(elapsed),
+    note || '',
+  ];
+}
+
+function allLists(view) {
+  const { state, holders, today, now } = view;
+  const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const running = [
+    ...state.entries.filter((e) => e.state === 'running').map((e) => ({ weight: e.weight, at: Date.parse(e.startedAt), row: entryRow(e, now - Date.parse(e.startedAt)) })),
+    ...holders.map((h) => ({ weight: h.weight, at: Date.parse(h.startedAt), row: entryRow({ ...h, commands: [h.command] }, now - Date.parse(h.startedAt), HOLDER_NOTE) })),
+  ].sort((a, b) => b.weight - a.weight || a.at - b.at).map((x) => x.row);
+  const waiting = state.entries.filter((e) => e.state === 'waiting')
+    .sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt) || byId(a, b))
+    .map((e) => entryRow(e, now - Date.parse(e.askedAt)));
+  const laid = layout([...running, ...waiting], { indent: '  ', right: new Set([0]) });
+  const runLines = laid.slice(0, running.length);
+  const waitLines = laid.slice(running.length);
+  const none = ['  none'];
+  const t = today;
+  const todayParts = [heavyRuns(t.heavyRuns)];
+  if (t.heavyRuns > 0) {
+    todayParts.push('median wait ' + formatDuration(t.medianWaitMs));
+    todayParts.push('p90 wait ' + formatDuration(t.p90WaitMs));
+    todayParts.push(formatCount(t.startedWithoutRoom) + ' started without room');
+  }
+  todayParts.push(plural(t.claimsHeld, 'claim held') + (t.claimsHeld > 0 ? ' (median ' + formatDuration(t.claimMedianMs) + ')' : ''));
+  return [
+    state.machine + ' \u00b7 ' + state.capacity + ' cores \u00b7 ' + state.mode + ' \u00b7 ' + (state.congested ? 'congested' : 'not congested')
+      + ' (demand ' + formatDemand(state.demandLastMinute) + ' of ' + state.capacity + ' cores over the last minute)',
+    '',
+    'running (' + state.running + ' of ' + state.capacity + ' cores)',
+    ...(runLines.length ? runLines : none),
+    '',
+    'waiting for the machine (' + plural(state.waiting, 'call') + ', ' + state.waitingWeight + ' cores)',
+    ...(waitLines.length ? waitLines : none),
+    '',
+    'today: ' + todayParts.join(' \u00b7 '),
+  ].join('\n');
+}
+
+module.exports = { summaryLine, allLists, formatDuration, formatCount, formatDemand, plural, layout, todayFigures, todayDays, offLine, unavailableLine };
