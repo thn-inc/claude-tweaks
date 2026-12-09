@@ -244,7 +244,7 @@ Informational only — feeds Phase 4's Next Actions, never gates or delays the w
 
 ## Phase 4: CLOSE — decide, execute, hand off
 
-**Order (#3672).** Phase 4's steps run in the order below: plan cleanup, the Wrap-Up Review Console, Execute approved actions (its Verify execution included), then the phase-trace report. The report renders last because its Verdict names facts only execution produces — the Leave-open mergeability re-check's `mergeability:` line in `decisions.md`, and the `wrap-up-engine.js verify` rows the #2550 carve-out reads — so a report rendered earlier would call a re-checked PR "mergeability not re-checked". A verify exit 3 still renders the report, its Verdict reading `BLOCKED`; only the closure line is withheld.
+**Order (#3672).** Phase 4's steps run in the order below: plan cleanup, the Wrap-Up Review Console, Execute approved actions (its Verify execution included), then the phase-trace report. The report renders last because its Verdict names facts only execution produces — the Leave-open mergeability re-check's `mergeability:` line in `decisions.md`, and the `wrap-up-engine.js verify` rows the #2550 carve-out reads — so a report rendered earlier would call a re-checked PR "mergeability not re-checked". A verify exit 3 still renders the report, its Verdict reading `BLOCKED`; only the closure line is withheld. When it applies, `needs-human-merge-ask.md` runs last, after the report — the one ask for a merge decision a needs-human merge-check left owed.
 
 ### Plan cleanup actions (formerly Step 5)
 
