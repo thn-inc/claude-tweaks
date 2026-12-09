@@ -16,7 +16,8 @@ const { readDeclaration } = require('../../../plugin/bin/lib/verify/declaration'
 const LANE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane.js');
 const T20 = Date.parse('2026-12-20T10:00:00Z');
 const T18 = Date.parse('2026-12-18T10:00:00Z');
-const USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]\n';
+const MODE_USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]\n';
+const USAGE = MODE_USAGE + '       ct-lane state [--repository <name>]\n';
 const RECORDING = 'recording since 2026-12-20, set by a person. The lane recognises, weighs and logs heavy runs; nothing waits.';
 
 function setup() {
@@ -362,13 +363,14 @@ test('AC10.1: an unwritable home folder exits 1 with the unavailable line', () =
 });
 
 test('AC11.1: an unknown value, a stray flag and bare ct-lane print the usage line to stderr with exit 2', () => {
-  for (const argv of [['mode', 'sideways'], ['mode', 'holding', '--force'], [], ['mode', 'recording', '--confirm'], ['lanes']]) {
+  for (const [argv, usage] of [[['mode', 'sideways'], MODE_USAGE], [['mode', 'holding', '--force'], MODE_USAGE], [[], USAGE],
+    [['mode', 'recording', '--confirm'], MODE_USAGE], [['lanes'], USAGE]]) {
     const p = setup();
-    assert.deepStrictEqual(lane(argv, p), { code: 2, stdout: '', stderr: USAGE }, argv.join(' '));
+    assert.deepStrictEqual(lane(argv, p), { code: 2, stdout: '', stderr: usage }, argv.join(' '));
     assert.strictEqual(lstatType(p.home).type, 'missing');
   }
-  for (const argv of [['--help'], ['-h'], ['mode', '--help']]) {
-    assert.deepStrictEqual(lane(argv, setup()), { code: 0, stdout: USAGE, stderr: '' }, argv.join(' '));
+  for (const [argv, usage] of [[['--help'], USAGE], [['-h'], USAGE], [['mode', '--help'], MODE_USAGE]]) {
+    assert.deepStrictEqual(lane(argv, setup()), { code: 0, stdout: usage, stderr: '' }, argv.join(' '));
   }
 });
 
