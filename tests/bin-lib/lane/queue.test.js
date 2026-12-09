@@ -144,3 +144,277 @@ test('laneDeps fills only absent keys', () => {
   assert.equal(d.platform, process.platform);
   assert.equal(Q.laneDeps({ platform: 'x' }).platform, 'x');
 });
+
+
+// ---- waitForRoom and findHoldingEntry (Task 4) ----
+const os = require('os');
+const { spawn } = require('child_process');
+const { writeEntry, readEntries, takeForRemoval } = require('../../../plugin/bin/lib/lane/entries');
+const { ensureEntriesDir, entriesDir, lockPath } = require('../../../plugin/bin/lib/lane/paths');
+const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
+const { waitBoundMs } = require('../../../plugin/bin/lib/lane/wait-bound');
+const { readState } = require('../../../plugin/bin/lib/lane/state');
+
+const QUEUE_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/queue.js');
+const ENTRIES_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/entries.js');
+const T0 = Date.parse('2026-12-09T10:00:00.000Z');
+const OTHER = 4343001;
+const DEAD_PID = 4343999;
+let wseq = 0;
+
+function lane({ alive = (pid) => pid === process.pid || pid === OTHER, env = {} } = {}) {
+  const home = scratchDir('ct-qw-home-');
+  const tmp = scratchDir('ct-qw-tmp-');
+  const slots = scratchDir('ct-qw-slots-');
+  const f = { home, tmp, t: T0, sleeps: 0 };
+  f.deps = {
+    env: { CT_LANE_HOME: home, CT_LANE_TMP: tmp, CT_TEST_SUITE_SLOT_DIR: slots, ...env },
+    tmpdir: os.tmpdir(), homedir: os.homedir(), hostname: 'mac.local', platform: 'darwin',
+    osImpl: { availableParallelism: () => 12 }, listProcesses: () => [],
+    isAlive: (pid) => alive(pid, f),
+    now: () => f.t,
+    sleep: (ms) => { f.sleeps += 1; if (f.onSleep) f.onSleep(f.sleeps); f.t += ms; },
+  };
+  return f;
+}
+
+function laneEntry(over = {}) {
+  wseq += 1;
+  return mk({ id: 'w' + wseq + '-' + process.pid, askedAt: new Date(T0).toISOString(), waitBoundMs: 60000, ...over });
+}
+
+function put(f, over) {
+  const e = laneEntry(over);
+  writeEntry(ensureEntriesDir(f.tmp), e);
+  return e;
+}
+
+const entryFiles = (f) => { try { return fs.readdirSync(entriesDir(f.tmp)).filter((n) => n.endsWith('.json')); } catch { return []; } };
+const readFileEntry = (f, id) => JSON.parse(fs.readFileSync(path.join(entriesDir(f.tmp), id + '.json'), 'utf8'));
+
+function holdLock(home) {
+  const dir = lockPath(home);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '.owner'), process.pid + '-held-by-test');
+  return () => fs.rmSync(dir, { recursive: true, force: true });
+}
+
+test('AC4.1 AC4.2: a call that never gets room returns after its entry\'s waitBoundMs, marked running', () => {
+  assert.equal(waitBoundMs(null), 20000);
+  const f = lane();
+  put(f, { state: 'running', weight: 12, pid: process.pid, startedAt: new Date(T0).toISOString() });
+  const me = laneEntry({ weight: 4, waitBoundMs: 20000 });
+  const r = Q.waitForRoom({ entry: me, deps: f.deps });
+  assert.deepEqual(r, { startedWithoutRoom: true, waitedMs: 20000, entryId: me.id });
+  const onDisk = readFileEntry(f, me.id);
+  assert.equal(onDisk.state, 'running');
+  assert.equal(onDisk.startedAt, new Date(T0 + 20000).toISOString());
+});
+
+test('AC4.2: an entry whose waitBoundMs is null waits waitBoundMs(null), 20 s', () => {
+  const f = lane();
+  put(f, { state: 'running', weight: 12, startedAt: new Date(T0).toISOString() });
+  const me = laneEntry({ weight: 4, waitBoundMs: null });
+  assert.deepEqual(Q.waitForRoom({ entry: me, deps: f.deps }), { startedWithoutRoom: true, waitedMs: 20000, entryId: me.id });
+});
+
+test('AC4.3: a call that gets room after 38 s returns startedWithoutRoom false and waitedMs 38000', () => {
+  const f = lane({ alive: (pid, fx) => pid === process.pid || (pid === OTHER && fx.t < T0 + 38000) });
+  put(f, { state: 'running', weight: 12, pid: OTHER, shellPid: 777, startedAt: new Date(T0).toISOString() });
+  const me = laneEntry({ weight: 4, waitBoundMs: 60000 });
+  assert.deepEqual(Q.waitForRoom({ entry: me, deps: f.deps }), { startedWithoutRoom: false, waitedMs: 38000, entryId: me.id });
+  assert.equal(readFileEntry(f, me.id).state, 'running');
+});
+
+test('AC4.4: while waiting, the caller\'s entry is a waiting entry with its own pid and counts in demand', () => {
+  const f = lane();
+  const blocker = put(f, { state: 'running', weight: 12, startedAt: new Date(T0).toISOString() });
+  const me = laneEntry({ weight: 4, waitBoundMs: 20000 });
+  let seen = null;
+  f.onSleep = (n) => {
+    if (n !== 1) return;
+    const mine = readEntries(entriesDir(f.tmp), { isPidAlive: () => true }).map((r) => r.entry).filter((e) => e.id !== blocker.id);
+    seen = { mine, state: readState({ deps: f.deps }) };
+  };
+  Q.waitForRoom({ entry: me, deps: f.deps });
+  assert.ok(seen, 'sleep was called');
+  assert.equal(seen.mine.length, 1);
+  assert.equal(seen.mine[0].state, 'waiting');
+  assert.equal(seen.mine[0].pid, process.pid);
+  assert.equal(seen.state.waiting, 1);
+  assert.equal(seen.state.waitingWeight, 4);
+});
+
+test('AC5.1 AC5.2 AC5.3: two waitForRoom callers in two processes are never both running', async () => {
+  const home = scratchDir('ct-qw5-home-');
+  const tmp = scratchDir('ct-qw5-tmp-');
+  const slots = scratchDir('ct-qw5-slots-');
+  const env = { ...process.env, CT_LANE_HOME: home, CT_LANE_TMP: tmp, CT_TEST_SUITE_SLOT_DIR: slots };
+  const script = 'const Q=require(process.argv[1]);const {takeForRemoval}=require(process.argv[2]);const path=require("path");'
+    + 'const {entriesDir}=require(path.join(path.dirname(process.argv[1]),"paths"));'
+    + 'const id="c-"+process.pid;const entry={v:1,id,kind:"call",state:"waiting",pid:process.pid,shellPid:null,callId:"t",sessionId:"s",'
+    + 'asker:"main",agentId:null,repositoryKey:"/r/.git",repository:"r",worktree:"w",commands:["test"],weight:7,waitBoundMs:60000,'
+    + 'askedAt:new Date().toISOString(),startedAt:null,mode:"recording"};'
+    + 'const r=Q.waitForRoom({entry,deps:{osImpl:{availableParallelism:()=>12}}});'
+    + 'if(!r.unavailable){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2000);takeForRemoval(path.join(entriesDir(process.env.CT_LANE_TMP),id+".json"));}'
+    + 'process.stdout.write(JSON.stringify({...r,done:Date.now()}));';
+  const runs = Array.from({ length: 2 }, () => new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, ['-e', script, QUEUE_JS, ENTRIES_JS], { env, timeout: 30000, killSignal: 'SIGKILL', windowsHide: true });
+    let out = '';
+    let err = '';
+    c.stdout.on('data', (b) => { out += b; });
+    c.stderr.on('data', (b) => { err += b; });
+    c.on('error', reject);
+    c.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error('child exit ' + code + ': ' + err))));
+  }));
+  const dir = entriesDir(tmp);
+  let maxRunning = 0;
+  let samples = 0;
+  const sampler = setInterval(() => {
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return; }
+    let running = 0;
+    for (const n of names) {
+      try { if (JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')).state === 'running') running += 1; } catch { /* mid-rename */ }
+    }
+    samples += 1;
+    maxRunning = Math.max(maxRunning, running);
+  }, 50);
+  let outs;
+  try {
+    outs = (await Promise.all(runs)).map((s) => JSON.parse(s));
+  } finally {
+    clearInterval(sampler);
+  }
+  assert.ok(samples > 0, 'the parent sampled the entries dir');
+  assert.ok(maxRunning <= 1, 'never two running entries at once, saw ' + maxRunning);
+  outs.sort((a, b) => a.done - b.done);
+  assert.equal(outs[0].unavailable, undefined);
+  assert.equal(outs[1].unavailable, undefined);
+  assert.equal(outs[1].startedWithoutRoom, false);
+});
+
+test('admission runs under the lane lock', () => {
+  const f = lane();
+  const me = laneEntry({ weight: 2 });
+  let code = null;
+  let fired = false;
+  const baseAlive = f.deps.isAlive;
+  f.deps.isAlive = (pid) => {
+    if (!fired && entryFiles(f).length > 0) {
+      fired = true;
+      try { withLaneLock(f.home, () => {}, { waitMs: 0 }); code = 'ACQUIRED'; } catch (err) { code = err.code; }
+    }
+    return baseAlive(pid);
+  };
+  const r = Q.waitForRoom({ entry: me, deps: f.deps });
+  assert.equal(fired, true, 'the seam fired');
+  assert.equal(code, 'LOCK_TIMEOUT');
+  assert.equal(r.startedWithoutRoom, false);
+});
+
+test('AC18.1 AC18.2: a dead waiter never blocks the queue', () => {
+  const f = lane();
+  put(f, { state: 'running', weight: 8, startedAt: new Date(T0).toISOString() });
+  const dead = put(f, { weight: 6, pid: DEAD_PID, askedAt: new Date(T0 - 90000).toISOString() });
+  const me = laneEntry({ weight: 2 });
+  assert.deepEqual(Q.waitForRoom({ entry: me, deps: f.deps }), { startedWithoutRoom: false, waitedMs: 0, entryId: me.id });
+  assert.equal(f.sleeps, 0);
+  assert.equal(fs.existsSync(path.join(entriesDir(f.tmp), dead.id + '.json')), false);
+});
+
+test('AC17.2: waitForRoom returns unavailable at once on an fs that throws EACCES', () => {
+  const f = lane();
+  f.deps.fs = { readdirSync: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } };
+  const r = Q.waitForRoom({ entry: laneEntry(), deps: f.deps });
+  assert.deepEqual(r, { startedWithoutRoom: false, waitedMs: 0, entryId: null, unavailable: 'EACCES: denied' });
+  assert.equal(f.sleeps, 0);
+});
+
+test('a busy lane lock skips the poll and keeps waiting', () => {
+  const f = lane({ env: { CLAUDE_TWEAKS_LOCK_WAIT_MS: '0' } });
+  const release = holdLock(f.home);
+  try {
+    f.onSleep = (n) => { if (n === 2) release(); };
+    const me = laneEntry({ weight: 2, waitBoundMs: 20000 });
+    const r = Q.waitForRoom({ entry: me, deps: f.deps });
+    assert.deepEqual(r, { startedWithoutRoom: false, waitedMs: 2000, entryId: me.id });
+    assert.equal(f.sleeps, 2);
+  } finally {
+    release();
+  }
+});
+
+test('a lane lock still busy at the bound starts at the bound', () => {
+  const f = lane({ env: { CLAUDE_TWEAKS_LOCK_WAIT_MS: '0' } });
+  const release = holdLock(f.home);
+  try {
+    const me = laneEntry({ weight: 2, waitBoundMs: 20000 });
+    assert.deepEqual(Q.waitForRoom({ entry: me, deps: f.deps }), { startedWithoutRoom: true, waitedMs: 20000, entryId: me.id });
+    const onDisk = readFileEntry(f, me.id);
+    assert.equal(onDisk.state, 'running');
+    assert.equal(onDisk.startedAt, new Date(T0 + 20000).toISOString());
+  } finally {
+    release();
+  }
+});
+
+test('an error after the entry is written removes the entry', () => {
+  const f = lane();
+  const blocker = put(f, { state: 'running', weight: 12, startedAt: new Date(T0).toISOString() });
+  let calls = 0;
+  f.deps.osImpl = { availableParallelism: () => { calls += 1; if (calls === 2) throw new Error('boom'); return 12; } };
+  const me = laneEntry({ weight: 4 });
+  const r = Q.waitForRoom({ entry: me, deps: f.deps });
+  assert.deepEqual(r, { startedWithoutRoom: false, waitedMs: 0, entryId: null, unavailable: 'ERROR: boom' });
+  assert.deepEqual(entryFiles(f), [blocker.id + '.json']);
+});
+
+test('a vanished own entry returns unavailable', () => {
+  const f = lane();
+  put(f, { state: 'running', weight: 12, startedAt: new Date(T0).toISOString() });
+  const me = laneEntry({ weight: 4 });
+  f.onSleep = (n) => { if (n === 1) fs.unlinkSync(path.join(entriesDir(f.tmp), me.id + '.json')); };
+  const r = Q.waitForRoom({ entry: me, deps: f.deps });
+  assert.equal(r.startedWithoutRoom, false);
+  assert.equal(r.entryId, null);
+  assert.equal(typeof r.unavailable, 'string');
+});
+
+test('AC22.1: waitForRoom writes nothing to stdout or stderr', () => {
+  const writes = [];
+  const out = process.stdout.write;
+  const err = process.stderr.write;
+  process.stdout.write = (...a) => { writes.push(['out', a]); return true; };
+  process.stderr.write = (...a) => { writes.push(['err', a]); return true; };
+  const results = [];
+  try {
+    const a = lane();
+    results.push(Q.waitForRoom({ entry: laneEntry({ weight: 2 }), deps: a.deps }));
+    const b = lane();
+    put(b, { state: 'running', weight: 12, startedAt: new Date(T0).toISOString() });
+    results.push(Q.waitForRoom({ entry: laneEntry({ weight: 4, waitBoundMs: 20000 }), deps: b.deps }));
+    const c = lane();
+    c.deps.fs = { readdirSync: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } };
+    results.push(Q.waitForRoom({ entry: laneEntry(), deps: c.deps }));
+  } finally {
+    process.stdout.write = out;
+    process.stderr.write = err;
+  }
+  assert.deepEqual(writes, []);
+  assert.equal(results[0].startedWithoutRoom, false);
+  assert.equal(results[1].startedWithoutRoom, true);
+  assert.equal(typeof results[2].unavailable, 'string');
+});
+
+test('AC8.1 AC8.2 AC8.3: findHoldingEntry returns the running entry whose shell pid is an ancestor, or null', () => {
+  const f = lane();
+  f.deps.listProcesses = () => [{ pid: 500, ppid: 400 }, { pid: 400, ppid: 1 }];
+  const holding = put(f, { state: 'running', shellPid: 400, startedAt: new Date(T0).toISOString() });
+  assert.equal(Q.findHoldingEntry({ pid: 500, deps: f.deps }).id, holding.id);
+  assert.equal(Q.findHoldingEntry({ pid: 999, deps: f.deps }), null);
+  const g = lane();
+  g.deps.listProcesses = () => [{ pid: 500, ppid: 400 }, { pid: 400, ppid: 1 }];
+  put(g, { state: 'running', shellPid: null, startedAt: new Date(T0).toISOString() });
+  assert.equal(Q.findHoldingEntry({ pid: 500, deps: g.deps }), null);
+});
