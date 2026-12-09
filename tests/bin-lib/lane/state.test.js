@@ -312,5 +312,6 @@ test('AC17.1: readState returns { unavailable } and does not throw on an fs that
 
 test('AC17.1: a non-Error throw is named in the unavailable message', () => {
   const f = fixture();
-  const stringFs = { ...fs, readdirSync: () => { throw 'boom'; } };  assert.deepEqual(S.readState({ now: f.now, deps: { ...f.deps, fs: stringFs } }), { unavailable: 'ERROR: boom' });
+  const stringFs = { ...fs, readdirSync: () => { throw 'boom'; } };
+  assert.deepEqual(S.readState({ now: f.now, deps: { ...f.deps, fs: stringFs } }), { unavailable: 'ERROR: boom' });
 });
