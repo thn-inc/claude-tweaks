@@ -186,14 +186,30 @@ function phases(runLines) {
 function readLane(deps) {
   const now = deps.now();
   const dir = logDir(deps.laneHome);
+  let names;
   try {
-    deps.readdir(dir);
+    names = deps.readdir(dir);
   } catch (err) {
     if (err && err.code === 'ENOENT') return { ok: true, lines: [] };
     return { ok: false, dir, code: (err && err.code) || 'error' };
   }
-  const lines = readLines(deps.laneHome, { from: dayOf(now - RETENTION_DAYS * DAY_MS), to: dayOf(now) });
-  return { ok: true, lines };
+  const from = dayOf(now - RETENTION_DAYS * DAY_MS);
+  const to = dayOf(now);
+  // readLines skips a day file it cannot read, and AC 18 makes an unreadable log exit 1: open each day file of the
+  // window first (one removed in between is absence, not an error), then parse through readLines.
+  const readFile = deps.readFile || fs.readFileSync;
+  for (const name of names) {
+    const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(String(name));
+    if (!m || m[1] < from || m[1] > to) continue;
+    const file = path.join(dir, String(name));
+    try {
+      readFile(file, 'utf8');
+    } catch (err) {
+      if (err && err.code === 'ENOENT') continue;
+      return { ok: false, dir: file, code: (err && err.code) || 'error' };
+    }
+  }
+  return { ok: true, lines: readLines(deps.laneHome, { from, to }) };
 }
 
 const MINUTE_MS = 60000;
@@ -884,13 +900,12 @@ function crossChecks(ctx) {
     for (const [m, v] of ctx.minutes || new Map()) if (phaseOf(dayOf(m)) === p && v.files.size >= BUSY_ACTORS) values.push(v.tools);
     return median(values) === null ? '—' : String(median(values));
   });
-  const heavy = { recording, holding };
   const noRoom = runLines.filter((l) => l && l.event === 'run' && l.startedWithoutRoom === true && Number.isFinite(askedMs(l)));
   const room = both((p) => (p === 'recording' ? '—' : String(noRoom.filter((l) => phaseOf(dayOf(askedMs(l))) === p).length)));
   const nonMeasuring = runLines.filter((l) => l && l.event === 'run' && l.measuring !== true);
   const main = both((p) => String(runLines.filter((l) => l && l.event === 'run' && l.asker === 'main' && Number.isFinite(askedMs(l)) && phaseOf(dayOf(askedMs(l))) === p
     && ttv(l) !== null && ttv(l) > OVER_MS).length));
-  const capacity = machine({ hostname: 'x', cores: ctx.cores || 1 }).capacity;
+  const capacity = machine({ hostname: os.hostname(), cores: ctx.cores || 1 }).capacity;
   // only minutes on counted days can be attributed to a phase
   const countedSorted = [...days.recording, ...days.holding].sort();
   const overAll = countedSorted.length

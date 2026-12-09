@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { scratchDir } = require('./helpers/tmp-dir');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { initRepo, fixtureGit, cleanGitEnv } = require('./helpers/git-fixtures');
 const L = require('../tools/lane-readout');
 const { logDir, tableFile, modeFile } = require('../plugin/bin/lib/lane/paths');
 const { run, phases, readLane, defaultRoots, readTranscripts } = L;
@@ -101,6 +101,14 @@ test('AC2.3, AC2.4: recording starts on the first recording day and the last dat
   assert.equal(p.recordingStart, '2026-12-10');
   assert.equal(p.lastDate, '2027-01-09');
   assert.deepEqual(p.recordingDays, ['2026-12-10', '2026-12-12', '2026-12-14']);
+});
+
+test('AC18.2: a lane-log day file unreadable for a reason other than absence exits 1, naming it', () => {
+  const home = laneHomeWith({ lines: [runLine()] });
+  fs.mkdirSync(path.join(logDir(home), '2026-12-11.jsonl'));
+  const r = call(['--coverage', '--projects-dir', scratchDir('ct-lane-readout-')], { laneHome: home });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /cannot read .*2026-12-11\.jsonl \(EISDIR\)/);
 });
 
 test('AC18.4: --coverage with no recording day prints the no-recording line and exits 3', () => {
@@ -306,6 +314,18 @@ test('transcript window: a file last written before from is not read; calls and 
   assert.equal(readTranscripts([root], fsDeps(), { explicit: true }).calls.length, 5);
 });
 
+test('transcript window edges: a call at from is read and one at to is not; a file last written at from is read', () => {
+  const from = Date.parse('2026-12-10T00:00:00.000Z');
+  const to = Date.parse('2026-12-12T00:00:00.000Z');
+  const root = store({
+    'p/e.jsonl': [use('atFrom', from), result('atFrom', from + 40000), use('atTo', to), result('atTo', to + 40000)],
+    'p/m.jsonl': [use('mtime', from + 1000, { sessionId: 'M' }), result('mtime', from + 2000, { sessionId: 'M' })],
+  });
+  fs.utimesSync(path.join(root, 'p', 'e.jsonl'), to / 1000, to / 1000);
+  fs.utimesSync(path.join(root, 'p', 'm.jsonl'), from / 1000, from / 1000);
+  assert.deepEqual(readTranscripts([root], fsDeps(), { explicit: true, from, to }).calls.map((c) => c.id).sort(), ['atFrom', 'mtime']);
+});
+
 test('session version: only the top-level file carries a version, and the subagent file\'s calls take it', () => {
   const root = store({
     'p/s.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S1', note: '/cache/claude-tweaks/6.4.0/bin/x' }],
@@ -320,8 +340,10 @@ test('session version: only the top-level file carries a version, and the subage
 const DAY = 86400000;
 function repo() {
   const dir = fs.realpathSync(scratchDir('ct-lane-readout-'));
-  execFileSync('git', ['init', '-q', dir], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
-  return { dir, key: L.callContext({ cwd: dir, command: 'true' }).repo.key, worktree: path.basename(dir) };
+  initRepo(dir, { env: { ...cleanGitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  // the key is git's own common directory, read independently of the code under test
+  const key = fixtureGit(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
+  return { dir, key, worktree: path.basename(dir) };
 }
 let seq = 0;
 const mkCall = (r, extra = {}) => ({ id: 'c' + seq++, sessionId: 'S', cwd: r.dir, command: 'npm test', startMs: T0, endMs: T0 + 60000, durMs: 60000, day: '2026-12-10', ...extra });
@@ -399,6 +421,8 @@ test('AC4.10: a not-heavy judgement counts only within 7 days before the call; a
   assert.equal(L.isJudged(judged('not-heavy', t - 7 * DAY), t), true);
   assert.equal(L.isJudged(judged('not-heavy', t - 7 * DAY - 1), t), false);
   assert.equal(L.isJudged(judged('heavy', t - 30 * DAY), t), true);
+  assert.equal(L.isJudged(judged('heavy', t), t), true);
+  assert.equal(L.isJudged(judged('heavy', t + 1), t), false);
 });
 
 test('AC4.5: rules apply in order a, b, c, d, e — a matched run line wins over an older session', () => {
@@ -413,6 +437,8 @@ test('match: within 2 s and same repositoryKey and worktree; equal command names
   const c = mkCall(r);
   assert.equal(L.matchRuns([c], [lineFor(r, { askedAt: iso(T0 + 2000) })]).size, 1);
   assert.equal(L.matchRuns([c], [lineFor(r, { askedAt: iso(T0 + 2001) })]).size, 0);
+  assert.equal(L.matchRuns([c], [lineFor(r, { askedAt: iso(T0 - 2000) })]).size, 1);
+  assert.equal(L.matchRuns([c], [lineFor(r, { askedAt: iso(T0 - 2001) })]).size, 0);
   assert.equal(L.matchRuns([c], [lineFor(r, { repositoryKey: '/other/.git' })]).size, 0);
   assert.equal(L.matchRuns([c], [lineFor(r, { worktree: 'other' })]).size, 0);
   const near = lineFor(r, { askedAt: iso(T0 + 100), commands: ['npm run lint'] });
@@ -533,7 +559,8 @@ test('no recording day: neither form reads a transcript', () => {
     const r = call([...argv, '--projects-dir', proj], { laneHome: laneHomeWith({ lines: [runLine({ askedAt: at('2026-12-11'), mode: 'holding' })] }), ...spy });
     assert.equal(r.code, 3);
   }
-  assert.deepEqual(touched, []);
+  // the lane's own day files are read; nothing under the transcript root is
+  assert.deepEqual(touched.filter((p) => !path.relative(proj, p).startsWith('..')), []);
 });
 
 test('AC5.2: the seen share is rounded down, so 89.9% prints 89%', () => {
@@ -1116,11 +1143,15 @@ test('AC16.1: the verdict form and --coverage leave the mode file, tables and lo
   }
 });
 
-test('AC18.1: end to end: 7 counted days in each phase render the readout in the storyboard\'s order and exit 0', () => {
+test('AC18.1: end to end through run: 7 counted days in each phase render the readout in the storyboard\'s order and exit 0', () => {
   const lines = [...REC_DAYS.flatMap((d) => burst(d, 10)), ...HOLD_DAYS.flatMap((d) => burst(d, 10, { mode: 'holding' }))];
-  const v = verdictOf(lines);
-  assert.equal(v.code, 0);
-  const text = v.out.join('\n');
+  // one long transcript call per run line, at its askedAt, so every day is seen and counts
+  const now = Date.parse('2026-12-25T12:00:00.000Z');
+  const root = store({ 'p/s.jsonl': lines.flatMap((l, i) => [use('e' + i, Date.parse(l.askedAt)), result('e' + i, Date.parse(l.askedAt) + 60000)]) });
+  fs.utimesSync(path.join(root, 'p', 's.jsonl'), now / 1000, now / 1000);
+  const r = call(['--projects-dir', root], { laneHome: laneHomeWith({ lines }), now: () => now });
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const text = r.stdout;
   const marks = ['phase       counted days  heavy runs  seen by the lane', "the verdict's two conditions", 'at equal demand', 'cross-checks', 'largest not-heavy',
     'releases that changed', 'verdict:'];
   let from = 0;
