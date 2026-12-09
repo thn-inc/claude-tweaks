@@ -166,9 +166,9 @@ The loop's decisions (the parts the spec leaves to the builder are marked *decid
 1. **Own.** `spec.weight === null` (measuring only) → no entry. Else with `spec.mode === 'holding'` and `spec.entryId`: `updateEntry(<entriesDir>/<entryId>.json, { pid })`; on ENOENT `writeEntry` the running entry with that `id` (shape below, `startedAt` = now). Else `writeEntry` `{ v: 1, id: newEntryId(), kind: 'call', state: 'running', pid, shellPid: null, callId, sessionId, asker, agentId, repositoryKey, repository, worktree, commands: <heavy+measuring names in call order>, weight, waitBoundMs: null, askedAt, startedAt: <now ISO>, mode }` (fields from the spec).
 2. **Search.** `acquireShell` against a fresh listing every `FIRST_POLL_MS` until `FIRST_POLL_FOR_MS` after start, then every `POLL_MS`. At `GIVE_BACK_MS` with no shell and an entry held: `takeForRemoval`, no line; the search continues. Session pid absent from the listing → give back any held entry the same way (*decided*), write nothing, return.
 3. **Late start.** A shell found after give-back → `writeEntry` a new running entry (new id) whose `askedAt` and `startedAt` are the first-seen instant; the closing line then carries that `askedAt`, `waitedMs: 0` and no `startedWithoutRoom`.
-4. **Found.** `updateEntry(path, { shellPid })` (ENOENT → entry no longer held, keep following). First-seen sample reads totals and `cpus()`.
+4. **Found.** `updateEntry(path, { shellPid })` (ENOENT → entry lost: keep following, but this run writes no closing line and no measurement — another process owns the entry's end). First-seen sample reads totals and `cpus()`.
 5. **Follow.** Every `POLL_MS`: listing; shell absent → end. Else `readCpuTotals(totalsPids(...))` (throw → counted unreadable, `totals = null`), `commandCpu` with the persistent `assigned` Map, per-index peaks and the call peak, `dockerByCommand` OR-ed, and `idleCores(prevCpus, cpus())` appended to the interval list. The gone sample also adds its interval.
-6. **End.** `wallMs` = gone-sample time − first-seen time. `withRoom` = at least one interval and every one ≥ 1. Held entry → `takeForRemoval`; `null` → write nothing more. Otherwise (or measuring only) `appendLine` the run line: `event: 'run', askedAt, machine, mode, repository, repositoryKey, worktree, asker, commands, weight: spec.weight ?? 0, waitedMs, wallMs, cpuMs: <call peak>, perCommand: [{ name, cpuMs }] per heavy/measuring command, withRoom, startsDocker: <any command>, ended: 'done'`, `startedWithoutRoom: true` only when the spec says so and not late, `measuring: true` only when measuring only. Then per heavy/measuring command in call order, its own try/catch: `recordMeasurement(home, repositoryKey, name, { at: <gone ISO>, wallMs, cpuMs: <that command's peak>, withRoom, startsDocker: <that command's> }, { now: <gone ms> })`.
+6. **End.** `wallMs` = gone-sample time − first-seen time. `withRoom` = at least one interval and every one ≥ 1. Held entry → `takeForRemoval`; `null` → write nothing more. A weighted call whose entry was lost (step 4) also writes nothing. Only a non-null `takeForRemoval` result, or a measuring-only call, goes on to `appendLine` the run line: `event: 'run', askedAt, machine, mode, repository, repositoryKey, worktree, asker, commands, weight: spec.weight ?? 0, waitedMs, wallMs, cpuMs: <call peak>, perCommand: [{ name, cpuMs }] per heavy/measuring command, withRoom, startsDocker: <any command>, ended: 'done'`, `startedWithoutRoom: true` only when the spec says so and not late, `measuring: true` only when measuring only. Then per heavy/measuring command in call order, its own try/catch: `recordMeasurement(home, repositoryKey, name, { at: <gone ISO>, wallMs, cpuMs: <that command's peak>, withRoom, startsDocker: <that command's> }, { now: <gone ms> })`.
 7. The claim file is removed on every path (`finally`).
 
 - [ ] **Step 1: Append the failing tests**, each driving `watch` to completion:
@@ -180,12 +180,12 @@ The loop's decisions (the parts the spec leaves to the builder are marked *decid
   - `AC6.2: a run is with room only when every sample had a core idle` — intervals 1.2, 3.0, 1.0 → `withRoom: true`; 1.2, 0.9, 3.0 → false.
   - `AC8.1, AC8.3: recordMeasurement once per heavy or measuring command` with the exact `(home, repositoryKey, name, { at, wallMs, cpuMs, withRoom, startsDocker }, { now })` arguments and per-command docker; `AC8.2: a call of only not-heavy commands writes nothing to the table` (no `recordMeasurement` call).
   - `AC9.1: a measuring-only call holds no entry` (no entry file at any step) and `AC9.2: its line carries measuring: true and weight 0`.
-  - `RF1: a shell gone at the first follow sample still gets one line`; `RF2: the session ending before a shell is found gives the entry back`; `RF3: a name held twice gives two perCommand entries and two measurements`.
+  - `RF1: a shell gone at the first follow sample still gets one line`; `RF2: the session ending before a shell is found gives the entry back`; `RF3: a name held twice gives two perCommand entries and two measurements`; `an entry lost at updateEntry means no closing line`.
   - `a recordMeasurement throw skips only that command`.
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --test --test-name-pattern="AC3\.|AC4\.|AC5\.1 via|AC6\.2|AC7\.|AC8\.|AC9\.|AC15\.|RF1|RF2|RF3: a name|skips only" tests/bin-lib/lane/watcher.test.js`
+Run: `node --test --test-name-pattern="AC3\.|AC4\.|AC5\.1 via|AC6\.2|AC7\.|AC8\.|AC9\.|AC15\.|RF1|RF2|RF3: a name|entry lost at updateEntry|skips only" tests/bin-lib/lane/watcher.test.js`
 Expected: FAIL with "watch is not a function"
 
 - [ ] **Step 3: Implement `watch`** per the numbered decisions. `ensureOwnDir` creates `claims/` and `ensureEntriesDir(tmp)` the entries folder.
@@ -197,6 +197,7 @@ Expected: FAIL with "watch is not a function"
 ### Task 5: The outside-load line
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/lane/watcher.js`
@@ -204,18 +205,18 @@ Expected: FAIL with "watch is not a function"
 
 **Interfaces:**
 - Consumes: `idleCores`, `callFigure`, `totalsPids`, `readEntries`, `appendLine`, `machine`.
-- Produces: `laneFigures({ rows, processes, totals }) -> Map<entryId, number>` — for each row with `entry.state === 'running'`, `alive` and an integer `shellPid` present in `processes`, its `callFigure` (rows whose figure is null are left out). `createOutsideLoad({ home, tmp, hostname, cores, appendLine, fsImpl })` → `{ observe({ now, cpus, figures: Map, laneWeight }) }`: at a sample in minute `m = floor(now / 60000)`, if it holds a base for `m - 1` it competes: `wx` create of `<tmp>/outside-load/<YYYY-MM-DDTHH-MM of m-1>.marker`; the winner appends `{ event: 'outside-load', at: <ISO of minute m-1 start>, machine, coresBusyOutside, laneWeight }` with `coresBusyOutside = max(0, (cores − idleCores(base.cpus, cpus)) − Σ(figure − (base.figures.get(id) ?? 0)) / (now − base.now))` rounded to 2 decimals, then deletes markers whose minute is more than `MARKER_KEEP_MS` old. Then, if it holds no base for `m` and `now − m·60000 <= MINUTE_START_SLACK_MS`, it keeps this sample as the base for `m`; a first sample later in the minute keeps no base, so that watcher does not compete next minute. `watch` calls `observe` at each follow sample only while it holds a running entry, with figures from `laneFigures` over `readEntries(entriesDir(tmp), { isPidAlive: deps.isAlive })` and one extra `readCpuTotals` over every running entry's `totalsPids` (a throw → skip `observe` for that sample), and `laneWeight` the summed `weight` of those running rows. To keep the extra read off every sample, `watch` calls it only when `observe` will use the sample: the sample is in a new minute (`needsSample(now) -> boolean`, exported on the same object).
+- Produces: `laneFigures({ rows, processes, totals }) -> Map<entryId, number>` — for each row with `entry.state === 'running'`, `alive` and an integer `shellPid` present in `processes`, its `callFigure` (rows whose figure is null are left out). `createOutsideLoad({ home, tmp, hostname, cores, appendLine, fsImpl })` → `{ observe({ now, cpus, figures: Map, laneWeight }) }`: at a sample in minute `m = floor(now / 60000)`, if it holds a base for `m - 1` it competes: `wx` create of `<tmp>/outside-load/<YYYY-MM-DDTHH-MM of m-1>.marker`; the winner appends `{ event: 'outside-load', at: <ISO of minute m-1 start>, machine, coresBusyOutside, laneWeight }` with `coresBusyOutside = max(0, (cores − idleCores(base.cpus, cpus)) − Σ(figure − (base.figures.get(id) ?? 0)) / (now − base.now))` rounded to 2 decimals, then deletes markers whose minute is more than `MARKER_KEEP_MS` old. Then, if it holds no base for `m` and `now − m·60000 <= MINUTE_START_SLACK_MS`, it keeps this sample as the base for `m`; a first sample later in the minute keeps no base, so that watcher does not compete next minute. `watch` calls `observe` at each once-a-second sample — the search loop's once-a-second polls included — only while it holds a running entry (spec: "Only a watcher that holds a running entry competes"), with figures from `laneFigures` over `readEntries(entriesDir(tmp), { isPidAlive: deps.isAlive })` and one extra `readCpuTotals` over every running entry's `totalsPids` (a throw → skip `observe` for that sample), and `laneWeight` the summed `weight` of those running rows. To keep the extra read off every sample, `watch` calls it only when `observe` will use the sample: the sample is in a new minute (`needsSample(now) -> boolean`, exported on the same object).
 
 - [ ] **Step 1: Append the failing tests:**
   - `AC10.1: three watchers over one minute write one outside-load line` — three `createOutsideLoad` instances on one tmp/home observe the same base sample at `m·60000 + 500` and next-minute sample at `(m+1)·60000 + 700` → exactly one `outside-load` line (read back with `readLines`) whose `at` is minute m's start ISO.
   - `AC10.2: coresBusyOutside is busy cores minus lane cores, floored at 0` — 8 cores, idle delta giving 2.0 idle cores (6.0 busy), figures rising by 120,000 ms over 60,000 ms (2.0 lane cores) → `4`; a lane rise above busy → `0`; an entry present only at the second sample adds its whole figure; `laneWeight` is passed through.
   - `AC10.3: a watcher whose first sample came after the 2 s slack does not compete` — base at `m·60000 + 2500` → no line and no marker.
   - `AC10.4: laneFigures reads every running entry's call figure` — rows: running/alive with shellPid, running/dead, waiting, running with `shellPid: null` → only the first has a figure.
-  - `markers older than 10 minutes are deleted by the winner`.
+  - `markers older than 10 minutes are deleted by the winner`; `a watcher still searching for its shell competes while it holds an entry` (through `watch`, with no shell in the listing for the whole minute).
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --test --test-name-pattern="AC10\.|markers older" tests/bin-lib/lane/watcher.test.js`
+Run: `node --test --test-name-pattern="AC10\.|markers older|still searching" tests/bin-lib/lane/watcher.test.js`
 Expected: FAIL with "createOutsideLoad is not a function"
 
 - [ ] **Step 3: Implement** `laneFigures`, `createOutsideLoad` and the `watch` call site; `outside-load/` is created with `ensureOwnDir`.
@@ -237,17 +238,18 @@ Expected: FAIL with "createOutsideLoad is not a function"
 - Consumes: `watch`, `deps.onSignal`.
 - Produces (inside `watch`):
   - **Signals.** At start: `onSignal('SIGHUP', () => {})`, `onSignal('SIGTERM', stop)`, `onSignal('SIGINT', stop)`; `stop` removes the claim file at once and sets a flag the loop checks after every sleep and listing; on the flag `watch` returns without touching its entry or the log. Every unsubscribe runs in `finally`.
-  - **Throw.** Any throw inside the loop (listing, log, table, entries): if an entry is held, `takeForRemoval`; when that returns the entry and the closing line was not yet written, `appendLine` one line with the run fields known so far, `ended: 'watcher-gone'`, `cpuMs: null`, no `perCommand`, `withRoom: false`, `wallMs` since first sight (0 if never seen). A measuring-only call holds no entry and is the sole writer of its line, so it writes the same `watcher-gone` line (with `measuring: true`) unconditionally (*decided*: no reader can reap what was never written). Every step of this handler is itself try/caught; nothing escapes `watch`. A throw after the closing line was written changes nothing more.
-  - **Unreadable totals.** At the end, when at least one totals read failed and none succeeded: end exactly as the Throw path (one `watcher-gone` line, `cpuMs: null`, no `recordMeasurement`).
+  - **Throw.** Any throw inside the loop (listing, log, table, entries): if an entry is held, `takeForRemoval`; when that returns the entry and the closing line was not yet written, `appendLine` one line with the run fields known so far, `ended: 'watcher-gone'`, `cpuMs: null`, no `perCommand`, `withRoom: false`, `wallMs` since first sight (0 if never seen). A measuring-only call holds no entry, so on a throw it writes no line (user decision at plan review, Reading A: AC 14 as written; readers treat the run as a gap). Every step of this handler is itself try/caught; nothing escapes `watch`. A throw after the closing line was written changes nothing more.
+  - **Unreadable totals.** A sample counts as unreadable when `readCpuTotals` threw **or** `callFigure` came back `null` (the shell's pid missing from a returned Map); readable only when it produced a call figure. At the end, when no sample produced a call figure: end exactly as the Throw path (one `watcher-gone` line, `cpuMs: null`, no `recordMeasurement`; a measuring-only call writes nothing).
 
 - [ ] **Step 1: Append the failing tests:**
   - `AC14.1, AC14.4: a listing throw removes the entry and writes one watcher-gone line` (entry gone; one line, `ended: 'watcher-gone'`, `cpuMs: null`; `watch` resolved); `AC14.2: an appendLine failure writes nothing and throws nothing` (fake `appendLine` throwing); `AC14.3: a table-writer throw after the closing line changes nothing more` (one `done` line only).
   - `AC18.1: SIGTERM removes the claim and leaves the entry and the log` — the injected `onSignal` records handlers; the test fires SIGTERM mid-follow: claim file gone, entry still present with `pid` = the watcher's, no line, `watch` resolved; same for SIGINT. `AC18.2: SIGHUP is ignored` — firing it changes nothing and the run ends `done`. `AC18.3: the entry left behind is reaped by its owner's death` — after the SIGTERM case, `readEntries(dir, { isPidAlive: () => false })` reports that entry with `alive: false` (the input #6856's `reapGone` acts on).
-  - `RF4: totals unreadable on every sample ends watcher-gone with no measurement`; `one readable totals sample among failures measures normally`.
+  - `RF4: totals unreadable on every sample ends watcher-gone with no measurement`; `a totals Map that leaves out the shell on every sample also ends watcher-gone`; `one readable totals sample among failures measures normally`.
+  - `a measuring-only call that throws or is signalled writes no line` (user decision at plan review, Reading A).
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `node --test --test-name-pattern="AC14\.|AC18\.|RF4|one readable totals" tests/bin-lib/lane/watcher.test.js`
+Run: `node --test --test-name-pattern="AC14\.|AC18\.|RF4|leaves out the shell|measuring-only call that throws|one readable totals" tests/bin-lib/lane/watcher.test.js`
 Expected: FAIL (the SIGTERM case finds a line or no claim removal; the throw cases reject)
 
 - [ ] **Step 3: Implement** the Produces list.
@@ -268,7 +270,7 @@ Expected: FAIL (the SIGTERM case finds a line or no claim removal; the throw cas
 
 **Interfaces:**
 - Consumes: `watch`, `listProcesses`, `readCpuTotals` (Task 1–6), `laneHome`, `laneTmp`, `TMP_VAR` (`paths.js`), `ensureOwnDir`, `isPidAlive` (`suite-slot.js`), the entries/log/table functions.
-- Produces: `run(argv, deps) -> Promise<0>`; `startWatcher(spec, deps = startDeps) -> { started: true, pid } | { started: false, reason }` (synchronous, never throws); `realDeps` = `{ readFile(p), unlink(p), watch, watchDeps() }` where `watchDeps()` builds Task 4's `deps` from `process.env`, `os` and the real modules (`onSignal: (s, h) => { process.on(s, h); return () => process.off(s, h); }`); `startDeps` = `{ env, tmpdir(), now(), pid, randomHex(), ensureOwnDir, writeFile(p, text), unlink(p), spawn, execPath, script }` with `script = path.join(__dirname, 'lane-watcher.js')`.
+- Produces: `run(argv, deps) -> Promise<0>`; `startWatcher(spec, deps = {}) -> { started: true, pid } | { started: false, reason }` (synchronous, never throws; it uses `{ ...startDeps, ...deps }`, so a caller may pass only the keys it overrides, e.g. `{ env }`); `startDeps` is exported; `realDeps` = `{ readFile(p), unlink(p), watch, watchDeps() }` where `watchDeps()` builds Task 4's `deps` from `process.env`, `os` and the real modules (`onSignal: (s, h) => { process.on(s, h); return () => process.off(s, h); }`); `startDeps` = `{ env, tmpdir(), now(), pid, randomHex(), ensureOwnDir, writeFile(p, text), unlink(p), spawn, execPath, script }` with `script = path.join(__dirname, 'lane-watcher.js')`.
 - `run`: no `argv[0]`, unreadable file, JSON that does not parse or whose `v !== 1` → 0 with the file left as it is and `watch` not called. Otherwise `unlink` (a failure is ignored) and only then `await watch({ spec, deps: deps.watchDeps() })` inside try/catch; nothing is retried; returns 0; never writes stdout/stderr.
 - `startWatcher`: path `<laneTmp(env, tmpdir())>/watcher-specs/<now>-<pid>-<randomHex>.json` (folder via `ensureOwnDir(dir, TMP_VAR)`), written `JSON.stringify(spec)`; then `spawn(execPath, [script, specPath], { detached: true, stdio: 'ignore', windowsHide: true, env })` (the literal object, `env` so `CT_LANE_HOME`/`CT_LANE_TMP` reach the child), `child.on('error', () => {})`, `child.unref()`. A throw from write or spawn, or a child with no `pid`, → `{ started: false, reason }` (reason = the error `code`, else `'spawn-failed'`), and a written spec file is unlinked.
 - Guard: `if (require.main === module) run(process.argv.slice(2), realDeps).then((code) => { process.exitCode = code; });`
@@ -279,6 +281,7 @@ Expected: FAIL (the SIGTERM case finds a line or no claim removal; the throw cas
   - `AC11.3: run and startWatcher are exported and the guard sets process.exitCode` — `typeof run`/`startWatcher` are functions; plus one `spawnCli` smoke test of the script entry with a missing spec path → exit 0, no output.
   - `AC11.5: a watcher that throws after the delete is not retried and run still returns 0` — fake `watch` rejects once; called once.
   - `AC12.1, AC12.3: startWatcher writes the spec and spawns the detached watcher` — fake `spawn` records `(execPath, [script, specPath], opts)`; asserts the path shape `/watcher-specs/<n>-<n>-<hex>.json$` under the `CT_LANE_TMP` scratch dir, the file holds the spec, `opts` has `detached: true, stdio: 'ignore', windowsHide: true`, `unref` called, return `{ started: true, pid }`.
+  - `startWatcher merges partial deps over startDeps` — a call passing only `{ env, spawn }` still writes the spec file with the real writer.
   - `AC12.2: a failed write or spawn returns started false and never throws` — throwing `writeFile`; throwing `spawn` (spec file removed); a child with `pid: undefined`.
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -302,7 +305,7 @@ Expected: FAIL with "Cannot find module"
 - Create: `tests/bin-lib/lane/watcher.macos.test.js`
 
 **Interfaces:**
-- Consumes: `startWatcher` (Task 7) with `env = { ...process.env, CT_LANE_HOME: <scratch>, CT_LANE_TMP: <scratch> }` passed in `deps.env`; `readLines` (`log.js`), `readEntries`, `entriesDir`, `commandsOf`.
+- Consumes: `startWatcher(spec, { env })` (Task 7; the other deps come from the merged `startDeps`) with `env = { ...process.env, CT_LANE_HOME: <scratch>, CT_LANE_TMP: <scratch> }`; `readLines` (`log.js`), `readEntries`, `entriesDir`, `commandsOf`.
 
 The stand-in session is a `node` child (spawned with `windowsHide: true`) that waits 300 ms, spawns `/bin/sh -c '<text>'`, and exits 3 s after the shell ends. Each text ends in `; true` so `sh` cannot exec its last command in place of the shell. The watcher spec: `{ v: 1, sessionPid: <stand-in pid>, callText: <text>, mode: 'recording', entryId: null, weight: 1, waitedMs: 0, startedWithoutRoom: false, askedAt: <now ISO>, commands: commandsOf(text, { cwd, worktreeRoot }).map(c => ({ ...c, state: 'heavy' })), repositoryKey, repository, worktree, asker: 'main', agentId: null, callId: 't', sessionId: 't', cwd }`.
 
