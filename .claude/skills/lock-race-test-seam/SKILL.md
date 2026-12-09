@@ -40,6 +40,10 @@ When one condition is checked at two points (a read before the lock and the same
 
 Prove each red by deleting the later check alone: its test must fail while the earlier check's test stays green.
 
+## When the locked function is a public writer
+
+A read-seam option on a public writer (`appendRow({ readLedger })`'s shape) lets any caller replace the reader the writer's own checks rely on, so #6855's review removed it from the weights-table writers (`nominate`, `recordMeasurement`, `writeDeclared` in `plugin/bin/lib/lane/table.js`). Keep the reader out of such a writer's options and wrap `fs.readFileSync` in the test instead: fire the second writer only on the first read of the locked file, restore the real function in a `finally`, and assert the wrapper fired, so a refactor that stops reading the file cannot leave the test green with the seam never run. `tests/bin-lib/lane/table.test.js` ("AC16.1: a second writer attempted between the first writer's read and its write is refused with LOCK_TIMEOUT") is the worked example.
+
 ## Anti-patterns
 
 | Pattern | Why it fails |
