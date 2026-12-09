@@ -173,7 +173,7 @@ test('AC12.2: every non-virtual tool_use counts as a step in its UTC minute and 
 });
 
 test('virtual Bash lines (isVirtual: true) are not calls', () => {
-  const root = store({ 's.jsonl': [] , 'p/s.jsonl': [use('v', T0, { isVirtual: true }), result('v', T0, { isVirtual: true }), use('r', T0), result('r', T0 + 1000)] });
+  const root = store({ 'p/s.jsonl': [use('v', T0, { isVirtual: true }), result('v', T0, { isVirtual: true }), use('r', T0), result('r', T0 + 1000)] });
   const r = readTranscripts([root], fsDeps(), { explicit: true });
   assert.deepEqual(r.calls.map((c) => c.id), ['r']);
   assert.equal([...r.minutes.values()].reduce((n, m) => n + m.tools, 0), 1);
@@ -224,14 +224,14 @@ test('Data surface: a --projects-dir that does not exist is named on stderr and 
   const quiet = [];
   assert.equal(readTranscripts([missing], fsDeps({ stderr: (t) => quiet.push(t) }), { explicit: false }).ok, true);
   assert.deepEqual(quiet, []);
-  const viaRun = call(['--coverage', '--projects-dir', missing], { laneHome: laneHomeWith() });
+  const viaRun = call(['--coverage', '--projects-dir', missing], { laneHome: laneHomeWith({ lines: [runLine({ askedAt: at('2026-12-10') })] }) });
   assert.equal(viaRun.stderr, 'lane-readout: ' + missing + ' does not exist; nothing read from it.\n');
 });
 
 test('AC18.2: a transcript root unreadable for a reason other than absence exits 1', () => {
   const root = store({ 'p/s.jsonl': [] });
   const r = call(['--coverage', '--projects-dir', root], {
-    laneHome: laneHomeWith(),
+    laneHome: laneHomeWith({ lines: [runLine({ askedAt: at('2026-12-10') })] }),
     readdir: (d, o) => { if (d === fs.realpathSync(root)) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return fs.readdirSync(d, o); },
   });
   assert.equal(r.code, 1);
@@ -247,11 +247,66 @@ test('defaultRoots: a stray file in the accounts directory is not a root and doe
   assert.equal(readTranscripts([path.join(home, '.claude-accounts', '.DS_Store', 'projects')], fsDeps(), { explicit: false }).ok, true);
 });
 
-test('defaultRoots: CLAUDE_CONFIG_DIR wins over ~/.claude, and every account gets a projects root', () => {
+test('defaultRoots: $CLAUDE_CONFIG_DIR/projects, ~/.claude/projects and every account\'s projects are all read, each once', () => {
+  const home = fs.realpathSync(scratchDir('ct-lane-readout-'));
+  const config = path.join(home, 'config');
+  const t = (id) => [use(id, T0), result(id, T0 + 1000)];
+  for (const [dir, id] of [[path.join(config, 'projects'), 'cfg'], [path.join(home, '.claude', 'projects'), 'own'], [path.join(home, '.claude-accounts', 'acc1', 'projects'), 'acc']]) {
+    fs.mkdirSync(path.join(dir, 'slug'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'slug', id + '.jsonl'), t(id).map((l) => JSON.stringify(l)).join('\n') + '\n');
+  }
+  const roots = defaultRoots({ env: { CLAUDE_CONFIG_DIR: config }, home, readdir: fs.readdirSync });
+  assert.deepEqual(roots, [path.join(config, 'projects'), path.join(home, '.claude', 'projects'), path.join(home, '.claude-accounts', 'acc1', 'projects')]);
+  const reads = [];
+  const readFile = (p, o) => { reads.push(p); return fs.readFileSync(p, o); };
+  const r = readTranscripts(roots, fsDeps({ readFile }));
+  assert.deepEqual(r.calls.map((c) => c.id).sort(), ['acc', 'cfg', 'own']);
+  assert.equal(reads.length, 3);
+  // CLAUDE_CONFIG_DIR naming ~/.claude: the same folder is read once
+  const twice = [];
+  const again = defaultRoots({ env: { CLAUDE_CONFIG_DIR: path.join(home, '.claude') }, home, readdir: fs.readdirSync });
+  readTranscripts(again, fsDeps({ readFile: (p, o) => { twice.push(p); return fs.readFileSync(p, o); } }));
+  assert.equal(twice.filter((p) => p.endsWith('own.jsonl')).length, 1);
+});
+
+test('symlinks: a symlinked project folder and a symlinked account folder are followed', () => {
+  const real = store({ 's.jsonl': [use('a', T0), result('a', T0 + 1000)] });
+  const root = scratchDir('ct-lane-readout-');
+  fs.symlinkSync(real, path.join(root, 'linked-slug'), 'junction');
+  assert.deepEqual(readTranscripts([root], fsDeps(), { explicit: true }).calls.map((c) => c.id), ['a']);
   const home = scratchDir('ct-lane-readout-');
-  fs.mkdirSync(path.join(home, '.claude-accounts', 'acc1'), { recursive: true });
-  assert.deepEqual(defaultRoots({ env: {}, home, readdir: fs.readdirSync }), [path.join(home, '.claude', 'projects'), path.join(home, '.claude-accounts', 'acc1', 'projects')]);
-  assert.equal(defaultRoots({ env: { CLAUDE_CONFIG_DIR: '/c' }, home, readdir: fs.readdirSync })[0], path.join('/c', 'projects'));
+  const account = scratchDir('ct-lane-readout-');
+  fs.mkdirSync(path.join(home, '.claude-accounts'), { recursive: true });
+  fs.symlinkSync(account, path.join(home, '.claude-accounts', 'linked'), 'junction');
+  assert.ok(defaultRoots({ env: {}, home, readdir: fs.readdirSync }).includes(path.join(home, '.claude-accounts', 'linked', 'projects')));
+});
+
+test('transcript window: a file last written before from is not read; calls and minutes outside [from, to) are dropped', () => {
+  const from = Date.parse('2026-12-10T00:00:00.000Z');
+  const to = Date.parse('2026-12-12T00:00:00.000Z');
+  const root = store({
+    'p/old.jsonl': [use('old', from + 1000, { note: '/claude-tweaks/1.0.0/x' }), result('old', from + 40000)],
+    'p/new.jsonl': [use('before', from - 60000), result('before', from - 1000), use('in', from + 5000), result('in', from + 6000),
+      use('late', to - 1000, { sessionId: 'L' }), result('late', to + 1000, { sessionId: 'L' }), use('today', to + 5000), result('today', to + 6000)],
+  });
+  fs.utimesSync(path.join(root, 'p', 'old.jsonl'), (from - 1000) / 1000, (from - 1000) / 1000);
+  fs.utimesSync(path.join(root, 'p', 'new.jsonl'), to / 1000, to / 1000);
+  const r = readTranscripts([root], fsDeps(), { explicit: true, from, to });
+  assert.deepEqual(r.calls.map((c) => c.id), ['in', 'late']);
+  assert.equal(r.calls[1].durMs, 2000);
+  assert.deepEqual([...r.minutes.keys()].sort((a, b) => a - b), [from, to - 60000]);
+  assert.equal(r.sessions.get('sess-aaaaaaaa').version, null);
+  assert.equal(readTranscripts([root], fsDeps(), { explicit: true }).calls.length, 5);
+});
+
+test('session version: only the top-level file carries a version, and the subagent file\'s calls take it', () => {
+  const root = store({
+    'p/s.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S1', note: '/cache/claude-tweaks/6.4.0/bin/x' }],
+    'p/s/subagents/agent-x.jsonl': [use('sub', T0, { sessionId: 'S1' }), result('sub', T0 + 1000, { sessionId: 'S1' })],
+  });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.deepEqual(r.calls.map((c) => c.sessionId), ['S1']);
+  assert.equal(r.sessions.get(r.calls[0].sessionId).version, '6.4.0');
 });
 
 // --- joining calls to the lane and placing each long call ---
@@ -447,14 +502,33 @@ test('AC5.2: --day prints that one day only (through run)', () => {
     { ...base, timestamp: iso(ms), message: { content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'npm test' } }] } },
     { ...base, timestamp: iso(ms + 60000), message: { content: [{ type: 'tool_result', tool_use_id: 'u1' }] } },
   ].map((l) => JSON.stringify(l)).join('\n') + '\n');
+  fs.utimesSync(path.join(proj, 'slug', 'sess-1.jsonl'), NOW / 1000, NOW / 1000);
   const all = call(['--coverage', '--projects-dir', proj], { laneHome: home });
   assert.equal(all.code, 0);
   assert.match(all.stdout, /^2026-12-10 /m);
-  assert.match(all.stdout, /^2026-12-11 +0\.0 h|^2026-12-11 +1\.0 h/m);
+  assert.match(all.stdout, /^2026-12-11 +0\.0 h +100%  yes$/m);
   const one = call(['--coverage', '--day', '2026-12-11', '--projects-dir', proj], { laneHome: home });
   assert.equal(one.code, 0);
   assert.doesNotMatch(one.stdout, /^2026-12-10 /m);
   assert.match(one.stdout, /^2026-12-11 /m);
+  assert.equal(one.stderr, '');
+  for (const day of ['2026-12-09', '2026-12-20']) {
+    const out = call(['--coverage', '--day', day, '--projects-dir', proj], { laneHome: home });
+    assert.equal(out.code, 0);
+    assert.equal(out.stderr, `lane-readout: ${day} is outside recording start (2026-12-10) to yesterday; no row.\n`);
+    assert.doesNotMatch(out.stdout, /^2026-12-/m);
+  }
+});
+
+test('no recording day: neither form reads a transcript', () => {
+  const touched = [];
+  const spy = { realpath: (p) => { touched.push(p); return fs.realpathSync(p); }, readFile: (p, o) => { touched.push(p); return fs.readFileSync(p, o); } };
+  const proj = store({ 'p/s.jsonl': [use('a', T0), result('a', T0 + 40000)] });
+  for (const argv of [['--coverage'], []]) {
+    const r = call([...argv, '--projects-dir', proj], { laneHome: laneHomeWith({ lines: [runLine({ askedAt: at('2026-12-11'), mode: 'holding' })] }), ...spy });
+    assert.equal(r.code, 3);
+  }
+  assert.deepEqual(touched, []);
 });
 
 test('AC5.2: the seen share is rounded down, so 89.9% prints 89%', () => {
@@ -528,7 +602,8 @@ test('AC17.1: 6 counted recording days print the replay-wait line; a 7th prints 
     recordingCounted: cov.counted.recordingCounted, holdingCounted: [], replay: L.replayDay(heavy, cov.counted.recordingCounted) });
   assert.equal(seven[seven.length - 1], 'recording days counted: 7 of 7. Next: the replay: node tools/lane-replay.js --day 2026-12-12 --pass today Decide by 2027-01-09 at the latest.');
   assert.equal(L.replayDay(cov.lines, cov.counted.recordingCounted), '2026-12-10');
-  assert.equal(L.replayDay(cov.lines.map((l) => ({ ...l, measuring: true })), cov.counted.recordingCounted), null);
+  assert.equal(L.replayDay(cov.lines.map((l) => ({ ...l, measuring: true })), cov.counted.recordingCounted), '2026-12-10');
+  assert.equal(L.replayDay(cov.lines, []), null);
 });
 
 test('AC6.3, AC6.4: once a holding day exists the line counts holding days and names the readout', () => {
@@ -681,7 +756,7 @@ test('AC10.3, AC10.4: --by-command adds per-command medians per phase; neither t
   const withCmd = verdictOf(lines, { byCommand: true });
   assert.equal(plain.out.includes('per command (median time to verdict)'), false);
   const i = withCmd.out.indexOf('per command (median time to verdict)');
-  assert.deepEqual(withCmd.out.slice(i + 1, i + 3), ['  npm run lint   recording 20 s   holding —', '  npm test   recording 60 s   holding 30 s']);
+  assert.deepEqual(withCmd.out.slice(i + 1, i + 3), ['  npm run lint   recording 20 s   holding —', '  npm test       recording 60 s   holding 30 s']);
   assert.equal(withCmd.out[withCmd.out.length - 1], plain.out[plain.out.length - 1]);
   assert.equal(withCmd.code, plain.code);
 });
@@ -926,6 +1001,68 @@ test('AC14.1: the three not-heavy commands with the most Bash call time print in
   assert.equal(lines.at(-1), 'largest not-heavy commands by call time: npm test 2.0 h (starts Docker)');
 });
 
+// --- fix wave: whole-branch review findings ---
+test('match: among equal command names the nearer askedAt wins, before or after the call', () => {
+  const r = repo();
+  const c = mkCall(r);
+  const before = lineFor(r, { askedAt: iso(T0 - 300) });
+  const after = lineFor(r, { askedAt: iso(T0 + 200) });
+  const far = lineFor(r, { askedAt: iso(T0 + 1500) });
+  assert.equal(L.matchRuns([c], [far, before, after]).get(c.id), after);
+  assert.equal(L.matchRuns([c], [far, before]).get(c.id), before);
+});
+
+test('qualifying windows: a corrupt huge wallMs does not walk every window it spans', { timeout: 5000 }, () => {
+  const lines = [...burst(REC_DAYS[0], 9), ...burst(REC_DAYS[0], 1, { wallMs: 1e15 })];
+  const f = L.firstCondition({ recording: lines, holding: [] });
+  assert.equal(f.qualifying.recording, 1);
+});
+
+test('AC8.8: a shrunk run line (perCommand dropped, commands cut to 80) holding a cost-changed command is left out', () => {
+  const long = 'node tools/' + 'x'.repeat(100) + '.js';
+  const ten = burst(REC_DAYS[0], 10, { wallMs: 60000 });
+  const shrunk = burst(REC_DAYS[0], 11, { wallMs: 900000, commands: [long.slice(0, 80)], perCommand: undefined });
+  assert.equal(L.firstCondition({ recording: [...ten, ...shrunk], holding: [], excluded: new Set([long]) }).recordingMs, 60000);
+  // a whole line whose name only starts with an excluded name is kept
+  const sibling = burst(REC_DAYS[0], 11, { wallMs: 900000, commands: ['npm test:unit'], perCommand: [{ name: 'npm test:unit', cpuMs: 1 }] });
+  assert.equal(L.firstCondition({ recording: [...burst(REC_DAYS[0], 10, { commands: ['other'] }), ...sibling], holding: [], excluded: new Set(['npm test']) }).recordingMs, 900000);
+});
+
+test('no verdict: every qualifying run line of a phase holding a cost-changed command prints the no-pooled-figure line and exits 3', () => {
+  const cpu = (name, cpuMs) => ({ commands: [name], perCommand: [{ name, cpuMs }] });
+  const allChanged = bothPhases(cpu('npm test', 1000), cpu('npm test', 5000));
+  assert.deepEqual(verdictOf(allChanged), { code: 3, out: ["no verdict: every run line in the recording phase's qualifying windows holds a command whose run cost changed."] });
+  const holdingOnly = [...burst(REC_DAYS[0], 10, cpu('a', 1000)), ...burst(REC_DAYS[1], 3, cpu('b', 1000)), ...burst(HOLD_DAYS[0], 10, { mode: 'holding', ...cpu('b', 5000) })];
+  assert.deepEqual(verdictOf(holdingOnly), { code: 3, out: ["no verdict: every run line in the holding phase's qualifying windows holds a command whose run cost changed."] });
+});
+
+test('AC12.4: a measuring main-session line over 5 min counts', () => {
+  const label = 'main-session calls over 5 min';
+  assert.deepEqual(cells(rowOf(xc(burst(rd, 1, { measuring: true, wallMs: 300001 })), label), label), ['1', '0']);
+});
+
+test('a cost line whose at does not parse is skipped, not a crash', () => {
+  const t = dayMs(rd);
+  const key = '/r/.git';
+  const costs = [{ v: 1, at: 'not a time', worktree: 'w1', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 1 }, { v: 1, at: iso(t), worktree: 'w2', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 0 }];
+  const laneLines = [{ event: 'outside-load', at: 'nope', coresBusyOutside: 1 }, { event: 'claim-held', at: 'nope', waitedMs: 1 }];
+  const lines = xc([runLine({ repositoryKey: key, repository: 'r', askedAt: iso(t) })], { readCostLines: () => costs, now: NOW, laneLines });
+  assert.equal(rowOf(lines, 'suites that failed: '), '  suites that failed: with another suite of the repository alongside 0 of 0 · with none alongside 0 of 1');
+});
+
+test('AC14.1: a not-heavy command with 0 ms of call time is left out', () => {
+  const top = L.notHeavyTop([{ durMs: 0, names: ['zero'] }, { durMs: 1000, names: ['small'] }], (c) => ({ names: c.names, repo: { key: 'K' } }),
+    () => ({ zero: { state: 'not-heavy' }, small: { state: 'not-heavy' } }));
+  assert.deepEqual(top.map((t) => t.name), ['small']);
+});
+
+test('the phase table prints the seen share of the counted days', () => {
+  const perDay = new Map([...REC_DAYS.map((d) => [d, { longMs: 1000, seenMs: 955 }]), ...HOLD_DAYS.map((d) => [d, { longMs: 1000, seenMs: 1000 }])]);
+  const v = verdictOf(bothPhases(), { counted: { ...countedOf(), perDay } });
+  assert.equal(v.out[1], 'recording              7          10               95%');
+  assert.equal(v.out[2], 'holding                7          10              100%');
+});
+
 // --- read-only proof, the end-to-end readout, the command reference (Task 7) ---
 function hashTree(dir) {
   const out = {};
@@ -956,7 +1093,8 @@ test('AC18.1: end to end: 7 counted days in each phase render the readout in the
   const v = verdictOf(lines);
   assert.equal(v.code, 0);
   const text = v.out.join('\n');
-  const marks = ['recording', 'at equal demand', 'cross-checks', 'largest not-heavy', 'releases that changed', 'verdict:'];
+  const marks = ['phase       counted days  heavy runs  seen by the lane', "the verdict's two conditions", 'at equal demand', 'cross-checks', 'largest not-heavy',
+    'releases that changed', 'verdict:'];
   let from = 0;
   for (const m of marks) {
     const i = text.indexOf(m, from);
@@ -969,5 +1107,5 @@ test('AC19.1: docs/plugin-structure.md has one line beginning "node tools/lane-r
   const lines = require('./helpers/read-skill').readText(path.join(__dirname, '..', 'docs', 'plugin-structure.md')).split('\n').filter((l) => l.startsWith('node tools/lane-readout.js [--coverage'));
   assert.equal(lines.length, 1);
   assert.match(lines[0], /maintainer-side, not shipped/);
-  for (const code of ['0', '1', '2', '3']) assert.match(lines[0], new RegExp('\\b' + code + ' '));
+  assert.match(lines[0], /exit 0 .*1 .*2 .*3 /);
 });

@@ -4,34 +4,115 @@
 //
 //   node tools/lane-readout.js [--coverage [--day <YYYY-MM-DD>]] [--by-command] [--projects-dir <dir>]... [--help]
 //
-// --coverage   report which days count (a day counts when 90% or more of its long Bash-call time was seen by
-//              the lane); --day limits it to one day and is a usage error without --coverage.
-// --by-command add the per-command medians to the verdict form.
-// --projects-dir  a transcript root, repeatable.
+// --coverage      report which days count; --day <YYYY-MM-DD> prints that one day's row (a usage error without
+//                 --coverage; a day outside recording start to yesterday prints
+//                 "lane-readout: <day> is outside recording start (<start>) to yesterday; no row." on stderr, exit 0).
+// --by-command    add the per-command medians to the verdict form.
+// --projects-dir  a transcript root, repeatable. Default roots: $CLAUDE_CONFIG_DIR/projects (when set),
+//                 ~/.claude/projects and every ~/.claude-accounts/<name>/projects, de-duplicated by realpath; a
+//                 symlinked project or account folder is followed. A --projects-dir that does not exist prints
+//                 "lane-readout: <dir> does not exist; nothing read from it." on stderr; an absent default root is
+//                 skipped silently.
 //
-// Definitions (spec #6865, Acceptance Criteria 2-15). Built so far:
-//   Phases (AC 2): a UTC day (of a run line's askedAt) is a recording day when every run line of that day says
-//   "mode":"recording", a holding day when every one says "holding"; a switch day (both) or a day with no run
-//   line is neither. Recording starts on the first recording day; the last date is that day plus 30 days.
-//   Verdict (AC 7-11, 15): over counted days' run lines ended done without the measuring mark, a 5-minute UTC
-//   window qualifies when 10+ in-flight intervals [askedAt + waitedMs, + wallMs] overlap at one instant in it;
-//   the first condition compares the pooled median time to verdict (waitedMs + wallMs) of lines asked in such
-//   windows, leaving out lines holding a command whose median cpuMs changed by more than 20%; the second compares
-//   subagent calls over 5 minutes per 100 heavy runs. Later tasks add the cross-checks (AC 12-14).
+// Days are UTC everywhere: a run line's day is that of its askedAt; a cost, outside-load or claim-held line's, of
+// its at; a transcript call's, of its tool_use line's timestamp. A line whose time field does not parse is skipped.
+// Medians are nearest-rank. Every count covers recording start to yesterday only; today never counts.
+//
+// Definitions (spec #6865, Acceptance Criteria 2-15):
+//   Phases (AC 2): a UTC day is a recording day when every run line of that day says "mode":"recording", a holding
+//     day when every one says "holding"; a switch day (both) or a day with no run line is neither. Recording starts
+//     on the first recording day; the last date is that day plus 30 days.
+//   Coverage denominator (AC 3): a day's long-call time is the sum of the durations (tool_result timestamp minus
+//     tool_use timestamp) of transcript Bash calls of 30 s or more whose tool_use falls on that day, each tool_use id
+//     counted once across all roots. A transcript file last written before recording start's UTC midnight is not
+//     read, and calls and minutes outside recording start to yesterday are dropped.
+//   Joining (AC 4): a run line matches a call when its askedAt is within 2 s of the tool_use timestamp and, when
+//     the call's cwd resolves to a repository, its repositoryKey and worktree equal the call's; equal command names
+//     win, then the nearest askedAt; each run line matches at most one call. A reaped cwd takes its repository from
+//     the nearest existing ancestor, with the worktree not compared.
+//   Seen (AC 4): each long call is placed by the first rule that applies: (a) a matched run line without the
+//     measuring mark: seen; (b) a matched run line with "measuring":true: not seen, a command still being
+//     measured; (c) the session is on an older build — its version is lower than the lowest version among sessions
+//     owning a matched run line, or cannot be read: not seen, a session started before the build; (d) every command
+//     of the call was judged before its tool_use timestamp: seen; (e) otherwise not seen, a command still being
+//     measured (an unknown command included). A command counts as judged at time t when its table row's state is
+//     heavy with judgedAt at or before t, or not-heavy with judgedAt at or before t and no more than 7 days before t.
+//     Table rows are read raw from tableFile(home, repositoryKey); an unparseable table or v other than 1 has no rows.
+//   Version: a session's version is the first claude-tweaks/<x.y.z>/ path across the session's files that are
+//     read, top-level files before subagent files; a subagent's calls take their session's version.
+//   Counted day (AC 5): a day counts when its seen time is 90% or more of its long-call time (a day with none does
+//     not count). Seen + before-the-build + still-measured time = long-call time, exactly.
+//   Next step (AC 6): "recording days counted: <n> of 7." (holding once a holding day exists), then "Next: the
+//     replay, when 7 days count." below 7 recording days; "Next: the replay: node tools/lane-replay.js --day <D>
+//     --pass today" at 7, D the counted recording day with the most weight asked for (sum of weight over its run
+//     lines without the measuring mark, by askedAt's day; earliest on a tie); "Next: the readout, when 7 holding
+//     days count." during holding; always "Decide by <last date> at the latest."
+//   No verdict (AC 7, exit 3): "no verdict: <n> of 7 recording days count." below 7 counted recording days;
+//     "no verdict: <n> of 7 holding days count." below 7 counted holding days; "no verdict: no 5-minute window with
+//     10 or more runs in flight in the <phase> phase." with no qualifying window in a phase; "no verdict: every run
+//     line in the <phase> phase's qualifying windows holds a command whose run cost changed." when the cost-change
+//     exclusion leaves a phase no pooled figure.
+//   First condition (AC 8): over counted days' run lines with "ended":"done" and no measuring mark, a run line's
+//     time to verdict is waitedMs + wallMs and its in-flight interval [askedAt + waitedMs, + wallMs] (closed). A
+//     5-minute UTC window qualifies when at some instant in it 10 or more in-flight intervals of the same phase
+//     overlap (per run line, never per command; an interval straddling an edge counts at the instants it covers
+//     inside). A run line belongs to the window holding its askedAt, so only windows holding some run line's askedAt
+//     are evaluated. The pooled median over run lines asked in qualifying windows leaves out every run line holding
+//     a cost-changed command (on a shrunk line, whose perCommand was dropped and commands cut, a name also matches
+//     when one is a prefix of the other); "lower: yes" when holding is strictly lower.
+//   Second condition (AC 9): run lines with "asker":"subagent" whose waitedMs + wallMs exceeds 300,000 per 100
+//     heavy runs (the phase's run lines on counted days, ended done, no measuring mark), to one decimal;
+//     "not higher: yes" when holding is at most recording.
+//   Equal demand (AC 10): 5-minute windows grouped by heavy runs asked in them (under 20, 20 to 39, 40 and over),
+//     the median time to verdict per group and phase; --by-command adds per-command medians. Neither is a condition.
+//   Cost change (AC 11): a command whose holding median cpuMs (perCommand, over run lines on counted days ended
+//     done, measuring lines included) differs from its recording median by more than 20% of it, with at least 3
+//     figures in each phase, is listed under "releases that changed run cost between the phases:" ("none" when empty).
+//   Cross-checks (AC 12): short calls, live (median duration of transcript Bash calls under 30 s with no run line);
+//     fleet steps per minute at 30+ busy actors (tool calls per UTC minute, median over minutes in which 30 or more
+//     transcript files have a line); started without room (run lines with startedWithoutRoom: true, holding only);
+//     main-session calls over 5 min (run lines with "asker":"main", measuring or not, whatever their end, whose
+//     waitedMs + wallMs exceeds 300,000); minutes per day the lane was congested (UTC minutes whose time-averaged
+//     weight of non-measuring run lines over [askedAt, askedAt + waitedMs + wallMs] exceeds the core count; median
+//     over counted days); cores busy outside the lane while congested (median coresBusyOutside of outside-load lines
+//     in congested minutes); suites that failed (AC 13); claims held by queue pull (holding only: count, median
+//     waitedMs, how many reached 180,000 ms).
+//   Suites alongside (AC 13): per repository seen in the log, cost lines of tool test-run or verify, event run, on
+//     counted days, with a numeric exitCode and wallMs; interval [at - wallMs, at]; alongside when another counted
+//     line of the same repository from a different worktree overlaps it; failed means exitCode not 0. A recording
+//     start before the oldest kept cost day adds "suites alongside: cost lines before <date> are no longer kept
+//     (<k> of <n> counted recording days)".
+//   Not-heavy commands (AC 14): the three commands judged not heavy with the most transcript Bash call time on
+//     counted days (a call's whole duration to each of its names, 0 ms left out), in hours, "(starts Docker)" where
+//     the row says so.
+//   Verdict line (AC 15): both conditions met: "verdict: holding is faster above the knee and no more subagent
+//     calls crossed 5 minutes. This script changes nothing. ..."; else "verdict: holding is not kept (<first failed
+//     condition>). To switch it off: ct-lane mode recording".
+//
+// Output: --coverage prints "day  long-call time  seen by the lane  counts" rows, the "not seen on <MM-DD>: ..."
+// line for the last day shown and the days-counted line. The verdict form prints the phase table, the two
+// conditions, the equal-demand table (and per-command table with --by-command), the cross-checks, the largest
+// not-heavy commands, the cost-change line and the verdict line. With no recording day, --coverage prints
+// "no recording yet: the lane's log has no recording day." and the verdict form "no verdict: 0 of 7 recording days
+// count."; neither reads a transcript.
 //
 // Known limit: REPL-mode sessions run shell commands as REPL calls, not Bash tool calls, so virtual Bash lines
-// are skipped and those sessions are outside coverage.
+// (isVirtual) are skipped and REPL-mode sessions are outside coverage.
 //
-// Exit codes: 0 rendered; 1 the lane's log (or a transcript root) unreadable for a reason other than absence;
+// Exit codes: 0 rendered; 1 the lane's log or a transcript root unreadable for a reason other than absence;
 // 2 usage error; 3 no verdict, or --coverage with no recording day.
 //
-// Seam: run(argv, deps) returns the exit code; deps holds stdout, stderr, now, env, laneHome, readdir.
+// Seam: run(argv, deps) returns the exit code; deps holds stdout, stderr, now, env, home, cores, laneHome, readdir,
+// readFile, realpath, stat and readCostLines. Writes nothing.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { laneHome: defaultLaneHome, logDir } = require('../plugin/bin/lib/lane/paths');
+const { laneHome: defaultLaneHome, logDir, repositoryOf, tableFile, machine } = require('../plugin/bin/lib/lane/paths');
 const { readLines, RETENTION_DAYS } = require('../plugin/bin/lib/lane/log');
+const { commandsOf } = require('../plugin/bin/lib/lane/names');
+const { NOT_HEAVY_DAYS } = require('../plugin/bin/lib/lane/table');
+const costLog = require('../plugin/bin/lib/test-cost/log');
 
 const USAGE = 'usage: node tools/lane-readout.js [--coverage [--day <YYYY-MM-DD>]] [--by-command] [--projects-dir <dir>]... [--help]';
 const DAY_MS = 86400000;
@@ -112,25 +193,38 @@ function readLane(deps) {
 const MINUTE_MS = 60000;
 const VERSION_RE = /claude-tweaks\/(\d+\.\d+\.\d+)\//;
 
-// Transcript roots: $CLAUDE_CONFIG_DIR/projects when set, else <home>/.claude/projects, plus every
-// <home>/.claude-accounts/<name>/projects. A root that does not exist is the reader's concern.
-function defaultRoots({ env, home, readdir }) {
-  const roots = [env && env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, 'projects') : path.join(home, '.claude', 'projects')];
+// A directory entry that is a directory, or a symlink to one (followed with stat, as tools/wait-polls.js does).
+function isDir(e, p, stat) {
+  if (typeof e.isDirectory === 'function' && e.isDirectory()) return true;
+  if (typeof e.isSymbolicLink !== 'function' || !e.isSymbolicLink()) return false;
+  try {
+    return stat(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// Transcript roots: $CLAUDE_CONFIG_DIR/projects when set, <home>/.claude/projects, and every
+// <home>/.claude-accounts/<name>/projects; the reader de-duplicates them by realpath. A root that does not exist
+// is the reader's concern.
+function defaultRoots({ env, home, readdir, stat = fs.statSync }) {
+  const roots = [];
+  if (env && env.CLAUDE_CONFIG_DIR) roots.push(path.join(env.CLAUDE_CONFIG_DIR, 'projects'));
+  roots.push(path.join(home, '.claude', 'projects'));
+  const accounts = path.join(home, '.claude-accounts');
   let names = [];
   try {
-    names = readdir(path.join(home, '.claude-accounts'), { withFileTypes: true });
+    names = readdir(accounts, { withFileTypes: true });
   } catch {
     names = [];
   }
   for (const n of names) {
-    if (typeof n.isDirectory === 'function' && !n.isDirectory()) continue;
     const name = typeof n === 'string' ? n : n.name;
-    roots.push(path.join(home, '.claude-accounts', name, 'projects'));
+    if (typeof n !== 'string' && !isDir(n, path.join(accounts, name), stat)) continue;
+    roots.push(path.join(accounts, name, 'projects'));
   }
   return roots;
 }
-
-const isDir = (e) => (typeof e.isDirectory === 'function' ? e.isDirectory() : false);
 
 // Lists a directory; ENOENT (vanished) is { gone: true }, any other error is { fail: code }.
 function listDir(deps, dir) {
@@ -143,6 +237,7 @@ function listDir(deps, dir) {
 }
 
 function transcriptFiles(roots, deps, explicit) {
+  const stat = deps.stat || fs.statSync;
   const top = [];
   const sub = [];
   const seenRoots = new Set();
@@ -164,7 +259,7 @@ function transcriptFiles(roots, deps, explicit) {
     if (slugs.fail) return { ok: false, path: real, code: slugs.fail };
     if (slugs.gone) continue;
     for (const slug of slugs.entries) {
-      if (!isDir(slug)) continue;
+      if (!isDir(slug, path.join(real, slug.name), stat)) continue;
       let slugReal;
       try {
         slugReal = deps.realpath(path.join(real, slug.name));
@@ -179,14 +274,14 @@ function transcriptFiles(roots, deps, explicit) {
       if (items.gone) continue;
       for (const it of items.entries) {
         const p = path.join(slugReal, it.name);
-        if (!isDir(it)) {
+        if (!isDir(it, p, stat)) {
           if (it.name.endsWith('.jsonl')) top.push(p);
           continue;
         }
         const subs = listDir(deps, path.join(p, 'subagents'));
         if (subs.fail) return { ok: false, path: path.join(p, 'subagents'), code: subs.fail };
         if (subs.gone) continue;
-        for (const s of subs.entries) if (!isDir(s) && s.name.endsWith('.jsonl')) sub.push(path.join(p, 'subagents', s.name));
+        for (const s of subs.entries) if (!isDir(s, path.join(p, 'subagents', s.name), stat) && s.name.endsWith('.jsonl')) sub.push(path.join(p, 'subagents', s.name));
       }
     }
   }
@@ -195,9 +290,12 @@ function transcriptFiles(roots, deps, explicit) {
 
 // Reads every transcript under the roots (top-level files before subagent files). A Bash tool_use is a call
 // when it has a tool_result; isVirtual lines contribute nothing; a tool_use counts once by id across roots.
-function readTranscripts(roots, deps, { explicit = false } = {}) {
+// With from (ms), a file last written before from is not read; calls and minutes outside [from, to) are dropped.
+function readTranscripts(roots, deps, { explicit = false, from, to } = {}) {
   const walked = transcriptFiles(roots, deps, explicit);
   if (!walked.ok) return walked;
+  const stat = deps.stat || fs.statSync;
+  const inWindow = (t) => (from === undefined || t >= from) && (to === undefined || t < to);
   const uses = new Map();
   const results = new Map();
   const sessions = new Map();
@@ -206,6 +304,7 @@ function readTranscripts(roots, deps, { explicit = false } = {}) {
   for (const file of walked.files) {
     let text;
     try {
+      if (from !== undefined && stat(file).mtimeMs < from) continue;
       text = deps.readFile(file, 'utf8');
     } catch (err) {
       if (err && err.code === 'ENOENT') continue;
@@ -213,7 +312,6 @@ function readTranscripts(roots, deps, { explicit = false } = {}) {
     }
     const fileSession = path.basename(file, '.jsonl');
     const version = (VERSION_RE.exec(text) || [])[1] || null;
-    const touched = new Set();
     for (const raw of text.split('\n')) {
       if (!raw.trim()) continue;
       let line;
@@ -233,26 +331,27 @@ function readTranscripts(roots, deps, { explicit = false } = {}) {
       if (typeof line.customTitle === 'string' && line.customTitle) s.name = line.customTitle;
       const ts = Date.parse(line.timestamp);
       const minute = Number.isNaN(ts) ? null : Math.floor(ts / MINUTE_MS) * MINUTE_MS;
-      if (minute !== null) {
+      const inside = minute !== null && inWindow(ts);
+      if (inside) {
         let m = minutes.get(minute);
         if (!m) {
           m = { tools: 0, files: new Set() };
           minutes.set(minute, m);
         }
         m.files.add(file);
-        touched.add(minute);
       }
       const content = line.message && Array.isArray(line.message.content) ? line.message.content : [];
       for (const block of content) {
         if (!block || typeof block !== 'object') continue;
         if (block.type === 'tool_use' && typeof block.id === 'string') {
-          if (countedIds.has(block.id)) continue;
+          if (!inside || countedIds.has(block.id)) continue;
           countedIds.add(block.id);
-          if (minute !== null) minutes.get(minute).tools += 1;
-          if (block.name === 'Bash' && minute !== null) {
+          minutes.get(minute).tools += 1;
+          if (block.name === 'Bash') {
             uses.set(block.id, { id: block.id, sessionId, cwd: line.cwd || null, command: block.input && block.input.command, startMs: ts });
           }
-        } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string' && minute !== null && !results.has(block.tool_use_id)) {
+        } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string' && minute !== null && (from === undefined || ts >= from)
+          && !results.has(block.tool_use_id)) {
           results.set(block.tool_use_id, ts);
         }
       }
@@ -268,18 +367,21 @@ function readTranscripts(roots, deps, { explicit = false } = {}) {
   return { ok: true, calls, sessions, minutes };
 }
 
-const { repositoryOf, tableFile } = require('../plugin/bin/lib/lane/paths');
-const { commandsOf } = require('../plugin/bin/lib/lane/names');
-const { NOT_HEAVY_DAYS } = require('../plugin/bin/lib/lane/table');
-
 const MATCH_WINDOW_MS = 2000;
 const LONG_CALL_MS = 30000;
+// fsDeps -> (call -> context): a context is cached per fsDeps, so a different fsDeps never reads another's.
+const NO_DEPS = {};
 const contexts = new WeakMap();
 
 // A call's command names and repository. A cwd that no longer exists (a reaped worktree) takes its
 // repository key from the nearest existing ancestor, with worktree null and the cwd as worktree root.
-function callContext(call, fsDeps = {}) {
-  if (contexts.has(call)) return contexts.get(call);
+function callContext(call, fsDeps = NO_DEPS) {
+  let byCall = contexts.get(fsDeps);
+  if (!byCall) {
+    byCall = new WeakMap();
+    contexts.set(fsDeps, byCall);
+  }
+  if (byCall.has(call)) return byCall.get(call);
   const realpath = fsDeps.realpath || fs.realpathSync;
   const cwd = call.cwd;
   let repo = null;
@@ -310,7 +412,7 @@ function callContext(call, fsDeps = {}) {
     names = commandsOf(call.command, { cwd, worktreeRoot }).map((c) => c.name);
   }
   const ctx = { names, repo };
-  contexts.set(call, ctx);
+  byCall.set(call, ctx);
   return ctx;
 }
 
@@ -321,22 +423,37 @@ const sameNames = (a, b) => { const x = [...a].sort(); const y = [...b].sort(); 
 
 // Joins each call to at most one run line and each run line to at most one call: within 2 s, same
 // repository (and worktree when the call's is known); equal command names win over a nearer askedAt.
+// Run lines are sorted by askedAt once and each call binary-searches its ±2 s window.
 function matchRuns(calls, runLines, fsDeps) {
-  const lines = runLines.filter((l) => l && l.event === 'run' && Number.isFinite(Date.parse(l.askedAt)));
-  const used = new Set();
+  const lines = [];
+  for (const l of runLines) {
+    if (!l || l.event !== 'run') continue;
+    const t = Date.parse(l.askedAt);
+    if (Number.isFinite(t)) lines.push({ l, t, names: null, used: false });
+  }
+  lines.sort((a, b) => a.t - b.t);
   const out = new Map();
   for (const c of [...calls].sort((a, b) => a.startMs - b.startMs)) {
-    const ctx = callContext(c, fsDeps);
+    let lo = 0;
+    let hi = lines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].t < c.startMs - MATCH_WINDOW_MS) lo = mid + 1;
+      else hi = mid;
+    }
+    let ctx = null;
     let best = null;
-    for (const l of lines) {
-      if (used.has(l)) continue;
-      const gap = Math.abs(Date.parse(l.askedAt) - c.startMs);
-      if (gap > MATCH_WINDOW_MS) continue;
+    for (let i = lo; i < lines.length && lines[i].t <= c.startMs + MATCH_WINDOW_MS; i++) {
+      const e = lines[i];
+      if (e.used) continue;
+      if (!ctx) ctx = callContext(c, fsDeps);
+      const l = e.l;
       if (ctx.repo && (l.repositoryKey !== ctx.repo.key || (ctx.repo.worktree !== null && l.worktree !== ctx.repo.worktree))) continue;
-      const cand = { l, gap, same: sameNames(ctx.names, runNames(l)) };
+      if (e.names === null) e.names = runNames(l);
+      const cand = { e, gap: Math.abs(e.t - c.startMs), same: sameNames(ctx.names, e.names) };
       if (!best || (cand.same && !best.same) || (cand.same === best.same && cand.gap < best.gap)) best = cand;
     }
-    if (best) { used.add(best.l); out.set(c.id, best.l); }
+    if (best) { best.e.used = true; out.set(c.id, best.e.l); }
   }
   return out;
 }
@@ -435,7 +552,14 @@ function countDays(lane, calls, today) {
   const holdingCounted = [];
   if (!ph.recordingStart) return { perDay, recordingCounted, holdingCounted };
   const byDay = new Map();
-  for (const c of calls) byDay.set(c.day, [...(byDay.get(c.day) || []), c]);
+  for (const c of calls) {
+    let list = byDay.get(c.day);
+    if (!list) {
+      list = [];
+      byDay.set(c.day, list);
+    }
+    list.push(c);
+  }
   const last = dayOf(Date.parse(today + 'T00:00:00.000Z') - DAY_MS);
   for (let t = Date.parse(ph.recordingStart + 'T00:00:00.000Z'); dayOf(t) <= last; t += DAY_MS) {
     const d = dayOf(t);
@@ -448,7 +572,8 @@ function countDays(lane, calls, today) {
   return { perDay, recordingCounted, holdingCounted };
 }
 
-// The counted recording day with the most lane weight asked for (earliest on a tie); null when none has any.
+// The counted recording day with the most lane weight asked for (earliest on a tie, an all-zero tie included);
+// null only with no counted recording day.
 function replayDay(runLines, recordingCounted) {
   const w = new Map(recordingCounted.map((d) => [d, 0]));
   for (const l of runLines) {
@@ -459,7 +584,7 @@ function replayDay(runLines, recordingCounted) {
   }
   let best = null;
   for (const d of [...w.keys()].sort()) if (best === null || w.get(d) > w.get(best)) best = d;
-  return best !== null && w.get(best) > 0 ? best : null;
+  return best;
 }
 
 const HEADER = 'day         long-call time  seen by the lane  counts';
@@ -519,7 +644,12 @@ function cpuFigures(lines) {
   for (const l of lines) {
     for (const c of Array.isArray(l.perCommand) ? l.perCommand : []) {
       if (!c || typeof c.name !== 'string' || !num(c.cpuMs)) continue;
-      out.set(c.name, [...(out.get(c.name) || []), c.cpuMs]);
+      let list = out.get(c.name);
+      if (!list) {
+        list = [];
+        out.set(c.name, list);
+      }
+      list.push(c.cpuMs);
     }
   }
   return out;
@@ -539,35 +669,59 @@ function costChanges(rec, hold) {
   return out;
 }
 
-// Windows (by start) in which at some instant 10 or more in-flight intervals overlap. Closed intervals
-// [askedAt + waitedMs, + wallMs]; a sweep with starts before probes before ends at one instant, where a probe
-// at each window edge an interval crosses carries its overlap into that window.
+// Windows (by start) in which at some instant 10 or more closed in-flight intervals [askedAt + waitedMs, + wallMs]
+// overlap. Only windows holding some line's askedAt are evaluated (a line belongs to the window of its askedAt, so
+// no other window can add to a median). A window's peak is at its start or at a start inside it, and the count in
+// flight at instant t is (starts at or before t) - (ends before t), read from one sorted list of starts and ends.
 function qualifyingWindows(lines) {
-  const events = [];
+  const starts = [];
+  const ends = [];
+  const candidates = new Set();
   for (const l of lines) {
     const t = askedMs(l);
     if (!Number.isFinite(t) || ttv(l) === null) continue;
     const s = t + l.waitedMs;
-    const e = s + l.wallMs;
-    events.push([s, 0], [e, 2]);
-    for (let b = windowOf(s) + WINDOW_MS; b <= e; b += WINDOW_MS) events.push([b, 1]);
+    starts.push(s);
+    ends.push(s + l.wallMs);
+    candidates.add(windowOf(t));
   }
-  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const peak = new Map();
-  let active = 0;
-  for (const [t, kind] of events) {
-    if (kind === 0) active += 1;
-    else if (kind === 2) { active -= 1; continue; }
-    const w = windowOf(t);
-    if (active > (peak.get(w) || 0)) peak.set(w, active);
+  starts.sort((a, b) => a - b);
+  ends.sort((a, b) => a - b);
+  // count of values in a sorted list that are below x (strict) or at most x
+  const below = (list, x, orEqual) => {
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid] < x || (orEqual && list[mid] === x)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const inFlight = (t) => below(starts, t, true) - below(ends, t, false);
+  const out = new Set();
+  for (const w of candidates) {
+    let peak = inFlight(w);
+    for (let i = below(starts, w, false); i < starts.length && starts[i] < w + WINDOW_MS && peak < QUALIFY_IN_FLIGHT; i++) {
+      peak = Math.max(peak, inFlight(starts[i]));
+    }
+    if (peak >= QUALIFY_IN_FLIGHT) out.add(w);
   }
-  return new Set([...peak].filter(([, n]) => n >= QUALIFY_IN_FLIGHT).map(([w]) => w));
+  return out;
+}
+
+// A run line holds an excluded (cost-changed) command when one of its names is excluded; on a shrunk line (perCommand
+// dropped, commands cut short by the log's size limit) a name also matches when one is a prefix of the other.
+function holdsExcluded(l, excluded) {
+  if (!excluded.size) return false;
+  const shrunk = !Array.isArray(l.perCommand);
+  return runNames(l).some((n) => excluded.has(n) || (shrunk && [...excluded].some((x) => x.startsWith(n) || n.startsWith(x))));
 }
 
 function phaseFirst(lines, excluded) {
   const windows = qualifyingWindows(lines);
   const values = lines
-    .filter((l) => windows.has(windowOf(askedMs(l))) && !runNames(l).some((n) => excluded.has(n)))
+    .filter((l) => windows.has(windowOf(askedMs(l))) && !holdsExcluded(l, excluded))
     .map(ttv).filter((v) => v !== null);
   return { ms: median(values), qualifying: windows.size };
 }
@@ -600,7 +754,12 @@ function demandGroups(lines) {
   for (const l of lines) {
     const t = askedMs(l);
     if (!Number.isFinite(t)) continue;
-    byWindow.set(windowOf(t), [...(byWindow.get(windowOf(t)) || []), l]);
+    let list = byWindow.get(windowOf(t));
+    if (!list) {
+      list = [];
+      byWindow.set(windowOf(t), list);
+    }
+    list.push(l);
   }
   return DEMAND_GROUPS.map(([label, lo, hi]) => {
     const values = [];
@@ -620,12 +779,9 @@ function byCommand(lines) {
 }
 
 // --- the cross-checks (AC 12-14) ---
-const { machine } = require('../plugin/bin/lib/lane/paths');
-const costLog = require('../plugin/bin/lib/test-cost/log');
 const SHORT_CALL_MS = 30000;
 const BUSY_ACTORS = 30;
 const CLAIM_REACHED_MS = 180000;
-const median2 = (values) => (values.length ? median(values) : null);
 const dur = (ms) => (ms === null ? '—' : ms < MINUTE_MS ? Math.round(ms / 1000) + ' s' : Math.round(ms / MINUTE_MS) + ' min');
 const phaseOfDay = (counted) => {
   const rec = new Set(counted.recordingCounted);
@@ -695,7 +851,7 @@ function notHeavyTop(calls, contexts, rowsFor) {
       by.set(name, e);
     }
   }
-  return [...by.values()].sort((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, 3);
+  return [...by.values()].filter((e) => e.ms > 0).sort((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, 3);
 }
 
 // The cross-checks block (storyboard labels) and the largest not-heavy commands line.
@@ -711,30 +867,32 @@ function crossChecks(ctx) {
   const row = (label, v, flag = '') => condRow(label, v.recording, v.holding, flag).trimEnd();
   const lines = [];
 
-  const short = both((p) => dur2ms(median2(calls.filter((c) => phaseOf(c.day) === p && c.durMs < SHORT_CALL_MS && !matches.has(c.id)).map((c) => c.durMs))));
+  const short = both((p) => dur2ms(median(calls.filter((c) => phaseOf(c.day) === p && c.durMs < SHORT_CALL_MS && !matches.has(c.id)).map((c) => c.durMs))));
   const fleet = both((p) => {
     const values = [];
     for (const [m, v] of ctx.minutes || new Map()) if (phaseOf(dayOf(m)) === p && v.files.size >= BUSY_ACTORS) values.push(v.tools);
-    return median2(values) === null ? '—' : String(median2(values));
+    return median(values) === null ? '—' : String(median(values));
   });
   const heavy = { recording, holding };
   const noRoom = runLines.filter((l) => l && l.event === 'run' && l.startedWithoutRoom === true && Number.isFinite(askedMs(l)));
   const room = both((p) => (p === 'recording' ? '—' : String(noRoom.filter((l) => phaseOf(dayOf(askedMs(l))) === p).length)));
   const nonMeasuring = runLines.filter((l) => l && l.event === 'run' && l.measuring !== true);
-  const main = both((p) => String(nonMeasuring.filter((l) => l.asker === 'main' && Number.isFinite(askedMs(l)) && phaseOf(dayOf(askedMs(l))) === p
+  const main = both((p) => String(runLines.filter((l) => l && l.event === 'run' && l.asker === 'main' && Number.isFinite(askedMs(l)) && phaseOf(dayOf(askedMs(l))) === p
     && ttv(l) !== null && ttv(l) > OVER_MS).length));
   const capacity = machine({ hostname: 'x', cores: ctx.cores || 1 }).capacity;
   const overAll = congestedMinutes(nonMeasuring, capacity);
   const minutesOver = both((p) => new Set([...overAll].filter((m) => phaseOf(dayOf(m)) === p)));
   const congested = both((p) => {
-    const perDay = days[p].map((d) => [...minutesOver[p]].filter((m) => dayOf(m) === d).length);
-    return median2(perDay) === null ? '—' : String(median2(perDay));
+    const byDay = new Map();
+    for (const m of minutesOver[p]) byDay.set(dayOf(m), (byDay.get(dayOf(m)) || 0) + 1);
+    const perDay = days[p].map((d) => byDay.get(d) || 0);
+    return median(perDay) === null ? '—' : String(median(perDay));
   });
   const outside = both((p) => {
     const values = (ctx.laneLines || []).filter((l) => l && l.event === 'outside-load' && num(l.coresBusyOutside)
       && Number.isFinite(Date.parse(l.at)) && minutesOver[p].has(Math.floor(Date.parse(l.at) / MINUTE_MS) * MINUTE_MS))
       .map((l) => l.coresBusyOutside);
-    return median2(values) === null ? '—' : median2(values).toFixed(1);
+    return median(values) === null ? '—' : median(values).toFixed(1);
   });
   lines.push('cross-checks'.padEnd(COND_LABEL) + 'recording   holding');
   lines.push(row('short calls, live (sessions with durations)', short));
@@ -753,7 +911,8 @@ function crossChecks(ctx) {
   if (all.length) {
     for (const key of names.keys()) {
       for (const l of readCost(key, { from: all[0], to: dayOf(ctx.now || Date.now()) })) {
-        if (l && typeof l.at === 'string' && countedAll.has(dayOf(l.at))) costLines.push({ ...l, repositoryKey: key });
+        const t = l && typeof l.at === 'string' ? Date.parse(l.at) : NaN;
+        if (Number.isFinite(t) && countedAll.has(dayOf(t))) costLines.push({ ...l, repositoryKey: key });
       }
     }
   }
@@ -798,6 +957,9 @@ function verdictForm({ runLines, counted, byCommand: withCommands = false, lane 
   for (const phase of ['recording', 'holding']) {
     if (!first.qualifying[phase]) return { code: 3, out: [`no verdict: no 5-minute window with 10 or more runs in flight in the ${phase} phase.`] };
   }
+  for (const [phase, ms] of [['recording', first.recordingMs], ['holding', first.holdingMs]]) {
+    if (ms === null) return { code: 3, out: [`no verdict: every run line in the ${phase} phase's qualifying windows holds a command whose run cost changed.`] };
+  }
   const second = secondCondition({ recording, holding });
   const seenShare = (days) => {
     let long = 0;
@@ -821,7 +983,8 @@ function verdictForm({ runLines, counted, byCommand: withCommands = false, lane 
     const hcm = byCommand(holding);
     const names = [...new Set([...rcm.keys(), ...hcm.keys()])].sort();
     out.push('', 'per command (median time to verdict)');
-    for (const n of names) out.push('  ' + n + '   recording ' + secs(rcm.has(n) ? rcm.get(n) : null) + '   holding ' + secs(hcm.has(n) ? hcm.get(n) : null));
+    const width = Math.max(...names.map((n) => n.length));
+    for (const n of names) out.push('  ' + n.padEnd(width) + '   recording ' + secs(rcm.has(n) ? rcm.get(n) : null) + '   holding ' + secs(hcm.has(n) ? hcm.get(n) : null));
   }
   out.push('', ...crossChecks({ ...lane, runLines, counted, recording, holding }));
   out.push('releases that changed run cost between the phases: ' + (changes.length
@@ -846,6 +1009,7 @@ function run(argv, deps = {}) {
     readdir: fs.readdirSync,
     readFile: fs.readFileSync,
     realpath: fs.realpathSync,
+    stat: fs.statSync,
     ...deps,
     env,
   };
@@ -864,29 +1028,33 @@ function run(argv, deps = {}) {
     d.stderr(`lane-readout: cannot read ${lane.dir} (${lane.code})\n`);
     return 1;
   }
-  const explicit = args.projectsDirs.length > 0;
-  const roots = explicit ? args.projectsDirs : defaultRoots({ env: d.env, home: d.home || os.homedir(), readdir: d.readdir });
-  const transcripts = readTranscripts(roots, d, { explicit });
-  if (!transcripts.ok) {
-    d.stderr(`lane-readout: cannot read ${transcripts.path} (${transcripts.code})\n`);
-    return 1;
-  }
-  const ph = phases(lane.lines.filter((l) => l.event === 'run'));
+  const runLines = lane.lines.filter((l) => l && l.event === 'run');
+  const ph = phases(runLines);
   if (!ph.recordingStart) {
     d.stdout(args.coverage
       ? "no recording yet: the lane's log has no recording day.\n"
       : `no verdict: 0 of ${DAYS_NEEDED} recording days count.\n`);
     return 3;
   }
-  const runLines = lane.lines.filter((l) => l.event === 'run');
+  const today = dayOf(d.now());
+  const explicit = args.projectsDirs.length > 0;
+  const roots = explicit ? args.projectsDirs : defaultRoots({ env: d.env, home: d.home || os.homedir(), readdir: d.readdir, stat: d.stat });
+  const transcripts = readTranscripts(roots, d, { explicit, from: Date.parse(ph.recordingStart + 'T00:00:00.000Z'), to: Date.parse(today + 'T00:00:00.000Z') });
+  if (!transcripts.ok) {
+    d.stderr(`lane-readout: cannot read ${transcripts.path} (${transcripts.code})\n`);
+    return 1;
+  }
   const matches = matchRuns(transcripts.calls, runLines, d);
   const cl = { matches, sessions: transcripts.sessions, rowsFor: tableRows(d.laneHome, d.readFile), fsDeps: d, phases: ph };
   cl.minVersion = lowestRunVersion(transcripts.calls, matches, transcripts.sessions);
-  const counted = countDays(cl, transcripts.calls, dayOf(d.now()));
+  const counted = countDays(cl, transcripts.calls, today);
   if (args.coverage) {
+    if (args.day && !counted.perDay.has(args.day)) {
+      d.stderr(`lane-readout: ${args.day} is outside recording start (${ph.recordingStart}) to yesterday; no row.\n`);
+    }
     const shown = args.day ? (counted.perDay.has(args.day) ? [args.day] : []) : [...counted.perDay.keys()];
     d.stdout(renderCoverage({ shown, perDay: counted.perDay, minVersion: cl.minVersion, ph, recordingCounted: counted.recordingCounted,
-      holdingCounted: counted.holdingCounted, replay: replayDay(runLines, counted.recordingCounted) || counted.recordingCounted[0] }).join('\n') + '\n');
+      holdingCounted: counted.holdingCounted, replay: replayDay(runLines, counted.recordingCounted) }).join('\n') + '\n');
     return 0;
   }
   const verdict = verdictForm({ runLines, counted, byCommand: args.byCommand,
