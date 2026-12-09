@@ -1,6 +1,6 @@
 ---
 name: lock-race-test-seam
-description: Use when adding or reviewing a test that claims a writer holds a lock (plugin/bin/lib/file-lock.js) across a read-modify-write, so that two concurrent writers cannot lose a row, or that claims a git compare-and-swap (update-ref with an expected old value, a push under --force-with-lease) refuses a concurrent writer. Covers why a two-child-process test cannot prove the lock, the injected read seam that can, the git-runner interleave seam for a ref CAS, and the revert check that shows the test goes red. Keywords - file-lock, withLock, race test, lost update, appendRow, settleRow, read seam, interleave, LOCK_TIMEOUT, update-ref, compare-and-swap, force-with-lease, plan-store.
+description: Use when adding or reviewing a test that claims a writer holds a lock (plugin/bin/lib/file-lock.js) across a read-modify-write, so that two concurrent writers cannot lose a row, or that claims a git compare-and-swap (update-ref with an expected old value, a push under --force-with-lease) refuses a concurrent writer. Covers why a two-child-process test cannot prove the lock, the injected read seam that can, the git-runner interleave seam for a ref CAS, and the revert check that shows the test goes red. Keywords - file-lock, withLock, race test, lost update, appendRow, settleRow, read seam, interleave, LOCK_TIMEOUT, update-ref, compare-and-swap, force-with-lease, plan-store, exclusive create, wx, takeover lock, interleaving harness, worker_threads, seeded interleavings.
 ---
 
 # Lock race test seam
@@ -22,6 +22,8 @@ Inject a read seam into the locked function (`appendRow({ readLedger })` in `plu
 
 Delete the `withLock` wrapper (or the lock acquisition) and run the seam test: the interleaved append must succeed, the assertion on `LOCK_TIMEOUT` must fail. A race test not run against the lock-removed code has not been shown to test the lock.
 
+**Mutate at load, not in the tree.** The lock-removed run does not need an edited file. A `--require` preload that rewrites the target module's source as Node loads it leaves the shared tree untouched, so a killed run strands no mutated file and needs no scratch checkout (#6856 proved its lane lock and guard tests red this way). One way: wrap `Module.prototype._compile`, and for the one absolute target filename replace the guarded code, throwing when the replacement matched nothing, so a mutation that silently no-ops cannot read as "the test does not discriminate". Run the test file directly (`node --require /abs/mutate.js tests/bin-lib/lane/queue.test.js`) and check that the named test is the one that goes red. The preload reaches only that process: a test that spawns a child `node` reaches the mutated module only when the preload is in the child's `NODE_OPTIONS` too.
+
 ## A git compare-and-swap instead of a file lock
 
 The guard can be git's own compare-and-swap rather than `withLock`: `git update-ref <ref> <new> <old>` (an empty `<old>` requires the ref to be absent), or a push under `--force-with-lease={ref}:{sha}`. Two racing processes have the same startup problem, so interleave in-process through the injected git runner: on the first call whose argv carries the guarded verb (`update-ref`, `push`), the wrapper moves the ref itself (`update-ref` in the same checkout, or a push from a second clone) and then delegates to real git. Assert the guarded write lost (failed, or for a write whose push already landed, reported its local ref unmoved) and that the ref still names the interloper's sha. `tests/bin-lib/plan-store/store.test.js` is the worked example for `plugin/bin/lib/plan-store/store.js`'s `writePlan`: "a local writer moving the ref between the prior read and update-ref loses cleanly", one case per push mode so each reports its own red, and "two racing writers: the loser exits no-ref and the winner's ref stands" for the lease. To prove the local case goes red, drop the expected-old argument from the `update-ref` call: the move then succeeds over the interloper and the assertion on the interloper's sha fails.
@@ -40,11 +42,29 @@ When one condition is checked at two points (a read before the lock and the same
 
 Prove each red by deleting the later check alone: its test must fail while the earlier check's test stays green.
 
+## When the locked function is a public writer
+
+A read-seam option on a public writer (`appendRow({ readLedger })`'s shape) lets any caller replace the reader the writer's own checks rely on, so #6855's review removed it from the weights-table writers (`nominate`, `recordMeasurement`, `writeDeclared` in `plugin/bin/lib/lane/table.js`). Keep the reader out of such a writer's options and wrap `fs.readFileSync` in the test instead: fire the second writer only on the first read of the locked file, restore the real function in a `finally`, and assert the wrapper fired, so a refactor that stops reading the file cannot leave the test green with the seam never run. `tests/bin-lib/lane/table.test.js` ("AC16.1: a second writer attempted between the first writer's read and its write is refused with LOCK_TIMEOUT") is the worked example.
+
+## A claim by exclusive create, with a stale-takeover lock
+
+Not every guard is `withLock`. `claimShell` in `plugin/bin/lib/lane/shell-claim.js` (#6857) takes a claim with an exclusive create (`writeFileSync(..., { flag: 'wx' })`, `EEXIST` meaning taken) and replaces a stale claim only under a `.takeover` lock that is itself an exclusive-create file, broken through marker files once older than `TAKEOVER_LOCK_STALE_MS`. It answers "taken" at once instead of waiting, so there is no `LOCK_TIMEOUT` to assert, and the window it protects is a chain of calls across several files (read the claim, list processes, take the lock, re-read the claim, unlink, create). One read seam cannot put a second contender at every point of that chain.
+
+Use an interleaving harness instead:
+
+1. Run each contender's real function in its own `worker_thread`. Its `fsImpl` is a `Proxy` over the real `fs` that stops before every call (and its injected `listProcesses` before every listing) on an `Atomics.wait` until the test grants the next step, so the schedule alone decides the order.
+2. Script the interleavings a reviewer names (two breakers of one old lock, a holder whose `now` lags, a claim replaced between the read and the lock) with per-worker `until`/`step`/`finish`.
+3. Add a seeded pseudo-random walk over every claim state, lock state and contender count, with a crash injected at a random step in some runs (the crashed worker throws at its next call). It is deterministic per seed, so a red run reproduces.
+4. Check one invariant function after every run instead of per-case expectations: at most one owner, no throw, the winner's claim in place, a held or unreadable claim untouched, exactly one owner when the claim was takeable and nothing crashed, no lock or marker file left behind. Put the run's call trace in the failure message.
+
+`tests/bin-lib/lane/watcher.test.js` (`raceRuns`, `raceWorld`, `assertRace`, and "race: seeded interleavings of two and three watchers over every claim and lock state", 480 runs) is the worked example. The go-red rule above still applies: delete one guard (the re-read of the claim under the takeover lock, the nonce check before a lock is removed), and the scripted or seeded run that covers it must fail.
+
 ## Anti-patterns
 
 | Pattern | Why it fails |
 |---|---|
 | Asserting two spawned children get distinct numbers and calling that the lock test | Serial execution also yields distinct numbers; the test passes without the lock |
-| Hand-writing a held lock directory to test the refusal only | Proves the refusal path, not that the read-modify-write sits inside the lock (pair it with the seam test) |
+| Hand-writing a held lock directory (its `.owner` file included) to test the refusal | Couples the test to `file-lock.js`'s on-disk layout, and proves only the refusal path, not that the read-modify-write sits inside the lock. Hold it with `acquireLock(lockPath, { waitMs: 0 })` and release it with `releaseLock(held)`, creating the parent first (with `waitMs: 0`, `acquireLock` gives up after creating a missing parent); pair it with the seam test. `tests/bin-lib/lane/queue.test.js`'s `holdLock` is the worked example |
 | A seam that calls the second writer outside try/catch | The refusal throws out of the first call and the test never reaches its assertions |
 | Testing a condition checked both before the lock and under it only with the state held still | The earlier check answers every such test; deleting the check under the lock leaves the suite green |
+| Proving an exclusive-create claim with a takeover lock through one read seam or a few hand-picked orderings | The window spans several files and calls; only a gated per-call scheduler with seeded walks and crashes reaches the orderings that lose a claim |

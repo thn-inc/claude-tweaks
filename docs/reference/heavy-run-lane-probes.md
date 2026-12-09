@@ -2,9 +2,9 @@
 
 Local paths are replaced with placeholders, cuts in quoted output are marked with `...` or `…`, and terminal-screen lines are as captured (spaces lost).
 
-**Result: all six measured probes pass — `subagent-interactive`, `repl-mode`, `identical-calls`, `short-process-build`, `bang-command` and `linux`.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. The first runs of `short-process-build` and `linux` failed: once-a-second sampling of only the live processes missed most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout, 97.6% on Linux). The reading was changed to also read each process's finished-children CPU, and on the re-run it missed 3.4% of the default load, 1.3% of `npm test` and 1.9% on Linux. The `room-rule` row is pending: its 20-hour measurement moved to #6882.
+**Result: all six measured probes pass — `subagent-interactive`, `repl-mode`, `identical-calls`, `short-process-build`, `bang-command` and `linux`.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. The first runs of `short-process-build` and `linux` failed: once-a-second sampling of only the live processes missed most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout, 97.6% on Linux). The reading was changed to also read each process's finished-children CPU, and on the re-run it missed 3.4% of the default load, 1.3% of `npm test` and 1.9% on Linux. The `room-rule` row reports figures, not a verdict: over 20.27 sampled hours a core was idle in 44.2% of seconds, and a run of 8, 41 or 150 s had a core idle throughout 37.6%, 27.5% and 16.7% of the time (#6882).
 
-- **Date measured:** 2026-12-08
+- **Date measured:** 2026-12-08; the `room-rule` shares were reported on 2026-12-09 (#6882), after 20.27 sampled hours
 - **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)` before the runs and `2.1.339 (Claude Code)` after them: an auto-update landed mid-run, and every probe session's banner shows `v2.1.339`, so the session probes ran on 2.1.339. The sampling and Docker runs started no Claude Code session.
 - **Host:** macOS (Darwin 27.2.0), 12 cores; Linux runs in the `node:20` image under Docker (server 29.10.1) on the same Mac
 - **Surface:** interactive `claude` sessions driven through a pty, top-level and Task-dispatched subagent, with and without Code Mode (REPL mode), for record #6853
@@ -41,7 +41,7 @@ The REPL-mode file has `"1"` and adds a second PreToolUse hook, `printenv > <scr
 | short-process-build | 2026-12-08 | 2.1.339 (Claude Code); no session ran | macOS (Darwin 27.2.0) | pass |
 | bang-command | 2026-12-08 | 2.1.339 (Claude Code) | macOS (Darwin 27.2.0) | pass |
 | linux | 2026-12-08 | 2.1.339 (Claude Code); no session ran | Linux (`node:20` under Docker on macOS) | pass |
-| room-rule | 2026-12-08 | 2.1.325 (Claude Code) before / 2.1.339 (Claude Code) after the mid-run update; no session ran | macOS (Darwin 27.2.0) | pending — measured in #6882 (needs 20 sampled hours) |
+| room-rule | 2026-12-09 | 2.1.339 (Claude Code); no session ran | macOS (Darwin 27.2.0) | 20.27 h: a core idle 44.2% of seconds; runs of 8 s 37.6%, 41 s 27.5%, 150 s 16.7% |
 
 ## subagent-interactive
 
@@ -118,6 +118,8 @@ identical-calls: 2 calls, 2 shells, each shell claimed once: yes   (shells 35393
 So the watcher can take the session pid from the hook's `CLAUDE_PID`; the hook's own `ppid` gave the same pid in every run, also in a subagent.
 
 Method that passed: each PreToolUse spawns a detached claimer that polls every 50 ms for up to 30 s for a child of the session's `claude` process that is a shell (`sh`, `bash`, `zsh`, `dash`) whose command line contains the call's text, in pid order, and takes the first one for which it can exclusively create `shell-<pid>.claim` (open flag `wx`; `EEXIST` means another claimer has it). Process reader per platform: macOS `ps -axww -o pid=,ppid=,time=,command=` with `LC_ALL=C`; Linux `/proc/<pid>/stat` fields 14/15 (utime/stime) and `/proc/<pid>/cmdline`. This pass covers call text with no single quote and no newline only: the shell's command line holds the text inside `eval '<text>'`, so a `'` appears escaped there and never matches the claimer's `command.includes(text)` (the Watcher must match the escaped form), and on macOS a multi-line text breaks the one-line-per-process parse of `ps` output (the claimer then gives `shellPid` null after 30 s), so a Watcher must read multi-line command lines another way.
+
+Measured at the Watcher's build (#6857, 2026-12-09, macOS Darwin 27.2, Claude Code's Bash tool): `ps -axww -o command=` prints each `'` inside the `eval '<text>'` argument as `'"'"'` (not `'\''`), and a newline in the text as the four characters `\012` on the same line, so a multi-line call text does not break the one-line parse. `plugin/bin/lib/lane/shell-claim.js`'s `findShell` matches the text verbatim, with either quote escape, and in the `\012` form, preferring a shell whose command holds a form's whole `eval '<form>' <` argument; `proc-read.js`'s `listProcesses` still joins continuation lines.
 
 ## short-process-build
 
@@ -199,18 +201,85 @@ The `/proc` reads worked then too: the same sampler on one 6 s busy process prin
 
 ## room-rule
 
-Pending: the 20-hour measurement (AC 9 of #6853) moved to #6882 on 2026-12-08 so this part could merge before the sample window closed; the sampler keeps running in `~/.cache/claude-tweaks-lane-probes/` and no later part reads the figure.
+Measured: 20.27 kept hours of one-second idle-core samples on this 12-core Mac (`sysctl -n hw.ncpu` printed `12`). The figures are reported only; no capacity, weight or room rule changes from them here.
 
-The interim report below was run at 2026-12-08 18:38 UTC.
+- **Sampling start:** 2026-12-08T08:32:37.883Z (the first sample)
+- **Sampling end:** 2026-12-09T05:25:07.323Z (the last sample the report read; the sampler keeps running until its 24 hours end at about 2026-12-09 08:32 UTC, and samples after the report are not counted)
+- **Hours sampled, as printed:** 20.27, out of 20.87 wall-clock hours: the file holds 75,028 samples in that span (20.84 hours at one per second; the sampler's ticks run slightly over 1 s), and the excluded intervals below drop 2,063 of them (34.4 minutes). No two consecutive samples are more than 1.5 s apart (the largest step is 1.08 s), so the machine did not sleep during sampling.
+- **Cores:** 12
 
-Interim report (not the 20-hour measurement):
+The report, run at 2026-12-09 05:25 UTC from this checkout:
 
+`node tools/lane-probes/room-samples.js --report ~/.cache/claude-tweaks-lane-probes/room-samples.jsonl --exclude ~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`:
+
+```text
+hours sampled: 20.27 (first 2026-12-08T08:32:37.883Z, last 2026-12-09T05:25:07.323Z)
+seconds with a core idle: 44.2%
+runs of 8 s: 37.6% (27424 of 72923 start seconds)
+runs of 41 s: 27.5% (19984 of 72725 start seconds)
+runs of 150 s: 16.7% (12015 of 72071 start seconds)
 ```
-hours sampled: 9.51 (first 2026-12-08T08:32:37.883Z, last 2026-12-08T18:38:27.649Z)
-seconds with a core idle: 69.0%
-runs of 8 s: 61.5% (21016 of 34184 start seconds)
-runs of 41 s: 47.7% (16205 of 33986 start seconds)
-runs of 150 s: 31.4% (10475 of 33332 start seconds)
-```
 
-Each probe step above logged its load interval to `~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl`.
+A second counts as having room when at least one core's worth of idle time fell in it (`idleCores >= 1`); a run of L seconds counts when every second in it had room.
+
+### Excluded intervals
+
+The probe runs' own load, from `~/.cache/claude-tweaks-lane-probes/synthetic-load.jsonl` (19 rows, all on 2026-12-08). `--report` drops every sample from each row's start to 60 s after its end:
+
+| Start (UTC) | End (UTC) | Length | What |
+|---|---|---|---|
+| 2026-12-08T09:41:49.460Z | 2026-12-08T09:41:53.107Z | 3.6 s | task-2 step 5 cpu-sampling smoke |
+| 2026-12-08T10:20:08.079Z | 2026-12-08T10:20:34.074Z | 26.0 s | task-5 step 5 short-process-build default |
+| 2026-12-08T10:20:34.180Z | 2026-12-08T10:28:08.170Z | 454.0 s | task-5 step 5 short-process-build npm test |
+| 2026-12-08T10:28:08.255Z | 2026-12-08T10:29:10.146Z | 61.9 s | task-5 step 6 linux cpu-sampling |
+| 2026-12-08T10:29:10.460Z | 2026-12-08T10:29:13.105Z | 2.6 s | task-5 step 6 linux shell-claim self-test |
+| 2026-12-08T10:29:20.845Z | 2026-12-08T10:29:27.933Z | 7.1 s | task-5 step 5 short-process-build sanity long process |
+| 2026-12-08T10:29:44.947Z | 2026-12-08T10:36:40.858Z | 415.9 s | task-5 step 1 subagent-interactive |
+| 2026-12-08T10:37:12.777Z | 2026-12-08T10:38:27.117Z | 74.3 s | task-5 step 1 subagent-interactive |
+| 2026-12-08T10:38:40.722Z | 2026-12-08T10:39:57.377Z | 76.7 s | task-5 step 2 repl-mode |
+| 2026-12-08T10:40:13.669Z | 2026-12-08T10:42:42.936Z | 149.3 s | task-5 step 3 identical-calls |
+| 2026-12-08T10:42:51.313Z | 2026-12-08T10:43:18.689Z | 27.4 s | task-5 step 4 bang-command |
+| 2026-12-08T10:43:26.115Z | 2026-12-08T10:43:32.772Z | 6.7 s | task-5 step 6 linux sanity long process |
+| 2026-12-08T10:51:35.970Z | 2026-12-08T10:51:58.573Z | 22.6 s | task-5 step 3 identical-calls re-run without driver CLAUDE_PID |
+| 2026-12-08T10:52:08.852Z | 2026-12-08T10:52:34.214Z | 25.4 s | task-5 step 3 identical-calls subagent re-run without driver CLAUDE_PID |
+| 2026-12-08T11:31:46.483Z | 2026-12-08T11:32:03.893Z | 17.4 s | task-8 step 1 default build |
+| 2026-12-08T11:32:04.126Z | 2026-12-08T11:36:32.505Z | 268.4 s | task-8 step 1 npm test |
+| 2026-12-08T11:36:37.667Z | 2026-12-08T11:36:43.042Z | 5.4 s | task-8 step 2 linux cpu-sampling |
+| 2026-12-08T11:36:43.277Z | 2026-12-08T11:36:43.505Z | 0.2 s | task-8 step 2 linux shell-claim self-test |
+| 2026-12-08T11:45:26.267Z | 2026-12-08T11:45:29.960Z | 3.7 s | task-8 fix osascript reading cost |
+
+### What ran during sampling
+
+From `~/.cache/claude-tweaks-lane-probes/load-log.jsonl`, one line every 10 minutes from 2026-12-08T08:34:43Z to 2026-12-09T05:14:43Z (125 lines), written by a scratch companion logger (`load-logger.js` in the same folder: `os.loadavg()` and `ps -axo command=` counts):
+
+- **Load average:** 1-minute 2.09 to 381.49 (median 27.75), 5-minute 3.03 to 383.09, 15-minute 3.84 to 326.01. Readings above 60 fell between 2026-12-08 21:14 UTC and 2026-12-09 03:54 UTC (31 of the 41 readings in that window), and it peaked at 381.49 at 2026-12-09 01:14 UTC.
+- **`claude` processes:** 17 to 35 at each reading.
+- **Headless workers** (`claude … -p` command lines): 0 to 4; non-zero in 18 of the 125 readings, the most (4) at 2026-12-08 12:44 UTC.
+- **Maintainer's description of the machine's use:** none was given.
+
+The share of seconds with room fell from 69.0% at the interim report this section quoted before (9.51 hours, run at 2026-12-08 18:38 UTC) to 44.2%: the overnight hours carried the heavy load above.
+
+### Departure from #6853's Technical Approach
+
+#6853 planned the samples to come from the committed `room-samples.js --sample`. They came instead from a scratch sampler, `~/.cache/claude-tweaks-lane-probes/early-room-sampler.js`, started on 2026-12-08 at 08:32 UTC ahead of the committed script so the 20-hour clock ran during that build, as `node early-room-sampler.js <room-samples.jsonl> 24`. It writes the same `{t, idleCores}` line with the same arithmetic as `--sample`; the committed `--report` read its file. The sampler, in full:
+
+```js
+'use strict';
+// Early room sampler for #6853 (lane probes): same line format and arithmetic as the spec's
+// room-samples.js --sample — one {t, idleCores} line per second, idleCores = sum over cores of
+// idle ms in the second / 1000. Started ahead of the committed script so the 20-hour clock runs
+// during the build.
+const fs = require('fs'); const os = require('os');
+const out = process.argv[2]; const hours = Number(process.argv[3] || 24);
+const end = Date.now() + hours * 3600e3;
+let prev = os.cpus().map(c => c.times.idle);
+const tick = () => {
+  const now = Date.now();
+  const cur = os.cpus().map(c => c.times.idle);
+  let idle = 0; for (let i = 0; i < cur.length; i++) idle += Math.max(0, cur[i] - (prev[i] || 0));
+  prev = cur;
+  fs.appendFileSync(out, JSON.stringify({ t: now, idleCores: Math.round(idle / 1000 * 1000) / 1000 }) + '\n');
+  if (now >= end) process.exit(0);
+};
+setInterval(tick, 1000);
+```

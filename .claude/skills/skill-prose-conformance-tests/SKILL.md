@@ -96,6 +96,10 @@ When the prose tells the reader to run a CLI, pin the whole call line including 
 
 A literal pin freezes the prose, not the CLI: rename a flag in the `bin/` script and the pinned line stays green while the documented command breaks at runtime. Also check each `--flag` in the pinned line against the CLI's own `--help` usage, with a go-red that renames one flag. #6003's review caught its launcher start line and `merge-lens-replies` call byte-pinned as text only (`checkFlagsAccepted` in `tests/review-lens-worker-dispatch-conformance.test.js`).
 
+### Pin a code symbol named in prose through the symbol, not only its name
+
+When a pinned phrase names a function, export or file, also assert the symbol exists: require the module and check the export. A phrase pin alone stays green after a rename and leaves a dead pointer. #4666 pinned "`parseResumeLine` in `plugin/bin/lib/flow/pr-body.js`" as text, and review lens 3f caught it; the fix is the export assertion in `tests/untrusted-text-into-command-conformance.test.js`. Prove it red by renaming the export in a scratch extract.
+
 ### Import the shipped parser's constants; never retype them into the test's own helper
 
 When the corpus sweep needs the same recognizer a shipped module already owns — a marker regex, a
