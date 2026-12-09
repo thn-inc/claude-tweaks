@@ -720,9 +720,12 @@ function crossChecks(ctx) {
   const heavy = { recording, holding };
   const noRoom = runLines.filter((l) => l && l.event === 'run' && l.startedWithoutRoom === true && Number.isFinite(askedMs(l)));
   const room = both((p) => (p === 'recording' ? '—' : String(noRoom.filter((l) => phaseOf(dayOf(askedMs(l))) === p).length)));
-  const main = both((p) => String(heavy[p].filter((l) => l.asker === 'main' && ttv(l) !== null && ttv(l) > OVER_MS).length));
+  const nonMeasuring = runLines.filter((l) => l && l.event === 'run' && l.measuring !== true);
+  const main = both((p) => String(nonMeasuring.filter((l) => l.asker === 'main' && Number.isFinite(askedMs(l)) && phaseOf(dayOf(askedMs(l))) === p
+    && ttv(l) !== null && ttv(l) > OVER_MS).length));
   const capacity = machine({ hostname: 'x', cores: ctx.cores || 1 }).capacity;
-  const minutesOver = both((p) => congestedMinutes(heavy[p], capacity));
+  const overAll = congestedMinutes(nonMeasuring, capacity);
+  const minutesOver = both((p) => new Set([...overAll].filter((m) => phaseOf(dayOf(m)) === p)));
   const congested = both((p) => {
     const perDay = days[p].map((d) => [...minutesOver[p]].filter((m) => dayOf(m) === d).length);
     return median2(perDay) === null ? '—' : String(median2(perDay));

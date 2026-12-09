@@ -817,6 +817,20 @@ test('AC12.5: congested minutes are those where the time-averaged weight of non-
   assert.deepEqual(cells(rowOf(xc(lines, { cores: 12 }), label), label), ['2', '0']);
 });
 
+test('AC12.4, AC12.5: lines that did not end done count for main-session calls over 5 min and for congestion, and a line crossing midnight congests the counted day it reaches', () => {
+  const lbl = 'main-session calls over 5 min';
+  const gone = burst(rd, 1, { wallMs: 300001, ended: 'watcher-gone' });
+  assert.deepEqual(cells(rowOf(xc(gone), lbl), lbl), ['1', '0']);
+  const c = 'minutes per day the lane was congested';
+  const lines = REC_DAYS.map((d) => runLine({ askedAt: iso(dayMs(d)), weight: 13, wallMs: 60000, ended: 'watcher-gone' }));
+  assert.deepEqual(cells(rowOf(xc(lines, { cores: 12 }), c), c), ['1', '0']);
+  // a line asked on an uncounted day that runs into a counted day congests that day's minute
+  const cross = runLine({ askedAt: '2026-12-09T23:59:00.000Z', weight: 13, wallMs: 120000, ended: 'watcher-gone' });
+  const counted1 = { recordingCounted: ['2026-12-10'], holdingCounted: [], perDay: new Map() };
+  const out = L.crossChecks({ runLines: [cross], counted: counted1, recording: [], holding: [], cores: 12 });
+  assert.deepEqual(cells(rowOf(out, c), c), ['1', '—']);
+});
+
 test('AC12.6: cores busy outside the lane while congested is the median coresBusyOutside over outside-load lines in congested minutes', () => {
   const label = 'cores busy outside the lane while congested, median';
   const lines = [runLine({ askedAt: iso(dayMs(rd)), weight: 13, wallMs: 120000 }), runLine({ askedAt: iso(dayMs(hd)), mode: 'holding', weight: 13, wallMs: 60000 })];
