@@ -61,7 +61,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { laneHome, logDir } = require('../plugin/bin/lib/lane/paths');
+const { laneHome, logDir, laneTmp, entriesDir } = require('../plugin/bin/lib/lane/paths');
+const { readEntries } = require('../plugin/bin/lib/lane/entries');
+const { coreCount } = require('../plugin/bin/lib/core-count');
+const { isPidAlive } = require('../plugin/bin/lib/suite-slot');
 const { readLines } = require('../plugin/bin/lib/lane/log');
 const { waitBoundMs, usualRunMs } = require('../plugin/bin/lib/lane/wait-bound');
 const { resolveSuiteSlots } = require('../plugin/bin/lib/verify/slot');
@@ -236,7 +239,9 @@ function withDefaults(deps = {}) {
     stderr: (s) => { process.stderr.write(s); },
     now: Date.now,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    cores: os.cpus().length,
+    cores: coreCount(),
+    cpuTimes: () => os.cpus(),
+    isAlive: isPidAlive,
     env: process.env,
     homedir: os.homedir(),
     tmpdir: os.tmpdir(),
@@ -247,6 +252,44 @@ function withDefaults(deps = {}) {
     ...deps,
   };
 }
+
+// Busy cores between two cpuTimes() readings: per core 1 - idle delta / total delta, summed.
+function busyCores(before, after) {
+  let busy = 0;
+  for (let i = 0; i < after.length; i++) {
+    const b = before[i] ? before[i].times : {};
+    const a = after[i].times;
+    let total = 0;
+    for (const k of Object.keys(a)) total += (a[k] || 0) - (b[k] || 0);
+    if (total > 0) busy += 1 - ((a.idle || 0) - (b.idle || 0)) / total;
+  }
+  return busy;
+}
+
+// The machine lane's live heavy runs: entries whose pid is alive.
+function liveMachineRuns(deps) {
+  return readEntries(entriesDir(laneTmp(deps.env, deps.tmpdir)), { isPidAlive: deps.isAlive })
+    .filter((row) => row.alive).map((row) => row.entry);
+}
+
+async function quietCheck(deps) {
+  const live = liveMachineRuns(deps).length;
+  let prev = deps.cpuTimes();
+  let sum = 0;
+  for (let i = 0; i < 60; i++) {
+    await deps.sleep(1000);
+    const next = deps.cpuTimes();
+    sum += busyCores(prev, next);
+    prev = next;
+  }
+  const busy = sum / 60;
+  return { quiet: live === 0 && busy < 2, live, busy, cores: deps.cores };
+}
+
+const notQuietLine = (r) => 'not started: the machine is not quiet (' + r.live + ' heavy runs live, ' + r.busy.toFixed(1) + ' of ' +
+  r.cores + ' cores busy). Run it when nothing else is building.\n';
+const quietLine = (r) => 'quiet: no heavy run live, ' + r.busy.toFixed(1) + ' of ' + r.cores +
+  ' cores busy. Starting; it stops if a real heavy run starts.\n';
 
 async function run(argv, deps) {
   const d = withDefaults(deps);
@@ -270,11 +313,19 @@ async function run(argv, deps) {
     d.stdout("no runs: the lane's log has no run lines for " + args.day + '.\n');
     return 3;
   }
+  if (args.pass) {
+    const q = await quietCheck(d);
+    if (!q.quiet) {
+      d.stdout(notQuietLine(q));
+      return 3;
+    }
+    d.stdout(quietLine(q));
+  }
   d.stderr('lane-replay: not built yet\n');
   return 1;
 }
 
-module.exports = { USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
+module.exports = { busyCores, liveMachineRuns, quietCheck, notQuietLine, quietLine, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
   runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound };
 
 if (require.main === module) {

@@ -8,7 +8,7 @@ const { scratchDir } = require('./helpers/tmp-dir');
 const { chmodDenialSkip } = require('./helpers/root');
 const { readText } = require('./helpers/read-skill');
 const { logDir } = require('../plugin/bin/lib/lane/paths');
-const { USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run } = require('../tools/lane-replay');
+const { busyCores, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run } = require('../tools/lane-replay');
 
 const USAGE_LINE = 'usage: node tools/lane-replay.js --day <YYYY-MM-DD> (--pass today|holding | --compare) [--help]';
 
@@ -456,4 +456,64 @@ test('AC5.4 AC6.5: a holding stand-in waits in the replay lane and removes its e
   assert.equal(new Date(seen[0].startedAt).toISOString(), seen[0].startedAt, 'admitted on the first poll, so startedAt was stamped');
   assert.deepEqual(fs.readdirSync(entriesDir(q.tmp)).filter((n) => n.endsWith('.json')), []);
   assert.equal(lines[0].startedWithoutRoom, false);
+});
+
+function quietDeps(home, tmp, over = {}) {
+  const out = [];
+  let k = 0;
+  const frac = over.busy === undefined ? 0 : over.busy / 8;
+  const sleeps = [];
+  const deps = {
+    stdout: (s) => { out.push(s); }, stderr: () => {}, env: { CT_LANE_HOME: home, CT_LANE_TMP: tmp }, homedir: home, tmpdir: tmp,
+    cores: 8, sleep: async (ms) => { sleeps.push(ms); out.push('sleep'); }, isAlive: (pid) => pid === 111,
+    cpuTimes: () => { k++; return Array.from({ length: 8 }, () => ({ times: { user: k * 100 * frac, nice: 0, sys: 0, idle: k * 100 * (1 - frac), irq: 0 } })); },
+    spawn: () => { throw new Error('spawn must not be called'); },
+  };
+  return { deps, out, sleeps };
+}
+
+function seedDay(home) {
+  makeLog(home, '2026-12-01', [runLine()]);
+}
+
+test('AC4.4: busy cores between two samples', () => {
+  const t = (user, idle) => ({ times: { user, nice: 0, sys: 0, idle, irq: 0 } });
+  assert.equal(busyCores([t(0, 0), t(0, 0)], [t(50, 50), t(100, 0)]), 1.5);
+  assert.equal(busyCores([t(5, 5)], [t(5, 5)]), 0);
+});
+
+test('AC4.1 AC4.2 AC4.5: a live machine entry refuses the pass with exit 3 and no file', async () => {
+  const home = scratchDir('ct-lr-'); const tmp = scratchDir('ct-lr-tmp-');
+  seedDay(home);
+  fs.mkdirSync(path.join(tmp, 'entries'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'entries', 'a.json'), JSON.stringify({ v: 1, id: 'a', pid: 111 }));
+  fs.writeFileSync(path.join(tmp, 'entries', 'b.json'), JSON.stringify({ v: 1, id: 'b', pid: 222 }));
+  const { deps, out } = quietDeps(home, tmp);
+  const code = await run(['--day', '2026-12-01', '--pass', 'today'], deps);
+  assert.equal(code, 3);
+  assert.equal(out[out.length - 1], 'not started: the machine is not quiet (1 heavy runs live, 0.0 of 8 cores busy). Run it when nothing else is building.\n');
+  assert.equal(fs.existsSync(path.join(home, 'replay')), false);
+});
+
+test('AC4.3: two or more busy cores refuse the pass', async () => {
+  const home = scratchDir('ct-lr-'); const tmp = scratchDir('ct-lr-tmp-');
+  seedDay(home);
+  const busy = quietDeps(home, tmp, { busy: 2 });
+  assert.equal(await run(['--day', '2026-12-01', '--pass', 'today'], busy.deps), 3);
+  assert.match(busy.out[busy.out.length - 1], /^not started: .*2\.0 of 8 cores busy/);
+  const calm = quietDeps(home, tmp, { busy: 1.9 });
+  await run(['--day', '2026-12-01', '--pass', 'today'], calm.deps);
+  assert.ok(calm.out.includes('quiet: no heavy run live, 1.9 of 8 cores busy. Starting; it stops if a real heavy run starts.\n'));
+});
+
+test('AC4.6: the quiet check takes 60 one-second samples', async () => {
+  const home = scratchDir('ct-lr-'); const tmp = scratchDir('ct-lr-tmp-');
+  seedDay(home);
+  const { deps, out, sleeps } = quietDeps(home, tmp);
+  await run(['--day', '2026-12-01', '--pass', 'today'], deps);
+  assert.equal(sleeps.length, 60);
+  assert.ok(sleeps.every((ms) => ms === 1000));
+  assert.equal(out.indexOf('sleep'), 0);
+  assert.equal(out.lastIndexOf('sleep'), 59);
+  assert.match(out[60], /^quiet: /);
 });
