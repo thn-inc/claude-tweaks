@@ -345,14 +345,16 @@ function runController(specFile, env) {
   });
 }
 
-test('AC5.9 AC5.13 AC5.16: two matched full-lane stand-ins at width 1 run one after the other and leave the machine slot directory alone', async () => {
-  const machineBase = defaultSlotBase(process.env, os.tmpdir());
-  const listedBefore = listing(machineBase);
+test('AC5.9 AC5.13 AC5.16: two matched full-lane stand-ins at width 1 run one after the other and leave the default slot directory alone', async () => {
   const scratch = scratchDir('ct-lr-si-');
+  // The controllers' default slot directory is a private stand-in for the machine's: the real one is shared with
+  // sibling sessions, whose runs create lane folders in it at any time (suite-slot-test-env).
+  const env = { PATH: process.env.PATH, CT_TEST_SUITE_SLOT_DIR: path.join(scratch, 'default-slots'), TMPDIR: scratchDir('ct-lr-si-tmp-') };
+  const machineBase = defaultSlotBase(env, env.TMPDIR);
+  const listedBefore = listing(machineBase);
   const dir = slotLane(path.join(scratch, 'slots'), 'full').dir;
   const spec = { weight: 1, cpuMs: 1200, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
   const files = [0, 1].map((i) => { const f = path.join(scratch, i + '.json'); fs.writeFileSync(f, JSON.stringify(spec)); return f; });
-  const env = { PATH: process.env.PATH, CT_TEST_SUITE_SLOT_DIR: path.join(scratch, 'slots') };
   const first = runController(files[0], env);
   await new Promise((r) => setTimeout(r, 500));
   const second = runController(files[1], env);
@@ -556,8 +558,8 @@ test('AC4.1: a heavy run that starts during the sampling is counted', async () =
 const { passSpecs, resultPath } = require('../tools/lane-replay');
 
 // A fake clock, CPU and spawn. sleep(ms) fires every fake timer due by now + ms at its due time, then
-// resolves on the next microtask. A controller reads its spec, waits script[i].waitMs, prints started,
-// then ends after spec.cpuMs / spec.weight; git exits 0 after gitMs.
+// resolves on the next microtask. A controller reads its spec, waits script[i].waitMs, prints started
+// (startedWithoutRoom from script[i].withoutRoom), then ends after spec.cpuMs / spec.weight; git exits 0 after gitMs.
 function fakeWorld({ cores = 8, gitMs = 5, script = {} } = {}) {
   const home = scratchDir('ct-lr-fw-home-');
   const tmp = scratchDir('ct-lr-fw-tmp-');
@@ -586,7 +588,7 @@ function fakeWorld({ cores = 8, gitMs = 5, script = {} } = {}) {
       if (world.onController) world.onController(rec);
       const say = (o) => child.stdout.emit('data', JSON.stringify(o) + '\n');
       at((script[i] && script[i].waitMs) || 0, () => {
-        say({ started: clock.now, startedWithoutRoom: false, slotWaitMs: null });
+        say({ started: clock.now, startedWithoutRoom: !!(script[i] && script[i].withoutRoom), slotWaitMs: null });
         at(spec.cpuMs / spec.weight, () => { say({ ended: clock.now }); exit(0); });
       });
     }
@@ -690,6 +692,8 @@ test('AC5.8 AC18.1 AC18.2 AC18.3: only the controllers touch the slot lock and t
     assert.equal(await run(['--day', D5, '--pass', pass], w.deps), 0, w.stderr);
     assert.equal(seen.length, 3);
     for (const s of seen) assert.deepEqual(s.files, []);
+    const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lane-replay.js'), 'utf8');
+    for (const fn of ['acquireSlot', 'releaseSlot', 'waitForRoom', 'takeForRemoval']) assert.ok(!new RegExp('\\b' + fn + '\\b').test(src), 'tools/lane-replay.js names ' + fn);
     const specs = seen.map((s) => s.rec.spec);
     const passDir = seen[0].passDir;
     if (pass === 'today') {
@@ -949,7 +953,7 @@ test('AC9.1 AC9.2 AC9.3: a real heavy run stops the pass and keeps nothing', asy
   for (const c of controllers) assert.deepEqual(c.child.kills, ['SIGTERM', 'SIGKILL']);
   const git = w.spawned.filter((s) => s.cmd === 'git');
   const lastGit = git[git.length - 1];
-  assert.ok(lastGit.child.kills.length === 0 || lastGit.child.kills[0] === 'SIGKILL');
+  assert.deepEqual(lastGit.child.kills, ['SIGKILL']);
   assert.deepEqual(tempLeft(w), []);
 });
 
@@ -1104,7 +1108,7 @@ test('AC11.1 AC11.2 AC11.3: compare prints the storyboard table', async () => {
   assert.equal(lines[0], 'the busiest 20 minutes (14:10 to 14:30, 3 heavy runs)     as today    holding');
   assert.deepEqual(lines.slice(1, 6).map((l) => l.slice(0, 58).trimEnd()), ['median time from first asking to verdict', 'p90 time from first asking to verdict', 'short command (git status), median', 'started without room', "waited for today's suite slot"]);
   const cells = lines.slice(1, 6).map((l) => l.slice(58).trim().split(/ {2,}/));
-  assert.deepEqual(cells, [['20.0 s', '18.0 s'], ['30.0 s', '31.0 s'], ['20 ms', '19 ms'], ['—', '1'], ['1 runs, median 4.0 s —']]);
+  assert.deepEqual(cells, [['20.0 s', '18.0 s'], ['30.0 s', '31.0 s'], ['20 ms', '19 ms'], ['—', '1'], ['1 runs, median 4.0 s', '—']]);
 });
 
 test('a result with a non-numeric slotWaitMs or a non-boolean startedWithoutRoom exits 1', async () => {
@@ -1224,4 +1228,29 @@ test('AC14.1 AC14.2: today, holding, then compare end with exactly one gate line
   const lines = w.stdout.trim().split('\n');
   assert.match(lines[lines.length - 1], /^gate: /);
   assert.equal(lines.filter((l) => l.startsWith('gate:')).length, 1);
+});
+
+test('AC5.17: the quick-lane wait limit matches test-run.js', { skip: process.env.CT_TEST_RUN_QUICK_WAIT_MS !== undefined && 'CT_TEST_RUN_QUICK_WAIT_MS overrides test-run.js' }, () => {
+  const { QUICK_LANE_WAIT_MS } = require('../tools/lane-replay');
+  const { realDeps } = require('../plugin/bin/test-run');
+  assert.equal(QUICK_LANE_WAIT_MS, realDeps.quickWaitMs);
+});
+
+test('AC3.3 AC16.6: a pass chooses its window without the left-out lines and counts those inside it', async () => {
+  const w = fakeWorld();
+  const early = Array.from({ length: 30 }, (_, i) => r5(-3 * 3600000 + i * 30000, { ended: 'watcher-gone', cpuMs: null, weight: 8 }));
+  makeLog(w.home, D5, [...early, r5(0), r5(4000), r5(5000, { ended: 'watcher-gone', cpuMs: null }), r5(9000)]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  const res = passOf(w);
+  assert.equal(res.window.from, new Date(W0).toISOString());
+  assert.equal(res.runs.length, 3);
+  assert.equal(res.leftOut, 1);
+});
+
+test('AC6.9 AC11.4: a holding stand-in that started without room is marked so in the result', async () => {
+  const w = fakeWorld({ script: { 1: { withoutRoom: true } } });
+  makeLog(w.home, D5, [r5(0), r5(4000), r5(9000)]);
+  assert.equal(await run(['--day', D5, '--pass', 'holding'], w.deps), 0, w.stderr);
+  const res = JSON.parse(fs.readFileSync(resultPath(w.home, D5, 'holding'), 'utf8'));
+  assert.deepEqual(res.runs.map((r) => r.startedWithoutRoom), [false, true, false]);
 });

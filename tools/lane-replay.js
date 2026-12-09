@@ -78,6 +78,8 @@ const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('../plug
 
 const USAGE = 'usage: node tools/lane-replay.js --day <YYYY-MM-DD> (--pass today|holding | --compare) [--help]';
 const WINDOW_MS = 20 * 60 * 1000;
+// test-run.js's QUICK_WAIT_MS: a quick-lane run waits at most this long for its slot. Not exported there; a test pins the two equal.
+const QUICK_LANE_WAIT_MS = 20000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function isDay(v) {
@@ -322,7 +324,7 @@ function passSpecs({ pass, runs, window, pairs, widthFor, machineLines, folders,
     if (pass === 'today') {
       const cost = pairs.get(run);
       if (cost) {
-        spec.slot = { dir: slotLane(folders.slots, cost.lane).dir, slots: widthFor(run.repositoryKey), maxWaitMs: cost.lane === 'quick' ? 20000 : null };
+        spec.slot = { dir: slotLane(folders.slots, cost.lane).dir, slots: widthFor(run.repositoryKey), maxWaitMs: cost.lane === 'quick' ? QUICK_LANE_WAIT_MS : null };
       }
     } else {
       const entry = {
@@ -621,7 +623,7 @@ function gate(today, holding) {
 function renderCompare(today, holding) {
   const c = compare(today, holding);
   const w = c.header.length + 5;
-  const line = (a, b, h) => a.padEnd(w) + (b.length >= 12 ? b + ' ' : b.padEnd(12)) + h + '\n';
+  const line = (a, b, h) => a.padEnd(w) + (b.length >= 11 ? b + '  ' : b.padEnd(12)) + h + '\n';
   let out = line(c.header, 'as today', 'holding');
   for (const r of c.rows) out += line(r[0], r[1], r[2]);
   if (c.leftOut !== 0) out += 'left out: ' + c.leftOut + ' runs with no CPU figure\n';
@@ -722,7 +724,7 @@ async function runInner(argv, deps) {
 
 module.exports = { busyCores, liveMachineRuns, quietCheck, notQuietLine, quietLine, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
   runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound, passSpecs, resultPath, runPass, stoppedLine,
-  timeToVerdict, compare, gate, renderCompare };
+  timeToVerdict, compare, gate, renderCompare, QUICK_LANE_WAIT_MS };
 
 if (require.main === module) {
   Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });

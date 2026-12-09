@@ -19,9 +19,9 @@
 // not start or did not exit 0 (no ended line follows). Exit codes: 0 done, 1 unavailable lane, failed worker
 // or an unreadable or unparseable spec, 2 usage, 130 / 143 signalled (SIGINT / SIGTERM). A wait for a place
 // is synchronous, so a signal is acted on once it ends. Started only by tools/lane-replay.js; never run it by hand.
-const fs = require('fs');
-const path = require('path');
-const { spawn: realSpawn } = require('child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn: realSpawn } = require('node:child_process');
 const { acquireSlot, releaseSlot, isPidAlive } = require('../plugin/bin/lib/suite-slot');
 const { waitForRoom } = require('../plugin/bin/lib/lane/queue');
 const { newEntryId, takeForRemoval } = require('../plugin/bin/lib/lane/entries');
