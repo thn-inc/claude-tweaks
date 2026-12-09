@@ -210,7 +210,8 @@ async function admitPath(s) {
   const answeredBefore = deputyAnswered(comments, isMine, repoName, s.number);
   endWaits(s, 'repo', MACHINE, 'item');
   const { plan } = a;
-  const run = workspace.nextRun(s.github.listBranches(s.slug, `item/${s.number}-`), s.number);
+  // a run that kept work on this machine but never reached GitHub keeps its number (#6898)
+  const run = workspace.nextRun([...s.github.listBranches(s.slug, `item/${s.number}-`), ...workspace.keptRuns(s.dir, s.slug, s.number)], s.number);
   const branch = workspace.branchName(s.number, run);
   const claimed = (s.deps.claimIssue || claimMod.claimIssue)({ github: s.github, slug: s.slug, number: s.number, runId: ctx.runId, now: ctx.now, host: s.machine, machine: s.machineId });
   if (!claimed.ok) {

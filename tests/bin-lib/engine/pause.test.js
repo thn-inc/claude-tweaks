@@ -571,6 +571,8 @@ test('endWithoutMerge closes the pull request when the checkpoint has one', asyn
   const calls = [];
   const answer = (stdout, status = null) => ({ stdout, failure: null, status });
   const github = {
+    gitEnv: () => ({ PATH: process.env.PATH, HOME: w.home }), // the end keeps the unpushed work of the working copy through git (#6898)
+    scrub: (s) => String(s),
     api: (args, call) => {
       calls.push(args);
       const p = args.find((a) => a.startsWith('repos/'));
