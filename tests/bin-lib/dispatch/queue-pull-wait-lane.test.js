@@ -25,7 +25,10 @@ function harness({ readState, rankFromFiles, repositoryOf, appendClaimHeld, wait
     },
     rankFromFiles: (arg) => { ranks.push(arg); order.push('rank'); return rankFromFiles ? rankFromFiles(arg) : PICK; },
     now: () => clock.t,
-    sleep: (ms) => { sleeps.push(ms); clock.t += ms; },
+    sleep: (ms) => {
+      if (sleeps.length >= 10000) throw new Error('runaway wait loop: sleep called 10000 times without ending');
+      sleeps.push(ms); clock.t += ms;
+    },
     laneDeps: LANE_DEPS,
   };
   const run = () => rankAfterLaneWait({ sessionId: 's', priority: 'p', waitSeconds, cwd: '/r' }, deps);

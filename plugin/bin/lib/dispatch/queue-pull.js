@@ -1613,8 +1613,8 @@ function rankAfterLaneWait({ sessionId, priority, waitSeconds, cwd }, deps) {
   const boundMs = waitSeconds * 1000;
   let start = null;
   let waiting = false;
-  let cleared = true;
-  let waitedMs = 0;
+  let cleared;
+  let waitedMs;
   for (;;) {
     const at = now();
     if (start === null) start = at;
@@ -1663,7 +1663,6 @@ function formatPickLine({ pick, held }) {
 }
 
 module.exports = {
-  rankAfterLaneWait, formatPickLine,
-  PASSES, PASS_FIELD_VALUES, SESSION_FILES, END_WRITTEN_FILES, sessionPaths, QueuePullStopped, runPasses, resolveOmit, defaultDeps, makeContext, queuePull, rankNext, rankFromFiles,
+  PASSES, PASS_FIELD_VALUES, SESSION_FILES, END_WRITTEN_FILES, sessionPaths, QueuePullStopped, runPasses, resolveOmit, defaultDeps, makeContext, queuePull, rankNext, rankFromFiles, rankAfterLaneWait, formatPickLine,
   STAYING_EXCLUSION_REASONS, RANK_SKIP_REASONS, closedDependencyNumbers,
 };
