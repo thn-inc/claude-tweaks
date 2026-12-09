@@ -12,6 +12,11 @@ const OFF_REASONS = {
   linux: ' (on Linux)',
 };
 
+function compare(a, b) {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
 function formatDuration(ms) {
   if (!Number.isFinite(ms)) return '\u2014';
   const secs = Math.round(ms / 1000);
@@ -62,7 +67,7 @@ function todayFigures(lines, now) {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   const from = midnight.getTime();
-  const within = (iso) => { const t = Date.parse(iso); return t >= from; };
+  const within = (iso) => Date.parse(iso) >= from;
   const runs = lines.filter((l) => l.event === 'run' && !l.measuring && within(l.askedAt));
   const claims = lines.filter((l) => l.event === 'claim-held' && within(l.at));
   const finite = (l) => Number.isFinite(l.waitedMs);
@@ -132,8 +137,8 @@ function entryRow(e, elapsed, note) {
 function allLists(view) {
   const { state, holders, today, now } = view;
   // An unparseable time sorts last.
-  const byTime = (a, b) => { const x = Number.isFinite(a) ? a : Infinity; const y = Number.isFinite(b) ? b : Infinity; return x === y ? 0 : x < y ? -1 : 1; };
-  const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const byTime = (a, b) => compare(Number.isFinite(a) ? a : Infinity, Number.isFinite(b) ? b : Infinity);
+  const byId = (a, b) => compare(a.id, b.id);
   const running = [
     ...state.entries.filter((e) => e.state === 'running').map((e) => ({ weight: e.weight, at: Date.parse(e.startedAt), row: entryRow(e, now - Date.parse(e.startedAt)) })),
     ...holders.map((h) => ({ weight: h.weight, at: Date.parse(h.startedAt), row: entryRow({ ...h, commands: [h.command] }, now - Date.parse(h.startedAt), HOLDER_NOTE) })),
@@ -171,7 +176,7 @@ const DOCKER_NOTE = 'it starts Docker: its work runs where the lane cannot measu
 const COLUMNS = ['command', 'weight', 'usual run', 'cost per run', 'runs', 'how it got here'];
 const HEAVY_CUT = 20;
 
-const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const byName = (a, b) => compare(a.name, b.name);
 const numbered = (row) => (row.runs || []).filter((r) => Number.isFinite(r.cpuMs));
 
 function lookedAgain(judgedAt) {
@@ -185,8 +190,9 @@ function lookedAgain(judgedAt) {
 function howItGotHere(row) {
   const docker = row.startsDocker ? '; ' + DOCKER_NOTE : '';
   if (row.state === 'heavy') {
-    const source = row.source === 'declared' ? 'declared test command' : row.source === 'gate' ? 'gate' : 'learned';
-    return source + docker;
+    if (row.source === 'declared') return 'declared test command' + docker;
+    if (row.source === 'gate') return 'gate' + docker;
+    return 'learned' + docker;
   }
   if (row.state === 'measuring') return 'being measured: ' + numbered(row).length + ' of ' + JUDGE_AFTER + ' runs, outside the lane' + docker;
   if (row.startsDocker) return 'not heavy as measured, but ' + DOCKER_NOTE;

@@ -72,6 +72,19 @@ function hashTree(...dirs) {
   dirs.forEach(walk);
   return out;
 }
+function git(cwd, ...args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  assert.strictEqual(r.status, 0, r.stderr);
+}
+function initRepoWithLinkedWorktree(scratchPrefix, mainName, linkedName) {
+  const main = path.join(scratchDir(scratchPrefix), mainName);
+  fs.mkdirSync(main);
+  git(main, 'init', '-q');
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
+  const linked = path.join(path.dirname(main), linkedName);
+  git(main, 'worktree', 'add', '-q', linked);
+  return { main, linked };
+}
 const canChmod = process.platform !== 'win32' && !(process.getuid && process.getuid() === 0);
 function busy(p) {
   setHolding(p);
@@ -273,13 +286,7 @@ test('AC16.2: weights with an unreadable lane', { skip: !canChmod && 'chmod 000 
 test('AC19.1: from a linked worktree the main repository is shown', () => {
   const p = setup();
   setHolding(p);
-  const main = path.join(scratchDir('lane-views-repo-'), 'dispatch');
-  fs.mkdirSync(main);
-  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8', windowsHide: true }); assert.strictEqual(r.status, 0, r.stderr); };
-  git(main, 'init', '-q');
-  git(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
-  const linked = path.join(path.dirname(main), 'linked');
-  git(main, 'worktree', 'add', '-q', linked);
+  const { main, linked } = initRepoWithLinkedWorktree('lane-views-repo-', 'dispatch', 'linked');
   seedTable(p, repositoryOf(main).key, 'dispatch');
   const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => linked }) });
   assert.strictEqual(r.code, 0, r.stderr);
@@ -367,13 +374,7 @@ test('AC16.1: order of checks — off wins outside any repository', () => {
 test('AC12: a holder whose folder is in a linked worktree shows its repository and worktree', () => {
   const p = setup();
   setHolding(p);
-  const main = path.join(scratchDir('lane-views-holder-'), 'claude-tweaks');
-  fs.mkdirSync(main);
-  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8', windowsHide: true }); assert.strictEqual(r.status, 0, r.stderr); };
-  git(main, 'init', '-q');
-  git(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
-  const linked = path.join(path.dirname(main), 'dispatch-record-4786');
-  git(main, 'worktree', 'add', '-q', linked);
+  const { linked } = initRepoWithLinkedWorktree('lane-views-holder-', 'claude-tweaks', 'dispatch-record-4786');
   holder(p, 901, linked);
   const row = lane(['--all'], p).stdout.split('\n').find((l) => l.includes('slot holder outside'));
   assert.ok(row, 'holder row');

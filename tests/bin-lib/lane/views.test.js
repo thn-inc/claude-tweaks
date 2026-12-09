@@ -208,15 +208,17 @@ test('AC6.1 AC6.2 AC6.3: header, column line and heavy rows', () => {
   ].join('\n'));
 });
 
+const mixedRows = () => [...heavyItems(25), item('m1', { state: 'measuring' }), ...['n1', 'n2', 'n3', 'n4'].map((n) => item(n, { state: 'not-heavy', reason: 'idles' }))];
+
 test('AC6.4 AC17.2: 25 heavy rows cut to 20', () => {
-  const rows = [...heavyItems(25), item('m1', { state: 'measuring' }), ...['n1', 'n2', 'n3', 'n4'].map((n) => item(n, { state: 'not-heavy', reason: 'idles' }))];
+  const rows = mixedRows();
   const lines = V.weightsTable(rows, W_OPTS).split('\n');
   assert.equal(lines[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 25 heavy commands (--all shows 10 more: 5 heavy, 1 being measured, 4 not heavy)');
   assert.equal(lines.length, 1 + 1 + 20);
 });
 
 test('AC17.1: --all lifts the cut', () => {
-  const rows = [...heavyItems(25), item('m1', { state: 'measuring' }), ...['n1', 'n2', 'n3', 'n4'].map((n) => item(n, { state: 'not-heavy', reason: 'idles' }))];
+  const rows = mixedRows();
   const lines = V.weightsTable(rows, { ...W_OPTS, all: true }).split('\n');
   assert.equal(lines[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 25 heavy commands, 1 being measured, 4 not heavy');
   assert.equal(lines.length, 2 + 30);
