@@ -2,8 +2,8 @@
 // Where the machine lane (order #6852) keeps its files, who this machine is, and the shape of the
 // per-repository table. Path math plus one filesystem-only repository lookup (repositoryKey /
 // repositoryOf, which start no process; their accepted divergences from git's discovery are listed
-// above locate()). Readers never create these folders; only ensureEntriesDir (and withLaneLock for
-// the home folder) does.
+// above locate()). Readers never create these folders; only ensureEntriesDir (and withLaneLock and
+// waitForRoom for the home folder) does.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
