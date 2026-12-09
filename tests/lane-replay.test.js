@@ -587,8 +587,9 @@ function fakeWorld({ cores = 8, gitMs = 5, script = {} } = {}) {
       rec.spec = spec;
       if (world.onController) world.onController(rec);
       const say = (o) => child.stdout.emit('data', JSON.stringify(o) + '\n');
-      at((script[i] && script[i].waitMs) || 0, () => {
-        say({ started: clock.now, startedWithoutRoom: !!(script[i] && script[i].withoutRoom), slotWaitMs: null });
+      const step = script[i] || {};
+      at(step.waitMs || 0, () => {
+        say({ started: clock.now, startedWithoutRoom: !!step.withoutRoom, slotWaitMs: null });
         at(spec.cpuMs / spec.weight, () => { say({ ended: clock.now }); exit(0); });
       });
     }
