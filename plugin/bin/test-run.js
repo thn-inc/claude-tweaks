@@ -23,8 +23,7 @@ const { appendUnslotted } = require('./lib/suite-slot');
 const { appendRunLine, readLines } = require('./lib/test-cost/log');
 const { resolvePluginVersion } = require('./lib/plugin-version');
 const { coreCount } = require('./lib/core-count');
-const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
-const { readPolicyEntry, repositorySetLimit } = require('./lib/test-runs/lane');
+const { readPolicyEntry, repositorySetLimit, readDeclaredSlots, UNREADABLE } = require('./lib/test-runs/lane');
 
 const USAGE = 'test-run: usage: ct-test-run -- <command...>';
 const QUICK_WAIT_MS = 20000;
@@ -38,17 +37,15 @@ function quickWaitFrom(env) {
 // A declaration or policy read failure leaves that source out. limitSet: the repository set a limit (its
 // declaration's count, or a verify-suite-slots entry that is not the schema default; an unreadable policy counts).
 function resolveSlots({ root, env }) {
-  let declared = null;
-  try {
-    const r = readDeclaration(resolveScopePath(DECLARATION_PATH, root, root));
-    if (r.ok && r.decl) declared = r.decl.concurrency.suiteSlots;
-  } catch (_err) {
-    declared = null;
-  }
+  // lane.js's one definition of a declaration read: a declaration that exists but does not parse or validate
+  // may carry a limit, so it counts as one (limitSet) while leaving the slot count to the other sources.
+  const read = readDeclaredSlots(root);
+  const unreadable = read === UNREADABLE;
+  const declared = unreadable ? null : read;
   let flag = null;
   const entry = readPolicyEntry({ root, env });
   if (entry && Number.isInteger(entry.value) && entry.value >= 1) flag = entry.value;
-  return { ...resolveSuiteSlots({ declared, flag }), limitSet: repositorySetLimit({ declaredSlots: declared, policyEntry: entry }) };
+  return { ...resolveSuiteSlots({ declared, flag }), limitSet: unreadable || repositorySetLimit({ declaredSlots: declared, policyEntry: entry }) };
 }
 
 const realDeps = {

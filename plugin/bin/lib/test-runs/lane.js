@@ -349,5 +349,5 @@ function collisionNotice({ repositoryKey, worktree, startMs, endMs, mode, limitS
 module.exports = {
   FIRST_HOLD_NOTICE, collisionText, firstHoldNotice, collisionNotice,
   rowWeight, takeLaneAfterSlot, writeDeclaredRow, writeGateRow,
-  repositorySetLimit, readPolicyEntry, readLimitSet, laneDefaults, queueDeps, laneMode, laneHoldsCall, ownCallName, gateWeight,
+  repositorySetLimit, readPolicyEntry, readLimitSet, readDeclaredSlots, UNREADABLE, laneDefaults, queueDeps, laneMode, laneHoldsCall, ownCallName, gateWeight,
 };

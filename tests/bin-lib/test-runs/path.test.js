@@ -702,7 +702,7 @@ test('AC3.2: no entry by 1,000 fake ms takes the slot, and stderr is byte-identi
       const { run, err } = laneRun(fx, lane.env, { laneDeps, deps: { quickWaitMs: 300 } });
       assert.equal(await run(), 0);
       if (mode === 'holding') assert.equal(t, 1000);
-      outputs.push(err.join('').replace(/\d+ ms|\d+(\.\d+)? s\b/g, 'N'));
+      outputs.push(err.join(''));
     }
     assert.equal(outputs[1], outputs[0]);
     assert.match(outputs[0], /quick lane full, started without a slot/);
@@ -716,24 +716,33 @@ test('AC4.1 AC4.2 AC4.3 AC4.4 AC4.5 AC4.6 AC4.7: off, recording, CI, an unreadab
     ['CI', { mode: 'holding' }, { ci: true, hold: true }],
     ['mode unreadable', { mode: 'holding' }, { laneDeps: { effectiveMode: () => { throw new Error('boom'); } }, hold: true }],
     ['look unreadable', { mode: 'holding' }, { laneDeps: { effectiveMode: () => ({ mode: 'holding' }), findHoldingEntry: () => { throw new Error('boom'); } } }],
-    ['no ancestor entry', { mode: 'holding' }, { holdOther: true, laneDeps: { sleep: () => {} } }],
+    ['no ancestor entry', { mode: 'holding' }, { holdOther: true, clock: true }],
     ['limit set', { mode: 'holding' }, { limit: true, hold: true }],
   ];
+  // Every sub-case runs behind a held quick lane (as AC3.2 does), so the stderr compared holds the unslotted line.
   let baseline = null;
   for (const [label, laneOpts, o] of [['baseline', { mode: 'off' }, { laneDeps: { effectiveMode: () => ({ mode: 'off' }) } }], ...cases]) {
     const fx = makeFixture();
     const lane = laneFixture(laneOpts);
     const other = o.holdOther ? holder() : null;
+    const h = holder();
+    const clock = { t: 0 };
+    const laneDeps = o.clock ? { effectiveMode: () => ({ mode: 'holding' }), now: () => clock.t, sleep: (ms) => { clock.t += ms; } } : o.laneDeps;
     try {
+      holdLane(fx, 'quick', h.pid);
       if (o.limit) addLimit(fx);
       if (o.hold) lane.holdCall({ shellPid: process.pid });
       if (other) lane.holdCall({ shellPid: other.pid });
-      const { run, err } = laneRun(fx, lane.env, { laneDeps: o.laneDeps, ci: o.ci });
+      const { run, err } = laneRun(fx, lane.env, { laneDeps, ci: o.ci, deps: { quickWaitMs: 300 } });
       assert.equal(await run(), 0, label);
-      assert.deepEqual(waitEvents(fx), ['queued', 'acquired', 'released'], label);
-      const text = err.join('');
+      if (o.clock) assert.equal(clock.t, 1000, 'the look ran its full second on the fake clock');
+      assert.deepEqual(waitEvents(fx), ['queued', 'unslotted'], label);
+      // Each sub-case has its own fixture and holder, so only the wait line's holder pid, since-time and fixture
+      // folder differ between runs, and a declared limit (the "limit set" case) drops the hint's ", or the verify-suite-slots
+      // policy key" clause; those are masked, everything else compares byte for byte.
+      const text = err.join('').replace(/held by pid \d+/g, 'held by pid P').replace(/since \S+Z/g, 'since T').replace(/ct-test-run-\w+/g, 'ct-test-run-X').replace(', or the verify-suite-slots policy key', '');
       if (baseline === null) baseline = text; else assert.equal(text, baseline, label);
-    } finally { cleanup(fx, ...(other ? [other] : [])); }
+    } finally { cleanup(fx, h, ...(other ? [other] : [])); }
   }
 });
 
@@ -762,34 +771,39 @@ test('AC4.8: off, recording, CI and a set limit call findHoldingEntry 0 times an
   }
 });
 
+// Two worktrees of the fixture repository, each entered through a /bin/sh call the lane holds (an entry whose
+// shellPid is that call), each running a 1.5 s runner. Returns both runs' stderr, markers and exit promises.
+function twoLaneHeldCalls(fx, lane, children) {
+  git(fx.root, ['add', '-A']);
+  git(fx.root, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
+  const wt2 = path.join(fx.dir, 'wt2');
+  git(fx.root, ['worktree', 'add', '-q', wt2]);
+  const call = (cwd, tag) => {
+    const marker = path.join(fx.dir, 'marker-' + tag);
+    const done = path.join(fx.dir, 'done-' + tag);
+    const child = cp.spawn('/bin/sh', ['-c', '"$0" "$1" -- node runner.js tests/a.test.js; :', process.execPath, TEST_RUN], {
+      cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL',
+      env: laneChildEnv(envFor(fx, { ...lane.env, RUNNER_SLEEP_MS: '1500', RUNNER_MARKER: marker, RUNNER_DONE: done })),
+    });
+    lane.holdCall({ shellPid: child.pid });
+    const state = { stderr: '', marker, done };
+    child.stderr.on('data', (c) => { state.stderr += c; });
+    state.closed = new Promise((resolve) => { child.on('close', (code) => resolve(code)); });
+    children.push(child);
+    return state;
+  };
+  return [call(fx.root, 'a'), call(wt2, 'b')];
+}
+const mtime = (f) => fs.statSync(f).mtimeMs;
+
 test('AC14.1: two worktrees, each under its own lane-held call, run side by side with no wait line', POSIX, async () => {
   const fx = makeFixture();
   const lane = laneFixture({ mode: 'holding' });
   const children = [];
   try {
-    git(fx.root, ['add', '-A']);
-    git(fx.root, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
-    const wt2 = path.join(fx.dir, 'wt2');
-    git(fx.root, ['worktree', 'add', '-q', wt2]);
-    const run = (cwd, tag) => {
-      const marker = path.join(fx.dir, 'marker-' + tag);
-      const done = path.join(fx.dir, 'done-' + tag);
-      const child = cp.spawn('/bin/sh', ['-c', '"$0" "$1" -- node runner.js tests/a.test.js; :', process.execPath, TEST_RUN], {
-        cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-        env: laneChildEnv(envFor(fx, { ...lane.env, RUNNER_SLEEP_MS: '1500', RUNNER_MARKER: marker, RUNNER_DONE: done })),
-      });
-      lane.holdCall({ shellPid: child.pid });
-      const state = { stderr: '', marker, done };
-      child.stderr.on('data', (c) => { state.stderr += c; });
-      state.closed = new Promise((resolve) => { child.on('close', (code) => resolve(code)); });
-      children.push(child);
-      return state;
-    };
-    const a = run(fx.root, 'a');
-    const b = run(wt2, 'b');
+    const [a, b] = twoLaneHeldCalls(fx, lane, children);
     assert.deepEqual(await Promise.all([a.closed, b.closed]), [0, 0], a.stderr + b.stderr);
-    const m = (f) => fs.statSync(f).mtimeMs;
-    assert.ok(m(a.marker) < m(b.done) && m(b.marker) < m(a.done), 'the two runs overlapped');
+    assert.ok(mtime(a.marker) < mtime(b.done) && mtime(b.marker) < mtime(a.done), 'the two runs overlapped');
     assert.doesNotMatch(a.stderr + b.stderr, WAIT_LINE);
   } finally { cleanup(fx, ...children); }
 });
@@ -800,30 +814,9 @@ test('AC14.2: the same two calls with concurrency.suiteSlots: 1 run one after th
   const children = [];
   try {
     addLimit(fx);
-    git(fx.root, ['add', '-A']);
-    git(fx.root, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
-    const wt2 = path.join(fx.dir, 'wt2');
-    git(fx.root, ['worktree', 'add', '-q', wt2]);
-    const run = (cwd, tag) => {
-      const marker = path.join(fx.dir, 'marker-' + tag);
-      const done = path.join(fx.dir, 'done-' + tag);
-      const child = cp.spawn('/bin/sh', ['-c', '"$0" "$1" -- node runner.js tests/a.test.js; :', process.execPath, TEST_RUN], {
-        cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL',
-        env: laneChildEnv(envFor(fx, { ...lane.env, RUNNER_SLEEP_MS: '1500', RUNNER_MARKER: marker, RUNNER_DONE: done })),
-      });
-      lane.holdCall({ shellPid: child.pid });
-      const state = { stderr: '', marker, done };
-      child.stderr.on('data', (c) => { state.stderr += c; });
-      state.closed = new Promise((resolve) => { child.on('close', (code) => resolve(code)); });
-      children.push(child);
-      return state;
-    };
-    const a = run(fx.root, 'a');
-    const b = run(wt2, 'b');
+    const [a, b] = twoLaneHeldCalls(fx, lane, children);
     assert.deepEqual(await Promise.all([a.closed, b.closed]), [0, 0], a.stderr + b.stderr);
-    const m = (f) => fs.statSync(f).mtimeMs;
-    const serial = m(a.marker) >= m(b.done) || m(b.marker) >= m(a.done);
-    assert.ok(serial, 'the intervals do not overlap');
+    assert.ok(mtime(a.marker) >= mtime(b.done) || mtime(b.marker) >= mtime(a.done), 'the intervals do not overlap');
     assert.equal([a.stderr, b.stderr].filter((s) => WAIT_LINE.test(s)).length, 1);
   } finally { cleanup(fx, ...children); }
 });
@@ -840,5 +833,19 @@ test('AC16.1: a child with HELD=1 inherited from a lane-held parent takes no slo
     assert.equal(fs.existsSync(fx.slots), false);
     assert.deepEqual(fs.readdirSync(path.join(lane.tmp, 'entries')), before);
     assert.equal(readLaneLines(lane.home, LANE_DAYS).some((l) => l.event === 'run'), false);
+  } finally { cleanup(fx); }
+});
+
+test('resolveSlots counts an unreadable declaration as a limit, one definition with the lane module', () => {
+  const fx = makeFixture();
+  try {
+    const slotsOf = () => realDeps.resolveSlots({ root: fx.root });
+    assert.equal(slotsOf().limitSet, false, 'a readable declaration without suiteSlots sets no limit');
+    fs.writeFileSync(path.join(fx.root, '.claude-tweaks', 'verify-scope.json'), '{ not json');
+    const r = slotsOf();
+    assert.equal(r.limitSet, true);
+    assert.equal(r.slots, 1, 'the slot count falls back to the other sources');
+    fs.rmSync(path.join(fx.root, '.claude-tweaks', 'verify-scope.json'));
+    assert.equal(slotsOf().limitSet, false, 'no declaration at all is not a limit');
   } finally { cleanup(fx); }
 });
