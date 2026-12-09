@@ -53,6 +53,19 @@ test('AC9.3: verify-suite-slots: 1 in policy.yml with --default-suite-slots 1 ta
   assert.deepStrictEqual(withoutWait(reportAt(r).slot), { lane: 'full', index: 0, slots: 1, source: 'flag' });
 });
 
+test('AC9.3: concurrency.suiteSlots: 1 in verify-scope.json takes the slot under a lane-held call', POSIX, async () => {
+  const r = tmpGitRepo();
+  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
+  const { env } = laneHeld();
+  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
+  assert.strictEqual(run.code, 0, run.stdout + run.stderr);
+  assert.doesNotMatch(run.stderr, /concurrency ignored/);
+  const { slot } = reportAt(r);
+  assert.ok(slot, 'the declared limit takes the slot');
+  assert.deepStrictEqual({ lane: slot.lane, index: slot.index, slots: slot.slots }, { lane: 'full', index: 0, slots: 1 });
+});
+
 test('AC9.1: mode off takes the slot as today', POSIX, async () => {
   const r = tmpGitRepo();
   const { env } = laneHeld('off');

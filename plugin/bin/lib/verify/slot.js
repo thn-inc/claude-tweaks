@@ -111,6 +111,37 @@ function laneHeldHold(env, cpuCount) {
   };
 }
 
+// One listener per signal in SIGNALS: run beforeRelease(sig), then, when no later listener is left, release and exit
+// with 128 + the signal's number. Returns the function that removes the listeners. holdSlot installs it for a held
+// slot; verify.js installs it itself for a lane-held hold (#6860), which registers nothing here.
+function installSignalTeardown({ proc = process, beforeRelease = () => {}, release, log = (l) => process.stderr.write(`${l}\n`) }) {
+  const handlers = [];
+  for (const sig of SIGNALS) {
+    const handler = () => {
+      const last = proc.listenerCount(sig) === 1;
+      try {
+        beforeRelease(sig);
+      } catch (err) {
+        // A throw would stop the listener chain, and adjudicate()'s later handler would never
+        // remove its scratch worktree: name it and carry on (#5150).
+        log(`verify.js: stopping the running checks on ${sig} failed — ${String((err && err.message) || err)}`);
+      }
+      // #5150: a later listener (adjudicate()'s) still has to remove this slot's scratch
+      // worktree, so the slot stays held until that listener exits — the 'exit' hook releases
+      // it — and a waiter on this slot never starts on the path while it is torn down.
+      if (last) {
+        release();
+        proc.exit(128 + os.constants.signals[sig]);
+      }
+    };
+    handlers.push([sig, handler]);
+    proc.on(sig, handler);
+  }
+  return () => {
+    for (const [sig, handler] of handlers) proc.removeListener(sig, handler);
+  };
+}
+
 function holdSlot({
   lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
   cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,
@@ -144,7 +175,7 @@ function holdSlot({
   env.CT_TEST_SUITE_SLOT_HELD = '1';
   if (env.CT_TEST_WORKERS === undefined) env.CT_TEST_WORKERS = String(workerCap(cpuCount, slots));
   let released = false;
-  const handlers = [];
+  let removeTeardown = () => {};
   const release = () => {
     if (released) return;
     released = true;
@@ -154,30 +185,10 @@ function holdSlot({
       else env[key] = value;
     }
     proc.removeListener('exit', release);
-    for (const [sig, handler] of handlers) proc.removeListener(sig, handler);
+    removeTeardown();
   };
   proc.on('exit', release);
-  for (const sig of SIGNALS) {
-    const handler = () => {
-      const last = proc.listenerCount(sig) === 1;
-      try {
-        beforeRelease(sig);
-      } catch (err) {
-        // A throw would stop the listener chain, and adjudicate()'s later handler would never
-        // remove its scratch worktree: name it and carry on (#5150).
-        log(`verify.js: stopping the running checks on ${sig} failed — ${String((err && err.message) || err)}`);
-      }
-      // #5150: a later listener (adjudicate()'s) still has to remove this slot's scratch
-      // worktree, so the slot stays held until that listener exits — the 'exit' hook releases
-      // it — and a waiter on this slot never starts on the path while it is torn down.
-      if (last) {
-        release();
-        proc.exit(128 + os.constants.signals[sig]);
-      }
-    };
-    handlers.push([sig, handler]);
-    proc.on(sig, handler);
-  }
+  removeTeardown = installSignalTeardown({ proc, beforeRelease, release, log });
   // `base` is the lock dir the slot was taken under: with `index` it keys the scratch worktree path
   // a --baseline adjudication reuses (#5150).
   return {
@@ -186,5 +197,5 @@ function holdSlot({
 }
 
 module.exports = {
-  resolveSuiteSlots, chooseLane, workerCap, holdSlot, SlotUnavailableError,
+  resolveSuiteSlots, chooseLane, workerCap, holdSlot, installSignalTeardown, SlotUnavailableError,
 };

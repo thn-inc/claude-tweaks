@@ -26,7 +26,7 @@ const { spawn, execFileSync } = require('child_process');
 const { parseArgs, UsageError, USAGE, EXIT_NO_VERDICT } = require('./lib/verify/args');
 const { runChecks, runOne, stopTrees } = require('./lib/verify/run');
 const {
-  resolveSuiteSlots, chooseLane, holdSlot, workerCap, SlotUnavailableError,
+  resolveSuiteSlots, chooseLane, holdSlot, installSignalTeardown, workerCap, SlotUnavailableError,
 } = require('./lib/verify/slot');
 const { isQuickFileCount } = require('./lib/suite-slot');
 const {
@@ -1071,31 +1071,16 @@ async function main() {
     return hold && hold.laneHeld ? withInterruptCleanup(hold) : hold;
   };
   const trackedRunOne = (args) => runOne({ ...args, track });
-  // A lane-held hold registers no signal handler (holdSlot), so the run keeps a slot hold's interrupt cleanup
+  // A lane-held hold registers no signal handler (holdSlot), so the run installs a slot hold's interrupt teardown
   // itself: its spawns stay tracked, and a signal stops the tracked checks and their counter folders, then exits
   // with 128 + n unless a later listener (adjudicate()'s, which removes its scratch worktree) is left to exit.
   function withInterruptCleanup(hold) {
-    const handlers = [];
+    let removeTeardown = () => {};
     const release = () => {
-      for (const [sig, handler] of handlers) process.removeListener(sig, handler);
+      removeTeardown();
       hold.release();
     };
-    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-      const handler = () => {
-        const last = process.listenerCount(sig) === 1;
-        try {
-          killAndClean(sig);
-        } catch (err) {
-          process.stderr.write(`verify.js: stopping the running checks on ${sig} failed — ${String((err && err.message) || err)}\n`);
-        }
-        if (last) {
-          release();
-          process.exit(128 + os.constants.signals[sig]);
-        }
-      };
-      handlers.push([sig, handler]);
-      process.on(sig, handler);
-    }
+    removeTeardown = installSignalTeardown({ beforeRelease: killAndClean, release });
     return { ...hold, release };
   }
 
