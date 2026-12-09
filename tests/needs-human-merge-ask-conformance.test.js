@@ -3,6 +3,7 @@
 // the ask had been left to prose). Reads live prose: these files are the declared contract ([IL-80] carve-out).
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const path = require('path');
 const { readText } = require('./helpers/read-skill');
 const { missingFactsOf, assertEachPatternGoesRed } = require('./helpers/conformance-asserts');
@@ -87,11 +88,13 @@ test('AC2.1: every site that owes or renders the merge decision cites the ask fi
   }
 });
 
-const fs = require('fs');
 const HEADER_LINE = /`header`: `"Merge"`/;
 const filesHoldingHeader = (entries) => entries.filter(([, text]) => HEADER_LINE.test(text)).map(([rel]) => rel);
-const walkMd = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-  e.isDirectory() ? walkMd(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []);
+const walkMd = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+  const full = path.join(dir, e.name);
+  if (e.isDirectory()) return walkMd(full);
+  return e.name.endsWith('.md') ? [full] : [];
+});
 
 test('AC2.1: the question is stated once', () => {
   const entries = walkMd(path.join(ROOT, 'plugin', 'skills')).map((f) => [
