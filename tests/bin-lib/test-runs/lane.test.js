@@ -570,3 +570,26 @@ test('a run asked at 23:58 UTC the day before is named by a check spanning 00:02
   w.line({ askedAt: new Date(ask).toISOString(), wallMs: 10 * 60000 });
   assert.match(w.ask({ startMs: chk, endMs: chk + 60000 }), /\(flow-record-907, /);
 });
+
+test('AC17.1: two verify.js runs in two worktrees started at once print the first-hold notice once between them', { skip: process.platform === 'win32' }, async () => {
+  const { execFileSync, execFile } = require('node:child_process');
+  const { slotEnv } = require('../../helpers/suite-slot-env');
+  const repo = repoDir();
+  execFileSync('git', ['-C', repo, 'commit', '-q', '--allow-empty', '-m', 'init'], { stdio: 'ignore' });
+  const wt = path.join(scratchDir('ct-lane-wt-', { realpath: true }), 'second');
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'second', wt], { stdio: 'ignore' });
+  const fx = laneFixture({ mode: 'holding' });
+  const dir = scratchDir('ct-lane-slot-', { realpath: true });
+  const env = laneChildEnv(slotEnv(dir, fx.env));
+  const cli = path.resolve(__dirname, '../../../plugin/bin/verify.js');
+  const runIn = (cwd) => new Promise((resolve) => {
+    execFile(process.execPath, [cli, '--cmd', 'tests=node -e 0'], { cwd, env, timeout: 60000, killSignal: 'SIGKILL' },
+      (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+  });
+  const runs = await Promise.all([runIn(repo), runIn(wt)]);
+  for (const r of runs) assert.equal(r.code, 0, r.stdout + r.stderr);
+  const lines = runs.flatMap((r) => r.stdout.split('\n')).filter((l) => l === FIRST_TEXT);
+  assert.equal(lines.length, 1);
+  const saved = JSON.parse(fs.readFileSync(noticesFile(fx.home), 'utf8'));
+  assert.deepEqual(Object.keys(saved.firstHold), [repositoryOf(repo).key]);
+});

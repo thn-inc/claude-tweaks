@@ -63,7 +63,11 @@ const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guar
 const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/test-cost/log');
 const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
-const { laneMode, laneHoldsCall, repositorySetLimit, readPolicyEntry } = require('./lib/test-runs/lane');
+const {
+  laneMode, laneHoldsCall, repositorySetLimit, readPolicyEntry, ownCallName, takeLaneAfterSlot, rowWeight, writeGateRow,
+  firstHoldNotice, collisionNotice,
+} = require('./lib/test-runs/lane');
+const { repositoryOf } = require('./lib/lane/paths');
 const { splitWords } = require('./lib/test-runs/declared');
 const { resolvePluginVersion } = require('./lib/plugin-version');
 const { coreCount } = require('./lib/core-count');
@@ -1048,6 +1052,14 @@ async function main() {
     return laneAnswer;
   };
   const slotHeld = (h) => (h && !h.laneHeld ? h : null);
+  // The lane's name for this gate call comes from where it was typed (process.cwd()); every lane read and write
+  // below uses the checks' repository (runCwd), so the gate row, the lane entry and both notices share one key.
+  const gateName = laneRunMode === 'off' ? null
+    : ownCallName({ cwd: process.cwd(), words: ['node', process.argv[1], ...process.argv.slice(2)] });
+  let laneRepo = null;
+  if (laneRunMode !== 'off') {
+    try { laneRepo = repositoryOf(runCwd); } catch { /* the lane fails open: no key, no notice */ }
+  }
   const track = new Set();
   const killTracked = (signal) => stopTrees(track, signal);
   // the checks' counter run folders go with them: collect never runs once the signal handler exits
@@ -1274,6 +1286,9 @@ async function main() {
   const isListed = (c) => subsetLaneNames.has(c.name) && !cmdNames.has(c.name);
   const isImpact = (c) => Boolean(impactSubset) && c.command === impactSubset.command;
   let checksHold = null;
+  let checksLane = null;
+  let checksLaneStartMs = 0;
+  const checkSpans = new Map();
   let gateFields = null;
   let ranChecks = [];
   if (!(sel && sel.mode === 'none') && (localCmds.length || !ciResults.length)) {
@@ -1283,6 +1298,14 @@ async function main() {
       && localCmds.every((c) => isListed(c) || (isImpact(c) && isQuickFileCount(impactSubset.files.length)));
     const files = localCmds.length === 1 && isImpact(localCmds[0]) ? impactSubset.files.length : null;
     checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
+    // #6860: in a repository that set a limit, the checks' hold (only it: a retry's and adjudication's holds keep
+    // their slot alone) takes the lane after its slot — one kind "self" entry and one run line per gate call.
+    if (slotHeld(checksHold) && limitSet && laneRunMode !== 'off') {
+      checksLane = takeLaneAfterSlot({
+        cwd: runCwd, name: gateName, weight: rowWeight({ cwd: runCwd, name: gateName, env: process.env }) ?? workerCap(coreCount(), slots), mode: laneRunMode, env: process.env,
+      });
+      checksLaneStartMs = Date.now();
+    }
     // #6629: a nested gate (HELD=1 inherited) leaves its checks untouched.
     const routed = nestedRun || !localCmds.length
       ? { cmds: localCmds, fields: null, files: [], root: null }
@@ -1296,9 +1319,15 @@ async function main() {
         // #3511: any --baseline run needs every suite's evidence — a fail-fast
         // skip makes the adjudicator refuse (baseline.js), so suites keep running.
         cmds: routed.cmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: { files: countedFiles, root: countedRoot },
-        track: checksHold ? track : null,
+        track: checksHold ? track : null, onSpan: (s) => checkSpans.set(s.name, s),
       });
     } finally {
+      if (checksLane) {
+        checksLane.release({
+          wallMs: Date.now() - checksLaneStartMs,
+          cpuMs: ranChecks.reduce((n, c) => n + (c.cost && !c.cost.unavailable ? c.cost.cpuUserMs + c.cost.cpuSystemMs : 0), 0),
+        });
+      }
       if (checksHold) checksHold.release();
     }
   }
@@ -1955,6 +1984,27 @@ async function main() {
   }
   if (preExistingUnused) {
     lines.push('', `Pre-existing: none of the ${preExistingUnused.declared.length} declared preExisting entries was needed in this run: ${preExistingUnused.declared.join(', ')}`);
+  }
+  // #6860: the gate's weights-table row and the lane's two notices. A nested gate writes no row and prints none.
+  if (!nestedRun) {
+    const spans = [...checkSpans.values()];
+    if (spans.length) {
+      writeGateRow({
+        cwd: runCwd, name: gateName, checks: ranChecks, wallMs: Math.max(...spans.map((s) => s.endMs)) - Math.min(...spans.map((s) => s.startMs)),
+        exitCode: effectivePass ? 0 : 1, takesLaneItself: limitSet, mode: laneRunMode, env: process.env,
+      });
+    }
+    const repositoryKey = laneRepo ? laneRepo.key : null;
+    const notices = [firstHoldNotice({ repositoryKey, mode: laneRunMode, limitSet, env: process.env })];
+    const failedSuite = ranChecks.find((c) => (c.name === 'tests' || (decl && decl.suites.includes(c.name)))
+      && checkSpans.has(c.name) && c.exitCode !== 0);
+    if (failedSuite) {
+      const span = checkSpans.get(failedSuite.name);
+      notices.push(collisionNotice({
+        repositoryKey, worktree: laneRepo ? laneRepo.worktree : null, startMs: span.startMs, endMs: span.endMs, mode: laneRunMode, limitSet, env: process.env,
+      }));
+    }
+    for (const text of notices) if (text) lines.push('', text);
   }
   lines.push('', `report: ${jsonPath}`);
   process.stdout.write(`${lines.join('\n')}\n`);
