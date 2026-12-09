@@ -19,7 +19,7 @@ const SPEC_DIR = 'watcher-specs';
 const SPEC_NAME = /^\d+-\d+-[0-9a-f]+\.json$/;
 const SPEC_KEEP_MS = 60 * 60 * 1000;
 
-// Task 4's deps, built from the real process, os and modules.
+// The watch deps, built from the real process, os and modules.
 function watchDeps() {
   return {
     now: () => Date.now(),

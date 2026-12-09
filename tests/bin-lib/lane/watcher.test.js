@@ -6,7 +6,7 @@ const {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim, TAKEOVER_LOCK_STALE_MS,
-  totalsPids, callFigure, commandCpu, idleCores, watch, releaseLock,
+  totalsPids, callFigure, commandCpu, idleCores, watch, releaseLock, laneFigures, createOutsideLoad,
 } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -1062,7 +1062,7 @@ test('a look-through child\'s children join the shell\'s own children in one pid
 // ---- Task 4: the watch loop ----
 const entriesMod = require('../../../plugin/bin/lib/lane/entries');
 const { appendLine, readLines } = require('../../../plugin/bin/lib/lane/log');
-const { entriesDir } = require('../../../plugin/bin/lib/lane/paths');
+const { entriesDir, machine } = require('../../../plugin/bin/lib/lane/paths');
 
 const T0 = Date.parse('2026-12-09T10:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -1412,8 +1412,6 @@ test('a recordMeasurement throw skips only that command', async () => {
 });
 
 // ---- Task 5: the outside-load line ----
-const { laneFigures, createOutsideLoad } = require('../../../plugin/bin/lib/lane/watcher');
-
 const MIN_MS = 60000;
 const olWorld = () => ({ home: scratchDir('ct-ol-home-'), tmp: scratchDir('ct-ol-tmp-') });
 const olWatcher = ({ home, tmp }, cores = 8) => createOutsideLoad({ home, tmp, hostname: 'mac.local', cores, appendLine, fsImpl: fs });
@@ -1430,7 +1428,7 @@ test('AC10.1: three watchers over one minute write one outside-load line', () =>
   const lines = olLines(world.home);
   assert.strictEqual(lines.length, 1);
   assert.strictEqual(lines[0].at, iso(T0));
-  assert.strictEqual(lines[0].machine, require('../../../plugin/bin/lib/lane/paths').machine({ hostname: 'mac.local', cores: 8 }).name);
+  assert.strictEqual(lines[0].machine, machine({ hostname: 'mac.local', cores: 8 }).name);
   assert.deepStrictEqual(fs.readdirSync(path.join(world.tmp, 'outside-load')), ['2026-12-09T10-00.marker']);
 });
 
@@ -1461,7 +1459,7 @@ test('busy cores come from the readings\' core count, not the cores the watcher 
   w.observe({ now: T0 + MIN_MS, cpus: laterCpus(4, 1), figures: new Map(), laneWeight: 1 });
   const lines = olLines(world.home);
   assert.strictEqual(lines[0].coresBusyOutside, 3);
-  assert.strictEqual(lines[0].machine, require('../../../plugin/bin/lib/lane/paths').machine({ hostname: 'mac.local', cores: 8 }).name);
+  assert.strictEqual(lines[0].machine, machine({ hostname: 'mac.local', cores: 8 }).name);
 });
 
 test('AC10.3: a watcher whose first sample came after the 2 s slack does not compete', () => {
