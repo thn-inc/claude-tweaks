@@ -1660,7 +1660,9 @@ function formatPickLine({ pick, held }) {
     return s > 0 && s % 60 === 0 ? `${s / 60} min` : `${s} s`;
   };
   const first = pick && pick[0];
-  const head = !pick ? 'pick: none' : first && first.number !== undefined && first.number !== null ? `pick: #${first.number}` : 'pick: ?';
+  let head = 'pick: ?';
+  if (!pick) head = 'pick: none';
+  else if (first && first.number !== undefined && first.number !== null) head = `pick: #${first.number}`;
   const tail = held.cleared
     ? `(waited ${dur(held.waitedMs)} for the machine lane to clear)`
     : `(the machine lane stayed congested for ${dur(held.boundMs)}; claimed anyway)`;

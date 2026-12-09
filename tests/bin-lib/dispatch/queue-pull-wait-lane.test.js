@@ -15,6 +15,7 @@ const { appendLine } = require('../../../plugin/bin/lib/lane/log');
 const { writeMode } = require('../../../plugin/bin/lib/lane/mode');
 const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
 const { laneCapacity } = require('../../../plugin/bin/lib/lane/queue');
+const { appendClaimHeld } = require('../../../plugin/bin/lib/lane/state');
 
 const PICK = [{ number: 6801, facets: { priority: null }, createdAt: '2026-01-01T00:00:00Z' }];
 const LANE_DEPS = { marker: 'lane' };
@@ -86,7 +87,6 @@ test('AC3.1 AC3.2 AC13.1: hold until 96 s — 97 reads, one per second, cleared 
 test('AC3.3: the claim-held call appends one lane log line', () => {
   const home = scratchDir('qp-wait-lane-');
   const laneDeps = { env: { CT_LANE_HOME: home }, hostname: 'mac.local', now: () => Date.parse('2026-12-20T10:00:00Z') };
-  const { appendClaimHeld } = require('../../../plugin/bin/lib/lane/state');
   const h = harness({
     readState: holdUntil(96000),
     appendClaimHeld: (arg) => appendClaimHeld({ ...arg, deps: laneDeps }),
