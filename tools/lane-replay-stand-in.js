@@ -143,7 +143,8 @@ async function standIn(spec, deps = {}) {
   return 0;
 }
 
-function run(argv) {
+function run(argv, deps = {}) {
+  const err = deps.stderr || ((s) => process.stderr.write(s));
   const [flag, value] = argv;
   if (flag === '--worker' && Number.isFinite(Number(value)) && argv.length === 2) {
     burn(Number(value));
@@ -153,13 +154,13 @@ function run(argv) {
     let spec;
     try {
       spec = JSON.parse(fs.readFileSync(value, 'utf8'));
-    } catch (err) {
-      process.stderr.write('lane-replay-stand-in: cannot read the spec: ' + err.message + '\n');
+    } catch (e) {
+      err('lane-replay-stand-in: cannot read the spec: ' + e.message + '\n');
       return Promise.resolve(1);
     }
-    return standIn(spec);
+    return standIn(spec, deps);
   }
-  process.stderr.write('usage: node tools/lane-replay-stand-in.js --controller <spec file> | --worker <shareMs>\n');
+  err('usage: node tools/lane-replay-stand-in.js --controller <spec file> | --worker <shareMs>\n');
   return Promise.resolve(2);
 }
 

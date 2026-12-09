@@ -260,7 +260,6 @@ const { entriesDir } = require('../plugin/bin/lib/lane/paths');
 
 const STAND_IN = path.join(__dirname, '..', 'tools', 'lane-replay-stand-in.js');
 const listing = (dir) => { try { return fs.readdirSync(dir).sort(); } catch { return null; } };
-const usedPids = [];
 function filesUnder(dir) {
   let names;
   try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
@@ -332,7 +331,9 @@ function runController(specFile, env) {
   });
 }
 
-test('AC5.9 AC5.13: two matched full-lane stand-ins at width 1 run one after the other', async () => {
+test('AC5.9 AC5.13 AC5.16: two matched full-lane stand-ins at width 1 run one after the other and leave the machine slot directory alone', async () => {
+  const machineBase = defaultSlotBase(process.env, os.tmpdir());
+  const listedBefore = listing(machineBase);
   const scratch = scratchDir('ct-lr-si-');
   const dir = slotLane(path.join(scratch, 'slots'), 'full').dir;
   const spec = { weight: 1, cpuMs: 2000, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
@@ -345,7 +346,14 @@ test('AC5.9 AC5.13: two matched full-lane stand-ins at width 1 run one after the
   assert.equal(a.code, 0);
   assert.equal(b.code, 0);
   assert.ok(a.lines[1].ended - a.lines[0].started > 1000, 'the first was still running when the second arrived');
-  usedPids.push(a.pid, b.pid);
+  const usedPids = [a.pid, b.pid];
+  const listedNew = (listing(machineBase) || []).filter((n) => !(listedBefore || []).includes(n));
+  assert.deepEqual(listedNew, [], 'no new entry in the machine default slot directory');
+  for (const file of filesUnder(machineBase)) {
+    let text = '';
+    try { text = file + '\n' + fs.readFileSync(file, 'utf8'); } catch { continue; }
+    for (const pid of usedPids) assert.ok(!new RegExp('"pid"\\s*:\\s*' + pid + '\\b|-' + pid + '\\b').test(text), file + ' names pid ' + pid);
+  }
   assert.ok(b.lines[0].started >= a.lines[1].ended, 'the second started at or after the first ended');
 });
 
@@ -362,15 +370,6 @@ test('AC5.14 AC19.2: a quick-lane stand-in whose slot stays held starts 20 s aft
   assert.ok(fs.existsSync(held), 'the holder keeps its slot');
 });
 
-test('AC5.16: no controller left a lock or ticket in the machine default slot directory', () => {
-  assert.ok(usedPids.length > 0, 'the controllers ran first');
-  for (const file of filesUnder(defaultSlotBase(process.env, os.tmpdir()))) {
-    let text = '';
-    try { text = file + '\n' + fs.readFileSync(file, 'utf8'); } catch { continue; }
-    for (const pid of usedPids) assert.ok(!new RegExp('"pid"\\s*:\\s*' + pid + '\\b|-' + pid + '\\b').test(text), file + ' names pid ' + pid);
-  }
-});
-
 test('a worker that cannot start prints failed, no ended line, and exits 1', async () => {
   const spawn = () => { const c = new EventEmitter(); c.kill = () => {}; setImmediate(() => c.emit('error', new Error('spawn ENOENT'))); return c; };
   const { lines, deps } = capture({ spawn });
@@ -381,16 +380,19 @@ test('a worker that cannot start prints failed, no ended line, and exits 1', asy
   assert.deepEqual(lines[1], { failed: 'spawn ENOENT' });
 });
 
-test('an unreadable spec file exits 1 and a usage error exits 2', async () => {
+test('an unreadable or unparseable spec file exits 1 and a usage error exits 2', async () => {
   const { run: runStandIn } = require('../tools/lane-replay-stand-in');
-  const realErr = process.stderr.write;
-  process.stderr.write = () => true;
-  try {
-    assert.equal(await runStandIn(['--controller', path.join(scratchDir('ct-lr-si-'), 'missing.json')]), 1);
-    assert.equal(await runStandIn(['--bogus']), 2);
-  } finally {
-    process.stderr.write = realErr;
-  }
+  const scratch = scratchDir('ct-lr-si-');
+  const bad = path.join(scratch, 'bad.json');
+  fs.writeFileSync(bad, '{not json');
+  const errs = [];
+  const deps = { stderr: (m) => errs.push(m) };
+  assert.equal(await runStandIn(['--controller', path.join(scratch, 'missing.json')], deps), 1);
+  assert.equal(await runStandIn(['--controller', bad], deps), 1);
+  assert.equal(await runStandIn(['--bogus'], deps), 2);
+  assert.equal(errs.length, 3);
+  assert.match(errs[0], /cannot read the spec/);
+  assert.match(errs[2], /^usage:/);
 });
 
 test('AC6.4: an unavailable lane prints the reason and exits 1', async () => {
