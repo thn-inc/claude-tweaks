@@ -9,6 +9,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 
 const CLI = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane-watcher.js');
 const SPEC = { v: 1, callId: 'c1', commands: [] };
+const MARKER = 'CALLTEXT-MARKER-9f3a';
 
 function specFile(text) {
   const dir = scratchDir('lane-watcher-entry-');
@@ -71,7 +72,7 @@ test('AC11.5: a watcher that throws after the delete is not retried and run stil
 function fakeSpawn(record, pid = 4242) {
   return (execPath, args, opts) => {
     record.push({ execPath, args, opts });
-    return { pid, on: () => { record.unrefOn = (record.unrefOn || 0) + 1; }, unref: () => { record.unref = (record.unref || 0) + 1; } };
+    return { pid, on: (event) => { (record.events = record.events || []).push(event); }, unref: () => { record.unref = (record.unref || 0) + 1; } };
   };
 }
 
@@ -92,6 +93,21 @@ test('AC12.1, AC12.3: startWatcher writes the spec and spawns the detached watch
   assert.deepEqual(JSON.parse(fs.readFileSync(specPath, 'utf8')), SPEC);
   assert.deepEqual(opts, { detached: true, stdio: 'ignore', windowsHide: true, env });
   assert.equal(record.unref, 1);
+  assert.deepEqual(record.events, ['error']);
+});
+
+test('startWatcher keeps the call text off the spawn argv', () => {
+  const { startWatcher } = require(CLI);
+  const tmp = scratchDir('lane-watcher-argv-');
+  const record = [];
+  const spec = { ...SPEC, callText: `npm test # ${MARKER}` };
+  assert.equal(startWatcher(spec, { env: { CT_LANE_TMP: tmp }, spawn: fakeSpawn(record) }).started, true);
+  const { args } = record[0];
+  assert.equal(args.length, 2);
+  assert.equal(args[0], path.join(path.dirname(CLI), 'lane-watcher.js'));
+  assert.equal(args[1], record[0].args[1]);
+  assert.ok(!JSON.stringify(record[0]).includes(MARKER));
+  assert.ok(fs.readFileSync(args[1], 'utf8').includes(MARKER));
 });
 
 test('startWatcher merges partial deps over startDeps', () => {
