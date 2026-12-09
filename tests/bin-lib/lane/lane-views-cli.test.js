@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { chmodDenialSkip } = require('../../helpers/root');
 const { runCliSync } = require('../../helpers/run-cli');
 const { ensureEntriesDir, tableFile, repositoryOf } = require('../../../plugin/bin/lib/lane/paths');
 const { writeEntry } = require('../../../plugin/bin/lib/lane/entries');
@@ -85,7 +86,6 @@ function initRepoWithLinkedWorktree(scratchPrefix, mainName, linkedName) {
   git(main, 'worktree', 'add', '-q', linked);
   return { main, linked };
 }
-const canChmod = process.platform !== 'win32' && !(process.getuid && process.getuid() === 0);
 function busy(p) {
   setHolding(p);
   running(p, 4, { shellPid: 800 });
@@ -140,7 +140,7 @@ test('AC4.1 AC4.2 AC15.1 AC15.2: off', () => {
   assert.strictEqual(fs.existsSync(p.home), false);
 });
 
-test('AC4.2b: off prints its line without reading the lane folders', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+test('AC4.2b: off prints its line without reading the lane folders', chmodDenialSkip('chmod 000 is not enforced here'), () => {
   const p = setup();
   const entries = ensureEntriesDir(p.tmp);
   fs.chmodSync(entries, 0);
@@ -151,7 +151,7 @@ test('AC4.2b: off prints its line without reading the lane folders', { skip: !ca
   }
 });
 
-test('AC5.1 AC5.2: unavailable', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+test('AC5.1 AC5.2: unavailable', chmodDenialSkip('chmod 000 is not enforced here'), () => {
   const p = setup();
   setHolding(p);
   const entries = ensureEntriesDir(p.tmp);
@@ -267,7 +267,7 @@ test('AC8.4 AC8.5: malformed weights calls', () => {
   }
 });
 
-test('AC16.2: weights with an unreadable lane', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+test('AC16.2: weights with an unreadable lane', chmodDenialSkip('chmod 000 is not enforced here'), () => {
   const p = setup();
   setHolding(p);
   const entries = ensureEntriesDir(p.tmp);
