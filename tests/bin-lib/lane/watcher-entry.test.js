@@ -118,6 +118,31 @@ test('startWatcher merges partial deps over startDeps', () => {
   assert.equal(fs.existsSync(record[0].args[1]), true);
 });
 
+test('startWatcher prunes spec files older than an hour before writing its own', () => {
+  const { startWatcher } = require(CLI);
+  const tmp = scratchDir('lane-watcher-prune-');
+  const dir = path.join(tmp, 'watcher-specs');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const old = path.join(dir, '1000-1-aaaaaaaa.json');
+  const fresh = path.join(dir, '2000-2-bbbbbbbb.json');
+  const other = path.join(dir, 'notes.txt');
+  for (const f of [old, fresh, other]) fs.writeFileSync(f, '{}');
+  const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000);
+  fs.utimesSync(old, hoursAgo(2), hoursAgo(2));
+  fs.utimesSync(fresh, hoursAgo(0.5), hoursAgo(0.5));
+  fs.utimesSync(other, hoursAgo(2), hoursAgo(2));
+  const record = [];
+  assert.equal(startWatcher(SPEC, { env: { CT_LANE_TMP: tmp }, spawn: fakeSpawn(record) }).started, true);
+  assert.equal(fs.existsSync(old), false, 'the old spec file is pruned');
+  assert.equal(fs.existsSync(fresh), true, 'a spec file under an hour old is kept');
+  assert.equal(fs.existsSync(other), true, 'a file not shaped like a spec file is left alone');
+  assert.equal(fs.existsSync(record[0].args[1]), true, 'its own spec is written');
+  const unlink = () => { throw new Error('EPERM'); };
+  fs.writeFileSync(old, '{}');
+  fs.utimesSync(old, hoursAgo(2), hoursAgo(2));
+  assert.equal(startWatcher(SPEC, { env: { CT_LANE_TMP: tmp }, unlink, spawn: fakeSpawn([]) }).started, true, 'a failed prune is ignored');
+});
+
 test('AC12.2: a failed write or spawn returns started false and never throws', () => {
   const { startWatcher } = require(CLI);
   const tmp = scratchDir('lane-watcher-fail-');

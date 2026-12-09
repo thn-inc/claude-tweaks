@@ -60,7 +60,7 @@ test('darwin listProcesses: ps call shape and continuation lines', () => {
   const list = listProcesses({ platform: 'darwin', execFileSync: exec, env: { HOME: '/h' } });
   assert.strictEqual(exec.calls.length, 1);
   const c = exec.calls[0];
-  assert.strictEqual(c.file, 'ps');
+  assert.strictEqual(c.file, '/bin/ps', 'by absolute path, so a thin hook PATH still finds it');
   assert.deepStrictEqual(c.args, ['-axww', '-o', 'pid=,ppid=,time=,command=']);
   assert.strictEqual(c.opts.env.LC_ALL, 'C');
   assert.strictEqual(c.opts.env.TZ, 'UTC');
@@ -203,6 +203,16 @@ test('AC1.2: it ignores a matching grandchild, a match under another session pid
   assert.strictEqual(findShell({ ...base, processes: [proc(300, 201, 'make test')] }), null);
   assert.strictEqual(findShell({ ...base, processes: [proc(201, 999, 'make test')] }), null);
   assert.strictEqual(findShell({ ...base, processes: [proc(201, 100, 'make test')], claimed: new Set([201]) }), null);
+});
+
+test('findShell prefers a shell whose eval holds exactly the call text over a longer call holding it', () => {
+  const evalOf = (text) => "/bin/zsh -c source /tmp/snap && eval '" + text + "' < /dev/null && pwd -P >| /tmp/cwd";
+  const ps = [proc(201, 100, evalOf('npm test -- foo')), proc(205, 100, evalOf('npm test')), proc(209, 100, evalOf('npm test'))];
+  assert.strictEqual(findShell({ sessionPid: 100, callText: 'npm test', processes: ps, claimed: new Set() }), 205);
+  assert.strictEqual(findShell({ sessionPid: 100, callText: 'npm test', processes: ps, claimed: new Set([205, 209]) }), 201,
+    'with no anchored match left, the plain substring match is the fallback');
+  assert.strictEqual(findShell({ sessionPid: 100, callText: "echo 'x'", processes: [proc(7, 100, evalOf("echo '\\''x'\\'' && more")), proc(8, 100, evalOf("echo '\\''x'\\''"))], claimed: new Set() }), 8,
+    'an escaped form is anchored too');
 });
 
 test('findShell matches the quote-escaped and \\012 forms', () => {
@@ -832,6 +842,39 @@ test('AC5.7: a builtin gets 0', () => {
   assert.strictEqual(r.callMs, 0);
 });
 
+test('a wrapper word before the program is skipped: env, nice and time match their npm child', () => {
+  const root = path.resolve('/w');
+  const npmChild = [P(10, 1, SHELL), P(11, 10, 'node /usr/local/bin/npm test')];
+  const totals = T({ 10: [0, 0], 11: [9000, 0] });
+  for (const text of ['env X=1 npm test', 'env -i -u HOME X=1 npm test', 'nice -n 10 npm test', 'nice -10 npm test', 'time npm test', 'time -p npm test',
+    'nohup npm test', 'command npm test', 'X=1 Y=2 env Z=3 nice -n 5 npm test']) {
+    const commands = [...commandsOf(text, { cwd: root, worktreeRoot: root }), cmd('echo done')];
+    assert.strictEqual(commands.length, 2, text);
+    const r = samples(commands, [[npmChild, totals]]);
+    assert.deepStrictEqual(r.byCommand, [9000, 0], text);
+    assert.strictEqual(to(r.assigned, 11), 0, text);
+  }
+});
+
+test('a call with one command gives it the call figure, even when its first word is no process', () => {
+  const root = path.resolve('/w');
+  for (const text of ['npm test', 'cd apps && pnpm test $(cat x)', 'FOO=$(date) pnpm vitest run']) {
+    const commands = commandsOf(text, { cwd: root, worktreeRoot: root });
+    assert.strictEqual(commands.length, 1, text);
+    const r = samples(commands, [[[P(10, 1, SHELL), P(11, 10, 'node /usr/local/bin/x.js')], T({ 10: [5, 0], 11: [9000, 0] })]]);
+    assert.strictEqual(r.callMs, 9000, text);
+    assert.deepStrictEqual(r.byCommand, [9000], text);
+  }
+  const unread = commandCpu({ shellPid: 10, commands: [cmd('npm test')], processes: [P(10, 1, SHELL)], totals: null, assigned: new Map() });
+  assert.deepStrictEqual(unread.byCommand, [null], 'an unreadable sample still gives null');
+});
+
+test('a builtin in a two-command call still gets 0', () => {
+  const r = samples([cmd('cd x'), cmd('npm test')], [[[P(10, 1, SHELL), P(11, 10, 'node /usr/local/bin/npm test')], T({ 10: [5, 0], 11: [9000, 0] })]]);
+  assert.deepStrictEqual(r.byCommand, [0, 9000]);
+  assert.strictEqual(r.callMs, 9000);
+});
+
 test('three pnpm children go to their commands in order', () => {
   const commands = [cmd('pnpm lint'), cmd('pnpm build'), cmd('pnpm test')];
   const r = samples(commands, [
@@ -856,34 +899,34 @@ test('AC16.2: a piped tail goes to its own command', () => {
 });
 
 test('AC16.3: a forked subshell is looked through', () => {
-  const r = samples([cmd('pnpm vitest run')], [[
+  const r = samples([cmd('pnpm vitest run'), cmd('make all')], [[
     [P(10, 1, SHELL), P(20, 10, '/bin/zsh -c ( pnpm vitest run )'), P(21, 20, 'node /opt/homebrew/bin/pnpm vitest run')],
     T({ 10: [0, 0], 20: [7, 0], 21: [900, 0] }),
   ]]);
   assert.strictEqual(to(r.assigned, 20), 'look-through');
   assert.strictEqual(to(r.assigned, 21), 0);
-  assert.deepStrictEqual(r.byCommand, [900]);
+  assert.deepStrictEqual(r.byCommand, [900, 0]);
   assert.strictEqual(r.callMs, 907);
 });
 
 test('AC16.4: an unmatched sleep adds to the call only', () => {
-  const r = samples([cmd('pnpm vitest run')], [[
+  const r = samples([cmd('pnpm vitest run'), cmd('make all')], [[
     [P(10, 1, SHELL), P(20, 10, 'sleep 1'), P(21, 10, 'node /opt/homebrew/bin/pnpm vitest run')],
     T({ 10: [0, 0], 20: [50, 0], 21: [900, 0] }),
   ]]);
   assert.strictEqual(to(r.assigned, 20), 'other');
-  assert.deepStrictEqual(r.byCommand, [900]);
+  assert.deepStrictEqual(r.byCommand, [900, 0]);
   assert.strictEqual(r.callMs, 950);
 });
 
 test('a child matching a command that already has one joins the last match', () => {
-  const r = samples([cmd('jest --ci')], [
+  const r = samples([cmd('jest --ci'), cmd('echo y')], [
     [[P(10, 1, SHELL), P(41, 10, 'node /usr/local/bin/jest --ci')], T({ 10: [0, 0], 41: [100, 0] })],
     [[P(10, 1, SHELL), P(42, 10, 'node /usr/local/bin/jest --ci')], T({ 10: [0, 100], 42: [300, 0] })],
     [[P(10, 1, SHELL), P(43, 10, 'node /usr/local/bin/jest --ci')], T({ 10: [0, 400], 43: [200, 0] })],
   ]);
   assert.deepStrictEqual([41, 42, 43].map((p) => to(r.assigned, p)), [0, 0, 0]);
-  assert.deepStrictEqual(r.byCommand, [300]);
+  assert.deepStrictEqual(r.byCommand, [300, 0]);
   // two matching commands, both taken: a third child joins the later one
   const two = samples([cmd('pnpm a'), cmd('pnpm b')], [[
     [P(10, 1, SHELL), P(51, 10, 'pnpm a'), P(52, 10, 'pnpm b'), P(53, 10, 'pnpm a')],
@@ -895,10 +938,10 @@ test('a child matching a command that already has one joins the last match', () 
 
 test('an assignment never changes once made', () => {
   const assigned = new Map([[61, { ppid: 10, to: 'other' }]]);
-  const r = commandCpu({ shellPid: 10, commands: [cmd('make all')],
+  const r = commandCpu({ shellPid: 10, commands: [cmd('make all'), cmd('echo y')],
     processes: [P(10, 1, SHELL), P(61, 10, 'make all')], totals: T({ 10: [0, 0], 61: [80, 0] }), assigned });
   assert.strictEqual(to(assigned, 61), 'other');
-  assert.deepStrictEqual(r.byCommand, [0]);
+  assert.deepStrictEqual(r.byCommand, [0, 0]);
   assert.strictEqual(r.callMs, 80);
 });
 
@@ -962,14 +1005,14 @@ test('a command program is normalized like a process word: ./build.js matches it
 });
 
 test('pid reuse: a reused pid outside the shell\'s tree adds nothing to a command', () => {
-  const r = samples([cmd('make all')], [
+  const r = samples([cmd('make all'), cmd('echo y')], [
     [[P(10, 1, SHELL), P(11, 10, 'make all')], T({ 10: [0, 0], 11: [100, 0] })],
     [[P(10, 1, SHELL), P(11, 1, '/usr/local/bin/docker run x')], T({ 10: [0, 100], 11: [9999, 0] })],
   ]);
-  assert.deepStrictEqual(r.each[1].byCommand, [0]);
-  assert.deepStrictEqual(r.each[1].dockerByCommand, [false]);
+  assert.deepStrictEqual(r.each[1].byCommand, [0, 0]);
+  assert.deepStrictEqual(r.each[1].dockerByCommand, [false, false]);
   assert.strictEqual(r.each[1].callMs, 100);
-  assert.deepStrictEqual(r.byCommand, [100]);
+  assert.deepStrictEqual(r.byCommand, [100, 0]);
 });
 
 test('pid reuse: a reused pid that is a new shell child is a new, unassigned child', () => {
@@ -1333,6 +1376,8 @@ test('an entry lost at updateEntry means no closing line', async () => {
     },
   });
   await w.run();
+  assert.deepStrictEqual(w.listedAt, [0], 'the watcher stops at once: no further listing');
+  assert.deepStrictEqual(w.sleeps, [], 'and no sampling sleep');
   assert.deepStrictEqual(w.entries(), [], 'the lost entry is not written again');
   assert.deepStrictEqual(w.lines(), []);
   assert.deepStrictEqual(w.measurements, []);
@@ -1392,6 +1437,16 @@ test('AC10.2: coresBusyOutside is busy cores minus lane cores, floored at 0', ()
   assert.strictEqual(c[0].coresBusyOutside, 4, 'an entry present only at the second sample adds its whole figure');
   const d = run(new Map(), new Map([['e2', 30000]]));
   assert.strictEqual(d[0].coresBusyOutside, 5.5);
+});
+
+test('busy cores come from the readings\' core count, not the cores the watcher was given', () => {
+  const world = olWorld();
+  const w = olWatcher(world, 8);
+  w.observe({ now: T0, cpus: zeroCpus(4), figures: new Map(), laneWeight: 0 });
+  w.observe({ now: T0 + MIN_MS, cpus: laterCpus(4, 1), figures: new Map(), laneWeight: 1 });
+  const lines = olLines(world.home);
+  assert.strictEqual(lines[0].coresBusyOutside, 3);
+  assert.strictEqual(lines[0].machine, require('../../../plugin/bin/lib/lane/paths').machine({ hostname: 'mac.local', cores: 8 }).name);
 });
 
 test('AC10.3: a watcher whose first sample came after the 2 s slack does not compete', () => {

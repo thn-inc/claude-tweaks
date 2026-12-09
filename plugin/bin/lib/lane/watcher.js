@@ -129,7 +129,7 @@ function clkTck(execFileSync, env = process.env) {
  */
 function listProcesses({ platform = process.platform, execFileSync = cp.execFileSync, fsImpl = nodeFs, env = process.env } = {}) {
   if (platform === 'darwin') {
-    const out = String(execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,time=,command='], {
+    const out = String(execFileSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,time=,command='], {
       encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...env, LC_ALL: 'C', TZ: 'UTC' },
     }));
     const list = [];
@@ -203,17 +203,22 @@ function callTextForms(callText) {
   return Array.from(new Set(all));
 }
 
-// Lowest pid among the session's direct children whose command holds the call text.
+// Lowest pid among the session's direct children whose command holds the call text as the shell
+// form's whole eval argument (eval '<form>' <); only when none does, the lowest whose command holds
+// it anywhere, so a longer concurrent call that contains this one is not claimed first.
 function findShell({ sessionPid, callText, processes, claimed }) {
   const forms = callTextForms(callText).filter((f) => f !== '');
   if (!forms.length) return null;
+  const anchored = forms.map((f) => "eval '" + f + "' <");
   let best = null;
+  let bestAnchored = null;
   for (const p of processes) {
     if (p.ppid !== sessionPid || claimed.has(p.pid)) continue;
     if (!forms.some((f) => p.command.includes(f))) continue;
     if (best === null || p.pid < best) best = p.pid;
+    if (anchored.some((f) => p.command.includes(f)) && (bestAnchored === null || p.pid < bestAnchored)) bestAnchored = p.pid;
   }
-  return best;
+  return bestAnchored !== null ? bestAnchored : best;
 }
 
 function claimPath(claimsDir, shellPid) {
@@ -395,10 +400,34 @@ function callFigure({ shellPid, processes, totals }) {
   return totals.get(shellPid).childrenMs + sumOf(descendantsOf(shellPid, processes), totals);
 }
 
-// A command's program: the base name of its first word, normalized as programsOf normalizes a
-// process word (no trailing .js/.cjs/.mjs, digit runs as <n>).
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+// Wrapper words that run the program after them in their own process or the shell's: each with the
+// options that take a following value.
+const WRAPPERS = new Map([
+  ['env', new Set(['-u', '-C', '-P', '-S'])],
+  ['nice', new Set(['-n'])],
+  ['time', new Set()],
+  ['nohup', new Set()],
+  ['command', new Set()],
+]);
+
+// A command's program: the base name of its first word after any leading NAME=VALUE assignments and
+// wrapper words (env, nice, time, nohup, command, with their options and env's assignments),
+// normalized as programsOf normalizes a process word (no trailing .js/.cjs/.mjs, digit runs as <n>).
 function commandProgram(command) {
-  const first = String((command.words || [])[0] || '');
+  const words = (command.words || []).map(String);
+  let i = 0;
+  for (;;) {
+    while (i < words.length && ASSIGNMENT.test(words[i])) i += 1;
+    const valued = WRAPPERS.get(words[i]);
+    if (!valued) break;
+    i += 1;
+    while (i < words.length && words[i].startsWith('-')) {
+      if (words[i] === '--') { i += 1; break; }
+      i += valued.has(words[i]) ? 2 : 1;
+    }
+  }
+  const first = words[i] || '';
   return first ? programsOf(first)[0] : '';
 }
 
@@ -468,11 +497,10 @@ function commandCpu({ shellPid, commands, processes, totals, assigned }) {
   }
   const dockerByCommand = under.map((procs) => procs.some((p) => programsOf(p.command).includes('docker')));
   if (!totals) return { byCommand: commands.map(() => null), callMs: null, dockerByCommand };
-  return {
-    byCommand: under.map((procs) => sumOf(procs, totals)),
-    callMs: callFigure({ shellPid, processes, totals }),
-    dockerByCommand,
-  };
+  const callMs = callFigure({ shellPid, processes, totals });
+  // A call with one command: that command is the call, whatever process runs it.
+  const byCommand = commands.length === 1 ? [callMs] : under.map((procs) => sumOf(procs, totals));
+  return { byCommand, callMs, dockerByCommand };
 }
 
 // Idle cores between two os.cpus() readings: Σ idle delta / Σ total delta × core count; null when
@@ -545,7 +573,7 @@ function createOutsideLoad({ home, tmp, hostname, cores, appendLine, fsImpl = no
     }
     let rise = 0;
     for (const [id, figure] of figures) rise += figure - (base.figures.get(id) ?? 0);
-    const busy = cores - idle;
+    const busy = cpus.length - idle;
     const coresBusyOutside = Math.round(Math.max(0, busy - rise / elapsed) * 100) / 100;
     appendLine(home, {
       event: 'outside-load', at: new Date(startMs).toISOString(), machine: machine({ hostname, cores }).name,
@@ -741,6 +769,9 @@ async function watch({ spec, deps }) {
         entryPath = null;
       }
     }
+    // An entry lost here means no line and no measurement on any path: stop now (the finally
+    // releases the claim) rather than sample a shell whose figures nothing will write.
+    if (lost) return;
 
     // Follow: one sample at first sight, then every POLL_MS (from the start of one sample to the
     // start of the next) until the shell is gone.
@@ -788,7 +819,6 @@ async function watch({ spec, deps }) {
     // sample with a call figure ends as a failure does.
     const wallMs = goneAt - firstSeen;
     const withRoom = intervals.length > 0 && intervals.every((x) => x !== null && x >= 1);
-    if (lost) return;
     if (!readable) {
       goneEnd(wallMs);
       return;

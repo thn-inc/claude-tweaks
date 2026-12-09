@@ -16,6 +16,8 @@ const { recordMeasurement } = require('./lib/lane/table');
 const watcher = require('./lib/lane/watcher');
 
 const SPEC_DIR = 'watcher-specs';
+const SPEC_NAME = /^\d+-\d+-[0-9a-f]+\.json$/;
+const SPEC_KEEP_MS = 60 * 60 * 1000;
 
 // Task 4's deps, built from the real process, os and modules.
 function watchDeps() {
@@ -55,7 +57,7 @@ async function run(argv, deps) {
     return 0;
   }
   if (!spec || typeof spec !== 'object' || spec.v !== 1) return 0;
-  try { deps.unlink(specPath); } catch { /* the watcher still runs; a leftover file is swept elsewhere */ }
+  try { deps.unlink(specPath); } catch { /* the watcher still runs; a leftover file is pruned by a later startWatcher */ }
   try {
     await deps.watch({ spec, deps: deps.watchDeps() });
   } catch { /* a watcher that fails is not retried */ }
@@ -71,10 +73,26 @@ const startDeps = {
   ensureOwnDir,
   writeFile: (p, text) => fs.writeFileSync(p, text, { mode: 0o600 }),
   unlink: (p) => fs.unlinkSync(p),
+  listDir: (dir) => fs.readdirSync(dir),
+  mtimeMs: (p) => fs.lstatSync(p).mtimeMs,
   spawn: cp.spawn,
   execPath: process.execPath,
   script: path.join(__dirname, 'lane-watcher.js'),
 };
+
+// Spec files older than SPEC_KEEP_MS are leftovers (run deletes its spec at once): remove them.
+// Every error is ignored.
+function pruneSpecs(dir, d) {
+  let names;
+  try { names = d.listDir(dir); } catch { return; }
+  for (const name of names) {
+    if (!SPEC_NAME.test(name)) continue;
+    const file = path.join(dir, name);
+    try {
+      if (d.now() - d.mtimeMs(file) > SPEC_KEEP_MS) d.unlink(file);
+    } catch { /* gone, or not ours to remove */ }
+  }
+}
 
 // Writes the spec file and spawns the detached watcher. Synchronous; never throws.
 function startWatcher(spec, overrides = {}) {
@@ -83,6 +101,7 @@ function startWatcher(spec, overrides = {}) {
   try {
     const dir = path.join(laneTmp(d.env, d.tmpdir()), SPEC_DIR);
     d.ensureOwnDir(dir, TMP_VAR);
+    pruneSpecs(dir, d);
     specPath = path.join(dir, `${d.now()}-${d.pid}-${d.randomHex()}.json`);
     d.writeFile(specPath, JSON.stringify(spec));
     const child = d.spawn(d.execPath, [d.script, specPath], { detached: true, stdio: 'ignore', windowsHide: true, env: d.env });
