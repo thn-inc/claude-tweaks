@@ -121,6 +121,9 @@ const WINDOW_DAYS = 30;
 
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+// Ascending string order for sort callbacks.
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 function validDay(s) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const t = Date.parse(s + 'T00:00:00.000Z');
@@ -167,7 +170,10 @@ function phases(runLines) {
   const byDay = new Map();
   for (const day of [...modes.keys()].sort()) {
     const set = modes.get(day);
-    byDay.set(day, set.size === 1 && set.has('recording') ? 'recording' : set.size === 1 && set.has('holding') ? 'holding' : null);
+    let mode = null;
+    if (set.size === 1 && set.has('recording')) mode = 'recording';
+    else if (set.size === 1 && set.has('holding')) mode = 'holding';
+    byDay.set(day, mode);
   }
   const days = [...byDay.keys()];
   const recordingDays = days.filter((d) => byDay.get(d) === 'recording');
@@ -229,7 +235,7 @@ function defaultRoots({ env, home, readdir, stat = fs.statSync }) {
 // Lists a directory; ENOENT (vanished) is { gone: true }, any other error is { fail: code }.
 function listDir(deps, dir) {
   try {
-    return { entries: deps.readdir(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
+    return { entries: deps.readdir(dir, { withFileTypes: true }).sort((a, b) => compareText(a.name, b.name)) };
   } catch (err) {
     if (err && err.code === 'ENOENT') return { gone: true };
     return { fail: (err && err.code) || 'error' };
@@ -524,7 +530,7 @@ function coverageDay(calls, lane) {
       for (const n of callContext(c, lane.fsDeps).names) day.measuringNames.add(n);
     }
   }
-  day.olderSessions = [...older.values()].sort((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  day.olderSessions = [...older.values()].sort((a, b) => b.ms - a.ms || compareText(a.name, b.name));
   day.counts = day.longMs > 0 && day.seenMs * 10 >= day.longMs * 9;
   return day;
 }
@@ -786,7 +792,10 @@ const dur = (ms) => (ms === null ? '—' : ms < MINUTE_MS ? Math.round(ms / 1000
 const phaseOfDay = (counted) => {
   const rec = new Set(counted.recordingCounted);
   const hold = new Set(counted.holdingCounted);
-  return (day) => (rec.has(day) ? 'recording' : hold.has(day) ? 'holding' : null);
+  return (day) => {
+    if (rec.has(day)) return 'recording';
+    return hold.has(day) ? 'holding' : null;
+  };
 };
 
 // UTC minutes (their start) in which demand is above capacity: the time-average over the minute of the weight of
@@ -853,7 +862,7 @@ function notHeavyTop(calls, contexts, rowsFor) {
       by.set(name, e);
     }
   }
-  return [...by.values()].filter((e) => e.ms > 0).sort((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, 3);
+  return [...by.values()].filter((e) => e.ms > 0).sort((a, b) => b.ms - a.ms || compareText(a.name, b.name)).slice(0, 3);
 }
 
 // The cross-checks block (storyboard labels) and the largest not-heavy commands line.
@@ -923,7 +932,7 @@ function crossChecks(ctx) {
     }
   }
   const sa = suitesAlongside(costLines);
-  const per = [...sa.perRepository].map(([k, v]) => [String(names.get(k) || k), v]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const per = [...sa.perRepository].map(([k, v]) => [String(names.get(k) || k), v]).sort((a, b) => compareText(a[0], b[0]));
   lines.push(`  suites that failed: with another suite of the repository alongside ${sa.alongside.failed} of ${sa.alongside.n} · with none alongside ${sa.none.failed} of ${sa.none.n}`
     + (per.length ? `   (${per.map(([n, v]) => `${n} ${v.failed} of ${v.n}`).join(' · ')})` : ''));
   const phs = phases(runLines.filter((l) => l && l.event === 'run'));

@@ -6,8 +6,11 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { run, phases, readLane } = require('../tools/lane-readout');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+const L = require('../tools/lane-readout');
 const { logDir, tableFile, modeFile } = require('../plugin/bin/lib/lane/paths');
+const { run, phases, readLane, defaultRoots, readTranscripts } = L;
 
 const USAGE = 'usage: node tools/lane-readout.js [--coverage [--day <YYYY-MM-DD>]] [--by-command] [--projects-dir <dir>]... [--help]\n';
 const NOW = Date.parse('2026-12-20T12:00:00.000Z');
@@ -128,7 +131,6 @@ test('AC18.2: a lane log folder unreadable for a reason other than absence exits
 });
 
 // --- transcript reader ---
-const { defaultRoots, readTranscripts } = require('../tools/lane-readout');
 const T0 = Date.parse('2026-12-10T10:00:30.000Z');
 const iso = (ms) => new Date(ms).toISOString();
 const use = (id, ms, extra = {}) => ({ type: 'assistant', timestamp: iso(ms), sessionId: 'sess-aaaaaaaa', cwd: '/w',
@@ -315,8 +317,6 @@ test('session version: only the top-level file carries a version, and the subage
 });
 
 // --- joining calls to the lane and placing each long call ---
-const { execFileSync } = require('child_process');
-const L = require('../tools/lane-readout');
 const DAY = 86400000;
 function repo() {
   const dir = fs.realpathSync(scratchDir('ct-lane-readout-'));
@@ -1084,7 +1084,7 @@ function hashTree(dir) {
   const walk = (p) => {
     for (const e of fs.readdirSync(p, { withFileTypes: true })) {
       const f = path.join(p, e.name);
-      if (e.isDirectory()) walk(f); else out[path.relative(dir, f)] = require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+      if (e.isDirectory()) walk(f); else out[path.relative(dir, f)] = crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
     }
   };
   walk(dir);
