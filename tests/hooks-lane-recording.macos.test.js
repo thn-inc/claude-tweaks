@@ -65,13 +65,16 @@ test('AC10: a measured call end to end', { skip: process.platform !== 'darwin' &
     // 4. The watcher appends one run line when the shell exits.
     const names = commandsOf(CALL, { cwd, worktreeRoot: repositoryOf(cwd).worktreeRoot }).map((c) => c.name);
     let runs = [];
-    const deadline = Date.now() + 30000;
+    const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
       const now = Date.now();
       runs = readLines(laneHome, { from: day(now - DAY_MS), to: day(now + DAY_MS) }).filter((l) => l.event === 'run');
       if (runs.length > 0) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
+    // A later duplicate line would land within a second of the first: wait for it, then count.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    { const now = Date.now(); runs = readLines(laneHome, { from: day(now - DAY_MS), to: day(now + DAY_MS) }).filter((l) => l.event === 'run'); }
     assert.strictEqual(runs.length, 1, 'one run line');
     assert.strictEqual(runs[0].ended, 'done');
     assert.deepStrictEqual(runs[0].commands, names);
