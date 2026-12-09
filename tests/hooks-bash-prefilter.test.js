@@ -95,7 +95,9 @@ for (const event of Object.keys(PARSERS_BY_EVENT)) {
   test(`${event}: every command a guard parser targets takes the full-handler path (#3092)`, () => {
     for (const command of DIFFERENTIAL_CORPUS) {
       if (!targeted(event, command)) continue;
-      assert.strictEqual(shouldRunFull(event, bash(command)), true,
+      // #6858: an injected env and a cwd in no checkout, so the #6630 test-route gate cannot make the line full
+      // (no env: every call is may-start): the line takes the full path only through its own word.
+      assert.strictEqual(shouldRunFull(event, { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true,
         `${event} prefilter skips ${JSON.stringify(command)} although a guard parser targets it`);
     }
   });
@@ -404,6 +406,10 @@ fs.mkdirSync(path.join(SANDBOX, '.git'), { recursive: true });
 fs.mkdirSync(CACHE_TMP, { recursive: true });
 const CACHE_ENV = { TMPDIR: CACHE_TMP, TEMP: CACHE_TMP };
 const CACHE_SID = 'prefilter-cache';
+// The differential corpus's cwd (used by its tests above): a folder in no git checkout, so under CACHE_ENV a call there
+// skips unless a covered word (or another prefilter rule) sends it to the full handler.
+const CORPUS_CWD = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prefilter-corpus-')));
+after(() => fs.rmSync(CORPUS_CWD, { recursive: true, force: true }));
 
 // Writes (or extends) the session file with a cache entry for `dir`'s checkout: its declaration's own
 // mtime and size, and `words` as the declared first words. `declare` writes a declaration first.

@@ -3669,11 +3669,12 @@ const WRITE_SHAPES = Object.freeze(['cp', 'mv', 'tee', 'sed', 'perl', 'install',
 //   lane:  lane.js's modeChangeRefusal leads — pre-tool-use only (#6858). `ct-lane` is what routes a
 //          `ct-lane mode <value>` call to the full handler; `lane.js` keeps the word set a superset of the
 //          refusal's `node …/lane.js mode <value>` shape (that call already goes full through the test-route
-//          gate's `node <script>` rule) and is witnessed by the differential corpus
+//          gate's `node <script>` rule) and is witnessed by a sole-trigger corpus line
 //   processKill: processKillByName's leads — pre-tool-use only, matched case-insensitively by the prefilter (#4548); post-tool-use stays git-scoped
-// tests/hooks-bash-prefilter.test.js's differential corpus runs the real parsers
-// and fails when a targeted command's word is missing here — for the commands it
-// lists, so a parser keyed on a new word also needs a corpus line there.
+// tests/hooks-bash-prefilter.test.js's differential corpus runs the real parsers and fails when a
+// targeted command's word is missing here — for the commands it lists, so a parser keyed on a new word
+// also needs a corpus line there. It calls shouldRunFull with an injected env and a cwd in no checkout:
+// without an env, #6630's test-route gate reads every call as may-start and makes every line full.
 const GUARDED_PROGRAM_WORDS = Object.freeze({
   git: Object.freeze(['git', 'env']),
   mkdir: Object.freeze(['mkdir']),
