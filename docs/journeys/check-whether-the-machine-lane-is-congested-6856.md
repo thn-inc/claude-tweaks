@@ -50,7 +50,7 @@ files:
 - **Should understand:**
   - An unreadable lane prints `ct-lane: the machine lane is unavailable (<CODE>: <message>).` on stdout, no JSON, exit 1.
   - An unknown flag or a missing value prints `usage: ct-lane state [--repository <name>]` on stderr, exit 2.
-  - Bare `ct-lane` and `ct-lane --help` now list both subcommands; `ct-lane state --help` prints the state line alone.
+  - Bare `ct-lane` prints the lane's one-line summary (Lane views, #6862); `ct-lane --help` lists every subcommand; `ct-lane state --help` prints the state line alone.
   - Outside any git repository, without `--repository`, `repositoryHeavy` and `hold` are false.
 - **Red flags:** A stack trace instead of the one unavailable line; JSON printed alongside the unavailable line; exit 0 on an unreadable lane.
 

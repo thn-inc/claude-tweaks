@@ -1,10 +1,10 @@
 # Merge Mode
 
-Referenced by `skills/wrap-up/SKILL.md`'s Phase 1 ("Identify the work context") — read only when `$ARGUMENTS` is only the literal `merge` token, at most one record reference, and this skill's own flags. It replaces Phases 1-4: a same-session merge of a PR a headless run left on `pending-review`.
+Referenced by `skills/wrap-up/SKILL.md`'s Phase 1 ("Identify the work context") — read only when `$ARGUMENTS` is only the literal `merge` token, at most one record reference, and this skill's own flags, or on a `Merge` answer to `needs-human-merge-ask.md`'s question, which enters at "Resolve the run". The typed entry replaces Phases 1-4: a same-session merge of a PR a headless run left on `pending-review`.
 
 ## What it is
 
-`/claude-tweaks:wrap-up #{n} merge` merges the record's already-open PR now. The typed invocation is the human merge confirmation, so compose-subject's `{tag}` = `human-approved` (the same tag `dispatch/close-out.md` uses). Merge mode never runs `console-resolve.js` and never asks a `"Review Console"`-headed question: the console already rendered when the run parked, and under `consoleAutoResolve` the `pre-tool-use.js` ask gate (#3712) would deny one anyway. The confirmation holds only on a human's own turn: a subagent, a scheduled Routine, or any other headless caller that reaches this file stops and reports `pending-review`, reason `no-human-confirmation`, because no autonomy ceiling stands in for the typed go-ahead (the same rule as `dispatch/close-out.md`'s confirmation gate, which requires a human present by construction).
+`/claude-tweaks:wrap-up #{n} merge` merges the record's already-open PR now. The typed invocation is the human merge confirmation, so compose-subject's `{tag}` = `human-approved` (the same tag `dispatch/close-out.md` uses). A `Merge` answer to `needs-human-merge-ask.md`'s question is the same confirmation and enters this file at "Resolve the run". Merge mode never runs `console-resolve.js` and never asks a `"Review Console"`-headed question: the console already rendered when the run parked, and under `consoleAutoResolve` the `pre-tool-use.js` ask gate (#3712) would deny one anyway. The confirmation holds only on a human's own turn: a subagent, a scheduled Routine, or any other headless caller that reaches this file stops and reports `pending-review`, reason `no-human-confirmation`, because no autonomy ceiling stands in for the typed go-ahead (the same rule as `dispatch/close-out.md`'s confirmation gate, which requires a human present by construction).
 
 ## Resolve the run
 
