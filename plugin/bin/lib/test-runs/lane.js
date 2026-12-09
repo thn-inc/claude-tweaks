@@ -51,18 +51,24 @@ function readPolicyEntry({ root, env }) {
   }
 }
 
+// The declared suiteSlots (null when none), or UNREADABLE for a declaration that exists but does not parse or
+// validate: such a file may carry a limit, so it counts as one. A missing file is "not declared".
+const UNREADABLE = Symbol('unreadable');
 function readDeclaredSlots(root) {
   try {
     const r = readDeclaration(resolveScopePath(DECLARATION_PATH, root, root));
-    return r.ok && r.decl ? r.decl.concurrency.suiteSlots : null;
+    if (!r.ok) return UNREADABLE;
+    return r.decl ? r.decl.concurrency.suiteSlots : null;
   } catch {
-    return null;
+    return UNREADABLE;
   }
 }
 
 function readLimitSet({ root, env }) {
   try {
-    return repositorySetLimit({ declaredSlots: readDeclaredSlots(root), policyEntry: readPolicyEntry({ root, env }) });
+    const declared = readDeclaredSlots(root);
+    if (declared === UNREADABLE) return true;
+    return repositorySetLimit({ declaredSlots: declared, policyEntry: readPolicyEntry({ root, env }) });
   } catch {
     return true;
   }

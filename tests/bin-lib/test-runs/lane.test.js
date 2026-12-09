@@ -55,6 +55,22 @@ test('readLimitSet reads the declaration and the policy key of the folder it is 
   assert.equal(readLimitSet({ root: declared, env }), true);
 });
 
+test('readLimitSet: a declaration that exists but is malformed or invalid is a limit; a missing one is not', () => {
+  const home = scratchDir('ct-lane-home-', { realpath: true });
+  const env = { HOME: home, USERPROFILE: home };
+  const withFile = (text) => {
+    const root = scratchDir('ct-lane-limit-', { realpath: true });
+    if (text !== null) {
+      fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), text);
+    }
+    return root;
+  };
+  assert.equal(readLimitSet({ root: withFile('{ not json'), env }), true);
+  assert.equal(readLimitSet({ root: withFile(JSON.stringify({ checks: 'nope', rules: 3 })), env }), true);
+  assert.equal(readLimitSet({ root: withFile(null), env }), false);
+});
+
 test('AC3.1: an entry that appears 600 ms after the first look is found', () => {
   const c = clock();
   const pids = [];
