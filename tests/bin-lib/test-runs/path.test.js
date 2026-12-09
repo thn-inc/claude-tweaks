@@ -709,7 +709,7 @@ test('AC3.2: no entry by 1,000 fake ms takes the slot, and stderr is byte-identi
   } finally { cleanup(fx, h); }
 });
 
-test('AC4.1 AC4.2 AC4.3 AC4.4 AC4.5 AC4.6 AC4.7: off, recording, CI, an unreadable lane, no ancestor entry and a set limit each take the slot as today', POSIX, async () => {
+test('AC4.1 AC4.2 AC4.3 AC4.4 AC4.5 AC4.6 AC4.7: off, recording, CI, an unreadable lane, no ancestor entry and a set limit each fall back to the held-lane path: queued, then unslotted', POSIX, async () => {
   const cases = [
     ['off', { mode: 'off' }, { laneDeps: { effectiveMode: () => ({ mode: 'off' }) } }],
     ['recording', { mode: 'recording' }, { laneDeps: { effectiveMode: () => ({ mode: 'recording' }) } }],
@@ -848,4 +848,211 @@ test('resolveSlots counts an unreadable declaration as a limit, one definition w
     fs.rmSync(path.join(fx.root, '.claude-tweaks', 'verify-scope.json'));
     assert.equal(slotsOf().limitSet, false, 'no declaration at all is not a limit');
   } finally { cleanup(fx); }
+});
+
+
+// ---- #6860: the test path takes the lane after the slot and writes its declared row ---------------------------
+
+const { readTable } = require('../../../plugin/bin/lib/lane/table');
+const { repositoryOf } = require('../../../plugin/bin/lib/lane/paths');
+const { ownCallName } = require('../../../plugin/bin/lib/test-runs/lane');
+const EventEmitter = require('node:events');
+
+const RUN_WORDS = ['node', 'runner.js', 'tests/a.test.js'];
+const rowName = (fx, words = RUN_WORDS) => ownCallName({ cwd: fx.root, words: ['ct-test-run', '--', ...words] });
+const entriesOf = (lane) => { try { return fs.readdirSync(path.join(lane.tmp, 'entries')); } catch (_e) { return []; } };
+const laneRunLines = (lane) => readLaneLines(lane.home, LANE_DAYS).filter((l) => l.event === 'run');
+const tableOf = (fx, lane) => readTable(lane.home, repositoryOf(fx.root).key);
+
+// enterAsync() with a lane-on child env.
+function enterAsyncLane(fx, lane, words, env = {}) {
+  const child = cp.spawn(process.execPath, [TEST_RUN, '--', ...words], {
+    cwd: fx.root, env: laneChildEnv(envFor(fx, { ...lane.env, ...env })), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const state = { stdout: '', stderr: '' };
+  child.stdout.on('data', (d) => { state.stdout += d; });
+  child.stderr.on('data', (d) => { state.stderr += d; });
+  state.closed = new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20000);
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+  });
+  state.child = child;
+  return state;
+}
+
+test('AC5.1: in a limit repository on a holding machine the calls run holdSlot, lane wait, child start, child exit, lane entry removed, lane run line, slot release', POSIX, async () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'holding' });
+  try {
+    addLimit(fx);
+    const calls = [];
+    const laneDeps = {
+      effectiveMode: () => ({ mode: 'holding' }),
+      waitForRoom: () => { calls.push('lane wait'); return { startedWithoutRoom: false, waitedMs: 0, entryId: 'e1' }; },
+      takeForRemoval: () => { calls.push('lane entry removed'); return {}; },
+      appendLine: () => { calls.push('lane run line'); },
+    };
+    const spawn = () => {
+      const child = new EventEmitter();
+      child.pid = 0;
+      calls.push('child start');
+      setImmediate(() => { calls.push('child exit'); child.emit('exit', 0, null); });
+      return child;
+    };
+    const holdSlot = () => {
+      calls.push('holdSlot');
+      return { lane: 'quick', index: 0, slots: 1, waitedMs: 0, base: fx.slots, release: () => calls.push('slot release') };
+    };
+    const { run } = laneRun(fx, lane.env, { laneDeps, deps: { spawn, holdSlot, resolveSlots: () => ({ slots: 1, source: 'declaration', limitSet: true }) } });
+    assert.equal(await run(), 0);
+    assert.deepEqual(calls, ['holdSlot', 'lane wait', 'child start', 'child exit', 'lane entry removed', 'lane run line', 'slot release']);
+  } finally { cleanup(fx); }
+});
+
+test('AC5.3: a SIGTERM to the entry still writes exactly one lane run line and leaves no entry', POSIX, async () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'holding' });
+  try {
+    addLimit(fx);
+    const e = enterAsyncLane(fx, lane, RUN_WORDS, { RUNNER_MARKER: fx.marker, RUNNER_SLEEP_MS: '5000' });
+    assert.ok(await until(() => fs.existsSync(fx.marker)), 'the runner never started: ' + e.stderr);
+    e.child.kill('SIGTERM');
+    const res = await e.closed;
+    assert.equal(res.code, 143, e.stderr);
+    const lines = laneRunLines(lane);
+    assert.equal(lines.length, 1);
+    assert.equal(typeof lines[0].cpuMs, 'number');
+    assert.deepEqual(entriesOf(lane), []);
+    assert.deepEqual(fs.readdirSync(path.join(fx.slots, 'quick')).filter((n) => /^slot-.*\.lock$/.test(n)), []);
+  } finally { cleanup(fx); }
+});
+
+test('AC6.1: recording in a limit repository: slot taken, a running entry while the child runs, one run line with "waitedMs":0', POSIX, async () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'recording' });
+  try {
+    addLimit(fx);
+    const e = enterAsyncLane(fx, lane, RUN_WORDS, { RUNNER_MARKER: fx.marker, RUNNER_SLEEP_MS: '1500' });
+    assert.ok(await until(() => fs.existsSync(fx.marker)), 'the runner never started: ' + e.stderr);
+    const names = entriesOf(lane);
+    assert.equal(names.length, 1);
+    const entry = JSON.parse(fs.readFileSync(path.join(lane.tmp, 'entries', names[0]), 'utf8'));
+    assert.equal(entry.state, 'running');
+    assert.equal(entry.kind, 'self');
+    assert.ok(fs.existsSync(path.join(fx.slots, 'quick')), 'the slot was taken');
+    const res = await e.closed;
+    assert.equal(res.code, 0, e.stderr);
+    const lines = laneRunLines(lane);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].waitedMs, 0);
+    assert.equal(lines[0].mode, 'recording');
+    assert.deepEqual(entriesOf(lane), []);
+  } finally { cleanup(fx); }
+});
+
+test('AC6.2: mode off in a limit repository: no entry and no lane line', POSIX, () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'off' });
+  try {
+    addLimit(fx);
+    const r = enterLane(fx, lane, RUN_WORDS);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(entriesOf(lane), []);
+    assert.deepEqual(laneRunLines(lane), []);
+  } finally { cleanup(fx); }
+});
+
+test('AC7.1 AC7.2: after a run in recording and in holding the table holds the declared row under ". · ct-test-run -- node <files>"', POSIX, () => {
+  for (const [mode, limit] of [['recording', true], ['holding', true], ['recording', false]]) {
+    const fx = makeFixture();
+    const lane = laneFixture({ mode });
+    try {
+      if (limit) addLimit(fx);
+      const r = enterLane(fx, lane, RUN_WORDS);
+      assert.equal(r.status, 0, r.stderr);
+      const name = rowName(fx);
+      assert.match(name, /^\. · ct-test-run -- node /);
+      const row = tableOf(fx, lane).rows[name];
+      assert.ok(row, 'no row for ' + name);
+      assert.equal(row.source, 'declared');
+      assert.equal(row.state, 'heavy');
+      assert.equal(row.weight, BOUND);
+      const cost = runLines(fx).at(-1);
+      const last = row.runs.at(-1);
+      assert.equal(last.wallMs, cost.wallMs);
+      assert.equal(last.exitCode, cost.exitCode);
+      assert.equal(last.cpuMs, Number.isFinite(cost.cpuUserMs) && Number.isFinite(cost.cpuSystemMs) ? cost.cpuUserMs + cost.cpuSystemMs : null);
+      assert.equal(row.takesLaneItself, limit);
+    } finally { cleanup(fx); }
+  }
+});
+
+test('AC7.3: mode off writes no row', POSIX, () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'off' });
+  try {
+    const r = enterLane(fx, lane, RUN_WORDS);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(path.join(lane.home, 'weights')), false);
+  } finally { cleanup(fx); }
+});
+
+test('AC13.1: a declared command that exits 1 leaves a cost line with "exitCode":1', POSIX, () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'recording' });
+  try {
+    const r = enterLane(fx, lane, RUN_WORDS, { env: { FAKE_EXIT: '1' } });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(runLines(fx).at(-1).exitCode, 1);
+    assert.equal(tableOf(fx, lane).rows[rowName(fx)].runs.at(-1).exitCode, 1);
+  } finally { cleanup(fx); }
+});
+
+test('AC15.1: in a limit repository the ticket keeps exactly pid, startedAt, cwd (and slots) and the slot dir gains no new name', POSIX, async () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'holding' });
+  const h = holder();
+  try {
+    addLimit(fx);
+    holdLane(fx, 'quick', h.pid);
+    const quick = path.join(fx.slots, 'quick');
+    const e = enterAsyncLane(fx, lane, RUN_WORDS);
+    const ticketOf = () => fs.readdirSync(quick).filter((n) => /^ticket-\d+\.json$/.test(n));
+    assert.ok(await until(() => ticketOf().length > 0), 'no ticket appeared: ' + e.stderr);
+    const keys = Object.keys(JSON.parse(fs.readFileSync(path.join(quick, ticketOf()[0]), 'utf8')));
+    for (const k of ['pid', 'startedAt', 'cwd']) assert.ok(keys.includes(k), k);
+    for (const k of keys) assert.ok(['pid', 'startedAt', 'cwd', 'slots'].includes(k), k);
+    h.kill('SIGKILL');
+    await e.closed;
+    for (const n of [...fs.readdirSync(fx.slots), ...fs.readdirSync(quick)]) assert.match(n, /^(slot-\d+\.(lock|reclaim)|ticket-\d+\.json|subset|quick|waits)$/, n);
+  } finally { cleanup(fx, h); }
+});
+
+test('AC16.2 AC16.3: a nested ct-test-run in a limit repository on a holding machine writes no row, no entry and no lane line', POSIX, () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'holding' });
+  try {
+    addLimit(fx);
+    const r = enterLane(fx, lane, RUN_WORDS, { env: { CT_TEST_SUITE_SLOT_HELD: '1' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(entriesOf(lane), []);
+    assert.deepEqual(laneRunLines(lane), []);
+    assert.equal(fs.existsSync(path.join(lane.home, 'weights')), false);
+  } finally { cleanup(fx); }
+});
+
+test('a lane home whose weights folder is a file changes neither the exit code nor the output', POSIX, () => {
+  const outputs = [];
+  for (const broken of [false, true]) {
+    const fx = makeFixture();
+    const lane = laneFixture({ mode: 'recording' });
+    try {
+      addLimit(fx);
+      if (broken) fs.writeFileSync(path.join(lane.home, 'weights'), 'not a folder');
+      const r = enterLane(fx, lane, RUN_WORDS);
+      assert.equal(r.status, 0, r.stderr);
+      outputs.push([r.stdout, r.stderr]);
+    } finally { cleanup(fx); }
+  }
+  assert.deepEqual(outputs[1], outputs[0]);
 });
