@@ -61,7 +61,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const { laneHome, logDir } = require('../plugin/bin/lib/lane/paths');
+const path = require('node:path');
 const { readLines } = require('../plugin/bin/lib/lane/log');
+const { waitBoundMs, usualRunMs } = require('../plugin/bin/lib/lane/wait-bound');
+const { resolveSuiteSlots } = require('../plugin/bin/lib/verify/slot');
+const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('../plugin/bin/lib/verify/declaration');
 
 const USAGE = 'usage: node tools/lane-replay.js --day <YYYY-MM-DD> (--pass today|holding | --compare) [--help]';
 const WINDOW_MS = 20 * 60 * 1000;
@@ -143,6 +147,74 @@ function busiestWindow(runLines) {
   return best === null ? null : { from: best, to: best + WINDOW_MS };
 }
 
+const PAIR_WINDOW_MS = 5000;
+const COST_LANES = ['full', 'subset', 'quick'];
+
+const runStart = (line) => Date.parse(line.askedAt) + line.waitedMs;
+const costStart = (c) => Date.parse(c.at) - c.wallMs;
+
+function costMatches(runLine, c) {
+  return !!c && c.event === 'run'
+    && (c.tool === 'test-run' || c.tool === 'verify')
+    && COST_LANES.includes(c.lane)
+    && typeof c.worktree === 'string' && path.basename(c.worktree) === runLine.worktree
+    && Math.abs(costStart(c) - runStart(runLine)) <= PAIR_WINDOW_MS;
+}
+
+// One to one: run lines in start order each take the closest unused matching cost line (equal distance: the earlier at).
+function pairCostLines(runLines, costLines) {
+  const used = new Set();
+  const out = new Map();
+  for (const r of [...runLines].sort((a, b) => runStart(a) - runStart(b))) {
+    let best = null;
+    let bestD = Infinity;
+    for (const c of costLines) {
+      if (used.has(c) || !costMatches(r, c)) continue;
+      const d = Math.abs(costStart(c) - runStart(r));
+      if (d < bestD || (d === bestD && Date.parse(c.at) < Date.parse(best.at))) { best = c; bestD = d; }
+    }
+    if (best) { used.add(best); out.set(r, best); }
+  }
+  return out;
+}
+
+// A repositoryKey is the repository's .git folder; one that does not end in .git has no main checkout, so its width is 1.
+function mainCheckout(repositoryKey) {
+  return typeof repositoryKey === 'string' && path.basename(repositoryKey) === '.git' ? path.dirname(repositoryKey) : null;
+}
+
+// The same two reads as test-run.js's resolveSlots; a failed read leaves that source out.
+function resolveWidth(root, env) {
+  if (root === null) return 1;
+  let declared = null;
+  try {
+    const r = readDeclaration(resolveScopePath(DECLARATION_PATH, root, root));
+    if (r.ok && r.decl) declared = r.decl.concurrency.suiteSlots;
+  } catch (_err) {
+    declared = null;
+  }
+  let flag = null;
+  try {
+    const { resolvePolicy, callerDeps } = require('../plugin/bin/resolve-policy');
+    const out = resolvePolicy({ keys: ['verify-suite-slots'] }, callerDeps({ cwd: root, env, stderr: () => {} }));
+    const entry = out && out.code === 0 && out.result ? out.result['verify-suite-slots'] : null;
+    if (entry && Number.isInteger(entry.value) && entry.value >= 1) flag = entry.value;
+  } catch (_err) {
+    flag = null;
+  }
+  return resolveSuiteSlots({ declared, flag }).slots;
+}
+
+function priorRuns(lines, runLine, beforeMs) {
+  const key = JSON.stringify(runLine.commands);
+  return lines
+    .filter((l) => isRun(l) && l.ended === 'done' && l.repositoryKey === runLine.repositoryKey
+      && Array.isArray(l.commands) && JSON.stringify(l.commands) === key && askedMs(l) < beforeMs)
+    .sort((a, b) => askedMs(a) - askedMs(b));
+}
+
+const holdingBound = (lines, runLine, beforeMs) => waitBoundMs(usualRunMs(priorRuns(lines, runLine, beforeMs)));
+
 function readDay(home, day, deps = {}) {
   const readdir = deps.readdir || fs.readdirSync;
   try {
@@ -202,7 +274,8 @@ async function run(argv, deps) {
   return 1;
 }
 
-module.exports = { USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run };
+module.exports = { USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
+  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound };
 
 if (require.main === module) {
   Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });

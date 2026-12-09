@@ -132,3 +132,94 @@ test('AC15.1: plugin-structure lists the script', () => {
   assert.ok(hits[0].includes('maintainer-side, not shipped'));
   assert.match(hits[0], /; exit 0 done, 1 [^;]*, 2 [^;]*, 3 [^;]*;/);
 });
+
+// --- Task 2: pairing, width, holding bound ---
+const { runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound } = require('../tools/lane-replay');
+const { waitBoundMs, usualRunMs } = require('../plugin/bin/lib/lane/wait-bound');
+
+const T0 = Date.parse('2026-12-01T14:00:00Z');
+function costLine(offsetMs, over = {}) {
+  // a cost line whose start (at - wallMs) lands offsetMs after T0
+  return { event: 'run', tool: 'test-run', lane: 'full', worktree: '/a/b/w', at: new Date(T0 + offsetMs + 30000).toISOString(), wallMs: 30000, ...over };
+}
+const pairRun = (offsetMs, over = {}) => runLine({ worktree: 'w', askedAt: new Date(T0 + offsetMs).toISOString(), waitedMs: 0, ...over });
+
+test('AC5.6: a cost line matches on worktree last segment and a start within 5 s', () => {
+  const run = pairRun(0);
+  assert.equal(runStart(run), T0);
+  assert.equal(costStart(costLine(5000)), T0 + 5000);
+  assert.equal(costMatches(run, costLine(5000)), true);
+  assert.equal(costMatches(run, costLine(-5000)), true);
+  assert.equal(costMatches(run, costLine(5001)), false);
+  assert.equal(costMatches(run, costLine(0, { worktree: '/a/b/other' })), false);
+  assert.equal(costMatches(run, costLine(0, { tool: 'other' })), false);
+  assert.equal(costMatches(run, costLine(0, { tool: 'verify' })), true);
+  assert.equal(costMatches(run, costLine(0, { lane: undefined })), false);
+  assert.equal(costMatches(run, costLine(0, { event: 'skip' })), false);
+  assert.equal(runStart(pairRun(0, { waitedMs: 700 })), T0 + 700);
+});
+
+test('AC5.11 AC20.1: two run lines and two matching cost lines pair one to one by closest start', () => {
+  const r1 = pairRun(0);
+  const r2 = pairRun(3000);
+  const c1 = costLine(2000);
+  const c2 = costLine(2900);
+  const m = pairCostLines([r2, r1], [c1, c2]);
+  assert.equal(m.get(r1), c1);
+  assert.equal(m.get(r2), c2);
+  assert.equal(m.size, 2);
+});
+
+test('AC5.11: equal distance takes the earlier at', () => {
+  const r = pairRun(0);
+  const early = costLine(-1000);
+  const late = costLine(1000);
+  assert.equal(pairCostLines([r], [late, early]).get(r), early);
+});
+
+test('AC20.2: a run line whose only matching cost line is used takes no slot', () => {
+  const r1 = pairRun(0);
+  const r2 = pairRun(100);
+  const c = costLine(50);
+  const m = pairCostLines([r1, r2], [c]);
+  assert.equal(m.size, 1);
+  assert.equal(m.get(r1), c);
+  assert.equal(m.has(r2), false);
+});
+
+test('AC5.8: width is the repository resolved slots', () => {
+  const root = scratchDir('ct-lr-root-');
+  const home = scratchDir('ct-lr-home-');
+  const env = { HOME: home };
+  assert.equal(resolveWidth(root, env), 1);
+  assert.equal(resolveWidth(null, env), 1);
+  fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'policy.yml'), 'verify-suite-slots: 3\n');
+  assert.equal(resolveWidth(root, env), 3);
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: 'npm test' }, rules: [{ match: '**', suites: ['tests'], static: true }], concurrency: { suiteSlots: 2 } }));
+  assert.equal(resolveWidth(root, env), 2);
+  assert.equal(mainCheckout('/x/r/.git'), '/x/r');
+  assert.equal(mainCheckout('/x/r.git'), null);
+});
+
+test('AC6.1 AC6.2 AC6.3: the holding bound uses the last 20 earlier runs of that whole command list', () => {
+  const cmds = ['npm test', 'npm run lint'];
+  const lines = [];
+  for (let i = 1; i <= 25; i++) {
+    lines.push(runLine({ commands: cmds, askedAt: new Date(T0 + i * 1000).toISOString(), wallMs: i * 1000 }));
+  }
+  const target = runLine({ commands: cmds, askedAt: new Date(T0 + 100000).toISOString() });
+  lines.push(
+    runLine({ commands: ['npm test'], askedAt: new Date(T0 + 500).toISOString(), wallMs: 999999 }),
+    runLine({ commands: cmds, repositoryKey: '/y/r/.git', askedAt: new Date(T0 + 600).toISOString(), wallMs: 999999 }),
+    runLine({ commands: cmds, ended: 'watcher-gone', askedAt: new Date(T0 + 700).toISOString(), wallMs: 999999 }),
+    runLine({ commands: cmds, askedAt: new Date(T0 + 200000).toISOString(), wallMs: 999999 }),
+  );
+  const before = Date.parse(target.askedAt);
+  const prior = priorRuns(lines, target, before);
+  assert.equal(prior.length, 25);
+  assert.deepEqual(prior.map((l) => l.wallMs), Array.from({ length: 25 }, (_, i) => (i + 1) * 1000));
+  assert.equal(holdingBound(lines, target, before), waitBoundMs(usualRunMs(prior)));
+  assert.equal(holdingBound(lines, target, before), 46000); // p90 of the last 20 (6000..25000), nearest rank = 23000
+  assert.equal(holdingBound([], target, before), 20000);
+});
