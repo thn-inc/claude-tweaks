@@ -648,7 +648,9 @@ function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, 
     try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${err && err.message} (${itemDir})`); }
     const run = cp ? runOf(cp.branch) : null;
     if (run === null) return { kept: [], keptDir: null };
-    const from = cp.pushed === true && SHA40.test(cp.commit) ? cp.commit : (SHA40.test(cp.base) ? cp.base : null);
+    let from = null;
+    if (cp.pushed === true && SHA40.test(cp.commit)) from = cp.commit;
+    else if (SHA40.test(cp.base)) from = cp.base;
     const workDir = path.join(itemDir, 'work');
     const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
     let made = false;
