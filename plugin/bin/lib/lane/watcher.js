@@ -360,9 +360,87 @@ function acquireShell({ sessionPid, callText, processes, listProcesses: listing,
   return null;
 }
 
+// --- Per-command CPU (spec Technical Approach, "Per command") ---
+
+// [shellPid, ...its descendants parent before child]: the order readCpuTotals is given, so a child
+// collected between two reads of one sample cannot count twice.
+function totalsPids(shellPid, processes) {
+  return [shellPid, ...descendantsOf(shellPid, processes).map((p) => p.pid)];
+}
+
+const sumOf = (procs, totals) => procs.reduce((s, p) => {
+  const t = totals.get(p.pid);
+  return t ? s + t.ownMs + t.childrenMs : s;
+}, 0);
+
+// The shell's finished-children CPU plus own+children over all its live descendants (the shell's
+// own CPU is not counted); null when totals are unreadable or lack the shell.
+function callFigure({ shellPid, processes, totals }) {
+  if (!totals || !totals.has(shellPid)) return null;
+  return totals.get(shellPid).childrenMs + sumOf(descendantsOf(shellPid, processes), totals);
+}
+
+// Assigns each new child of parentPid (pid order) to a command index, 'look-through' or 'other';
+// a look-through child's children are matched as the shell's. An existing assignment is kept.
+function assignChildren(parentPid, processes, programs, shellProgram, assigned, taken) {
+  const children = processes.filter((p) => p.ppid === parentPid).sort((a, b) => a.pid - b.pid);
+  for (const child of children) {
+    if (!assigned.has(child.pid)) {
+      const own = programsOf(child.command);
+      const matches = programs.map((prog, i) => (own.includes(prog) ? i : -1)).filter((i) => i >= 0);
+      const free = matches.find((i) => !taken.has(i));
+      if (matches.length) assigned.set(child.pid, free !== undefined ? free : matches[matches.length - 1]);
+      else assigned.set(child.pid, own[0] === shellProgram ? 'look-through' : 'other');
+      if (typeof assigned.get(child.pid) === 'number') taken.add(assigned.get(child.pid));
+    }
+    if (assigned.get(child.pid) === 'look-through') {
+      assignChildren(child.pid, processes, programs, shellProgram, assigned, taken);
+    }
+  }
+}
+
+/**
+ * One sample's CPU per command, indexed by command position, and the call's figure. `assigned`
+ * (Map<childPid, number|'other'|'look-through'>) is the caller's, mutated in place across samples;
+ * the caller keeps the peaks. totals null (unreadable): every figure null.
+ */
+function commandCpu({ shellPid, commands, processes, totals, assigned }) {
+  const programs = commands.map((c) => path.basename(String((c.words || [])[0] || '')));
+  const shell = processes.find((p) => p.pid === shellPid);
+  const shellProgram = shell ? programsOf(shell.command)[0] : undefined;
+  const taken = new Set([...assigned.values()].filter((v) => typeof v === 'number'));
+  assignChildren(shellPid, processes, programs, shellProgram, assigned, taken);
+  const under = commands.map(() => []);
+  for (const p of processes) {
+    const i = assigned.get(p.pid);
+    if (typeof i === 'number' && i < commands.length) under[i].push(p, ...descendantsOf(p.pid, processes));
+  }
+  const dockerByCommand = under.map((procs) => procs.some((p) => programsOf(p.command).includes('docker')));
+  if (!totals) return { byCommand: commands.map(() => null), callMs: null, dockerByCommand };
+  return {
+    byCommand: under.map((procs) => sumOf(procs, totals)),
+    callMs: callFigure({ shellPid, processes, totals }),
+    dockerByCommand,
+  };
+}
+
+// Idle cores between two os.cpus() readings: Σ idle delta / Σ total delta × core count.
+function idleCores(prevCpus, cpus) {
+  const total = (t) => t.user + t.nice + t.sys + t.idle + t.irq;
+  let idle = 0;
+  let all = 0;
+  cpus.forEach((c, i) => {
+    const prev = prevCpus[i] ? prevCpus[i].times : { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
+    idle += c.times.idle - prev.idle;
+    all += total(c.times) - total(prev);
+  });
+  return all > 0 ? (idle * cpus.length) / all : 0;
+}
+
 module.exports = {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS, TAKEOVER_LOCK_STALE_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
+  totalsPids, callFigure, commandCpu, idleCores,
 };
