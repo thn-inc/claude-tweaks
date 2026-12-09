@@ -22,12 +22,13 @@ const baselineCommand = (card) => {
 };
 
 // The first `max` failure lines of a test run's output, each trimmed and collapsed to one short line.
-function failingLines(output, max = 3) {
+// `scrub` runs before the cut: a cut through a long path leaves a partial root the scrubber cannot keep.
+function failingLines(output, max = 3, scrub = (text) => text) {
   const out = [];
   for (const raw of String(output).split('\n')) {
     const line = raw.trim();
     // the spec reporter's summary header `✖ failing tests:` is not a failing test
-    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(line, 160));
+    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(scrub(line), 160));
     if (out.length >= max) break;
   }
   return out;
