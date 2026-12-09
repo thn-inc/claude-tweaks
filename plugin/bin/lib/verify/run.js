@@ -261,12 +261,6 @@ function failed(result) {
   return result.exitCode !== 0; // spawnError results carry exitCode null -> failed
 }
 
-// Runs c unless skip is true, in which case it records a fail-fast skip
-// without spawning. A failed result is offered to `retry` (verify.js's
-// flaky hook, #1925) BEFORE the fail-fast decision, so a suite retried to
-// a pass never leaves the checks behind it skipped. `anyFailed ||
-// failed(r)` short-circuits on a skip result (anyFailed is already true
-// whenever skip is true), so anyFailed stays accurate either way.
 // Runs one check and reports its own span to onSpan (#6860): now() just before runOne, just after the
 // retry settles. A throwing onSpan is ignored.
 async function spanned(c, now, onSpan, run) {
@@ -278,6 +272,12 @@ async function spanned(c, now, onSpan, run) {
   return r;
 }
 
+// Runs c unless skip is true, in which case it records a fail-fast skip
+// without spawning. A failed result is offered to `retry` (verify.js's
+// flaky hook, #1925) BEFORE the fail-fast decision, so a suite retried to
+// a pass never leaves the checks behind it skipped. `anyFailed ||
+// failed(r)` short-circuits on a skip result (anyFailed is already true
+// whenever skip is true), so anyFailed stays accurate either way.
 async function runOrSkip(c, ctx, skip, onSpan) {
   if (skip) return { name: c.name, command: c.command, skipped: 'fail-fast' };
   return spanned(c, ctx.now, onSpan, async () => {

@@ -15,6 +15,7 @@ const { execFileSync, spawn, spawnSync } = require('child_process');
 
 const { slotEnv } = require('../../helpers/suite-slot-env');
 const { laneFixture, laneChildEnv } = require('../../helpers/lane-fixture');
+const { readLines: readLaneLines } = require('../../../plugin/bin/lib/lane/log');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { anchoredRunDir, runCli } = require('./cli-helpers');
 const { derivePhases } = require('../../../plugin/bin/lib/timing/derive');
@@ -345,6 +346,33 @@ test('AC9.1: under a lane-held call a CI-answered suite\'s retry takes no slot â
   assert.ok(!('slot' in report));
   assert.strictEqual(fs.readFileSync(out, 'utf8'), '1', 'the lane-held hold still sets HELD for the retry');
   assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false, 'no slot was queued for');
+});
+
+test('AC9.4: in a limit repository a CI-answered suite\'s retry keeps its slot and takes no lane: one lane run line, the checks\' own', { skip: SKIP || process.platform === 'win32' }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const r = repoWith({
+    declExtra: {
+      checks: { tests: 'npm test', types: markerCommand(typesMarker) },
+      flaky: { files: ['tests/env.test.js'] },
+      retry: { tests: 'node -e 0 {file}' },
+      concurrency: { suiteSlots: 1 },
+    },
+  });
+  const { env } = fakeGhEnv('red', ciLogOf(r, ['tests/env.test.js', 'tests/ok.test.js']));
+  const dir = path.join(tmpDir(), 'slots');
+  const lane = laneFixture();
+  lane.holdCall({ shellPid: process.pid });
+  const res = await runCli(['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], {
+    cwd: r.repo, env: laneChildEnv(slotEnv(dir, lane.env, env)), timeout: 60000, killSignal: 'SIGKILL',
+  });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const report = reportOf(r);
+  assert.ok(fs.existsSync(typesMarker), 'the local types check ran under the checks\' hold');
+  assert.ok(report.slot, 'the checks\' hold took its slot');
+  assert.deepStrictEqual(report.checks.tests.flakyRetried, ['tests/env.test.js']);
+  assert.ok(report.checks.tests.retrySlot, 'the CI-answered retry took a slot of its own');
+  const runs = readLaneLines(lane.home, { from: '1970-01-01', to: '2999-12-31' }).filter((l) => l.event === 'run');
+  assert.strictEqual(runs.length, 1, JSON.stringify(runs));
 });
 
 // #5761: a CI-answered suite whose CI log fails `n` listed flaky files; the retry passes each.
