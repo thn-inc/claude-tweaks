@@ -13,13 +13,13 @@
 // Test seam: CT_TEST_RUN_QUICK_WAIT_MS (a positive integer, read by realDeps only) replaces the 20 s
 // quick-lane wait limit.
 
-const os = require('os');
 const { execFileSync, spawn } = require('child_process');
 const { runTestPath, NOTHING_RAN } = require('./lib/test-runs/path');
 const { holdSlot, resolveSuiteSlots } = require('./lib/verify/slot');
 const { appendUnslotted } = require('./lib/suite-slot');
 const { appendRunLine, readLines } = require('./lib/test-cost/log');
 const { resolvePluginVersion } = require('./lib/plugin-version');
+const { coreCount } = require('./lib/core-count');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
 const USAGE = 'test-run: usage: ct-test-run -- <command...>';
@@ -63,7 +63,7 @@ const realDeps = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
   now: () => Date.now(),
-  cores: typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length,
+  cores: coreCount(),
   quickWaitMs: quickWaitFrom(process.env),
   holdSlot,
   appendUnslotted,

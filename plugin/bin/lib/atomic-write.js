@@ -40,15 +40,18 @@ function renameWithRetry(from, to, { rename = fs.renameSync, platform = process.
 // file in the same directory, then an atomic rename (retried on Windows'
 // transient rename races). Throws on a real failure (permissions, disk
 // full, ENOSPC, EXDEV, etc.) after a best-effort attempt to remove the tmp
-// file — the caller decides how to degrade.
+// file — the caller decides how to degrade. `mode`, when given, is the
+// tmp file's creation mode (so the renamed file's), as fs.writeFileSync
+// applies it; without it the write is the plain two-argument one.
 function writeFileAtomic(filePath, content, {
   writeFile = fs.writeFileSync, rename = fs.renameSync, unlink = fs.unlinkSync,
-  platform = process.platform, sleep = sleepSync,
+  platform = process.platform, sleep = sleepSync, mode,
 } = {}) {
   const dir = path.dirname(filePath);
   const tmpPath = path.join(dir, `${path.basename(filePath)}.tmp-${process.pid}`);
   try {
-    writeFile(tmpPath, content);
+    if (mode === undefined) writeFile(tmpPath, content);
+    else writeFile(tmpPath, content, { mode });
     renameWithRetry(tmpPath, filePath, { rename, platform, sleep });
   } catch (err) {
     try { unlink(tmpPath); } catch { /* best-effort cleanup */ }
