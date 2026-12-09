@@ -29,3 +29,5 @@
 | 25 | review | Leave-PR-open description counted only inside the ask file (conformance test:155) — 3f | fixed | fixed in 039bb6effd (review fix wave) |
 | 26 | review | New ask not registered in auto-mode-contract.md "What auto does NOT silence"; autonomy-ceiling zero-stall sentence uncarved (needs-human-merge-ask.md:18) — gap-sweep | fixed | fixed in 039bb6effd (review fix wave) |
 | 27 | review | skill-graph.md:400 restates the merge-row mechanism — 3a; tiebreak can't-tell (evidence-unverified) | open | severity=low; routed to the materiality digest at wrap-up (tiebreak can't-tell, evidence-unverified), posted with row 13 |
+| 28 | review/hindsight | Superseded conformance tests left beside their stronger replacements (Missing consolidation) | deferred | staged/reflect-1.md |
+| 29 | review/hindsight | [skill: skill-prose-conformance-tests] scope a citation pin to its section, with a moved-sentence go-red control | deferred | staged/reflect-2.md |
