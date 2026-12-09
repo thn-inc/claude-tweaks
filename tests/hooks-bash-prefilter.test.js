@@ -154,7 +154,7 @@ for (const command of [
   'GH.exe api repos/o/r', 'cd x && gh run view 1',
 ]) {
   test(`pre-tool-use runs the full handler for: ${command}`, () => {
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true);
+    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true);
   });
 }
 
@@ -224,7 +224,7 @@ for (const command of ['echo hi', 'cmd 2>&1', 'cmd >&2', 'echo x > /dev/null', '
 
 test('AC3.1 #4015: the differential corpus lists the glued shape, and it takes the full-handler path', () => {
   assert.ok(DIFFERENTIAL_CORPUS.includes('echo foo>tracked.js'));
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo foo>tracked.js')), true);
+  assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash('echo foo>tracked.js'), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true);
 });
 
 // #4210 F1/F3: the prefilter shares redirectWriteTargets, so a `>` in a nested
@@ -248,18 +248,18 @@ test('#4210 F1 F3: hasFileRedirection skips a nested or quoted leading `>`, and 
 
 test('AC3.1 #4210: the differential corpus lists the quoted-word shape, and it takes the full-handler path', () => {
   assert.ok(DIFFERENTIAL_CORPUS.includes('echo "hi">tracked.js'));
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo "hi">tracked.js')), true);
+  assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash('echo "hi">tracked.js'), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true);
 });
 
 test('AC1.1 #4294: the differential corpus lists the escaped-blank shape, and it takes the full-handler path', () => {
   assert.ok(DIFFERENTIAL_CORPUS.includes('echo $M\\ >tracked.js'));
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo $M\\ >tracked.js')), true);
+  assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash('echo $M\\ >tracked.js'), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true);
   assert.strictEqual(hasFileRedirection('echo $M\\ >tracked.js'), true);
   assert.strictEqual(hasFileRedirection('echo $M>tracked.js'), false);
 });
 
 test('shouldRunFull ORs hasFileRedirection into pre-tool-use only, never post-tool-use', () => {
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo x > f.js')), true);
+  assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash('echo x > f.js'), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true);
   assert.strictEqual(shouldRunFull('post-tool-use', bash('echo x > f.js')), false,
     'post-tool-use never consumes fileWriteTargets, so widening it here would cost every redirecting post-tool-use call for nothing');
 });
@@ -621,7 +621,7 @@ test('#4281: a NUL in the command is dropped, so a parser target behind one take
   // bash 3.2 and 5, fed through stdin: `echo x > b<NUL>junk` writes bjunk, and `gi<NUL>t commit -m x` runs git commit.
   for (const command of ['echo x > /main/b\0junk', 'gi\0t commit -m x']) {
     assert.ok(targeted('pre-tool-use', command), JSON.stringify(command));
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, JSON.stringify(command));
+    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true, JSON.stringify(command));
   }
   assert.strictEqual(shouldRunFull('post-tool-use', bash('gi\0t commit -m x')), true);
 });
@@ -637,7 +637,7 @@ test('#4281: a backslash-newline inside a program word is joined, so the word re
   for (const command of ['g\\\nit commit -m x', 't\\\nee f1', '"g\\\nit" commit -m x', 'echo a\\\\\ntee f1', 'x\\\\\nG=gi; ${G}t push',
     'echo a\\\\\nG=gi; $\\\n{G}t push', 'echo a\\\\\nX=it; g$\\\nX push', 'echo a\\\\\nG\\\n=gi; ${G}t push']) {
     assert.ok(targeted('pre-tool-use', command), JSON.stringify(command));
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, JSON.stringify(command));
+    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true, JSON.stringify(command));
   }
   assert.strictEqual(shouldRunFull('post-tool-use', bash('g\\\nit commit -m x')), true);
 });
@@ -645,7 +645,7 @@ test('#4281: a backslash-newline inside a program word is joined, so the word re
 test('#4281: a redirect on a cd line takes the full-handler path', () => {
   // bash 3.2 and 5: `\cd sub > f1` and `cd sub > f1` write f1 in the starting cwd.
   for (const command of ['\\cd sub > f1', 'cd sub > f1']) {
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, command);
+    assert.strictEqual(shouldRunFull('pre-tool-use', { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true, command);
   }
 });
 

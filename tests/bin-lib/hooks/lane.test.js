@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { chmodDenialSkip } = require('../../helpers/root');
-const { modeChangeRefusal, beforeCall, afterCall, callMarkerPath, sessionStartLine } = require('../../../plugin/bin/lib/hooks/lane');
+const { modeChangeRefusal, laneOn, beforeCall, afterCall, callMarkerPath, sessionStartLine } = require('../../../plugin/bin/lib/hooks/lane');
 const { repositoryOf, tableFile, modeFile } = require('../../../plugin/bin/lib/lane/paths');
 
 const reason = (value) => `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode ${value}`;
@@ -23,19 +23,50 @@ test('modeChangeRefusal: refused shapes carry their own value', () => {
     ['ct-lane mode holding --confirm', 'holding'],
     ['node /x/plugin/bin/lane.js mode recording', 'recording'],
     ["ct-lane 'mode' holding", 'holding'],
+    ['if true; then ct-lane mode holding; fi', 'holding'],
+    ['! ct-lane mode holding', 'holding'],
+    ['time ct-lane mode off', 'off'],
+    ['time -p ct-lane mode off', 'off'],
+    ['command ct-lane mode holding', 'holding'],
+    ['exec ct-lane mode off', 'off'],
+    ['nohup ct-lane mode off', 'off'],
+    ['node --no-warnings /x/lane.js mode off', 'off'],
+    ['while true; do ct-lane mode off; done', 'off'],
+    ['nohup env X=1 ct-lane mode off', 'off'],
+    ['ct-lane mode ""', '""'],
   ];
   for (const [command, value] of cases) {
     assert.strictEqual(modeChangeRefusal(command, '/tmp'), reason(value), command);
   }
 });
 
+test('modeChangeRefusal: an empty value shows as "" in the reason', () => {
+  assert.ok(modeChangeRefusal('ct-lane mode ""', '/tmp').endsWith('! ct-lane mode ""'));
+});
+
 test('modeChangeRefusal: allowed shapes return null', () => {
   for (const command of [
     'bash -c "ct-lane mode holding"', 'echo ct-lane mode holding', 'ct-lane weights --all', 'ct-lane mode',
     'ct-lane', 'ct-lane state', 'ct-lane modes x', 'node lane.js', 'node /x/lane.js status',
+    'sh -c "ct-lane mode off"', 'eval "ct-lane mode off"', 'sudo ct-lane mode off', 'echo ct-lane mode off | xargs ct-lane',
+    'echo $(ct-lane mode off)', '$P mode off', 'time echo ct-lane mode off',
   ]) {
     assert.strictEqual(modeChangeRefusal(command, '/tmp'), null, command);
   }
+});
+
+// ---- laneOn ----
+
+test('laneOn uses an injected mode result and reads mode.json only when none is given', () => {
+  const ctx = { env: { CT_LANE_HOME: '/nonexistent/lane', CT_LANE_TMP: '/nonexistent/tmp' }, homeDir: () => '/nonexistent' };
+  let reads = 0;
+  const lane = { effectiveMode: () => { reads += 1; return { mode: 'off' }; } };
+  assert.deepStrictEqual(laneOn(ctx, { mode: { mode: 'off' }, lane }), { on: false });
+  assert.strictEqual(reads, 0);
+  assert.strictEqual(laneOn({ ...ctx }, { mode: { mode: 'recording' }, lane }).on, true);
+  assert.strictEqual(reads, 0);
+  assert.deepStrictEqual(laneOn(ctx, { lane }), { on: false });
+  assert.strictEqual(reads, 1);
 });
 
 // ---- beforeCall ----

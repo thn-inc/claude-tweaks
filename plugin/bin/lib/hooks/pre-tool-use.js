@@ -2720,8 +2720,8 @@ function run(ctx, deps = {}) {
 
 // #6858: a Bash call that was not denied hands the lane the text that will actually run (the routed or rewritten
 // command when an outcome carries one, else the typed one), so its watcher can start. A denied call never reaches
-// it. lane.js is required lazily inside the try (a load or run fault costs only the lane); `deps.lane` is a test
-// seam replacing that module. Returns `out` unchanged.
+// it. lane.js is required lazily inside the try (a load or run fault costs only the lane); `deps.laneHandler` is a test
+// seam replacing that module (not lane.js's own `deps.lane`, which holds single-function overrides). Returns `out` unchanged.
 function laneBefore(ctx, out, deps) {
   try {
     const hso = out.json && out.json.hookSpecificOutput;
@@ -2729,7 +2729,7 @@ function laneBefore(ctx, out, deps) {
     const input = ctx && ctx.input;
     const typed = input && input.tool_name === 'Bash' && input.tool_input && input.tool_input.command;
     if (typeof typed !== 'string') return out;
-    const lane = (deps && deps.lane) || require('./lane');
+    const lane = (deps && deps.laneHandler) || require('./lane');
     const updated = hso && hso.updatedInput && hso.updatedInput.command;
     lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: typeof updated === 'string' ? updated : typed }, { spawn: ctx.spawn });
   } catch { /* a lane fault never breaks a call */ }

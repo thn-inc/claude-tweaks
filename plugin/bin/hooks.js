@@ -53,15 +53,16 @@ if (require.main === module) {
           const os = require('os');
           const { laneHome } = require('./lib/lane/paths');
           const { effectiveMode } = require('./lib/lane/mode');
-          const { mode } = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
+          const read = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
+          const { mode } = read;
           if (mode !== 'off') {
             const lane = require('./lib/hooks/lane');
             const ctx = { input, cwd: input.cwd || process.cwd(), env: process.env, homeDir: os.homedir };
             if (event === 'pre-tool-use') {
               const updated = EARLY.json && EARLY.json.hookSpecificOutput && EARLY.json.hookSpecificOutput.updatedInput;
-              lane.beforeCall({ ...ctx, finalCommand: (updated && updated.command) ?? (input.tool_input && input.tool_input.command) });
+              lane.beforeCall({ ...ctx, finalCommand: (updated && updated.command) ?? (input.tool_input && input.tool_input.command) }, { mode: read });
             } else {
-              lane.afterCall(ctx);
+              lane.afterCall(ctx, { mode: read });
             }
           }
         }

@@ -41,6 +41,8 @@ Scope keywords: startWatcher, GUARDED_PROGRAM_WORDS
   - The prefilter needs no mode read.
   - AC 7 holds on both paths.
 
+- **The AC 1 and AC 11 skip-path tests use `echo hi` (primed) instead of `pnpm vitest run`.** Since #6630 a call that may start a test goes to the full handler on a declared-words cache miss, so `pnpm vitest run` cannot be a skip-path payload. AC 1 still runs `pnpm vitest run` (full path), and AC 11 still proves one lane call per process on both paths.
+
 - **F4 is this part's (user decision, 2026-12-09).** The spec's Non-Goals give the watcher's own logic to #6857. F4, from #6857's ratified SDD ruling 3 and owned by #6858 in #6852's promise table, is taken in here on the maintainer's instruction. It adds the marker file as a second before-call side effect, the after-call removal, and the bounded search in `lib/lane/watcher.js`. The spec's Plan Review Clarifications record it.
 
 ## Review Focus

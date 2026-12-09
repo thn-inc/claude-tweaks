@@ -54,7 +54,7 @@ test('AC16: pre-tool-use hands the routed text as finalCommand', () => {
   const seen = [];
   const lane = { beforeCall: (ctx) => { seen.push(ctx.finalCommand); } };
   const testRoute = { routeBash: () => ({ action: 'route', command: 'ct-test-run -- npm test' }) };
-  const out = preToolUseHook.run(bashCtx('npm test'), { lane, testRoute });
+  const out = preToolUseHook.run(bashCtx('npm test'), { laneHandler: lane, testRoute });
   assert.deepStrictEqual(seen, ['ct-test-run -- npm test']);
   assert.strictEqual(out.json.hookSpecificOutput.updatedInput.command, 'ct-test-run -- npm test');
 });
@@ -62,7 +62,7 @@ test('AC16: pre-tool-use hands the routed text as finalCommand', () => {
 test('pre-tool-use hands the typed text as finalCommand when nothing rewrote it', () => {
   const seen = [];
   const lane = { beforeCall: (ctx) => { seen.push(ctx.finalCommand); } };
-  preToolUseHook.run(bashCtx('echo hi'), { lane, testRoute: { routeBash: () => null } });
+  preToolUseHook.run(bashCtx('echo hi'), { laneHandler: lane, testRoute: { routeBash: () => null } });
   assert.deepStrictEqual(seen, ['echo hi']);
 });
 
@@ -70,15 +70,15 @@ test('a denied call never reaches beforeCall', () => {
   const seen = [];
   const lane = { beforeCall: () => { seen.push(1); } };
   const testRoute = { routeBash: () => ({ action: 'refuse', message: 'no' }) };
-  const out = preToolUseHook.run(bashCtx('npm test'), { lane, testRoute });
+  const out = preToolUseHook.run(bashCtx('npm test'), { laneHandler: lane, testRoute });
   assert.strictEqual(out.json.hookSpecificOutput.permissionDecision, 'deny');
   assert.deepStrictEqual(seen, []);
 });
 
 test('a lane fault never breaks the call', () => {
   const testRoute = { routeBash: () => null };
-  const faulty = preToolUseHook.run(bashCtx('echo hi'), { lane: { beforeCall: () => { throw new Error('boom'); } }, testRoute });
-  const quiet = preToolUseHook.run(bashCtx('echo hi'), { lane: { beforeCall: () => undefined }, testRoute });
+  const faulty = preToolUseHook.run(bashCtx('echo hi'), { laneHandler: { beforeCall: () => { throw new Error('boom'); } }, testRoute });
+  const quiet = preToolUseHook.run(bashCtx('echo hi'), { laneHandler: { beforeCall: () => undefined }, testRoute });
   assert.deepStrictEqual(faulty, quiet);
 });
 

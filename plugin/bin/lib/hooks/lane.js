@@ -7,9 +7,10 @@
 // every mode. It is best-effort against an agent typing the command (the design guards the command,
 // not the file).
 //
-// Caught: `ct-lane mode <value>` and `node <path>/lane.js mode <value>`, at any position in an and-or
-// list, pipe, sequence or background list, behind `NAME=value` words, behind `env` with its options
-// and assignments, and by any path to the program.
+// Caught: `ct-lane mode <value>` and `node [options] <path>/lane.js mode <value>`, at any position in an
+// and-or list, pipe, sequence or background list, behind `NAME=value` words, behind `env` with its options
+// and assignments, behind a control word (`if`, `then`, `do`, `else`, `elif`, `while`, `until`, `!`) and
+// behind `time`, `nohup`, `command` or `exec` with their options, and by any path to the program.
 // Not caught, deliberately: `bash -c "…"`, `sh -c`, `eval`, a script file, `xargs`, `sudo`, a command
 // substitution, a program name held in a variable, and a direct write to mode.json.
 //
@@ -20,6 +21,11 @@ const { forEachCommandSegment } = require('./git-command');
 
 const REFUSAL_PREFIX = "ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ";
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// The words read past before the program word. Mirrors git-command.js's processKillLead (COMPOUND_LEAD_WORDS,
+// and the wrappers of READER_WRAPPER_WORDS that run the next word unchanged); sudo, doas, nice and xargs stay
+// out, deliberately.
+const CONTROL_WORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
+const PASS_THROUGH_WRAPPERS = new Set(['time', 'nohup', 'command', 'exec']);
 
 const base = (word) => path.basename(String(word));
 
@@ -28,23 +34,35 @@ function modeValue(t, i) {
   return t[i] === 'mode' && t.length > i + 1 ? t[i + 1] : null;
 }
 
+// The refusal text for a value; an empty value shows as "" so the line a person types is not cut off.
+const refusal = (value) => `${REFUSAL_PREFIX}ct-lane mode ${value === '' ? '""' : value}`;
+
 // The refusal text for one segment's words, or null.
 function refusalOf(t) {
   let i = 0;
-  while (i < t.length && ASSIGNMENT_RE.test(t[i])) i += 1;
-  if (i < t.length && base(t[i]) === 'env') {
-    i += 1;
-    while (i < t.length && (t[i].startsWith('-') || ASSIGNMENT_RE.test(t[i]))) i += 1;
+  for (;;) {
+    while (i < t.length && (ASSIGNMENT_RE.test(t[i]) || CONTROL_WORDS.has(t[i]))) i += 1;
+    if (i < t.length && base(t[i]) === 'env') {
+      i += 1;
+      while (i < t.length && (t[i].startsWith('-') || ASSIGNMENT_RE.test(t[i]))) i += 1;
+    } else if (i < t.length && PASS_THROUGH_WRAPPERS.has(t[i])) {
+      i += 1;
+      while (i < t.length && t[i].startsWith('-')) i += 1;
+    } else break;
   }
   if (i >= t.length) return null;
   const program = base(t[i]);
   if (program === 'ct-lane') {
     const value = modeValue(t, i + 1);
-    return value === null ? null : `${REFUSAL_PREFIX}ct-lane mode ${value}`;
+    return value === null ? null : refusal(value);
   }
-  if (program === 'node' && i + 1 < t.length && base(t[i + 1]) === 'lane.js') {
-    const value = modeValue(t, i + 2);
-    return value === null ? null : `${REFUSAL_PREFIX}ct-lane mode ${value}`;
+  if (program === 'node') {
+    let s = i + 1;
+    while (s < t.length && t[s].startsWith('-')) s += 1;
+    if (s < t.length && base(t[s]) === 'lane.js') {
+      const value = modeValue(t, s + 1);
+      return value === null ? null : refusal(value);
+    }
   }
   return null;
 }
@@ -81,7 +99,8 @@ function laneOn(ctx, deps = {}) {
   const { laneHome, laneTmp } = require('../lane/paths');
   const home = laneHome(env, ctx.homeDir());
   const effectiveMode = lane.effectiveMode || require('../lane/mode').effectiveMode;
-  const { mode } = effectiveMode({ home, env, platform: deps.platform ?? process.platform, replSession: false });
+  // deps.mode is an effectiveMode result the caller already holds (hooks.js's skip path), so mode.json is read once.
+  const { mode } = deps.mode || effectiveMode({ home, env, platform: deps.platform ?? process.platform, replSession: false });
   if (mode === 'off') return { on: false };
   const tmpdir = typeof deps.tmpdir === 'function' ? deps.tmpdir : os.tmpdir;
   return { on: true, mode, home, tmp: laneTmp(env, tmpdir()) };
