@@ -6,6 +6,7 @@ const {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim, TAKEOVER_LOCK_STALE_MS,
+  totalsPids, callFigure, commandCpu, idleCores,
 } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -720,11 +721,16 @@ test('claimShell without listProcesses reads the real process list, never the ca
 
 // ---- Task 3: per-command CPU and idle cores ----
 const { commandsOf } = require('../../../plugin/bin/lib/lane/names');
-const lane = require('../../../plugin/bin/lib/lane/watcher');
 
 const P = (pid, ppid, command) => ({ pid, ppid, cpuMs: 0, command });
 const T = (rows) => new Map(Object.entries(rows).map(([pid, [ownMs, childrenMs]]) => [Number(pid), { ownMs, childrenMs }]));
 const SHELL = "/bin/zsh -c source /tmp/snap && eval 'x' < /dev/null && pwd -P >| /tmp/cwd";
+// A pid's assignment: its live entry, else its latest retired one (the process has gone).
+const to = (assigned, pid) => {
+  if (assigned.has(pid)) return assigned.get(pid).to;
+  const retired = [...assigned.keys()].filter((k) => String(k).startsWith('retired:' + pid + ':'));
+  return retired.length ? assigned.get(retired[retired.length - 1]).to : undefined;
+};
 const cmd = (text) => ({ name: text, words: text.split(' '), state: 'heavy' });
 
 // Successive (processes, totals) pairs through commandCpu with one assigned Map; per-index maxima.
@@ -735,7 +741,7 @@ function samples(commands, pairs, shellPid = 10) {
   let callMs = null;
   const each = [];
   for (const [processes, totals] of pairs) {
-    const r = lane.commandCpu({ shellPid, commands, processes, totals, assigned });
+    const r = commandCpu({ shellPid, commands, processes, totals, assigned });
     each.push(r);
     r.byCommand.forEach((v, i) => { if (v !== null && (byCommand[i] === null || v > byCommand[i])) byCommand[i] = v; });
     r.dockerByCommand.forEach((v, i) => { if (v) docker[i] = true; });
@@ -755,8 +761,8 @@ test('AC5.1, AC5.3: tsc then vitest report 11300 and 96000, call 107300', () => 
   assert.deepStrictEqual(r.byCommand, [11300, 96000]);
   assert.strictEqual(r.callMs, 107300);
   assert.deepStrictEqual(r.each[1].byCommand, [0, 96000]);
-  assert.strictEqual(r.assigned.get(11), 0);
-  assert.strictEqual(r.assigned.get(12), 1);
+  assert.strictEqual(to(r.assigned, 11), 0);
+  assert.strictEqual(to(r.assigned, 12), 1);
 });
 
 test('AC5.2, AC5.4: a subtree sum counts own plus finished children', () => {
@@ -776,7 +782,7 @@ test('AC5.5: a child collected into its parent is counted once', () => {
 
 test('AC5.6: an unreadable totals sample changes no figure', () => {
   const procs = [P(10, 1, SHELL), P(11, 10, 'make all')];
-  const one = lane.commandCpu({ shellPid: 10, commands: [cmd('make all')], processes: procs, totals: null, assigned: new Map() });
+  const one = commandCpu({ shellPid: 10, commands: [cmd('make all')], processes: procs, totals: null, assigned: new Map() });
   assert.deepStrictEqual(one.byCommand, [null]);
   assert.strictEqual(one.callMs, null);
   const r = samples([cmd('make all')], [
@@ -785,8 +791,8 @@ test('AC5.6: an unreadable totals sample changes no figure', () => {
   ]);
   assert.deepStrictEqual(r.byCommand, [700]);
   assert.strictEqual(r.callMs, 700);
-  assert.strictEqual(lane.callFigure({ shellPid: 10, processes: procs, totals: null }), null);
-  assert.strictEqual(lane.callFigure({ shellPid: 10, processes: procs, totals: T({ 11: [700, 0] }) }), null);
+  assert.strictEqual(callFigure({ shellPid: 10, processes: procs, totals: null }), null);
+  assert.strictEqual(callFigure({ shellPid: 10, processes: procs, totals: T({ 11: [700, 0] }) }), null);
 });
 
 test('AC5.7: a builtin gets 0', () => {
@@ -795,7 +801,7 @@ test('AC5.7: a builtin gets 0', () => {
   assert.strictEqual(r.callMs, 0);
 });
 
-test('AC16.1: pnpm children go to their commands in order', () => {
+test('three pnpm children go to their commands in order', () => {
   const commands = [cmd('pnpm lint'), cmd('pnpm build'), cmd('pnpm test')];
   const r = samples(commands, [
     [[P(10, 1, SHELL), P(31, 10, 'node /opt/homebrew/bin/pnpm lint')], T({ 10: [0, 0], 31: [100, 0] })],
@@ -803,7 +809,7 @@ test('AC16.1: pnpm children go to their commands in order', () => {
     [[P(10, 1, SHELL), P(33, 10, 'node /opt/homebrew/bin/pnpm test')], T({ 10: [0, 300], 33: [400, 0] })],
   ]);
   assert.deepStrictEqual(r.byCommand, [100, 200, 400]);
-  assert.deepStrictEqual([31, 32, 33].map((p) => r.assigned.get(p)), [0, 1, 2]);
+  assert.deepStrictEqual([31, 32, 33].map((p) => to(r.assigned, p)), [0, 1, 2]);
 });
 
 test('AC16.2: a piped tail goes to its own command', () => {
@@ -823,18 +829,18 @@ test('AC16.3: a forked subshell is looked through', () => {
     [P(10, 1, SHELL), P(20, 10, '/bin/zsh -c ( pnpm vitest run )'), P(21, 20, 'node /opt/homebrew/bin/pnpm vitest run')],
     T({ 10: [0, 0], 20: [7, 0], 21: [900, 0] }),
   ]]);
-  assert.strictEqual(r.assigned.get(20), 'look-through');
-  assert.strictEqual(r.assigned.get(21), 0);
+  assert.strictEqual(to(r.assigned, 20), 'look-through');
+  assert.strictEqual(to(r.assigned, 21), 0);
   assert.deepStrictEqual(r.byCommand, [900]);
   assert.strictEqual(r.callMs, 907);
 });
 
 test('AC16.4: an unmatched sleep adds to the call only', () => {
   const r = samples([cmd('pnpm vitest run')], [[
-    [P(10, 1, SHELL), P(20, 10, 'sleep 5'), P(21, 10, 'node /opt/homebrew/bin/pnpm vitest run')],
+    [P(10, 1, SHELL), P(20, 10, 'sleep 1'), P(21, 10, 'node /opt/homebrew/bin/pnpm vitest run')],
     T({ 10: [0, 0], 20: [50, 0], 21: [900, 0] }),
   ]]);
-  assert.strictEqual(r.assigned.get(20), 'other');
+  assert.strictEqual(to(r.assigned, 20), 'other');
   assert.deepStrictEqual(r.byCommand, [900]);
   assert.strictEqual(r.callMs, 950);
 });
@@ -845,22 +851,22 @@ test('a child matching a command that already has one joins the last match', () 
     [[P(10, 1, SHELL), P(42, 10, 'node /usr/local/bin/jest --ci')], T({ 10: [0, 100], 42: [300, 0] })],
     [[P(10, 1, SHELL), P(43, 10, 'node /usr/local/bin/jest --ci')], T({ 10: [0, 400], 43: [200, 0] })],
   ]);
-  assert.deepStrictEqual([41, 42, 43].map((p) => r.assigned.get(p)), [0, 0, 0]);
+  assert.deepStrictEqual([41, 42, 43].map((p) => to(r.assigned, p)), [0, 0, 0]);
   assert.deepStrictEqual(r.byCommand, [300]);
   // two matching commands, both taken: a third child joins the later one
   const two = samples([cmd('pnpm a'), cmd('pnpm b')], [[
     [P(10, 1, SHELL), P(51, 10, 'pnpm a'), P(52, 10, 'pnpm b'), P(53, 10, 'pnpm a')],
     T({ 10: [0, 0], 51: [1, 0], 52: [2, 0], 53: [4, 0] }),
   ]]);
-  assert.deepStrictEqual([51, 52, 53].map((p) => two.assigned.get(p)), [0, 1, 1]);
+  assert.deepStrictEqual([51, 52, 53].map((p) => to(two.assigned, p)), [0, 1, 1]);
   assert.deepStrictEqual(two.byCommand, [1, 6]);
 });
 
 test('an assignment never changes once made', () => {
-  const assigned = new Map([[61, 'other']]);
-  const r = lane.commandCpu({ shellPid: 10, commands: [cmd('make all')],
+  const assigned = new Map([[61, { ppid: 10, to: 'other' }]]);
+  const r = commandCpu({ shellPid: 10, commands: [cmd('make all')],
     processes: [P(10, 1, SHELL), P(61, 10, 'make all')], totals: T({ 10: [0, 0], 61: [80, 0] }), assigned });
-  assert.strictEqual(assigned.get(61), 'other');
+  assert.strictEqual(to(assigned, 61), 'other');
   assert.deepStrictEqual(r.byCommand, [0]);
   assert.strictEqual(r.callMs, 80);
 });
@@ -885,17 +891,80 @@ test('RF3: two commands with one name keep separate figures', () => {
 
 test('totalsPids: the shell, then its descendants parent before child', () => {
   const procs = [P(1, 0, 'claude'), P(10, 1, SHELL), P(12, 11, 'b'), P(11, 10, 'a'), P(13, 10, 'c'), P(99, 1, 'x')];
-  assert.deepStrictEqual(lane.totalsPids(10, procs), [10, 11, 13, 12]);
+  assert.deepStrictEqual(totalsPids(10, procs), [10, 11, 13, 12]);
 });
 
 test('AC6.1: idle cores from os.cpus deltas', () => {
   const core = (user, idle) => ({ model: 'x', speed: 1, times: { user, nice: 0, sys: 0, idle, irq: 0 } });
   const prev = [core(0, 0), core(0, 0), core(0, 0), core(0, 0)];
   const at = (idles) => idles.map((i) => core(100 - i, i));
-  assert.strictEqual(lane.idleCores(prev, at([30, 30, 30, 30])), 1.2);
-  assert.strictEqual(lane.idleCores(prev, at([100, 100, 100, 0])), 3);
-  assert.strictEqual(lane.idleCores(prev, at([25, 25, 25, 25])), 1);
-  assert.strictEqual(lane.idleCores(prev, at([90, 0, 0, 0])), 0.9);
+  assert.strictEqual(idleCores(prev, at([30, 30, 30, 30])), 1.2);
+  assert.strictEqual(idleCores(prev, at([100, 100, 100, 0])), 3);
+  assert.strictEqual(idleCores(prev, at([25, 25, 25, 25])), 1);
+  assert.strictEqual(idleCores(prev, at([90, 0, 0, 0])), 0.9);
   const mixed = { model: 'x', speed: 1, times: { user: 10, nice: 10, sys: 10, idle: 60, irq: 10 } };
-  assert.strictEqual(lane.idleCores([core(0, 0)], [mixed]), 0.6);
+  assert.strictEqual(idleCores([core(0, 0)], [mixed]), 0.6);
+  assert.strictEqual(idleCores([mixed], [mixed]), null, 'no time passed');
+  assert.strictEqual(idleCores([], [mixed]), null, 'a missing previous reading is never a delta');
+  assert.strictEqual(idleCores([mixed], [mixed, mixed]), null, 'a core missing from the previous reading');
+});
+
+test('AC16.1: pnpm exec tsc and pnpm vitest children go to the two commands in that order', () => {
+  const root = path.resolve('/w');
+  const commands = commandsOf('pnpm exec tsc --noEmit && pnpm vitest run', { cwd: root, worktreeRoot: root });
+  const r = samples(commands, [
+    [[P(10, 1, SHELL), P(11, 10, 'node /opt/homebrew/bin/pnpm exec tsc --noEmit')], T({ 10: [0, 0], 11: [500, 0] })],
+    [[P(10, 1, SHELL), P(12, 10, 'node /opt/homebrew/bin/pnpm vitest run')], T({ 10: [0, 500], 12: [800, 0] })],
+  ]);
+  assert.deepStrictEqual([11, 12].map((p) => to(r.assigned, p)), [0, 1]);
+  assert.deepStrictEqual(r.byCommand, [500, 800]);
+});
+
+test('a command program is normalized like a process word: ./build.js matches its node child', () => {
+  const r = samples([cmd('./build.js --x'), cmd('python3.11 -m x')], [[
+    [P(10, 1, SHELL), P(11, 10, 'node build.js --x'), P(12, 10, '/usr/bin/python3.12 -m x')],
+    T({ 10: [0, 0], 11: [70, 0], 12: [30, 0] }),
+  ]]);
+  assert.deepStrictEqual([11, 12].map((p) => to(r.assigned, p)), [0, 1]);
+  assert.deepStrictEqual(r.byCommand, [70, 30]);
+});
+
+test('pid reuse: a reused pid outside the shell\'s tree adds nothing to a command', () => {
+  const r = samples([cmd('make all')], [
+    [[P(10, 1, SHELL), P(11, 10, 'make all')], T({ 10: [0, 0], 11: [100, 0] })],
+    [[P(10, 1, SHELL), P(11, 1, '/usr/local/bin/docker run x')], T({ 10: [0, 100], 11: [9999, 0] })],
+  ]);
+  assert.deepStrictEqual(r.each[1].byCommand, [0]);
+  assert.deepStrictEqual(r.each[1].dockerByCommand, [false]);
+  assert.strictEqual(r.each[1].callMs, 100);
+  assert.deepStrictEqual(r.byCommand, [100]);
+});
+
+test('pid reuse: a reused pid that is a new shell child is a new, unassigned child', () => {
+  const commands = [cmd('make all'), cmd('pnpm test')];
+  // the old child seen once, gone for a sample, then its pid back as a different shell child
+  const gap = samples(commands, [
+    [[P(10, 1, SHELL), P(11, 10, 'make all')], T({ 10: [0, 0], 11: [100, 0] })],
+    [[P(10, 1, SHELL)], T({ 10: [0, 100] })],
+    [[P(10, 1, SHELL), P(11, 10, 'node /opt/homebrew/bin/pnpm test')], T({ 10: [0, 100], 11: [700, 0] })],
+  ]);
+  assert.strictEqual(to(gap.assigned, 11), 1);
+  assert.deepStrictEqual(gap.each[2].byCommand, [0, 700]);
+  // the old child was a look-through's child; its pid back with the shell as parent
+  const moved = samples(commands, [
+    [[P(10, 1, SHELL), P(30, 10, '/bin/zsh -c ( make all )'), P(11, 30, 'make all')], T({ 10: [0, 0], 30: [0, 0], 11: [100, 0] })],
+    [[P(10, 1, SHELL), P(11, 10, 'node /opt/homebrew/bin/pnpm test')], T({ 10: [0, 100], 11: [700, 0] })],
+  ]);
+  assert.strictEqual(to(moved.assigned, 11), 1);
+  assert.deepStrictEqual(moved.each[1].byCommand, [0, 700]);
+});
+
+test('a look-through child\'s children join the shell\'s own children in one pid order', () => {
+  const r = samples([cmd('pnpm build'), cmd('pnpm test')], [[
+    [P(10, 1, SHELL), P(30, 10, '/bin/zsh -c ( pnpm x )'), P(40, 10, 'pnpm x'), P(45, 30, 'pnpm x')],
+    T({ 10: [0, 0], 30: [0, 0], 40: [10, 0], 45: [20, 0] }),
+  ]]);
+  assert.strictEqual(to(r.assigned, 30), 'look-through');
+  assert.deepStrictEqual([40, 45].map((p) => to(r.assigned, p)), [0, 1]);
+  assert.deepStrictEqual(r.byCommand, [10, 20]);
 });

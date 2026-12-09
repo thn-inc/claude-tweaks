@@ -380,40 +380,74 @@ function callFigure({ shellPid, processes, totals }) {
   return totals.get(shellPid).childrenMs + sumOf(descendantsOf(shellPid, processes), totals);
 }
 
-// Assigns each new child of parentPid (pid order) to a command index, 'look-through' or 'other';
-// a look-through child's children are matched as the shell's. An existing assignment is kept.
-function assignChildren(parentPid, processes, programs, shellProgram, assigned, taken) {
-  const children = processes.filter((p) => p.ppid === parentPid).sort((a, b) => a.pid - b.pid);
-  for (const child of children) {
-    if (!assigned.has(child.pid)) {
-      const own = programsOf(child.command);
-      const matches = programs.map((prog, i) => (own.includes(prog) ? i : -1)).filter((i) => i >= 0);
-      const free = matches.find((i) => !taken.has(i));
-      if (matches.length) assigned.set(child.pid, free !== undefined ? free : matches[matches.length - 1]);
-      else assigned.set(child.pid, own[0] === shellProgram ? 'look-through' : 'other');
-      if (typeof assigned.get(child.pid) === 'number') taken.add(assigned.get(child.pid));
-    }
-    if (assigned.get(child.pid) === 'look-through') {
-      assignChildren(child.pid, processes, programs, shellProgram, assigned, taken);
-    }
-  }
+// A command's program: the base name of its first word, normalized as programsOf normalizes a
+// process word (no trailing .js/.cjs/.mjs, digit runs as <n>).
+function commandProgram(command) {
+  const first = String((command.words || [])[0] || '');
+  return first ? programsOf(first)[0] : '';
+}
+
+// The assignment of a live process, or undefined: an entry whose recorded parent differs is another
+// process that reused the pid.
+function entryOf(assigned, p) {
+  const e = assigned.get(p.pid);
+  return e && e.ppid === p.ppid ? e : undefined;
 }
 
 /**
  * One sample's CPU per command, indexed by command position, and the call's figure. `assigned`
- * (Map<childPid, number|'other'|'look-through'>) is the caller's, mutated in place across samples;
- * the caller keeps the peaks. totals null (unreadable): every figure null.
+ * (Map<childPid, { ppid, to: number|'other'|'look-through' }>) is the caller's, mutated in place
+ * across samples; an assignment never changes, and once its process is gone from the shell's tree
+ * it is kept under a retired key, so a reused pid is a new child. The caller keeps the peaks.
+ * totals null (unreadable): every figure null.
  */
 function commandCpu({ shellPid, commands, processes, totals, assigned }) {
-  const programs = commands.map((c) => path.basename(String((c.words || [])[0] || '')));
+  const programs = commands.map(commandProgram);
   const shell = processes.find((p) => p.pid === shellPid);
   const shellProgram = shell ? programsOf(shell.command)[0] : undefined;
-  const taken = new Set([...assigned.values()].filter((v) => typeof v === 'number'));
-  assignChildren(shellPid, processes, programs, shellProgram, assigned, taken);
+  const matchesOf = (p) => {
+    const own = programsOf(p.command);
+    return programs.map((prog, i) => (prog && own.includes(prog) ? i : -1)).filter((i) => i >= 0);
+  };
+  const isLookThrough = (p) => {
+    const e = entryOf(assigned, p);
+    if (e) return e.to === 'look-through';
+    return !matchesOf(p).length && programsOf(p.command)[0] === shellProgram;
+  };
+  // The shell and its looked-through subshells: their children are matched as the shell's.
+  const parents = new Set([shellPid]);
+  const children = [];
+  for (const queue = [shellPid]; queue.length;) {
+    const at = queue.shift();
+    for (const c of processes) {
+      if (c.ppid !== at || parents.has(c.pid)) continue;
+      children.push(c);
+      if (isLookThrough(c)) { parents.add(c.pid); queue.push(c.pid); }
+    }
+  }
+  const live = new Set(children.filter((c) => entryOf(assigned, c)).map((c) => c.pid));
+  for (const [key, e] of [...assigned]) {
+    if (typeof key === 'number' && !live.has(key)) {
+      assigned.delete(key);
+      let n = 0;
+      while (assigned.has('retired:' + key + ':' + n)) n += 1;
+      assigned.set('retired:' + key + ':' + n, e);
+    }
+  }
+  const taken = new Set([...assigned.values()].map((e) => e.to).filter((v) => typeof v === 'number'));
+  for (const child of children.filter((c) => !live.has(c.pid)).sort((a, b) => a.pid - b.pid)) {
+    const matches = matchesOf(child);
+    const free = matches.find((i) => !taken.has(i));
+    let to;
+    if (matches.length) to = free !== undefined ? free : matches[matches.length - 1];
+    else to = programsOf(child.command)[0] === shellProgram ? 'look-through' : 'other';
+    assigned.set(child.pid, { ppid: child.ppid, to });
+    if (typeof to === 'number') taken.add(to);
+  }
   const under = commands.map(() => []);
-  for (const p of processes) {
-    const i = assigned.get(p.pid);
-    if (typeof i === 'number' && i < commands.length) under[i].push(p, ...descendantsOf(p.pid, processes));
+  for (const c of children) {
+    const i = assigned.get(c.pid).to;
+    if (typeof i === 'number' && i < commands.length) under[i].push(c, ...descendantsOf(c.pid, processes));
   }
   const dockerByCommand = under.map((procs) => procs.some((p) => programsOf(p.command).includes('docker')));
   if (!totals) return { byCommand: commands.map(() => null), callMs: null, dockerByCommand };
@@ -424,17 +458,18 @@ function commandCpu({ shellPid, commands, processes, totals, assigned }) {
   };
 }
 
-// Idle cores between two os.cpus() readings: Σ idle delta / Σ total delta × core count.
+// Idle cores between two os.cpus() readings: Σ idle delta / Σ total delta × core count; null when
+// no time passed or a core has no previous reading (an absolute counter is never a delta).
 function idleCores(prevCpus, cpus) {
   const total = (t) => t.user + t.nice + t.sys + t.idle + t.irq;
   let idle = 0;
   let all = 0;
-  cpus.forEach((c, i) => {
-    const prev = prevCpus[i] ? prevCpus[i].times : { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
-    idle += c.times.idle - prev.idle;
-    all += total(c.times) - total(prev);
-  });
-  return all > 0 ? (idle * cpus.length) / all : 0;
+  for (let i = 0; i < cpus.length; i += 1) {
+    if (!prevCpus || !prevCpus[i]) return null;
+    idle += cpus[i].times.idle - prevCpus[i].times.idle;
+    all += total(cpus[i].times) - total(prevCpus[i].times);
+  }
+  return all > 0 ? (idle * cpus.length) / all : null;
 }
 
 module.exports = {
