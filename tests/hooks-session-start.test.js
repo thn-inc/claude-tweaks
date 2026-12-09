@@ -1874,7 +1874,7 @@ test('#6858: lane unavailable line joins additionalContext', chmodDenialSkip('ro
   fs.chmodSync(path.join(laneTmp, 'entries'), 0o500);
   fs.chmodSync(laneTmp, 0o500);
   t.after(() => { fs.chmodSync(laneTmp, 0o700); fs.chmodSync(path.join(laneTmp, 'entries'), 0o700); });
-  const env = { ...process.env, CT_LANE_HOME: home, CT_LANE_TMP: laneTmp };
+  const env = { ...process.env, CT_LANE_HOME: home, CT_LANE_TMP: laneTmp, CI: '', CLAUDE_CODE_REMOTE: '' };
   const out = await runSessionStart({ input: { source: 'startup' }, runDir: null, runState: null, cwd: project, env });
   const text = out.json.hookSpecificOutput.additionalContext;
   assert.ok(text.includes('claude-tweaks: the machine lane is unavailable ('));

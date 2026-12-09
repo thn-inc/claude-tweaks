@@ -29,7 +29,7 @@ test('AC8: the mode change is denied in every mode, exit 0', async () => {
   for (const mode of ['off', 'recording', 'holding']) {
     const laneHome = path.join(scratchDir('ct-lane-home-'), 'lane');
     writeMode(laneHome, mode, Date.now(), { machine: 'x', previous: 'off' });
-    const env = hookEnv({ ...fixtureHomeEnv(cwd, {}), CT_LANE_HOME: laneHome });
+    const env = hookEnv({ ...fixtureHomeEnv(cwd, {}), CT_LANE_HOME: laneHome, CI: '', CLAUDE_CODE_REMOTE: '' });
 
     const denied = await preToolUse(cwd, env, 'ct-lane mode holding');
     assert.strictEqual(denied.code, 0, mode);
@@ -47,7 +47,7 @@ test('AC8: the mode change is denied in every mode, exit 0', async () => {
 
 const bashCtx = (command, extra = {}) => ({
   input: { tool_name: 'Bash', tool_input: { command }, cwd: '/tmp', session_id: 's1', tool_use_id: 'toolu_01' },
-  cwd: '/tmp', env: hookEnv({}), homeDir: () => '/tmp', ...extra,
+  cwd: '/tmp', env: hookEnv({ CI: '', CLAUDE_CODE_REMOTE: '' }), homeDir: () => '/tmp', ...extra,
 });
 
 test('AC16: pre-tool-use hands the routed text as finalCommand', () => {
@@ -96,7 +96,7 @@ function laneRepo({ worktree = false, rows = null } = {}) {
   }
   const laneHome = path.join(scratchDir('ct-lane-home-'), 'lane');
   writeMode(laneHome, 'recording', Date.now(), { machine: 'x', previous: 'off' });
-  const env = hookEnv({ ...fixtureHomeEnv(cwd, {}), CT_LANE_HOME: laneHome, CT_LANE_TMP: path.join(scratchDir('ct-lane-tmp-'), 'lane') });
+  const env = hookEnv({ ...fixtureHomeEnv(cwd, {}), CT_LANE_HOME: laneHome, CT_LANE_TMP: path.join(scratchDir('ct-lane-tmp-'), 'lane'), CI: '', CLAUDE_CODE_REMOTE: '' });
   const tmp = env.CT_LANE_TMP;
   if (rows) {
     const repo = repositoryOf(cwd);

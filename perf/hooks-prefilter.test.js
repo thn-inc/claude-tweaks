@@ -183,7 +183,7 @@ function laneSkipCosts(env) {
 }
 
 test('AC13: the skip path with the lane recording and a table that lacks the command stays under half the full path', () => {
-  const { skipCost, fullCost } = laneSkipCosts({ CT_LANE_HOME: LANE_ON_HOME, CT_LANE_TMP: path.join(SANDBOX, 'lane-on-tmp') });
+  const { skipCost, fullCost } = laneSkipCosts({ CT_LANE_HOME: LANE_ON_HOME, CT_LANE_TMP: path.join(SANDBOX, 'lane-on-tmp'), CI: '', CLAUDE_CODE_REMOTE: '' });
   assert.ok(skipCost < fullCost / 2, `lane-on skip cost ${skipCost.toFixed(1)}ms is not under half the full path cost ${fullCost.toFixed(1)}ms`);
   assert.ok(skipCost < 60, `lane-on skip cost ${skipCost.toFixed(1)}ms above bare Node exceeds the 60ms ceiling`);
 });

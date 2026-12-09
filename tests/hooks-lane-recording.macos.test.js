@@ -36,8 +36,7 @@ const SESSION = [
 
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const runLines = (laneHome) => {
-  const now = Date.now();
-  return readLines(laneHome, { from: day(now - DAY_MS), to: day(now + DAY_MS) }).filter((l) => l.event === 'run');
+  return readLines(laneHome, { from: day(Date.now() - DAY_MS), to: day(Date.now() + DAY_MS) }).filter((l) => l.event === 'run');
 };
 
 test('AC10: a measured call end to end', { skip: process.platform !== 'darwin' && 'macOS only' }, async () => {
@@ -69,8 +68,8 @@ test('AC10: a measured call end to end', { skip: process.platform !== 'darwin' &
     // 4. The watcher appends one run line when the shell exits.
     const names = commandsOf(CALL, { cwd, worktreeRoot: repositoryOf(cwd).worktreeRoot }).map((c) => c.name);
     let runs = [];
-    const deadline = Date.now() + 120000;
-    while (Date.now() < deadline) {
+    // Up to 480 polls 250 ms apart (about 120 s): a poll count, not a clock, so load only lengthens the wait.
+    for (let polls = 0; polls < 480; polls++) {
       runs = runLines(laneHome);
       if (runs.length > 0) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
