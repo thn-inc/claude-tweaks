@@ -1252,7 +1252,7 @@ test('F4: a marker removed before the shell is found ends the search with no lin
   fs.writeFileSync(marker, '');
   const w = watchWorld({
     spec: specOf({ callMarker: marker }),
-    listing: (e, world) => { if (e === 2000) fs.unlinkSync(marker); return procs(e, { from: Infinity }); },
+    listing: (e) => { if (e === 2000) fs.unlinkSync(marker); return procs(e, { from: Infinity }); },
   });
   await w.run();
   assert.ok(w.listedAt[w.listedAt.length - 1] <= 2000 + POLL_MS, 'the last listing is at 2000 or the next poll');
@@ -1262,7 +1262,7 @@ test('F4: a marker removed before the shell is found ends the search with no lin
   assert.deepStrictEqual(w.measurements, []);
 });
 
-test('F4: the search stops at SEARCH_BOUND_MS when the shell never appears', async () => {
+test('F4: a live marker does not end the search before SEARCH_BOUND_MS, and the bound ends it', async () => {
   const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
   fs.writeFileSync(marker, '');
   const w = watchWorld({ spec: specOf({ callMarker: marker }), listing: (e) => procs(e, { from: Infinity }) });
@@ -1288,7 +1288,7 @@ test('F4: a shell found in the same poll the marker is gone is still measured', 
   assert.strictEqual(w.measurements.length, 1);
 });
 
-test('F4: the watcher removes its marker when it ends', async () => {
+test('F4: the watcher removes its marker after a normal measured run', async () => {
   const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
   fs.writeFileSync(marker, '');
   const w = watchWorld({ spec: specOf({ callMarker: marker }), listing: (e) => procs(e, { to: 2000 }) });
@@ -1297,11 +1297,31 @@ test('F4: the watcher removes its marker when it ends', async () => {
   assert.strictEqual(fs.existsSync(marker), false);
 });
 
-test('callMarker null keeps the session and bound stops only', async () => {
+test('F4: a null callMarker leaves the session-gone stop in place', async () => {
   const w = watchWorld({ spec: specOf({ callMarker: null }), listing: (e) => procs(e, { from: Infinity, sessionTo: 40000 }) });
   await w.run();
   assert.strictEqual(w.listedAt[w.listedAt.length - 1], 40000);
   assert.deepStrictEqual(w.lines(), []);
+});
+
+test('F4: a null callMarker still ends the search at SEARCH_BOUND_MS', async () => {
+  const w = watchWorld({ spec: specOf({ callMarker: null }), listing: (e) => procs(e, { from: Infinity }) });
+  await w.run();
+  const last = w.listedAt[w.listedAt.length - 1];
+  assert.ok(last >= SEARCH_BOUND_MS && last <= SEARCH_BOUND_MS + POLL_MS, 'last listing ' + last);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+});
+
+test('F4: a marker already gone before the first poll ends the search at once', async () => {
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  const w = watchWorld({ spec: specOf({ callMarker: marker }), listing: (e) => procs(e, { from: Infinity }) });
+  await w.run();
+  assert.deepStrictEqual(w.listedAt, [0]);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.measurements, []);
+  assert.strictEqual(fs.existsSync(marker), false);
 });
 
 test('the session ending before a shell is found gives the entry back', async () => {
