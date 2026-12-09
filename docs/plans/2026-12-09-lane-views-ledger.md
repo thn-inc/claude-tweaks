@@ -2,7 +2,7 @@
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
-| 1 | ops | Pre-flight branch-divergence-check: local main was 14 commits behind origin/main at run start; worktree caught up by merging origin/main | open | — |
+| 1 | ops | Pre-flight branch-divergence-check: local main was 14 commits behind origin/main at run start; worktree caught up by merging origin/main | fixed | fixed at 256568ae05 — the worktree merged origin/main at build start, so the run built on the current main; no post-merge action remains |
 | 2 | build | SDD ruling — Weights header: "1 heavy command" is singular: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
 | 3 | build | SDD ruling — Looked-at-again date uses the local calendar date + 7 days: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
 | 4 | build | SDD ruling — Outside holder's command line is cut to 60 characters: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
@@ -34,3 +34,6 @@
 | 30 | review | [Ownability] plugin/bin/lib/lane/views.js:86 — todayDays pairs local midnight with the UTC day files and todayFigures' within filter, with no comment saying why | accepted | tiebreak can't-tell — digested at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7563976036 |
 | 31 | review | [Convention] plugin/bin/lane.js:406 — byCodePoint in lane.js duplicates views.js compare | accepted | tiebreak can't-tell — digested at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7563976036 |
 | 32 | review | [Convention] .claude/skills/gh-api-module-pattern/cli-wrapper-contract.md:4 — lens 3a appended no review/skill ledger row for the child-process cwd divergence | accepted | tiebreak can't-tell, and moot: the review/skill ledger row is now written (row 27) |
+| 33 | wrap-up | [reflect: Surprises] tiebreak chunk DONE_WITH_CONCERNS over one stale location turns the whole chunk can't-tell | accepted | tangential, digested by policy (deferral-digest-reasons) at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7563976036 |
+| 34 | wrap-up | [route: D4] [reflect: Near-misses, CAUSAL: systemic] The spec said the waiting list follows "the queue's own order", but the plan had views.js sort by askedAt itself instead of calling queue.js orderWaiting; review caught the drift (unparseable askedAt). Why possible: the plan restated an owner's rule rather than naming the owner's function. Memory: plan-authoring pitfalls — when a spec ties a value to another module's rule, the plan calls that module's function. | deferred | → memory: staged/wrap-up-memory-1.md (Memory row, Review Console) |
+| 35 | wrap-up | Residue sweep: suite probe not run (pack-fed, skipped via --no-suite); suite state comes from PR CI — run 48392799438 at b5808d84d, 44,571 tests, 0 failed; the wrap-up commits after it re-run on push | observation | unknown recorded, not a clean sweep |
