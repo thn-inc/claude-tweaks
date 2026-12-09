@@ -13,6 +13,7 @@ files:
   - plugin/bin/lib/run-liveness/index.js
   - plugin/skills/wrap-up/cleanup-procedures-execution.md
   - tests/wrap-up-merge-mode-conformance.test.js
+  - plugin/skills/wrap-up/needs-human-merge-ask.md
 ---
 
 # Merge a Parked Unattended PR
@@ -41,6 +42,7 @@ When it merges a run another session parked while run-liveness still reads that 
 - **Should understand:** the row depends on the run's ceiling.
   - If `bookkeepingPermissions(ceiling).consoleAutoResolve` is true (`unattended`), the row is the merge-mode command.
   - At any other ceiling it stays `PIPELINE_RUN_DIR=… /claude-tweaks:flow "{target}" wrap-up`, which re-offers the console's merge question. Under `unattended` that resume would re-resolve the console with no question and re-park the PR.
+  - When the park came from a needs-human merge-check and the run's own session held `AskUserQuestion`, the merge decision was already asked once (`wrap-up/needs-human-merge-ask.md`, #6911); this row is the handoff left after a `Leave PR open` answer or a headless run, and a `Merge` answer to that question enters this same merge mode.
 - **Red flags:**
   - An `unattended` summary that still recommends the flow resume row.
   - The merge row rendered with the PR number in place of the record reference.
@@ -146,4 +148,5 @@ When it merges a run another session parked while run-liveness still reads that 
 - Updated during build of #5293 (run `2026-11-13T003948-spec-5293`). Step 6 now covers a run parked by another session: `teardown-run --merged` tears it down from the later session when run-liveness reads the owner `dead`, unlocking its orphaned worktree lock first, and otherwise refuses with the verdict named. Observed on PRs #4948 and #4963, where both merges landed but each left its worktree, local branch, remote branch and run directory behind.
 - Updated at wrap-up of #5370: Step 5 notes that the Conflict path's suite run passes `--local`, since the resolved merge is unpushed and a declaration's `localRuns` refuses an unscoped run without it.
 - Updated during build of #6656: with a `ci` source, Step 5's Conflict path pushes the resolution and takes the suite's verdict from CI instead of running the whole suite on this machine; the local `--local` run is kept for a suite CI cannot answer and for a project with no ci source.
+- Updated during build of #6911 (run `2026-12-09T171940-spec-6911`): Step 1 notes the needs-human merge question asked at the end of wrap-up, after which this row is a handoff and a `Merge` answer enters merge mode.
 - Updated during build of #5347 (run `2026-11-13T085544-spec-5347`). Step 2 now states the `config.yml` `spec:` binding check, which an express-lane run passes since its `configSet` records the run's record. Observed on #5338, whose express run had no `spec:` line and was bound by hand.

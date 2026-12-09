@@ -227,7 +227,7 @@ So at `unattended` with `consoleAutoResolve` granted, a run ends with zero click
 merged when its record carries `auto:build` with `auto:merge` (or a matured
 `auto:merge-pending`) or its `/flow` was
 invoked with `pre-authorize-merge` (under `integration-model: pr-first`, `_shared/integration-model.md`), and otherwise parked at `pending-review` — never an
-`AskUserQuestion` stall. Both merge routes still pass `assess-agent-autonomy` `merge-check`.
+`AskUserQuestion` stall; a human present at the end is asked the owed merge once, after the report (`wrap-up/needs-human-merge-ask.md`). Both merge routes still pass `assess-agent-autonomy` `merge-check`.
 
 ### Floor rule (ledger narrowing)
 
