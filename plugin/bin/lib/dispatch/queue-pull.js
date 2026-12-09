@@ -1605,7 +1605,65 @@ function rankFromFiles({ sessionId, priority } = {}) {
   return pick;
 }
 
+// #6861: hold the claim while the machine lane is congested (bounded), then rank. Every lane call arrives through deps.
+function rankAfterLaneWait({ sessionId, priority, waitSeconds, cwd }, deps) {
+  const { repositoryOf, readState, appendClaimHeld, rankFromFiles: rank, now, sleep, laneDeps } = deps;
+  const repo = repositoryOf(cwd);
+  if (!repo) return { pick: rank({ sessionId, priority }), held: null };
+  const boundMs = waitSeconds * 1000;
+  let start = null;
+  let waiting = false;
+  let cleared = true;
+  let waitedMs = 0;
+  for (;;) {
+    const at = now();
+    if (start === null) start = at;
+    let holding = false;
+    try {
+      const state = readState({ repositoryKey: repo.key, repository: repo.repository, now: at, deps: laneDeps });
+      holding = !!state && !state.unavailable && state.hold === true;
+    } catch (_) {
+      holding = false;
+    }
+    const elapsed = now() - start;
+    if (!holding) {
+      if (!waiting) return { pick: rank({ sessionId, priority }), held: null };
+      waitedMs = elapsed;
+      cleared = true;
+      break;
+    }
+    waiting = true;
+    if (elapsed >= boundMs) {
+      waitedMs = elapsed;
+      cleared = false;
+      break;
+    }
+    sleep(Math.min(1000, boundMs - Math.max(0, elapsed)));
+  }
+  try {
+    appendClaimHeld({ repository: repo.repository, repositoryKey: repo.key, waitedMs, cleared, deps: laneDeps });
+  } catch (_) {
+    // the log line is a courtesy; the pull goes on
+  }
+  return { pick: rank({ sessionId, priority }), held: { waitedMs, cleared, boundMs } };
+}
+
+function formatPickLine({ pick, held }) {
+  if (!held) return null;
+  const dur = (ms) => {
+    const s = Math.round(ms / 1000);
+    return s > 0 && s % 60 === 0 ? `${s / 60} min` : `${s} s`;
+  };
+  const first = pick && pick[0];
+  const head = !pick ? 'pick: none' : first && first.number !== undefined && first.number !== null ? `pick: #${first.number}` : 'pick: ?';
+  const tail = held.cleared
+    ? `(waited ${dur(held.waitedMs)} for the machine lane to clear)`
+    : `(the machine lane stayed congested for ${dur(held.boundMs)}; claimed anyway)`;
+  return `${head}   ${tail}`;
+}
+
 module.exports = {
+  rankAfterLaneWait, formatPickLine,
   PASSES, PASS_FIELD_VALUES, SESSION_FILES, END_WRITTEN_FILES, sessionPaths, QueuePullStopped, runPasses, resolveOmit, defaultDeps, makeContext, queuePull, rankNext, rankFromFiles,
   STAYING_EXCLUSION_REASONS, RANK_SKIP_REASONS, closedDependencyNumbers,
 };
