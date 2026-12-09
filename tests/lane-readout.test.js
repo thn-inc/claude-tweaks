@@ -542,3 +542,210 @@ test('AC6.3, AC6.4: once a holding day exists the line counts holding days and n
   const out = L.renderCoverage({ shown: [...counted.perDay.keys()], perDay: counted.perDay, minVersion: lane.minVersion, ph: lane.phases, recordingCounted: counted.recordingCounted, holdingCounted: counted.holdingCounted, replay: null });
   assert.equal(out[out.length - 1], 'holding days counted: 1 of 7. Next: the readout, when 7 holding days count. Decide by 2027-01-09 at the latest.');
 });
+
+// --- the verdict (Task 5) ---
+const REC_DAYS = sevenDays;
+const HOLD_DAYS = ['2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24'];
+const countedOf = (rec = REC_DAYS, hold = HOLD_DAYS) => ({ recordingCounted: rec, holdingCounted: hold, perDay: new Map() });
+// n run lines asked at the same instant on a day, each waiting waitedMs and running wallMs.
+const burst = (day, n, { mode = 'recording', waitedMs = 0, wallMs = 60000, offsetMs = 0, ...extra } = {}) =>
+  Array.from({ length: n }, () => runLine({ askedAt: iso(dayMs(day) + offsetMs), mode, waitedMs, wallMs, ...extra }));
+const verdictOf = (runLines, opts = {}) => L.verdictForm({ runLines, counted: countedOf(), ...opts });
+const bothPhases = (rec = {}, hold = {}) => [...burst(REC_DAYS[0], 10, rec), ...burst(HOLD_DAYS[0], 10, { mode: 'holding', ...hold })];
+
+test('AC7.1, AC7.3: fewer than 7 counted recording days prints "no verdict: <n> of 7 recording days count." and exits 3', () => {
+  const v = L.verdictForm({ runLines: bothPhases(), counted: countedOf(REC_DAYS.slice(0, 4)) });
+  assert.deepEqual(v, { code: 3, out: ['no verdict: 4 of 7 recording days count.'] });
+});
+
+test('AC7.2, AC7.3: 7 recording and fewer than 7 counted holding days prints "no verdict: <n> of 7 holding days count." and exits 3', () => {
+  const v = L.verdictForm({ runLines: bothPhases(), counted: countedOf(REC_DAYS, HOLD_DAYS.slice(0, 6)) });
+  assert.deepEqual(v, { code: 3, out: ['no verdict: 6 of 7 holding days count.'] });
+});
+
+test('AC7.4: no qualifying window in a phase prints "no verdict: no 5-minute window with 10 or more runs in flight in the <phase> phase." and exits 3', () => {
+  const recOnly = [...burst(REC_DAYS[0], 10), ...burst(HOLD_DAYS[0], 9, { mode: 'holding' })];
+  assert.deepEqual(verdictOf(recOnly), { code: 3, out: ['no verdict: no 5-minute window with 10 or more runs in flight in the holding phase.'] });
+  const holdOnly = [...burst(REC_DAYS[0], 9), ...burst(HOLD_DAYS[0], 10, { mode: 'holding' })];
+  assert.deepEqual(verdictOf(holdOnly), { code: 3, out: ['no verdict: no 5-minute window with 10 or more runs in flight in the recording phase.'] });
+});
+
+test('AC8.1, AC8.2: time to verdict is waitedMs + wallMs and the in-flight interval is [askedAt + waitedMs, askedAt + waitedMs + wallMs]', () => {
+  const f = L.firstCondition({ recording: burst(REC_DAYS[0], 10, { waitedMs: 4000, wallMs: 80000 }), holding: [] });
+  assert.equal(f.recordingMs, 84000);
+  // Nine lines asked at 0 that end at 60 s, one asked at 0 that waits 61 s: never ten in flight at once.
+  const lines = [...burst(REC_DAYS[0], 9), ...burst(REC_DAYS[0], 1, { waitedMs: 61000, wallMs: 1000 })];
+  assert.equal(L.firstCondition({ recording: lines, holding: [] }).qualifying.recording, 0);
+  // Waiting exactly to the others' end touches the closed interval: ten in flight.
+  const touching = [...burst(REC_DAYS[0], 9), ...burst(REC_DAYS[0], 1, { waitedMs: 60000, wallMs: 1000 })];
+  assert.equal(L.firstCondition({ recording: touching, holding: [] }).qualifying.recording, 1);
+});
+
+test('AC8.3: a window qualifies when at one instant 10 intervals overlap; 10 intervals that never overlap all at once do not qualify it', () => {
+  const staggered = Array.from({ length: 10 }, (_, i) => runLine({ askedAt: iso(dayMs(REC_DAYS[0]) + i * 20000), wallMs: 10000 }));
+  assert.equal(L.firstCondition({ recording: staggered, holding: [] }).qualifying.recording, 0);
+  assert.equal(L.firstCondition({ recording: burst(REC_DAYS[0], 10), holding: [] }).qualifying.recording, 1);
+});
+
+test('AC8.5: an interval straddling a window edge counts only at the instants it covers inside the window', () => {
+  const w = dayMs(REC_DAYS[0]) - 10 * 60000; // 09:50, a window edge
+  // Nine long runs asked in the window before, running across the edge; one asked 10 s into the next window.
+  const straddle = Array.from({ length: 9 }, () => runLine({ askedAt: iso(w - 60000), wallMs: 120000 }));
+  const inside = runLine({ askedAt: iso(w + 10000), wallMs: 30000 });
+  const f = L.firstCondition({ recording: [...straddle, inside], holding: [] });
+  assert.equal(f.qualifying.recording, 1);
+  assert.equal(f.recordingMs, 30000); // only the line asked in the qualifying window
+  // The same ten with the inside one asked after the long ones ended: no instant holds ten.
+  const late = runLine({ askedAt: iso(w + 61000), wallMs: 30000 });
+  assert.equal(L.firstCondition({ recording: [...straddle, late], holding: [] }).qualifying.recording, 0);
+});
+
+test('AC8.4: intervals are counted per run line, never per command, and only within one phase', () => {
+  const fat = burst(REC_DAYS[0], 5, { commands: ['a', 'b'], perCommand: [{ name: 'a', cpuMs: 1 }, { name: 'b', cpuMs: 1 }] });
+  assert.equal(L.firstCondition({ recording: fat, holding: [] }).qualifying.recording, 0);
+  const sameInstant = [...burst(REC_DAYS[0], 5), ...burst(REC_DAYS[0], 5, { mode: 'holding' })];
+  const f = L.firstCondition({ recording: sameInstant.slice(0, 5), holding: sameInstant.slice(5) });
+  assert.deepEqual(f.qualifying, { recording: 0, holding: 0 });
+});
+
+test('AC8.6: a run line belongs to the window holding its askedAt', () => {
+  const w = dayMs(REC_DAYS[0]) - 10 * 60000;
+  const ten = Array.from({ length: 10 }, () => runLine({ askedAt: iso(w + 1000), wallMs: 60000 }));
+  // Eleven lines asked a second before the window, in flight only inside it: they lift its peak but sit in the
+  // window before (which never holds ten in flight), so their time to verdict is not pooled.
+  const before = Array.from({ length: 11 }, () => runLine({ askedAt: iso(w - 1000), waitedMs: 2000, wallMs: 200000 }));
+  const f = L.firstCondition({ recording: [...ten, ...before], holding: [] });
+  assert.equal(f.qualifying.recording, 1);
+  assert.equal(f.recordingMs, 60000);
+});
+
+test('AC8.7: only ended done lines without the measuring mark enter the figures', () => {
+  const lines = [runLine({ askedAt: at(REC_DAYS[0]) }), runLine({ askedAt: at(REC_DAYS[0]), ended: 'watcher-gone' }),
+    runLine({ askedAt: at(REC_DAYS[0]), measuring: true }), runLine({ askedAt: at('2026-12-17') })];
+  assert.equal(L.doneLines(lines, REC_DAYS).length, 2);
+  assert.deepEqual(L.heavyLines(lines, REC_DAYS), [lines[0]]);
+  const slow = { ended: 'not-started', wallMs: 900000 };
+  const v = verdictOf([...bothPhases(), ...burst(REC_DAYS[0], 5, slow), ...burst(REC_DAYS[0], 5, { measuring: true, wallMs: 900000 })]);
+  assert.match(v.out.join('\n'), /in flight\s+60 s\s+60 s/);
+  assert.match(v.out[1], /^recording\s+7\s+10\s/);
+});
+
+test('AC8.8: the pooled median leaves out run lines holding a cost-changed command', () => {
+  const ten = burst(REC_DAYS[0], 10, { wallMs: 60000 });
+  const changed = burst(REC_DAYS[0], 3, { wallMs: 900000, commands: ['npm test', 'slow'] });
+  const f = L.firstCondition({ recording: [...ten, ...changed], holding: [], excluded: new Set(['slow']) });
+  assert.equal(f.recordingMs, 60000);
+  assert.equal(L.firstCondition({ recording: [...ten, ...changed], holding: [] }).recordingMs, 60000); // 3 of 13: not enough to move it
+  const mostlyChanged = [...burst(REC_DAYS[0], 4), ...burst(REC_DAYS[0], 6, { wallMs: 900000, commands: ['slow'] })];
+  assert.equal(L.firstCondition({ recording: mostlyChanged, holding: [] }).recordingMs, 900000);
+  assert.equal(L.firstCondition({ recording: mostlyChanged, holding: [], excluded: new Set(['slow']) }).recordingMs, 60000);
+});
+
+test('AC8.9: the row prints both medians in seconds and "lower: yes" only when holding is strictly lower', () => {
+  const v = verdictOf(bothPhases({ waitedMs: 4000, wallMs: 80000 }, { waitedMs: 2000, wallMs: 50000 }));
+  assert.equal(v.code, 0);
+  assert.match(v.out.join('\n'), /median time to verdict, 5-min windows with 10\+ runs in flight\s+84 s\s+52 s\s+lower: yes/);
+  const eq = verdictOf(bothPhases());
+  assert.match(eq.out.join('\n'), /in flight\s+60 s\s+60 s\s+lower: no/);
+});
+
+test('AC9.1, AC9.2: subagent calls over 5 min per 100 heavy runs, to one decimal, and "not higher: yes" when holding is at most recording', () => {
+  const rec = [...burst(REC_DAYS[0], 10), ...burst(REC_DAYS[1], 1, { asker: 'subagent', wallMs: 300001 }), ...burst(REC_DAYS[1], 1, { asker: 'subagent', wallMs: 300000 }),
+    ...burst(REC_DAYS[1], 1, { asker: 'main', wallMs: 900000 })];
+  const hold = [...burst(HOLD_DAYS[0], 10, { mode: 'holding' }), ...burst(HOLD_DAYS[1], 2, { mode: 'holding', asker: 'subagent', wallMs: 300000 })];
+  const s = L.secondCondition({ recording: rec, holding: hold });
+  assert.deepEqual(s.recording, { over: 1, heavy: 13, per100: 100 / 13 });
+  assert.deepEqual(s.holding, { over: 0, heavy: 12, per100: 0 });
+  assert.equal(s.notHigher, true);
+  const v = verdictOf([...rec, ...hold]);
+  assert.match(v.out.join('\n'), /subagent calls over 5 min, per 100 heavy runs\s+7\.7\s+0\.0\s+not higher: yes/);
+  assert.equal(L.secondCondition({ recording: hold, holding: rec }).notHigher, false);
+  assert.equal(L.secondCondition({ recording: rec, holding: rec }).notHigher, true);
+});
+
+test('AC10.1, AC10.2: windows grouped by heavy runs asked (under 20, 20 to 39, 40 and over) print "under 20     recording <s> s   holding <s> s"', () => {
+  const lines = [...burst(REC_DAYS[0], 19, { wallMs: 14000 }), ...burst(REC_DAYS[1], 20, { wallMs: 46000 }), ...burst(REC_DAYS[2], 39, { wallMs: 47000 }),
+    ...burst(REC_DAYS[3], 40, { wallMs: 97000 })];
+  assert.deepEqual(L.demandGroups(lines), [{ label: 'under 20', ms: 14000 }, { label: '20 to 39', ms: 47000 }, { label: '40 and over', ms: 97000 }]);
+  const v = verdictOf([...lines, ...burst(HOLD_DAYS[0], 10, { mode: 'holding', wallMs: 14000 })]);
+  const at = v.out.indexOf('at equal demand (heavy runs asked for per 5 minutes)');
+  assert.deepEqual(v.out.slice(at + 1, at + 4), ['  under 20     recording 14 s   holding 14 s', '  20 to 39     recording 47 s   holding —',
+    '  40 and over  recording 97 s   holding —']);
+});
+
+test('AC10.3, AC10.4: --by-command adds per-command medians per phase; neither table changes the verdict', () => {
+  const lines = [...burst(REC_DAYS[0], 10, { commands: ['npm test'] }), ...burst(REC_DAYS[0], 3, { commands: ['npm run lint'], wallMs: 20000 }),
+    ...burst(HOLD_DAYS[0], 10, { mode: 'holding', wallMs: 30000 })];
+  assert.deepEqual([...L.byCommand(lines.slice(0, 13))], [['npm run lint', 20000], ['npm test', 60000]]);
+  const plain = verdictOf(lines);
+  const withCmd = verdictOf(lines, { byCommand: true });
+  assert.equal(plain.out.includes('per command (median time to verdict)'), false);
+  const i = withCmd.out.indexOf('per command (median time to verdict)');
+  assert.deepEqual(withCmd.out.slice(i + 1, i + 3), ['  npm run lint   recording 20 s   holding —', '  npm test   recording 60 s   holding 30 s']);
+  assert.equal(withCmd.out[withCmd.out.length - 1], plain.out[plain.out.length - 1]);
+  assert.equal(withCmd.code, plain.code);
+});
+
+const cpuLines = (day, mode, cpus, name = 'npm test') => cpus.map((cpuMs) => runLine({ askedAt: at(day), mode, perCommand: [{ name, cpuMs }] }));
+
+test('AC11.1: a command whose holding median cpuMs differs from its recording median by more than 20% is listed under "releases that changed run cost between the phases:"; exactly 20% is not', () => {
+  const rec = cpuLines(REC_DAYS[0], 'recording', [1000, 1000, 1000]);
+  assert.deepEqual(L.costChanges(rec, cpuLines(HOLD_DAYS[0], 'holding', [1201, 1201, 1201])), [{ name: 'npm test', recordingMs: 1000, holdingMs: 1201 }]);
+  assert.deepEqual(L.costChanges(rec, cpuLines(HOLD_DAYS[0], 'holding', [1200, 1200, 1200])), []);
+  assert.deepEqual(L.costChanges(rec, cpuLines(HOLD_DAYS[0], 'holding', [799, 799, 799])).length, 1);
+  // Measuring lines are kept for the cost comparison (doneLines).
+  const builds = cpuLines(REC_DAYS[0], 'recording', [1000, 1000, 1000], 'build');
+  const measured = cpuLines(HOLD_DAYS[0], 'holding', [2000, 2000, 2000], 'build').map((l) => ({ ...l, measuring: true }));
+  const v = verdictOf([...bothPhases(), ...builds, ...measured]);
+  assert.ok(v.out.includes('releases that changed run cost between the phases: build (recording 1,000 ms, holding 2,000 ms)'), v.out.join('\n'));
+});
+
+test('AC11.1: a command with fewer than 3 figures in a phase is not compared and stays in the pooled figure; an empty list prints "none"', () => {
+  const rec = cpuLines(REC_DAYS[0], 'recording', [1000, 1000, 1000]);
+  assert.deepEqual(L.costChanges(rec, cpuLines(HOLD_DAYS[0], 'holding', [5000, 5000])), []);
+  assert.deepEqual(L.costChanges(rec, cpuLines(HOLD_DAYS[0], 'holding', [5000, 5000, 5000], 'other')), []);
+  assert.deepEqual(L.costChanges(rec, [...cpuLines(HOLD_DAYS[0], 'holding', [5000, 5000]), runLine({ perCommand: [{ name: 'npm test', cpuMs: 'x' }] })]), []);
+  const v = verdictOf(bothPhases());
+  assert.ok(v.out.includes('releases that changed run cost between the phases: none'));
+});
+
+const KEEP = 'verdict: holding is faster above the knee and no more subagent calls crossed 5 minutes. This script changes nothing. Holding stays on here; which mode the plugin ships with is a later record.';
+
+test('AC15.1: both conditions met prints the keep line and exits 0', () => {
+  const v = verdictOf(bothPhases({ wallMs: 80000 }, { wallMs: 50000 }));
+  assert.equal(v.code, 0);
+  assert.equal(v.out[v.out.length - 1], KEEP);
+  assert.deepEqual(v.out.slice(0, 3), ['phase       counted days  heavy runs  seen by the lane', 'recording              7          10                 —',
+    'holding                7          10                 —']);
+  assert.equal(v.out[4], "the verdict's two conditions                                  recording   holding");
+  const rel = v.out.findIndex((l) => l.startsWith('releases that'));
+  assert.equal(v.out[rel - 1], '');
+  assert.equal(v.out[rel + 1], '');
+});
+
+test('AC15.1, AC15.2: a failed condition prints the not-kept line naming the first failed condition and exits 0', () => {
+  const notLower = verdictOf(bothPhases());
+  assert.equal(notLower.code, 0);
+  assert.equal(notLower.out[notLower.out.length - 1], 'verdict: holding is not kept (time to verdict is not lower above the knee). To switch it off: ct-lane mode recording');
+  const sub = { asker: 'subagent', wallMs: 400000 };
+  const bothFail = [...bothPhases({ wallMs: 10000 }), ...burst(HOLD_DAYS[1], 1, { mode: 'holding', ...sub })];
+  assert.match(verdictOf(bothFail).out.at(-1), /\(time to verdict is not lower above the knee\)/);
+  const secondOnly = [...bothPhases({ wallMs: 80000 }, { wallMs: 50000 }), ...burst(HOLD_DAYS[1], 1, { mode: 'holding', ...sub })];
+  assert.equal(verdictOf(secondOnly).out.at(-1), 'verdict: holding is not kept (more subagent calls crossed 5 minutes). To switch it off: ct-lane mode recording');
+});
+
+test('non-number figures: lines with missing or string waitedMs, wallMs or weight add nothing and no NaN is printed', () => {
+  const odd = [runLine({ askedAt: at(REC_DAYS[0]), waitedMs: '5', asker: 'subagent' }), runLine({ askedAt: at(REC_DAYS[0]), wallMs: undefined }),
+    runLine({ askedAt: at(REC_DAYS[0]), weight: 'x', wallMs: 'y' })];
+  const v = verdictOf([...bothPhases(), ...odd], { byCommand: true });
+  assert.equal(/NaN/.test(v.out.join('\n')), false);
+  assert.match(v.out[1], /^recording\s+7\s+13\s/); // still heavy runs
+  assert.match(v.out.join('\n'), /in flight\s+60 s\s+60 s/);
+  assert.equal(L.secondCondition({ recording: odd, holding: [] }).recording.over, 0);
+});
+
+test('verdict through run: the verdict form is printed to stdout with its exit code', () => {
+  const r = call([], { laneHome: laneHomeWith({ lines: [runLine({ askedAt: at('2026-12-10') })] }), readdir: (dir, o) => fs.readdirSync(dir, o) });
+  assert.equal(r.code, 3);
+  assert.equal(r.stdout, 'no verdict: 0 of 7 recording days count.\n');
+});

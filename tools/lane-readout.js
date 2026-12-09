@@ -13,8 +13,11 @@
 //   Phases (AC 2): a UTC day (of a run line's askedAt) is a recording day when every run line of that day says
 //   "mode":"recording", a holding day when every one says "holding"; a switch day (both) or a day with no run
 //   line is neither. Recording starts on the first recording day; the last date is that day plus 30 days.
-//   Later tasks add the coverage denominator and seen rules (AC 3-6), the verdict conditions (AC 7-9, 15), the
-//   equal-demand table (AC 10), the cost-change split (AC 11), the cross-checks (AC 12-14).
+//   Verdict (AC 7-11, 15): over counted days' run lines ended done without the measuring mark, a 5-minute UTC
+//   window qualifies when 10+ in-flight intervals [askedAt + waitedMs, + wallMs] overlap at one instant in it;
+//   the first condition compares the pooled median time to verdict (waitedMs + wallMs) of lines asked in such
+//   windows, leaving out lines holding a command whose median cpuMs changed by more than 20%; the second compares
+//   subagent calls over 5 minutes per 100 heavy runs. Later tasks add the cross-checks (AC 12-14).
 //
 // Known limit: REPL-mode sessions run shell commands as REPL calls, not Bash tool calls, so virtual Bash lines
 // are skipped and those sessions are outside coverage.
@@ -490,6 +493,194 @@ function renderCoverage({ shown, perDay, minVersion, ph, recordingCounted, holdi
   return out;
 }
 
+// --- the verdict (AC 7-11, 15) ---
+const WINDOW_MS = 300000;
+const OVER_MS = 300000;
+const QUALIFY_IN_FLIGHT = 10;
+const COST_CHANGE = 0.2;
+const MIN_COST_FIGURES = 3;
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+const windowOf = (t) => Math.floor(t / WINDOW_MS) * WINDOW_MS;
+const askedMs = (l) => Date.parse(l.askedAt);
+// A run line's time to verdict (waitedMs + wallMs); null when either is not a number.
+const ttv = (l) => (num(l.waitedMs) && num(l.wallMs) ? l.waitedMs + l.wallMs : null);
+
+// Run lines on counted days that ended done (measuring lines kept): the cost-change input (AC 11).
+function doneLines(runLines, countedDays) {
+  const days = new Set(countedDays);
+  return runLines.filter((l) => l && l.event === 'run' && l.ended === 'done' && Number.isFinite(askedMs(l)) && days.has(dayOf(askedMs(l))));
+}
+
+// The same without the measuring mark: the heavy runs (AC 9) and every time figure's input.
+const heavyLines = (runLines, countedDays) => doneLines(runLines, countedDays).filter((l) => l.measuring !== true);
+
+function cpuFigures(lines) {
+  const out = new Map();
+  for (const l of lines) {
+    for (const c of Array.isArray(l.perCommand) ? l.perCommand : []) {
+      if (!c || typeof c.name !== 'string' || !num(c.cpuMs)) continue;
+      out.set(c.name, [...(out.get(c.name) || []), c.cpuMs]);
+    }
+  }
+  return out;
+}
+
+// Commands whose holding median cpuMs differs from the recording median by more than 20% of it (AC 11).
+function costChanges(rec, hold) {
+  const r = cpuFigures(rec);
+  const h = cpuFigures(hold);
+  const out = [];
+  for (const name of [...r.keys()].sort()) {
+    if (!h.has(name) || r.get(name).length < MIN_COST_FIGURES || h.get(name).length < MIN_COST_FIGURES) continue;
+    const recordingMs = median(r.get(name));
+    const holdingMs = median(h.get(name));
+    if (Math.abs(holdingMs - recordingMs) > COST_CHANGE * recordingMs) out.push({ name, recordingMs, holdingMs });
+  }
+  return out;
+}
+
+// Windows (by start) in which at some instant 10 or more in-flight intervals overlap. Closed intervals
+// [askedAt + waitedMs, + wallMs]; a sweep with starts before probes before ends at one instant, where a probe
+// at each window edge an interval crosses carries its overlap into that window.
+function qualifyingWindows(lines) {
+  const events = [];
+  for (const l of lines) {
+    const t = askedMs(l);
+    if (!Number.isFinite(t) || ttv(l) === null) continue;
+    const s = t + l.waitedMs;
+    const e = s + l.wallMs;
+    events.push([s, 0], [e, 2]);
+    for (let b = windowOf(s) + WINDOW_MS; b <= e; b += WINDOW_MS) events.push([b, 1]);
+  }
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const peak = new Map();
+  let active = 0;
+  for (const [t, kind] of events) {
+    if (kind === 0) active += 1;
+    else if (kind === 2) { active -= 1; continue; }
+    const w = windowOf(t);
+    if (active > (peak.get(w) || 0)) peak.set(w, active);
+  }
+  return new Set([...peak].filter(([, n]) => n >= QUALIFY_IN_FLIGHT).map(([w]) => w));
+}
+
+function phaseFirst(lines, excluded) {
+  const windows = qualifyingWindows(lines);
+  const values = lines
+    .filter((l) => windows.has(windowOf(askedMs(l))) && !runNames(l).some((n) => excluded.has(n)))
+    .map(ttv).filter((v) => v !== null);
+  return { ms: median(values), qualifying: windows.size };
+}
+
+// AC 8: the pooled median time to verdict over run lines asked in qualifying windows, per phase.
+function firstCondition({ recording, holding, excluded = new Set() }) {
+  const r = phaseFirst(recording, excluded);
+  const h = phaseFirst(holding, excluded);
+  return { recordingMs: r.ms, holdingMs: h.ms, qualifying: { recording: r.qualifying, holding: h.qualifying },
+    lower: r.ms !== null && h.ms !== null && h.ms < r.ms };
+}
+
+function phaseSecond(lines) {
+  const over = lines.filter((l) => l.asker === 'subagent' && ttv(l) !== null && ttv(l) > OVER_MS).length;
+  return { over, heavy: lines.length, per100: lines.length ? (over * 100) / lines.length : null };
+}
+
+// AC 9: subagent calls over 5 minutes per 100 heavy runs.
+function secondCondition({ recording, holding }) {
+  const r = phaseSecond(recording);
+  const h = phaseSecond(holding);
+  return { recording: r, holding: h, notHigher: r.per100 !== null && h.per100 !== null && h.per100 <= r.per100 };
+}
+
+const DEMAND_GROUPS = [['under 20', 0, 19], ['20 to 39', 20, 39], ['40 and over', 40, Infinity]];
+
+// AC 10: windows grouped by heavy runs asked in them; the median time to verdict per group.
+function demandGroups(lines) {
+  const byWindow = new Map();
+  for (const l of lines) {
+    const t = askedMs(l);
+    if (!Number.isFinite(t)) continue;
+    byWindow.set(windowOf(t), [...(byWindow.get(windowOf(t)) || []), l]);
+  }
+  return DEMAND_GROUPS.map(([label, lo, hi]) => {
+    const values = [];
+    for (const ls of byWindow.values()) if (ls.length >= lo && ls.length <= hi) for (const l of ls) if (ttv(l) !== null) values.push(ttv(l));
+    return { label, ms: median(values) };
+  });
+}
+
+// AC 10: the median time to verdict of the run lines holding each command.
+function byCommand(lines) {
+  const values = new Map();
+  for (const l of lines) for (const n of new Set(runNames(l))) {
+    if (!values.has(n)) values.set(n, []);
+    if (ttv(l) !== null) values.get(n).push(ttv(l));
+  }
+  return new Map([...values.keys()].sort().map((n) => [n, median(values.get(n))]));
+}
+
+// Task 6 fills this slot with the cross-checks block and the largest not-heavy commands line.
+function crossChecks(_ctx) {
+  return [];
+}
+
+const secs = (ms) => (ms === null ? '—' : Math.round(ms / 1000) + ' s');
+const COND_LABEL = 62;
+const condRow = (label, r, h, flag) => ('  ' + label).padEnd(COND_LABEL) + r.padStart(9) + h.padStart(10) + '   ' + flag;
+const per100 = (v) => (v === null ? '—' : v.toFixed(1));
+
+// The verdict form (AC 7-11, 15): { code, out } from the run lines and the counted days.
+function verdictForm({ runLines, counted, byCommand: withCommands = false }) {
+  const rc = counted.recordingCounted;
+  const hc = counted.holdingCounted;
+  if (rc.length < DAYS_NEEDED) return { code: 3, out: [`no verdict: ${rc.length} of ${DAYS_NEEDED} recording days count.`] };
+  if (hc.length < DAYS_NEEDED) return { code: 3, out: [`no verdict: ${hc.length} of ${DAYS_NEEDED} holding days count.`] };
+  const recording = heavyLines(runLines, rc);
+  const holding = heavyLines(runLines, hc);
+  const changes = costChanges(doneLines(runLines, rc), doneLines(runLines, hc));
+  const first = firstCondition({ recording, holding, excluded: new Set(changes.map((c) => c.name)) });
+  for (const phase of ['recording', 'holding']) {
+    if (!first.qualifying[phase]) return { code: 3, out: [`no verdict: no 5-minute window with 10 or more runs in flight in the ${phase} phase.`] };
+  }
+  const second = secondCondition({ recording, holding });
+  const seenShare = (days) => {
+    let long = 0;
+    let seen = 0;
+    for (const d of days) { const c = counted.perDay && counted.perDay.get(d); if (c) { long += c.longMs; seen += c.seenMs; } }
+    return long ? Math.floor((seen * 100) / long) + '%' : '—';
+  };
+  const out = ['phase       counted days  heavy runs  seen by the lane'];
+  for (const [name, days, ls] of [['recording', rc, recording], ['holding', hc, holding]]) {
+    out.push(name.padEnd(10) + String(days.length).padStart(14) + ls.length.toLocaleString('en-US').padStart(12) + seenShare(days).padStart(18));
+  }
+  out.push('', "the verdict's two conditions".padEnd(COND_LABEL) + 'recording   holding',
+    condRow('median time to verdict, 5-min windows with 10+ runs in flight', secs(first.recordingMs), secs(first.holdingMs), 'lower: ' + (first.lower ? 'yes' : 'no')),
+    condRow('subagent calls over 5 min, per 100 heavy runs', per100(second.recording.per100), per100(second.holding.per100), 'not higher: ' + (second.notHigher ? 'yes' : 'no')));
+  const rg = demandGroups(recording);
+  const hg = demandGroups(holding);
+  out.push('', 'at equal demand (heavy runs asked for per 5 minutes)');
+  rg.forEach((g, i) => out.push('  ' + g.label.padEnd(13) + 'recording ' + secs(g.ms) + '   holding ' + secs(hg[i].ms)));
+  if (withCommands) {
+    const rcm = byCommand(recording);
+    const hcm = byCommand(holding);
+    const names = [...new Set([...rcm.keys(), ...hcm.keys()])].sort();
+    out.push('', 'per command (median time to verdict)');
+    for (const n of names) out.push('  ' + n + '   recording ' + secs(rcm.has(n) ? rcm.get(n) : null) + '   holding ' + secs(hcm.has(n) ? hcm.get(n) : null));
+  }
+  out.push('', ...crossChecks({ runLines, counted, recording, holding }));
+  out.push('releases that changed run cost between the phases: ' + (changes.length
+    ? changes.map((c) => `${c.name} (recording ${c.recordingMs.toLocaleString('en-US')} ms, holding ${c.holdingMs.toLocaleString('en-US')} ms)`).join(' · ')
+    : 'none'));
+  out.push('');
+  if (first.lower && second.notHigher) {
+    out.push('verdict: holding is faster above the knee and no more subagent calls crossed 5 minutes. This script changes nothing. Holding stays on here; which mode the plugin ships with is a later record.');
+  } else {
+    const why = !first.lower ? 'time to verdict is not lower above the knee' : 'more subagent calls crossed 5 minutes';
+    out.push(`verdict: holding is not kept (${why}). To switch it off: ct-lane mode recording`);
+  }
+  return { code: 0, out };
+}
+
 function run(argv, deps = {}) {
   const env = deps.env || process.env;
   const d = {
@@ -531,20 +722,24 @@ function run(argv, deps = {}) {
       : `no verdict: 0 of ${DAYS_NEEDED} recording days count.\n`);
     return 3;
   }
+  const runLines = lane.lines.filter((l) => l.event === 'run');
+  const matches = matchRuns(transcripts.calls, runLines, d);
+  const cl = { matches, sessions: transcripts.sessions, rowsFor: tableRows(d.laneHome, d.readFile), fsDeps: d, phases: ph };
+  cl.minVersion = lowestRunVersion(transcripts.calls, matches, transcripts.sessions);
+  const counted = countDays(cl, transcripts.calls, dayOf(d.now()));
   if (args.coverage) {
-    const runLines = lane.lines.filter((l) => l.event === 'run');
-    const matches = matchRuns(transcripts.calls, runLines, d);
-    const cl = { matches, sessions: transcripts.sessions, rowsFor: tableRows(d.laneHome, d.readFile), fsDeps: d, phases: ph };
-    cl.minVersion = lowestRunVersion(transcripts.calls, matches, transcripts.sessions);
-    const counted = countDays(cl, transcripts.calls, dayOf(d.now()));
     const shown = args.day ? (counted.perDay.has(args.day) ? [args.day] : []) : [...counted.perDay.keys()];
     d.stdout(renderCoverage({ shown, perDay: counted.perDay, minVersion: cl.minVersion, ph, recordingCounted: counted.recordingCounted,
       holdingCounted: counted.holdingCounted, replay: replayDay(runLines, counted.recordingCounted) || counted.recordingCounted[0] }).join('\n') + '\n');
+    return 0;
   }
-  return 0;
+  const verdict = verdictForm({ runLines, counted, byCommand: args.byCommand });
+  d.stdout(verdict.out.join('\n') + '\n');
+  return verdict.code;
 }
 
 module.exports = { run, parseArgs, phases, readLane, dayOf, median, defaultRoots, readTranscripts, USAGE,
-  MATCH_WINDOW_MS, LONG_CALL_MS, callContext, matchRuns, isJudged, compareVersions, lowestRunVersion, place, coverageDay, tableRows, countDays, replayDay, renderCoverage };
+  MATCH_WINDOW_MS, LONG_CALL_MS, callContext, matchRuns, isJudged, compareVersions, lowestRunVersion, place, coverageDay, tableRows, countDays, replayDay, renderCoverage,
+  doneLines, heavyLines, costChanges, firstCondition, secondCondition, demandGroups, byCommand, crossChecks, verdictForm };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));
