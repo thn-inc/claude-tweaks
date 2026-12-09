@@ -2,12 +2,16 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const {
-  parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
-  FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
-  MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
-  callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim, TAKEOVER_LOCK_STALE_MS,
-  totalsPids, callFigure, commandCpu, idleCores, watch, releaseLock, laneFigures, createOutsideLoad,
-} = require('../../../plugin/bin/lib/lane/watcher');
+  parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf, CPU_TOTALS_TIMEOUT_MS,
+} = require('../../../plugin/bin/lib/lane/proc-read');
+const {
+  callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim, TAKEOVER_LOCK_STALE_MS, releaseLock,
+} = require('../../../plugin/bin/lib/lane/shell-claim');
+const { totalsPids, callFigure, commandCpu, idleCores, laneFigures } = require('../../../plugin/bin/lib/lane/command-cpu');
+const {
+  OUTSIDE_LOAD_EVERY_MS, MINUTE_START_SLACK_MS, MARKER_KEEP_MS, createOutsideLoad,
+} = require('../../../plugin/bin/lib/lane/outside-load');
+const { FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, watch } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
@@ -467,7 +471,7 @@ const CELLS = 8; // per worker: 0 granted, 1 arrived, 2 done, 3 result, 4 pendin
 function raceWorker() {
   const { workerData } = require('node:worker_threads');
   const realFs = require('node:fs');
-  const { claimShell } = require(workerData.watcher);
+  const { claimShell } = require(workerData.shellClaim);
   const { index, count, runs, kinds } = workerData;
   const ctl = new Int32Array(workerData.shared);
   const b = index * 8;
@@ -529,7 +533,7 @@ async function raceRuns(runs) {
   const workers = [];
   for (let i = 0; i < count; i++) {
     workers.push(new Worker('(' + raceWorker.toString() + ')()', { eval: true,
-      workerData: { watcher: require.resolve('../../../plugin/bin/lib/lane/watcher'), index: i, count, runs: data, kinds: RACE_KINDS, shared: ctl.buffer } }));
+      workerData: { shellClaim: require.resolve('../../../plugin/bin/lib/lane/shell-claim'), index: i, count, runs: data, kinds: RACE_KINDS, shared: ctl.buffer } }));
   }
   const errors = workers.map((w) => new Promise((_, reject) => w.on('error', reject)));
   errors.forEach((p) => p.catch(() => {}));

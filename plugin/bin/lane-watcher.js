@@ -13,7 +13,8 @@ const { laneHome, laneTmp, TMP_VAR } = require('./lib/lane/paths');
 const { newEntryId, writeEntry, readEntries, updateEntry, takeForRemoval } = require('./lib/lane/entries');
 const { appendLine } = require('./lib/lane/log');
 const { recordMeasurement } = require('./lib/lane/table');
-const watcher = require('./lib/lane/watcher');
+const { watch } = require('./lib/lane/watcher');
+const { listProcesses, readCpuTotals } = require('./lib/lane/proc-read');
 const { coreCount } = require('./lib/core-count');
 
 const SPEC_DIR = 'watcher-specs';
@@ -31,8 +32,8 @@ function watchDeps() {
     hostname: os.hostname(),
     cores: coreCount(),
     cpus: () => os.cpus(),
-    listProcesses: () => watcher.listProcesses(),
-    readCpuTotals: (pids) => watcher.readCpuTotals(pids),
+    listProcesses: () => listProcesses(),
+    readCpuTotals: (pids) => readCpuTotals(pids),
     isAlive: isPidAlive,
     onSignal: (signal, handler) => { process.on(signal, handler); return () => process.off(signal, handler); },
     writeEntry, readEntries, updateEntry, takeForRemoval, newEntryId, appendLine, recordMeasurement,
@@ -43,7 +44,7 @@ function watchDeps() {
 const realDeps = {
   readFile: (p) => fs.readFileSync(p, 'utf8'),
   unlink: (p) => fs.unlinkSync(p),
-  watch: watcher.watch,
+  watch,
   watchDeps,
 };
 
