@@ -2,6 +2,7 @@
 files:
   - docs/skill-authoring.md
   - plugin/skills/review/step3-lens-dispatch.md
+  - plugin/bin/lib/flow/pr-body.js
 ---
 
 # Keep Untrusted Text Off a Command Line
@@ -33,8 +34,8 @@ files:
 - **URL:** N/A
 - **Action:** When the step shows the user a command built from untrusted parts, it checks every part against the composer's exact shape. That means fixed literals, each slot's allowed characters stated, and nothing trailing. Example: tidy Step 4.7's Resume line, held to `plugin/bin/lib/flow/pr-body.js`'s `composeResumeLine`. If any part fails, the step shows a line that is not a command and names the item, such as "Resolve open PR N".
 - **Should feel:** Safe to copy. Any command the user sees is one the plugin itself could have composed.
-- **Should understand:** A PR body is untrusted even when it carries the plugin's own marker.
-- **Red flags:** A rendered paste line that echoes whatever followed a heading in a PR body.
+- **Should understand:** A PR body is untrusted even when it carries the plugin's own marker. Each slot's allowed characters are an allowlist, not an exclusion list: inside double quotes bash `!` history expansion still runs and a control byte still reaches the terminal, so excluding `` ` ``, `$`, `"`, `\` and line breaks is not enough. `parseResumeLine` in `plugin/bin/lib/flow/pr-body.js` is the worked allowlist parser.
+- **Red flags:** A rendered paste line that echoes whatever followed a heading in a PR body. A slot rule written as a list of forbidden characters.
 
 ### 4. Review's lens 3b catches a missed case
 - **URL:** N/A (skill step: `/review` Step 3, `review/step3-lens-dispatch.md` lens 3b)
@@ -45,4 +46,5 @@ files:
 
 ## Origin
 - Created during build of #4595 (untrusted-text-into-command rule in `docs/skill-authoring.md` and a lens 3b check in `review/step3-lens-dispatch.md`, pinned by `tests/untrusted-text-into-command-conformance.test.js`)
+- Updated during build of #4666 (step 3: the slot rule is an allowlist, with `!` history expansion and control bytes as the reason)
 - Motivating incidents: #4465 (tidy `record-decline` decline reason in a single-quoted `printf`) and #4423 (tidy Step 4.7 Resume paste line with an unconstrained tail), both caught only by review lens 3b
