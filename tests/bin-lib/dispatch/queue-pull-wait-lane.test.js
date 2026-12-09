@@ -360,29 +360,29 @@ function laneFixture(mode, { ci = false, waitSeconds = 180 } = {}) {
   const sessionId = `qp-wait-lane-real-${process.pid}-${cliSession += 1}`;
   const paths = sessionPaths(sessionId);
   try {
-  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
-  const now = Date.now();
-  withLaneLock(p.home, () => writeMode(p.home, mode, now, { machine: 'mac', previous: 'off' }));
-  writeEntry(ensureEntriesDir(p.tmp), {
-    v: 1, id: `1000-${process.pid}-w1`, kind: 'call', state: 'waiting', pid: process.pid, shellPid: null,
-    callId: 'toolu_1', sessionId: 's1', asker: 'main', agentId: null, repositoryKey: '/a/dispatch/.git', repository: 'dispatch',
-    worktree: 'w', commands: ['test'], weight: 2 * laneCapacity(), waitBoundMs: 1000, askedAt: iso(now - 120000), startedAt: null, mode,
-  });
-  const repo = repositoryOf(cwd);
-  appendLine(p.home, {
-    event: 'run', askedAt: iso(now - 86400000), machine: 'mac', mode, repository: repo.repository, repositoryKey: repo.key,
-    worktree: path.basename(cwd), asker: 'main', commands: ['test'], weight: 1, waitedMs: 0, wallMs: 360000, cpuMs: 1,
-    perCommand: [], withRoom: true, startsDocker: false, ended: 'done',
-  }, { now: () => now });
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (k === 'CI' || k === 'CLAUDE_CODE_REMOTE' || k.startsWith('CT_LANE_')) delete env[k];
-  Object.assign(env, { CT_LANE_HOME: p.home, CT_LANE_TMP: p.tmp, CT_TEST_SUITE_SLOT_DIR: p.slots, CLAUDE_CODE_SESSION_ID: sessionId });
-  if (ci) env.CI = '1';
-  const started = Date.now();
-  const result = spawnSync(process.execPath, [CLI_PATH, '--rank', '--wait-lane', String(waitSeconds)], {
-    cwd, env, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true,
-  });
-  return { result, elapsed: Date.now() - started, home: p.home };
+    fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+    const now = Date.now();
+    withLaneLock(p.home, () => writeMode(p.home, mode, now, { machine: 'mac', previous: 'off' }));
+    writeEntry(ensureEntriesDir(p.tmp), {
+      v: 1, id: `1000-${process.pid}-w1`, kind: 'call', state: 'waiting', pid: process.pid, shellPid: null,
+      callId: 'toolu_1', sessionId: 's1', asker: 'main', agentId: null, repositoryKey: '/a/dispatch/.git', repository: 'dispatch',
+      worktree: 'w', commands: ['test'], weight: 2 * laneCapacity(), waitBoundMs: 1000, askedAt: iso(now - 120000), startedAt: null, mode,
+    });
+    const repo = repositoryOf(cwd);
+    appendLine(p.home, {
+      event: 'run', askedAt: iso(now - 86400000), machine: 'mac', mode, repository: repo.repository, repositoryKey: repo.key,
+      worktree: path.basename(cwd), asker: 'main', commands: ['test'], weight: 1, waitedMs: 0, wallMs: 360000, cpuMs: 1,
+      perCommand: [], withRoom: true, startsDocker: false, ended: 'done',
+    }, { now: () => now });
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k === 'CI' || k === 'CLAUDE_CODE_REMOTE' || k.startsWith('CT_LANE_')) delete env[k];
+    Object.assign(env, { CT_LANE_HOME: p.home, CT_LANE_TMP: p.tmp, CT_TEST_SUITE_SLOT_DIR: p.slots, CLAUDE_CODE_SESSION_ID: sessionId });
+    if (ci) env.CI = '1';
+    const started = Date.now();
+    const result = spawnSync(process.execPath, [CLI_PATH, '--rank', '--wait-lane', String(waitSeconds)], {
+      cwd, env, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true,
+    });
+    return { result, elapsed: Date.now() - started, home: p.home };
   } finally {
     dropSession(sessionId);
   }
