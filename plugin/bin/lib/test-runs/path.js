@@ -2,7 +2,8 @@
 
 // The test path (#6629): what `ct-test-run -- <command>` does between reading the checkout's
 // `testRuns` declaration and writing the cost line. Order: declaration -> not-declared answer ->
-// HELD bypass -> classify (+ slow-file demotion, reason line) -> suite slot in the run's lane ->
+// HELD bypass -> classify (+ slow-file demotion, reason line) -> lane answer (holding, no limit: look up
+// to 1 s) -> suite slot in the run's lane ->
 // worker bound -> start the command -> run line -> release.
 //
 // Exports shared with verify.js's gate (Task 6), all free of process-global state:
@@ -41,6 +42,7 @@ const { lstatType, canonicalRealpath } = require('../path-guard');
 const { prepare, collect } = require('../test-cost/measure');
 const { finishRun, removeActiveRuns } = require('../test-cost/process-starts');
 const { workerCap } = require('../verify/slot');
+const { laneMode, laneHoldsCall } = require('./lane');
 
 const DAY_MS = 86400000;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -274,7 +276,14 @@ async function runTestPath({ words, deps }) {
 
   if (plan.reason) deps.stderr(`${plan.reason}\n`);
 
-  const { slots, source } = deps.resolveSlots({ root });
+  const resolved = deps.resolveSlots({ root });
+  const { slots, source } = resolved;
+  // A deps.resolveSlots without the field keeps today's slot. The lane answer is computed before holdSlot, so the
+  // look (up to 1 s) happens once and only for a holding lane and a repository with no limit.
+  const limitSet = resolved.limitSet !== false;
+  const laneDeps = { now: deps.now, ...(deps.laneDeps || {}) };
+  const mode = laneMode({ env, deps: laneDeps });
+  const holding = laneHoldsCall({ pid: proc.pid, env, limitSet, mode, deps: laneDeps });
   const fileCount = plan.files.length;
   const limit = deps.quickWaitMs;
   const privateEnv = { ...env };
@@ -292,6 +301,8 @@ async function runTestPath({ words, deps }) {
       cores: deps.cores,
       proc,
       cwd,
+      limitSet,
+      laneHolds: () => holding !== null,
       log: (line) => deps.stderr(`${line}\n`),
     });
   } catch (err) {
