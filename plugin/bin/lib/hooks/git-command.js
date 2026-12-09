@@ -3666,7 +3666,10 @@ const WRITE_SHAPES = Object.freeze(['cp', 'mv', 'tee', 'sed', 'perl', 'install',
 //   powershell: powershellOpaqueCommand's lead (`powershell`, `pwsh`) — pre-tool-use
 //          only (#3061); post-tool-use's POST_TOOL_USE_WORDS stays scoped to the
 //          git family, since this gate has nothing to check after the fact.
-//   lane:  lane.js's modeChangeRefusal leads (`ct-lane`, `lane.js`) — pre-tool-use only (#6858)
+//   lane:  lane.js's modeChangeRefusal leads — pre-tool-use only (#6858). `ct-lane` is what routes a
+//          `ct-lane mode <value>` call to the full handler; `lane.js` keeps the word set a superset of the
+//          refusal's `node …/lane.js mode <value>` shape (that call already goes full through the test-route
+//          gate's `node <script>` rule) and is witnessed by the differential corpus
 //   processKill: processKillByName's leads — pre-tool-use only, matched case-insensitively by the prefilter (#4548); post-tool-use stays git-scoped
 // tests/hooks-bash-prefilter.test.js's differential corpus runs the real parsers
 // and fails when a targeted command's word is missing here — for the commands it

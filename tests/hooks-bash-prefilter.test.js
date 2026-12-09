@@ -1061,3 +1061,14 @@ test('#6630: shouldRunFull has no process.env fallback: a call with no env goes 
   assert.strictEqual(shouldRunFull('pre-tool-use', payload), true);
   assert.strictEqual(shouldRunFull('pre-tool-use', payload, {}), true);
 });
+
+// #6858: the differential corpus above calls shouldRunFull with no env, so mayStartTest makes every line full and
+// cannot see a missing word. With an injected env and a cwd in no checkout, `ct-lane mode holding` goes full only
+// through the `lane` family of GUARDED_PROGRAM_WORDS.
+test('#6858: with an injected env, ct-lane mode holding takes the full-handler path through the lane family alone', () => {
+  const nogit = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prefilter-lane-')));
+  after(() => fs.rmSync(nogit, { recursive: true, force: true }));
+  const run = (command) => shouldRunFull('pre-tool-use', { ...bash(command), cwd: nogit }, { env: CACHE_ENV });
+  assert.strictEqual(run('ls -la'), false, 'control: a cwd in no checkout skips an unrelated command');
+  assert.strictEqual(run('ct-lane mode holding'), true);
+});
