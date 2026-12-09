@@ -265,9 +265,9 @@ test('AC1: mode off prints what it prints today and writes nothing', () => {
   const bare = laneRepo();
   fs.rmSync(path.join(bare.laneHome, 'mode.json'));
   fs.rmSync(path.join(bare.laneHome, 'weights'), { recursive: true, force: true });
+  const before = fs.readdirSync(off.laneHome, { recursive: true });
   prime(off.cwd, off.env);
   prime(bare.cwd, bare.env);
-  const before = fs.readdirSync(off.laneHome, { recursive: true });
   // The full path (a test command) and the skip path (a primed echo, no handler loaded).
   for (const [command, full] of [['pnpm vitest run', true], ['echo hi', false]]) {
     const counter = path.join(scratchDir('ct-lane-count-'), 'lines');
