@@ -12,8 +12,8 @@ const { execFileSync } = require('child_process');
 const { workerCap } = require('../verify/slot');
 const { isPidAlive } = require('../suite-slot');
 
-// The engine's process listing bound (engine/worker.js): the listing runs inside the lane lock,
-// so a hung ps must not hold the lock past every waiter's bound.
+// The lane's own bound on the process listing: the listing runs inside the lane lock, so a hung ps
+// must not hold the lock past every waiter's bound. On timeout the listing reads as null (fail-open).
 const LIST_TIMEOUT_MS = 2000;
 
 function laneCapacity({ osImpl = os } = {}) {
