@@ -37,8 +37,10 @@
 //        `ending.claimRunId`, for step 2's retry; a checkpoint with none retries the post without the claim check.
 //        A closing comment that was not posted keeps the folder after the release (step 5 is skipped): its checkpoint is what
 //        the next run's step 2 retries from.
-//     5. the item's waits are ended, its Build streams copied to `kept-streams/` (a failed copy is said, never stops the end), and its
-//        folder removed (workspace.remove); a throw is said, and the next run finishes.
+//     5. the item's waits are ended, its Build streams copied to `kept-streams/` (a failed copy is said, never stops the end), the
+//        unpushed work and the handoff card kept beside them (workspace.keepEndedWork, #6898: a failure is said and the folder is
+//        kept, so the next run repeats this step), and the folder removed (workspace.remove); a throw is said, and the next run
+//        finishes.
 //
 //   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
 //     -> { end: 'stopped', reason: 'grant-removed', text }
@@ -122,7 +124,7 @@ function endWaits({ dir, slug, number, now, account }) {
   for (const scope of [`item:${slug}#${number}`, `setup:${slug}#${number}`]) events.endWait({ dir, scope, now, account });
 }
 
-function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub = (t) => t }) {
+function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub = (t) => t, exec }) {
   let cp = checkpoint.readCheckpoint(itemDir);
   const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(why);
   const retry = Boolean(cp && cp.ending);
@@ -209,6 +211,16 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   endWaits({ dir, slug, number, now, account });
   const kept = workspace.keepBuildStreams({ dir, itemDir, slug, number });
   if (kept.failed) print(`the Build streams could not be kept (${sayScrub(kept.failed)}); the item's folder is removed all the same`);
+  const work = workspace.keepEndedWork({ exec, github, dir, itemDir, slug, number, reason });
+  if (work.failed) {
+    print(`the unpushed work could not be kept (${sayScrub(work.failed)}); the item's folder is kept, and the next run finishes the end`);
+    print(text);
+    return { end: 'stopped', reason, text };
+  }
+  if (work.kept.length > 0) {
+    const what = work.kept.map((f) => (f === 'work.patch' ? 'the unpushed work (work.patch)' : 'the handoff card')).join(' and ');
+    print(`kept ${what} in ${sayScrub(work.keptDir)}`);
+  }
   try { workspace.remove(itemDir); } catch (err) {
     print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
   }
@@ -239,7 +251,7 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
 // answers.js make, with `why` from WHY.
 const endFor = (s, reason) => endWithoutMerge({
   github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
-  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, sayScrub: s.sayScrub,
+  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, sayScrub: s.sayScrub, exec: s.exec,
 });
 
 module.exports = { WHY, endWithoutMerge, endUnheldClaim, endFor };

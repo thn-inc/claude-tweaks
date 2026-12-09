@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
@@ -15,6 +16,7 @@ const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 const { world, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
 
 const COMMIT = '4f2c9d1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -257,6 +259,85 @@ test('an end that found the issue claimed again records it: a repeat after a kil
   assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is neither released nor tombstoned');
   assert.strictEqual(closing(w).length, 0);
   assert.strictEqual(fs.existsSync(w.itemDir), false, 'the repeat finished the end');
+});
+
+// A real working copy in the item's folder (hermetic git, an identity, no host configuration): a committed x.txt, then x.txt
+// edited and y.txt added. -> the commit's sha, which the checkpoint then names as the base.
+function realWork(w) {
+  const home = path.join(w.root, 'git-home');
+  fs.mkdirSync(home, { recursive: true });
+  const git = (...args) => {
+    const r = run('git', ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.invalid', '-c', 'init.defaultBranch=trunk', '-c', 'commit.gpgsign=false', ...args], {
+      cwd: path.join(w.itemDir, 'work'), env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    });
+    assert.strictEqual(r.code, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  fs.rmSync(path.join(w.itemDir, 'work'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(w.itemDir, 'work'), { recursive: true });
+  git('init');
+  fs.writeFileSync(path.join(w.itemDir, 'work', 'x.txt'), 'x');
+  git('add', 'x.txt');
+  git('commit', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(w.itemDir, 'work', 'x.txt'), 'edited');
+  fs.writeFileSync(path.join(w.itemDir, 'work', 'y.txt'), 'new file');
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, pushed: false, commit: base, base }, new Date(w.now));
+  return base;
+}
+
+test('AC1.1: a stop keeps the unpushed working copy as work.patch before the folder goes', (t) => {
+  const { w, s } = seeded(t);
+  realWork(w);
+  assert.strictEqual(endFor(s, 'stop').end, 'stopped');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  const patch = path.join(keptStreams(w), 'work.patch');
+  const text = fs.readFileSync(patch, 'utf8');
+  assert.ok(text.includes('y.txt') && text.includes('new file') && text.includes('edited'), text);
+  assert.ok(w.lines.some((l) => l.startsWith('#7 kept the unpushed work (work.patch) in ')), w.lines.join('\n'));
+});
+
+test('AC5.1: a keep that fails keeps the item folder, says so, and the next end finishes', (t) => {
+  const { w, s } = seeded(t);
+  t.mock.method(workspace, 'keepEndedWork', () => ({ failed: 'boom' }));
+  const r = endFor(s, 'stop');
+  assert.strictEqual(r.end, 'stopped');
+  assert.ok(fs.existsSync(w.itemDir), 'the folder stays');
+  assert.strictEqual(w.lines.filter((l) => l.includes("the item's folder is kept")).length, 1, w.lines.join('\n'));
+  assert.ok(w.lines.some((l) => l.includes('the unpushed work could not be kept (boom)')), w.lines.join('\n'));
+  workspace.keepEndedWork.mock.restore();
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the next end finished');
+  assert.strictEqual(closing(w).length, 1);
+});
+
+test('AC6.1: the kept line names the folder through sayScrub', (t) => {
+  const { w, s } = seeded(t);
+  const keptDir = path.join(os.homedir(), 'x', 'kept-streams', 'widgets-7-1');
+  t.mock.method(workspace, 'keepEndedWork', () => ({ kept: ['work.patch', 'handoff-card.txt'], keptDir }));
+  endFor(s, 'stop');
+  const line = `#7 kept the unpushed work (work.patch) and the handoff card in ${path.join('~', 'x', 'kept-streams', 'widgets-7-1')}`;
+  assert.ok(w.lines.includes(line), w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => l.includes(os.homedir())), w.lines.join('\n'));
+});
+
+test('an end whose working copy has no .git keeps no patch and removes the folder as before', (t) => {
+  const { w, s } = seeded(t);
+  endFor(s, 'stop');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(fs.existsSync(path.join(keptStreams(w), 'work.patch')), false);
+  assert.ok(!w.lines.some((l) => l.includes(' kept the ')), w.lines.join('\n'));
+});
+
+test('a take-out end keeps the card only', (t) => {
+  const { w, s } = seeded(t, { extra: TAKE_OUT });
+  w.pulls.set(52, { state: 'closed', merged: true });
+  realWork(w);
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'CARD 1\n');
+  endFor(s, 'take-out');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.deepStrictEqual(fs.readdirSync(keptStreams(w)), ['handoff-card.txt']);
 });
 
 test('removeCopy removes only the working copy', (t) => {
