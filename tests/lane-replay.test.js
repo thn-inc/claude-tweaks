@@ -788,3 +788,116 @@ test('a stand-in that reports failed fails the pass with no result file', async 
   assert.equal(fs.existsSync(resultPath(w.home, D5, 'today')), false);
   assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
 });
+
+test('AC5.6: two repositories with same-named worktrees each pair only with their own cost line', async () => {
+  const w = fakeWorld();
+  const keyA = path.join(scratchDir('ct-lr-repo-a-'), '.git');
+  const keyB = path.join(scratchDir('ct-lr-repo-b-'), '.git');
+  makeLog(w.home, D5, [r5(0, { repositoryKey: keyA }), r5(1000, { repositoryKey: keyB })]);
+  // B's cost line starts nearer to A's run; pooled, A would take it
+  costFile(keyA, D5, [costAt(W0 + 3000, 'full')]);
+  costFile(keyB, D5, [costAt(W0 + 200, 'quick')]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  assert.deepEqual(passOf(w).runs.map((r) => r.slotLane), ['full', 'quick']);
+});
+
+test('a throw after controllers started kills every child that has not closed', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0, { cpuMs: 20000 }), r5(4000)]);
+  const inner = w.deps.spawn;
+  let controllers = 0;
+  w.deps.spawn = (cmd, args, opts) => {
+    if (args.includes('--controller') && controllers++ === 1) throw new Error('spawn boom');
+    return inner(cmd, args, opts);
+  };
+  await assert.rejects(run(['--day', D5, '--pass', 'today'], w.deps), /spawn boom/);
+  const first = w.spawned.find((s) => s.spec);
+  assert.deepEqual(first.child.kills, ['SIGKILL'], 'the running controller');
+  for (const s of w.spawned.filter((x) => x !== first)) assert.deepEqual(s.child.kills, [], 'closed children are left alone');
+  assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
+});
+
+test('a result file that cannot be written prints the reason, leaves no part file and exits 1', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0)]);
+  w.deps.rename = () => { throw new Error('rename denied'); };
+  const code = await run(['--day', D5, '--pass', 'today'], w.deps);
+  assert.equal(code, 1);
+  const file = resultPath(w.home, D5, 'today');
+  assert.equal(w.stderr, 'lane-replay: could not write ' + file + ': rename denied\n');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), []);
+});
+
+test('a failed controller shows its last stderr lines; a line with no newline is still read', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0)]);
+  const inner = w.deps.spawn;
+  w.deps.spawn = (cmd, args, opts) => {
+    if (!args.includes('--controller')) return inner(cmd, args, opts);
+    const c = new EventEmitter();
+    c.stdout = new EventEmitter();
+    c.stderr = new EventEmitter();
+    c.kill = () => {};
+    w.clock.timers.push({ due: w.clock.now + 10, fn: () => {
+      c.stderr.emit('data', 'TypeError: boom\n    at x\n');
+      c.stdout.emit('data', '{"failed":"no newline"}');
+      c.emit('close', 1);
+    } });
+    return c;
+  };
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 1);
+  assert.match(w.stderr, /failed: no newline/);
+  assert.match(w.stderr, /TypeError: boom\n {4}at x\n$/);
+});
+
+test('git runs without GIT_* variables and a probe that cannot spawn records no latency', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0)]);
+  w.deps.env.GIT_DIR = '/elsewhere/.git';
+  w.deps.env.GIT_INDEX_FILE = '/elsewhere/index';
+  const inner = w.deps.spawn;
+  let status = 0;
+  w.deps.spawn = (cmd, args, opts) => {
+    if (cmd === 'git' && args[0] === 'status' && status++ === 0) {
+      const c = new EventEmitter();
+      c.kill = () => {};
+      w.spawned.push({ cmd, args, opts, child: c, at: w.clock.now });
+      w.clock.timers.push({ due: w.clock.now + 1, fn: () => c.emit('error', new Error('ENOENT')) });
+      return c;
+    }
+    return inner(cmd, args, opts);
+  };
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  const git = w.spawned.filter((s) => s.cmd === 'git');
+  for (const g of git) assert.deepEqual(Object.keys(g.opts.env).filter((k) => k.startsWith('GIT_')), []);
+  assert.equal(git.length - 1, 3);
+  assert.deepEqual(passOf(w).shortCommandMs, [5, 5]);
+});
+
+test('the loop wakes when the last controller closes, not at its next sleep', async () => {
+  const { runPass } = require('../tools/lane-replay');
+  const w = fakeWorld();
+  const home = w.home;
+  const at = { t: Date.parse('2026-12-02T08:00:00Z') };
+  const spawned = [];
+  const spawn = (cmd, args) => {
+    const c = new EventEmitter();
+    c.stdout = new EventEmitter();
+    c.kill = () => {};
+    spawned.push(cmd);
+    setImmediate(() => {
+      if (args.includes('--controller')) {
+        c.stdout.emit('data', JSON.stringify({ started: at.t, startedWithoutRoom: false, slotWaitMs: null }) + '\n');
+        c.stdout.emit('data', JSON.stringify({ ended: at.t + 1 }) + '\n');
+      }
+      c.emit('close', 0);
+    });
+    return c;
+  };
+  // a sleep that never ends: only a close can move the pass on
+  const deps = { ...w.deps, now: () => at.t, sleep: () => new Promise(() => {}), spawn, mkdir: fs.mkdirSync, mkdtemp: fs.mkdtempSync };
+  const window = { from: W0, to: W0 + 1200000 };
+  const code = await runPass({ day: D5, pass: 'today', home, window, runs: [r5(0)], leftOut: 0, deps });
+  assert.equal(code, 0, w.stderr);
+  assert.deepEqual(spawned, ['git', process.execPath, 'git']);
+});

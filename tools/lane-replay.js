@@ -55,7 +55,7 @@
 // --help / -h prints usage and exits 0.
 //
 // Seam: run(argv, deps) returns the exit code; deps holds stdout, stderr, now, sleep, spawn, cpuTimes,
-// cores, env, homedir, tmpdir, isAlive, readFile, writeFile, rename, rm and onSignal. stdout and stderr
+// cores, env, homedir, tmpdir, isAlive, readFile, writeFile, rename, rm, mkdir, mkdtemp and onSignal. stdout and stderr
 // take a string and append it.
 
 const fs = require('node:fs');
@@ -250,6 +250,8 @@ function withDefaults(deps = {}) {
     writeFile: fs.writeFileSync,
     rename: fs.renameSync,
     rm: fs.rmSync,
+    mkdir: fs.mkdirSync,
+    mkdtemp: fs.mkdtempSync,
     ...deps,
   };
 }
@@ -319,51 +321,99 @@ function passSpecs({ pass, runs, window, pairs, widthFor, machineLines, folders,
 
 const resultPath = (home, day, pass) => path.join(home, 'replay', day, pass + '.json');
 
-// Polls with deps.sleep until the child has closed; resolves its exit code.
-async function waitClosed(state, d) {
-  while (!state.closed) await d.sleep(5);
+// Wakes a waiting loop when any watched child closes, so a close is seen at once, not at the next sleep's end.
+function waker() {
+  let wake = () => {};
+  return {
+    wait: (sleepPromise) => Promise.race([sleepPromise, new Promise((r) => { wake = r; })]),
+    poke: () => wake(),
+  };
+}
+
+// Waits until the child has closed; resolves its exit code.
+async function waitClosed(state, d, w) {
+  while (!state.closed) await w.wait(d.sleep(5));
   return state.code;
 }
 
-function watch(child, now) {
-  const state = { closed: false, code: null, closedAt: null, lines: [], buf: '' };
+const STDERR_KEEP = 2000;
+
+function watch(child, now, w) {
+  const state = { child, closed: false, errored: false, code: null, closedAt: null, lines: [], buf: '', err: '' };
+  const parse = (raw) => {
+    if (!raw.trim()) return;
+    try { state.lines.push(JSON.parse(raw)); } catch { state.lines.push({ failed: 'unparseable line: ' + raw }); }
+  };
   if (child.stdout) {
     child.stdout.on('data', (b) => {
       state.buf += String(b);
       let i;
       while ((i = state.buf.indexOf('\n')) >= 0) {
-        const raw = state.buf.slice(0, i);
+        parse(state.buf.slice(0, i));
         state.buf = state.buf.slice(i + 1);
-        if (!raw.trim()) continue;
-        try { state.lines.push(JSON.parse(raw)); } catch { state.lines.push({ failed: 'unparseable line: ' + raw }); }
       }
     });
   }
-  child.on('error', () => { state.closed = true; state.closedAt = now(); if (state.code === null) state.code = 1; });
-  child.on('close', (code) => { if (state.closed) return; state.closed = true; state.closedAt = now(); state.code = code; });
+  if (child.stderr) child.stderr.on('data', (b) => { state.err = (state.err + String(b)).slice(-STDERR_KEEP); });
+  const close = (code) => {
+    if (state.closed) return;
+    parse(state.buf);
+    state.buf = '';
+    state.closed = true;
+    state.closedAt = now();
+    state.code = code;
+    w.poke();
+  };
+  child.on('error', () => { state.errored = true; close(1); });
+  child.on('close', (code) => close(code));
   return state;
 }
 
+// git with no GIT_* variable from this process's environment, so the probe reads only the fixture repository.
+const gitEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_')));
+
+function writeResult(file, result, d) {
+  const part = file + '.tmp-' + process.pid;
+  try {
+    d.mkdir(path.dirname(file), { recursive: true });
+    d.writeFile(part, JSON.stringify(result, null, 2) + '\n');
+    d.rename(part, file);
+    return true;
+  } catch (err) {
+    try { d.rm(part, { force: true }); } catch { /* best effort */ }
+    d.stderr('lane-replay: could not write ' + file + ': ' + (err && err.message ? err.message : err) + '\n');
+    return false;
+  }
+}
+
 async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
-  const tmp = fs.mkdtempSync(path.join(d.tmpdir, 'ct-lane-replay-'));
+  const tmp = d.mkdtemp(path.join(d.tmpdir, 'ct-lane-replay-'));
+  const w = waker();
+  const children = [];
+  const start = (cmd, args, opts) => {
+    const state = watch(d.spawn(cmd, args, opts), d.now, w);
+    children.push(state);
+    return state;
+  };
   const folders = { slots: path.join(tmp, 'slots'), laneHome: path.join(tmp, 'lane-home'), laneTmp: path.join(tmp, 'lane-tmp') };
   const repo = path.join(tmp, 'repo');
   const specDir = path.join(tmp, 'specs');
   try {
-    for (const dir of [folders.slots, folders.laneHome, folders.laneTmp, repo, specDir]) fs.mkdirSync(dir);
-    const init = watch(d.spawn('git', ['init', '-q', repo], { stdio: 'ignore' }), d.now);
-    if (await waitClosed(init, d) !== 0) {
+    for (const dir of [folders.slots, folders.laneHome, folders.laneTmp, repo, specDir]) d.mkdir(dir);
+    const genv = gitEnv(d.env);
+    const init = start('git', ['init', '-q', repo], { env: genv, stdio: 'ignore' });
+    if (await waitClosed(init, d, w) !== 0) {
       d.stderr('lane-replay: git init failed in ' + repo + '\n');
       return 1;
     }
     let pairs = new Map();
     let machineLines = [];
     if (pass === 'today') {
-      const costs = [];
+      // Paired per repository: a cost line is only ever its own repository's.
       for (const key of new Set(runs.map((r) => r.repositoryKey))) {
-        costs.push(...costLog.readLines(key, { from: day, to: shiftDay(day, 1) }));
+        const own = runs.filter((r) => r.repositoryKey === key);
+        for (const [r, c] of pairCostLines(own, costLog.readLines(key, { from: day, to: shiftDay(day, 1) }))) pairs.set(r, c);
       }
-      pairs = pairCostLines(runs, costs);
     } else {
       machineLines = readLines(home, { from: shiftDay(day, -89), to: day });
     }
@@ -387,17 +437,17 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
       const now = d.now();
       while (controllers.length < specs.length && t0 + specs[controllers.length].arrivalMs <= now) {
         const i = controllers.length;
-        controllers.push(watch(d.spawn(process.execPath, [STAND_IN, '--controller', files[i]], { env: d.env, stdio: ['ignore', 'pipe', 'ignore'] }), d.now));
+        controllers.push(start(process.execPath, [STAND_IN, '--controller', files[i]], { env: d.env, stdio: ['ignore', 'pipe', 'pipe'] }));
       }
       if (controllers.length === specs.length && controllers.every((c) => c.closed)) break;
       if (now >= nextProbe) {
-        probes.push({ at: now, state: watch(d.spawn('git', ['status'], { cwd: repo, stdio: 'ignore' }), d.now) });
+        probes.push({ at: now, state: start('git', ['status'], { cwd: repo, env: genv, stdio: 'ignore' }) });
         while (nextProbe <= now) nextProbe += 1000;
       }
       const nextStart = controllers.length < specs.length ? t0 + specs[controllers.length].arrivalMs : Infinity;
-      await d.sleep(Math.min(nextStart, nextProbe) - now);
+      await w.wait(d.sleep(Math.min(nextStart, nextProbe) - now));
     }
-    for (const p of probes) await waitClosed(p.state, d);
+    for (const p of probes) await waitClosed(p.state, d, w);
 
     const out = [];
     for (let i = 0; i < specs.length; i++) {
@@ -407,7 +457,8 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
       const bad = c.lines.find((l) => l.unavailable !== undefined || l.failed !== undefined);
       if (c.code !== 0 || !started || !ended || bad) {
         const why = bad ? (bad.unavailable !== undefined ? 'unavailable: ' + bad.unavailable : 'failed: ' + bad.failed) : 'exit ' + c.code;
-        d.stderr('lane-replay: stand-in ' + i + ' did not complete (' + why + '); no result written.\n');
+        const tail = c.err.trim().split('\n').slice(-5).join('\n');
+        d.stderr('lane-replay: stand-in ' + i + ' did not complete (' + why + '); no result written.\n' + (tail ? tail + '\n' : ''));
         return 1;
       }
       const { run, arrivalMs, spec } = specs[i];
@@ -422,17 +473,17 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     const lastEnd = out.reduce((m, r) => Math.max(m, r.endMs), 0);
     const result = {
       v: 1, day, pass, window: { from: new Date(window.from).toISOString(), to: new Date(window.to).toISOString() }, cores: d.cores,
-      runs: out, leftOut, shortCommandMs: probes.map((p) => p.state.closedAt - p.at),
+      runs: out, leftOut, shortCommandMs: probes.filter((p) => !p.state.errored).map((p) => p.state.closedAt - p.at),
       startedAt: new Date(t0).toISOString(), endedAt: new Date(d.now()).toISOString(),
     };
-    const file = resultPath(home, day, pass);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const part = file + '.tmp-' + process.pid;
-    d.writeFile(part, JSON.stringify(result, null, 2) + '\n');
-    d.rename(part, file);
+    if (!writeResult(resultPath(home, day, pass), result, d)) return 1;
     d.stdout('pass "' + pass + '" done: ' + out.length + ' heavy runs, ' + (lastEnd / 60000).toFixed(1) + ' min.\n');
     return 0;
   } finally {
+    for (const c of children) {
+      if (c.closed) continue;
+      try { c.child.kill('SIGKILL'); } catch { /* already gone */ }
+    }
     d.rm(tmp, { recursive: true, force: true });
   }
 }
