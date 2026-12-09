@@ -34,3 +34,4 @@
 | 30 | wrap-up | Reflect insights (5): contract-row shaping check, simplifier test deletion, quoted session-tmp output, fable 429, stale memory note | deferred | staged/wrap-up-reflect-insights.md |
 | 31 | wrap-up | Multi-spec console journey Step 3 needs the Merge-answer exception (journeys row) | deferred | staged/wrap-up-journey-1.patch |
 | 32 | wrap-up | Residue sweep: suite probe skipped (--no-suite, fact pack); suite state is the verify pass stamp and PR CI | observation | unknown → observation per residue-sweep.md |
+| 33 | wrap-up | Review Console (unattended Approve-all): SDD rulings sdd-ruling-1..6 ratified (rows 2, 5-9); staged/review-1.patch (row 17) and staged/wrap-up-journey-1.patch (row 31) applied | fixed | applied in 685c26ce84 |
