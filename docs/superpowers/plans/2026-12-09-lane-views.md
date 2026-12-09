@@ -113,6 +113,7 @@ git commit -m "Add lane views' formatting helpers and today's figures — #6862"
 ### Task 2: views.js — summary line and the --all lists
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/lane/views.js`
@@ -155,6 +156,7 @@ git commit -m "Add the lane summary line and the --all lists — #6862"
 ### Task 3: views.js — the weights table
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/lane/views.js`
@@ -202,7 +204,7 @@ git commit -m "Add the lane weights table renderer — #6862"
 
 **Files:**
 - Modify: `plugin/bin/lane.js` (header comment, `USAGE`, `SUBCOMMANDS`, `run`, `realDeps`)
-- Modify: `tests/bin-lib/lane/cli-mode.test.js` (AC11.1's `[[], USAGE]` entry only)
+- Modify: `tests/bin-lib/lane/cli-mode.test.js` (its `USAGE` constant and AC11.1's bare, `lanes`, `--help` and `-h` cases)
 - Modify: `tests/helpers/run-cli.js` (`FAIL_CLOSED_KEYS` gains `'processCommand'`)
 - Modify: `docs/journeys/check-whether-the-machine-lane-is-congested-6856.md:53`
 - Test: `tests/bin-lib/lane/lane-views-cli.test.js`
@@ -235,7 +237,7 @@ Failure paths:
   - `'AC16.1: order of checks'`: `ct-lane weights` with cwd outside any git repository and mode off → off line, exit 0 (Task 5 adds the unreadable-lane half).
   - `'holders: command from ps after the first -- , cut to 60, suite slot when unreadable'`: `processCommand` returning `'node /x/test-run.js -- npm test'` → `npm test`; returning a 90-character line with no `--` → its first 60 characters; throwing → `suite slot`.
   - `'smoke: the script entry prints the off line'`: `spawnSync(process.execPath, [LANE], { env: childEnv(p) })` with no mode file → exit 0, stdout ends `' · off. Nothing is recorded and nothing waits. To record: ct-lane mode recording\n'`.
-  In `tests/bin-lib/lane/cli-mode.test.js`'s AC11.1, remove `[[], USAGE]` from the exit-2 list and add, in the same test, `lane([], setup())` returning code 0 with stdout ending `'off. Nothing is recorded and nothing waits. To record: ct-lane mode recording\n'` and `lstatType(p.home).type === 'missing'`; rename the test title's "and bare ct-lane" accordingly. Nothing else in the file changes.
+  In `tests/bin-lib/lane/cli-mode.test.js` (decided by the maintainer at plan review, Reading B): its local `USAGE` constant becomes the four-line help block followed by `\n`; AC11.1's `[['lanes'], USAGE]`, `[['--help'], USAGE]` and `[['-h'], USAGE]` cases keep their shape and now expect that block (an unknown word prints it on stderr with exit 2; `--help`/`-h` print it on stdout with exit 0); remove `[[], USAGE]` from the exit-2 list and add, in the same test, `lane([], setup())` returning code 0 with stdout ending `'off. Nothing is recorded and nothing waits. To record: ct-lane mode recording\n'` and `lstatType(p.home).type === 'missing'`; rename the test title's "and bare ct-lane" accordingly. Every `mode` case (`MODE_USAGE` included) is unchanged.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -267,6 +269,7 @@ git commit -m "Add ct-lane and ct-lane --all — #6862"
 ### Task 5: lane.js — ct-lane weights, and the docs
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lane.js`
