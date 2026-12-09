@@ -61,7 +61,7 @@ files:
 - **Should feel:** Specific. Each message names the one thing the CLI did to the process.
 - **Should understand:**
   - `leaked process state: …` names a leak: `process.exitCode changed`, a changed working directory, a `process.env.<KEY> changed`, a listener added or removed, `wrote to process.stdout directly` (or stderr), or an `os.homedir()` call under an injected home. The helper has already put the state back, so later tests are not affected. The fix is in the CLI or a library on its path: send that write or read through `deps`.
-  - `runCli: real <key> reached — pass a fake in deps or allowRealRunner: true` means the CLI called a real seam named `runner`, `gh`, `ghAvailable`, `runHook`, `spawn`, `runSuite`, `stationEvent`, `listSessions` or `listProcesses`. Pass a fake for it in `deps`. A git-only seam (`git`, `gitRunner`) stays real on purpose and runs against the injected `cwd` and `env`.
+  - `runCli: real <key> reached — pass a fake in deps or allowRealRunner: true` means the CLI called a real seam named `runner`, `gh`, `ghAvailable`, `runHook`, `spawn`, `runSuite`, `stationEvent`, `listSessions`, `listProcesses` or `processCommand`. Pass a fake for it in `deps`. A git-only seam (`git`, `gitRunner`) stays real on purpose and runs against the injected `cwd` and `env`.
   - A test that gets an earlier test's answer depends on module-level state under `plugin/bin`. Give that call `fresh: true`.
 - **Red flags:**
   - Catching the helper's throw in the test, or loosening an assertion, to get back to green. A leak is a defect in the CLI's path, and the test just found it.
@@ -114,5 +114,6 @@ files:
 - Created during build of #5374, which added `tests/helpers/run-cli.js` and `tools/count-node-procs.js`, converted `plugin/bin/resolve-policy.js` to the entry contract and moved `tests/resolve-policy-cli.test.js` and `tests/resolve-policy-control-mode.test.js` onto the helper.
 - Step 3 updated during build of #5383, which added `ghAvailable` (the gh-on-PATH probe) and `runHook` (release-local's hook runner) to the helper's fail-closed seams.
 - Step 3 updated during build of #6856, which added `listProcesses` (the machine lane's process listing, `ct-lane state`'s seam) to the helper's fail-closed seams.
+- Step 3 updated during build of #6862, which added `processCommand` (the lane views' per-process command read, used to name a test-suite slot holder outside the lane) to the helper's fail-closed seams.
 - Updated during build of #5385, which converted `record-graph`, `blast-radius`, `init-verify-scope`, `release-bootstrap`, `session-tmp-resolve`, `declined-learning`, `residue` and `visual-decide`. It added the `runSuite` seam, the deleted-cwd and signal-handler red flags in step 3, the lock-wait knob and the smoke-env red flag in step 4, and the fourth measurement in step 5.
 - Related: `act-on-a-red-cli-entry-conformance-scan-5374.md` (the scan that pins the entry contract), `run-a-hook-event-in-process-from-a-test-5377.md` (hook events, the env tripwire and the process ceiling), `resolve-a-policy-key.md` (the CLI used as the worked example).

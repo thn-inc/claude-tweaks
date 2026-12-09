@@ -88,7 +88,7 @@ files:
   - Each step is recorded before the next starts, so a restart goes on from the step it reached and repeats none.
   - A pull request merged by hand as more than one commit is never partly reverted: the engine says it has no record of making the merge as one squash commit and asks again.
   - A revert pull request merged by hand — while the engine waits for its CI run, or after a red run left the second question — is read back, and the take-out goes on from the merge; an answer then waiting is not carried out. One merged at another commit than the engine's revert is a fault of the setup, never recorded as the take-out.
-  - As at Accept, the item's Build streams are copied to `kept-streams/{repository name}-{issue number}-{run}/` before its folder is removed (#6544).
+  - As at Accept, the item's Build streams are copied to `kept-streams/{repository name}-{issue number}-{run}/` before its folder is removed (#6544). Before the streams, the end keeps the item's handoff card there as `handoff-card.txt` and prints `kept the handoff card in …`; a take-out keeps no `work.patch`, since its working copy holds the revert, not the item's work. A keep that fails prints `the unpushed work could not be kept (…); the item's folder is kept, and the next run finishes the end`, and the folder stays until a later run keeps the card (#6898).
 - **Red flags:**
   - A revert merged before its own CI run is green.
   - `ready` still on the reopened issue.
@@ -131,3 +131,4 @@ files:
 - Updated during the build of #6810 (run `2026-12-07T160925-spec-6810`): an accept opens a 7-day window for one change or a take-out (step 6, step 2), and an item gets one change after its merge (step 3).
 - Updated at wrap-up of #6806 (run `2026-12-07T150639-spec-6806`): step 1 says an answer is read every half minute while the engine is up, also while a worker runs.
 - Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says the stand-in may accept a question that needs no reading, and lists the reasons no stand-in answered.
+- Updated at wrap-up of #6898 (run `2026-12-09T175429-spec-6898`): step 4 says a take-out's end keeps the item's handoff card beside its Build streams in `kept-streams/`, keeps no `work.patch`, and keeps the item's folder when that keep fails.
