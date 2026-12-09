@@ -1217,28 +1217,27 @@ if (require.main === module) {
     if (laneHeld) {
       const ignored = ['CT_TEST_SUITE_SLOTS', 'CT_TEST_SUBSET_SLOTS', 'CT_TEST_QUICK_SLOTS'].filter((v) => process.env[v] !== undefined);
       if (ignored.length > 0) console.error(`run-tests.js: ${ignored.join(', ')} ignored: this machine's lane holds this run, so it takes no suite slot.`);
-    }
-    if (!laneHeld) {
-    // The subset leaf sits under the fixed-name slot base, so the base is ownership-checked too.
-    const slotBase = defaultSlotBase(process.env, os.tmpdir());
-    ensureOwnDir(slotBase, SLOT_DIR_VAR);
-    // `roots` and `files` are read here, after the win32 fallback above, so a fallen-back run is `full`.
-    const laneName = runLane({ roots, fileCount: files.length });
-    const lane = slotLane(slotBase, laneName);
-    waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: files.length, pattern: hasNamePattern(parsed.nodeFlags), tool: LABEL };
-    lockPath = acquireSlot({
-      dir: lane.dir,
-      slotsVar: lane.slotsVar,
-      label: LABEL,
-      waitLog,
-      slots: resolveSlots(process.env, console.error, lane.slotsVar, LABEL, lane.defaultSlots),
-      pid: process.pid,
-      cwd: REPO_ROOT,
-      isAlive: isPidAlive,
-      now: Date.now,
-      sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-      log: console.error,
-    });
+    } else {
+      // The subset leaf sits under the fixed-name slot base, so the base is ownership-checked too.
+      const slotBase = defaultSlotBase(process.env, os.tmpdir());
+      ensureOwnDir(slotBase, SLOT_DIR_VAR);
+      // `roots` and `files` are read here, after the win32 fallback above, so a fallen-back run is `full`.
+      const laneName = runLane({ roots, fileCount: files.length });
+      const lane = slotLane(slotBase, laneName);
+      waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: files.length, pattern: hasNamePattern(parsed.nodeFlags), tool: LABEL };
+      lockPath = acquireSlot({
+        dir: lane.dir,
+        slotsVar: lane.slotsVar,
+        label: LABEL,
+        waitLog,
+        slots: resolveSlots(process.env, console.error, lane.slotsVar, LABEL, lane.defaultSlots),
+        pid: process.pid,
+        cwd: REPO_ROOT,
+        isAlive: isPidAlive,
+        now: Date.now,
+        sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+        log: console.error,
+      });
     }
   }
 

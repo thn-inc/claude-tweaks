@@ -755,6 +755,8 @@ test('withSandbox isolates the lane: both variables sit under the sandbox and ne
     seen = { home: sb.env.CT_LANE_HOME, tmp: sb.env.CT_LANE_TMP, root: path.dirname(sb.slotDir) };
     assert.ok(seen.home.startsWith(seen.root + path.sep), seen.home);
     assert.ok(seen.tmp.startsWith(seen.root + path.sep), seen.tmp);
+    const result = runRunner(sb, { timeout: 120000 });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
   });
   assert.strictEqual(fs.existsSync(seen.home), false);
   assert.strictEqual(fs.existsSync(seen.tmp), false);
