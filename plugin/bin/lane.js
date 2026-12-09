@@ -1,26 +1,39 @@
 #!/usr/bin/env node
 'use strict';
 
-// bin/lane.js — `ct-lane` (order #6852, record #6854): the machine lane's CLI, normally reached through
-// bin/ct-lane. Today one subcommand, `mode`: print the lane's mode, switch it, or preview a switch to
-// holding. Only this file writes mode.json (through lib/lane/mode.js's writeMode, under withLaneLock).
+// bin/lane.js — `ct-lane` (order #6852, records #6854, #6856, #6862): the machine lane's CLI, normally reached
+// through bin/ct-lane. `ct-lane [--all]`: the lane's one-line summary, or with --all its running and waiting
+// lists (read-only views, lib/lane/views.js; `weights` is the third view). `mode`: print the lane's mode, switch
+// it, or preview a switch to holding; only this file writes mode.json (through lib/lane/mode.js's writeMode,
+// under withLaneLock). `state [--repository <name>]`: print the lane's congestion and hold as one JSON line.
 //
-// Exit codes: 0 printed or switched, a holding preview included; 1 the lane is unavailable — its folder or
-// mode file cannot be read or written; 2 usage, or switching on refused on this platform.
+// Exit codes: 0 printed or switched, a holding preview included, and the views' off and unavailable lines too
+// (a view never fails a caller); 1 for `mode` and `state`: the lane is unavailable — its folder or mode file
+// cannot be read or written (for `state`: the unavailable line on stdout); 2 usage, or switching on refused
+// on this platform; `weights` also exits 1 for its repository refusals.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { laneHome, machine } = require('./lib/lane/paths');
+const { laneHome, machine, repositoryOf } = require('./lib/lane/paths');
+const { readState } = require('./lib/lane/state');
+const { listProcesses, laneCapacity, LIST_TIMEOUT_MS } = require('./lib/lane/queue');
+const { readTable, listTables } = require('./lib/lane/table');
+const { readLines } = require('./lib/lane/log');
+const { compare, summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine, weightsTable } = require('./lib/lane/views');
+const { isPidAlive } = require('./lib/suite-slot');
 const { coreCount } = require('./lib/core-count');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
-  ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause, platformOffCause,
+  ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause, platformOffCause, effectiveMode,
 } = require('./lib/lane/mode');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
-const USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]';
+const MODE_USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]';
+const STATE_USAGE = 'usage: ct-lane state [--repository <name>]';
+const VIEW_USAGE = 'usage: ct-lane [--all] | ct-lane weights [--repository <name>] [--all]';
+const USAGE = 'usage:\n  ct-lane [--all]\n  ct-lane weights [--repository <name>] [--all]\n  ct-lane state [--repository <name>]\n  ct-lane mode [off|recording|holding [--confirm]]';
 const NOTE = "  If a repository's suites share a database or a port, set concurrency.suiteSlots: 1 in its .claude-tweaks/verify-scope.json first.";
 
 // Sessions started before this build: ps lines are `<pid> <lstart: 5 words> <command...>`.
@@ -106,6 +119,10 @@ const realDeps = {
   homeDir: () => os.homedir(),
   tmpdir: () => os.tmpdir(),
   hostname: () => os.hostname(),
+  cwd: () => process.cwd(),
+  isAlive: isPidAlive,
+  listProcesses,
+  osImpl: os,
   cores: () => coreCount(),
   listSessions: (env = process.env) => listSessionsWith({
     runPs: psRunner(env),
@@ -113,13 +130,19 @@ const realDeps = {
     buildTimeMs: () => fs.statSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json')).mtimeMs,
   }),
   readLimit: (mainCheckout, env = process.env) => readLimit(mainCheckout, env),
+  processCommand: (pid, env = process.env) => execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+    encoding: 'utf8', windowsHide: true, timeout: LIST_TIMEOUT_MS, env: { ...env, LC_ALL: 'C' },
+  }).trim(),
 };
 
-function homeOf(deps) {
+// os.homedir() only when no variable names the home (laneHome's last fallback).
+function homeFallback(deps) {
   const env = deps.env;
-  // os.homedir() only when no variable names the home (laneHome's last fallback).
-  const fallback = env.CT_LANE_HOME || env.HOME || env.USERPROFILE ? '' : deps.homeDir();
-  return laneHome(env, fallback);
+  return (env.CT_LANE_HOME || env.HOME || env.USERPROFILE) ? '' : deps.homeDir();
+}
+
+function homeOf(deps) {
+  return laneHome(deps.env, homeFallback(deps));
 }
 
 function modeLine(stored) {
@@ -243,25 +266,206 @@ function mode(args, deps) {
   if (args.length === 1 && (args[0] === 'off' || args[0] === 'recording')) return switchTo(args[0], deps);
   if (args.length === 1 && args[0] === 'holding') return preview(deps);
   if (args.length === 2 && args[0] === 'holding' && args[1] === '--confirm') return switchTo('holding', deps);
-  deps.stderr(`${USAGE}\n`);
+  deps.stderr(`${MODE_USAGE}\n`);
   return 2;
 }
 
-const SUBCOMMANDS = { mode };
+function stateDeps(deps) {
+  return {
+    env: deps.env, tmpdir: deps.tmpdir(), homedir: homeFallback(deps), now: deps.now, isAlive: deps.isAlive,
+    listProcesses: deps.listProcesses, osImpl: deps.osImpl, hostname: deps.hostname(), platform: deps.platform,
+  };
+}
+
+// The steps every view shares: the mode (off prints its line), then the lane's state (unavailable prints its
+// line). Either way the view is done with exit 0; otherwise the home, the machine name, the state and the time.
+function viewPrelude(deps) {
+  const home = homeOf(deps);
+  const cores = laneCapacity({ osImpl: deps.osImpl });
+  const name = machine({ hostname: deps.hostname(), cores }).name;
+  const eff = effectiveMode({ home, env: deps.env, platform: deps.platform });
+  if (eff.mode === 'off') {
+    deps.stdout(`${offLine(name, cores, eff.offBecause)}\n`);
+    return { code: 0 };
+  }
+  const now = deps.now();
+  const result = readState({ now, deps: stateDeps(deps) });
+  if (result.unavailable) {
+    deps.stdout(`${unavailableLine(name, result.unavailable)}\n`);
+    return { code: 0 };
+  }
+  return { home, machine: name, state: result, now };
+}
+
+const COMMAND_CUT = 60;
+
+// The slot holder's command: ps's line after the first ' -- ' (the runner's own arguments), cut to 60.
+function holderCommand(deps, pid) {
+  try {
+    const line = String(deps.processCommand(pid, deps.env)).trim();
+    const at = line.indexOf(' -- ');
+    const command = (at === -1 ? line : line.slice(at + 4)).trim().slice(0, COMMAND_CUT);
+    return command || 'suite slot';
+  } catch (_err) {
+    return 'suite slot';
+  }
+}
+
+function holderView(deps, holder) {
+  let found = null;
+  try {
+    found = holder.cwd ? repositoryOf(holder.cwd) : null;
+  } catch (_err) {
+    found = null;
+  }
+  return { ...holder, command: holderCommand(deps, holder.pid), repository: found ? found.repository : null, worktree: found ? found.worktree : null };
+}
+
+function views(args, deps) {
+  if (!(args.length === 0 || (args.length === 1 && args[0] === '--all'))) {
+    deps.stderr(`${VIEW_USAGE}\n`);
+    return 2;
+  }
+  const pre = viewPrelude(deps);
+  if (pre.code !== undefined) return pre.code;
+  const { home, state: st, now } = pre;
+  const lines = readLines(home, todayDays(now));
+  // The summary prints only how many holders there are, so ps runs once per holder only for --all's list.
+  const holders = args.length ? st.outsideHolders.map((h) => holderView(deps, h)) : st.outsideHolders;
+  const view = { state: st, holders, today: todayFigures(lines, now), now };
+  deps.stdout(`${args.length ? allLists(view) : summaryLine(view)}\n`);
+  return 0;
+}
+
+const STATE_KEYS = ['v', 'machine', 'at', 'mode', 'capacity', 'running', 'waiting', 'waitingWeight', 'demand',
+  'demandLastMinute', 'congested', 'repositoryHeavy', 'hold'];
+
+function state(args, deps) {
+  let which;
+  if (args.length === 0) {
+    let found = null;
+    try {
+      found = repositoryOf(deps.cwd());
+    } catch (_err) {
+      found = null; // an unreadable working folder is outside any repository
+    }
+    which = found ? { repositoryKey: found.key } : {};
+  } else if (args.length === 2 && args[0] === '--repository' && args[1] !== '' && !args[1].startsWith('--')) {
+    which = { repository: args[1] };
+  } else {
+    deps.stderr(`${STATE_USAGE}\n`);
+    return 2;
+  }
+  const result = readState({ ...which, deps: stateDeps(deps) });
+  if (result.unavailable) {
+    deps.stdout(`ct-lane: the machine lane is unavailable (${result.unavailable}).\n`);
+    return 1;
+  }
+  deps.stdout(`${JSON.stringify(Object.fromEntries(STATE_KEYS.map((k) => [k, result[k]])))}\n`);
+  return 0;
+}
+
+// [--repository <name>] [--all], any order, each at most once; null for anything else.
+function parseWeightsArgs(args) {
+  const out = { repository: null, all: false };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--all' && !out.all) {
+      out.all = true;
+    } else if (args[i] === '--repository' && out.repository === null && i + 1 < args.length && args[i + 1] !== '' && !args[i + 1].startsWith('--')) {
+      out.repository = args[i + 1];
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+// Which table to show: { key, repository } or { refusal } (a stderr line, exit 1).
+function chooseRepository(parsed, home, deps) {
+  if (parsed.repository !== null) {
+    const tables = listTables(home);
+    const match = tables.filter((t) => t.repository === parsed.repository);
+    if (match.length === 1) return { key: match[0].repositoryKey, repository: match[0].repository };
+    if (match.length > 1) {
+      const keys = match.map((t) => t.repositoryKey).sort(compare);
+      return { refusal: `ct-lane: ${match.length} repositories on this machine are named ${parsed.repository}: ${keys.join(', ')}. Run ct-lane weights from inside the one you mean.` };
+    }
+    const names = [...new Set(tables.map((t) => t.repository))].sort(compare);
+    return { refusal: `ct-lane: no repository named ${parsed.repository} on this machine. Repositories with a weights table: ${names.length ? names.join(', ') : 'none'}` };
+  }
+  let found = null;
+  try {
+    found = repositoryOf(deps.cwd());
+  } catch (_err) {
+    found = null;
+  }
+  if (!found) return { refusal: 'ct-lane: name a repository with --repository <name>' };
+  return { key: found.key, repository: found.repository };
+}
+
+function weights(args, deps) {
+  const parsed = parseWeightsArgs(args);
+  if (!parsed) {
+    deps.stderr(`${VIEW_USAGE}\n`);
+    return 2;
+  }
+  const pre = viewPrelude(deps);
+  if (pre.code !== undefined) return pre.code;
+  const { home, state: st, now } = pre;
+  let chosen;
+  try {
+    chosen = chooseRepository(parsed, home, deps);
+  } catch (err) {
+    deps.stderr(`ct-lane: the weights folder is unreadable (${err.code || 'ERROR'}: ${err.message}).\n`);
+    return 1;
+  }
+  if (chosen.refusal) {
+    deps.stderr(`${chosen.refusal}\n`);
+    return 1;
+  }
+  const table = readTable(home, chosen.key, { now });
+  // Every kept day of the log, not just today: the runs column counts all of a command's runs the log still
+  // holds (criterion 20), where the table keeps only its recent ones. One pass counts each run once per command.
+  const lines = readLines(home, { from: '1970-01-01', to: new Date(now).toISOString().slice(0, 10) });
+  const runCounts = new Map();
+  for (const l of lines) {
+    if (l.event !== 'run' || l.repositoryKey !== table.repositoryKey || !Array.isArray(l.commands)) continue;
+    for (const name of new Set(l.commands)) runCounts.set(name, (runCounts.get(name) || 0) + 1);
+  }
+  const rows = Object.keys(table.rows).map((name) => ({ name, row: table.rows[name], runCount: runCounts.get(name) || 0 }));
+  deps.stdout(`${weightsTable(rows, { machine: pre.machine, cores: st.capacity, repository: table.repository || chosen.repository, all: parsed.all })}\n`);
+  return 0;
+}
+
+const SUBCOMMANDS = { mode, state, weights };
 
 function run(argv, deps = realDeps) {
   const help = (a) => a.length === 1 && (a[0] === '--help' || a[0] === '-h');
-  if (help(argv) || (argv[0] === 'mode' && help(argv.slice(1)))) {
+  if (help(argv)) {
     deps.stdout(`${USAGE}\n`);
     return 0;
   }
-  if (argv.length === 0 || !Object.prototype.hasOwnProperty.call(SUBCOMMANDS, argv[0])) {
+  if (argv[0] === 'mode' && help(argv.slice(1))) {
+    deps.stdout(`${MODE_USAGE}\n`);
+    return 0;
+  }
+  if (argv[0] === 'state' && help(argv.slice(1))) {
+    deps.stdout(`${STATE_USAGE}\n`);
+    return 0;
+  }
+  if (argv[0] === 'weights' && help(argv.slice(1))) {
+    deps.stdout(`${VIEW_USAGE}\n`);
+    return 0;
+  }
+  if (argv.length === 0 || argv[0].startsWith('-')) return views(argv, deps);
+  if (!Object.prototype.hasOwnProperty.call(SUBCOMMANDS, argv[0])) {
     deps.stderr(`${USAGE}\n`);
     return 2;
   }
   return SUBCOMMANDS[argv[0]](argv.slice(1), deps);
 }
 
-module.exports = { run, realDeps, SUBCOMMANDS, USAGE, listSessionsWith, psRunner };
+module.exports = { run, realDeps, SUBCOMMANDS, USAGE, VIEW_USAGE, viewPrelude, MODE_USAGE, STATE_USAGE, listSessionsWith, psRunner };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);

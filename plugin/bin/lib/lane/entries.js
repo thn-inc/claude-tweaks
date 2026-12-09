@@ -78,4 +78,20 @@ function takeForRemoval(file, deps = {}) {
   return entry;
 }
 
-module.exports = { newEntryId, writeEntry, readEntries, updateEntry, takeForRemoval };
+// Puts a taken entry back unless something already holds its path (the owner recreated it, or another
+// writer did): the temp file is hard-linked into place, and link fails with EEXIST rather than clobbering.
+function restoreEntry(file, entry) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(entry));
+    fs.linkSync(tmp, file);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return false;
+    throw err;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* ENOENT ignored */ }
+  }
+}
+
+module.exports = { newEntryId, writeEntry, readEntries, updateEntry, takeForRemoval, restoreEntry };

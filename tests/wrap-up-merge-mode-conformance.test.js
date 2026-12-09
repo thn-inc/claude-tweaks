@@ -470,7 +470,7 @@ test('docs/skill-graph.md counts three /wrap-up merge sites and names merge-mode
 test('docs/plugin-structure.md states the narrowed merge-mode.md read condition', () => {
   const structure = flat(read('docs', 'plugin-structure.md'));
   assert.ok(!/read only when `\$ARGUMENTS` carries `merge`/.test(structure), 'stale read condition');
-  assert.match(structure, /merge-mode\.md \(the `#N merge` same-session merge entry, read only when `\$ARGUMENTS` is only the `merge` token, at most one record reference, and the skill's own flags\)/);
+  assert.match(structure, /merge-mode\.md \(the `#N merge` same-session merge entry, read only when `\$ARGUMENTS` is only the `merge` token, at most one record reference, and the skill's own flags, or on a `Merge` answer to needs-human-merge-ask\.md\)/);
 });
 
 // flags.md's cleanup-only bullet states its own run-dir lookup so teardown never mints a stray -standalone dir.
