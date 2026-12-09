@@ -20,7 +20,7 @@ files:
 - **URL:** the agent's refused Bash tool call
 - **Action:** the dispatched agent runs a command the guard can't verify. The guard refuses it with the `This agent …` noun, because the worktree is the agent's own rather than the session's. The parent session's `PostToolUseFailure` hook fires with the full refusal text and the agent's `agent_id`; this was measured on Claude Code 2.1.302 on 2026-10-28.
 - **Should feel:** the same friction as before for the agent: an identical refusal and retry path. The hook only observes.
-- **Should understand:** `post-tool-use-failure.js` classifies the text through `harness-refusal.js`'s `classifyRefusal`. The noun gives `actor` (`session` or `agent`). The signature gives `variant`: `Refusing to run it` gives `guard`, and `Refusing to run there` gives `worktree-gone`. The event logged is `wd-guard-refusal` with `reason: harness-worktree-isolation` and both fields. The Bash prefilter now passes a failed call whose parsed `error` begins with either noun and carries either signature; the matcher is anchored at the start of `error`, so command output that quotes a refusal mid-text is not counted (#4523).
+- **Should understand:** `post-tool-use-failure.js` classifies the text through `harness-refusal.js`'s `classifyRefusal`. The noun gives `actor` (`session` or `agent`). The signature gives `variant`: `Refusing to run it` gives `guard`, and `Refusing to run there` gives `worktree-gone`. The event logged is `wd-guard-refusal` with `reason: harness-worktree-isolation` and both fields. The Bash prefilter now passes a failed call whose parsed `error` begins with either noun (or the lost-context prefix) and carries a signature; the matcher is anchored at the start of `error`, so command output that quotes a refusal mid-text is not counted (#4523).
 - **Red flags:**
   - an agent refusal produces no `wd-guard-refusal` event at all (the pre-#3819 behavior);
   - a different-worktree refusal ending `Refusing to run it there` is logged as `worktree-gone`;
@@ -40,7 +40,7 @@ files:
 - **Should understand:**
   - An event logged before #3819 carries no `actor`/`variant`. It counts as `session`/`guard`, which is all the old matcher could see.
   - The agent and worktree-gone counts are lower bounds. An agent's refusals from its own still-live isolation worktree go into an ad-hoc dir keyed to that worktree, which `friction-events.js` merges only once the worktree is removed. A worktree-gone refusal with no owned run is dropped, as step 2 describes.
-  - One isolation refusal is not counted at all. Claude Code 2.1.302 also refuses with "The working-directory isolation context for this agent was lost, so this command would run in the parent session's directory instead of this agent's worktree (…). Refusing to run it." That text carries neither noun, so `classifyRefusal` returns null and no `wd-guard-refusal` event is logged. A lost-context refusal the maintainer remembers but the breakdown lacks is this known gap, not a broken hook.
+  - A third template, "The working-directory isolation context for this agent was lost, so this command would run in the parent session's directory … Refusing to run it.", is logged as `actor: agent`, `variant: isolation-lost` (#4525) and named individually like a `worktree-gone` event.
 - **Red flags:**
   - every refusal reads `actor: session` in a run that dispatched isolated agents which visibly hit the guard;
   - a `worktree-gone` event is folded into the total without being named.

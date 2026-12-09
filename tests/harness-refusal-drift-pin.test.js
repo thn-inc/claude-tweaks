@@ -52,7 +52,7 @@ function binaryStandIn({
     + 'c=`${h} is isolated in the worktree ${b}, but this command\'s working directory (${d}) is in a different worktree (${w}). '
     + cwdVerb + ' to run it there ' + DASH + ' ${h} commands must run inside its own worktree. ${z}`'
     + '\n'
-    + 'u=`This agent is isolated in the worktree ${x}, but its isolation context was lost. Refusing to run it.`'
+    + 'u=`The working-directory isolation context for this agent was lost, so this command would run in the parent session\'s directory instead of this agent\'s worktree (${x}). Refusing to run it. Retry the command; if this keeps failing, report that worktree isolation was lost.`'
     + '\n'
     + 'g=`This agent is isolated in the worktree ${Ie}, but its working directory "${Un}" no longer exists and the only recovery target is the parent session\'s shared checkout. '
     + goneFixedVerb + ' to run there ' + DASH + ' the isolation worktree appears to have been removed. Report this instead of retrying.`'
@@ -89,7 +89,7 @@ test('AC1.1 go-red: a fragment absent from the manifest fails the pin', () => {
   );
 });
 
-// Nine assertions, by position: five fragments, then the four template anchors.
+// Ten assertions, by position: five fragments, the four template anchors, then the lost-context prefix.
 const GIT_ANCHOR = 5;
 const CWD_ANCHOR = 6;
 const GONE_FIXED_ANCHOR = 7;
@@ -100,12 +100,12 @@ function othersStatuses(result, index) {
   return result.results.filter((_, i) => i !== index).map((r) => r.status);
 }
 
-const EIGHT_OK = Array(8).fill('ok');
+const EIGHT_OK = Array(9).fill('ok');
 
-test('AC1.1: the intact stand-in satisfies all nine assertions', () => {
+test('AC1.1: the intact stand-in satisfies all ten assertions', () => {
   const result = checkAssertions(cc, { root: writeTemp(binaryStandIn()) });
   assert.strictEqual(result.status, 'ok');
-  assert.deepStrictEqual(result.results.map((r) => r.status), Array(9).fill('ok'));
+  assert.deepStrictEqual(result.results.map((r) => r.status), Array(10).fill('ok'));
 });
 
 test('AC1.1: rewording only the git-operations template is reported as drift on its anchor', () => {
