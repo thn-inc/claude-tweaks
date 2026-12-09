@@ -1044,10 +1044,20 @@ test('AC12.4: a measuring main-session line over 5 min counts', () => {
 test('a cost line whose at does not parse is skipped, not a crash', () => {
   const t = dayMs(rd);
   const key = '/r/.git';
-  const costs = [{ v: 1, at: 'not a time', worktree: 'w1', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 1 }, { v: 1, at: iso(t), worktree: 'w2', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 0 }];
+  // the line on 2026-12-01 (not a counted day) is not counted either
+  const costs = [{ v: 1, at: 'not a time', worktree: 'w1', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 1 }, { v: 1, at: iso(t), worktree: 'w2', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 0 },
+    { v: 1, at: '2026-12-01T10:00:00.000Z', worktree: 'w3', tool: 'test-run', event: 'run', wallMs: 1000, exitCode: 1 }];
   const laneLines = [{ event: 'outside-load', at: 'nope', coresBusyOutside: 1 }, { event: 'claim-held', at: 'nope', waitedMs: 1 }];
   const lines = xc([runLine({ repositoryKey: key, repository: 'r', askedAt: iso(t) })], { readCostLines: () => costs, now: NOW, laneLines });
   assert.equal(rowOf(lines, 'suites that failed: '), '  suites that failed: with another suite of the repository alongside 0 of 0 · with none alongside 0 of 1');
+});
+
+test('verdict form: a corrupt huge wallMs does not walk every minute of its span in the congestion cross-check', { timeout: 5000 }, () => {
+  const v = verdictOf([...bothPhases(), runLine({ askedAt: at(REC_DAYS[0]), weight: 13, wallMs: 1e15 })], { lane: { cores: 12 } });
+  assert.equal(v.code, 0);
+  assert.equal(/NaN/.test(v.out.join('\n')), false);
+  const label = 'minutes per day the lane was congested';
+  assert.deepEqual(cells(rowOf(v.out, label), label), ['1440', '1440']);
 });
 
 test('AC14.1: a not-heavy command with 0 ms of call time is left out', () => {

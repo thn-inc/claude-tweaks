@@ -791,13 +791,15 @@ const phaseOfDay = (counted) => {
 
 // UTC minutes (their start) in which demand is above capacity: the time-average over the minute of the weight of
 // each line over [askedAt, askedAt + waitedMs + wallMs]; a line whose weight, waitedMs or wallMs is not a number adds nothing.
-function congestedMinutes(runLines, capacity) {
+// With a range [from, to) (ms), only minutes inside it are stepped, so a corrupt huge span costs no more than the range.
+function congestedMinutes(runLines, capacity, { from = -Infinity, to = Infinity } = {}) {
   const sum = new Map();
   for (const l of runLines) {
     const t = askedMs(l);
     if (!Number.isFinite(t) || ttv(l) === null || !num(l.weight)) continue;
     const e = t + ttv(l);
-    for (let m = Math.floor(t / MINUTE_MS) * MINUTE_MS; m < e; m += MINUTE_MS) {
+    const stop = Math.min(e, to);
+    for (let m = Math.floor(Math.max(t, from) / MINUTE_MS) * MINUTE_MS; m < stop; m += MINUTE_MS) {
       sum.set(m, (sum.get(m) || 0) + l.weight * (Math.min(e, m + MINUTE_MS) - Math.max(t, m)));
     }
   }
@@ -880,7 +882,11 @@ function crossChecks(ctx) {
   const main = both((p) => String(runLines.filter((l) => l && l.event === 'run' && l.asker === 'main' && Number.isFinite(askedMs(l)) && phaseOf(dayOf(askedMs(l))) === p
     && ttv(l) !== null && ttv(l) > OVER_MS).length));
   const capacity = machine({ hostname: 'x', cores: ctx.cores || 1 }).capacity;
-  const overAll = congestedMinutes(nonMeasuring, capacity);
+  // only minutes on counted days can be attributed to a phase
+  const countedSorted = [...days.recording, ...days.holding].sort();
+  const overAll = countedSorted.length
+    ? congestedMinutes(nonMeasuring, capacity, { from: Date.parse(countedSorted[0] + 'T00:00:00.000Z'), to: Date.parse(countedSorted[countedSorted.length - 1] + 'T00:00:00.000Z') + DAY_MS })
+    : new Set();
   const minutesOver = both((p) => new Set([...overAll].filter((m) => phaseOf(dayOf(m)) === p)));
   const congested = both((p) => {
     const byDay = new Map();
