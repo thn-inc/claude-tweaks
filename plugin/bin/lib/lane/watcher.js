@@ -594,17 +594,20 @@ async function watch({ spec, deps }) {
   // Directory creation goes through the real fs on purpose: ensureOwnDir and ensureEntriesDir check
   // ownership and mode, which a fake fsImpl cannot answer. deps.fsImpl is the seam for the claim and
   // lock files, whose races are what the tests interleave.
-  ensureOwnDir(claimsDir, TMP_VAR);
-  const dir = weighted ? ensureEntriesDir(deps.tmp) : null;
+  let dir = null;
   const runningEntry = (id, askedAt, startedAt) => ({
     v: 1, id, kind: 'call', state: 'running', pid: deps.pid, shellPid: null, callId: spec.callId, sessionId: spec.sessionId,
     asker: spec.asker, agentId: spec.agentId, repositoryKey: spec.repositoryKey, repository: spec.repository,
     worktree: spec.worktree, commands: names, weight: spec.weight, waitBoundMs: null, askedAt, startedAt, mode: spec.mode,
   });
 
-  // Own: take over the hook's entry, write it again when gone, or write a new one.
+  // Own: take over the hook's entry, write it again when gone, or write a new one. Called inside the
+  // failure path's try, so a throw here never rejects watch.
   let entryPath = null;
-  if (weighted) {
+  const own = () => {
+    ensureOwnDir(claimsDir, TMP_VAR);
+    if (!weighted) return;
+    dir = ensureEntriesDir(deps.tmp);
     const startedAt = new Date(start).toISOString();
     if (spec.mode === 'holding' && spec.entryId) {
       entryPath = path.join(dir, spec.entryId + '.json');
@@ -617,7 +620,7 @@ async function watch({ spec, deps }) {
     } else {
       entryPath = deps.writeEntry(dir, runningEntry(deps.newEntryId({ now: start, pid: deps.pid }), spec.askedAt, startedAt));
     }
-  }
+  };
   const giveBack = () => {
     if (entryPath) deps.takeForRemoval(entryPath);
     entryPath = null;
@@ -651,7 +654,7 @@ async function watch({ spec, deps }) {
   let late = false;
   let stopped = false;
   let removedHere = false; // this watcher removed the entry, so the closing line is its to write
-  let lineWritten = false;
+  let lineAttempted = false; // the closing line is tried once, on any path
   const unsubs = [];
   // A signal removes the claim at once and leaves the entry and the log alone: the entry's owner is
   // then dead, which is what lets the next reader reap it.
@@ -676,7 +679,7 @@ async function watch({ spec, deps }) {
   // lost earlier, or taken by someone else, means this watcher writes nothing on any path. Never throws.
   const goneEnd = (wallMs) => {
     try {
-      if (lineWritten) return;
+      if (lineAttempted) return;
       if (!removedHere) {
         if (!entryPath) return;
         const removed = deps.takeForRemoval(entryPath);
@@ -685,10 +688,10 @@ async function watch({ spec, deps }) {
         removedHere = true;
       }
       const wall = wallMs === undefined ? (firstSeen === undefined ? 0 : deps.now() - firstSeen) : wallMs;
+      lineAttempted = true;
       deps.appendLine(deps.home, {
         ...runFields(), wallMs: wall, cpuMs: null, withRoom: false, startsDocker: false, ended: 'watcher-gone',
       }, { now: deps.now });
-      lineWritten = true;
     } catch (_e) { /* nothing escapes watch */ }
   };
 
@@ -696,6 +699,7 @@ async function watch({ spec, deps }) {
     unsubs.push(deps.onSignal('SIGHUP', () => {}));
     unsubs.push(deps.onSignal('SIGTERM', stop));
     unsubs.push(deps.onSignal('SIGINT', stop));
+    own();
 
     // Search: every FIRST_POLL_MS at first, then every POLL_MS; give the weight back at GIVE_BACK_MS.
     let gaveBack = false;
@@ -795,12 +799,12 @@ async function watch({ spec, deps }) {
       if (removed === null) return;
       removedHere = true;
     }
+    lineAttempted = true;
     deps.appendLine(deps.home, {
       ...runFields(),
       wallMs, cpuMs: callPeak, perCommand: watched.map(({ c, i }) => ({ name: c.name, cpuMs: peaks[i] })),
       withRoom, startsDocker: docker.some(Boolean), ended: 'done',
     }, { now: () => goneAt });
-    lineWritten = true;
     const at = new Date(goneAt).toISOString();
     for (const { c, i } of watched) {
       try {

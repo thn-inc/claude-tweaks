@@ -1643,7 +1643,7 @@ test('T4-b: a measuring-only call whose session ends before a shell is found wri
   assert.deepStrictEqual(w.measurements, []);
 });
 
-test('T5-b: a slow outside-load read does not push the next sample later', async () => {
+test('T5-b: a slow totals read (every read in this run, sample or outside-load) does not push the next sample later', async () => {
   const w = watchWorld({
     listing: (e) => procs(e, { to: 3000 }),
     totals: (e, pids) => { w.tick(300); return new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }])); },
@@ -1665,13 +1665,73 @@ test('T5-b: the next sleep is never negative', async () => {
 test('T5-c: a failed outside-load totals read is not retried every sample of that minute', async () => {
   let outsideReads = 0;
   const w = watchWorld({
-    listing: (e) => procs(e, { from: 25000, to: 27000 }),
+    listing: (e) => [...procs(e, { from: 25000, to: 27000 }), P(77, SESSION, 'sleep 99')],
     totals: (e, pids) => {
-      if (pids.length === 0) { outsideReads += 1; throw new Error('osascript timed out'); }
+      if (pids.includes(77)) { outsideReads += 1; throw new Error('osascript timed out'); }
       return new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }]));
     },
   });
+  fs.mkdirSync(w.dir, { recursive: true });
+  entriesMod.writeEntry(w.dir, { v: 1, id: 'F1', kind: 'call', state: 'running', pid: 555, shellPid: 77, weight: 1 });
   await w.run();
   assert.strictEqual(outsideReads, 1);
   assert.strictEqual(w.lines().filter((l) => l.event === 'run').length, 1);
+});
+
+// ---- Task 6 review fixes ----
+test('AC18.1: a signal that arrives during a sleep ends the follow without another listing', async () => {
+  const w = watchWorld({ listing: (e) => procs(e, { to: 9000 }) });
+  const sleep = w.deps.sleep;
+  let n = 0;
+  w.deps.sleep = async (ms) => { await sleep(ms); n += 1; if (n === 2) fire(w, 'SIGTERM'); };
+  await w.run();
+  assert.deepStrictEqual(w.listedAt, [0, 1000], 'no listing after the sleep that saw the signal');
+  assert.strictEqual(w.entries().length, 1);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(fs.readdirSync(w.claims), []);
+});
+
+test('AC18.1: a signal that arrives during a search sleep ends the search without another listing', async () => {
+  const w = watchWorld({ listing: (e) => procs(e, { from: Infinity }) });
+  const sleep = w.deps.sleep;
+  let n = 0;
+  w.deps.sleep = async (ms) => { await sleep(ms); n += 1; if (n === 2) fire(w, 'SIGTERM'); };
+  await w.run();
+  assert.deepStrictEqual(w.listedAt, [0, 50]);
+  assert.deepStrictEqual(w.lines(), []);
+});
+
+test('AC14: an appendLine that throws on the done path leaves no second line', async () => {
+  const w = watchWorld({ listing: (e) => procs(e, { to: 2000 }) });
+  let calls = 0;
+  w.deps.appendLine = () => { calls += 1; throw new Error('disk full'); };
+  await w.run();
+  assert.strictEqual(calls, 1, 'the closing line is tried once');
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.measurements, []);
+});
+
+test('watch never rejects: a throwing ensureOwnDir or writeEntry before any entry is held writes nothing', async () => {
+  const dirFail = watchWorld({ listing: (e) => procs(e, { to: 2000 }) });
+  const blocker = path.join(dirFail.tmp, 'blocker');
+  fs.writeFileSync(blocker, '');
+  dirFail.deps.tmp = blocker;
+  await dirFail.run();
+  assert.deepStrictEqual(dirFail.lines(), []);
+  const writeFail = watchWorld({ listing: (e) => procs(e, { to: 2000 }) });
+  writeFail.deps.writeEntry = () => { throw new Error('disk full'); };
+  await writeFail.run();
+  assert.deepStrictEqual(writeFail.lines(), []);
+  assert.deepStrictEqual(writeFail.entries(), []);
+});
+
+test('watch never rejects: a non-ENOENT updateEntry error with the entry held follows AC14', async () => {
+  const w = watchWorld({ spec: specOf({ mode: 'holding', entryId: 'E9' }), listing: (e) => procs(e, { to: 2000 }) });
+  fs.mkdirSync(w.dir, { recursive: true });
+  entriesMod.writeEntry(w.dir, { v: 1, id: 'E9', kind: 'call', state: 'running', pid: 555, shellPid: null, weight: 1 });
+  w.deps.updateEntry = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  await w.run();
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.lines().map((l) => [l.ended, l.wallMs]), [['watcher-gone', 0]]);
 });
