@@ -35,6 +35,10 @@ const SESSION = [
 ].join('\n');
 
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+const runLines = (laneHome) => {
+  const now = Date.now();
+  return readLines(laneHome, { from: day(now - DAY_MS), to: day(now + DAY_MS) }).filter((l) => l.event === 'run');
+};
 
 test('AC10: a measured call end to end', { skip: process.platform !== 'darwin' && 'macOS only' }, async () => {
   const cwd = gitRepo();
@@ -67,14 +71,13 @@ test('AC10: a measured call end to end', { skip: process.platform !== 'darwin' &
     let runs = [];
     const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
-      const now = Date.now();
-      runs = readLines(laneHome, { from: day(now - DAY_MS), to: day(now + DAY_MS) }).filter((l) => l.event === 'run');
+      runs = runLines(laneHome);
       if (runs.length > 0) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     // A later duplicate line would land within a second of the first: wait for it, then count.
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    { const now = Date.now(); runs = readLines(laneHome, { from: day(now - DAY_MS), to: day(now + DAY_MS) }).filter((l) => l.event === 'run'); }
+    runs = runLines(laneHome);
     assert.strictEqual(runs.length, 1, 'one run line');
     assert.strictEqual(runs[0].ended, 'done');
     assert.deepStrictEqual(runs[0].commands, names);

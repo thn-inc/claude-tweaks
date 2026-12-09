@@ -54,8 +54,7 @@ if (require.main === module) {
           const { laneHome } = require('./lib/lane/paths');
           const { effectiveMode } = require('./lib/lane/mode');
           const read = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
-          const { mode } = read;
-          if (mode !== 'off') {
+          if (read.mode !== 'off') {
             const lane = require('./lib/hooks/lane');
             const ctx = { input, cwd: input.cwd || process.cwd(), env: process.env, homeDir: os.homedir };
             if (event === 'pre-tool-use') {
