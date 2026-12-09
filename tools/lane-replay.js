@@ -60,8 +60,8 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
-const { laneHome, logDir } = require('../plugin/bin/lib/lane/paths');
 const path = require('node:path');
+const { laneHome, logDir } = require('../plugin/bin/lib/lane/paths');
 const { readLines } = require('../plugin/bin/lib/lane/log');
 const { waitBoundMs, usualRunMs } = require('../plugin/bin/lib/lane/wait-bound');
 const { resolveSuiteSlots } = require('../plugin/bin/lib/verify/slot');

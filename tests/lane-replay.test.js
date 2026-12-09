@@ -170,11 +170,24 @@ test('AC5.11 AC20.1: two run lines and two matching cost lines pair one to one b
   assert.equal(m.size, 2);
 });
 
+test('AC5.11: run lines pair in start order, not globally closest first', () => {
+  const r1 = pairRun(0);
+  const r2 = pairRun(3000);
+  const c1 = costLine(1600);
+  const c2 = costLine(4700);
+  const m = pairCostLines([r2, r1], [c1, c2]);
+  assert.equal(m.get(r1), c1);
+  assert.equal(m.get(r2), c2);
+});
+
 test('AC5.11: equal distance takes the earlier at', () => {
   const r = pairRun(0);
-  const early = costLine(-1000);
-  const late = costLine(1000);
-  assert.equal(pairCostLines([r], [late, early]).get(r), early);
+  // the earlier-start line has the larger wallMs, so its at is the later one
+  const earlyStart = costLine(-1000, { wallMs: 60000, at: new Date(T0 - 1000 + 60000).toISOString() });
+  const earlyAt = costLine(1000);
+  assert.ok(Date.parse(earlyAt.at) < Date.parse(earlyStart.at));
+  assert.equal(pairCostLines([r], [earlyStart, earlyAt]).get(r), earlyAt);
+  assert.equal(pairCostLines([r], [earlyAt, earlyStart]).get(r), earlyAt);
 });
 
 test('AC20.2: a run line whose only matching cost line is used takes no slot', () => {
@@ -200,6 +213,19 @@ test('AC5.8: width is the repository resolved slots', () => {
   assert.equal(resolveWidth(root, env), 2);
   assert.equal(mainCheckout('/x/r/.git'), '/x/r');
   assert.equal(mainCheckout('/x/r.git'), null);
+});
+
+test('AC5.8: resolveWidth agrees with test-run.js on every fixture root', () => {
+  const { realDeps } = require('../plugin/bin/test-run');
+  const root = scratchDir('ct-lr-par-');
+  const agree = () => assert.equal(realDeps.resolveSlots({ root }).slots, resolveWidth(root, process.env));
+  agree();
+  fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'policy.yml'), 'verify-suite-slots: 3\n');
+  agree();
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: 'npm test' }, rules: [{ match: '**', suites: ['tests'], static: true }], concurrency: { suiteSlots: 2 } }));
+  agree();
+  assert.equal(resolveWidth(root, process.env), 2);
 });
 
 test('AC6.1 AC6.2 AC6.3: the holding bound uses the last 20 earlier runs of that whole command list', () => {
