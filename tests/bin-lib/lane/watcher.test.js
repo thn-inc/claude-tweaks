@@ -5,7 +5,11 @@ const {
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
+  callTextForms, findShell, claimShell, acquireShell, claimPath,
 } = require('../../../plugin/bin/lib/lane/watcher');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scratchDir } = require('../../helpers/tmp-dir');
 
 function fakeExec(answer) {
   const calls = [];
@@ -145,4 +149,109 @@ test('descendantsOf is breadth-first, parent before child', () => {
     { pid: 2, ppid: 1 }, { pid: 5, ppid: 2 }, { pid: 3, ppid: 1 }, { pid: 4, ppid: 3 }, { pid: 9, ppid: 8 },
   ];
   assert.deepStrictEqual(descendantsOf(1, ps).map((p) => p.pid), [2, 3, 5, 4]);
+});
+
+const proc = (pid, ppid, command) => ({ pid, ppid, cpuMs: 0, command });
+const NOW = new Date('2026-12-09T08:00:00.000Z');
+
+test('callTextForms: verbatim, both quote escapes, then the \\012 variants, deduplicated', () => {
+  assert.deepStrictEqual(callTextForms('plain'), ['plain']);
+  assert.deepStrictEqual(callTextForms("a'b"), ["a'b", "a'\"'\"'b", "a'\\''b"]);
+  assert.deepStrictEqual(callTextForms('a\nb'), ['a\nb', 'a\\012b']);
+  assert.strictEqual(callTextForms("x'\ny").length, 6);
+});
+
+test('AC1.1: findShell returns the session child holding the call text', () => {
+  const ps = [proc(100, 1, 'claude'), proc(202, 100, 'zsh -c eval make test'), proc(201, 100, 'zsh -c eval make test')];
+  assert.strictEqual(findShell({ sessionPid: 100, callText: 'make test', processes: ps, claimed: new Set() }), 201);
+});
+
+test('AC1.2: it ignores a matching grandchild, a match under another session pid, and a claimed shell', () => {
+  const base = { sessionPid: 100, callText: 'make test', claimed: new Set() };
+  assert.strictEqual(findShell({ ...base, processes: [proc(300, 201, 'make test')] }), null);
+  assert.strictEqual(findShell({ ...base, processes: [proc(201, 999, 'make test')] }), null);
+  assert.strictEqual(findShell({ ...base, processes: [proc(201, 100, 'make test')], claimed: new Set([201]) }), null);
+});
+
+test('findShell matches the quote-escaped and \\012 forms', () => {
+  const find = (callText, command) => findShell({ sessionPid: 1, callText, processes: [proc(5, 1, command)], claimed: new Set() });
+  assert.strictEqual(find("echo 'x'", "zsh -c eval 'echo '\"'\"'x'\"'\"''"), 5);
+  assert.strictEqual(find("echo 'x'", "zsh -c 'echo '\\''x'\\'''"), 5);
+  assert.strictEqual(find("'a\nb'", "zsh -c eval 'a\\012b'"), 5);
+  // a real newline, through the darwin continuation-line join
+  const listed = listProcesses({ platform: 'darwin', env: {}, execFileSync: () => "  5  1  0:00.10 zsh -c eval 'a\nb'\n" });
+  assert.strictEqual(findShell({ sessionPid: 1, callText: "'a\nb'", processes: listed, claimed: new Set() }), 5);
+  assert.strictEqual(find('other', 'zsh -c eval x'), null);
+});
+
+function world() {
+  const claimsDir = path.join(scratchDir('lane-claims-'), 'claims');
+  fs.mkdirSync(claimsDir, { recursive: true });
+  const processes = [
+    proc(100, 1, 'claude'), proc(201, 100, 'zsh -c eval echo hi'), proc(202, 100, 'zsh -c eval echo hi'),
+    proc(301, 1, 'node /x/lane-watcher.js'), proc(302, 1, 'node /x/lane-watcher.js'), proc(303, 1, 'node /x/lane-watcher.js'),
+  ];
+  return { claimsDir, processes };
+}
+
+test('AC2.1, AC2.2: two watchers claim two identical calls\' shells', () => {
+  const { claimsDir, processes } = world();
+  const a = (watcherPid) => acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid, now: NOW });
+  const first = a(301);
+  const second = a(302);
+  assert.deepStrictEqual([first, second], [201, 202]);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')),
+    { v: 1, watcherPid: 301, shellPid: 201, claimedAt: NOW.toISOString() });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(claimsDir, 'shell-202.claim'), 'utf8')),
+    { v: 1, watcherPid: 302, shellPid: 202, claimedAt: NOW.toISOString() });
+  assert.strictEqual(a(303), null);
+});
+
+function seed(claimsDir, shellPid, body) {
+  fs.writeFileSync(claimPath(claimsDir, shellPid), typeof body === 'string' ? body : JSON.stringify(body));
+}
+
+test('AC17.1: a claim whose watcherPid is gone is deleted and claimed anew', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), true);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 301);
+});
+
+test('AC17.2: a claim whose watcherPid runs something other than lane-watcher.js is deleted and claimed anew', () => {
+  const { claimsDir, processes } = world();
+  processes.push(proc(400, 1, 'vim notes.md'));
+  seed(claimsDir, 201, { v: 1, watcherPid: 400, shellPid: 201, claimedAt: 'x' });
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), true);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 301);
+});
+
+test('AC17.3: a claim held by a live lane-watcher.js process is skipped', () => {
+  const { claimsDir, processes } = world();
+  const body = JSON.stringify({ v: 1, watcherPid: 302, shellPid: 201, claimedAt: 'x' });
+  seed(claimsDir, 201, body);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), body);
+});
+
+test('RF5: an unparseable claim file is skipped and left in place', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, '{not json');
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), '{not json');
+  // acquireShell moves on to the next shell
+  assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW }), 202);
+});
+
+test('claimShell: losing the retry race after deleting a stale claim returns false', () => {
+  const { claimsDir, processes } = world();
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  const real = fs;
+  let writes = 0;
+  const fsImpl = { ...real, writeFileSync: (p, j, o) => {
+    writes += 1;
+    if (writes === 2) { const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; }
+    return real.writeFileSync(p, j, o);
+  }, readFileSync: real.readFileSync, unlinkSync: real.unlinkSync };
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl }), false);
 });

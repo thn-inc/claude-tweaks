@@ -181,8 +181,72 @@ function descendantsOf(pid, processes) {
   return out;
 }
 
+// The call text as a shell's command line may print it: verbatim, with each ' as '"'"' or as '\'',
+// then each of those with every newline as the four characters \012.
+function callTextForms(callText) {
+  const base = [callText, callText.replace(/'/g, "'\"'\"'"), callText.replace(/'/g, "'\\''")];
+  const all = base.concat(base.map((f) => f.replace(/\n/g, '\\012')));
+  return Array.from(new Set(all));
+}
+
+// Lowest pid among the session's direct children whose command holds the call text.
+function findShell({ sessionPid, callText, processes, claimed }) {
+  const forms = callTextForms(callText);
+  let best = null;
+  for (const p of processes) {
+    if (p.ppid !== sessionPid || claimed.has(p.pid)) continue;
+    if (!forms.some((f) => p.command.includes(f))) continue;
+    if (best === null || p.pid < best) best = p.pid;
+  }
+  return best;
+}
+
+function claimPath(claimsDir, shellPid) {
+  return path.join(claimsDir, 'shell-' + shellPid + '.claim');
+}
+
+// One watcher per shell: an exclusive create. A claim whose watcher is gone (or is another
+// program) is stale: deleted, one more try. An unreadable claim is held, never deleted.
+function claimShell({ claimsDir, shellPid, watcherPid, processes, now, fsImpl = nodeFs }) {
+  const file = claimPath(claimsDir, shellPid);
+  const json = JSON.stringify({ v: 1, watcherPid, shellPid, claimedAt: new Date(now).toISOString() });
+  const create = () => {
+    try {
+      fsImpl.writeFileSync(file, json, { flag: 'wx' });
+      return true;
+    } catch (e) {
+      if (e && e.code === 'EEXIST') return false;
+      throw e;
+    }
+  };
+  if (create()) return true;
+  let held;
+  try {
+    held = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+  } catch (_e) {
+    return false;
+  }
+  if (!held || typeof held !== 'object') return false;
+  const owner = processes.find((p) => p.pid === held.watcherPid);
+  if (owner && owner.command.includes('lane-watcher.js')) return false;
+  try { fsImpl.unlinkSync(file); } catch (_e) { /* a sibling removed it first */ }
+  return create();
+}
+
+// Find the call's shell and claim it; a refused shell is set aside and the next one tried.
+function acquireShell({ sessionPid, callText, processes, claimsDir, watcherPid, now, fsImpl }) {
+  const claimed = new Set();
+  for (;;) {
+    const pid = findShell({ sessionPid, callText, processes, claimed });
+    if (pid === null) return null;
+    if (claimShell({ claimsDir, shellPid: pid, watcherPid, processes, now, fsImpl })) return pid;
+    claimed.add(pid);
+  }
+}
+
 module.exports = {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
+  callTextForms, findShell, claimShell, acquireShell, claimPath,
 };
