@@ -252,6 +252,11 @@ function withDefaults(deps = {}) {
     rm: fs.rmSync,
     mkdir: fs.mkdirSync,
     mkdtemp: fs.mkdtempSync,
+    onSignal: (fn) => {
+      const on = { SIGINT: () => fn('SIGINT'), SIGTERM: () => fn('SIGTERM') };
+      for (const [sig, h] of Object.entries(on)) process.on(sig, h);
+      return () => { for (const [sig, h] of Object.entries(on)) process.off(sig, h); };
+    },
     ...deps,
   };
 }
@@ -330,11 +335,19 @@ function waker() {
   };
 }
 
-// Waits until the child has closed; resolves its exit code.
-async function waitClosed(state, d, w) {
-  while (!state.closed) await w.wait(d.sleep(5));
+// Waits until the child has closed or the pass is halted; resolves its exit code.
+async function waitClosed(state, d, w, halted = () => false) {
+  while (!state.closed && !halted()) await w.wait(d.sleep(5));
   return state.code;
 }
+
+const STOP_GRACE_MS = 5000;
+const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 };
+
+const stoppedLine = (entry) => 'stopped: a real heavy run started (' + (Array.isArray(entry.commands) ? entry.commands.join(' && ') : '') +
+  ' in ' + entry.repository + ' · ' + entry.worktree + '). Nothing was kept; run the pass again when the machine is quiet.\n';
+const unavailableLine = (reason) => "stopped: the replay's own lane could not be read (" + reason + ').\n';
+const errText = (err) => (err && err.message ? err.message : String(err));
 
 const STDERR_KEEP = 2000;
 
@@ -364,7 +377,13 @@ function watch(child, now, w) {
     state.code = code;
     w.poke();
   };
-  child.on('error', () => { state.errored = true; close(1); });
+  // An error on a child that has a pid (a failed kill, say) does not mean it has exited: it stays for cleanup's kill.
+  child.on('error', (err) => {
+    state.errored = true;
+    if (state.error === undefined) state.error = err;
+    if (child.pid === undefined) close(1);
+    else w.poke();
+  });
   child.on('close', (code) => close(code));
   return state;
 }
@@ -390,11 +409,47 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
   const tmp = d.mkdtemp(path.join(d.tmpdir, 'ct-lane-replay-'));
   const w = waker();
   const children = [];
+  let halt = null; // { code, out, err }: the pass stops at the loop's next turn
+  const halted = () => halt !== null;
+  const stop = (h) => { if (!halt) halt = h; w.poke(); };
+  const startFailed = (name, err) => ({ code: 1, err: 'lane-replay: could not start ' + name + ': ' + errText(err) + '\n' });
   const start = (cmd, args, opts) => {
-    const state = watch(d.spawn(cmd, args, opts), d.now, w);
+    const name = cmd === 'git' ? 'git' : 'controller';
+    let child;
+    try {
+      child = d.spawn(cmd, args, opts);
+    } catch (err) {
+      stop(startFailed(name, err));
+      return null;
+    }
+    const state = watch(child, d.now, w);
+    state.name = name;
     children.push(state);
     return state;
   };
+  // Every way out of a pass: SIGTERM each live controller, give them STOP_GRACE_MS to exit, SIGKILL what is
+  // left (a controller in its synchronous wait acts on SIGTERM only when the wait ends), kill a running git,
+  // remove the pass temp folder.
+  const cleanup = async () => {
+    const live = () => children.filter((c) => !c.closed);
+    for (const c of live()) {
+      try { c.child.kill(c.name === 'git' ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ }
+    }
+    const until = d.now() + STOP_GRACE_MS;
+    while (live().some((c) => c.name !== 'git') && d.now() < until) await w.wait(d.sleep(Math.min(50, until - d.now())));
+    for (const c of live()) {
+      if (c.name === 'git') continue;
+      try { c.child.kill('SIGKILL'); } catch { /* already gone */ }
+    }
+    d.rm(tmp, { recursive: true, force: true });
+  };
+  // A halt ends the pass with its line and code; no result file is written.
+  const finish = () => {
+    if (halt.out) d.stdout(halt.out);
+    if (halt.err) d.stderr(halt.err);
+    return halt.code;
+  };
+  const unregister = d.onSignal && d.onSignal((sig) => stop({ code: SIGNAL_EXIT[sig] || 143 }));
   const folders = { slots: path.join(tmp, 'slots'), laneHome: path.join(tmp, 'lane-home'), laneTmp: path.join(tmp, 'lane-tmp') };
   const repo = path.join(tmp, 'repo');
   const specDir = path.join(tmp, 'specs');
@@ -402,7 +457,10 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     for (const dir of [folders.slots, folders.laneHome, folders.laneTmp, repo, specDir]) d.mkdir(dir);
     const genv = gitEnv(d.env);
     const init = start('git', ['init', '-q', repo], { env: genv, stdio: 'ignore' });
-    if (await waitClosed(init, d, w) !== 0) {
+    if (init) await waitClosed(init, d, w, halted);
+    if (!halt && init && init.error !== undefined) stop(startFailed('git', init.error));
+    if (halt) return finish();
+    if (init.code !== 0) {
       d.stderr('lane-replay: git init failed in ' + repo + '\n');
       return 1;
     }
@@ -434,20 +492,37 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     const probes = [];
     let nextProbe = t0;
     for (;;) {
+      if (halt) return finish();
       const now = d.now();
-      while (controllers.length < specs.length && t0 + specs[controllers.length].arrivalMs <= now) {
+      while (!halt && controllers.length < specs.length && t0 + specs[controllers.length].arrivalMs <= now) {
         const i = controllers.length;
-        controllers.push(start(process.execPath, [STAND_IN, '--controller', files[i]], { env: d.env, stdio: ['ignore', 'pipe', 'pipe'] }));
+        const c = start(process.execPath, [STAND_IN, '--controller', files[i]], { env: d.env, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (c) controllers.push(c);
       }
+      for (const c of children) {
+        if (c.error !== undefined) stop(startFailed(c.name, c.error));
+      }
+      for (const c of controllers) {
+        const u = c.lines.find((l) => l.unavailable !== undefined);
+        if (u) stop({ code: 1, out: unavailableLine(u.unavailable) });
+      }
+      if (halt) return finish();
       if (controllers.length === specs.length && controllers.every((c) => c.closed)) break;
       if (now >= nextProbe) {
-        probes.push({ at: now, state: start('git', ['status'], { cwd: repo, env: genv, stdio: 'ignore' }) });
+        const p = start('git', ['status'], { cwd: repo, env: genv, stdio: 'ignore' });
+        if (p) probes.push({ at: now, state: p });
         while (nextProbe <= now) nextProbe += 1000;
+        // The stop check, once a loop second, after the short command.
+        const live = liveMachineRuns(d);
+        if (live.length) stop({ code: 3, out: stoppedLine(live[0]) });
+        if (halt) return finish();
       }
       const nextStart = controllers.length < specs.length ? t0 + specs[controllers.length].arrivalMs : Infinity;
       await w.wait(d.sleep(Math.min(nextStart, nextProbe) - now));
     }
-    for (const p of probes) await waitClosed(p.state, d, w);
+    for (const p of probes) await waitClosed(p.state, d, w, halted);
+    for (const p of probes) if (!halt && p.state.error !== undefined) stop(startFailed('git', p.state.error));
+    if (halt) return finish();
 
     const out = [];
     for (let i = 0; i < specs.length; i++) {
@@ -480,11 +555,8 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     d.stdout('pass "' + pass + '" done: ' + out.length + ' heavy runs, ' + (lastEnd / 60000).toFixed(1) + ' min.\n');
     return 0;
   } finally {
-    for (const c of children) {
-      if (c.closed) continue;
-      try { c.child.kill('SIGKILL'); } catch { /* already gone */ }
-    }
-    d.rm(tmp, { recursive: true, force: true });
+    if (typeof unregister === 'function') unregister();
+    await cleanup();
   }
 }
 
@@ -531,7 +603,7 @@ async function run(argv, deps) {
 }
 
 module.exports = { busyCores, liveMachineRuns, quietCheck, notQuietLine, quietLine, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
-  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound, passSpecs, resultPath, runPass };
+  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound, passSpecs, resultPath, runPass, stoppedLine };
 
 if (require.main === module) {
   Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });
