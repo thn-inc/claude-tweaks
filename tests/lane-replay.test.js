@@ -577,8 +577,11 @@ function fakeWorld({ cores = 8, gitMs = 5, script = {} } = {}) {
     }
     return child;
   };
+  // A ceiling on fake time: a pass that ignores its stop would otherwise loop until V8 runs out of memory.
+  const ceiling = clock.now + 20 * 60 * 1000 + 3600 * 1000;
   const sleep = (ms) => {
     const target = clock.now + ms;
+    if (target > ceiling) throw new Error('fake clock passed the window end plus one hour');
     for (;;) {
       clock.timers.sort((a, b) => a.due - b.due);
       if (!clock.timers.length || clock.timers[0].due > target) break;
@@ -941,12 +944,20 @@ test('AC9.4: SIGINT and SIGTERM clean up and exit 130 and 143', async () => {
     makeLog(w.home, D5, [r5(0, { cpuMs: 40000 })]);
     let handler = null;
     let unregistered = false;
+    let defaultAction = false;
+    // after unregister a signal takes the default action: the process dies with its temp folder left
+    const deliver = (s) => (unregistered ? (defaultAction = true) : handler(s));
     w.deps.onSignal = (fn) => { handler = fn; return () => { unregistered = true; }; };
-    w.onController = () => { w.clock.timers.push({ due: w.clock.now + 3000, fn: () => handler(sig) }); };
+    w.onController = () => {
+      // the second signal lands inside cleanup's 5 s grace
+      w.clock.timers.push({ due: w.clock.now + 3000, fn: () => deliver(sig) });
+      w.clock.timers.push({ due: w.clock.now + 4000, fn: () => deliver(sig === 'SIGINT' ? 'SIGTERM' : 'SIGINT') });
+    };
     assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), code, sig);
     assert.ok(!fs.existsSync(resultPath(w.home, D5, 'today')), sig);
     assert.deepEqual(tempLeft(w), [], sig);
     assert.ok(unregistered, sig);
+    assert.equal(defaultAction, false, sig + ': a second signal in the grace found no handler');
     assert.ok(w.spawned.find((s) => s.spec).child.kills.includes('SIGTERM'), sig);
   }
 });
@@ -977,7 +988,7 @@ test('an error on a still-running controller is not a close: cleanup still kills
   makeLog(w.home, D5, [r5(0, { cpuMs: 40000 })]);
   w.onController = (rec) => { w.clock.timers.push({ due: w.clock.now + 100, fn: () => rec.child.emit('error', new Error('kill EPERM')) }); };
   assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 1);
-  assert.equal(w.stderr, 'lane-replay: could not start controller: kill EPERM\n');
+  assert.equal(w.stderr, 'lane-replay: controller failed: kill EPERM\n');
   assert.deepEqual(w.spawned.find((s) => s.spec).child.kills, ['SIGTERM', 'SIGKILL']);
   assert.deepEqual(tempLeft(w), []);
 });
@@ -1029,4 +1040,21 @@ test('AC10.1 AC10.2: a real holding pass leaves the machine\'s lane byte-identic
   assert.deepEqual(snap(), before);
   assert.deepEqual(fs.existsSync(entriesDir(laneTmpDir)) ? fs.readdirSync(entriesDir(laneTmpDir)) : [], []);
   assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
+});
+
+test('a controller that exits on SIGTERM gets no SIGKILL', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0, { cpuMs: 40000 })]);
+  let handler = null;
+  w.deps.onSignal = (fn) => { handler = fn; return () => {}; };
+  w.onController = (rec) => {
+    rec.child.kill = (sig) => {
+      rec.child.kills.push(sig);
+      if (sig === 'SIGTERM') w.clock.timers.push({ due: w.clock.now + 200, fn: () => rec.child.emit('close', 143) });
+    };
+    w.clock.timers.push({ due: w.clock.now + 3000, fn: () => handler('SIGTERM') });
+  };
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 143);
+  assert.deepEqual(w.spawned.find((s) => s.spec).child.kills, ['SIGTERM']);
+  assert.deepEqual(tempLeft(w), []);
 });

@@ -352,7 +352,7 @@ const errText = (err) => (err && err.message ? err.message : String(err));
 const STDERR_KEEP = 2000;
 
 function watch(child, now, w) {
-  const state = { child, closed: false, errored: false, code: null, closedAt: null, lines: [], buf: '', err: '' };
+  const state = { child, closed: false, code: null, closedAt: null, lines: [], buf: '', err: '' };
   const parse = (raw) => {
     if (!raw.trim()) return;
     try { state.lines.push(JSON.parse(raw)); } catch { state.lines.push({ failed: 'unparseable line: ' + raw }); }
@@ -379,7 +379,6 @@ function watch(child, now, w) {
   };
   // An error on a child that has a pid (a failed kill, say) does not mean it has exited: it stays for cleanup's kill.
   child.on('error', (err) => {
-    state.errored = true;
     if (state.error === undefined) state.error = err;
     if (child.pid === undefined) close(1);
     else w.poke();
@@ -413,6 +412,9 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
   const halted = () => halt !== null;
   const stop = (h) => { if (!halt) halt = h; w.poke(); };
   const startFailed = (name, err) => ({ code: 1, err: 'lane-replay: could not start ' + name + ': ' + errText(err) + '\n' });
+  // A child that never spawned (no pid) could not start; one that did start and then errored failed.
+  const childFailed = (c) => (c.child.pid === undefined ? startFailed(c.name, c.error)
+    : { code: 1, err: 'lane-replay: ' + c.name + ' failed: ' + errText(c.error) + '\n' });
   const start = (cmd, args, opts) => {
     const name = cmd === 'git' ? 'git' : 'controller';
     let child;
@@ -458,7 +460,7 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     const genv = gitEnv(d.env);
     const init = start('git', ['init', '-q', repo], { env: genv, stdio: 'ignore' });
     if (init) await waitClosed(init, d, w, halted);
-    if (!halt && init && init.error !== undefined) stop(startFailed('git', init.error));
+    if (!halt && init && init.error !== undefined) stop(childFailed(init));
     if (halt) return finish();
     if (init.code !== 0) {
       d.stderr('lane-replay: git init failed in ' + repo + '\n');
@@ -500,7 +502,7 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
         if (c) controllers.push(c);
       }
       for (const c of children) {
-        if (c.error !== undefined) stop(startFailed(c.name, c.error));
+        if (c.error !== undefined) stop(childFailed(c));
       }
       for (const c of controllers) {
         const u = c.lines.find((l) => l.unavailable !== undefined);
@@ -521,7 +523,7 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
       await w.wait(d.sleep(Math.min(nextStart, nextProbe) - now));
     }
     for (const p of probes) await waitClosed(p.state, d, w, halted);
-    for (const p of probes) if (!halt && p.state.error !== undefined) stop(startFailed('git', p.state.error));
+    for (const p of probes) if (!halt && p.state.error !== undefined) stop(childFailed(p.state));
     if (halt) return finish();
 
     const out = [];
@@ -529,9 +531,9 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
       const c = controllers[i];
       const started = c.lines.find((l) => typeof l.started === 'number');
       const ended = c.lines.find((l) => typeof l.ended === 'number');
-      const bad = c.lines.find((l) => l.unavailable !== undefined || l.failed !== undefined);
+      const bad = c.lines.find((l) => l.failed !== undefined);
       if (c.code !== 0 || !started || !ended || bad) {
-        const why = bad ? (bad.unavailable !== undefined ? 'unavailable: ' + bad.unavailable : 'failed: ' + bad.failed) : 'exit ' + c.code;
+        const why = bad ? 'failed: ' + bad.failed : 'exit ' + c.code;
         const tail = c.err.trim().split('\n').slice(-5).join('\n');
         d.stderr('lane-replay: stand-in ' + i + ' did not complete (' + why + '); no result written.\n' + (tail ? tail + '\n' : ''));
         return 1;
@@ -548,15 +550,16 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     const lastEnd = out.reduce((m, r) => Math.max(m, r.endMs), 0);
     const result = {
       v: 1, day, pass, window: { from: new Date(window.from).toISOString(), to: new Date(window.to).toISOString() }, cores: d.cores,
-      runs: out, leftOut, shortCommandMs: probes.filter((p) => !p.state.errored).map((p) => p.state.closedAt - p.at),
+      runs: out, leftOut, shortCommandMs: probes.map((p) => p.state.closedAt - p.at),
       startedAt: new Date(t0).toISOString(), endedAt: new Date(d.now()).toISOString(),
     };
     if (!writeResult(resultPath(home, day, pass), result, d)) return 1;
     d.stdout('pass "' + pass + '" done: ' + out.length + ' heavy runs, ' + (lastEnd / 60000).toFixed(1) + ' min.\n');
     return 0;
   } finally {
-    if (typeof unregister === 'function') unregister();
+    // Unregistered only after cleanup: a second signal during the grace is absorbed (stop keeps the first halt).
     await cleanup();
+    if (typeof unregister === 'function') unregister();
   }
 }
 
