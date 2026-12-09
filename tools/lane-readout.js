@@ -397,13 +397,14 @@ function coverageDay(calls, lane) {
       day.olderMs += c.durMs;
       const s = lane.sessions.get(c.sessionId);
       const name = s ? s.name : String(c.sessionId).slice(0, 8);
-      older.set(name, (older.get(name) || 0) + c.durMs);
+      const prev = older.get(c.sessionId);
+      older.set(c.sessionId, { name, ms: (prev ? prev.ms : 0) + c.durMs });
     } else {
       day.measuringMs += c.durMs;
       for (const n of callContext(c, lane.fsDeps).names) day.measuringNames.add(n);
     }
   }
-  day.olderSessions = [...older].map(([name, ms]) => ({ name, ms }));
+  day.olderSessions = [...older.values()].sort((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   day.counts = day.longMs > 0 && day.seenMs * 10 >= day.longMs * 9;
   return day;
 }
@@ -421,6 +422,72 @@ function tableRows(home, readFile = fs.readFileSync) {
     cache.set(key, rows);
     return rows;
   };
+}
+
+// Every day from recording start to yesterday (UTC) -> its coverage; today never counts.
+function countDays(lane, calls, today) {
+  const ph = lane.phases;
+  const perDay = new Map();
+  const recordingCounted = [];
+  const holdingCounted = [];
+  if (!ph.recordingStart) return { perDay, recordingCounted, holdingCounted };
+  const byDay = new Map();
+  for (const c of calls) byDay.set(c.day, [...(byDay.get(c.day) || []), c]);
+  const last = dayOf(Date.parse(today + 'T00:00:00.000Z') - DAY_MS);
+  for (let t = Date.parse(ph.recordingStart + 'T00:00:00.000Z'); dayOf(t) <= last; t += DAY_MS) {
+    const d = dayOf(t);
+    const cov = coverageDay(byDay.get(d) || [], lane);
+    perDay.set(d, cov);
+    if (!cov.counts) continue;
+    if (ph.byDay.get(d) === 'recording') recordingCounted.push(d);
+    else if (ph.byDay.get(d) === 'holding') holdingCounted.push(d);
+  }
+  return { perDay, recordingCounted, holdingCounted };
+}
+
+// The counted recording day with the most lane weight asked for (earliest on a tie); null when none has any.
+function replayDay(runLines, recordingCounted) {
+  const w = new Map(recordingCounted.map((d) => [d, 0]));
+  for (const l of runLines) {
+    if (!l || l.event !== 'run' || l.measuring || typeof l.weight !== 'number') continue;
+    const t = Date.parse(l.askedAt);
+    if (Number.isNaN(t) || !w.has(dayOf(t))) continue;
+    w.set(dayOf(t), w.get(dayOf(t)) + l.weight);
+  }
+  let best = null;
+  for (const d of [...w.keys()].sort()) if (best === null || w.get(d) > w.get(best)) best = d;
+  return best !== null && w.get(best) > 0 ? best : null;
+}
+
+const HEADER = 'day         long-call time  seen by the lane  counts';
+
+function renderCoverage({ shown, perDay, minVersion, ph, recordingCounted, holdingCounted, replay }) {
+  const out = [HEADER];
+  for (const d of shown) {
+    const c = perDay.get(d);
+    out.push(d.padEnd(10) + ((c.longMs / 3600000).toFixed(1) + ' h').padStart(16)
+      + (c.longMs ? Math.floor(c.seenMs * 100 / c.longMs) + '%' : '—').padStart(18) + '  ' + (c.counts ? 'yes' : 'no'));
+  }
+  if (shown.length) {
+    const d = shown[shown.length - 1];
+    const c = perDay.get(d);
+    const parts = [];
+    if (c.longMs) {
+      const o = (c.olderMs * 100 / c.longMs).toFixed(1);
+      const m = (c.measuringMs * 100 / c.longMs).toFixed(1);
+      if (o !== '0.0') parts.push(`${o}% in ${c.olderSessions.length} sessions started before the build (${minVersion || 'unknown build'}): ${c.olderSessions.map((s) => s.name).join(', ')}`);
+      if (m !== '0.0') parts.push(`${m}% in commands still being measured (${c.measuringNames.size} names)`);
+    }
+    out.push(`not seen on ${d.slice(5)}: ${parts.length ? parts.join(' · ') : 'nothing'}`);
+  }
+  const holding = ph.holdingDays.length > 0;
+  const n = holding ? holdingCounted.length : recordingCounted.length;
+  let next;
+  if (holding) next = `Next: the readout, when ${DAYS_NEEDED} holding days count.`;
+  else if (n < DAYS_NEEDED) next = `Next: the replay, when ${DAYS_NEEDED} days count.`;
+  else next = `Next: the replay: node tools/lane-replay.js --day ${replay} --pass today`;
+  out.push(`${holding ? 'holding' : 'recording'} days counted: ${n} of ${DAYS_NEEDED}. ${next} Decide by ${ph.lastDate} at the latest.`);
+  return out;
 }
 
 function run(argv, deps = {}) {
@@ -464,10 +531,20 @@ function run(argv, deps = {}) {
       : `no verdict: 0 of ${DAYS_NEEDED} recording days count.\n`);
     return 3;
   }
+  if (args.coverage) {
+    const runLines = lane.lines.filter((l) => l.event === 'run');
+    const matches = matchRuns(transcripts.calls, runLines, d);
+    const cl = { matches, sessions: transcripts.sessions, rowsFor: tableRows(d.laneHome, d.readFile), fsDeps: d, phases: ph };
+    cl.minVersion = lowestRunVersion(transcripts.calls, matches, transcripts.sessions);
+    const counted = countDays(cl, transcripts.calls, dayOf(d.now()));
+    const shown = args.day ? (counted.perDay.has(args.day) ? [args.day] : []) : [...counted.perDay.keys()];
+    d.stdout(renderCoverage({ shown, perDay: counted.perDay, minVersion: cl.minVersion, ph, recordingCounted: counted.recordingCounted,
+      holdingCounted: counted.holdingCounted, replay: replayDay(runLines, counted.recordingCounted) || counted.recordingCounted[0] }).join('\n') + '\n');
+  }
   return 0;
 }
 
 module.exports = { run, parseArgs, phases, readLane, dayOf, median, defaultRoots, readTranscripts, USAGE,
-  MATCH_WINDOW_MS, LONG_CALL_MS, callContext, matchRuns, isJudged, compareVersions, lowestRunVersion, place, coverageDay, tableRows };
+  MATCH_WINDOW_MS, LONG_CALL_MS, callContext, matchRuns, isJudged, compareVersions, lowestRunVersion, place, coverageDay, tableRows, countDays, replayDay, renderCoverage };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));

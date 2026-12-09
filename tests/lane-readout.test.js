@@ -402,3 +402,143 @@ test('AC5.1: a day counts at seen exactly 90% of long-call time and not at 89.99
   assert.equal(d2.counts, false);
   assert.equal(L.coverageDay([], laneOf([], [])).counts, false);
 });
+
+// --- the coverage report (Task 4) ---
+const dayMs = (day) => Date.parse(day + 'T10:00:00.000Z');
+const PH_START = '2026-12-10';
+// One long call on a day: seen when a run line sits at its start, else unmatched (measuring or older by session).
+function dayCall(r, day, durMs, { seen = false, sessionId = 'S', command = 'npm test' } = {}) {
+  const startMs = dayMs(day) + (seen ? 0 : 5000 + seq * 7000);
+  return { c: mkCall(r, { day, startMs, endMs: startMs + durMs, durMs, sessionId, command }), line: seen ? lineFor(r, { askedAt: iso(startMs) }) : null };
+}
+function coverage(r, specs, { sessions, today = '2026-12-20', extraLines = [] } = {}) {
+  const made = specs.map((s) => dayCall(r, ...s));
+  const calls = made.map((m) => m.c);
+  const lines = [...made.filter((m) => m.line).map((m) => m.line), ...extraLines];
+  const lane = { ...laneOf(calls, lines, sessions ? { sessions } : {}), phases: L.phases(lines) };
+  return { calls, lines, lane, counted: L.countDays(lane, calls, today) };
+}
+const render = (cov, shown) => L.renderCoverage({ shown: shown || [...cov.counted.perDay.keys()], perDay: cov.counted.perDay, minVersion: cov.lane.minVersion,
+  ph: cov.lane.phases, recordingCounted: cov.counted.recordingCounted, holdingCounted: cov.counted.holdingCounted,
+  replay: L.replayDay(cov.lines, cov.counted.recordingCounted) });
+const HDR = 'day         long-call time  seen by the lane  counts';
+const sevenDays = ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16'];
+
+test('AC5.2, AC5.3: rows run from recording start to yesterday in the storyboard columns; an empty day prints 0.0 h, — and no', () => {
+  const r = repo();
+  const cov = coverage(r, [['2026-12-10', 3600000, { seen: true }], ['2026-12-11', 3600000, { seen: true }], ['2026-12-11', 3600000]], { today: '2026-12-13' });
+  const out = render(cov);
+  assert.equal(out[0], HDR);
+  assert.equal(out[1], '2026-12-10           1.0 h              100%  yes');
+  assert.equal(out[2], '2026-12-11           2.0 h               50%  no');
+  assert.equal(out[3], '2026-12-12           0.0 h                 —  no');
+  assert.equal(out.filter((l) => /^2026-/.test(l)).length, 3);
+});
+
+test('AC5.2: --day prints that one day only (through run)', () => {
+  const r = repo();
+  const lines = [runLine({ askedAt: iso(dayMs('2026-12-10')), repositoryKey: r.key, worktree: r.worktree }), runLine({ askedAt: iso(dayMs('2026-12-11')), repositoryKey: r.key, worktree: r.worktree })];
+  const home = laneHomeWith({ lines });
+  const proj = path.join(scratchDir('ct-lane-readout-'), 'p');
+  fs.mkdirSync(path.join(proj, 'slug'), { recursive: true });
+  const ms = dayMs('2026-12-11');
+  const base = { sessionId: 'sess-1', cwd: r.dir };
+  fs.writeFileSync(path.join(proj, 'slug', 'sess-1.jsonl'), [
+    { ...base, timestamp: iso(ms), message: { content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'npm test' } }] } },
+    { ...base, timestamp: iso(ms + 60000), message: { content: [{ type: 'tool_result', tool_use_id: 'u1' }] } },
+  ].map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const all = call(['--coverage', '--projects-dir', proj], { laneHome: home });
+  assert.equal(all.code, 0);
+  assert.match(all.stdout, /^2026-12-10 /m);
+  assert.match(all.stdout, /^2026-12-11 +0\.0 h|^2026-12-11 +1\.0 h/m);
+  const one = call(['--coverage', '--day', '2026-12-11', '--projects-dir', proj], { laneHome: home });
+  assert.equal(one.code, 0);
+  assert.doesNotMatch(one.stdout, /^2026-12-10 /m);
+  assert.match(one.stdout, /^2026-12-11 /m);
+});
+
+test('AC5.2: the seen share is rounded down, so 89.9% prints 89%', () => {
+  const r = repo();
+  const out = render(coverage(r, [['2026-12-10', 899000, { seen: true }], ['2026-12-10', 101000]], { today: '2026-12-11' }));
+  assert.match(out[1], /89%  no$/);
+});
+
+test('AC5.4-AC5.7, AC5.9: the not-seen line names older sessions by most not-seen time with version, counts distinct sessions and names, and the parts add up exactly', () => {
+  const r = repo();
+  const sessions = sessionsOf({ S: '6.191.0', A: '6.1.0', B: '6.1.0', C: null });
+  const cov = coverage(r, [
+    ['2026-12-10', 600000, { seen: true }], ['2026-12-10', 120000, { sessionId: 'A' }], ['2026-12-10', 60000, { sessionId: 'B' }],
+    ['2026-12-10', 180000, { sessionId: 'C' }], ['2026-12-10', 60000, { command: 'npm run lint' }], ['2026-12-10', 60000, { command: 'npm run build' }],
+  ], { sessions, today: '2026-12-11' });
+  const d = cov.counted.perDay.get('2026-12-10');
+  assert.equal(d.seenMs + d.olderMs + d.measuringMs, d.longMs);
+  assert.equal(d.longMs, 1080000);
+  const out = render(cov);
+  const names = L.callContext(cov.calls[4]).names.concat(L.callContext(cov.calls[5]).names);
+  assert.equal(out[2], `not seen on 12-10: 33.3% in 3 sessions started before the build (6.191.0): n-C, n-A, n-B · 11.1% in commands still being measured (${new Set(names).size} names)`);
+});
+
+test('carry-over: two sessions sharing a customTitle stay two sessions, and sessions sort by not-seen time then name', () => {
+  const r = repo();
+  const sessions = new Map([['S', { name: 'own', version: '6.5.0' }], ['A', { name: 'twin', version: '6.1.0' }], ['B', { name: 'twin', version: '6.1.0' }], ['C', { name: 'aaa', version: '6.1.0' }], ['D', { name: 'zzz', version: '6.1.0' }]]);
+  const cov = coverage(r, [['2026-12-10', 60000, { seen: true }], ['2026-12-10', 60000, { sessionId: 'A' }], ['2026-12-10', 60000, { sessionId: 'B' }],
+    ['2026-12-10', 90000, { sessionId: 'D' }], ['2026-12-10', 60000, { sessionId: 'C' }]], { sessions, today: '2026-12-11' });
+  const d = cov.counted.perDay.get('2026-12-10');
+  assert.deepEqual(d.olderSessions, [{ name: 'zzz', ms: 90000 }, { name: 'aaa', ms: 60000 }, { name: 'twin', ms: 60000 }, { name: 'twin', ms: 60000 }]);
+  assert.match(render(cov)[2], /in 4 sessions started before the build \(6\.5\.0\): zzz, aaa, twin, twin/);
+});
+
+test('AC4.3 carry-over: the lowest version is taken over every call, not one day\'s', () => {
+  const r = repo();
+  const sessions = sessionsOf({ S: '6.9.0', T: '6.2.0' });
+  const cov = coverage(r, [['2026-12-10', 60000, { seen: true, sessionId: 'T' }], ['2026-12-11', 60000, { seen: true }], ['2026-12-11', 60000, { sessionId: 'T' }]], { sessions, today: '2026-12-12' });
+  assert.equal(cov.lane.minVersion, '6.2.0');
+  assert.equal(cov.counted.perDay.get('2026-12-11').olderMs, 0);
+});
+
+test('AC5.8: a 0.0% part is left out, and with both left out the line reads "nothing"', () => {
+  const r = repo();
+  const onlyMeasuring = render(coverage(r, [['2026-12-10', 900000, { seen: true }], ['2026-12-10', 60000]], { today: '2026-12-11' }));
+  assert.equal(onlyMeasuring[2], 'not seen on 12-10: 6.3% in commands still being measured (1 names)');
+  const none = render(coverage(r, [['2026-12-10', 900000, { seen: true }]], { today: '2026-12-11' }));
+  assert.equal(none[2], 'not seen on 12-10: nothing');
+});
+
+test('AC6.1: a partial today at 100% seen is neither a row nor a counted day', () => {
+  const r = repo();
+  const cov = coverage(r, [['2026-12-10', 60000, { seen: true }], ['2026-12-11', 60000, { seen: true }]], { today: '2026-12-11' });
+  assert.deepEqual([...cov.counted.perDay.keys()], ['2026-12-10']);
+  assert.deepEqual(cov.counted.recordingCounted, ['2026-12-10']);
+});
+
+test('AC6.1, AC6.4: fewer than 7 counted recording days ends with the replay-wait line', () => {
+  const r = repo();
+  const out = render(coverage(r, [['2026-12-10', 60000, { seen: true }], ['2026-12-11', 60000, { seen: true }]], { today: '2026-12-13' }));
+  assert.equal(out[out.length - 1], 'recording days counted: 2 of 7. Next: the replay, when 7 days count. Decide by 2027-01-09 at the latest.');
+});
+
+test('AC17.1: 6 counted recording days print the replay-wait line; a 7th prints the replay command with the heaviest day (earliest on a tie)', () => {
+  const r = repo();
+  const specs = sevenDays.map((d) => [d, 60000, { seen: true }]);
+  const six = render(coverage(r, specs.slice(0, 6), { today: '2026-12-20' }));
+  assert.equal(six[six.length - 1], 'recording days counted: 6 of 7. Next: the replay, when 7 days count. Decide by 2027-01-09 at the latest.');
+  const cov = coverage(r, specs, { today: '2026-12-20' });
+  const heavy = cov.lines.map((l) => (l.askedAt.startsWith('2026-12-12') ? { ...l, weight: 5 } : l));
+  const seven = L.renderCoverage({ shown: [...cov.counted.perDay.keys()], perDay: cov.counted.perDay, minVersion: cov.lane.minVersion, ph: cov.lane.phases,
+    recordingCounted: cov.counted.recordingCounted, holdingCounted: [], replay: L.replayDay(heavy, cov.counted.recordingCounted) });
+  assert.equal(seven[seven.length - 1], 'recording days counted: 7 of 7. Next: the replay: node tools/lane-replay.js --day 2026-12-12 --pass today Decide by 2027-01-09 at the latest.');
+  assert.equal(L.replayDay(cov.lines, cov.counted.recordingCounted), '2026-12-10');
+  assert.equal(L.replayDay(cov.lines.map((l) => ({ ...l, measuring: true })), cov.counted.recordingCounted), null);
+});
+
+test('AC6.3, AC6.4: once a holding day exists the line counts holding days and names the readout', () => {
+  const r = repo();
+  const hold = runLine({ askedAt: iso(dayMs('2026-12-11')), mode: 'holding', repositoryKey: r.key, worktree: r.worktree });
+  const cov = coverage(r, [['2026-12-10', 60000, { seen: true }], ['2026-12-11', 60000, { seen: true }]], { today: '2026-12-13' });
+  const lines = [cov.lines[0], hold];
+  const lane = { ...laneOf(cov.calls, lines), phases: L.phases(lines) };
+  const counted = L.countDays(lane, cov.calls, '2026-12-13');
+  assert.deepEqual(counted.holdingCounted, ['2026-12-11']);
+  const out = L.renderCoverage({ shown: [...counted.perDay.keys()], perDay: counted.perDay, minVersion: lane.minVersion, ph: lane.phases, recordingCounted: counted.recordingCounted, holdingCounted: counted.holdingCounted, replay: null });
+  assert.equal(out[out.length - 1], 'holding days counted: 1 of 7. Next: the readout, when 7 holding days count. Decide by 2027-01-09 at the latest.');
+});
