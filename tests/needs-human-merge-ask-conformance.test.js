@@ -41,7 +41,13 @@ const ASK_FACTS = {
   'merge-route': /follow `merge-mode\.md` from its "Resolve the run" section/,
   confirmation: /this answer is the human merge confirmation, so/,
   'never-plain-text': /never as prose or a Next Actions line/,
-  placement: /Phase 4, after the phase-trace report, so/,
+  placement: /The phase-trace report stays the last step wrap-up's Phase 4 renders; this ask runs after it/,
+  'reason-source': /`\{reason\}` being merge-check's `RATIONALE:` line rendered earlier in this session/,
+  'reason-omitted': /the question omits ` \(\{reason\}\)` — never invent one/,
+  'multispec-parent-dir': /reads the same four conditions against `\$MULTISPEC_PARENT_DIR`/,
+  'multispec-placement': /asks at `flow\/multispec-review-console\.md`'s Shared teardown step 2, when that step's recheck leaves the bundle PR open on a needs-human verdict, before the rest of teardown/,
+  'multispec-human-approved': /with `tag: human-approved` in place of `fast-lane`/,
+  'multispec-leave-open': /`Leave PR open` continues teardown as today/,
 };
 
 test('AC1.1: the ask file states every fact of the needs-human merge question', () => {
@@ -66,6 +72,7 @@ const CITATION_SITES = {
   'review-console.md carve-out': ['plugin', 'skills', 'wrap-up', 'review-console.md'],
   'merge-mode.md confirmation': ['plugin', 'skills', 'wrap-up', 'merge-mode.md'],
   'flow summary-template.md merge rows': ['plugin', 'skills', 'flow', 'summary-template.md'],
+  'multispec-review-console.md Shared teardown step 2': ['plugin', 'skills', 'flow', 'multispec-review-console.md'],
 };
 
 test('AC2.1: every site that owes or renders the merge decision cites the ask file', () => {
@@ -94,13 +101,9 @@ test('AC2.1: the question is stated once', () => {
 
 test('AC1.2, AC3.1: no merge-decision line tells the agent to report it in plain text', () => {
   const BAD = /merge[^\n]{0,80}in plain text|in plain text[^\n]{0,80}merge/i;
-  const dirs = [['plugin', 'skills', 'wrap-up'], ['plugin', 'skills', 'flow']];
-  for (const dir of dirs) {
-    const abs = path.join(ROOT, ...dir);
-    for (const f of fs.readdirSync(abs).filter((n) => n.endsWith('.md'))) {
-      const bad = readText(path.join(abs, f)).split('\n').filter((l) => BAD.test(l));
-      assert.deepStrictEqual(bad, [], dir.join('/') + '/' + f);
-    }
+  for (const f of walkMd(path.join(ROOT, 'plugin', 'skills'))) {
+    const bad = readText(f).split('\n').filter((l) => BAD.test(l));
+    assert.deepStrictEqual(bad, [], path.relative(ROOT, f));
   }
   assert.match('Report the merge decision to the user in plain text.', BAD);
   assert.doesNotMatch('Report the run status in plain text.', BAD);
@@ -118,10 +121,25 @@ test('AC3.1: summary-template calls its merge rows handoffs, not the ask', () =>
 test('review-console carve-out pointer keeps the unattended branch question-free', () => {
   const PTR = /the merge decision this leaves owed is asked by `needs-human-merge-ask\.md`/;
   const text = flat(read('plugin', 'skills', 'wrap-up', 'review-console.md'));
-  const m = text.match(PTR);
-  assert.ok(m, 'pointer present');
-  assert.doesNotMatch(m[0], /AskUserQuestion/);
+  assert.match(text, PTR, 'pointer present');
   const mutated = text.replace(PTR, 'x');
   assert.notStrictEqual(mutated, text);
   assert.doesNotMatch(mutated, PTR);
+});
+
+const AUTO_HEAD = '## Auto-resolution short-circuit (`consoleAutoResolve`)';
+const askMentionsInAutoSection = (raw) => {
+  const start = raw.indexOf(AUTO_HEAD);
+  assert.notStrictEqual(start, -1, 'review-console.md carries the Auto-resolution short-circuit heading');
+  const end = raw.indexOf('\n## ', start + AUTO_HEAD.length);
+  return (raw.slice(start, end === -1 ? raw.length : end).match(/AskUserQuestion/g) || []).length;
+};
+
+test('review-console Auto-resolution short-circuit names AskUserQuestion exactly twice (the pointer adds no ask)', () => {
+  const raw = read('plugin', 'skills', 'wrap-up', 'review-console.md');
+  assert.strictEqual(askMentionsInAutoSection(raw), 2);
+  const PTR_TEXT = 'is asked by `needs-human-merge-ask.md`';
+  const mutated = raw.replace(PTR_TEXT, PTR_TEXT + ' through an `AskUserQuestion` call');
+  assert.notStrictEqual(mutated, raw);
+  assert.throws(() => assert.strictEqual(askMentionsInAutoSection(mutated), 2), assert.AssertionError);
 });

@@ -1,6 +1,6 @@
 # Merge Mode
 
-Referenced by `skills/wrap-up/SKILL.md`'s Phase 1 ("Identify the work context") — read only when `$ARGUMENTS` is only the literal `merge` token, at most one record reference, and this skill's own flags. It replaces Phases 1-4: a same-session merge of a PR a headless run left on `pending-review`.
+Referenced by `skills/wrap-up/SKILL.md`'s Phase 1 ("Identify the work context") — read only when `$ARGUMENTS` is only the literal `merge` token, at most one record reference, and this skill's own flags, or on a `Merge` answer to `needs-human-merge-ask.md`'s question, which enters at "Resolve the run". The typed entry replaces Phases 1-4: a same-session merge of a PR a headless run left on `pending-review`.
 
 ## What it is
 
