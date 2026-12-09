@@ -42,7 +42,7 @@ function laneHomeWith({ lines = [], tables = {}, mode } = {}) {
 function call(argv, deps = {}) {
   const out = [];
   const err = [];
-  const code = run(argv, { stdout: (t) => out.push(t), stderr: (t) => err.push(t), now: () => NOW, env: {}, ...deps });
+  const code = run(argv, { stdout: (t) => out.push(t), stderr: (t) => err.push(t), now: () => NOW, env: {}, home: scratchDir('ct-lane-readout-'), ...deps });
   return { code, stdout: out.join(''), stderr: err.join('') };
 }
 
@@ -120,4 +120,127 @@ test('AC18.2: a lane log folder unreadable for a reason other than absence exits
   assert.equal(r.code, 1);
   assert.ok(r.stderr.includes(logDir(home)));
   assert.ok(r.stderr.includes('EACCES'));
+});
+
+// --- transcript reader ---
+const { defaultRoots, readTranscripts } = require('../tools/lane-readout');
+const T0 = Date.parse('2026-12-10T10:00:30.000Z');
+const iso = (ms) => new Date(ms).toISOString();
+const use = (id, ms, extra = {}) => ({ type: 'assistant', timestamp: iso(ms), sessionId: 'sess-aaaaaaaa', cwd: '/w',
+  message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'npm test' } }] }, ...extra });
+const result = (id, ms, extra = {}) => ({ type: 'user', timestamp: iso(ms), sessionId: 'sess-aaaaaaaa',
+  message: { content: [{ type: 'tool_result', tool_use_id: id }] }, ...extra });
+
+function store(files) {
+  const root = scratchDir('ct-lane-readout-');
+  for (const [rel, lines] of Object.entries(files)) {
+    const p = path.join(root, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, typeof lines === 'string' ? lines : lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n');
+  }
+  return root;
+}
+const fsDeps = (extra = {}) => ({ readdir: fs.readdirSync, readFile: fs.readFileSync, realpath: fs.realpathSync, stderr: () => {}, ...extra });
+
+test('AC3.1: a call lasts from its tool_use timestamp to its tool_result timestamp and falls on the tool_use day', () => {
+  const root = store({ 'p/s.jsonl': [use('a', Date.parse('2026-12-10T23:59:50.000Z')), result('a', Date.parse('2026-12-11T00:00:20.000Z'))] });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.calls.length, 1);
+  assert.equal(r.calls[0].durMs, 30000);
+  assert.equal(r.calls[0].day, '2026-12-10');
+  assert.equal(r.calls[0].command, 'npm test');
+  assert.equal(r.calls[0].cwd, '/w');
+});
+
+test('AC3.1: a tool_use id in two roots (a forked transcript) is counted once', () => {
+  const lines = [use('a', T0), result('a', T0 + 5000)];
+  const r = readTranscripts([store({ 'p/s.jsonl': lines }), store({ 'q/s2.jsonl': lines })], fsDeps(), { explicit: true });
+  assert.equal(r.calls.length, 1);
+  assert.equal([...r.minutes.values()].reduce((n, m) => n + m.tools, 0), 1);
+});
+
+test('AC12.2: every non-virtual tool_use counts as a step in its UTC minute and every file with a line in that minute as a busy actor', () => {
+  const minute = Math.floor(T0 / 60000) * 60000;
+  const root = store({
+    'p/s.jsonl': [use('a', T0), use('b', T0 + 1000), result('a', T0 + 2000)],
+    'p/s/subagents/agent-x.jsonl': [{ type: 'user', timestamp: iso(T0 + 3000), sessionId: 'sess-aaaaaaaa' }],
+  });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.equal(r.minutes.get(minute).tools, 2);
+  assert.equal(r.minutes.get(minute).files.size, 2);
+  assert.equal(r.minutes.size, 1);
+});
+
+test('virtual Bash lines (isVirtual: true) are not calls', () => {
+  const root = store({ 's.jsonl': [] , 'p/s.jsonl': [use('v', T0, { isVirtual: true }), result('v', T0, { isVirtual: true }), use('r', T0), result('r', T0 + 1000)] });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.deepEqual(r.calls.map((c) => c.id), ['r']);
+  assert.equal([...r.minutes.values()].reduce((n, m) => n + m.tools, 0), 1);
+});
+
+test('truncated line: a half-written last line and a non-JSON line are skipped and the rest of the file is read', () => {
+  const root = store({ 'p/s.jsonl': ['not json', JSON.stringify(use('a', T0)), JSON.stringify(result('a', T0 + 1000)), '{"type":"assistant","times'] });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.calls.length, 1);
+});
+
+test('no result: a tool_use with no tool_result is not a call', () => {
+  const r = readTranscripts([store({ 'p/s.jsonl': [use('a', T0)] })], fsDeps(), { explicit: true });
+  assert.deepEqual(r.calls, []);
+});
+
+test('session version: the first claude-tweaks/<x.y.z>/ path across a session\'s files, top-level first; a subagent file without one takes its session\'s', () => {
+  const root = store({
+    'p/s.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S1', note: '/cache/claude-tweaks/6.1.0/bin/x' }, { type: 'user', timestamp: iso(T0), sessionId: 'S1', note: '/claude-tweaks/6.2.0/y' }],
+    'p/s/subagents/agent-x.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S1', note: '/claude-tweaks/5.0.0/z' }],
+    'p/t/subagents/agent-y.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S2' }],
+    'p/t.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S2' }],
+    'p/u.jsonl': [{ type: 'user', timestamp: iso(T0), sessionId: 'S3' }],
+  });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.equal(r.sessions.get('S1').version, '6.1.0');
+  assert.equal(r.sessions.get('S2').version, null);
+  assert.equal(r.sessions.get('S3').version, null);
+});
+
+test('session name: the last customTitle, else the first 8 characters of the session id', () => {
+  const root = store({
+    'p/a.jsonl': [{ type: 'x', timestamp: iso(T0), sessionId: 'abcdefghijkl' }],
+    'p/b.jsonl': [{ type: 'x', timestamp: iso(T0), sessionId: 'B2', customTitle: 'first' }, { type: 'x', timestamp: iso(T0), sessionId: 'B2', customTitle: 'last' }],
+  });
+  const r = readTranscripts([root], fsDeps(), { explicit: true });
+  assert.equal(r.sessions.get('abcdefghijkl').name, 'abcdefgh');
+  assert.equal(r.sessions.get('B2').name, 'last');
+});
+
+test('Data surface: a --projects-dir that does not exist is named on stderr and skipped; an absent default root is skipped silently', () => {
+  const missing = path.join(scratchDir('ct-lane-readout-'), 'nope');
+  const err = [];
+  const r = readTranscripts([missing], fsDeps({ stderr: (t) => err.push(t) }), { explicit: true });
+  assert.equal(r.ok, true);
+  assert.equal(err.join(''), 'lane-readout: ' + missing + ' does not exist; nothing read from it.\n');
+  const quiet = [];
+  assert.equal(readTranscripts([missing], fsDeps({ stderr: (t) => quiet.push(t) }), { explicit: false }).ok, true);
+  assert.deepEqual(quiet, []);
+  const viaRun = call(['--coverage', '--projects-dir', missing], { laneHome: laneHomeWith() });
+  assert.equal(viaRun.stderr, 'lane-readout: ' + missing + ' does not exist; nothing read from it.\n');
+});
+
+test('AC18.2: a transcript root unreadable for a reason other than absence exits 1', () => {
+  const root = store({ 'p/s.jsonl': [] });
+  const r = call(['--coverage', '--projects-dir', root], {
+    laneHome: laneHomeWith(),
+    readdir: (d, o) => { if (d === fs.realpathSync(root)) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return fs.readdirSync(d, o); },
+  });
+  assert.equal(r.code, 1);
+  assert.ok(r.stderr.includes('EACCES'));
+});
+
+test('defaultRoots: CLAUDE_CONFIG_DIR wins over ~/.claude, and every account gets a projects root', () => {
+  const home = scratchDir('ct-lane-readout-');
+  fs.mkdirSync(path.join(home, '.claude-accounts', 'acc1'), { recursive: true });
+  assert.deepEqual(defaultRoots({ env: {}, home, readdir: fs.readdirSync }), [path.join(home, '.claude', 'projects'), path.join(home, '.claude-accounts', 'acc1', 'projects')]);
+  assert.equal(defaultRoots({ env: { CLAUDE_CONFIG_DIR: '/c' }, home, readdir: fs.readdirSync })[0], path.join('/c', 'projects'));
 });

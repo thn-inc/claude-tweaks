@@ -26,6 +26,7 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 const { laneHome: defaultLaneHome, logDir } = require('../plugin/bin/lib/lane/paths');
 const { readLines, RETENTION_DAYS } = require('../plugin/bin/lib/lane/log');
 
@@ -105,6 +106,164 @@ function readLane(deps) {
   return { ok: true, lines };
 }
 
+const MINUTE_MS = 60000;
+const VERSION_RE = /claude-tweaks\/(\d+\.\d+\.\d+)\//;
+
+// Transcript roots: $CLAUDE_CONFIG_DIR/projects when set, else <home>/.claude/projects, plus every
+// <home>/.claude-accounts/<name>/projects. A root that does not exist is the reader's concern.
+function defaultRoots({ env, home, readdir }) {
+  const roots = [env && env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, 'projects') : path.join(home, '.claude', 'projects')];
+  let names = [];
+  try {
+    names = readdir(path.join(home, '.claude-accounts'), { withFileTypes: true });
+  } catch {
+    names = [];
+  }
+  for (const n of names) {
+    const name = typeof n === 'string' ? n : n.name;
+    roots.push(path.join(home, '.claude-accounts', name, 'projects'));
+  }
+  return roots;
+}
+
+const isDir = (e) => (typeof e.isDirectory === 'function' ? e.isDirectory() : false);
+
+// Lists a directory; ENOENT (vanished) is { gone: true }, any other error is { fail: code }.
+function listDir(deps, dir) {
+  try {
+    return { entries: deps.readdir(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { gone: true };
+    return { fail: (err && err.code) || 'error' };
+  }
+}
+
+function transcriptFiles(roots, deps, explicit) {
+  const top = [];
+  const sub = [];
+  const seenRoots = new Set();
+  const seenSlugs = new Set();
+  for (const root of roots) {
+    let real;
+    try {
+      real = deps.realpath(root);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        if (explicit) deps.stderr(`lane-readout: ${root} does not exist; nothing read from it.\n`);
+        continue;
+      }
+      return { ok: false, path: root, code: (err && err.code) || 'error' };
+    }
+    if (seenRoots.has(real)) continue;
+    seenRoots.add(real);
+    const slugs = listDir(deps, real);
+    if (slugs.fail) return { ok: false, path: real, code: slugs.fail };
+    if (slugs.gone) continue;
+    for (const slug of slugs.entries) {
+      if (!isDir(slug)) continue;
+      let slugReal;
+      try {
+        slugReal = deps.realpath(path.join(real, slug.name));
+      } catch (err) {
+        if (err && err.code === 'ENOENT') continue;
+        return { ok: false, path: path.join(real, slug.name), code: (err && err.code) || 'error' };
+      }
+      if (seenSlugs.has(slugReal)) continue;
+      seenSlugs.add(slugReal);
+      const items = listDir(deps, slugReal);
+      if (items.fail) return { ok: false, path: slugReal, code: items.fail };
+      if (items.gone) continue;
+      for (const it of items.entries) {
+        const p = path.join(slugReal, it.name);
+        if (!isDir(it)) {
+          if (it.name.endsWith('.jsonl')) top.push(p);
+          continue;
+        }
+        const subs = listDir(deps, path.join(p, 'subagents'));
+        if (subs.fail) return { ok: false, path: path.join(p, 'subagents'), code: subs.fail };
+        if (subs.gone) continue;
+        for (const s of subs.entries) if (!isDir(s) && s.name.endsWith('.jsonl')) sub.push(path.join(p, 'subagents', s.name));
+      }
+    }
+  }
+  return { ok: true, files: [...top.sort(), ...sub.sort()] };
+}
+
+// Reads every transcript under the roots (top-level files before subagent files). A Bash tool_use is a call
+// when it has a tool_result; isVirtual lines contribute nothing; a tool_use counts once by id across roots.
+function readTranscripts(roots, deps, { explicit = false } = {}) {
+  const walked = transcriptFiles(roots, deps, explicit);
+  if (!walked.ok) return walked;
+  const uses = new Map();
+  const results = new Map();
+  const sessions = new Map();
+  const minutes = new Map();
+  const countedIds = new Set();
+  for (const file of walked.files) {
+    let text;
+    try {
+      text = deps.readFile(file, 'utf8');
+    } catch (err) {
+      if (err && err.code === 'ENOENT') continue;
+      return { ok: false, path: file, code: (err && err.code) || 'error' };
+    }
+    const fileSession = path.basename(file, '.jsonl');
+    const version = (VERSION_RE.exec(text) || [])[1] || null;
+    const touched = new Set();
+    for (const raw of text.split('\n')) {
+      if (!raw.trim()) continue;
+      let line;
+      try {
+        line = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!line || typeof line !== 'object' || line.isVirtual === true) continue;
+      const sessionId = typeof line.sessionId === 'string' ? line.sessionId : fileSession;
+      let s = sessions.get(sessionId);
+      if (!s) {
+        s = { name: sessionId.slice(0, 8), version: null };
+        sessions.set(sessionId, s);
+      }
+      if (s.version === null && version) s.version = version;
+      if (typeof line.customTitle === 'string' && line.customTitle) s.name = line.customTitle;
+      const ts = Date.parse(line.timestamp);
+      const minute = Number.isNaN(ts) ? null : Math.floor(ts / MINUTE_MS) * MINUTE_MS;
+      if (minute !== null) {
+        let m = minutes.get(minute);
+        if (!m) {
+          m = { tools: 0, files: new Set() };
+          minutes.set(minute, m);
+        }
+        m.files.add(file);
+        touched.add(minute);
+      }
+      const content = line.message && Array.isArray(line.message.content) ? line.message.content : [];
+      for (const block of content) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'tool_use' && typeof block.id === 'string') {
+          if (countedIds.has(block.id)) continue;
+          countedIds.add(block.id);
+          if (minute !== null) minutes.get(minute).tools += 1;
+          if (block.name === 'Bash' && minute !== null) {
+            uses.set(block.id, { id: block.id, sessionId, cwd: line.cwd || null, command: block.input && block.input.command, startMs: ts });
+          }
+        } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string' && minute !== null && !results.has(block.tool_use_id)) {
+          results.set(block.tool_use_id, ts);
+        }
+      }
+    }
+  }
+  const calls = [];
+  for (const u of uses.values()) {
+    if (!results.has(u.id)) continue;
+    const endMs = results.get(u.id);
+    calls.push({ ...u, endMs, durMs: Math.max(0, endMs - u.startMs), day: dayOf(u.startMs) });
+  }
+  calls.sort((a, b) => a.startMs - b.startMs);
+  return { ok: true, calls, sessions, minutes };
+}
+
 function run(argv, deps = {}) {
   const env = deps.env || process.env;
   const d = {
@@ -112,6 +271,8 @@ function run(argv, deps = {}) {
     stderr: (t) => process.stderr.write(t),
     now: () => Date.now(),
     readdir: fs.readdirSync,
+    readFile: fs.readFileSync,
+    realpath: fs.realpathSync,
     ...deps,
     env,
   };
@@ -130,6 +291,13 @@ function run(argv, deps = {}) {
     d.stderr(`lane-readout: cannot read ${lane.dir} (${lane.code})\n`);
     return 1;
   }
+  const explicit = args.projectsDirs.length > 0;
+  const roots = explicit ? args.projectsDirs : defaultRoots({ env: d.env, home: d.home || os.homedir(), readdir: d.readdir });
+  const transcripts = readTranscripts(roots, d, { explicit });
+  if (!transcripts.ok) {
+    d.stderr(`lane-readout: cannot read ${transcripts.path} (${transcripts.code})\n`);
+    return 1;
+  }
   const ph = phases(lane.lines.filter((l) => l.event === 'run'));
   if (!ph.recordingStart) {
     d.stdout(args.coverage
@@ -140,6 +308,6 @@ function run(argv, deps = {}) {
   return 0;
 }
 
-module.exports = { run, parseArgs, phases, readLane, dayOf, median, USAGE };
+module.exports = { run, parseArgs, phases, readLane, dayOf, median, defaultRoots, readTranscripts, USAGE };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));
