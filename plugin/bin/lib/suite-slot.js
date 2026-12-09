@@ -495,7 +495,41 @@ function defaultSlotBase(env, tmpdir) {
   return typeof override === 'string' && override !== '' ? override : path.join(tmpdir, 'ct-test-suite-slots');
 }
 
+// The live slot holders under `baseDir`, ordered by lane (LANE_NAMES) then slot index. Read-only: it
+// only lists and reads `slot-<i>.lock` files (never readHolder, which stats for reclaim, nor any
+// create, unlink or rename), so a dead or unparseable lock is skipped and left for acquireSlot to reclaim.
+// A missing lane directory yields nothing; `isAlive` is a parameter so tests use fake pids.
+function listSlotHolders(baseDir, { isAlive = isPidAlive } = {}) {
+  const holders = [];
+  for (const lane of LANE_NAMES) {
+    const { dir } = slotLane(baseDir, lane);
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch (_) {
+      continue;
+    }
+    const slots = [];
+    for (const name of names) {
+      const match = /^slot-(\d+)\.lock$/.exec(name);
+      if (match) slots.push({ index: Number(match[1]), name });
+    }
+    slots.sort((a, b) => a.index - b.index);
+    for (const { index, name } of slots) {
+      let held;
+      try {
+        held = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      } catch (_) {
+        continue;
+      }
+      if (!held || !Number.isInteger(held.pid) || held.pid <= 0 || !isAlive(held.pid)) continue;
+      holders.push({ lane, index, pid: held.pid, cwd: held.cwd, startedAt: held.startedAt });
+    }
+  }
+  return holders;
+}
+
 module.exports = {
-  isPidAlive, ensureOwnDir, acquireSlot, appendUnslotted, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
+  listSlotHolders, isPidAlive, ensureOwnDir, acquireSlot, appendUnslotted, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
   QUICK_MAX_FILES, isQuickFileCount, LANE_NAMES, WAIT_LOG_RETENTION_DAYS, WAIT_LOG_DAY_FILE: DAY_FILE,
 };
