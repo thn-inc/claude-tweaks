@@ -123,7 +123,7 @@ function beforeCall(ctx, deps = {}) {
     if (placed.heavyNames.length === 0 && placed.measuringNames.length === 0) return undefined;
     const env = ctx.env || {};
     const sessionPid = (lane.claudePid || require('../run-liveness/process-probe').claudePid)(env)
-      ?? (deps.parentPid !== undefined ? deps.parentPid : process.ppid);
+      ?? deps.parentPid ?? process.ppid;
     if (!Number.isInteger(sessionPid) || sessionPid <= 0) return undefined;
     const stateOf = (name) => (placed.heavyNames.includes(name) ? 'heavy'
       : placed.measuringNames.includes(name) ? 'measuring'
@@ -148,7 +148,7 @@ function beforeCall(ctx, deps = {}) {
       sessionPid,
       sessionId: input.session_id ?? null,
       callId: callId ?? null,
-      callText: ctx.finalCommand,
+      callText: typeof ctx.finalCommand === 'string' ? ctx.finalCommand : typed,
       cwd,
       agentId,
       asker: agentId ? 'subagent' : 'main',
@@ -178,4 +178,38 @@ function beforeCall(ctx, deps = {}) {
   return undefined;
 }
 
-module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, callMarkerPath };
+// ---- After a call ----
+
+const SLOW_CALL_MS = 5000;
+
+// PostToolUse and PostToolUseFailure on Bash: end the call's F4 marker (so the watcher's search stops),
+// then nominate the call's commands as measuring when the call ran 5 s or longer. nominate skips held
+// rows itself. Returns undefined; a fault anywhere ends the step quietly.
+function afterCall(ctx, deps = {}) {
+  try {
+    const state = laneOn(ctx, deps);
+    if (!state.on) return undefined;
+    const fs = require('fs');
+    const lane = deps.lane || {};
+    const input = ctx.input || {};
+    const marker = callMarkerPath(state.tmp, input.tool_use_id);
+    if (marker !== null) {
+      try { fs.unlinkSync(marker); } catch { /* already gone */ }
+    }
+    if (typeof input.duration_ms !== 'number' || !(input.duration_ms >= SLOW_CALL_MS)) return undefined;
+    const typed = input.tool_input && input.tool_input.command;
+    if (typeof typed !== 'string') return undefined;
+    const cwd = input.cwd ?? ctx.cwd;
+    const { repositoryOf } = require('../lane/paths');
+    const repo = (lane.repositoryOf || repositoryOf)(cwd);
+    if (!repo) return undefined;
+    const now = (typeof deps.now === 'function' ? deps.now : Date.now)();
+    const commands = (lane.commandsOf || require('../lane/names').commandsOf)(typed, { cwd, worktreeRoot: repo.worktreeRoot });
+    (lane.nominate || require('../lane/table').nominate)(state.home, repo.key, repo.repository, commands.map((c) => c.name), { now });
+  } catch {
+    /* a lane fault never breaks a call */
+  }
+  return undefined;
+}
+
+module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, afterCall, callMarkerPath };

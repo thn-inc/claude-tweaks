@@ -1,13 +1,13 @@
 'use strict';
 // plugin/bin/lib/hooks/lane.js (#6858): the lane's hook handler. This file holds the mode-change
 // refusal's matcher cases; the dispatcher-level cases are in tests/hooks-lane-recording.test.js.
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { modeChangeRefusal, beforeCall, callMarkerPath } = require('../../../plugin/bin/lib/hooks/lane');
+const { modeChangeRefusal, beforeCall, afterCall, callMarkerPath } = require('../../../plugin/bin/lib/hooks/lane');
 const { repositoryOf, tableFile, modeFile } = require('../../../plugin/bin/lib/lane/paths');
 
 const reason = (value) => `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode ${value}`;
@@ -42,9 +42,14 @@ test('modeChangeRefusal: allowed shapes return null', () => {
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const heavy = (weight) => ({ state: 'heavy', weight, usualRunMs: 60000 });
 
+// Every folder a test makes is removed when the file ends.
+const made = [];
+after(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true }); });
+
 // A fixture: a git repository, a lane home and tmp, an optional mode and table, a recording spawn.
 function fixture({ mode = 'recording', rows = {} } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-before-')));
+  made.push(root);
   const repoDir = path.join(root, 'repo');
   fs.mkdirSync(path.join(repoDir, 'apps', 'web'), { recursive: true });
   execFileSync('git', ['init', '-q', repoDir]);
@@ -114,13 +119,13 @@ test('AC3: two heavy commands start one watcher with the heaviest weight', () =>
 });
 
 test('AC4: measuring only starts a watcher with weight null; unknown and not-heavy start none', () => {
-  const f = fixture({ rows: { '. · a': { state: 'measuring' }, '. · b': { state: 'not-heavy', judgedAt: new Date(NOW).toISOString() } } });
+  const f = fixture({ rows: { '. · a': { state: 'measuring' }, '. · git status': { state: 'not-heavy', judgedAt: new Date(NOW).toISOString() } } });
   f.run({ command: 'a' });
   assert.strictEqual(f.spawned.length, 1);
   assert.strictEqual(f.specOf().weight, null);
   assert.strictEqual(f.specOf().commands[0].state, 'measuring');
-  f.run({ command: 'b' });
-  f.run({ command: 'zzz' });
+  f.run({ command: 'git status' });
+  f.run({ command: 'ls -la' });
   assert.strictEqual(f.spawned.length, 1);
 });
 
@@ -130,6 +135,12 @@ test('AC16: the watcher gets finalCommand, names come from the typed text', () =
   const spec = f.specOf();
   assert.strictEqual(spec.callText, 'ct-test-run -- npm test');
   assert.deepStrictEqual(spec.commands.map((c) => c.name), ['. · npm test']);
+});
+
+test('callText falls back to the typed text when finalCommand is absent', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  f.run({ command: 'npm test', finalCommand: undefined });
+  assert.strictEqual(f.specOf().callText, 'npm test');
 });
 
 test('AC17: the session pid', () => {
@@ -149,11 +160,14 @@ test('AC17: the session pid', () => {
   const count = f.spawned.length;
   f.run({ command: 'npm test', envOver: { CLAUDE_PID: 'abc' }, deps: { parentPid: 0 } });
   assert.strictEqual(f.spawned.length, count);
+  f.run({ command: 'npm test', envOver: { CLAUDE_PID: undefined }, deps: { parentPid: null } });
+  assert.strictEqual(f.specOf(count).sessionPid, process.ppid);
 });
 
 test('AC17: a cwd in no repository starts nothing and writes nothing', () => {
   const f = fixture({ rows: { '. · npm test': heavy(2) } });
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-outside-'));
+  made.push(outside);
   f.run({ command: 'npm test', input: { cwd: outside } });
   assert.strictEqual(f.spawned.length, 0);
   assert.deepStrictEqual(f.files(f.tmp), []);
@@ -195,4 +209,90 @@ test('Review Focus 3: an unreadable lane fails quiet', () => {
   const lane = { readTable: () => { throw new Error('boom'); } };
   assert.strictEqual(f.run({ command: 'npm test', deps: { lane } }), undefined);
   assert.strictEqual(f.spawned.length, 0);
+});
+
+// ---- afterCall ----
+
+function after_(f, { command, duration = 6000, id = 'toolu_01', input = {}, mode, deps = {} } = {}) {
+  return afterCall({
+    input: { cwd: f.repoDir, tool_use_id: id, tool_input: { command }, duration_ms: duration, ...input },
+    cwd: f.repoDir, env: f.env, homeDir: () => f.home,
+  }, { now: () => NOW, platform: 'darwin', tmpdir: () => path.join(f.root, 'os-tmp'), ...deps });
+}
+const tableOf = (f) => {
+  const repo = repositoryOf(f.repoDir);
+  return JSON.parse(fs.readFileSync(tableFile(f.home, repo.key), 'utf8')).rows;
+};
+
+test('AC6: a 95 s call adds its command as measuring', () => {
+  const f = fixture();
+  assert.strictEqual(after_(f, { command: 'pnpm --filter web build', duration: 95000 }), undefined);
+  const rows = tableOf(f);
+  assert.strictEqual(rows['. · pnpm --filter web build'].state, 'measuring');
+});
+
+test('AC6: a 4999 ms call leaves the table byte-identical', () => {
+  const f = fixture();
+  const file = tableFile(f.home, repositoryOf(f.repoDir).key);
+  const before = fs.readFileSync(file);
+  after_(f, { command: 'pnpm --filter web build', duration: 4999 });
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('AC6: a && b of 6 s adds only the unknown b', () => {
+  const f = fixture({ rows: { '. · a': heavy(2) } });
+  after_(f, { command: 'a && b', duration: 6000 });
+  const rows = tableOf(f);
+  assert.strictEqual(rows['. · a'].state, 'heavy');
+  assert.strictEqual(rows['. · b'].state, 'measuring');
+});
+
+test('AC5: a not-heavy row judged 8 days ago is nominated again; 6 days ago it is not', () => {
+  const day = 24 * 3600 * 1000;
+  const row = (ago) => ({ state: 'not-heavy', judgedAt: new Date(NOW - ago * day).toISOString() });
+  const f = fixture({ rows: { '. · old': row(8), '. · fresh': row(6) } });
+  after_(f, { command: 'old && fresh', duration: 6000 });
+  const rows = tableOf(f);
+  assert.strictEqual(rows['. · old'].state, 'measuring');
+  assert.strictEqual(rows['. · fresh'].state, 'not-heavy');
+});
+
+test('no numeric duration_ms writes nothing', () => {
+  const f = fixture();
+  const file = tableFile(f.home, repositoryOf(f.repoDir).key);
+  const before = fs.readFileSync(file);
+  after_(f, { command: 'pnpm build', duration: '6000' });
+  after_(f, { command: 'pnpm build', duration: null });
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('AC17: afterCall in a cwd in no repository writes nothing', () => {
+  const f = fixture();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-outside-'));
+  made.push(outside);
+  const file = tableFile(f.home, repositoryOf(f.repoDir).key);
+  const before = fs.readFileSync(file);
+  after_(f, { command: 'pnpm build', input: { cwd: outside } });
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('F4: afterCall removes the call marker whatever the duration', () => {
+  const f = fixture();
+  const marker = callMarkerPath(path.join(f.tmp), 'toolu_01');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+  after_(f, { command: 'ls', duration: 10 });
+  assert.ok(!fs.existsSync(marker));
+  assert.doesNotThrow(() => after_(f, { command: 'ls', duration: 10 }));
+});
+
+test('F4: mode off removes no marker and writes nothing', () => {
+  const f = fixture({ mode: null });
+  const marker = callMarkerPath(f.tmp, 'toolu_01');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+  const before = f.files(f.home);
+  after_(f, { command: 'pnpm build', duration: 95000 });
+  assert.ok(fs.existsSync(marker));
+  assert.deepStrictEqual(f.files(f.home), before);
 });
