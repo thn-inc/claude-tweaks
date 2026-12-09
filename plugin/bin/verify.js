@@ -3,7 +3,9 @@
 // The caller resolves the project's check commands (verification.md Step 1)
 // and passes each as --cmd <name>=<command>; this CLI owns execution order,
 // per-check log capture, exit-code keying, bounded extraction, and
-// report.json. It never reads .claude-tweaks/policy.yml or CLAUDE.md —
+// report.json. Of .claude-tweaks/policy.yml it reads only the
+// verify-suite-slots key's source (#6860), to tell an unset key from a set one
+// (the heavy-run lane's "set a limit"); it never reads CLAUDE.md, and
 // command resolution stays caller-side (spec: Option A boundary). Reading
 // git and its own artifacts (the #1921 pass stamp) stays inside that boundary.
 // A relative --scope path resolves against the checkout root (--cwd when
@@ -61,6 +63,7 @@ const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guar
 const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/test-cost/log');
 const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
+const { laneMode, laneHoldsCall, repositorySetLimit, readPolicyEntry } = require('./lib/test-runs/lane');
 const { splitWords } = require('./lib/test-runs/declared');
 const { resolvePluginVersion } = require('./lib/plugin-version');
 const { coreCount } = require('./lib/core-count');
@@ -1025,6 +1028,26 @@ async function main() {
     declared: decl ? decl.concurrency.suiteSlots : (nestedRun ? null : concurrencyOf().suiteSlots),
     flag: parsed.defaultSuiteSlots,
   });
+  // #6860: the machine-wide heavy-run lane. "Set a limit" is the declaration's concurrency.suiteSlots or the
+  // verify-suite-slots entry's source for the checks' repository, never --default-suite-slots (which still sets
+  // the count). With no limit, a call the lane already holds takes no slot: every hold below is then a lane-held
+  // hold, which slotHeld reads as no slot. The lane answer (a look of up to 1 s) is asked once, on first use.
+  const runCwd = parsed.cwd || process.cwd();
+  const laneRunMode = nestedRun ? 'off' : laneMode({ env: process.env });
+  let limitSet = true;
+  if (laneRunMode !== 'off') {
+    const top = reads.locations(runCwd).toplevel;
+    limitSet = repositorySetLimit({
+      declaredSlots: decl ? decl.concurrency.suiteSlots : concurrencyOf().suiteSlots,
+      policyEntry: top ? readPolicyEntry({ root: canonicalRealpath(top), env: process.env }) : null,
+    });
+  }
+  let laneAnswer = null;
+  const laneHolds = () => {
+    if (laneAnswer === null) laneAnswer = laneHoldsCall({ pid: process.pid, env: process.env, limitSet, mode: laneRunMode }) !== null;
+    return laneAnswer;
+  };
+  const slotHeld = (h) => (h && !h.laneHeld ? h : null);
   const track = new Set();
   const killTracked = (signal) => stopTrees(track, signal);
   // the checks' counter run folders go with them: collect never runs once the signal handler exits
@@ -1042,12 +1065,39 @@ async function main() {
   // `files` is the hold's test-file count for the wait log, null when unknown (#5761).
   const holdFor = (lane, files = null) => {
     const hold = holdSlot({
-      lane, slots, source: slotSource, files, beforeRelease: killAndClean,
+      lane, slots, source: slotSource, files, beforeRelease: killAndClean, limitSet, laneHolds,
     });
     if (hold) slotWaitedMs += hold.waitedMs;
-    return hold;
+    return hold && hold.laneHeld ? withInterruptCleanup(hold) : hold;
   };
   const trackedRunOne = (args) => runOne({ ...args, track });
+  // A lane-held hold registers no signal handler (holdSlot), so the run keeps a slot hold's interrupt cleanup
+  // itself: its spawns stay tracked, and a signal stops the tracked checks and their counter folders, then exits
+  // with 128 + n unless a later listener (adjudicate()'s, which removes its scratch worktree) is left to exit.
+  function withInterruptCleanup(hold) {
+    const handlers = [];
+    const release = () => {
+      for (const [sig, handler] of handlers) process.removeListener(sig, handler);
+      hold.release();
+    };
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      const handler = () => {
+        const last = process.listenerCount(sig) === 1;
+        try {
+          killAndClean(sig);
+        } catch (err) {
+          process.stderr.write(`verify.js: stopping the running checks on ${sig} failed — ${String((err && err.message) || err)}\n`);
+        }
+        if (last) {
+          release();
+          process.exit(128 + os.constants.signals[sig]);
+        }
+      };
+      handlers.push([sig, handler]);
+      process.on(sig, handler);
+    }
+    return { ...hold, release };
+  }
 
   const startedAt = new Date().toISOString();
   const startMs = Date.now();
@@ -1095,7 +1145,7 @@ async function main() {
       });
       // The retry's own hold is recorded on the retried check, as `retrySlot` —
       // report.slot stays the checks' hold alone.
-      return { ...retried, retryDecision: decision, ...(retryHold ? { retrySlot: slotReport(retryHold) } : {}) };
+      return { ...retried, retryDecision: decision, ...(slotHeld(retryHold) ? { retrySlot: slotReport(retryHold) } : {}) };
     } finally {
       if (retryHold) retryHold.release();
     }
@@ -1251,7 +1301,7 @@ async function main() {
     // #6629: a nested gate (HELD=1 inherited) leaves its checks untouched.
     const routed = nestedRun || !localCmds.length
       ? { cmds: localCmds, fields: null, files: [], root: null }
-      : routeGateChecks(localCmds, { cwd: parsed.cwd || process.cwd(), slots, lane: checksHold ? checksHold.lane : null });
+      : routeGateChecks(localCmds, { cwd: parsed.cwd || process.cwd(), slots, lane: slotHeld(checksHold) ? checksHold.lane : null });
     countedFiles = routed.files;
     countedRoot = routed.root;
     gateFields = routed.fields && routed.fields.size ? routed.fields : null;
@@ -1343,13 +1393,14 @@ async function main() {
               computeFixed: !parsed.noBaselineFixed,
               takeSlot: () => {
                 adjHold = holdFor('full');
-                return adjHold ? { index: adjHold.index, base: adjHold.base } : null;
+                // A lane-held hold is no slot: adjudicate() then takes a fresh ct-verify-base-* scratch path.
+                return slotHeld(adjHold) ? { index: adjHold.index, base: adjHold.base } : null;
               },
             });
             baselineAdjudicated = {
               ...adjudicated,
               baseRef: parsed.baseline,
-              ...(adjHold ? { slot: slotReport(adjHold) } : {}),
+              ...(slotHeld(adjHold) ? { slot: slotReport(adjHold) } : {}),
             };
           } finally {
             if (adjHold) adjHold.release();
@@ -1575,7 +1626,7 @@ async function main() {
   // the declaration names no `ci` source, so such a report is unchanged.
   if (ciAttempts.length) report.ci = ciAttempts;
   // #5119: the slot the checks held — absent when they took none.
-  if (checksHold) report.slot = slotReport(checksHold);
+  if (slotHeld(checksHold)) report.slot = slotReport(checksHold);
   writeReportAtomic(report, jsonPath);
   logCheckCosts(results, parsed.cwd || process.cwd(), gateFields);
 

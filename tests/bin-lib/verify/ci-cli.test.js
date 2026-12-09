@@ -14,6 +14,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 const { slotEnv } = require('../../helpers/suite-slot-env');
+const { laneFixture, laneChildEnv } = require('../../helpers/lane-fixture');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { anchoredRunDir, runCli } = require('./cli-helpers');
 const { derivePhases } = require('../../../plugin/bin/lib/timing/derive');
@@ -320,6 +321,30 @@ test('a red CI suite\'s local flaky retry of 1 file runs under a held quick-lane
   assert.strictEqual(fs.readFileSync(out, 'utf8'), '1', 'the retry ran with the slot held');
   assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'quick')), [], 'the quick-lane slot was taken and freed');
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quick', 'waits'], 'never the full or subset lane');
+});
+
+test('AC9.1: under a lane-held call a CI-answered suite\'s retry takes no slot — no retrySlot, waits/ absent, the retry still sees HELD=1', { skip: SKIP || process.platform === 'win32' }, async () => {
+  const out = path.join(tmpDir(), 'held.txt');
+  const r = repoWith({
+    declExtra: {
+      flaky: { files: ['tests/env.test.js'] },
+      retry: { tests: `node -e "require('fs').writeFileSync(process.argv[1], String(process.env.CT_TEST_SUITE_SLOT_HELD))" "${out}" {file}` },
+    },
+  });
+  const { env } = fakeGhEnv('red', ciLogOf(r, ['tests/env.test.js', 'tests/ok.test.js']));
+  const dir = path.join(tmpDir(), 'slots');
+  const lane = laneFixture();
+  lane.holdCall({ shellPid: process.pid });
+  const res = await runCli(['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], {
+    cwd: r.repo, env: laneChildEnv(slotEnv(dir, lane.env, env)), timeout: 60000, killSignal: 'SIGKILL',
+  });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const report = reportOf(r);
+  assert.deepStrictEqual(report.checks.tests.flakyRetried, ['tests/env.test.js']);
+  assert.ok(!('retrySlot' in report.checks.tests), JSON.stringify(report.checks.tests.retrySlot));
+  assert.ok(!('slot' in report));
+  assert.strictEqual(fs.readFileSync(out, 'utf8'), '1', 'the lane-held hold still sets HELD for the retry');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false, 'no slot was queued for');
 });
 
 // #5761: a CI-answered suite whose CI log fails `n` listed flaky files; the retry passes each.
