@@ -281,3 +281,5 @@ A varying failure count across runs on byte-identical code tracks machine load f
 - Shared helper: `tests/helpers/git-fixtures.js`
 - Rules: `docs/donts.md` `[IL-66]`, `[IL-78]`, `[IL-80]`, `[IL-105]`; full accounts in `docs/incident-log.md`
 - Conventions for authoring the prose itself: `docs/skill-authoring.md`
+
+**A citation pin is scoped to the step or section that owes it.** Match the citing sentence, not the bare filename, inside a slice from that section's heading or step marker to the next one, because a file-level filename match still passes after the cite moves out of the step that owes it. Prove the pin goes red by moving the sentence to the end of the file: the scoped match fails while the whole-file match still passes (`tests/needs-human-merge-ask-conformance.test.js`'s "each citing site carries the merge-rule citation in its own step or section" test, #6911).

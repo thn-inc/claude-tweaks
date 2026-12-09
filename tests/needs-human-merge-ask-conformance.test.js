@@ -140,20 +140,22 @@ test('review-console carve-out pointer keeps the unattended branch question-free
 });
 
 const AUTO_HEAD = '## Auto-resolution short-circuit (`consoleAutoResolve`)';
-const askMentionsInAutoSection = (raw) => {
+const PTR_TEXT = 'is asked by `needs-human-merge-ask.md`';
+const pointerSentence = (raw) => {
   const start = raw.indexOf(AUTO_HEAD);
   assert.notStrictEqual(start, -1, 'review-console.md carries the Auto-resolution short-circuit heading');
   const end = raw.indexOf('\n## ', start + AUTO_HEAD.length);
-  return (raw.slice(start, end === -1 ? raw.length : end).match(/AskUserQuestion/g) || []).length;
+  return flat(raw.slice(start, end === -1 ? raw.length : end)).split(/(?<=\.)\s/).find((s) => s.includes(PTR_TEXT));
 };
 
-test('review-console Auto-resolution short-circuit names AskUserQuestion exactly twice (the pointer adds no ask)', () => {
+test('review-console Auto-resolution pointer sentence names no AskUserQuestion (the pointer adds no ask)', () => {
   const raw = read('plugin', 'skills', 'wrap-up', 'review-console.md');
-  assert.strictEqual(askMentionsInAutoSection(raw), 2);
-  const PTR_TEXT = 'is asked by `needs-human-merge-ask.md`';
+  const sentence = pointerSentence(raw);
+  assert.ok(sentence, 'the pointer sentence is in the Auto-resolution section');
+  assert.doesNotMatch(sentence, /AskUserQuestion/);
   const mutated = raw.replace(PTR_TEXT, PTR_TEXT + ' through an `AskUserQuestion` call');
   assert.notStrictEqual(mutated, raw);
-  assert.throws(() => assert.strictEqual(askMentionsInAutoSection(mutated), 2), assert.AssertionError);
+  assert.match(pointerSentence(mutated), /AskUserQuestion/);
 });
 
 test('the multi-spec Leave PR open description is stated exactly once', () => {
