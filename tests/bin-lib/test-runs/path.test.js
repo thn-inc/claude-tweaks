@@ -853,7 +853,7 @@ test('resolveSlots counts an unreadable declaration as a limit, one definition w
 
 // ---- #6860: the test path takes the lane after the slot and writes its declared row ---------------------------
 
-const { readTable } = require('../../../plugin/bin/lib/lane/table');
+const { readTable, writeDeclared } = require('../../../plugin/bin/lib/lane/table');
 const { repositoryOf } = require('../../../plugin/bin/lib/lane/paths');
 const { ownCallName } = require('../../../plugin/bin/lib/test-runs/lane');
 const EventEmitter = require('node:events');
@@ -922,6 +922,7 @@ test('AC5.3: a SIGTERM to the entry still writes exactly one lane run line and l
     const lines = laneRunLines(lane);
     assert.equal(lines.length, 1);
     assert.equal(typeof lines[0].cpuMs, 'number');
+    assert.equal(lines[0].weight, BOUND);
     assert.deepEqual(entriesOf(lane), []);
     assert.deepEqual(fs.readdirSync(path.join(fx.slots, 'quick')).filter((n) => /^slot-.*\.lock$/.test(n)), []);
   } finally { cleanup(fx); }
@@ -939,14 +940,39 @@ test('AC6.1: recording in a limit repository: slot taken, a running entry while 
     const entry = JSON.parse(fs.readFileSync(path.join(lane.tmp, 'entries', names[0]), 'utf8'));
     assert.equal(entry.state, 'running');
     assert.equal(entry.kind, 'self');
-    assert.ok(fs.existsSync(path.join(fx.slots, 'quick')), 'the slot was taken');
+    assert.equal(entry.weight, BOUND);
+    assert.ok(fs.readdirSync(path.join(fx.slots, 'quick')).some((n) => /^slot-\d+\.lock$/.test(n)), 'the slot was taken');
     const res = await e.closed;
     assert.equal(res.code, 0, e.stderr);
     const lines = laneRunLines(lane);
     assert.equal(lines.length, 1);
     assert.equal(lines[0].waitedMs, 0);
     assert.equal(lines[0].mode, 'recording');
+    assert.equal(lines[0].weight, BOUND);
     assert.deepEqual(entriesOf(lane), []);
+  } finally { cleanup(fx); }
+});
+
+test('AC5.2: a full lane and a 41 s usual run: the test path waits 82,000 fake ms, then starts without room, and the run line carries the wait and the worker bound', POSIX, async () => {
+  const fx = makeFixture();
+  const lane = laneFixture({ mode: 'holding' });
+  try {
+    addLimit(fx);
+    const repo = repositoryOf(fx.root);
+    writeDeclared(lane.home, repo.key, repo.repository, rowName(fx), { source: 'declared', workers: BOUND, wallMs: 41000, cpuMs: 1, exitCode: 0 });
+    lane.holdCall({ shellPid: 123, weight: 1000 });
+    let t = Date.now();
+    const laneDeps = {
+      effectiveMode: () => ({ mode: 'holding' }), now: () => t, sleep: (ms) => { t += ms; },
+      isAlive: () => true, osImpl: { availableParallelism: () => 4 }, listProcesses: () => [],
+    };
+    const { run } = laneRun(fx, lane.env, { laneDeps });
+    assert.equal(await run(), 0);
+    const lines = laneRunLines(lane);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].waitedMs, 82000);
+    assert.equal(lines[0].startedWithoutRoom, true);
+    assert.equal(lines[0].weight, BOUND);
   } finally { cleanup(fx); }
 });
 
