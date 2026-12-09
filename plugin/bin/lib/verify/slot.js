@@ -10,6 +10,7 @@ const path = require('path');
 const {
   acquireSlot, releaseSlot, isPidAlive, ensureOwnDir, slotLane, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
 } = require('../suite-slot');
+const { coreCount } = require('../core-count');
 
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
@@ -105,7 +106,7 @@ function holdSlot({
   const waitedMs = now() - startedMs;
   // A bounded wait expired: no slot is held, so the env stays untouched and no handler is registered.
   if (lockPath === null) return { timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} };
-  const cpuCount = cores ?? (typeof osImpl.availableParallelism === 'function' ? osImpl.availableParallelism() : osImpl.cpus().length);
+  const cpuCount = cores ?? coreCount(osImpl);
   const prior = { CT_TEST_SUITE_SLOT_HELD: env.CT_TEST_SUITE_SLOT_HELD, CT_TEST_WORKERS: env.CT_TEST_WORKERS };
   env.CT_TEST_SUITE_SLOT_HELD = '1';
   if (env.CT_TEST_WORKERS === undefined) env.CT_TEST_WORKERS = String(workerCap(cpuCount, slots));
