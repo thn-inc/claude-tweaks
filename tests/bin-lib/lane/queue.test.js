@@ -2,13 +2,21 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
 process.env.CT_LANE_HOME = scratchDir('ct-q-home-');
 process.env.CT_LANE_TMP = scratchDir('ct-q-tmp-');
 const Q = require('../../../plugin/bin/lib/lane/queue');
 const { workerCap } = require('../../../plugin/bin/lib/verify/slot');
 const { listSlotHolders } = require('../../../plugin/bin/lib/suite-slot');
+const { writeEntry, readEntries, takeForRemoval } = require('../../../plugin/bin/lib/lane/entries');
+const { ensureEntriesDir, entriesDir, lockPath } = require('../../../plugin/bin/lib/lane/paths');
+const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
+const { waitBoundMs } = require('../../../plugin/bin/lib/lane/wait-bound');
+const { readState } = require('../../../plugin/bin/lib/lane/state');
+const { chmodDenialSkip } = require('../../helpers/root');
 
 function mk(over = {}) {
   return {
@@ -145,20 +153,11 @@ test('laneDeps fills only absent keys', () => {
   assert.equal(Q.laneDeps({ platform: 'x' }).platform, 'x');
 });
 
-// ---- waitForRoom and findHoldingEntry (Task 4) ----
-const os = require('os');
-const { spawn } = require('child_process');
-const { writeEntry, readEntries, takeForRemoval } = require('../../../plugin/bin/lib/lane/entries');
-const { ensureEntriesDir, entriesDir, lockPath } = require('../../../plugin/bin/lib/lane/paths');
-const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
-const { waitBoundMs } = require('../../../plugin/bin/lib/lane/wait-bound');
-const { readState } = require('../../../plugin/bin/lib/lane/state');
-const { chmodDenialSkip } = require('../../helpers/root');
-
 const QUEUE_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/queue.js');
 const ENTRIES_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/entries.js');
 const T0 = Date.parse('2026-12-09T10:00:00.000Z');
 const OTHER = 4343001;
+const eaccesFs = () => ({ readdirSync: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } });
 const DEAD_PID = 4343999;
 let wseq = 0;
 
@@ -325,7 +324,7 @@ test('AC18.1 AC18.2: a dead waiter never blocks the queue', () => {
 
 test('AC17.2: waitForRoom returns unavailable at once on an fs that throws EACCES', () => {
   const f = lane();
-  f.deps.fs = { readdirSync: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } };
+  f.deps.fs = eaccesFs();
   const r = Q.waitForRoom({ entry: laneEntry(), deps: f.deps });
   assert.deepEqual(r, { startedWithoutRoom: false, waitedMs: 0, entryId: null, unavailable: 'EACCES: denied' });
   assert.equal(f.sleeps, 0);
@@ -411,7 +410,7 @@ test('AC22.1: waitForRoom writes nothing to stdout or stderr', () => {
     put(b, { state: 'running', weight: 12, startedAt: new Date(T0).toISOString() });
     results.push(Q.waitForRoom({ entry: laneEntry({ weight: 4, waitBoundMs: 20000 }), deps: b.deps }));
     const c = lane();
-    c.deps.fs = { readdirSync: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } };
+    c.deps.fs = eaccesFs();
     results.push(Q.waitForRoom({ entry: laneEntry(), deps: c.deps }));
   } finally {
     process.stdout.write = out;
