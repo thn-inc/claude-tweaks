@@ -51,8 +51,14 @@
 // runs.
 //
 // Exit codes: 0 done; 1 runtime failure (the log folder unreadable for a reason other than absence, a pass
-// that failed); 2 a usage error; 3 not run (no runs, an unquiet machine, passes that do not match).
+// that failed, a result file that could not be read or is malformed); 2 a usage error; 3 not run (no runs, an unquiet machine, passes that do not match).
 // --help / -h prints usage and exits 0.
+//
+// --compare reads <home>/replay/<day>/today.json and holding.json and prints a header line (the window and
+// run count), five rows (median and p90 time from first asking to verdict, the short command's median,
+// runs started without room, today's slot waits), a "left out" line when runs had no CPU figure, and a
+// last gate line: holding is worse when its median time to verdict or its short-command median is more
+// than 5% above today's (holding * 100 > today * 105).
 //
 // Seam: run(argv, deps) returns the exit code; deps holds stdout, stderr, now, sleep, spawn, cpuTimes,
 // cores, env, homedir, tmpdir, isAlive, readFile, writeFile, rename, rm, mkdir, mkdtemp and onSignal. stdout and stderr
@@ -615,6 +621,15 @@ function renderCompare(today, holding) {
   return out + gate(today, holding) + '\n';
 }
 
+function shapeProblem(r) {
+  if (!r || typeof r !== 'object' || r.v !== 1) return 'not a version 1 result';
+  if (!r.window || typeof r.window.from !== 'string' || typeof r.window.to !== 'string') return 'no window';
+  if (!Array.isArray(r.runs) || r.runs.length === 0) return 'no runs';
+  if (!Array.isArray(r.shortCommandMs) || r.shortCommandMs.length === 0 || !r.shortCommandMs.every((n) => typeof n === 'number')) return 'no short command timings';
+  if (typeof r.leftOut !== 'number') return 'no leftOut count';
+  return null;
+}
+
 function runCompare(day, home, d) {
   const loaded = {};
   for (const pass of ['today', 'holding']) {
@@ -634,6 +649,11 @@ function runCompare(day, home, d) {
       loaded[pass] = JSON.parse(text);
     } catch (e) {
       d.stderr('lane-replay: cannot parse ' + file + ': ' + e.message + '\n');
+      return 1;
+    }
+    const bad = shapeProblem(loaded[pass]);
+    if (bad) {
+      d.stderr('lane-replay: cannot read ' + file + ': ' + bad + '\n');
       return 1;
     }
   }

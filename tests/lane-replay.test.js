@@ -1087,6 +1087,7 @@ test('AC11.1 AC11.2 AC11.3: compare prints the storyboard table', async () => {
   assert.equal(r.code, 0, r.stderr);
   const lines = r.stdout.split('\n');
   assert.equal(lines[0], 'the busiest 20 minutes (14:10 to 14:30, 3 heavy runs)     as today    holding');
+  assert.deepEqual(lines.slice(1, 6).map((l) => l.slice(0, 58).trimEnd()), ['median time from first asking to verdict', 'p90 time from first asking to verdict', 'short command (git status), median', 'started without room', "waited for today's suite slot"]);
   const cells = lines.slice(1, 6).map((l) => l.slice(58).trim().split(/ {2,}/));
   assert.deepEqual(cells, [['20.0 s', '18.0 s'], ['30.0 s', '31.0 s'], ['20 ms', '19 ms'], ['—', '1'], ['1 runs, median 4.0 s —']]);
 });
@@ -1132,8 +1133,9 @@ test('AC13.2 AC13.3: passes of different runs are refused', async () => {
   const msg = 'no comparison: the two passes replayed different runs; run both passes again.\n';
   const variants = [
     { window: { from: CD + 'T14:11:00.000Z', to: CD + 'T14:30:00.000Z' } },
+    { window: { from: CD + 'T14:10:00.000Z', to: CD + 'T14:31:00.000Z' } },
     { leftOut: 1 },
-    { runs: [] },
+    { runs: [cmpRun(0, 1000), cmpRun(1000, 2000)] },
   ];
   for (const over of variants) {
     const home = scratchDir('ct-lr-cmp-');
@@ -1142,6 +1144,26 @@ test('AC13.2 AC13.3: passes of different runs are refused', async () => {
     const r = await exec(['--day', CD, '--compare'], home);
     assert.equal(r.code, 3);
     assert.equal(r.stdout, msg);
+  }
+});
+
+test('AC12.3: the short command boundary is 5% too', () => {
+  const today = cmpResult('today', [1000], [100]);
+  assert.match(gate(today, cmpResult('holding', [1000], [105])), /no worse/);
+  assert.match(gate(today, cmpResult('holding', [1000], [105.1])), /worse on the short command\./);
+});
+
+test('a result file of the wrong shape exits 1 and is never gated', async () => {
+  const bad = [{}, { v: 1 }, { runs: [] }, { runs: [] , shortCommandMs: [1] }, { shortCommandMs: [] }, { shortCommandMs: ['x'] }, { leftOut: 'a' }];
+  for (const over of bad) {
+    const home = scratchDir('ct-lr-cmp-');
+    putResult(home, 'today', cmpResult('today', [1000], [10]));
+    const res = Object.keys(over).length === 0 || over.v === 1 && Object.keys(over).length === 1 ? over : cmpResult('holding', [1000], [10], over);
+    putResult(home, 'holding', res);
+    const r = await exec(['--day', CD, '--compare'], home);
+    assert.equal(r.code, 1, JSON.stringify(over));
+    assert.match(r.stderr, /lane-replay: cannot read .*holding\.json: /);
+    assert.equal(r.stdout, '');
   }
 });
 
