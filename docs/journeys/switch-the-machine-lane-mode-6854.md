@@ -6,6 +6,7 @@ files:
   - plugin/bin/lib/lane/paths.js
   - plugin/bin/lib/lane/lock.js
   - plugin/bin/lib/lane/log.js
+  - plugin/bin/lib/hooks/lane.js
 ---
 
 # Switch the Machine Lane's Mode
@@ -35,6 +36,7 @@ files:
 - **Should understand:**
   - First line `recording since <day>, set by a person. The lane recognises, weighs and logs heavy runs; nothing waits.`, exit 0.
   - When sessions started before this build are still running, a second line names them oldest first: `3 sessions started before this build run without the lane until they are restarted: studio-drain-1, flow-hub-830, ct-release`; a session whose folder cannot be read is named `pid <n>`.
+  - Only a person switches the mode. When Claude runs `ct-lane mode …`, the hook refuses the call with `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode <value>`, and the person types that line themselves (#6858).
   - If the sessions cannot be listed, `could not list the sessions started before this build (<reason>). Restart long-lived sessions so they run the lane.` — the switch still stands.
 - **Red flags:**
   - The switch silently failing (exit 0 with no `mode.json`).
@@ -72,4 +74,5 @@ files:
 
 ## Origin
 - Created during build of #6854 (Lane files and mode, part of the heavy-run lane order #6852, `docs/superpowers/specs/2026-12-07-extend-the-machine-wide-suite-slot-plugin-bin-lib/`).
+- Updated during the build of #6858: the hook refuses a mode change Claude types (step 2). After switching to recording, see `let-sessions-record-heavy-runs-6858.md`.
 - Related: `run-a-test-command-through-ct-test-run-6629.md` (the launcher pattern `ct-lane` copies) and `queue-verify-runs-behind-a-machine-wide-slot-5119.md` (the suite slot the lane sits beside).
