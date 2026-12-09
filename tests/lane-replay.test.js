@@ -1154,7 +1154,7 @@ test('AC12.3: the short command boundary is 5% too', () => {
 });
 
 test('a result file of the wrong shape exits 1 and is never gated', async () => {
-  const bad = [{}, { v: 1 }, { runs: [] }, { runs: [] , shortCommandMs: [1] }, { shortCommandMs: [] }, { shortCommandMs: ['x'] }, { leftOut: 'a' }];
+  const bad = [{}, { v: 1 }, { runs: [] }, { runs: [] , shortCommandMs: [1] }, { shortCommandMs: [] }, { shortCommandMs: ['x'] }, { leftOut: 'a' }, { runs: [null] }, { runs: [{}] }, { window: { from: 'x', to: CD + 'T14:30:00.000Z' } }];
   for (const over of bad) {
     const home = scratchDir('ct-lr-cmp-');
     putResult(home, 'today', cmpResult('today', [1000], [10]));

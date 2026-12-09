@@ -624,7 +624,9 @@ function renderCompare(today, holding) {
 function shapeProblem(r) {
   if (!r || typeof r !== 'object' || r.v !== 1) return 'not a version 1 result';
   if (!r.window || typeof r.window.from !== 'string' || typeof r.window.to !== 'string') return 'no window';
+  if (Number.isNaN(Date.parse(r.window.from)) || Number.isNaN(Date.parse(r.window.to))) return 'window is not a date';
   if (!Array.isArray(r.runs) || r.runs.length === 0) return 'no runs';
+  if (!r.runs.every((x) => x && typeof x === 'object' && Number.isFinite(x.arrivalMs) && Number.isFinite(x.endMs) && x.endMs >= x.arrivalMs)) return 'a run has no usable arrival and end';
   if (!Array.isArray(r.shortCommandMs) || r.shortCommandMs.length === 0 || !r.shortCommandMs.every((n) => typeof n === 'number')) return 'no short command timings';
   if (typeof r.leftOut !== 'number') return 'no leftOut count';
   return null;
