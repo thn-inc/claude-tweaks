@@ -32,6 +32,11 @@ const RULE_PINS = [
   { phrase: WRITE_PHRASE, message: `section must name the Write-produced file fix ${JSON.stringify(WRITE_PHRASE)}` },
   { phrase: EXACT_GRAMMAR_PHRASE, message: `section must require a rendered paste command to match an exact grammar ${JSON.stringify(EXACT_GRAMMAR_PHRASE)}` },
   { phrase: FALLBACK_PHRASE, message: `section must name the non-command fallback ${JSON.stringify(FALLBACK_PHRASE)}` },
+  { phrase: 'are allowlists of permitted characters, not exclusion lists', message: 'section must say the Resume slots are allowlists, not exclusion lists' },
+  { phrase: 'is not enough even though the slots sit inside double quotes', message: 'section must say an exclusion list is not enough inside double quotes' },
+  { phrase: 'bash `!` history expansion still runs inside double quotes', message: 'section must name `!` history expansion as a reason' },
+  { phrase: 'a control byte reaches the terminal', message: 'section must name control bytes as a reason' },
+  { phrase: '`parseResumeLine` in `plugin/bin/lib/flow/pr-body.js`', message: 'section must point at parseResumeLine' },
 ];
 const RECORD_REFS = ['#4465', '#4423'];
 // Both fixes landed in one squash commit on the integration branch (#4423's); the pre-squash branch commits do not resolve in a fresh clone.
@@ -75,6 +80,12 @@ test('the rule section names the class, both fixes, the fallback, and both recor
 
 test('lens 3b carries the untrusted-text-into-command check', () => {
   assertLensBullet(LENS);
+});
+
+test('the parseResumeLine pointer names a function pr-body.js exports', () => {
+  // The rule section points readers at parseResumeLine; a rename must fail here, not leave a dead pointer.
+  const { parseResumeLine } = require(path.join(ROOT, 'plugin/bin/lib/flow/pr-body.js'));
+  assert.equal(typeof parseResumeLine, 'function', 'plugin/bin/lib/flow/pr-body.js must export parseResumeLine');
 });
 
 test('the rule section sits between the marker-comment and CLI-argument sections', () => {
