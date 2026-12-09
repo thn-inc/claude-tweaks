@@ -281,6 +281,18 @@ in `transcript.js`'s `readUsage` comment. Before a reader attributes or groups a
 by any other per-line field, check two things on a real sample of each transcript kind it reads:
 the field is present on every line, and it never changes within one `message.id`.
 
+**Not every Bash line is a shell call with its own timing (#6865).** In a REPL-mode (Code Mode)
+session the model runs shell commands from inside REPL scripts, and Claude Code logs each one as a
+`Bash` `tool_use` on a line marked `isVirtual: true`, with its `tool_result` on a virtual line
+carrying the same `timestamp`. One 2.1.339 REPL-mode main transcript (probed 2026-12-09) held 662
+virtual Bash calls, every result stamped at its call's time, and no non-virtual Bash call. A reader
+that times a Bash call from `tool_use` to `tool_result` reads each one as zero seconds, and a reader
+that counts calls counts REPL work as Bash work. `tools/lane-readout.js`'s `readTranscripts` skips
+`isVirtual` lines and names REPL-mode sessions as outside its coverage. That session's 40 subagent
+transcripts all carried the parent's `sessionId`, so grouping by `sessionId` folds a subagent's
+calls into its parent's session. Before timing or counting Bash calls, grep a real store for
+`"isVirtual":true` and decide whether each tally skips those lines or keeps them.
+
 ## One Claude Code version does not speak for another
 
 The same event can reach a transcript through a different carrier on a different release, so a
