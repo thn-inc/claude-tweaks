@@ -6,6 +6,7 @@
 // totals reading. Linux: /proc directly, so a container without ps works. A process that vanishes
 // mid-read is skipped; a read that fails as a whole throws, so the sample is unreadable.
 const cp = require('node:child_process');
+const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const path = require('node:path');
 
@@ -207,67 +208,129 @@ function claimPath(claimsDir, shellPid) {
   return path.join(claimsDir, 'shell-' + shellPid + '.claim');
 }
 
-// One watcher per shell: an exclusive create. A claim that reads stale (its watcher is gone, or is
-// another program) is taken over under a takeover lock, so two watchers never both replace it: the
-// lock is an exclusive create too, and while a fresh lock exists (another watcher is mid-takeover)
-// the shell counts as taken - one unmeasured call, never two watchers. A lock older than
-// TAKEOVER_LOCK_STALE_MS (its holder died; pids are reused) is renamed aside - one rename wins -
-// and the lock created once more. Holding the lock the claim is read again. Staleness is judged
-// against a listing taken after the claim was read (listProcesses; else the passed processes): a
-// watcher exists before it writes its claim, so that listing holds every live writer. An unreadable
-// claim is held, never deleted.
-function claimShell({ claimsDir, shellPid, watcherPid, processes, listProcesses, now, fsImpl = nodeFs }) {
-  const file = claimPath(claimsDir, shellPid);
-  const lock = file + '.takeover';
-  const nowMs = new Date(now).getTime();
-  const at = new Date(nowMs).toISOString();
-  const create = (target, body) => {
-    try {
-      fsImpl.writeFileSync(target, JSON.stringify(body), { flag: 'wx' });
-      return true;
-    } catch (e) {
-      if (e && e.code === 'EEXIST') return false;
-      throw e;
-    }
-  };
-  const mine = { v: 1, watcherPid, shellPid, claimedAt: at };
-  if (create(file, mine)) return true;
-  // 'stale' | 'gone' | 'live' (a live lane-watcher.js, or unreadable: held)
-  const state = () => {
-    let held;
-    try {
-      held = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
-    } catch (e) {
-      return e && e.code === 'ENOENT' ? 'gone' : 'live';
-    }
-    if (!held || typeof held !== 'object') return 'live';
-    const list = listProcesses ? listProcesses() : processes;
-    const owner = list.find((p) => p.pid === held.watcherPid);
-    return owner && owner.command.includes('lane-watcher.js') ? 'live' : 'stale';
-  };
-  const lockIsOld = () => {
-    let since = NaN;
-    try { since = Date.parse(JSON.parse(fsImpl.readFileSync(lock, 'utf8')).claimedAt); } catch (_e) { /* mtime below */ }
-    if (Number.isNaN(since)) {
-      try { since = fsImpl.statSync(lock).mtimeMs; } catch (_e) { return false; }
-    }
-    return nowMs - since > TAKEOVER_LOCK_STALE_MS;
-  };
-  if (state() !== 'stale') return false;
-  const lockBody = { v: 1, watcherPid, claimedAt: at };
-  if (!create(lock, lockBody)) {
-    if (!lockIsOld()) return false;
-    const aside = lock + '.old-' + watcherPid + '-' + Math.random().toString(36).slice(2);
-    try { fsImpl.renameSync(lock, aside); } catch (_e) { return false; }
-    try { fsImpl.unlinkSync(aside); } catch (_e) { /* already gone */ }
-    if (!create(lock, lockBody)) return false;
+// The takeover lock and its break markers ("lock files"): an exclusive create holding
+// { v: 1, watcherPid, nonce, claimedAt }. claimedAt is the real time of the create, never the caller's
+// now: acquireShell reuses one now across shells and listings, so a stamp from it could make a held
+// lock look old. A reader judges age against its own now, which can only lag, so a lagging reader only
+// waits longer.
+const LOCK_NONCE = /^[0-9a-f]{16}$/;
+
+function createExclusive(target, body, fsImpl) {
+  try {
+    fsImpl.writeFileSync(target, JSON.stringify(body), { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
+// A lock file's identity and the time it was taken: its nonce and claimedAt, else (an older or
+// half-written file) its inode, size and mtime, with claimedAt or the mtime as the time. Content and
+// stat come from one open file, so they describe the same file. null when missing or unreadable.
+function lockIdentity(target, fsImpl) {
+  let fd;
+  try {
+    fd = fsImpl.openSync(target, 'r');
+  } catch (_e) {
+    return null;
   }
   try {
-    if (state() === 'live') return false;
-    try { fsImpl.unlinkSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
-    return create(file, mine);
+    const st = fsImpl.fstatSync(fd);
+    let body = null;
+    try { body = JSON.parse(fsImpl.readFileSync(fd, 'utf8')); } catch (_e) { /* identity from stat */ }
+    const stamp = body && typeof body === 'object' ? Date.parse(body.claimedAt) : NaN;
+    if (LOCK_NONCE.test(body && body.nonce) && !Number.isNaN(stamp)) return { id: 'n' + body.nonce, since: stamp };
+    return { id: 's' + st.ino + '-' + st.size + '-' + String(st.mtimeMs).replace('.', '_'), since: Number.isNaN(stamp) ? st.mtimeMs : stamp };
+  } catch (_e) {
+    return null;
   } finally {
-    try { fsImpl.unlinkSync(lock); } catch (_e) { /* already gone */ }
+    try { fsImpl.closeSync(fd); } catch (_e) { /* closed */ }
+  }
+}
+
+// Remove a lock file only while it still carries this holder's nonce.
+function releaseLock(target, nonce, fsImpl) {
+  try {
+    if (JSON.parse(fsImpl.readFileSync(target, 'utf8')).nonce === nonce) fsImpl.unlinkSync(target);
+  } catch (_e) { /* gone or not ours */ }
+}
+
+// Take a lock file; one that exists and is older than TAKEOVER_LOCK_STALE_MS is broken and the
+// create tried once more. Breaking identity I of <target>: only the creator of the break marker
+// <target>.break-<I> may remove I, and it removes <target> only while <target> still carries I, so
+// two breakers of one old lock never remove a lock someone took after it. The marker is a lock file
+// too: its creator removes it at once, and one left by a breaker that died is itself broken once old
+// (two levels at most). A marker for an identity already gone is inert: that identity never returns.
+function takeLock(target, body, nowMs, fsImpl, depth) {
+  if (createExclusive(target, body, fsImpl)) return true;
+  if (depth > 1) return false;
+  const seen = lockIdentity(target, fsImpl);
+  if (!seen || !(nowMs - seen.since > TAKEOVER_LOCK_STALE_MS)) return false;
+  const marker = target + '.break-' + seen.id;
+  const breaker = { ...body, nonce: crypto.randomBytes(8).toString('hex'), claimedAt: new Date().toISOString() };
+  if (!takeLock(marker, breaker, nowMs, fsImpl, depth + 1)) return false;
+  try {
+    const now = lockIdentity(target, fsImpl);
+    if (now && now.id === seen.id) {
+      try { fsImpl.unlinkSync(target); } catch (_e) { /* gone */ }
+    }
+  } finally {
+    releaseLock(marker, breaker.nonce, fsImpl);
+  }
+  return createExclusive(target, body, fsImpl);
+}
+
+const UNREADABLE = Symbol('unreadable');
+function readClaim(file, fsImpl) {
+  try {
+    return fsImpl.readFileSync(file, 'utf8');
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? null : UNREADABLE;
+  }
+}
+
+function freshListing() {
+  return listProcesses();
+}
+
+// One watcher per shell: an exclusive create. When the create finds a claim, its bytes C0 are read and
+// a listing is taken after that read (listProcesses, the real process list unless injected; never the
+// caller's snapshot). A watcher exists before it writes its claim, so when that listing lacks C0's
+// watcherPid or shows it running something other than lane-watcher.js, C0's writer is gone for good
+// and C0 stays stale for as long as those bytes stay put. A stale claim is replaced under a takeover
+// lock: holding it, the claim is read again, and only when it still holds C0's bytes (or is gone) is it
+// deleted and the create tried once more (losing that create means taken). Other bytes are a newer
+// claim: taken. Every claim delete happens under the lock and only of bytes judged stale; no listing
+// runs under the lock, so it is held for a few file calls. A lock held by another watcher means taken
+// (one unmeasured call, never two watchers) until it is older than TAKEOVER_LOCK_STALE_MS (takeLock).
+// An unreadable or unparseable claim is held, never deleted. Out of model: a watcher stopped (SIGSTOP)
+// for longer than TAKEOVER_LOCK_STALE_MS between two of those file calls can have its lock broken.
+function claimShell({ claimsDir, shellPid, watcherPid, listProcesses: listing = freshListing, now, fsImpl = nodeFs }) {
+  const file = claimPath(claimsDir, shellPid);
+  const nowMs = new Date(now).getTime();
+  const mine = { v: 1, watcherPid, shellPid, claimedAt: new Date(nowMs).toISOString() };
+  if (createExclusive(file, mine, fsImpl)) return true;
+  const seen = readClaim(file, fsImpl);
+  if (seen === null) return createExclusive(file, mine, fsImpl);
+  if (seen === UNREADABLE) return false;
+  let held;
+  try { held = JSON.parse(seen); } catch (_e) { return false; }
+  if (!held || typeof held !== 'object') return false;
+  const owner = listing().find((p) => p.pid === held.watcherPid);
+  if (owner && owner.command.includes('lane-watcher.js')) return false;
+  const lock = file + '.takeover';
+  const key = { v: 1, watcherPid, nonce: crypto.randomBytes(8).toString('hex'), claimedAt: new Date().toISOString() };
+  if (!takeLock(lock, key, nowMs, fsImpl, 0)) return false;
+  try {
+    const again = readClaim(file, fsImpl);
+    if (again !== null && again !== seen) return false;
+    if (again !== null) {
+      try { fsImpl.unlinkSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
+    }
+    return createExclusive(file, mine, fsImpl);
+  } finally {
+    releaseLock(lock, key.nonce, fsImpl);
   }
 }
 
@@ -286,12 +349,12 @@ function releaseClaim({ claimsDir, shellPid, watcherPid, fsImpl = nodeFs }) {
 
 // Find the call's shell and claim it; a refused shell is set aside and the next one tried. At most
 // one pass per process (plus one), so a findShell that repeats a pid cannot spin.
-function acquireShell({ sessionPid, callText, processes, listProcesses, claimsDir, watcherPid, now, fsImpl, findShellImpl = findShell }) {
+function acquireShell({ sessionPid, callText, processes, listProcesses: listing, claimsDir, watcherPid, now, fsImpl, findShellImpl = findShell }) {
   const claimed = new Set();
   for (let i = 0; i <= processes.length; i++) {
     const pid = findShellImpl({ sessionPid, callText, processes, claimed });
     if (pid === null) return null;
-    if (claimShell({ claimsDir, shellPid: pid, watcherPid, processes, listProcesses, now, fsImpl })) return pid;
+    if (claimShell({ claimsDir, shellPid: pid, watcherPid, listProcesses: listing, now, fsImpl })) return pid;
     claimed.add(pid);
   }
   return null;

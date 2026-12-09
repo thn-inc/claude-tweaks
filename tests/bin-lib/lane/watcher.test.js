@@ -196,7 +196,7 @@ function world() {
 
 test('AC2.1, AC2.2: two watchers claim two identical calls\' shells', () => {
   const { claimsDir, processes } = world();
-  const a = (watcherPid) => acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid, now: NOW });
+  const a = (watcherPid) => acquireShell({ sessionPid: 100, callText: 'echo hi', processes, listProcesses: () => processes, claimsDir, watcherPid, now: NOW });
   const first = a(301);
   const second = a(302);
   assert.deepStrictEqual([first, second], [201, 202]);
@@ -214,7 +214,7 @@ function seed(claimsDir, shellPid, body) {
 test('AC17.1: a claim whose watcherPid is gone is deleted and claimed anew', () => {
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), true);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), true);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 301);
 });
 
@@ -222,7 +222,7 @@ test('AC17.2: a claim whose watcherPid runs something other than lane-watcher.js
   const { claimsDir, processes } = world();
   processes.push(proc(400, 1, 'vim notes.md'));
   seed(claimsDir, 201, { v: 1, watcherPid: 400, shellPid: 201, claimedAt: 'x' });
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), true);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), true);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 301);
 });
 
@@ -230,17 +230,17 @@ test('AC17.3: a claim held by a live lane-watcher.js process is skipped', () => 
   const { claimsDir, processes } = world();
   const body = JSON.stringify({ v: 1, watcherPid: 302, shellPid: 201, claimedAt: 'x' });
   seed(claimsDir, 201, body);
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), false);
   assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), body);
 });
 
 test('RF5: an unparseable claim file is skipped and left in place', () => {
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, '{not json');
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), false);
   assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), '{not json');
   // acquireShell moves on to the next shell
-  assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW }), 202);
+  assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, listProcesses: () => processes, claimsDir, watcherPid: 301, now: NOW }), 202);
 });
 
 test('findShell: an empty call text matches nothing', () => {
@@ -254,7 +254,7 @@ test('claimShell: three watchers on one stale claim leave exactly one owner', ()
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
   const results = {};
   const run = (name, watcherPid, fsImpl) => {
-    results[name] = claimShell({ claimsDir, shellPid: 201, watcherPid, processes, now: NOW, fsImpl });
+    results[name] = claimShell({ claimsDir, shellPid: 201, watcherPid, processes, listProcesses: () => processes, now: NOW, fsImpl });
   };
   // B reads the stale claim, then A runs its whole claim; when B makes its first change (a rename
   // aside or the takeover lock), C runs its whole claim.
@@ -289,7 +289,7 @@ test('claimShell: a takeover lock left by another watcher leaves the shell taken
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
   lockAged(claimsDir, 1000);
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), false);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 999);
 });
 
@@ -305,15 +305,20 @@ test('claimShell: staleness is judged against a listing taken after the claim wa
   assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
 });
 
-test('claimShell: the listing is taken again under the takeover lock', () => {
+test('claimShell: the listing is taken once, after the claim is read and before the takeover lock', () => {
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
-  let calls = 0;
-  // the first listing says 999 is gone; by the second, a lane-watcher runs as 999
-  const listProcesses = () => { calls += 1; return calls === 1 ? processes : processes.concat([proc(999, 1, 'node lane-watcher.js')]); };
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, listProcesses, now: NOW }), false);
-  assert.strictEqual(calls, 2);
-  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 999);
+  const lock = claimPath(claimsDir, 201) + '.takeover';
+  const seen = [];
+  // 999 is absent from a listing taken after its claim existed, so that claim's writer is gone for good:
+  // a lane-watcher later running as a reused 999 cannot have written it.
+  const listProcesses = () => {
+    seen.push(fs.existsSync(lock));
+    return seen.length === 1 ? processes : processes.concat([proc(999, 1, 'node lane-watcher.js')]);
+  };
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, listProcesses, now: NOW }), true);
+  assert.deepStrictEqual(seen, [false]);
+  assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 302);
   assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
 });
 
@@ -325,7 +330,7 @@ test('claimShell: a takeover lock older than TAKEOVER_LOCK_STALE_MS is replaced 
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
   lockAged(claimsDir, 20000);
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), true);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), true);
   assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, 301);
 });
@@ -334,7 +339,7 @@ test('claimShell: a takeover lock younger than TAKEOVER_LOCK_STALE_MS means take
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
   lockAged(claimsDir, 1000);
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), false);
   assert.ok(fs.existsSync(claimPath(claimsDir, 201) + '.takeover'));
 });
 
@@ -349,11 +354,11 @@ test('claimShell: two watchers racing on one old lock - at most one proceeds', (
     const text = fs.readFileSync(p, enc);
     if (p === lock && !paused) {
       paused = true;
-      results.b = claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, now: NOW, fsImpl: fs });
+      results.b = claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, listProcesses: () => processes, now: NOW, fsImpl: fs });
     }
     return text;
   } };
-  results.a = claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl: racing });
+  results.a = claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW, fsImpl: racing });
   assert.strictEqual([results.a, results.b].filter(Boolean).length, 1, JSON.stringify(results));
   assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, results.b ? 302 : 301);
@@ -363,7 +368,7 @@ test('acquireShell: a findShell that keeps returning a claimed pid ends with nul
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, '{not json');
   const stuck = () => 201;
-  assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW, findShellImpl: stuck }), null);
+  assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, listProcesses: () => processes, claimsDir, watcherPid: 301, now: NOW, findShellImpl: stuck }), null);
 });
 
 test('releaseClaim: removes only a claim that parses and holds this watcher', () => {
@@ -391,5 +396,324 @@ test('claimShell: losing the retry race after deleting a stale claim returns fal
     if (writes === 3) { const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; }
     return real.writeFileSync(p, j, o);
   }, readFileSync: real.readFileSync, unlinkSync: real.unlinkSync };
-  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl }), false);
+  assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW, fsImpl }), false);
+});
+
+// ---- Interleaving harness. Each watcher runs claimShell in its own worker thread and stops before
+// every file call and every listing until the test grants it the next one, so the schedule alone
+// decides the order. Listings are built when taken: the base processes, plus each watcher that has
+// made its first call and not crashed (a watcher exists before it writes, never before it starts).
+// A crashed watcher stops at its next call and makes no more (its finally blocks do nothing).
+const { Worker } = require('node:worker_threads');
+const RACE_KINDS = ['list', 'readFileSync', 'writeFileSync', 'unlinkSync', 'renameSync', 'statSync', 'openSync', 'fstatSync', 'closeSync', 'other'];
+const RACE_TARGETS = ['claim', 'lock', 'marker', 'other'];
+const CELLS = 8; // per worker: 0 granted, 1 arrived, 2 done, 3 result, 4 pending op, 5 started, 6 crashed
+
+function raceWorker() {
+  const { workerData } = require('node:worker_threads');
+  const realFs = require('node:fs');
+  const { claimShell } = require(workerData.watcher);
+  const { index, count, runs, kinds } = workerData;
+  const ctl = new Int32Array(workerData.shared);
+  const b = index * 8;
+  const EPOCH = count * 8;
+  const crash = new Error('crashed');
+  const targetOf = (p) => (typeof p !== 'string' ? 3 : /\.(break|old)-/.test(p) ? 2 : p.endsWith('.takeover') ? 1 : p.endsWith('.claim') ? 0 : 3);
+  const gate = (kind, p) => {
+    if (Atomics.load(ctl, b + 6)) throw crash;
+    Atomics.store(ctl, b + 4, kind * 8 + targetOf(p));
+    Atomics.store(ctl, b + 5, 1);
+    const n = Atomics.add(ctl, b + 1, 1) + 1;
+    Atomics.notify(ctl, b + 1);
+    let g;
+    while ((g = Atomics.load(ctl, b)) < n && !Atomics.load(ctl, b + 6)) Atomics.wait(ctl, b, g, 50);
+    if (Atomics.load(ctl, b + 6)) throw crash;
+  };
+  const fsImpl = new Proxy(realFs, { get: (t, k) => (typeof t[k] !== 'function' ? t[k] : (...a) => {
+    gate(kinds.includes(k) ? kinds.indexOf(k) : kinds.length - 1, a[0]);
+    return t[k](...a);
+  }) });
+  for (let r = 0; r < runs.length; r++) {
+    let e;
+    while ((e = Atomics.load(ctl, EPOCH)) <= r) Atomics.wait(ctl, EPOCH, e, 1000);
+    const run = runs[r];
+    const me = run.watchers.find((w) => w.index === index);
+    let result = 4;
+    if (me) {
+      const listProcesses = () => {
+        gate(0);
+        const list = run.base.slice();
+        for (const w of run.watchers) {
+          if (Atomics.load(ctl, w.index * 8 + 5) && !Atomics.load(ctl, w.index * 8 + 6)) {
+            list.push({ pid: w.pid, ppid: 1, cpuMs: 0, command: 'node /x/lane-watcher.js' });
+          }
+        }
+        return list;
+      };
+      try {
+        result = claimShell({ claimsDir: run.claimsDir, shellPid: 201, watcherPid: me.pid, processes: me.snapshot,
+          listProcesses, now: new Date(me.now), fsImpl }) ? 1 : 0;
+      } catch (err) {
+        result = err === crash ? 3 : 2;
+      }
+      if (Atomics.load(ctl, b + 6)) result = 3;
+    }
+    Atomics.store(ctl, b + 3, result);
+    Atomics.store(ctl, b + 2, 1);
+    Atomics.notify(ctl, b + 1);
+  }
+}
+
+// runs: [{ claimsDir, base, watchers: [{ index, pid, now, snapshot }], drive(api) }]. Returns, per
+// run, the results by watcher pid (1 true, 0 false, 2 threw, 3 crashed) and the calls in order.
+async function raceRuns(runs) {
+  const count = Math.max(...runs.map((r) => Math.max(...r.watchers.map((w) => w.index)) + 1));
+  const ctl = new Int32Array(new SharedArrayBuffer(4 * (count * CELLS + 1)));
+  const EPOCH = count * CELLS;
+  const data = runs.map(({ claimsDir, base, watchers }) => ({ claimsDir, base, watchers }));
+  const workers = [];
+  for (let i = 0; i < count; i++) {
+    workers.push(new Worker('(' + raceWorker.toString() + ')()', { eval: true,
+      workerData: { watcher: require.resolve('../../../plugin/bin/lib/lane/watcher'), index: i, count, runs: data, kinds: RACE_KINDS, shared: ctl.buffer } }));
+  }
+  const errors = workers.map((w) => new Promise((_, reject) => w.on('error', reject)));
+  errors.forEach((p) => p.catch(() => {}));
+  const at = (i, c) => Atomics.load(ctl, i * CELLS + c);
+  const settle = (i) => {
+    const end = Date.now() + 30000;
+    for (;;) {
+      const arrived = at(i, 1);
+      if (at(i, 2) || arrived === at(i, 0) + 1) return;
+      if (Date.now() > end) throw new Error('watcher ' + i + ' never stopped');
+      Atomics.wait(ctl, i * CELLS + 1, arrived, 20);
+    }
+  };
+  const out = [];
+  try {
+    for (let r = 0; r < runs.length; r++) {
+      for (let i = 0; i < count; i++) for (let c = 0; c < CELLS; c++) Atomics.store(ctl, i * CELLS + c, 0);
+      Atomics.store(ctl, EPOCH, r + 1);
+      Atomics.notify(ctl, EPOCH);
+      for (let i = 0; i < count; i++) settle(i);
+      const calls = [];
+      const ran = {};
+      const pending = (i) => ({ kind: RACE_KINDS[at(i, 4) >> 3], target: RACE_TARGETS[at(i, 4) & 7] });
+      const api = {
+        done: (i) => at(i, 2) === 1,
+        pending,
+        ran: (i, kind, target) => ran[i + ' ' + kind + ' ' + target] || 0,
+        step(i) {
+          if (api.done(i)) return;
+          const p = pending(i);
+          ran[i + ' ' + p.kind + ' ' + p.target] = api.ran(i, p.kind, p.target) + 1;
+          ran[i + ' * ' + p.target] = api.ran(i, '*', p.target) + 1;
+          calls.push(i + ':' + p.kind + ' ' + p.target);
+          Atomics.add(ctl, i * CELLS, 1);
+          Atomics.notify(ctl, i * CELLS);
+          settle(i);
+        },
+        until(i, pred) { while (!api.done(i) && !pred()) api.step(i); },
+        finish(i) { while (!api.done(i)) api.step(i); },
+        crash(i) {
+          if (api.done(i)) return;
+          calls.push(i + ':crash');
+          Atomics.store(ctl, i * CELLS + 6, 1);
+          Atomics.notify(ctl, i * CELLS);
+          settle(i);
+        },
+      };
+      runs[r].drive(api);
+      for (let i = 0; i < count; i++) api.finish(i);
+      const results = {};
+      for (const w of runs[r].watchers) results[w.pid] = at(w.index, 3);
+      out.push({ results, calls });
+    }
+  } finally {
+    await Promise.all(workers.map((w) => w.terminate()));
+  }
+  return out;
+}
+
+const RACE_NOW = NOW.getTime();
+const HEX = '0123456789abcdef';
+const raceLock = (ageMs) => JSON.stringify({ v: 1, watcherPid: 998, nonce: HEX, claimedAt: new Date(RACE_NOW - ageMs).toISOString() });
+
+// One race world: the claim ('gone': its writer 999 is absent; 'reused': 999 runs vim; 'live': 304
+// is a lane-watcher; 'garbled'; 'missing'), the takeover lock ('none', 'fresh', 'old', 'oldGarbled':
+// an empty lock whose mtime is old), and the watchers (301, 302, 303 at indexes 0-2; each one's
+// snapshot lists only the watchers before it).
+function raceWorld({ claim, lock = 'none', watchers = 2, nows = [] }) {
+  const claimsDir = path.join(scratchDir('lane-race-'), 'claims');
+  fs.mkdirSync(claimsDir, { recursive: true });
+  const base = [proc(100, 1, 'claude'), proc(201, 100, 'zsh -c eval echo hi')];
+  if (claim === 'reused') base.push(proc(999, 1, 'vim notes.md'));
+  if (claim === 'live') base.push(proc(304, 1, 'node /x/lane-watcher.js'));
+  const file = claimPath(claimsDir, 201);
+  const lockFile = file + '.takeover';
+  const writer = { gone: 999, reused: 999, live: 304 }[claim];
+  if (writer) fs.writeFileSync(file, JSON.stringify({ v: 1, watcherPid: writer, shellPid: 201, claimedAt: 'x' }));
+  if (claim === 'garbled') fs.writeFileSync(file, '{not json');
+  if (lock === 'fresh') fs.writeFileSync(lockFile, raceLock(1000));
+  if (lock === 'old') fs.writeFileSync(lockFile, raceLock(20000));
+  if (lock === 'oldGarbled') {
+    fs.writeFileSync(lockFile, '');
+    fs.utimesSync(lockFile, new Date(RACE_NOW - 20000), new Date(RACE_NOW - 20000));
+  }
+  const ws = [];
+  for (let i = 0; i < watchers; i++) {
+    ws.push({ index: i, pid: 301 + i, now: nows[i] === undefined ? RACE_NOW : nows[i],
+      snapshot: base.concat(ws.map((w) => proc(w.pid, 1, 'node /x/lane-watcher.js'))) });
+  }
+  const initial = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  const initialLock = fs.existsSync(lockFile) ? fs.readFileSync(lockFile, 'utf8') : null;
+  return { claimsDir, base, watchers: ws, claim, lock, file, lockFile, initial, initialLock };
+}
+
+// What every interleaving must leave: at most one true; no throw; a true watcher's claim in place;
+// a live or unreadable claim untouched and never taken; with no crash, an untouched claim when no
+// one won, exactly one winner when the claim could be taken (stale or missing, lock not fresh),
+// and no file left beyond the claim and an untouched seeded lock.
+function assertRace(world, { results, calls }) {
+  const why = JSON.stringify({ claim: world.claim, lock: world.lock, results, calls });
+  const pids = Object.keys(results).map(Number);
+  const winners = pids.filter((p) => results[p] === 1);
+  const crashed = pids.some((p) => results[p] === 3);
+  assert.ok(pids.every((p) => results[p] !== 2), 'a watcher threw: ' + why);
+  assert.ok(winners.length <= 1, 'two owners: ' + why);
+  const final = fs.existsSync(world.file) ? fs.readFileSync(world.file, 'utf8') : null;
+  if (winners.length) assert.strictEqual(JSON.parse(final).watcherPid, winners[0], 'the winner lost its claim: ' + why);
+  if (world.claim === 'live' || world.claim === 'garbled') {
+    assert.strictEqual(winners.length, 0, why);
+    assert.strictEqual(final, world.initial, 'a held claim was touched: ' + why);
+  }
+  if (crashed) return;
+  if (!winners.length) assert.strictEqual(final, world.initial, 'a claim vanished with no owner: ' + why);
+  const takeable = ['gone', 'reused', 'missing'].includes(world.claim) && (world.lock !== 'fresh' || world.claim === 'missing');
+  if (takeable) assert.strictEqual(winners.length, 1, 'no owner: ' + why);
+  for (const name of fs.readdirSync(world.claimsDir)) {
+    if (name === 'shell-201.claim') continue;
+    assert.strictEqual(name, 'shell-201.claim.takeover', 'left behind: ' + name + ' ' + why);
+    assert.strictEqual(fs.readFileSync(world.lockFile, 'utf8'), world.initialLock, 'a lock left behind: ' + why);
+  }
+}
+
+async function race(worldOpts, drive) {
+  const world = raceWorld(worldOpts);
+  const [outcome] = await raceRuns([{ ...world, drive }]);
+  assertRace(world, outcome);
+  return outcome;
+}
+
+const POSIX_ONLY = { skip: process.platform === 'win32' && 'the lane never starts on Windows' };
+// calls on the lock so far (the create attempt, then its read)
+const lockCalls = (api, i) => api.ran(i, '*', 'lock');
+const aboutToReread = (api, i) => () => {
+  const p = api.pending(i);
+  return p.kind === 'readFileSync' && p.target === 'claim' && api.ran(i, 'readFileSync', 'claim') >= 1;
+};
+
+test('race: two breakers of one old lock - the reviewer\'s interleaving leaves one owner', POSIX_ONLY, async () => {
+  // X and Y both judge the old lock old; X breaks it and takes the lock; Y then acts on the lock
+  // path (which now holds X's lock); each re-reads the claim in turn.
+  await race({ claim: 'gone', lock: 'old' }, (api) => {
+    api.until(0, () => lockCalls(api, 0) >= 2);
+    api.until(1, () => lockCalls(api, 1) >= 2);
+    api.until(0, aboutToReread(api, 0));
+    api.until(1, aboutToReread(api, 1));
+    api.step(0);
+    api.step(1);
+  });
+});
+
+test('race: a holder whose now lags keeps its lock against a breaker, and finishes', POSIX_ONLY, async () => {
+  // X's caller computed now 20 s ago (acquireShell reuses it across shells and listings). X takes the
+  // lock and judges the claim under it; Y then runs whole; then X finishes.
+  const { results } = await race({ claim: 'gone', nows: [RACE_NOW - 20000, RACE_NOW] }, (api) => {
+    api.until(0, () => api.pending(0).kind === 'unlinkSync' && api.pending(0).target === 'claim');
+    api.finish(1);
+  });
+  assert.deepStrictEqual(results, { 301: 1, 302: 0 });
+});
+
+test('race: three watchers on a stale claim, listings taken at different times, an old lock', POSIX_ONLY, async () => {
+  // 303 starts late (absent from the others' listings); 301 and 302 both judge the old lock old and
+  // break it in turn; 303 runs whole while both are past the break; then each re-reads the claim.
+  await race({ claim: 'gone', lock: 'old', watchers: 3 }, (api) => {
+    api.until(0, () => lockCalls(api, 0) >= 2);
+    api.until(1, () => lockCalls(api, 1) >= 2);
+    api.until(0, aboutToReread(api, 0));
+    api.until(1, aboutToReread(api, 1));
+    api.finish(2);
+    api.step(0);
+    api.step(1);
+  });
+});
+
+test('race: a claim replaced between the read and the takeover lock is not taken', POSIX_ONLY, async () => {
+  // X judges the stale claim and stops before the lock; Y takes the shell over whole; X's re-read
+  // under the lock finds Y's claim, not the bytes it judged.
+  const { results } = await race({ claim: 'gone' }, (api) => {
+    api.until(0, () => api.ran(0, 'list', 'other') >= 1);
+    api.finish(1);
+  });
+  assert.deepStrictEqual(results, { 301: 0, 302: 1 });
+});
+
+// A seeded pseudo-random walk: deterministic per seed.
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let x = Math.imul(s ^ (s >>> 15), 1 | s);
+    x ^= x + Math.imul(x ^ (x >>> 7), 61 | x);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('race: seeded interleavings of two and three watchers over every claim and lock state', POSIX_ONLY, async () => {
+  const worlds = [];
+  const runs = [];
+  let seed = 1;
+  for (const claim of ['gone', 'reused', 'live', 'garbled', 'missing']) {
+    for (const lock of ['none', 'fresh', 'old', 'oldGarbled']) {
+      for (const watchers of [2, 3]) {
+        for (let k = 0; k < 12; k++) {
+          const next = rng(seed++);
+          const crashOne = k % 4 === 3;
+          const world = raceWorld({ claim, lock, watchers });
+          worlds.push(world);
+          runs.push({ ...world, drive(api) {
+            const crashAt = crashOne ? 1 + Math.floor(next() * 12) : -1;
+            let steps = 0;
+            for (;;) {
+              const live = world.watchers.map((w) => w.index).filter((i) => !api.done(i));
+              if (!live.length) return;
+              const i = live[Math.floor(next() * live.length)];
+              if (steps++ === crashAt) { api.crash(i); continue; }
+              const n = 1 + Math.floor(next() * 3);
+              for (let j = 0; j < n; j++) api.step(i);
+            }
+          } });
+        }
+      }
+    }
+  }
+  const outcomes = await raceRuns(runs);
+  outcomes.forEach((o, n) => assertRace(worlds[n], o));
+});
+
+test('claimShell without listProcesses reads the real process list, never the caller\'s snapshot', POSIX_ONLY, () => {
+  const { claimsDir, processes } = world();
+  // a real process whose command line holds lane-watcher.js, absent from the caller's snapshot
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'lane-watcher.js'],
+    { stdio: 'ignore', windowsHide: true });
+  try {
+    const body = JSON.stringify({ v: 1, watcherPid: child.pid, shellPid: 201, claimedAt: 'x' });
+    seed(claimsDir, 201, body);
+    assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
+    assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW }), 202);
+    assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), body);
+  } finally {
+    child.kill();
+  }
 });
