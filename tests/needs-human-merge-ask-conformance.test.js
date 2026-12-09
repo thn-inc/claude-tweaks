@@ -1,6 +1,7 @@
 'use strict';
 // #6911: the needs-human merge question is one AskUserQuestion on a human's turn (the #4666 finding:
 // the ask had been left to prose). Reads live prose: these files are the declared contract ([IL-80] carve-out).
+// The plugin/skills walks are absence sweeps (a banned phrase, a second copy): only a reintroduction turns them red.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -51,6 +52,12 @@ const ASK_FACTS = {
   'multispec-leave-open-description': /the `Leave PR open` description reading `"End the run pending-review; PR #\{pr\} stays open for a human merge"`/,
   'multispec-human-approved': /with `tag: human-approved` in place of `fast-lane`/,
   'multispec-leave-open': /`Leave PR open` continues teardown as today/,
+  'dry-run-never-asks': /A `--dry-run` wrap-up or a run whose verify exited 3 \(`BLOCKED`\) never asks/,
+  'other-result-leaves-open': /Any other result — the question dismissed or denied, a tool error, or a free-text reply — is `Leave PR open`/,
+  'only-merge-merges': /only a `Merge` answer merges/,
+  'log-failure': /a second failure never blocks or changes the answer's action/,
+  'multispec-any-spec': /\(c\) the needs-human line in the parent's `decisions\.md` or in any one spec's \(an unreadable file counts as carrying none\)/,
+  'contract-row': /the post-report stop `_shared\/auto-mode-contract\.md`'s "What `auto` does NOT silence" table lists/,
 };
 
 test('AC1.1: the ask file states every fact of the needs-human merge question', () => {
@@ -156,4 +163,71 @@ test('the multi-spec Leave PR open description is stated exactly once', () => {
   const doubled = ASK + ' "End the run pending-review; PR #{pr} stays open for a human merge"';
   assert.notStrictEqual(doubled, ASK);
   assert.throws(() => assert.strictEqual(count(doubled), 1), assert.AssertionError);
+});
+
+const sliceBetween = (text, from, to) => {
+  const start = text.indexOf(from);
+  assert.notStrictEqual(start, -1, `missing ${from}`);
+  const end = text.indexOf(to, start + from.length);
+  return text.slice(start, end === -1 ? text.length : end);
+};
+const SCOPED_CITES = {
+  'wrap-up summary-template.md report header': [['plugin', 'skills', 'wrap-up', 'summary-template.md'], /`needs-human-merge-ask\.md` runs after this report renders/],
+  'review-console.md carve-out': [['plugin', 'skills', 'wrap-up', 'review-console.md'], /the merge decision this leaves owed is asked by `needs-human-merge-ask\.md`/],
+  'merge-mode.md confirmation': [['plugin', 'skills', 'wrap-up', 'merge-mode.md'], /A `Merge` answer to `needs-human-merge-ask\.md`'s question is the same confirmation/],
+  'flow summary-template.md merge rows': [['plugin', 'skills', 'flow', 'summary-template.md'], /the merge decision itself is asked by `wrap-up\/needs-human-merge-ask\.md`/],
+  'multispec-review-console.md Shared teardown step 2': [['plugin', 'skills', 'flow', 'multispec-review-console.md'], /An owed needs-human merge is asked here per `wrap-up\/needs-human-merge-ask\.md`/,
+    (t) => sliceBetween(t, '2. **Finish the shared branch.**', ' 3. Release each issue claim')],
+  'auto-mode-contract.md does-not-silence row': [['plugin', 'skills', '_shared', 'auto-mode-contract.md'], /\| The needs-human merge ask \(`wrap-up\/needs-human-merge-ask\.md`, #6911\) \|/,
+    (t) => sliceBetween(t, '## What `auto` does NOT silence', '## Forbidden under auto')],
+  'autonomy-ceiling.md zero-click sentence': [['plugin', 'skills', '_shared', 'autonomy-ceiling.md'], /a human present at the end is asked the owed merge once, after the report \(`wrap-up\/needs-human-merge-ask\.md`\)/],
+};
+
+test('AC2.1: each citing site carries the merge-rule citation in its own step or section', () => {
+  for (const [name, [p, re, within]] of Object.entries(SCOPED_CITES)) {
+    const text = flat(read(...p));
+    const scope = within ? within(text) : text;
+    assert.match(scope, re, name);
+    const mutated = scope.replace(re, 'x');
+    assert.notStrictEqual(mutated, scope, name);
+    assert.doesNotMatch(mutated, re, name);
+  }
+  const ms = flat(read('plugin', 'skills', 'flow', 'multispec-review-console.md'));
+  const [, re, within] = SCOPED_CITES['multispec-review-console.md Shared teardown step 2'];
+  const sentence = ms.match(re)[0];
+  const moved = ms.replace(sentence, '') + ' ' + sentence;
+  assert.notStrictEqual(moved, ms);
+  assert.match(moved, re);
+  assert.doesNotMatch(within(moved), re);
+});
+
+test('AC1.2, AC3.1: no merge-decision line asks for the decision as prose or a Next Actions line', () => {
+  const BAD = [
+    /merge[^\n]{0,80}(in plain text|as prose|as a Next Actions line)|(in plain text|as prose|as a Next Actions line)[^\n]{0,80}merge/i,
+    /ask (the user|them)[^\n]{0,40}whether to merge/i,
+  ];
+  const isBad = (l) => BAD.some((re) => re.test(l));
+  const ASK_FILE = path.join(ROOT, 'plugin', 'skills', 'wrap-up', 'needs-human-merge-ask.md');
+  for (const f of walkMd(path.join(ROOT, 'plugin', 'skills'))) {
+    if (f === ASK_FILE) continue;
+    const bad = readText(f).split('\n').filter(isBad);
+    assert.deepStrictEqual(bad, [], path.relative(ROOT, f));
+  }
+  for (const line of [
+    'Report the merge decision to the user in plain text.',
+    'Ask the merge question as prose in the run tab.',
+    'Write the merge question as a Next Actions line.',
+    'Ask the user whether to merge the PR.',
+  ]) assert.ok(isBad(line), line);
+  assert.ok(!isBad('Report the run status in plain text.'));
+});
+
+test('the multi-spec Leave PR open description is stated once across plugin/skills', () => {
+  const DESC = /"End the run pending-review; PR #\{pr\} stays open for a human merge"/g;
+  const count = (t) => (t.match(DESC) || []).length;
+  const texts = walkMd(path.join(ROOT, 'plugin', 'skills')).map((f) => flat(readText(f)));
+  const total = (ts) => ts.reduce((n, t) => n + count(t), 0);
+  assert.strictEqual(total(texts), 1);
+  const extra = [...texts, 'the description "End the run pending-review; PR #{pr} stays open for a human merge" again'];
+  assert.strictEqual(total(extra), 2);
 });
