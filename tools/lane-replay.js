@@ -232,6 +232,12 @@ function readDay(home, day, deps = {}) {
     if (err && err.code === 'ENOENT') return { lines: [] };
     return { error: err };
   }
+  const dayFile = path.join(logDir(home), day + '.jsonl');
+  try {
+    (deps.readFile || fs.readFileSync)(dayFile, 'utf8');
+  } catch (err) {
+    if (!(err && err.code === 'ENOENT')) return { error: err, path: dayFile };
+  }
   const lines = readLines(home, { from: day, to: day }).filter((l) => {
     const t = l && typeof l.askedAt === 'string' ? Date.parse(l.askedAt) : NaN;
     return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === day;
@@ -629,6 +635,7 @@ function shapeProblem(r) {
   if (!r.runs.every((x) => x && typeof x === 'object' && Number.isFinite(x.arrivalMs) && Number.isFinite(x.endMs) && x.endMs >= x.arrivalMs)) return 'a run has no usable arrival and end';
   if (!Array.isArray(r.shortCommandMs) || r.shortCommandMs.length === 0 || !r.shortCommandMs.every((n) => typeof n === 'number')) return 'no short command timings';
   if (typeof r.leftOut !== 'number') return 'no leftOut count';
+  if (!r.runs.every((x) => (x.slotWaitMs === null || Number.isFinite(x.slotWaitMs)) && typeof x.startedWithoutRoom === 'boolean')) return 'a run has no usable slot wait or started-without-room flag';
   return null;
 }
 
@@ -670,6 +677,15 @@ function runCompare(day, home, d) {
 }
 
 async function run(argv, deps) {
+  try {
+    return await runInner(argv, deps);
+  } catch (err) {
+    withDefaults(deps).stderr('lane-replay: ' + (err && err.message ? err.message : String(err)) + '\n');
+    return 1;
+  }
+}
+
+async function runInner(argv, deps) {
   const d = withDefaults(deps);
   const args = parseArgs(argv);
   if (args.help) {
@@ -684,7 +700,7 @@ async function run(argv, deps) {
   if (!args.pass) return runCompare(args.day, home, d);
   const day = readDay(home, args.day, d);
   if (day.error) {
-    d.stderr('lane-replay: cannot read ' + logDir(home) + ': ' + (day.error.message || day.error) + '\n');
+    d.stderr('lane-replay: cannot read ' + (day.path || logDir(home)) + ': ' + (day.error.message || day.error) + '\n');
     return 1;
   }
   const runs = day.lines.filter(standInEligible);

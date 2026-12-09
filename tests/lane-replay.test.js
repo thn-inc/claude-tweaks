@@ -125,6 +125,20 @@ test('an unreadable log folder exits 1', { ...chmodDenialSkip('root reads a mode
   }
 });
 
+test('an unreadable day file exits 1', { ...chmodDenialSkip('root reads a mode 000 file') }, async () => {
+  const home = scratchDir('ct-lr-');
+  makeLog(home, '2026-12-01', [runLine()]);
+  const f = path.join(logDir(home), '2026-12-01.jsonl');
+  fs.chmodSync(f, 0);
+  try {
+    const r = await exec(['--day', '2026-12-01', '--pass', 'today'], home);
+    assert.equal(r.code, 1);
+    assert.ok(r.stderr.startsWith('lane-replay: cannot read ' + f + ': '), r.stderr);
+  } finally {
+    fs.chmodSync(f, 0o644);
+  }
+});
+
 test('AC15.1: plugin-structure lists the script', () => {
   const text = readText(path.join(__dirname, '..', 'docs', 'plugin-structure.md'));
   const hits = text.split('\n').filter((l) => l.startsWith('node tools/lane-replay.js --day <YYYY-MM-DD>'));
@@ -336,16 +350,19 @@ test('AC5.9 AC5.13 AC5.16: two matched full-lane stand-ins at width 1 run one af
   const listedBefore = listing(machineBase);
   const scratch = scratchDir('ct-lr-si-');
   const dir = slotLane(path.join(scratch, 'slots'), 'full').dir;
-  const spec = { weight: 1, cpuMs: 2000, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
+  const spec = { weight: 1, cpuMs: 1200, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
   const files = [0, 1].map((i) => { const f = path.join(scratch, i + '.json'); fs.writeFileSync(f, JSON.stringify(spec)); return f; });
   const env = { PATH: process.env.PATH, CT_TEST_SUITE_SLOT_DIR: path.join(scratch, 'slots') };
   const first = runController(files[0], env);
-  await new Promise((r) => setTimeout(r, 1000));
+  await new Promise((r) => setTimeout(r, 500));
+  const spawnedSecond = Date.now();
   const second = runController(files[1], env);
   const [a, b] = await Promise.all([first, second]);
   assert.equal(a.code, 0);
   assert.equal(b.code, 0);
-  assert.ok(a.lines[1].ended - a.lines[0].started > 1000, 'the first was still running when the second arrived');
+  assert.ok(a.lines[1].ended - a.lines[0].started > 500, 'the first was still running when the second arrived');
+  assert.ok(b.lines[0].slotWaitMs > 0, 'the second controller queued behind the first: slotWaitMs ' + b.lines[0].slotWaitMs);
+  assert.ok(b.lines[0].started - spawnedSecond > 100, 'the second controller started well after it was spawned');
   const usedPids = [a.pid, b.pid];
   const isDir = (n) => { try { return fs.statSync(path.join(machineBase, n)).isDirectory(); } catch { return false; } };
   const listedNew = (listing(machineBase) || []).filter((n) => !(listedBefore || []).includes(n)).filter(isDir);
@@ -1090,6 +1107,27 @@ test('AC11.1 AC11.2 AC11.3: compare prints the storyboard table', async () => {
   assert.deepEqual(lines.slice(1, 6).map((l) => l.slice(0, 58).trimEnd()), ['median time from first asking to verdict', 'p90 time from first asking to verdict', 'short command (git status), median', 'started without room', "waited for today's suite slot"]);
   const cells = lines.slice(1, 6).map((l) => l.slice(58).trim().split(/ {2,}/));
   assert.deepEqual(cells, [['20.0 s', '18.0 s'], ['30.0 s', '31.0 s'], ['20 ms', '19 ms'], ['—', '1'], ['1 runs, median 4.0 s —']]);
+});
+
+test('a result with a non-numeric slotWaitMs or a non-boolean startedWithoutRoom exits 1', async () => {
+  for (const [key, val] of [['slotWaitMs', 'soon'], ['startedWithoutRoom', 'yes']]) {
+    const home = scratchDir('ct-lr-cmp-');
+    const today = cmpResult('today', [10000, 20000], [10, 20]);
+    today.runs[1][key] = val;
+    putResult(home, 'today', today);
+    putResult(home, 'holding', cmpResult('holding', [10000, 20000], [10, 20]));
+    const r = await exec(['--day', CD, '--compare'], home);
+    assert.equal(r.code, 1, key);
+    assert.ok(r.stderr.startsWith('lane-replay: cannot read '), r.stderr);
+  }
+});
+
+test('an unexpected throw inside run prints one line and exits 1', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0)]);
+  w.deps.mkdtemp = () => { throw new Error('mkdtemp exploded'); };
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 1);
+  assert.equal(w.stderr, 'lane-replay: mkdtemp exploded\n');
 });
 
 test('AC12.1 AC12.2: the gate line for each of the four outcomes', () => {
