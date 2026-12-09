@@ -153,6 +153,7 @@ const { ensureEntriesDir, entriesDir, lockPath } = require('../../../plugin/bin/
 const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
 const { waitBoundMs } = require('../../../plugin/bin/lib/lane/wait-bound');
 const { readState } = require('../../../plugin/bin/lib/lane/state');
+const { chmodDenialSkip } = require('../../helpers/root');
 
 const QUEUE_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/queue.js');
 const ENTRIES_JS = path.resolve(__dirname, '../../../plugin/bin/lib/lane/entries.js');
@@ -330,6 +331,22 @@ test('AC17.2: waitForRoom returns unavailable at once on an fs that throws EACCE
   assert.equal(f.sleeps, 0);
 });
 
+test('AC17.3: a lane home that cannot be written returns unavailable at once, never waiting on the lock', chmodDenialSkip('root bypasses mode bits'), () => {
+  const f = lane();
+  fs.chmodSync(f.home, 0o555);
+  try {
+    const r = Q.waitForRoom({ entry: laneEntry({ waitBoundMs: 3000 }), deps: f.deps });
+    assert.equal(r.startedWithoutRoom, false);
+    assert.equal(r.waitedMs, 0);
+    assert.equal(r.entryId, null);
+    assert.match(r.unavailable, /^EACCES: /);
+    assert.equal(f.sleeps, 0);
+    assert.deepEqual(entryFiles(f), []);
+  } finally {
+    fs.chmodSync(f.home, 0o755);
+  }
+});
+
 test('a busy lane lock skips the poll and keeps waiting', () => {
   const f = lane({ env: { CLAUDE_TWEAKS_LOCK_WAIT_MS: '0' } });
   const release = holdLock(f.home);
@@ -416,5 +433,17 @@ test('AC8.1 AC8.2 AC8.3: findHoldingEntry returns the running entry whose shell 
   const g = lane();
   g.deps.listProcesses = () => [{ pid: 500, ppid: 400 }, { pid: 400, ppid: 1 }];
   put(g, { state: 'running', shellPid: null, startedAt: new Date(T0).toISOString() });
+  assert.equal(Q.findHoldingEntry({ pid: 500, deps: g.deps }), null);
+});
+
+test('findHoldingEntry reads a lane it cannot read as not holding', () => {
+  const f = lane();
+  put(f, { state: 'running', shellPid: 400, startedAt: new Date(T0).toISOString() });
+  f.deps.listProcesses = () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; };
+  assert.equal(Q.findHoldingEntry({ pid: 500, deps: f.deps }), null);
+  const g = lane();
+  g.deps.isAlive = () => { throw new Error('boom'); };
+  put(g, { state: 'running', shellPid: 400, startedAt: new Date(T0).toISOString() });
+  g.deps.listProcesses = () => [{ pid: 500, ppid: 400 }, { pid: 400, ppid: 1 }];
   assert.equal(Q.findHoldingEntry({ pid: 500, deps: g.deps }), null);
 });

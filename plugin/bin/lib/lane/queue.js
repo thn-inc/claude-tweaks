@@ -138,6 +138,10 @@ function waitForRoom({ entry, deps }) {
     const tmp = laneTmp(d.env, d.tmpdir);
     const bound = Number.isFinite(entry.waitBoundMs) ? entry.waitBoundMs : waitBoundMs(null);
     probeLane({ home, tmp, fs: d.fs });
+    // A home that cannot be written is an unavailable lane, not a busy lock: the lane lock's fail-closed
+    // mkdir would report it as LOCK_TIMEOUT and the call would wait its whole bound.
+    d.fs.mkdirSync(home, { recursive: true });
+    d.fs.accessSync(home, fs.constants.W_OK);
     const start = d.now();
     file = writeEntry(ensureEntriesDir(tmp), entry);
     const markRunning = (now, room) => {
@@ -179,17 +183,22 @@ function waitForRoom({ entry, deps }) {
   }
 }
 
-// The running entry whose recorded shell is in the chain of pid then its ancestors (pid itself included), or null. Takes no lock.
+// The running entry whose recorded shell is in the chain of pid then its ancestors (pid itself included), or null.
+// Takes no lock. A lane it cannot read is not holding: any failure returns null.
 function findHoldingEntry({ pid, deps }) {
-  const { reapGone } = require('./state');
-  const d = laneDeps(deps);
-  const tmp = laneTmp(d.env, d.tmpdir);
-  reapGone({ now: d.now(), deps: d });
-  const running = readEntries(entriesDir(tmp), { isPidAlive: d.isAlive })
-    .filter((r) => r.alive && r.entry.state === 'running' && r.entry.shellPid != null)
-    .map((r) => r.entry);
-  const chain = new Set(ancestorsOf(pid, d.listProcesses({ env: d.env }) || []));
-  return running.find((e) => chain.has(e.shellPid)) || null;
+  try {
+    const { reapGone } = require('./state');
+    const d = laneDeps(deps);
+    const tmp = laneTmp(d.env, d.tmpdir);
+    reapGone({ now: d.now(), deps: d });
+    const running = readEntries(entriesDir(tmp), { isPidAlive: d.isAlive })
+      .filter((r) => r.alive && r.entry.state === 'running' && r.entry.shellPid != null)
+      .map((r) => r.entry);
+    const chain = new Set(ancestorsOf(pid, d.listProcesses({ env: d.env }) || []));
+    return running.find((e) => chain.has(e.shellPid)) || null;
+  } catch {
+    return null;
+  }
 }
 
 module.exports = {
