@@ -15,9 +15,10 @@
 //
 // Output, one JSON line each on stdout: {"started":<epoch ms>,"startedWithoutRoom":<bool>,"slotWaitMs":<ms|null>}
 // when the workers start, {"ended":<epoch ms>} when they all end, or {"unavailable":"<reason>"} when the
-// replay's lane cannot be used. Exit codes: 0 done, 1 unavailable lane or a worker that could not start,
-// 2 usage, 130 / 143 signalled (SIGINT / SIGTERM). A wait for a place is synchronous, so a signal is acted
-// on once it ends.
+// replay's lane cannot be used, or {"failed":"<message>"} instead of the ended line when a worker could
+// not start or did not exit 0 (no ended line follows). Exit codes: 0 done, 1 unavailable lane, failed worker
+// or an unreadable or unparseable spec, 2 usage, 130 / 143 signalled (SIGINT / SIGTERM). A wait for a place
+// is synchronous, so a signal is acted on once it ends. Started only by tools/lane-replay.js; never run it by hand.
 const fs = require('fs');
 const path = require('path');
 const { spawn: realSpawn } = require('child_process');
@@ -106,23 +107,26 @@ async function standIn(spec, deps = {}) {
     startedWithoutRoom = room.startedWithoutRoom;
     place = () => takeForRemoval(path.join(entriesDir(q.tmp), room.entryId + '.json'));
   }
-  if (signalled !== null) return signalled;
-
   say({ started: now(), startedWithoutRoom, slotWaitMs });
   const share = String(spec.cpuMs / spec.weight);
   const exits = [];
+  let failure = null;
   for (let i = 0; i < spec.weight; i += 1) {
     exits.push(new Promise((resolve) => {
       let child;
       try {
         child = spawn(execPath, [__filename, '--worker', share], { stdio: 'ignore' });
       } catch {
+        failure = failure || 'the worker could not be started';
         resolve(1);
         return;
       }
       children.push(child);
-      child.on('error', () => resolve(1));
-      child.on('exit', (code) => resolve(code === 0 ? 0 : 1));
+      child.on('error', (err) => { failure = failure || String(err && err.message ? err.message : err); resolve(1); });
+      child.on('exit', (code) => {
+        if (code !== 0) failure = failure || 'a worker exited with code ' + code;
+        resolve(code === 0 ? 0 : 1);
+      });
     }));
   }
   const codes = await Promise.race([
@@ -131,11 +135,15 @@ async function standIn(spec, deps = {}) {
   ]);
   leave();
   if (typeof codes === 'number') return codes;
+  if (failure !== null) {
+    say({ failed: failure });
+    return 1;
+  }
   say({ ended: now() });
-  return codes.every((c) => c === 0) ? 0 : 1;
+  return 0;
 }
 
-function main(argv) {
+function run(argv) {
   const [flag, value] = argv;
   if (flag === '--worker' && Number.isFinite(Number(value)) && argv.length === 2) {
     burn(Number(value));
@@ -147,7 +155,7 @@ function main(argv) {
       spec = JSON.parse(fs.readFileSync(value, 'utf8'));
     } catch (err) {
       process.stderr.write('lane-replay-stand-in: cannot read the spec: ' + err.message + '\n');
-      return Promise.resolve(2);
+      return Promise.resolve(1);
     }
     return standIn(spec);
   }
@@ -156,7 +164,7 @@ function main(argv) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+  Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });
 }
 
-module.exports = { burn, standIn };
+module.exports = { burn, standIn, run };

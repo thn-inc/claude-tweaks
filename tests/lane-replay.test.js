@@ -260,7 +260,12 @@ const { entriesDir } = require('../plugin/bin/lib/lane/paths');
 
 const STAND_IN = path.join(__dirname, '..', 'tools', 'lane-replay-stand-in.js');
 const listing = (dir) => { try { return fs.readdirSync(dir).sort(); } catch { return null; } };
-const machineSlotsBefore = listing(defaultSlotBase(process.env, os.tmpdir()));
+const usedPids = [];
+function filesUnder(dir) {
+  let names;
+  try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return names.flatMap((e) => (e.isDirectory() ? filesUnder(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+}
 
 function fakeSpawn(calls = []) {
   return (cmd, args) => {
@@ -323,14 +328,14 @@ function runController(specFile, env) {
     const child = spawnChild(process.execPath, [STAND_IN, '--controller', specFile], { env, timeout: 60000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
     let out = '';
     child.stdout.on('data', (b) => { out += b; });
-    child.on('close', (code) => resolve({ code, lines: out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) }));
+    child.on('close', (code) => resolve({ pid: child.pid, code, lines: out.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) }));
   });
 }
 
 test('AC5.9 AC5.13: two matched full-lane stand-ins at width 1 run one after the other', async () => {
   const scratch = scratchDir('ct-lr-si-');
   const dir = slotLane(path.join(scratch, 'slots'), 'full').dir;
-  const spec = { weight: 1, cpuMs: 300, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
+  const spec = { weight: 1, cpuMs: 2000, slot: { dir, slots: 1, maxWaitMs: null }, queue: null };
   const files = [0, 1].map((i) => { const f = path.join(scratch, i + '.json'); fs.writeFileSync(f, JSON.stringify(spec)); return f; });
   const env = { PATH: process.env.PATH, CT_TEST_SUITE_SLOT_DIR: path.join(scratch, 'slots') };
   const first = runController(files[0], env);
@@ -339,6 +344,8 @@ test('AC5.9 AC5.13: two matched full-lane stand-ins at width 1 run one after the
   const [a, b] = await Promise.all([first, second]);
   assert.equal(a.code, 0);
   assert.equal(b.code, 0);
+  assert.ok(a.lines[1].ended - a.lines[0].started > 1000, 'the first was still running when the second arrived');
+  usedPids.push(a.pid, b.pid);
   assert.ok(b.lines[0].started >= a.lines[1].ended, 'the second started at or after the first ended');
 });
 
@@ -355,8 +362,35 @@ test('AC5.14 AC19.2: a quick-lane stand-in whose slot stays held starts 20 s aft
   assert.ok(fs.existsSync(held), 'the holder keeps its slot');
 });
 
-test('AC5.16: the machine default slot directory is untouched', () => {
-  assert.deepEqual(listing(defaultSlotBase(process.env, os.tmpdir())), machineSlotsBefore);
+test('AC5.16: no controller left a lock or ticket in the machine default slot directory', () => {
+  assert.ok(usedPids.length > 0, 'the controllers ran first');
+  for (const file of filesUnder(defaultSlotBase(process.env, os.tmpdir()))) {
+    let text = '';
+    try { text = file + '\n' + fs.readFileSync(file, 'utf8'); } catch { continue; }
+    for (const pid of usedPids) assert.ok(!new RegExp('"pid"\\s*:\\s*' + pid + '\\b|-' + pid + '\\b').test(text), file + ' names pid ' + pid);
+  }
+});
+
+test('a worker that cannot start prints failed, no ended line, and exits 1', async () => {
+  const spawn = () => { const c = new EventEmitter(); c.kill = () => {}; setImmediate(() => c.emit('error', new Error('spawn ENOENT'))); return c; };
+  const { lines, deps } = capture({ spawn });
+  const code = await standIn({ weight: 1, cpuMs: 10, slot: null, queue: null }, deps);
+  assert.equal(code, 1);
+  assert.equal(lines.length, 2);
+  assert.equal(typeof lines[0].started, 'number');
+  assert.deepEqual(lines[1], { failed: 'spawn ENOENT' });
+});
+
+test('an unreadable spec file exits 1 and a usage error exits 2', async () => {
+  const { run: runStandIn } = require('../tools/lane-replay-stand-in');
+  const realErr = process.stderr.write;
+  process.stderr.write = () => true;
+  try {
+    assert.equal(await runStandIn(['--controller', path.join(scratchDir('ct-lr-si-'), 'missing.json')]), 1);
+    assert.equal(await runStandIn(['--bogus']), 2);
+  } finally {
+    process.stderr.write = realErr;
+  }
 });
 
 test('AC6.4: an unavailable lane prints the reason and exits 1', async () => {
@@ -411,7 +445,11 @@ test('AC5.4 AC6.5: a holding stand-in waits in the replay lane and removes its e
   assert.equal(seen[0].kind, 'self');
   assert.equal(seen[0].mode, 'holding');
   assert.equal(seen[0].pid, process.pid);
+  assert.equal(seen[0].v, 1);
+  assert.ok(typeof seen[0].id === 'string' && seen[0].id.length > 0);
+  assert.equal(new Date(seen[0].askedAt).toISOString(), seen[0].askedAt);
   assert.equal(seen[0].state, 'running');
+  assert.equal(new Date(seen[0].startedAt).toISOString(), seen[0].startedAt, 'admitted on the first poll, so startedAt was stamped');
   assert.deepEqual(fs.readdirSync(entriesDir(q.tmp)).filter((n) => n.endsWith('.json')), []);
   assert.equal(lines[0].startedWithoutRoom, false);
 });
