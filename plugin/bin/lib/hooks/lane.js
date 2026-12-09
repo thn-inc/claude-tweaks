@@ -216,7 +216,8 @@ function afterCall(ctx, deps = {}) {
 
 // SessionStart: one line when the lane is on but cannot be used, else null. Fires on startup, resume or
 // an absent source (never clear or compact). Checks, in order, that the repository's table file opens
-// when it exists and that the live-entries folder takes a written and deleted probe file; the first
+// when it exists and that the live-entries folder takes a written and deleted probe file (named
+// `.probe-<pid>`, which lib/lane/entries.js readEntries skips: ENTRY_NAME, line 12, needs `<id>.json`); the first
 // fault's message goes in the line. A fault in the check itself is the finding, so nothing throws.
 function sessionStartLine(ctx, deps = {}) {
   try {
@@ -240,10 +241,13 @@ function sessionStartLine(ctx, deps = {}) {
       const dir = entriesDir(state.tmp);
       require('../suite-slot').ensureOwnDir(dir, TMP_VAR);
       const probe = path.join(dir, `.probe-${process.pid}`);
-      fs.writeFileSync(probe, '', { mode: 0o600 });
-      fs.unlinkSync(probe);
+      try {
+        fs.writeFileSync(probe, '', { mode: 0o600 });
+      } finally {
+        try { fs.unlinkSync(probe); } catch (err) { if (!err || err.code !== 'ENOENT') throw err; }
+      }
     } catch (err) {
-      const message = err && typeof err.message === 'string' ? err.message : String(err);
+      const message = String(err && typeof err.message === 'string' ? err.message : err).replace(/\s+/g, ' ').trim();
       return `claude-tweaks: the machine lane is unavailable (${message}). Heavy runs start without it. Tell the user this once, in your first reply.`;
     }
     return null;

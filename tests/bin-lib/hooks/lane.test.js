@@ -353,11 +353,22 @@ test('AC9: an unreadable table file gives the line', { skip: CANNOT_CHMOD }, (t)
 test('AC9: compact and clear never give it; mode off never does', { skip: CANNOT_CHMOD }, (t) => {
   const f = fixture();
   lockTmp(t, f);
+  assert.ok(startLine(f, 'startup').startsWith(LINE_START), 'the fixture is faulty');
   assert.strictEqual(startLine(f, 'compact'), null);
   assert.strictEqual(startLine(f, 'clear'), null);
   const off = fixture({ mode: null });
   lockTmp(t, off);
+  assert.ok(startLine(f, 'startup').startsWith(LINE_START), 'the fixture is faulty');
   assert.strictEqual(startLine(off, 'startup'), null);
+});
+
+test('AC9: a multi-line fault message stays one line', () => {
+  const f = fixture();
+  const lane = { repositoryOf: () => { throw new Error('first line\n  second\tline\r\n'); } };
+  const line = startLine(f, 'startup', { lane });
+  assert.ok(line.startsWith(LINE_START) && line.endsWith(LINE_END));
+  assert.ok(!/[\r\n\t]/.test(line));
+  assert.ok(line.includes('(first line second line)'));
 });
 
 test('AC9: in that state a heavy PreToolUse starts no watcher', { skip: CANNOT_CHMOD }, (t) => {
