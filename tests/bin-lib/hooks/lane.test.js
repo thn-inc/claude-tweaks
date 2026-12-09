@@ -358,7 +358,7 @@ test('AC9: compact and clear never give it; mode off never does', { skip: CANNOT
   assert.strictEqual(startLine(f, 'clear'), null);
   const off = fixture({ mode: null });
   lockTmp(t, off);
-  assert.ok(startLine(f, 'startup').startsWith(LINE_START), 'the fixture is faulty');
+  assert.throws(() => fs.accessSync(path.join(off.tmp, 'entries'), fs.constants.W_OK), 'the off fixture is faulty without the mode');
   assert.strictEqual(startLine(off, 'startup'), null);
 });
 

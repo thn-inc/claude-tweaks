@@ -2709,13 +2709,31 @@ function run(ctx, deps = {}) {
       + `If this project requires an isolated worktree, verify manually.`,
     );
   }
-  if (!notes.length) return withRouting(ctx, out, deps);
+  if (!notes.length) return laneBefore(ctx, withRouting(ctx, out, deps), deps);
 
   const json = { ...(out.json || {}) };
   json.systemMessage = json.systemMessage ? [json.systemMessage, ...notes].join(' ') : notes.join(' ');
   // exit stays 0 on every path, deny included — the deny signal is the stdout
   // JSON's permissionDecision, never the exit code (see this file's header).
-  return withRouting(ctx, { ...out, exit: 0, json }, deps);
+  return laneBefore(ctx, withRouting(ctx, { ...out, exit: 0, json }, deps), deps);
+}
+
+// #6858: a Bash call that was not denied hands the lane the text that will actually run (the routed or rewritten
+// command when an outcome carries one, else the typed one), so its watcher can start. A denied call never reaches
+// it. lane.js is required lazily inside the try (a load or run fault costs only the lane); `deps.lane` is a test
+// seam replacing that module. Returns `out` unchanged.
+function laneBefore(ctx, out, deps) {
+  try {
+    const hso = out.json && out.json.hookSpecificOutput;
+    if (hso && hso.permissionDecision === 'deny') return out;
+    const input = ctx && ctx.input;
+    const typed = input && input.tool_name === 'Bash' && input.tool_input && input.tool_input.command;
+    if (typeof typed !== 'string') return out;
+    const lane = (deps && deps.lane) || require('./lane');
+    const updated = hso && hso.updatedInput && hso.updatedInput.command;
+    lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: typeof updated === 'string' ? updated : typed }, { spawn: ctx.spawn });
+  } catch { /* a lane fault never breaks a call */ }
+  return out;
 }
 
 // #6630: a typed, declared test command is routed to `ct-test-run -- <command>`; a shape the hook

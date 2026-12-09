@@ -603,6 +603,10 @@ function run(ctx) {
   if (ctx.input.tool_name === 'Skill') return skillInvocation.run(ctx);
   if (ctx.input.tool_name === 'AskUserQuestion') return logAskUserQuestion(ctx);
 
+  // #6858: the lane ends the call's marker and nominates a slow call before the git work, in its own try; lane.js is required lazily.
+  if (ctx.input.tool_name === 'Bash') {
+    try { require('./lane').afterCall({ input: ctx.input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir }, { spawn: ctx.spawn }); } catch { /* a lane fault never breaks a call */ }
+  }
   const command = ctx.input.tool_name === 'Bash' ? (ctx.input.tool_input && ctx.input.tool_input.command) : null;
   const hasCommand = typeof command === 'string' && !!command;
   // Computed once and shared below — the breadcrumb loop and the

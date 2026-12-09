@@ -205,7 +205,7 @@ function afterCall(ctx, deps = {}) {
     if (!repo) return undefined;
     const now = (typeof deps.now === 'function' ? deps.now : Date.now)();
     const commands = (lane.commandsOf || require('../lane/names').commandsOf)(typed, { cwd, worktreeRoot: repo.worktreeRoot });
-    (lane.nominate || require('../lane/table').nominate)(state.home, repo.key, repo.repository, commands.map((c) => c.name), { now });
+    (lane.nominate || require('../lane/table').nominate)(state.home, repo.key, repo.repository, commands.map((c) => c.name), { now, env: ctx.env });
   } catch {
     /* a lane fault never breaks a call */
   }

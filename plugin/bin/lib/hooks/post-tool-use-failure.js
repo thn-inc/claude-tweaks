@@ -39,6 +39,8 @@ function run(ctx) {
   try {
     const input = (ctx && ctx.input) || {};
     if (input.tool_name !== 'Bash') return {};
+    // #6858: the lane ends the call's marker and nominates a slow call first, in its own try; lane.js is required lazily.
+    try { require('./lane').afterCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir }, { spawn: ctx.spawn }); } catch { /* a lane fault never breaks a call */ }
     const line = routingOffLine(ctx, input);
     if (line) return { exit: 0, json: { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: line } } };
     const refusal = classifyRefusal(input.error);
