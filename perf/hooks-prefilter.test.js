@@ -79,7 +79,10 @@ const hookOpts = (input) => ({
 
 const runControl = () => execFileSync('node', ['-e', ''], { cwd: REPO });
 // What an exec-form registration spawns: node hooks.js pre-tool-use.
-const runHook = (input, cwd = REPO) => execFileSync('node', [HOOKS, 'pre-tool-use'], { ...hookOpts(input), cwd });
+const runHook = (input, cwd = REPO, extraEnv = {}) => {
+  const opts = hookOpts(input);
+  return execFileSync('node', [HOOKS, 'pre-tool-use'], { ...opts, cwd, env: { ...opts.env, ...extraEnv } });
+};
 
 const time = (fn) => {
   const start = process.hrtime.bigint();
@@ -151,4 +154,40 @@ test('AC11.2: a routed call through the launcher stays under the full path\'s ab
   assert.ok(out.includes('ct-test-run -- npm test a.test.js'), `the call was not routed: ${out}`);
   const routedCost = routed - control;
   assert.ok(routedCost < 250, `routed call cost ${routedCost.toFixed(1)}ms above bare Node exceeds the 250ms ceiling`);
+});
+
+// #6858: the machine lane on the skip path. Both fixtures sit under SANDBOX so nothing touches the developer's lane.
+const LANE_ON_HOME = path.join(SANDBOX, 'lane-on-home');
+const LANE_OFF_HOME = path.join(SANDBOX, 'lane-off-home');
+{
+  const { writeMode } = require('../plugin/bin/lib/lane/mode');
+  const { repositoryOf, tableFile } = require('../plugin/bin/lib/lane/paths');
+  writeMode(LANE_ON_HOME, 'recording', Date.now(), { machine: 'perf', previous: 'off' });
+  const repo = repositoryOf(REPO);
+  fs.mkdirSync(path.dirname(tableFile(LANE_ON_HOME, repo.key)), { recursive: true });
+  fs.writeFileSync(tableFile(LANE_ON_HOME, repo.key), JSON.stringify({ v: 1, repositoryKey: repo.key, repository: repo.repository, rows: {} }));
+  fs.mkdirSync(LANE_OFF_HOME, { recursive: true });
+}
+
+// Same interleaved control/skip/full ratio as the first test, with the lane's environment set on the skip call.
+function laneSkipCosts(env) {
+  let control = Infinity;
+  let skip = Infinity;
+  let full = Infinity;
+  for (let i = 0; i < 15; i += 1) {
+    control = Math.min(control, time(runControl));
+    skip = Math.min(skip, time(() => runHook(SKIP_PAYLOAD, REPO, env)));
+    full = Math.min(full, time(() => runHook(FULL_PAYLOAD)));
+  }
+  return { skipCost: skip - control, fullCost: full - control };
+}
+
+test('AC13: the skip path with the lane recording and a table that lacks the command stays under half the full path', () => {
+  const { skipCost, fullCost } = laneSkipCosts({ CT_LANE_HOME: LANE_ON_HOME, CT_LANE_TMP: path.join(SANDBOX, 'lane-on-tmp') });
+  assert.ok(skipCost < fullCost / 2, `lane-on skip cost ${skipCost.toFixed(1)}ms is not under half the full path cost ${fullCost.toFixed(1)}ms`);
+});
+
+test('AC14: the skip path with no mode file stays under half the full path', () => {
+  const { skipCost, fullCost } = laneSkipCosts({ CT_LANE_HOME: LANE_OFF_HOME, CT_LANE_TMP: path.join(SANDBOX, 'lane-off-tmp') });
+  assert.ok(skipCost < fullCost / 2, `lane-off skip cost ${skipCost.toFixed(1)}ms is not under half the full path cost ${fullCost.toFixed(1)}ms`);
 });

@@ -40,6 +40,33 @@ if (require.main === module) {
     if (EARLY.json) {
       try { require('fs').writeSync(1, JSON.stringify(EARLY.json)); } catch { /* never breaks a session */ }
     }
+    // #6858: the machine lane's one call for this process. Owner rule: the skip path calls the lane
+    // only because the full path (pre-tool-use.js, post-tool-use*.js) will not run in this process, so
+    // exactly one of the two makes the call. Lane modules load only once the mode is known to be on;
+    // deps are {} so startWatcher uses its own default spawn (detached, unref'd, stdio ignored: it
+    // outlives the exit below). A fault anywhere ends quietly.
+    try {
+      const event = process.argv[2];
+      if (event === 'pre-tool-use' || event === 'post-tool-use' || event === 'post-tool-use-failure') {
+        const input = JSON.parse(EARLY.raw);
+        if (input && input.tool_name === 'Bash') {
+          const os = require('os');
+          const { laneHome } = require('./lib/lane/paths');
+          const { effectiveMode } = require('./lib/lane/mode');
+          const { mode } = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
+          if (mode !== 'off') {
+            const lane = require('./lib/hooks/lane');
+            const ctx = { input, cwd: input.cwd, env: process.env, homeDir: os.homedir };
+            if (event === 'pre-tool-use') {
+              const updated = EARLY.json && EARLY.json.hookSpecificOutput && EARLY.json.hookSpecificOutput.updatedInput;
+              lane.beforeCall({ ...ctx, finalCommand: (updated && updated.command) ?? (input.tool_input && input.tool_input.command) });
+            } else {
+              lane.afterCall(ctx);
+            }
+          }
+        }
+      }
+    } catch { /* a lane fault never breaks a session */ }
     process.exit(0);
   }
 }

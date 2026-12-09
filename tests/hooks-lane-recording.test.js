@@ -5,12 +5,15 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { runHookCli, hookEnv } = require('./helpers/hook-event');
+const { runHookCli, hookEnv, HOOKS } = require('./helpers/hook-event');
+const { gitRepo, harnessWorktreeOf } = require('./helpers/git-fixtures');
+const ctxLib = require('../plugin/bin/lib/hooks/context');
 const { fixtureHomeEnv } = require('./helpers/fixture-home');
 const fs = require('fs');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const { writeMode } = require('../plugin/bin/lib/lane/mode');
 const { repositoryOf, tableFile } = require('../plugin/bin/lib/lane/paths');
+const { commandsOf } = require('../plugin/bin/lib/lane/names');
 const preToolUseHook = require('../plugin/bin/lib/hooks/pre-tool-use');
 
 const preToolUse = (cwd, env, command) => runHookCli(['pre-tool-use'], {
@@ -70,29 +73,44 @@ test('a denied call never reaches beforeCall', () => {
 });
 
 test('a lane fault never breaks the call', () => {
-  const lane = { beforeCall: () => { throw new Error('boom'); } };
-  const out = preToolUseHook.run(bashCtx('echo hi'), { lane, testRoute: { routeBash: () => null } });
-  assert.ok(!JSON.stringify(out).includes('deny'));
+  const testRoute = { routeBash: () => null };
+  const faulty = preToolUseHook.run(bashCtx('echo hi'), { lane: { beforeCall: () => { throw new Error('boom'); } }, testRoute });
+  const quiet = preToolUseHook.run(bashCtx('echo hi'), { lane: { beforeCall: () => undefined }, testRoute });
+  assert.deepStrictEqual(faulty, quiet);
 });
 
 // A recording-mode lane home, a git repository to run in, and the repository's table file path.
-function laneRepo() {
-  const cwd = fs.realpathSync(scratchDir('ct-lane-repo-'));
-  execFileSync('git', ['init', '-q', cwd]);
+// `worktree` runs in a harness worktree of a main checkout (what the refusal logging needs); `rows` seeds the table.
+function laneRepo({ worktree = false, rows = null } = {}) {
+  let main = null;
+  let cwd;
+  if (worktree) {
+    main = gitRepo();
+    cwd = fs.realpathSync(harnessWorktreeOf(main));
+  } else {
+    cwd = fs.realpathSync(scratchDir('ct-lane-repo-'));
+    execFileSync('git', ['init', '-q', cwd]);
+  }
   const laneHome = path.join(scratchDir('ct-lane-home-'), 'lane');
   writeMode(laneHome, 'recording', Date.now(), { machine: 'x', previous: 'off' });
   const env = hookEnv({ ...fixtureHomeEnv(cwd, {}), CT_LANE_HOME: laneHome, CT_LANE_TMP: path.join(scratchDir('ct-lane-tmp-'), 'lane') });
+  const tmp = env.CT_LANE_TMP;
+  if (rows) {
+    const repo = repositoryOf(cwd);
+    fs.mkdirSync(path.dirname(tableFile(laneHome, repo.key)), { recursive: true });
+    fs.writeFileSync(tableFile(laneHome, repo.key), JSON.stringify({ v: 1, repositoryKey: repo.key, repository: repo.repository, rows: rows(cwd) }));
+  }
   const rowsOf = () => {
     const file = tableFile(laneHome, repositoryOf(cwd).key);
     return fs.existsSync(file) ? Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).rows || {}) : [];
   };
-  return { cwd, env, rowsOf };
+  return { cwd, env, rowsOf, main, tmp, laneHome };
 }
 
 const REFUSAL = (wt) => `This session is isolated in the worktree ${wt}, but this command runs sed with a value computed at runtime (the variable d) where an option may stand in a plain command, so what it runs cannot be shown not to be git. Refusing to run it — a worktree-isolated session's git operations must target its own worktree. Run the plain command from ${wt}.`;
 
 test('AC7: a failed 6 s call nominates; the refusal logging is unchanged', async () => {
-  const { cwd, env, rowsOf } = laneRepo();
+  const { cwd, env, rowsOf, main } = laneRepo({ worktree: true });
   assert.deepStrictEqual(rowsOf(), []);
   const res = await runHookCli(['post-tool-use-failure'], {
     cwd, env,
@@ -100,6 +118,11 @@ test('AC7: a failed 6 s call nominates; the refusal logging is unchanged', async
   });
   assert.strictEqual(res.code, 0);
   assert.strictEqual(rowsOf().length, 1);
+  assert.ok(!res.stdout.includes('lane'), `lane text in the output: ${res.stdout}`);
+  const dirs = fs.readdirSync(path.join(main, '.claude-tweaks', 'pipelines')).filter((n) => n.endsWith('-adhoc-standalone'));
+  assert.strictEqual(dirs.length, 1);
+  const refusals = ctxLib.readEventLines(path.join(main, '.claude-tweaks', 'pipelines', dirs[0])).filter((e) => e.type === 'wd-guard-refusal');
+  assert.strictEqual(refusals.length, 1);
 });
 
 test('post-tool-use full path nominates once', async () => {
@@ -110,5 +133,139 @@ test('post-tool-use full path nominates once', async () => {
     input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'git status' }, tool_response: {}, duration_ms: 6000, cwd, session_id: 's1', tool_use_id: 'toolu_02' }),
   });
   assert.strictEqual(res.code, 0);
+  assert.strictEqual(res.stdout, '');
   assert.strictEqual(rowsOf().length, 1);
+});
+
+test('the dispatcher hands the lane its real ctx: a measuring command reaches the watcher spawn', async () => {
+  const typed = 'pnpm build';
+  const { cwd, env, tmp } = laneRepo({ rows: (dir) => ({ [commandsOf(typed, { cwd: dir, worktreeRoot: dir })[0].name]: { state: 'measuring' } }) });
+  // The dispatcher's own ctx.spawn is the seam: a fake here means no real watcher starts, so nothing needs cleaning up.
+  const spawned = [];
+  const spawnFake = (...args) => { spawned.push(args); return { pid: 99, on() {}, unref() {} }; };
+  const res = await runHookCli(['pre-tool-use'], {
+    cwd, env: { ...env, CLAUDE_PID: String(process.pid) }, deps: { spawn: spawnFake },
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: typed }, cwd, session_id: 's1', tool_use_id: 'toolu_77' }),
+  });
+  assert.strictEqual(res.code, 0);
+  assert.strictEqual(spawned.length, 1);
+  assert.strictEqual(path.basename(spawned[0][1][0]), 'lane-watcher.js');
+  assert.ok(fs.existsSync(path.join(tmp, 'calls', 'toolu_77')), 'the call marker was not written');
+  assert.strictEqual(fs.readdirSync(path.join(tmp, 'watcher-specs')).length, 1);
+});
+
+// ---- the skip path (Task 7): real child processes, since only a real entry takes it ----
+
+const skipPayload = (cwd, command, extra = {}) => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd, session_id: 's1', tool_use_id: 'toolu_s1', ...extra });
+const failurePayload = (cwd, command, extra = {}) => skipPayload(cwd, command, { hook_event_name: 'PostToolUseFailure', error: 'boom', duration_ms: 6000, is_interrupt: false, ...extra });
+const postPayload = (cwd, command, extra = {}) => skipPayload(cwd, command, { hook_event_name: 'PostToolUse', tool_response: {}, ...extra });
+
+const child = (event, input, env, preload) => spawnSync(process.execPath, [...(preload ? ['--require', preload] : []), HOOKS, event], { input, env, encoding: 'utf8', timeout: 30000 });
+
+// A counter preload: one line per beforeCall/afterCall of lib/hooks/lane.js, appended to LANE_COUNTER.
+function counterPreload() {
+  const file = path.join(scratchDir('ct-lane-preload-'), 'count.js');
+  fs.writeFileSync(file, [
+    "const Module = require('module');",
+    "const fs = require('fs');",
+    'const orig = Module.prototype.require;',
+    'Module.prototype.require = function (id) {',
+    '  const m = orig.apply(this, arguments);',
+    '  let resolved;',
+    '  try { resolved = Module._resolveFilename(id, this); } catch { return m; }',
+    '  if (resolved !== process.env.LANE_FILE) return m;',
+    "  const note = (name) => fs.appendFileSync(process.env.LANE_COUNTER, name + '\\n');",
+    "  return { ...m, beforeCall: (...a) => { note('before'); return m.beforeCall(...a); }, afterCall: (...a) => { note('after'); return m.afterCall(...a); } };",
+    '};',
+  ].join('\n'));
+  return file;
+}
+
+// A pre-tool-use call on an unrelated command fills the session's declared-words cache, so the next call that starts no test takes the skip path (#6630).
+const prime = (cwd, env) => child('pre-tool-use', skipPayload(cwd, 'ls'), env);
+
+const LANE_FILE = path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'hooks', 'lane.js');
+
+test('AC11: one lane call per hook process', () => {
+  const { cwd, env } = laneRepo();
+  const preload = counterPreload();
+  prime(cwd, env);
+  const cases = [
+    ['pre-tool-use', skipPayload(cwd, 'echo hi')],
+    ['pre-tool-use', skipPayload(cwd, 'git commit -m x')],
+    ['post-tool-use', postPayload(cwd, 'echo hi')],
+    ['post-tool-use', postPayload(cwd, 'git commit -m x')],
+  ];
+  for (const [i, [event, input]] of cases.entries()) {
+    const counter = path.join(scratchDir('ct-lane-count-'), 'lines');
+    const res = child(event, input, { ...env, LANE_FILE, LANE_COUNTER: counter }, preload);
+    assert.strictEqual(res.status, 0, `case ${i}: ${res.stderr}`);
+    const lines = fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').trim().split('\n') : [];
+    assert.strictEqual(lines.length, 1, `case ${i} (${event}): ${JSON.stringify(lines)}`);
+  }
+});
+
+test('skip path: a failed call reaches afterCall once', () => {
+  const { cwd, env, rowsOf } = laneRepo();
+  const counter = path.join(scratchDir('ct-lane-count-'), 'lines');
+  assert.deepStrictEqual(rowsOf(), []);
+  const res = child('post-tool-use-failure', failurePayload(cwd, 'pnpm build'), { ...env, LANE_FILE, LANE_COUNTER: counter }, counterPreload());
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.deepStrictEqual(fs.readFileSync(counter, 'utf8').trim().split('\n'), ['after']);
+  assert.strictEqual(rowsOf().length, 1);
+});
+
+test('AC1: mode off prints what it prints today and writes nothing', () => {
+  const name = (dir) => commandsOf('pnpm vitest run', { cwd: dir, worktreeRoot: dir })[0].name;
+  const off = laneRepo({ rows: (dir) => ({ [name(dir)]: { state: 'heavy', weight: 4, usualRunMs: 60000 } }) });
+  fs.rmSync(path.join(off.laneHome, 'mode.json'));
+  const before = fs.readdirSync(off.laneHome, { recursive: true });
+  const bare = laneRepo();
+  fs.rmSync(path.join(bare.laneHome, 'mode.json'));
+  fs.rmSync(path.join(bare.laneHome, 'weights'), { recursive: true, force: true });
+  const a = child('pre-tool-use', skipPayload(off.cwd, 'pnpm vitest run'), off.env);
+  const b = child('pre-tool-use', skipPayload(bare.cwd, 'pnpm vitest run'), bare.env);
+  assert.strictEqual(a.status, 0);
+  assert.strictEqual(a.stdout, '');
+  assert.strictEqual(a.stdout, b.stdout);
+  assert.ok(!fs.existsSync(off.tmp), 'the lane tmp folder appeared');
+  assert.deepStrictEqual(fs.readdirSync(off.laneHome, { recursive: true }), before);
+});
+
+test('skip path: a heavy call really spawns the watcher', async () => {
+  const name = (dir) => commandsOf('echo hi', { cwd: dir, worktreeRoot: dir })[0].name;
+  const { cwd, env, tmp } = laneRepo({ rows: (dir) => ({ [name(dir)]: { state: 'heavy', weight: 2, usualRunMs: 60000 } }) });
+  prime(cwd, env);
+  const standIn = spawn('sleep', ['3'], { stdio: 'ignore' });
+  const standInPid = standIn.pid;
+  try {
+    const res = child('pre-tool-use', skipPayload(cwd, 'echo hi'), { ...env, CLAUDE_PID: String(standInPid) });
+    assert.strictEqual(res.status, 0, res.stderr);
+    const specs = path.join(tmp, 'watcher-specs');
+    const deadline = Date.now() + 5000;
+    let ok = false;
+    while (Date.now() < deadline && !ok) {
+      ok = fs.existsSync(specs) && fs.readdirSync(specs).length === 0;
+      if (!ok) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(ok, 'the watcher never took its spec file');
+  } finally {
+    try { process.kill(standInPid); } catch { /* already gone */ }
+  }
+});
+
+test('garbage stdin still exits 0', () => {
+  const { env } = laneRepo();
+  for (const event of ['pre-tool-use', 'post-tool-use', 'post-tool-use-failure']) {
+    const res = child(event, '{not json', env);
+    assert.strictEqual(res.status, 0, event);
+    assert.strictEqual(res.stdout, '', event);
+  }
+});
+
+test('the hot path loads only fs, path and paths for an off lane', () => {
+  const mode = path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'lane', 'mode.js');
+  const out = execFileSync(process.execPath, ['-e', `require(process.argv[1]); console.log(JSON.stringify(Object.keys(require.cache)))`, mode], { encoding: 'utf8' });
+  const plugin = JSON.parse(out).filter((f) => f.includes(`${path.sep}plugin${path.sep}`)).map((f) => path.relative(path.dirname(mode), f));
+  assert.deepStrictEqual(plugin.sort(), ['mode.js', 'paths.js']);
 });

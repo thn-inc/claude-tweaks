@@ -7,7 +7,6 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { ensureOwnDir } = require('../suite-slot');
 
 const HOME_VAR = 'CT_LANE_HOME';
 const TMP_VAR = 'CT_LANE_TMP';
@@ -48,6 +47,7 @@ function laneTmp(env, tmpdir) {
 const entriesDir = (tmp) => path.join(tmp, 'entries');
 
 function ensureEntriesDir(tmp) {
+  const { ensureOwnDir } = require('../suite-slot'); // lazy: the hook's hot path never creates the folder
   const dir = entriesDir(tmp);
   try {
     ensureOwnDir(dir, TMP_VAR);
