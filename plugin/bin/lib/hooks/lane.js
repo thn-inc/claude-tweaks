@@ -10,7 +10,11 @@
 // Caught: `ct-lane mode <value>` and `node [options] <path>/lane.js mode <value>`, at any position in an
 // and-or list, pipe, sequence or background list, behind `NAME=value` words, behind `env` with its options
 // and assignments, behind a control word (`if`, `then`, `do`, `else`, `elif`, `while`, `until`, `!`) and
-// behind `time`, `nohup`, `command` or `exec` with their options, and by any path to the program.
+// behind `time`, `nohup`, `command` or `exec` with their options, and by any path to the program. The
+// options whose separate value is read past are `exec -a NAME` and node's `-r`/`--require`, `--import`,
+// `--loader`, `--experimental-loader` and `-C`/`--conditions`; an option that takes a separate value and is
+// not in that list is read as the program word, so such a call is not caught (best-effort). `command -v` and
+// `command -V` only look a name up, so they are never refused.
 // Not caught, deliberately: `bash -c "…"`, `sh -c`, `eval`, a script file, `xargs`, `sudo`, a command
 // substitution, a program name held in a variable, and a direct write to mode.json.
 //
@@ -26,6 +30,15 @@ const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // out, deliberately.
 const CONTROL_WORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
 const PASS_THROUGH_WRAPPERS = new Set(['time', 'nohup', 'command', 'exec']);
+// Options whose next word is their value (exec's -a; node's names from `node --help`).
+const WRAPPER_VALUE_FLAGS = { exec: new Set(['-a']) };
+const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions']);
+
+// The index of the first word from `i` that is no option, an option's separate value read past.
+function skipOptions(t, i, valueFlags) {
+  while (i < t.length && t[i].startsWith('-')) i += valueFlags && valueFlags.has(t[i]) ? 2 : 1;
+  return i;
+}
 
 const base = (word) => path.basename(String(word));
 
@@ -46,8 +59,9 @@ function refusalOf(t) {
       i += 1;
       while (i < t.length && (t[i].startsWith('-') || ASSIGNMENT_RE.test(t[i]))) i += 1;
     } else if (i < t.length && PASS_THROUGH_WRAPPERS.has(t[i])) {
-      i += 1;
-      while (i < t.length && t[i].startsWith('-')) i += 1;
+      // `command -v name` / `command -V name` look the name up and run nothing.
+      if (t[i] === 'command' && /^-[A-Za-z]*[vV]/.test(t[i + 1] || '')) return null;
+      i = skipOptions(t, i + 1, WRAPPER_VALUE_FLAGS[t[i]]);
     } else break;
   }
   if (i >= t.length) return null;
@@ -57,8 +71,7 @@ function refusalOf(t) {
     return value === null ? null : refusal(value);
   }
   if (program === 'node') {
-    let s = i + 1;
-    while (s < t.length && t[s].startsWith('-')) s += 1;
+    const s = skipOptions(t, i + 1, NODE_VALUE_FLAGS);
     if (s < t.length && base(t[s]) === 'lane.js') {
       const value = modeValue(t, s + 1);
       return value === null ? null : refusal(value);
