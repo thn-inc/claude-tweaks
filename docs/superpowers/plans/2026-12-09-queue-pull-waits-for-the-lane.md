@@ -20,7 +20,7 @@
 - `readState` is called in process, never through `ct-lane state` in a child process. This part reads `hold` and never re-derives it from `mode` or `congested`.
 - Real `sleep` is a synchronous `Atomics.wait` (the lane's own default in `plugin/bin/lib/lane/weight.js`'s `laneDeps`); real `now` is `Date.now`.
 - `--help` and a `--rank` call without `--wait-lane` never `require` anything under `plugin/bin/lib/lane/`.
-- `plugin/skills/dispatch/SKILL.md` is 52,356 B on the merge base against `RAIL_BYTES` 52,500 B (`plugin/bin/lib/skill-audit/budgets.js`). Task 3's exact edits measure 52,382 B (118 B headroom); the remedy, moving the lazy Shipped-candidate report paragraph into `shipped-exclusion-report.md`, is part of Task 3. Do not add any other prose to `SKILL.md`.
+- `plugin/skills/dispatch/SKILL.md` is 52,356 B on the merge base against `RAIL_BYTES` 52,500 B (`plugin/bin/lib/skill-audit/budgets.js`). Task 3's exact edits measure 52,407 B (93 B headroom); the remedy, moving the lazy Shipped-candidate report paragraph into `shipped-exclusion-report.md`, is part of Task 3. Do not add any other prose to `SKILL.md`.
 - Governing skill `gh-api-module-pattern` (`.claude/skills/gh-api-module-pattern/cli-wrapper-contract.md`), quoted verbatim: "Logic lives in an exported `run(argv, deps)`; every side effect (`runner`, `ghAvailable`, `remoteUrl`, `stdout`, `stderr`) goes through `deps` so tests inject fakes. **Every** `deps` call that can throw (e.g. `remoteUrl` outside a git repo) is try/caught into the documented exit-code contract — an un-wrapped deps call is where #610's one post-review high landed."
 - Governing skill `skill-prose-conformance-tests`, quoted verbatim: "**A go-red check asserts the presence check fails on the mutated text, never that the removed token is gone.** `X.split(name).join('')` followed by asserting `name` is absent from the result passes for every input, so it reads as a red-proof and proves nothing. Mutate the text (remove the fact) and run the *same* presence check over it, expecting a failure, as `assertEachPatternGoesRed` in `tests/helpers/conformance-asserts.js` does."
 - `suite-slot-test-env`, `lock-race-test-seam`: not applicable (no `verify.js`/`run-tests.js` child, no lock under test). The real-call test sets `CT_TEST_SUITE_SLOT_DIR` to a scratch dir only because `readState` lists slot holders, as `tests/bin-lib/lane/cli-state.test.js` does.
@@ -162,6 +162,7 @@ git commit -m "Add --wait-lane to queue-pull.js --rank — waits for the machine
 ### Task 3: Dispatch skill text
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/skills/dispatch/SKILL.md` (Step 3: the Shipped-candidate report paragraph, the Loop paragraph, the `next` bullet)
@@ -181,7 +182,7 @@ Exact edits to `SKILL.md` (each anchor occurs once):
 2. Loop paragraph: replace
    `Loop: run the \`next\` ranking below (\`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>]\` as \`next\` gives it; oversized,`
    with
-   `Loop: run the \`next\` ranking below (the firing's first ranking runs \`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180\` as \`next\` gives it, Bash time limit 300000 ms; every later iteration runs it without \`--wait-lane\`; oversized,`
+   `Loop: run the \`next\` ranking below (the firing's first ranking, never a continuation's, runs \`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180\` as \`next\` gives it, Bash time limit 300000 ms; every later iteration runs it without \`--wait-lane\`; oversized,`
    and replace
    `this skill's dir; a non-zero exit stops the firing, quoting its stderr line, never a \`null\` pick)`
    with
@@ -191,7 +192,7 @@ Exact edits to `SKILL.md` (each anchor occurs once):
    with
    `Run \`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180\` with a 300000 ms Bash time limit (the Loop's later iterations drop \`--wait-lane\`), omitting`
 
-`firing-exclusion.md`, `queue-pull-script.md` and `next-ranking.md` are not edited. Measured: `SKILL.md` 52,382 B after all three edits (118 B under `RAIL_BYTES`).
+`firing-exclusion.md`, `queue-pull-script.md` and `next-ranking.md` are not edited. Measured: `SKILL.md` 52,407 B after all three edits (93 B under `RAIL_BYTES`).
 
 Failure-path table (the skill's call, for the prose in edit 2/3):
 
@@ -207,7 +208,7 @@ Test changes in `tests/dispatch-queue-pull-cutover-prose.test.js` (Moved-prose p
 - Line 173's clause becomes `'\`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180\` as \`next\` gives it'`; line 175's becomes `'Run \`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180\` with '`.
 - The two `assertGoesRed(assertNoEmptyPriority, SKILL, null, …)` mutations replace `'--rank [--priority <band>]'` (no trailing backtick) instead of `'--rank [--priority <band>]\`'`.
 - New `assertWaitLaneCalls(t)`: `loopLine(t)` and `nextBullet(t)` each have a `cliCalls` entry equal to `node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180` and each contain `300000`. Test `AC9.1: the Loop and the next bullet pass --wait-lane 180 with a 300000 ms limit` → `assertGoesRed(assertWaitLaneCalls, SKILL, ' --wait-lane 180\` as \`next\` gives it', (t) => t.replace(' --wait-lane 180\` as', '\` as'))` and the same for the `next` bullet's ` --wait-lane 180\` with a 300000` and for `, Bash time limit 300000 ms`.
-- New `assertFirstOnly(t)`: the Loop line matches `/the firing's first ranking runs [^;]*--wait-lane 180/` and `/every later iteration runs it without \`--wait-lane\`/`. Test `AC9.2 (first ranking only)` with `assertGoesRed` removing `; every later iteration runs it without \`--wait-lane\``.
+- New `assertFirstOnly(t)`: the Loop line matches `/the firing's first ranking, never a continuation's, runs [^;]*--wait-lane 180/` and `/every later iteration runs it without \`--wait-lane\`/`. Test `AC9.2 (first ranking only)` with `assertGoesRed` removing `; every later iteration runs it without \`--wait-lane\``, and a second control removing `, never a continuation's` (plan review: a continuation's first pick never waits — spec Skill text \"\`firing-exclusion.md\`'s continuation pick is the same firing and never waits\").
 - New `assertEmptyPickStops(t)`: the Loop line matches `/an empty \`dispatch-next-pick\.json\` after the waiting call stops the firing as a \`--rank\` stop, never a \`null\` pick/`. Test `AC9.2 (empty pick file)` with `assertGoesRed` removing that clause.
 - New `assertWaitLaneOnlyWhereAllowed(skill, others)`: every line of `skill` containing `--wait-lane` is `loopLine(skill)` or `nextBullet(skill)`; the `**\`#N\`** — direct.` bullet line contains no `--wait-lane`; `FIRING`, `queue-pull-script.md` and `next-ranking.md` (read from `plugin/skills/dispatch/`) contain no `--wait-lane`. Tests `AC9.3: the #N bullet and the continuation call carry no --wait-lane` (go-red: `--wait-lane` appended to the `#N` bullet line; to `FIRING`'s continuation call) and `AC9.5 AC9.6: every SKILL.md line with --wait-lane is the Loop or the next bullet, and the three other dispatch files carry none` (go-red: `--wait-lane` appended to the Zero-eligible-groups paragraph; to `queue-pull-script.md`'s text in memory; to `next-ranking.md`'s).
 - In `every --flag in a queue-pull.js call is in the CLI usage text`: extend the flag list to `['--transport', '--rank', '--priority', '--wait-lane']` and rename the test `AC9.4: every --flag in a queue-pull.js call is in the CLI usage text`; AC9.4's other clause (the file passes with its anchors updated) is this task's Step 4.
@@ -219,7 +220,7 @@ Test changes in `tests/dispatch-queue-pull-cutover-prose.test.js` (Moved-prose p
 Run: `node --test tests/dispatch-queue-pull-cutover-prose.test.js`
 Expected: FAIL after Step 1 (AC9.1 and AC9.2 clauses are not in the live text yet)
 
-- [ ] **Step 3: Make the three `SKILL.md` edits, create `shipped-exclusion-report.md`, add it to `docs/plugin-structure.md`'s dispatch row.** Then `wc -c plugin/skills/dispatch/SKILL.md` → `52382`.
+- [ ] **Step 3: Make the three `SKILL.md` edits, create `shipped-exclusion-report.md`, add it to `docs/plugin-structure.md`'s dispatch row.** Then `wc -c plugin/skills/dispatch/SKILL.md` → `52407`.
 
 - [ ] **Step 4: Run to verify they pass, plus the suites that read these files**
 
