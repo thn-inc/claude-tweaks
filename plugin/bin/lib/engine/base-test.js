@@ -90,7 +90,8 @@ async function compareWithBase(s, cp, { tree, command, version, testCtx, runTest
   putBack();
   if (r.setupFault) return { verdict: 'setup', lines: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true };
   if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], cached: false, detail: null, reason: r.reason, ran: true };
-  const lines = failingLines(r.output);
+  // scrubbed before the cut, so the terminal shows these lines' paths named; the paths beside them stay real
+  const lines = failingLines(r.output, 3, s.scrub);
   files.writeAtomic(outFile(s.itemDir), r.output);
   record(s.dir, key, { outcome: r.outcome, lines }, s.now());
   return { verdict: r.outcome === 'failed' ? 'red' : 'green', lines, cached: false, detail: null, reason: null, ran: true };
