@@ -63,6 +63,7 @@ const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
 const { splitWords } = require('./lib/test-runs/declared');
 const { resolvePluginVersion } = require('./lib/plugin-version');
+const { coreCount } = require('./lib/core-count');
 
 // One invocation's answers to git's read-only questions (#5773). A read that must see a change this
 // process may have made (the suites ran, a retry or adjudication) calls reads.invalidate() first.
@@ -170,7 +171,7 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
     });
     const inputs = gatherInputs({ root, git, commonDir: loc.commonDir, nowMs, readLines: readCostLines });
     if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields, envs, files: [], root };
-    const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    const cores = coreCount();
     const bound = workerCap(cores, slots);
     const build = resolvePluginVersion(process.env) ?? null;
     const realCwd = canonicalRealpath(cwd);
