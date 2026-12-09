@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const cp = require('child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { chmodDenialSkip } = require('../../helpers/root');
 const { gitRepo, linkedWorktreeOf, fixtureGit } = require('../../helpers/git-fixtures');
 const P = require('../../../plugin/bin/lib/lane/paths');
 const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
@@ -203,7 +204,7 @@ test('an empty commondir, or a .git file longer than the read bound, reads as nu
   assert.equal(P.repositoryKey(big), null);
 });
 
-test('a stat error other than ENOENT/ENOTDIR reads as null and does not walk up', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'needs POSIX permissions and a non-root user' }, () => {
+test('a stat error other than ENOENT/ENOTDIR reads as null and does not walk up', chmodDenialSkip('root bypasses mode bits'), () => {
   const main = fs.realpathSync(gitRepo());
   const inner = path.join(main, 'locked', 'inner'); // the locked folder itself is the cwd: its realpath works, its .git stat is EACCES
   fs.mkdirSync(inner, { recursive: true });
