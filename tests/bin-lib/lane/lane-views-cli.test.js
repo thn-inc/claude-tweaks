@@ -1,0 +1,251 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { runCliSync } = require('../../helpers/run-cli');
+const { ensureEntriesDir } = require('../../../plugin/bin/lib/lane/paths');
+const { writeEntry } = require('../../../plugin/bin/lib/lane/entries');
+const { appendLine } = require('../../../plugin/bin/lib/lane/log');
+const { writeMode } = require('../../../plugin/bin/lib/lane/mode');
+const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
+const { slotLane } = require('../../../plugin/bin/lib/suite-slot');
+
+const LANE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane.js');
+const { VIEW_USAGE, USAGE } = require(LANE);
+const T = Date.parse('2026-12-20T10:00:00Z');
+const iso = (ms) => new Date(ms).toISOString();
+const OFF_TAIL = '. Nothing is recorded and nothing waits. To record: ct-lane mode recording\n';
+const UNAVAILABLE = /^thomas-mbp · the machine lane is unavailable \([A-Z]+: .+\)\. Heavy runs start without it and nothing is recorded\.\n$/;
+let seq = 0;
+
+function setup() {
+  const base = scratchDir('lane-views-cli-');
+  return { base, home: path.join(base, 'home'), tmp: path.join(base, 'tmp'), slots: path.join(base, 'slots') };
+}
+const laneEnv = (p, extra = {}) => ({ CT_LANE_HOME: p.home, CT_LANE_TMP: p.tmp, CT_TEST_SUITE_SLOT_DIR: p.slots, ...extra });
+function fakes(p, extra = {}) {
+  return {
+    platform: 'darwin', now: () => T, hostname: () => 'thomas-mbp.local', isAlive: () => true, listProcesses: () => [],
+    osImpl: { availableParallelism: () => 12 }, processCommand: () => 'node /x/test-run.js -- npm test', cwd: () => p.base, ...extra,
+  };
+}
+function lane(argv, p, deps = {}, env = {}) {
+  return runCliSync(LANE, argv, { env: laneEnv(p, env), deps: fakes(p, deps) });
+}
+function entry(p, over = {}) {
+  seq += 1;
+  return writeEntry(ensureEntriesDir(p.tmp), {
+    v: 1, id: `1000-${process.pid}-v${seq}`, kind: 'call', state: 'waiting', pid: process.pid, shellPid: null,
+    callId: 'toolu_1', sessionId: 's1', asker: 'main', agentId: null, repositoryKey: '/a/dispatch/.git', repository: 'dispatch',
+    worktree: 'w', commands: ['test'], weight: 2, waitBoundMs: 1000, askedAt: iso(T - 30000), startedAt: null, mode: 'holding', ...over,
+  });
+}
+const running = (p, weight, over = {}) => entry(p, { state: 'running', weight, startedAt: iso(T - 20000), ...over });
+function holder(p, pid, cwd) {
+  const { dir } = slotLane(p.slots, 'full');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'slot-0.lock'), JSON.stringify({ pid, startedAt: iso(T - 60000), cwd }));
+}
+const setHolding = (p) => withLaneLock(p.home, () => writeMode(p.home, 'holding', T, { machine: 'mac', previous: 'off' }));
+function runLine(over = {}) {
+  return {
+    event: 'run', askedAt: iso(T - 3600000), machine: 'mac', mode: 'holding', repository: 'dispatch', repositoryKey: '/a/dispatch/.git',
+    worktree: 'w', asker: 'main', commands: ['test'], weight: 1, waitedMs: 1000, wallMs: 60000, cpuMs: 1,
+    perCommand: [], withRoom: true, startsDocker: false, ended: 'done', ...over,
+  };
+}
+function hashTree(...dirs) {
+  const out = {};
+  const walk = (d) => {
+    let names;
+    try { names = fs.readdirSync(d); } catch { return; }
+    for (const n of names.sort()) {
+      const f = path.join(d, n);
+      if (fs.statSync(f).isDirectory()) walk(f);
+      else out[f] = crypto.createHash('sha256').update(f).update(fs.readFileSync(f)).digest('hex');
+    }
+  };
+  dirs.forEach(walk);
+  return out;
+}
+const canChmod = process.platform !== 'win32' && !(process.getuid && process.getuid() === 0);
+function busy(p) {
+  setHolding(p);
+  running(p, 4, { shellPid: 800 });
+  running(p, 1);
+  running(p, 1);
+  for (let i = 0; i < 6; i++) entry(p, { weight: 2, askedAt: iso(T - 30000 - i * 1000) });
+  holder(p, 901, p.base);
+  appendLine(p.home, runLine(), { now: () => T });
+  appendLine(p.home, runLine({ askedAt: iso(T - 1800000) }), { now: () => T });
+  appendLine(p.home, { event: 'claim-held', at: iso(T - 600000), machine: 'mac', repository: 'dispatch', repositoryKey: '/a/dispatch/.git', waitedMs: 5000, cleared: true }, { now: () => T });
+}
+
+test('AC1.3 AC2.2: ct-lane and ct-lane --all end to end', () => {
+  const p = setup();
+  busy(p);
+  const one = lane([], p);
+  assert.strictEqual(one.code, 0);
+  assert.strictEqual(one.stderr, '');
+  assert.strictEqual(one.stdout.split('\n').length, 2, one.stdout);
+  assert.ok(one.stdout.startsWith('thomas-mbp · 12 cores · holding · '), one.stdout);
+  assert.ok(one.stdout.includes(' · 4 running, 6 waiting · today: 2 heavy runs, '), one.stdout);
+  const all = lane(['--all'], p);
+  assert.strictEqual(all.code, 0);
+  assert.strictEqual(all.stderr, '');
+  const blocks = all.stdout.split('\n\n');
+  assert.strictEqual(blocks.length, 4, all.stdout);
+  assert.ok(blocks[0].startsWith('thomas-mbp · 12 cores · holding · '));
+  assert.ok(blocks[1].startsWith('running ('), blocks[1]);
+  assert.ok(blocks[2].startsWith('waiting for the machine (6 calls, '), blocks[2]);
+  assert.ok(blocks[3].startsWith('today:'), blocks[3]);
+  const row = blocks[1].split('\n').find((l) => l.includes('npm test'));
+  assert.ok(row && row.startsWith('  6  npm test  ') && row.endsWith('(slot holder outside the lane, counted at its worker bound)'), row);
+});
+
+test('AC3.2: a slot holder under a running call is not listed twice', () => {
+  const p = setup();
+  setHolding(p);
+  running(p, 4, { shellPid: 900 });
+  holder(p, 901, p.base);
+  const r = lane(['--all'], p, { listProcesses: () => [{ pid: 901, ppid: 900 }, { pid: 900, ppid: 1 }] });
+  assert.ok(!r.stdout.includes('slot holder outside the lane'), r.stdout);
+  assert.ok(r.stdout.includes('running (4 of 12 cores)'), r.stdout);
+});
+
+test('AC4.1 AC4.2 AC15.1 AC15.2: off', () => {
+  const p = setup();
+  const off = (argv, env, deps) => lane(argv, p, { hostname: () => 'studio.local', osImpl: { availableParallelism: () => 18 }, ...deps }, env);
+  for (const argv of [[], ['--all']]) {
+    assert.deepStrictEqual(off(argv), { code: 0, stdout: 'studio · 18 cores · off' + OFF_TAIL, stderr: '' }, argv.join(' '));
+  }
+  assert.deepStrictEqual(off([], { CI: '1' }), { code: 0, stdout: 'studio · 18 cores · off (CI is set)' + OFF_TAIL, stderr: '' });
+  assert.strictEqual(fs.existsSync(p.home), false);
+});
+
+test('AC4.2b: off prints its line without reading the lane folders', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+  const p = setup();
+  const entries = ensureEntriesDir(p.tmp);
+  fs.chmodSync(entries, 0);
+  try {
+    assert.deepStrictEqual(lane([], p), { code: 0, stdout: 'thomas-mbp · 12 cores · off' + OFF_TAIL, stderr: '' });
+  } finally {
+    fs.chmodSync(entries, 0o755);
+  }
+});
+
+test('AC5.1 AC5.2: unavailable', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+  const p = setup();
+  setHolding(p);
+  const entries = ensureEntriesDir(p.tmp);
+  fs.chmodSync(entries, 0);
+  try {
+    for (const argv of [[], ['--all']]) {
+      const r = lane(argv, p);
+      assert.strictEqual(r.code, 0);
+      assert.strictEqual(r.stderr, '');
+      assert.match(r.stdout, UNAVAILABLE, argv.join(' '));
+    }
+  } finally {
+    fs.chmodSync(entries, 0o755);
+  }
+});
+
+test('AC8.4 AC8.5: malformed default-row calls', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+  const p = setup();
+  fs.mkdirSync(p.home, { recursive: true });
+  fs.mkdirSync(path.join(p.home, 'mode.json')); // an unreadable mode file: refused first
+  for (const argv of [['--bogus'], ['--all', '--all'], ['--repository', 'a']]) {
+    assert.deepStrictEqual(lane(argv, p), { code: 2, stdout: '', stderr: VIEW_USAGE + '\n' }, argv.join(' '));
+  }
+});
+
+test('AC9.1 AC9.2 AC9.5: views write nothing', () => {
+  const p = setup();
+  busy(p);
+  const before = hashTree(p.home, p.tmp, p.slots);
+  lane([], p);
+  lane(['--all'], p);
+  assert.deepStrictEqual(hashTree(p.home, p.tmp, p.slots), before);
+  const MUTATORS = ['writeFile', 'appendFile', 'mkdir', 'mkdtemp', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'symlink', 'link', 'truncate', 'createWriteStream'];
+  const calls = [];
+  const restores = [];
+  const trap = (obj, name, label) => {
+    if (typeof obj[name] !== 'function') return;
+    const original = obj[name];
+    obj[name] = () => { calls.push(label); throw new Error(`fs mutation ${label}`); };
+    restores.push(() => { obj[name] = original; });
+  };
+  for (const name of MUTATORS) {
+    trap(fs, name, `fs.${name}`);
+    trap(fs, `${name}Sync`, `fs.${name}Sync`);
+    trap(fs.promises, name, `fs.promises.${name}`);
+  }
+  const codes = [];
+  try {
+    for (const argv of [[], ['--all'], ['--help'], ['--bogus']]) codes.push(lane(argv, p).code);
+  } finally {
+    for (const restore of restores) restore();
+  }
+  assert.deepStrictEqual(calls, []);
+  assert.deepStrictEqual(codes, [0, 0, 0, 2]);
+});
+
+test('AC9.3 AC9.4: a dead waiting entry is the only change', () => {
+  const p = setup();
+  busy(p);
+  const dead = entry(p, { pid: 4242999 });
+  const before = hashTree(p.home, p.tmp, p.slots);
+  assert.ok(before[dead]);
+  const r = lane([], p, { isAlive: (pid) => pid !== 4242999 });
+  assert.strictEqual(r.code, 0);
+  const after = hashTree(p.home, p.tmp, p.slots);
+  delete before[dead];
+  assert.deepStrictEqual(after, before);
+  assert.strictEqual(fs.existsSync(dead), false);
+});
+
+test('AC10.1 AC10.2: mode and state keep working; help lists everything', () => {
+  const p = setup();
+  const help = lane(['--help'], p);
+  assert.deepStrictEqual(help, { code: 0, stdout: USAGE + '\n', stderr: '' });
+  for (const word of ['mode', 'state', 'weights', '--all', '--repository']) assert.ok(help.stdout.includes(word), word);
+  const st = lane(['state', '--repository', 'dispatch'], p);
+  assert.strictEqual(st.code, 0);
+  assert.strictEqual(st.stdout.split('\n').length, 2);
+  assert.strictEqual(JSON.parse(st.stdout).v, 1);
+  assert.deepStrictEqual(lane(['lanes'], p), { code: 2, stdout: '', stderr: USAGE + '\n' });
+});
+
+test('AC16.1: order of checks — off wins outside any repository', () => {
+  const p = setup();
+  const dir = scratchDir('lane-views-nogit-');
+  const r = runCliSync(LANE, [], { env: laneEnv(p), cwd: dir, deps: fakes(p, { cwd: () => dir }) });
+  assert.strictEqual(r.code, 0);
+  assert.ok(r.stdout.endsWith(' · off' + OFF_TAIL), r.stdout);
+});
+
+test('holders: command from ps after the first -- , cut to 60, suite slot when unreadable', () => {
+  const p = setup();
+  setHolding(p);
+  holder(p, 901, p.base);
+  const cmd = (processCommand) => lane(['--all'], p, { processCommand }).stdout.split('\n').find((l) => l.includes('slot holder outside'));
+  assert.ok(cmd(() => 'node /x/test-run.js -- npm test').includes('  npm test  '));
+  assert.ok(cmd(() => 'x'.repeat(90)).includes('  ' + 'x'.repeat(60) + '  '));
+  assert.ok(!cmd(() => 'x'.repeat(90)).includes('x'.repeat(61)));
+  assert.ok(cmd(() => { throw new Error('ps failed'); }).includes('  suite slot  '));
+  assert.ok(cmd(() => '').includes('  suite slot  '));
+});
+
+test('smoke: the script entry prints the off line', () => {
+  const p = setup();
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k === 'CI' || k === 'CLAUDE_CODE_REMOTE' || k.startsWith('CT_LANE_')) delete env[k];
+  const r = spawnSync(process.execPath, [LANE], { encoding: 'utf8', env: { ...env, ...laneEnv(p) }, timeout: 20000, killSignal: 'SIGKILL', windowsHide: true });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(r.stdout.endsWith(' · off' + OFF_TAIL), r.stdout);
+});

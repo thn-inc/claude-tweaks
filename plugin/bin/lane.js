@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 'use strict';
 
-// bin/lane.js — `ct-lane` (order #6852, records #6854, #6856): the machine lane's CLI, normally reached through
-// bin/ct-lane. Two subcommands. `mode`: print the lane's mode, switch it, or preview a switch to
-// holding; only this file writes mode.json (through lib/lane/mode.js's writeMode, under withLaneLock).
-// `state [--repository <name>]`: print the lane's congestion and hold as one JSON line.
+// bin/lane.js — `ct-lane` (order #6852, records #6854, #6856, #6862): the machine lane's CLI, normally reached
+// through bin/ct-lane. `ct-lane [--all]`: the lane's one-line summary, or with --all its running and waiting
+// lists (read-only views, lib/lane/views.js; `weights` is the third view). `mode`: print the lane's mode, switch
+// it, or preview a switch to holding; only this file writes mode.json (through lib/lane/mode.js's writeMode,
+// under withLaneLock). `state [--repository <name>]`: print the lane's congestion and hold as one JSON line.
 //
-// Exit codes: 0 printed or switched, a holding preview included; 1 the lane is unavailable — its folder or
-// mode file cannot be read or written (for `state`: the unavailable line on stdout); 2 usage, or switching
-// on refused on this platform.
+// Exit codes: 0 printed or switched, a holding preview included, and the views' off and unavailable lines too
+// (a view never fails a caller); 1 for `mode` and `state`: the lane is unavailable — its folder or mode file
+// cannot be read or written (for `state`: the unavailable line on stdout); 2 usage, or switching on refused
+// on this platform; `weights` also exits 1 for its repository refusals.
 
 const fs = require('fs');
 const os = require('os');
@@ -16,18 +18,21 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { laneHome, machine, repositoryOf } = require('./lib/lane/paths');
 const { readState } = require('./lib/lane/state');
-const { listProcesses } = require('./lib/lane/queue');
+const { listProcesses, laneCapacity } = require('./lib/lane/queue');
+const { readLines } = require('./lib/lane/log');
+const { summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine } = require('./lib/lane/views');
 const { isPidAlive } = require('./lib/suite-slot');
 const { coreCount } = require('./lib/core-count');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
-  ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause, platformOffCause,
+  ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause, platformOffCause, effectiveMode,
 } = require('./lib/lane/mode');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
 const MODE_USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]';
 const STATE_USAGE = 'usage: ct-lane state [--repository <name>]';
-const USAGE = MODE_USAGE + '\n' + STATE_USAGE.replace('usage: ', '       ');
+const VIEW_USAGE = 'usage: ct-lane [--all] | ct-lane weights [--repository <name>] [--all]';
+const USAGE = 'usage:\n  ct-lane [--all]\n  ct-lane weights [--repository <name>] [--all]\n  ct-lane state [--repository <name>]\n  ct-lane mode [off|recording|holding [--confirm]]';
 const NOTE = "  If a repository's suites share a database or a port, set concurrency.suiteSlots: 1 in its .claude-tweaks/verify-scope.json first.";
 
 // Sessions started before this build: ps lines are `<pid> <lstart: 5 words> <command...>`.
@@ -124,6 +129,9 @@ const realDeps = {
     buildTimeMs: () => fs.statSync(path.join(__dirname, '..', '.claude-plugin', 'plugin.json')).mtimeMs,
   }),
   readLimit: (mainCheckout, env = process.env) => readLimit(mainCheckout, env),
+  processCommand: (pid, env = process.env) => execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+    encoding: 'utf8', windowsHide: true, env: { ...env, LC_ALL: 'C' },
+  }).trim(),
 };
 
 // os.homedir() only when no variable names the home (laneHome's last fallback).
@@ -261,6 +269,76 @@ function mode(args, deps) {
   return 2;
 }
 
+function stateDeps(deps) {
+  return {
+    env: deps.env, tmpdir: deps.tmpdir(), homedir: homeFallback(deps), now: deps.now, isAlive: deps.isAlive,
+    listProcesses: deps.listProcesses, osImpl: deps.osImpl, hostname: deps.hostname(), platform: deps.platform,
+  };
+}
+
+// The steps every view shares: the mode (off prints its line), then the lane's state (unavailable prints its
+// line). Either way the view is done with exit 0; otherwise the home, the machine name, the state and the time.
+function viewPrelude(deps) {
+  const home = homeOf(deps);
+  const cores = laneCapacity({ osImpl: deps.osImpl });
+  const name = machine({ hostname: deps.hostname(), cores }).name;
+  const eff = effectiveMode({ home, env: deps.env, platform: deps.platform });
+  if (eff.mode === 'off') {
+    deps.stdout(`${offLine(name, cores, eff.offBecause)}\n`);
+    return { code: 0 };
+  }
+  const now = deps.now();
+  const result = readState({ now, deps: stateDeps(deps) });
+  if (result.unavailable) {
+    deps.stdout(`${unavailableLine(name, result.unavailable)}\n`);
+    return { code: 0 };
+  }
+  return { home, machine: name, state: result, now };
+}
+
+const COMMAND_CUT = 60;
+
+// The slot holder's command: ps's line after the first ' -- ' (the runner's own arguments), cut to 60.
+function holderCommand(deps, pid) {
+  try {
+    const line = String(deps.processCommand(pid, deps.env)).trim();
+    const at = line.indexOf(' -- ');
+    const command = (at === -1 ? line : line.slice(at + 4)).trim().slice(0, COMMAND_CUT);
+    return command || 'suite slot';
+  } catch (_err) {
+    return 'suite slot';
+  }
+}
+
+function holderView(deps, holder) {
+  let found = null;
+  try {
+    found = holder.cwd ? repositoryOf(holder.cwd) : null;
+  } catch (_err) {
+    found = null;
+  }
+  return { ...holder, command: holderCommand(deps, holder.pid), repository: found ? found.repository : null, worktree: found ? found.worktree : null };
+}
+
+function views(args, deps) {
+  if (!(args.length === 0 || (args.length === 1 && args[0] === '--all'))) {
+    deps.stderr(`${VIEW_USAGE}\n`);
+    return 2;
+  }
+  const pre = viewPrelude(deps);
+  if (pre.code !== undefined) return pre.code;
+  const { home, state: st, now } = pre;
+  let lines;
+  try {
+    lines = readLines(home, todayDays(now));
+  } catch (_err) {
+    lines = [];
+  }
+  const view = { state: st, holders: st.outsideHolders.map((h) => holderView(deps, h)), today: todayFigures(lines, now), now };
+  deps.stdout(`${args.length ? allLists(view) : summaryLine(view)}\n`);
+  return 0;
+}
+
 const STATE_KEYS = ['v', 'machine', 'at', 'mode', 'capacity', 'running', 'waiting', 'waitingWeight', 'demand',
   'demandLastMinute', 'congested', 'repositoryHeavy', 'hold'];
 
@@ -280,13 +358,7 @@ function state(args, deps) {
     deps.stderr(`${STATE_USAGE}\n`);
     return 2;
   }
-  const result = readState({
-    ...which,
-    deps: {
-      env: deps.env, tmpdir: deps.tmpdir(), homedir: homeFallback(deps), now: deps.now, isAlive: deps.isAlive,
-      listProcesses: deps.listProcesses, osImpl: deps.osImpl, hostname: deps.hostname(), platform: deps.platform,
-    },
-  });
+  const result = readState({ ...which, deps: stateDeps(deps) });
   if (result.unavailable) {
     deps.stdout(`ct-lane: the machine lane is unavailable (${result.unavailable}).\n`);
     return 1;
@@ -311,13 +383,14 @@ function run(argv, deps = realDeps) {
     deps.stdout(`${STATE_USAGE}\n`);
     return 0;
   }
-  if (argv.length === 0 || !Object.prototype.hasOwnProperty.call(SUBCOMMANDS, argv[0])) {
+  if (argv.length === 0 || argv[0].startsWith('-')) return views(argv, deps);
+  if (!Object.prototype.hasOwnProperty.call(SUBCOMMANDS, argv[0])) {
     deps.stderr(`${USAGE}\n`);
     return 2;
   }
   return SUBCOMMANDS[argv[0]](argv.slice(1), deps);
 }
 
-module.exports = { run, realDeps, SUBCOMMANDS, USAGE, MODE_USAGE, STATE_USAGE, listSessionsWith, psRunner };
+module.exports = { run, realDeps, SUBCOMMANDS, USAGE, VIEW_USAGE, viewPrelude, MODE_USAGE, STATE_USAGE, listSessionsWith, psRunner };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);
