@@ -1,6 +1,6 @@
 # Needs-Human Merge Ask
 
-Read by `SKILL.md`'s Phase 4 order, after the phase-trace report. This file is the one place the rule is stated (#6911): when a run ends leave-open on a `needs-human` merge verdict and a human is present, the merge decision is asked as one real question, never as prose. `review-console.md`, `merge-mode.md` and `/claude-tweaks:flow`'s `summary-template.md` cite it.
+Read after the phase-trace report renders (`summary-template.md` in this directory names it). This file is the one place the rule is stated (#6911): when a run ends leave-open on a `needs-human` merge verdict and a human is present, the merge decision is asked as one real question, never as prose. `review-console.md`, `merge-mode.md` and `/claude-tweaks:flow`'s `summary-template.md` cite it.
 
 ## When it applies
 

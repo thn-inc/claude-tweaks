@@ -62,7 +62,7 @@ test('header is not Review Console', () => {
 
 const CITE = /needs-human-merge-ask\.md/;
 const CITATION_SITES = {
-  'wrap-up SKILL.md Phase 4 order': ['plugin', 'skills', 'wrap-up', 'SKILL.md'],
+  'wrap-up summary-template.md report header': ['plugin', 'skills', 'wrap-up', 'summary-template.md'],
   'review-console.md carve-out': ['plugin', 'skills', 'wrap-up', 'review-console.md'],
   'merge-mode.md confirmation': ['plugin', 'skills', 'wrap-up', 'merge-mode.md'],
   'flow summary-template.md merge rows': ['plugin', 'skills', 'flow', 'summary-template.md'],
