@@ -1,8 +1,9 @@
 'use strict';
-// The machine lane's watcher (order #6857): reads what a held call's processes cost. This part is
-// the process reads: a process list with per-process CPU and command line, and the own and
-// finished-children CPU totals of chosen pids. The module never signals or waits on a process; it
-// only reads. macOS: one `ps` call for the list and one `osascript` (proc_pid_rusage) call per
+// The machine lane's watcher (order #6857): follows one held call's shell and writes what it cost.
+// It holds the process reads (a process list with per-process CPU and command line; the own and
+// finished-children CPU totals of chosen pids), the one-watcher-per-shell claim and its takeover lock,
+// the per-command CPU split, the once-a-minute outside-load line and the watch loop. It never signals
+// or waits on a process. macOS: one `ps` call for the list and one `osascript` (proc_pid_rusage) call per
 // totals reading. Linux: /proc directly, so a container without ps works. A process that vanishes
 // mid-read is skipped; a read that fails as a whole throws, so the sample is unreadable.
 const cp = require('node:child_process');
@@ -11,7 +12,7 @@ const nodeFs = require('node:fs');
 const path = require('node:path');
 const { ensureOwnDir } = require('../suite-slot');
 const { ensureEntriesDir, entriesDir, machine, TMP_VAR } = require('./paths');
-const { readEntries } = require('./entries');
+const { ASSIGNMENT_RE } = require('./names');
 
 const FIRST_POLL_MS = 50;
 const FIRST_POLL_FOR_MS = 5000;
@@ -94,7 +95,9 @@ function decodeRusage(text) {
   const out = new Map();
   const tb = Buffer.from(lines[0].trim(), 'base64');
   if (tb.length < 8) throw new Error('rusage helper output unreadable: no timebase line');
+  // mach_timebase_info is { numer, denom }: k turns mach absolute-time ticks into milliseconds.
   const k = tb.readUInt32LE(0) / tb.readUInt32LE(4) / 1e6;
+  if (!Number.isFinite(k) || !(k > 0)) throw new Error('rusage helper output unreadable: bad timebase');
   let rows = 0;
   for (const line of lines.slice(1)) {
     const m = RUSAGE_ROW.exec(line.trim());
@@ -102,6 +105,8 @@ function decodeRusage(text) {
     rows += 1;
     if (Number(m[2]) !== 0) continue;
     const b = Buffer.from(m[3], 'base64');
+    // rusage_info_v1 offsets: ri_user_time 16, ri_system_time 24, ri_child_user_time 96,
+    // ri_child_system_time 104 (all in mach ticks); 112 is the end of ri_child_system_time.
     if (b.length < 112) continue;
     const u = (off) => Number(b.readBigUInt64LE(off));
     out.set(Number(m[1]), { ownMs: Math.round((u(16) + u(24)) * k), childrenMs: Math.round((u(96) + u(104)) * k) });
@@ -178,15 +183,21 @@ function readCpuTotals(pids, { platform = process.platform, execFileSync = cp.ex
   return out;
 }
 
-// Breadth-first, parent before child.
+// Breadth-first, parent before child; the process itself is not included. One pass builds the
+// ppid -> children map, so the walk never rescans the list.
 function descendantsOf(pid, processes) {
+  const kids = new Map();
+  for (const p of processes) {
+    const list = kids.get(p.ppid);
+    if (list) list.push(p);
+    else kids.set(p.ppid, [p]);
+  }
   const out = [];
   const seen = new Set([pid]);
   const queue = [pid];
-  while (queue.length) {
-    const at = queue.shift();
-    for (const c of processes) {
-      if (c.ppid !== at || seen.has(c.pid)) continue;
+  for (let head = 0; head < queue.length; head += 1) {
+    for (const c of kids.get(queue[head]) || []) {
+      if (seen.has(c.pid)) continue;
       seen.add(c.pid);
       out.push(c);
       queue.push(c.pid);
@@ -400,7 +411,6 @@ function callFigure({ shellPid, processes, totals }) {
   return totals.get(shellPid).childrenMs + sumOf(descendantsOf(shellPid, processes), totals);
 }
 
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 // Wrapper words that run the program after them in their own process or the shell's: each with the
 // options that take a following value.
 const WRAPPERS = new Map([
@@ -418,7 +428,7 @@ function commandProgram(command) {
   const words = (command.words || []).map(String);
   let i = 0;
   for (;;) {
-    while (i < words.length && ASSIGNMENT.test(words[i])) i += 1;
+    while (i < words.length && ASSIGNMENT_RE.test(words[i])) i += 1;
     const valued = WRAPPERS.get(words[i]);
     if (!valued) break;
     i += 1;
@@ -485,6 +495,9 @@ function commandCpu({ shellPid, commands, processes, totals, assigned }) {
     const matches = matchesOf(child);
     const free = matches.find((i) => !taken.has(i));
     let to;
+    // A child whose every matching command already has a child joins the last of them in call
+    // order (a loop running one command several times), so that command's figure includes the
+    // extra children.
     if (matches.length) to = free !== undefined ? free : matches[matches.length - 1];
     else to = programsOf(child.command)[0] === shellProgram ? 'look-through' : 'other';
     assigned.set(child.pid, { ppid: child.ppid, to });
@@ -726,6 +739,8 @@ async function watch({ spec, deps }) {
   };
 
   try {
+    // The watcher outlives the session's terminal, so SIGHUP is ignored: without a handler its
+    // default action would end the watcher.
     unsubs.push(deps.onSignal('SIGHUP', () => {}));
     unsubs.push(deps.onSignal('SIGTERM', stop));
     unsubs.push(deps.onSignal('SIGINT', stop));

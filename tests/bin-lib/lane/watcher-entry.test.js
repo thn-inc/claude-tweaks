@@ -8,7 +8,7 @@ const { runCli, spawnCli } = require('../../helpers/run-cli');
 const { scratchDir } = require('../../helpers/tmp-dir');
 
 const CLI = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane-watcher.js');
-const SPEC = { v: 1, callId: 'c1', commands: [] };
+const SPEC = { v: 1, callId: 'c1', callText: 'npm test', sessionPid: 100, commands: [] };
 const MARKER = 'CALLTEXT-MARKER-9f3a';
 
 function specFile(text) {
@@ -45,6 +45,20 @@ test('AC11.2: a malformed or missing spec exits 0 having changed nothing', async
   assert.equal((await runCli(CLI, [], { deps })).code, 0);
   const { dir } = specFile();
   assert.equal((await runCli(CLI, [path.join(dir, 'missing.json')], { deps })).code, 0);
+  assert.equal(watched, 0);
+});
+
+test('AC11.2: a v1 spec with no commands array exits 0, leaves the spec file and never watches', async () => {
+  let watched = 0;
+  const deps = { watch: async () => { watched += 1; }, watchDeps: () => ({}) };
+  const { commands, ...noCommands } = SPEC;
+  assert.deepEqual(commands, []);
+  const text = JSON.stringify(noCommands);
+  const { file } = specFile(text);
+  const r = await runCli(CLI, [file], { deps });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout + r.stderr, '');
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
   assert.equal(watched, 0);
 });
 

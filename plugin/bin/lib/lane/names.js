@@ -147,4 +147,4 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
   return out;
 }
 
-module.exports = { commandsOf, displayName, SEPARATOR, OUTSIDE, FILES, NUMBER };
+module.exports = { commandsOf, displayName, SEPARATOR, OUTSIDE, FILES, NUMBER, ASSIGNMENT_RE };

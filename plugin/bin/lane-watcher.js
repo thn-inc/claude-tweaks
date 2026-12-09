@@ -14,6 +14,7 @@ const { newEntryId, writeEntry, readEntries, updateEntry, takeForRemoval } = req
 const { appendLine } = require('./lib/lane/log');
 const { recordMeasurement } = require('./lib/lane/table');
 const watcher = require('./lib/lane/watcher');
+const { coreCount } = require('./lib/core-count');
 
 const SPEC_DIR = 'watcher-specs';
 const SPEC_NAME = /^\d+-\d+-[0-9a-f]+\.json$/;
@@ -28,7 +29,7 @@ function watchDeps() {
     home: laneHome(process.env, os.homedir()),
     tmp: laneTmp(process.env, os.tmpdir()),
     hostname: os.hostname(),
-    cores: typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length,
+    cores: coreCount(),
     cpus: () => os.cpus(),
     listProcesses: () => watcher.listProcesses(),
     readCpuTotals: (pids) => watcher.readCpuTotals(pids),
@@ -57,6 +58,9 @@ async function run(argv, deps) {
     return 0;
   }
   if (!spec || typeof spec !== 'object' || spec.v !== 1) return 0;
+  // The fields watch reads before its own failure handling: a spec without them is malformed too.
+  if (!Array.isArray(spec.commands) || typeof spec.callText !== 'string'
+    || !Number.isInteger(spec.sessionPid) || spec.sessionPid <= 0) return 0;
   try { deps.unlink(specPath); } catch { /* the watcher still runs; a leftover file is pruned by a later startWatcher */ }
   try {
     await deps.watch({ spec, deps: deps.watchDeps() });

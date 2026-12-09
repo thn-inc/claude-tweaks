@@ -137,7 +137,7 @@ test('darwin readCpuTotals: one osascript call, exact ms, rc != 0 left out', () 
   assert.deepStrictEqual([...m], [[12, { ownMs: 2000, childrenMs: 3 }]]);
 });
 
-test('T1: a garbled timebase line, or no readable row at all, makes the totals read throw', () => {
+test('a garbled timebase line, or no readable row at all, makes the totals read throw', () => {
   const row = rusageRow(12, 0, 1, 1, 1, 1);
   const read = (out) => readCpuTotals([12], { platform: 'darwin', execFileSync: fakeExec(out), env: {} });
   assert.throws(() => read('junk\n' + row), /unreadable/i);
@@ -146,7 +146,12 @@ test('T1: a garbled timebase line, or no readable row at all, makes the totals r
   assert.strictEqual(read(timebase(1, 1) + '\n' + rusageRow(12, -1, 1, 1, 1, 1)).size, 0, 'a pid that could not be read is left out, not a failure');
 });
 
-test('T1: readCpuTotals passes its env to every child it starts', () => {
+test('a timebase with a zero denominator makes the totals read throw', () => {
+  const read = (out) => readCpuTotals([12], { platform: 'darwin', execFileSync: fakeExec(out), env: {} });
+  assert.throws(() => read(timebase(1, 0) + '\n' + rusageRow(12, 0, 1, 1, 1, 1)), /unreadable/i);
+});
+
+test('readCpuTotals passes its env to every child it starts', () => {
   const env = { ONLY_THIS: '1' };
   const mac = fakeExec(timebase(1, 1) + '\n' + rusageRow(12, 0, 1, 1, 1, 1));
   readCpuTotals([12], { platform: 'darwin', execFileSync: mac, env });
@@ -157,7 +162,7 @@ test('T1: readCpuTotals passes its env to every child it starts', () => {
   assert.deepStrictEqual(lin.calls[0].opts.env, env);
 });
 
-test('T2: releaseLock removes a lock file only while it carries the given nonce', () => {
+test('releaseLock removes a lock file only while it carries the given nonce', () => {
   const dir = scratchDir('ct-rl-');
   const target = path.join(dir, 'x.lock');
   fs.writeFileSync(target, JSON.stringify({ v: 1, nonce: 'aaaa' }));
@@ -276,7 +281,7 @@ test('AC17.3: a claim held by a live lane-watcher.js process is skipped', () => 
   assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), body);
 });
 
-test('RF5: an unparseable claim file is skipped and left in place', () => {
+test('an unparseable claim file is skipped and left in place', () => {
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, '{not json');
   assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW }), false);
@@ -298,8 +303,8 @@ test('claimShell: three watchers on one stale claim leave exactly one owner', ()
   const run = (name, watcherPid, fsImpl) => {
     results[name] = claimShell({ claimsDir, shellPid: 201, watcherPid, processes, listProcesses: () => processes, now: NOW, fsImpl });
   };
-  // B reads the stale claim, then A runs its whole claim; when B makes its first change (a rename
-  // aside or the takeover lock), C runs its whole claim.
+  // B reads the stale claim, then A runs its whole claim; when B makes its first change (creating
+  // the .takeover lock, under which it would unlink the stale claim), C runs its whole claim.
   let paused = false;
   let cRan = false;
   const afterFirstChange = () => {
@@ -313,7 +318,6 @@ test('claimShell: three watchers on one stale claim leave exactly one owner', ()
       if (p === file && !paused) { paused = true; run('a', 301, fs); }
       return text;
     },
-    renameSync: (x, y) => { fs.renameSync(x, y); afterFirstChange(); },
     writeFileSync: (p, j, o) => {
       fs.writeFileSync(p, j, o);
       if (String(p).endsWith('.takeover')) afterFirstChange();
@@ -392,15 +396,18 @@ test('claimShell: two watchers racing on one old lock - at most one proceeds', (
   lockAged(claimsDir, 20000);
   const results = {};
   let paused = false;
-  const racing = { ...fs, readFileSync: (p, enc) => {
-    const text = fs.readFileSync(p, enc);
+  // lockIdentity reads the lock through a descriptor: once A has opened the old lock, B runs its
+  // whole claim, breaking that lock and taking the shell, before A reads what it opened.
+  const racing = { ...fs, openSync: (p, flags) => {
+    const fd = fs.openSync(p, flags);
     if (p === lock && !paused) {
       paused = true;
       results.b = claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, listProcesses: () => processes, now: NOW, fsImpl: fs });
     }
-    return text;
+    return fd;
   } };
   results.a = claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW, fsImpl: racing });
+  assert.strictEqual(paused, true, 'the second watcher ran while the first held the old lock open');
   assert.strictEqual([results.a, results.b].filter(Boolean).length, 1, JSON.stringify(results));
   assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
   assert.strictEqual(JSON.parse(fs.readFileSync(claimPath(claimsDir, 201), 'utf8')).watcherPid, results.b ? 302 : 301);
@@ -432,13 +439,19 @@ test('claimShell: losing the retry race after deleting a stale claim returns fal
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
   const real = fs;
-  let writes = 0;
+  const file = claimPath(claimsDir, 201);
+  // Another watcher wins the create that follows the stale claim's unlink.
+  let unlinked = false;
+  let injected = false;
   const fsImpl = { ...real, writeFileSync: (p, j, o) => {
-    writes += 1;
-    if (writes === 3) { const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; }
+    if (p === file && unlinked && !injected) { injected = true; const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; }
     return real.writeFileSync(p, j, o);
-  }, readFileSync: real.readFileSync, unlinkSync: real.unlinkSync };
+  }, readFileSync: real.readFileSync, unlinkSync: (p) => {
+    real.unlinkSync(p);
+    if (p === file) unlinked = true;
+  } };
   assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, listProcesses: () => processes, now: NOW, fsImpl }), false);
+  assert.strictEqual(injected, true, 'the create after the unlink was the one refused');
 });
 
 // ---- Interleaving harness. Each watcher runs claimShell in its own worker thread and stops before
@@ -969,7 +982,7 @@ test('docker under a command marks that command', () => {
   assert.deepStrictEqual(r.byCommand, [30, 30]);
 });
 
-test('RF3: two commands with one name keep separate figures', () => {
+test('two commands with one name keep separate figures', () => {
   const r = samples([cmd('pnpm build'), cmd('pnpm build')], [
     [[P(10, 1, SHELL), P(71, 10, 'pnpm build')], T({ 10: [0, 0], 71: [1000, 0] })],
     [[P(10, 1, SHELL), P(72, 10, 'pnpm build')], T({ 10: [0, 1000], 72: [3000, 0] })],
@@ -1229,7 +1242,7 @@ test('AC3.4: the search stops when the session is gone', async () => {
   assert.deepStrictEqual(w.lines(), []);
 });
 
-test('RF2: the session ending before a shell is found gives the entry back', async () => {
+test('the session ending before a shell is found gives the entry back', async () => {
   const w = watchWorld({ spec: specOf({ mode: 'holding', entryId: 'E4' }), listing: (e) => procs(e, { from: Infinity, sessionTo: 1000 }) });
   fs.mkdirSync(w.dir, { recursive: true });
   entriesMod.writeEntry(w.dir, { v: 1, id: 'E4', kind: 'call', state: 'running', pid: 555, shellPid: null, weight: 1 });
@@ -1359,7 +1372,7 @@ test('AC9.2: its line carries measuring: true and weight 0', async () => {
   assert.strictEqual(w.measurements.length, 1);
 });
 
-test('RF1: a shell gone at the first follow sample still gets one line', async () => {
+test('a shell gone at the first follow sample still gets one line', async () => {
   const w = watchWorld({ listing: (e) => procs(e, { to: 500 }) });
   await w.run();
   const lines = w.lines();
@@ -1369,7 +1382,7 @@ test('RF1: a shell gone at the first follow sample still gets one line', async (
   assert.deepStrictEqual(w.entries(), []);
 });
 
-test('RF3: a name held twice gives two perCommand entries and two measurements', async () => {
+test('a name held twice gives two perCommand entries and two measurements', async () => {
   const text = 'pnpm build && pnpm build';
   const kids = { 0: [P(71, SH, 'pnpm build')], 1000: [P(72, SH, 'pnpm build')] };
   const sums = { 0: T({ [SH]: [0, 0], 71: [1000, 0] }), 1000: T({ [SH]: [0, 1000], 72: [3000, 0] }) };
@@ -1601,6 +1614,22 @@ test('AC14.3: a table-writer throw after the closing line changes nothing more',
   assert.deepStrictEqual(w.entries(), []);
 });
 
+test('AC14: an entry another process took before the failure ending means no watcher-gone line', async () => {
+  const w = watchWorld({
+    listing: (e, world) => {
+      if (e >= 2000) {
+        for (const r of world.entries()) entriesMod.takeForRemoval(r.path);
+        throw new Error('ps failed');
+      }
+      return procs(e);
+    },
+  });
+  await w.run();
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.measurements, []);
+});
+
 test('AC14: a takeForRemoval that throws writes nothing and throws nothing', async () => {
   const w = watchWorld({ listing: (e) => { if (e >= 2000) throw new Error('ps failed'); return procs(e); } });
   w.deps.takeForRemoval = () => { throw new Error('rename failed'); };
@@ -1654,7 +1683,7 @@ test('AC18.3: the entry left behind by a signal is reaped by its owner\'s death'
 });
 
 const gone = (lines) => lines.map((l) => [l.ended, l.cpuMs]);
-test('RF4: totals unreadable on every sample ends watcher-gone with no measurement', async () => {
+test('totals unreadable on every sample ends watcher-gone with no measurement', async () => {
   const w = watchWorld({ listing: (e) => procs(e, { to: 2000 }), totals: () => { throw new Error('osascript timed out'); } });
   await w.run();
   assert.deepStrictEqual(gone(w.lines()), [['watcher-gone', null]]);
@@ -1697,21 +1726,21 @@ test('a measuring-only call that throws or is signalled writes no line', async (
   assert.deepStrictEqual(unreadable.measurements, []);
 });
 
-test('T4-b: a late-start run still records its measurement', async () => {
+test('a late-start run still records its measurement', async () => {
   const w = watchWorld({ spec: specOf({ mode: 'holding', entryId: 'E5' }), listing: (e) => procs(e, { from: 35000, to: 37000 }) });
   await w.run();
   assert.strictEqual(w.lines().length, 1);
   assert.strictEqual(w.measurements.length, 1);
 });
 
-test('T4-b: a measuring-only call whose session ends before a shell is found writes nothing', async () => {
+test('a measuring-only call whose session ends before a shell is found writes nothing', async () => {
   const w = watchWorld({ spec: measuringSpec(), listing: (e) => procs(e, { from: Infinity, sessionTo: 1000 }) });
   await w.run();
   assert.deepStrictEqual(w.lines(), []);
   assert.deepStrictEqual(w.measurements, []);
 });
 
-test('T5-b: a slow totals read (every read in this run, sample or outside-load) does not push the next sample later', async () => {
+test('a slow totals read (every read in this run, sample or outside-load) does not push the next sample later', async () => {
   const w = watchWorld({
     listing: (e) => procs(e, { to: 3000 }),
     totals: (e, pids) => { w.tick(300); return new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }])); },
@@ -1721,7 +1750,7 @@ test('T5-b: a slow totals read (every read in this run, sample or outside-load) 
   assert.strictEqual(w.lines().find((l) => l.event === 'run').wallMs, 3000);
 });
 
-test('T5-b: the next sleep is never negative', async () => {
+test('the next sleep is never negative', async () => {
   const w = watchWorld({
     listing: (e) => procs(e, { to: 3000 }),
     totals: (e, pids) => { w.tick(1500); return new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }])); },
@@ -1730,7 +1759,7 @@ test('T5-b: the next sleep is never negative', async () => {
   assert.ok(w.sleeps.length > 0 && w.sleeps.every((ms) => ms >= 0));
 });
 
-test('T5-c: a failed outside-load totals read is not retried every sample of that minute', async () => {
+test('a failed outside-load totals read is not retried every sample of that minute', async () => {
   let outsideReads = 0;
   const w = watchWorld({
     listing: (e) => [...procs(e, { from: 25000, to: 27000 }), P(77, SESSION, 'sleep 99')],
