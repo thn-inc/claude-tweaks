@@ -332,6 +332,7 @@ test('weights: an unparseable table file is not a repository', () => {
   setHolding(p);
   seedTable(p, '/a/dispatch/.git', 'dispatch');
   fs.writeFileSync(path.join(p.home, 'weights', 'junk.json'), '{');
+  fs.writeFileSync(path.join(p.home, 'weights', 'norows.json'), JSON.stringify({ v: 1, repositoryKey: '/c/x/.git', repository: 'x' }));
   assert.strictEqual(lane(['weights', '--repository', 'nope'], p).stderr,
     'ct-lane: no repository named nope on this machine. Repositories with a weights table: dispatch\n');
 });
@@ -391,6 +392,31 @@ test('holders: command from ps after the first -- , cut to 60, suite slot when u
   assert.ok(!cmd(() => 'x'.repeat(90)).includes('x'.repeat(61)));
   assert.ok(cmd(() => { throw new Error('ps failed'); }).includes('  suite slot  '));
   assert.ok(cmd(() => '').includes('  suite slot  '));
+});
+
+test('weights: inside a repository with no table yet', () => {
+  const p = setup();
+  setHolding(p);
+  const { main } = initRepoWithLinkedWorktree('lane-views-notable-', 'dispatch', 'linked');
+  assert.deepStrictEqual(runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => main }) }),
+    { code: 0, stdout: 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 0 heavy commands\n', stderr: '' });
+});
+
+test('weights --help and -h print the view usage', () => {
+  const p = setup();
+  for (const flag of ['--help', '-h']) assert.deepStrictEqual(lane(['weights', flag], p), { code: 0, stdout: VIEW_USAGE + '\n', stderr: '' }, flag);
+});
+
+test('the summary reads no holder command; --all reads each once', () => {
+  const p = setup();
+  setHolding(p);
+  holder(p, 901, p.base);
+  let calls = 0;
+  const processCommand = () => { calls += 1; return 'node /x/test-run.js -- npm test'; };
+  assert.strictEqual(lane([], p, { processCommand }).code, 0);
+  assert.strictEqual(calls, 0);
+  assert.strictEqual(lane(['--all'], p, { processCommand }).code, 0);
+  assert.strictEqual(calls, 1);
 });
 
 test('smoke: the script entry prints the off line', () => {

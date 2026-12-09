@@ -2,6 +2,7 @@
 // Pure rendering helpers for ct-lane's read-only views: formatting, today's figures, the off and unavailable lines.
 
 const { HEAVY_COST_MS, JUDGE_AFTER, NOT_HEAVY_DAYS } = require('./table');
+const { orderWaiting } = require('./queue');
 
 const OFF_REASONS = {
   ci: ' (CI is set)',
@@ -138,14 +139,12 @@ function allLists(view) {
   const { state, holders, today, now } = view;
   // An unparseable time sorts last.
   const byTime = (a, b) => compare(Number.isFinite(a) ? a : Infinity, Number.isFinite(b) ? b : Infinity);
-  const byId = (a, b) => compare(a.id, b.id);
   const running = [
     ...state.entries.filter((e) => e.state === 'running').map((e) => ({ weight: e.weight, at: Date.parse(e.startedAt), row: entryRow(e, now - Date.parse(e.startedAt)) })),
     ...holders.map((h) => ({ weight: h.weight, at: Date.parse(h.startedAt), row: entryRow({ ...h, commands: [h.command] }, now - Date.parse(h.startedAt), HOLDER_NOTE) })),
   ].sort((a, b) => b.weight - a.weight || byTime(a.at, b.at)).map((x) => x.row);
-  const waiting = state.entries.filter((e) => e.state === 'waiting')
-    .sort((a, b) => byTime(Date.parse(a.askedAt), Date.parse(b.askedAt)) || byId(a, b))
-    .map((e) => entryRow(e, now - Date.parse(e.askedAt)));
+  // The queue's own order, from the queue itself, so the list never shows an order admission does not use.
+  const waiting = orderWaiting(state.entries).map((e) => entryRow(e, now - Date.parse(e.askedAt)));
   const laid = layout([...running, ...waiting], { indent: '  ', right: new Set([0]) });
   const runLines = laid.slice(0, running.length);
   const waitLines = laid.slice(running.length);
@@ -177,7 +176,9 @@ const COLUMNS = ['command', 'weight', 'usual run', 'cost per run', 'runs', 'how 
 const HEAVY_CUT = 20;
 
 const byName = (a, b) => compare(a.name, b.name);
-const numbered = (row) => (row.runs || []).filter((r) => Number.isFinite(r.cpuMs));
+const runsOf = (row) => (Array.isArray(row.runs) ? row.runs : []);
+const numbered = (row) => runsOf(row).filter((r) => r && Number.isFinite(r.cpuMs));
+const isRow = (row) => row !== null && typeof row === 'object' && !Array.isArray(row);
 
 function lookedAgain(judgedAt) {
   const at = Date.parse(judgedAt);
@@ -201,7 +202,9 @@ function howItGotHere(row) {
   return 'not heavy';
 }
 
-function weightsTable(rows, { machine, cores, repository, all = false } = {}) {
+function weightsTable(allRows, { machine, cores, repository, all = false } = {}) {
+  // readTable checks the table, not each row: a malformed row is left out rather than failing the view.
+  const rows = allRows.filter((r) => isRow(r.row));
   const heavy = rows.filter((r) => r.row.state === 'heavy')
     .map((r) => ({ ...r, cost: numbered(r.row).reduce((s, x) => s + x.cpuMs, 0) }))
     .sort((a, b) => b.cost - a.cost || byName(a, b));
@@ -225,7 +228,9 @@ function weightsTable(rows, { machine, cores, repository, all = false } = {}) {
     Number.isFinite(row.weight) ? String(row.weight) : '\u2014',
     formatDuration(row.usualRunMs),
     Number.isFinite(row.costMedianMs) ? formatCount(row.costMedianMs / 1000) + ' core-s' : '\u2014',
-    formatCount(Math.max(runCount || 0, (row.runs || []).length)),
+    // The larger of the log's count over every kept day and the table's own run list: each can hold runs the
+    // other has dropped (the log past its retention, the table past its kept runs), so the larger is the truer.
+    formatCount(Math.max(runCount || 0, runsOf(row).length)),
     howItGotHere(row),
   ]);
   if (!body.length) return header;

@@ -1,6 +1,8 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const V = require('../../../plugin/bin/lib/lane/views');
 
 function withTZ(tz, fn) {
@@ -305,17 +307,50 @@ test('thousands separators in the summary counts and the waiting heading', () =>
   assert.ok(V.allLists(withState({ state: { running: 1234, capacity: 2048 } })).includes('running (1,234 of 2,048 cores)'));
 });
 
-test('lists: an unparseable startedAt or askedAt sorts last', () => {
-  const v = withState({ entries: [
-    { ...ent('r1', 'running', 2, 'bad', 'dispatch', 'wa', 5), startedAt: 'garbage' },
-    ent('r2', 'running', 2, 'good', 'dispatch', 'wb', 9),
+test('lists: an unparseable start sorts last; the waiting list keeps the queue\'s own order', () => {
+  const { orderWaiting } = require('../../../plugin/bin/lib/lane/queue');
+  const entries = [
+    { ...ent('r1', 'running', 2, 'rbad', 'dispatch', 'wa', 5), startedAt: 'garbage' },
+    ent('r2', 'running', 2, 'rgood', 'dispatch', 'wb', 9),
     { ...ent('w1', 'waiting', 1, 'wbad', 'dispatch', 'wc', 5), askedAt: 'garbage' },
     ent('w2', 'waiting', 1, 'wgood', 'dispatch', 'wd', 9),
-  ], holders: [] });
-  const lines = V.allLists(v).split('\n');
+  ];
+  const v = withState({ entries, holders: [{ weight: 2, startedAt: 'garbage', command: 'hbad', repository: 'r', worktree: 'w' }] });
+  const text = V.allLists(v);
+  const lines = text.split('\n');
   const at = (s) => lines.findIndex((l) => l.includes(s));
-  assert.ok(at('good') < at('bad'));
-  assert.ok(at('wgood') < at('wbad'));
+  assert.ok(at('rgood') >= 0 && at('rgood') < at('rbad'));
+  assert.ok(at('rgood') < at('hbad'));
+  assert.ok(!text.includes('NaN'));
+  const queue = orderWaiting(entries).map((e) => at(e.commands[0]));
+  assert.ok(queue.every((i) => i >= 0));
+  assert.deepEqual(queue, [...queue].sort((a, b) => a - b));
+});
+
+test('weights: a malformed row is left out, not a crash', () => {
+  const out = V.weightsTable([item('ok', {}), { name: 'null-row', row: null, runCount: 0 }, { name: 'list-row', row: [], runCount: 0 }, item('odd-runs', { runs: 5 })], W_OPTS);
+  assert.ok(!out.includes('null-row') && !out.includes('list-row'), out);
+  assert.match(out, /^odd-runs .* 0  learned$/m);
+  assert.ok(out.includes(' \u00b7 2 heavy commands'), out);
+});
+
+test('every off cause the mode module returns names its reason in the off line', () => {
+  const M = require('../../../plugin/bin/lib/lane/mode');
+  const { modeFile } = require('../../../plugin/bin/lib/lane/paths');
+  const { scratchDir } = require('../../helpers/tmp-dir');
+  const home = scratchDir('lane-views-offcause-');
+  fs.mkdirSync(path.dirname(modeFile(home)), { recursive: true });
+  fs.writeFileSync(modeFile(home), '{');
+  const causes = [
+    M.envOffCause({ env: { CI: '1' }, platform: 'darwin' }),
+    M.envOffCause({ env: { CLAUDE_CODE_REMOTE: '1' }, platform: 'darwin' }),
+    M.platformOffCause('win32'),
+    M.platformOffCause('linux', { linuxAllowed: false }),
+    M.envOffCause({ env: {}, platform: 'darwin', replSession: true }, { replModeOff: true }),
+    M.effectiveMode({ home, env: {}, platform: 'darwin' }).offBecause,
+  ];
+  assert.equal(new Set(causes).size, causes.length, causes.join(', '));
+  for (const cause of causes) assert.match(V.offLine('m', 4, cause), /^m \u00b7 4 cores \u00b7 off \(.+\)\. Nothing is recorded/, String(cause));
 });
 
 test('AC20.1 AC20.2: the runs column is the larger count', () => {

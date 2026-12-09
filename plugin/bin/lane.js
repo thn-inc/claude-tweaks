@@ -16,10 +16,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { laneHome, machine, repositoryOf, weightsDir } = require('./lib/lane/paths');
+const { laneHome, machine, repositoryOf } = require('./lib/lane/paths');
 const { readState } = require('./lib/lane/state');
 const { listProcesses, laneCapacity, LIST_TIMEOUT_MS } = require('./lib/lane/queue');
-const { readTable } = require('./lib/lane/table');
+const { readTable, listTables } = require('./lib/lane/table');
 const { readLines } = require('./lib/lane/log');
 const { summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine, weightsTable } = require('./lib/lane/views');
 const { isPidAlive } = require('./lib/suite-slot');
@@ -330,7 +330,9 @@ function views(args, deps) {
   if (pre.code !== undefined) return pre.code;
   const { home, state: st, now } = pre;
   const lines = readLines(home, todayDays(now));
-  const view = { state: st, holders: st.outsideHolders.map((h) => holderView(deps, h)), today: todayFigures(lines, now), now };
+  // The summary prints only how many holders there are, so ps runs once per holder only for --all's list.
+  const holders = args.length ? st.outsideHolders.map((h) => holderView(deps, h)) : st.outsideHolders;
+  const view = { state: st, holders, today: todayFigures(lines, now), now };
   deps.stdout(`${args.length ? allLists(view) : summaryLine(view)}\n`);
   return 0;
 }
@@ -379,36 +381,12 @@ function parseWeightsArgs(args) {
   return out;
 }
 
-// The repositories that have a weights table on this machine: { repositoryKey, repository } from each *.json
-// file that parses as v 1 with both strings. An absent folder is no tables; any other read error surfaces.
-function tablesOnMachine(home) {
-  let names;
-  try {
-    names = fs.readdirSync(weightsDir(home));
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return [];
-    throw err;
-  }
-  const found = [];
-  for (const name of names.filter((n) => n.endsWith('.json'))) {
-    try {
-      const t = JSON.parse(fs.readFileSync(path.join(weightsDir(home), name), 'utf8'));
-      if (t && t.v === 1 && typeof t.repositoryKey === 'string' && typeof t.repository === 'string') {
-        found.push({ repositoryKey: t.repositoryKey, repository: t.repository });
-      }
-    } catch (_err) {
-      // not a table
-    }
-  }
-  return found;
-}
-
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 // Which table to show: { key, repository } or { refusal } (a stderr line, exit 1).
 function chooseRepository(parsed, home, deps) {
   if (parsed.repository !== null) {
-    const tables = tablesOnMachine(home);
+    const tables = listTables(home);
     const match = tables.filter((t) => t.repository === parsed.repository);
     if (match.length === 1) return { key: match[0].repositoryKey, repository: match[0].repository };
     if (match.length > 1) {
@@ -449,11 +427,15 @@ function weights(args, deps) {
     return 1;
   }
   const table = readTable(home, chosen.key, { now });
+  // Every kept day of the log, not just today: the runs column counts all of a command's runs the log still
+  // holds (criterion 20), where the table keeps only its recent ones. One pass counts each run once per command.
   const lines = readLines(home, { from: '1970-01-01', to: new Date(now).toISOString().slice(0, 10) });
-  const runs = lines.filter((l) => l.event === 'run' && l.repositoryKey === table.repositoryKey && Array.isArray(l.commands));
-  const rows = Object.keys(table.rows).map((name) => ({
-    name, row: table.rows[name], runCount: runs.filter((l) => l.commands.includes(name)).length,
-  }));
+  const runCounts = new Map();
+  for (const l of lines) {
+    if (l.event !== 'run' || l.repositoryKey !== table.repositoryKey || !Array.isArray(l.commands)) continue;
+    for (const name of new Set(l.commands)) runCounts.set(name, (runCounts.get(name) || 0) + 1);
+  }
+  const rows = Object.keys(table.rows).map((name) => ({ name, row: table.rows[name], runCount: runCounts.get(name) || 0 }));
   deps.stdout(`${weightsTable(rows, { machine: pre.machine, cores: st.capacity, repository: table.repository || chosen.repository, all: parsed.all })}\n`);
   return 0;
 }
@@ -472,6 +454,10 @@ function run(argv, deps = realDeps) {
   }
   if (argv[0] === 'state' && help(argv.slice(1))) {
     deps.stdout(`${STATE_USAGE}\n`);
+    return 0;
+  }
+  if (argv[0] === 'weights' && help(argv.slice(1))) {
+    deps.stdout(`${VIEW_USAGE}\n`);
     return 0;
   }
   if (argv.length === 0 || argv[0].startsWith('-')) return views(argv, deps);

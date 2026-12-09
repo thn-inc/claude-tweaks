@@ -412,9 +412,9 @@ test('a second switch attempted inside the first\'s lock is refused', () => {
   // The seam is `now`: lane.js reads deps.now() inside withLaneLock, as writeMode's argument.
   const p = setup();
   let inner = null;
-  let calls = 0;
   const now = () => {
-    if (calls++ === 0) {
+    // Probe until a call lands inside the lock: a probe outside it takes and frees the lock and throws nothing.
+    if (inner === null) {
       try { withLaneLock(p.home, () => {}, { waitMs: 0 }); } catch (err) { inner = err; }
     }
     return T20;
@@ -426,10 +426,11 @@ test('a second switch attempted inside the first\'s lock is refused', () => {
   assert.strictEqual(dayLines(p.home, '2026-12-20').length, 1);
 });
 
-test('realDeps carries listSessions and readLimit', () => {
+test('realDeps carries listSessions, readLimit and processCommand', () => {
   const { realDeps } = require(LANE);
   assert.strictEqual(typeof realDeps.listSessions, 'function');
   assert.strictEqual(typeof realDeps.readLimit, 'function');
+  assert.strictEqual(typeof realDeps.processCommand, 'function');
 });
 
 test('spawn smoke: node plugin/bin/lane.js mode exits 0 with the as-shipped line', () => {
