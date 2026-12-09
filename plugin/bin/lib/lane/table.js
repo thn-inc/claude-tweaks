@@ -74,9 +74,11 @@ function lookupCall(table, commands) {
       out.weight = Math.max(out.weight ?? 0, w);
       if (isCount(row.usualRunMs)) runSum += row.usualRunMs; else runKnown = false;
       if (row.takesLaneItself === true) out.takesLaneItself = true;
-    } else if (state === 'measuring') out.measuringNames.push(name);
-    else if (state === 'not-heavy') continue;
-    else out.unknownNames.push(name);
+    } else if (state === 'measuring') {
+      out.measuringNames.push(name);
+    } else if (state !== 'not-heavy') {
+      out.unknownNames.push(name);
+    }
   }
   if (out.heavyNames.length > 0) {
     out.heavy = true;

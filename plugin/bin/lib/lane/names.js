@@ -132,9 +132,9 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     for (const [n, i] of kept.entries()) {
       const w = t[i];
       // A word holding blanks is always split and judged piece by piece (#6855 Planning Decisions).
-      const one = BLANKS_RE.test(w)
-        ? collapse(w.split(BLANKS_RE).filter(Boolean), (p) => isPathPiece(p, false)).join(' ')
-        : (isPathPiece(w, n === 0) ? FILES : w);
+      let one;
+      if (BLANKS_RE.test(w)) one = collapse(w.split(BLANKS_RE).filter(Boolean), (p) => isPathPiece(p, false)).join(' ');
+      else one = isPathPiece(w, n === 0) ? FILES : w;
       if (one === '') continue;
       if (one === FILES && words[words.length - 1] === FILES) continue;
       words.push(one);

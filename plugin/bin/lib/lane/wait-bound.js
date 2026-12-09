@@ -6,9 +6,8 @@ const { TABLE_RUNS_KEPT } = require('./paths');
 
 const MIN_WAIT_MS = 20000;
 const FIT_LIMIT_MS = 270000;
-// FIT_MAX_RUN_MS = FIT_LIMIT_MS - MIN_WAIT_MS: the longest usual run that still fits with the
-// minimum wait.
-const FIT_MAX_RUN_MS = 250000;
+// The longest usual run that still fits with the minimum wait.
+const FIT_MAX_RUN_MS = FIT_LIMIT_MS - MIN_WAIT_MS;
 // The cap for a run that cannot fit. The step from 20 s at 250 s to 240 s just above it is intended
 // (spec AC 7): a run that fits gets only what keeps it inside 4 min 30 s, while one that cannot fit
 // loses nothing more by waiting longer.
