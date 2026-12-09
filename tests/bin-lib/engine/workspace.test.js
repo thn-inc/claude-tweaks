@@ -99,6 +99,15 @@ test('nextRun is 1 with no branch and highest+1 otherwise, ignoring item/7-x for
   assert.throws(() => ws.branchName(7, 1.5), { code: 'bad-argument' });
 });
 
+test('keptRuns names the runs of this item kept on this machine, and none with no kept-streams folder', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-runs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.deepStrictEqual(ws.keptRuns(dir, 'acme/widgets', 7), []);
+  for (const n of ['widgets-7-1', 'widgets-7-3', 'widgets-70-9', 'widgets-7-x', 'widgets-7-0', 'gadgets-7-5', 'widgets-7-2-1']) fs.mkdirSync(path.join(dir, 'kept-streams', n), { recursive: true });
+  assert.deepStrictEqual(ws.keptRuns(dir, 'acme/widgets', 7).sort(), ['item/7-1', 'item/7-3']);
+  assert.strictEqual(ws.nextRun(ws.keptRuns(dir, 'acme/widgets', 7), 7), 4, 'a run never pushed is not taken again');
+});
+
 test('create makes the branch at main\'s commit and leaves the engine token in no file under the clone', (t) => {
   const w = world(t);
   const r = w.make();
@@ -1463,6 +1472,25 @@ test('AC3.1: a working copy equal to its pushed commit writes no work.patch', (t
   const e = endedWorld(t, { pushed: true });
   assert.deepStrictEqual(ws.keepEndedWork(e.args), { kept: [], keptDir: null });
   assert.strictEqual(fs.existsSync(path.join(e.dir, 'kept-streams')), false);
+});
+
+test('AC3.2: a pushed commit past the base stays out of work.patch; only the changes since it are kept', (t) => {
+  const e = endedWorld(t);
+  fs.writeFileSync(path.join(e.workDir, 'a.txt'), 'pushed work\n');
+  e.w.git(e.workDir, 'commit', '-am', 'pushed work');
+  const pushed = e.w.git(e.workDir, 'rev-parse', 'HEAD');
+  checkpointLib.writeCheckpoint(e.w.itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'item/7-1', base: e.w.base(), commit: pushed, pushed: true }, () => new Date(CP_EXAMPLE.at));
+  fs.writeFileSync(path.join(e.workDir, 'b.txt'), 'after the push\n');
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r.kept, ['work.patch']);
+  const patch = fs.readFileSync(path.join(r.keptDir, 'work.patch'), 'utf8');
+  assert.ok(!patch.includes('pushed work'), patch);
+  const fresh = path.join(e.w.root, 'fresh');
+  e.w.sh(e.w.root, 'clone', e.workDir, fresh);
+  e.w.sh(fresh, 'checkout', pushed);
+  e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
+  assert.strictEqual(fs.readFileSync(path.join(fresh, 'b.txt'), 'utf8'), 'after the push\n');
+  assert.strictEqual(fs.readFileSync(path.join(fresh, 'a.txt'), 'utf8'), 'pushed work\n');
 });
 
 test('AC4.1: handoff-card.txt is copied byte for byte', (t) => {

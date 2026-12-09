@@ -314,11 +314,12 @@ test('AC5.1: a keep that fails keeps the item folder, says so, and the next end 
   assert.strictEqual(fs.readFileSync(path.join(keptStreams(w), 'handoff-card.txt'), 'utf8'), 'CARD 1\n');
 });
 
-test('both keeps failing says only that the folder is kept', (t) => {
+test('a failed work keep returns before the Build streams are kept: no "removed all the same" line, the folder stays', (t) => {
   const { w, s } = seeded(t);
   t.mock.method(workspace, 'keepEndedWork', () => ({ failed: 'boom' }));
-  t.mock.method(workspace, 'keepBuildStreams', () => ({ failed: 'bang' }));
+  const streams = t.mock.method(workspace, 'keepBuildStreams', () => ({ copied: 0, keptDir: null }));
   endFor(s, 'stop');
+  assert.strictEqual(streams.mock.callCount(), 0, 'the streams are kept only on the end that removes the folder');
   assert.ok(!w.lines.some((l) => l.includes('removed all the same')), w.lines.join('\n'));
   assert.ok(fs.existsSync(w.itemDir));
 });

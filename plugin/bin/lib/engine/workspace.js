@@ -52,7 +52,8 @@
 //
 // Kept Build streams (#6544): see keepBuildStreams' comment below.
 //
-// Numbers: nextRun is one more than the highest `item/{N}-{run}` among the remote's branch names for item N, or 1.
+// Numbers: nextRun is one more than the highest `item/{N}-{run}` among the branch names it is given for item N, or 1:
+// the remote's branch names, and keptRuns' names for the runs whose kept folder is on this machine (#6898).
 const fs = require('node:fs');
 const path = require('node:path');
 const { run: defaultRun } = require('../engine-exec/exec');
@@ -601,6 +602,30 @@ function copyRegularFile(src, dest, beforeWrite) {
   } finally { fs.closeSync(fd); }
 }
 
+// The kept folder of one run, {engine dir}/kept-streams/{repo name}-{number}-{run}/ (#6544, #6898), named in this one
+// place, and a beforeWrite that makes it (0700) at the first file kept, so a keep that keeps nothing makes no folder.
+const keptPrefix = (slug, number) => `${slug.split('/')[1]}-${number}-`;
+function keptFolder(dir, slug, number, run) {
+  const keptDir = path.join(dir, 'kept-streams', `${keptPrefix(slug, number)}${run}`);
+  let made = false;
+  return { keptDir, beforeWrite: () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } } };
+}
+
+// The `item/{N}-{run}` names of the runs whose kept folder is on this machine (#6898). nextRun reads the remote's branches,
+// and a run whose branch never reached GitHub has none there: counting these too keeps a new run of the item from taking
+// that number again and overwriting, or mixing into, what an earlier end kept. No kept-streams folder: none.
+function keptRuns(dir, slug, number) {
+  let names;
+  try { names = fs.readdirSync(path.join(dir, 'kept-streams')); } catch (err) { if (err && err.code === 'ENOENT') return []; throw err; }
+  const prefix = keptPrefix(slug, number);
+  const runs = [];
+  for (const n of names) {
+    const rest = n.startsWith(prefix) ? n.slice(prefix.length) : '';
+    if (/^[1-9][0-9]*$/.test(rest) && isCount(Number(rest))) runs.push(branchName(number, Number(rest)));
+  }
+  return runs;
+}
+
 function keepBuildStreams({ dir, itemDir, slug, number }) {
   try {
     let cp;
@@ -617,9 +642,7 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
     };
     const keep = names.filter((n) => BUILD_STREAM.test(n) && isFile(path.join(workers, n)));
     if (keep.length === 0) return { copied: 0, keptDir: null };
-    const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
-    let made = false;
-    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } };
+    const { keptDir, beforeWrite } = keptFolder(dir, slug, number, run);
     let copied = 0;
     for (const n of keep) if (copyRegularFile(path.join(workers, n), path.join(keptDir, n), beforeWrite)) copied++;
     return { copied, keptDir: copied > 0 ? keptDir : null };
@@ -640,7 +663,6 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
 // copied as a regular file, no link followed. Never throws: -> { kept, keptDir } (keptDir null when nothing was kept) |
 // { failed } (one printable line, its path kept: a terminal line, never an event). Repeatable: a second call overwrites with
 // the same bytes; a failure part-way leaves a partial kept folder that a repeated end overwrites.
-const SHA40 = /^[0-9a-f]{40}$/;
 
 function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, reason }) {
   try {
@@ -649,12 +671,10 @@ function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, 
     const run = cp ? runOf(cp.branch) : null;
     if (run === null) return { kept: [], keptDir: null };
     let from = null;
-    if (cp.pushed === true && SHA40.test(cp.commit)) from = cp.commit;
-    else if (SHA40.test(cp.base)) from = cp.base;
+    if (cp.pushed === true && HEX.test(cp.commit)) from = cp.commit;
+    else if (HEX.test(cp.base)) from = cp.base;
     const workDir = path.join(itemDir, 'work');
-    const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
-    let made = false;
-    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } };
+    const { keptDir, beforeWrite } = keptFolder(dir, slug, number, run);
     const kept = [];
     if (reason !== 'take-out' && from !== null && lstatType(path.join(workDir, '.git')).type === 'directory') {
       // a kill during an earlier add left a stale lock; the engine holds the machine lock, so none is live (as restoreTree)
@@ -786,7 +806,7 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, keptRuns, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams, keepEndedWork,
   detachAt, setBaseRef, secondParent,
 };
