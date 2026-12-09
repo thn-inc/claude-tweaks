@@ -51,11 +51,13 @@ const step2 = (t) => section(t, '### Step 2:', '### Step 3:');
 const loopLine = (t) => lineStarting(t, 'Loop: run the `next` ranking below');
 const nextBullet = (t) => lineStarting(t, '**`next` (deprecated alias for `--budget 1`)**');
 
-// The live text passes; the copy without `clause` (or with `mutate` applied) throws.
-function assertGoesRed(check, text, clause, mutate = (t) => t.split(clause).join('')) {
+// The live text passes; the copy without `clause` (or with `mutate` applied) throws — with
+// `message`, the pinned assertion's own message, so a general check covering the clause cannot
+// keep the control green.
+function assertGoesRed(check, text, clause, mutate = (t) => t.split(clause).join(''), message = null) {
   check(text);
   if (clause !== null) assert.ok(text.includes(clause), `control clause not in the live text: ${clause}`);
-  assert.throws(() => check(mutate(text)), assert.AssertionError);
+  assert.throws(() => check(mutate(text)), message ? { name: 'AssertionError', message } : assert.AssertionError);
 }
 
 // ---- Step 2: the pull ----
@@ -170,9 +172,9 @@ function assertNoEmptyPriority(t) {
 }
 
 test('AC2: the Loop and the next bullet each rank with one queue-pull.js --rank call', () => {
-  assertGoesRed(assertLoopRanks, SKILL, '`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>]` as `next` gives it');
+  assertGoesRed(assertLoopRanks, SKILL, '`node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180` as `next` gives it', undefined, /the Loop must rank through queue-pull\.js --rank/);
   assertGoesRed(assertLoopRanks, SKILL, null, (t) => t.replace(loopLine(t), loopLine(t).split('neighbour-in-flight').join('neighbour')));
-  assertGoesRed(assertNextRanks, SKILL, 'Run `node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>]`, ');
+  assertGoesRed(assertNextRanks, SKILL, 'Run `node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180` with ', undefined, /the next bullet must rank through queue-pull\.js --rank/);
 });
 
 test('a non-zero --rank exit stops the firing with the close-out, never a null pick', () => {
@@ -188,8 +190,8 @@ test("#5230 final review M3: the Loop's repeat-until list names the queue-pull/-
 
 test('Review Focus 4: with no band set the prose omits --priority, and no call passes it empty', () => {
   assertGoesRed(assertPriorityOmitted, SKILL, ', omitting `--priority` when no band is set');
-  assertGoesRed(assertNoEmptyPriority, SKILL, null, (t) => t.replace('--rank [--priority <band>]`', '--rank --priority ""`'));
-  assertGoesRed(assertNoEmptyPriority, SKILL, null, (t) => t.replace('--rank [--priority <band>]`', '--rank --priority`'));
+  assertGoesRed(assertNoEmptyPriority, SKILL, null, (t) => t.replace('--rank [--priority <band>]', '--rank --priority ""'));
+  assertGoesRed(assertNoEmptyPriority, SKILL, null, (t) => t.replace('--rank [--priority <band>]', '--rank --priority'));
   assertNoEmptyPriority(FIRING);
 });
 
@@ -232,12 +234,80 @@ function assertFlagsInUsage(t, usage) {
   }
 }
 
-test('every --flag in a queue-pull.js call is in the CLI usage text', () => {
+test('AC9.4: every --flag in a queue-pull.js call is in the CLI usage text', () => {
   const usage = usageFlags();
-  for (const flag of ['--transport', '--rank', '--priority']) assert.ok(usage.has(flag), `usage parse lost ${flag}`);
+  for (const flag of ['--transport', '--rank', '--priority', '--wait-lane']) assert.ok(usage.has(flag), `usage parse lost ${flag}`);
   assert.ok(cliCalls(SKILL).length >= 3, 'SKILL.md carries the pull call, the Loop call and the next call');
   assertGoesRed((t) => assertFlagsInUsage(t, usage), SKILL, null, (t) => t.replace('queue-pull.js" --rank', 'queue-pull.js" --rnak'));
   assertGoesRed((t) => assertFlagsInUsage(t, usage), FIRING, null, (t) => t.replace('queue-pull.js" --rank', 'queue-pull.js" --rnak'));
+});
+
+// ---- --wait-lane (#6861): the drain's first ranking waits for the machine lane ----
+
+const WAIT_CALL = 'node "${CLAUDE_PLUGIN_ROOT}/bin/queue-pull.js" --rank [--priority <band>] --wait-lane 180';
+function assertWaitLaneCalls(t) {
+  for (const [name, line] of [['Loop', loopLine(t)], ['next bullet', nextBullet(t)]]) {
+    assert.ok(cliCalls(line).includes(WAIT_CALL), `the ${name} must pass --wait-lane 180 in its --rank call`);
+    assert.ok(line.includes('300000'), `the ${name} must give the call a 300000 ms Bash time limit`);
+  }
+}
+function assertFirstOnly(t) {
+  const loop = loopLine(t);
+  assert.match(loop, /the firing's first ranking, never a continuation's, runs [^;]*--wait-lane 180/, "the Loop must wait only on the firing's first ranking, never a continuation's");
+  assert.match(loop, /every later iteration runs it without `--wait-lane`/, 'the Loop must drop --wait-lane on later iterations');
+}
+function assertEmptyPickStops(t) {
+  assert.match(loopLine(t), /an empty `dispatch-next-pick\.json` after the waiting call stops the firing as a `--rank` stop, never a `null` pick/,
+    'the Loop must stop the firing on an empty pick file after the waiting call');
+}
+const BULLET_N = (t) => lineStarting(t, '**`#N`** — direct.');
+function assertWaitLaneOnlyWhereAllowed(skill, others) {
+  const loop = loopLine(skill);
+  const next = nextBullet(skill);
+  assert.ok(!BULLET_N(skill).includes('--wait-lane'), 'the #N bullet must carry no --wait-lane');
+  for (const [name, text] of Object.entries(others)) assert.ok(!text.includes('--wait-lane'), `${name} must carry no --wait-lane`);
+  for (const line of skill.split('\n')) {
+    if (line.includes('--wait-lane')) assert.ok(line === loop || line === next, `--wait-lane on a line that is neither the Loop nor the next bullet: ${line.slice(0, 80)}`);
+  }
+}
+const WAIT_OTHERS = {
+  'firing-exclusion.md': FIRING,
+  'queue-pull-script.md': readText(path.join(DISPATCH, 'queue-pull-script.md')),
+  'next-ranking.md': readText(path.join(DISPATCH, 'next-ranking.md')),
+};
+
+test('AC9.1: the Loop and the next bullet pass --wait-lane 180 with a 300000 ms limit', () => {
+  assertGoesRed(assertWaitLaneCalls, SKILL, ' --wait-lane 180` as `next` gives it', (t) => t.replace(' --wait-lane 180` as', '` as'), /the Loop must pass --wait-lane 180/);
+  assertGoesRed(assertWaitLaneCalls, SKILL, ' --wait-lane 180` with a 300000', (t) => t.replace(' --wait-lane 180` with a 300000', '` with a 300000'), /the next bullet must pass --wait-lane 180/);
+  assertGoesRed(assertWaitLaneCalls, SKILL, ', Bash time limit 300000 ms', (t) => t.replace(', Bash time limit 300000 ms', ''), /the Loop must give the call a 300000 ms Bash time limit/);
+});
+
+test('AC9.2 (first ranking only): the wait is the firing\'s first ranking, never a continuation\'s', () => {
+  assertGoesRed(assertFirstOnly, SKILL, '; every later iteration runs it without `--wait-lane`', (t) => t.replace('; every later iteration runs it without `--wait-lane`', ''), /must drop --wait-lane on later iterations/);
+  assertGoesRed(assertFirstOnly, SKILL, ", never a continuation's", (t) => t.replace(", never a continuation's", ''), /must wait only on the firing's first ranking/);
+});
+
+test('AC9.2 (empty pick file): an empty pick file after the waiting call stops the firing', () => {
+  const clause = '; an empty `dispatch-next-pick.json` after the waiting call stops the firing as a `--rank` stop, never a `null` pick';
+  assertGoesRed(assertEmptyPickStops, SKILL, clause, (t) => t.replace(clause, ''), /stop the firing on an empty pick file/);
+});
+
+test('AC9.3: the #N bullet and the continuation call carry no --wait-lane', () => {
+  const check = (t) => assertWaitLaneOnlyWhereAllowed(t, {});
+  check(SKILL);
+  assert.throws(() => check(SKILL.replace(BULLET_N(SKILL), `${BULLET_N(SKILL)} --wait-lane`)), /#N bullet must carry no --wait-lane/);
+  const continuation = (t) => assertWaitLaneOnlyWhereAllowed(SKILL, { 'firing-exclusion.md': t });
+  continuation(FIRING);
+  assert.ok(FIRING.includes(CONTINUATION), 'control clause not in the live text: the continuation call');
+  assert.throws(() => continuation(FIRING.replace(CONTINUATION, `--wait-lane ${CONTINUATION}`)), /firing-exclusion\.md must carry no --wait-lane/);
+});
+
+test('AC9.5 AC9.6: every SKILL.md line with --wait-lane is the Loop or the next bullet, and the three other dispatch files carry none', () => {
+  assertWaitLaneOnlyWhereAllowed(SKILL, WAIT_OTHERS);
+  assertGoesRed((t) => assertWaitLaneOnlyWhereAllowed(t, WAIT_OTHERS), SKILL, null, (t) => t.replace('### Step 2:', '--wait-lane\n### Step 2:'));
+  for (const name of Object.keys(WAIT_OTHERS)) {
+    assertGoesRed((t) => assertWaitLaneOnlyWhereAllowed(SKILL, { ...WAIT_OTHERS, [name]: t }), WAIT_OTHERS[name], null, (t) => `${t}\n--wait-lane\n`);
+  }
 });
 
 // ---- AC2 negative ----
