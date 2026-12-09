@@ -60,7 +60,9 @@ function refusalOf(t) {
       while (i < t.length && (t[i].startsWith('-') || ASSIGNMENT_RE.test(t[i]))) i += 1;
     } else if (i < t.length && PASS_THROUGH_WRAPPERS.has(t[i])) {
       // `command -v name` / `command -V name` look the name up and run nothing.
-      if (t[i] === 'command' && /^-[A-Za-z]*[vV]/.test(t[i + 1] || '')) return null;
+      if (t[i] === 'command') {
+        for (let k = i + 1; k < t.length && t[k].startsWith('-'); k += 1) if (/^-[A-Za-z]*[vV]/.test(t[k])) return null;
+      }
       i = skipOptions(t, i + 1, WRAPPER_VALUE_FLAGS[t[i]]);
     } else break;
   }

@@ -53,7 +53,7 @@ test('modeChangeRefusal: allowed shapes return null', () => {
     'bash -c "ct-lane mode holding"', 'echo ct-lane mode holding', 'ct-lane weights --all', 'ct-lane mode',
     'ct-lane', 'ct-lane state', 'ct-lane modes x', 'node lane.js', 'node /x/lane.js status',
     'sh -c "ct-lane mode off"', 'eval "ct-lane mode off"', 'sudo ct-lane mode off', 'echo ct-lane mode off | xargs ct-lane',
-    'echo $(ct-lane mode off)', '$P mode off', 'command -v ct-lane mode off', 'command -V ct-lane mode off', 'command -pv ct-lane mode off',
+    'echo $(ct-lane mode off)', '$P mode off', 'command -v ct-lane mode off', 'command -V ct-lane mode off', 'command -pv ct-lane mode off', 'command -p -v ct-lane mode off', 'command -p -V ct-lane mode off',
     'node --unknown-opt x /a/lane.js mode off', 'time echo ct-lane mode off',
   ]) {
     assert.strictEqual(modeChangeRefusal(command, '/tmp'), null, command);
