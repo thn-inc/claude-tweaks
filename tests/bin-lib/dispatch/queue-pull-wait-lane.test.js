@@ -7,6 +7,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { spawnSync } = require('child_process');
 const { rankAfterLaneWait, formatPickLine, sessionPaths } = require('../../../plugin/bin/lib/dispatch/queue-pull');
 const cli = require('../../../plugin/bin/queue-pull.js');
+const { readText } = require('../../helpers/read-skill');
 const { gitRepo, linkedWorktreeOf } = require('../../helpers/git-fixtures');
 const { ensureEntriesDir, repositoryOf } = require('../../../plugin/bin/lib/lane/paths');
 const { writeEntry } = require('../../../plugin/bin/lib/lane/entries');
@@ -415,7 +416,7 @@ test('AC8 go-red control: the same fixture holding without CI does wait', SKIP_W
 });
 
 test('AC10.1: docs/plugin-structure.md queue-pull command-reference line names --wait-lane <seconds>', () => {
-  const lines = fs.readFileSync(path.join(ROOT, 'docs', 'plugin-structure.md'), 'utf8').split('\n');
+  const lines = readText(path.join(ROOT, 'docs', 'plugin-structure.md')).split('\n');
   const line = lines.find((l) => l.startsWith('node plugin/bin/queue-pull.js'));
   assert.ok(line);
   const check = (l) => assert.ok(l.includes('--wait-lane <seconds>'));

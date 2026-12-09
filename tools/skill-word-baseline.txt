@@ -19,7 +19,7 @@ plugin/skills/deepen/SKILL.md 3107
 plugin/skills/demo/SKILL.md 271
 plugin/skills/design/SKILL.md 2525
 plugin/skills/design-wrapper/SKILL.md 5371
-plugin/skills/dispatch/SKILL.md 7233
+plugin/skills/dispatch/SKILL.md 7248 exception 2026-12-09: #6861 adds --wait-lane 180 to the drain Loop and the next bullet (AC9-mandated text)
 plugin/skills/docs-health/SKILL.md 4782
 plugin/skills/feedback/SKILL.md 4676
 plugin/skills/flow/SKILL.md 6992
