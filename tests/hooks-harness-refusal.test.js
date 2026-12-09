@@ -23,15 +23,15 @@ const HOOKS_DIR = path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'hooks');
 test('harness-refusal: the derived regex is the #4523-anchored source exactly', () => {
   assert.strictEqual(
     HARNESS_ISOLATION_REFUSAL_RE.source,
-    String.raw`^(This session|This agent) is isolated in the worktree [\s\S]*?(Refusing to run it|Refusing to run there)`,
+    String.raw`^(?:(This session|This agent) is isolated in the worktree [\s\S]*?(Refusing to run it|Refusing to run there)|(The working-directory isolation context for this agent was lost)[\s\S]*?Refusing to run it)`,
   );
   assert.strictEqual(HARNESS_ISOLATION_REFUSAL_RE.flags, '');
 });
 
-test('harness-refusal: fragments are the five literals in message order', () => {
+test('harness-refusal: fragments are the six literals in message order', () => {
   assert.deepStrictEqual(
     [...REFUSAL_FRAGMENTS],
-    ['This session', 'This agent', ' is isolated in the worktree ', 'Refusing to run it', 'Refusing to run there'],
+    ['This session', 'This agent', ' is isolated in the worktree ', 'Refusing to run it', 'Refusing to run there', 'The working-directory isolation context for this agent was lost'],
   );
   assert.ok(Object.isFrozen(REFUSAL_FRAGMENTS));
   assert.deepStrictEqual([...REFUSAL_SIGNATURES], ['Refusing to run it', 'Refusing to run there']);
@@ -44,7 +44,9 @@ const AGENT_GUARD = SESSION_GUARD.replace('This session', 'This agent').replace(
 const AGENT_OTHER_WORKTREE = `This agent is isolated in the worktree ${WT}, but this command's working directory (/w/other) is in a different worktree (/w/other). Refusing to run it there — a worktree-isolated agent's commands must run inside its own worktree. Re-run the command from ${WT}.`;
 const GONE_FIXED = `This agent is isolated in the worktree ${WT}, but its working directory "${WT}/sub" no longer exists and the only recovery target is the parent session's shared checkout. Refusing to run there — the isolation worktree appears to have been removed. Report this instead of retrying.`;
 const GONE_NOUN = `This session is isolated in the worktree ${WT}, but its working directory "${WT}/sub" no longer exists and the recovery target (/w) is outside that worktree. Refusing to run there. Report this instead of retrying.`;
+const LOST_CONTEXT = `The working-directory isolation context for this agent was lost, so this command would run in the parent session's directory instead of this agent's worktree (${WT}). Refusing to run it. Retry the command; if this keeps failing, report that worktree isolation was lost.`;
 const FIXTURES = [
+  ['LOST_CONTEXT', LOST_CONTEXT, { actor: 'agent', variant: 'isolation-lost' }],
   ['SESSION_GUARD', SESSION_GUARD, { actor: 'session', variant: 'guard' }],
   ['AGENT_GUARD', AGENT_GUARD, { actor: 'agent', variant: 'guard' }],
   ['AGENT_OTHER_WORKTREE', AGENT_OTHER_WORKTREE, { actor: 'agent', variant: 'guard' }],

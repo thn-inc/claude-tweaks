@@ -61,7 +61,7 @@ files:
 - **Should feel:** Specific. Each message names the one thing the CLI did to the process.
 - **Should understand:**
   - `leaked process state: …` names a leak: `process.exitCode changed`, a changed working directory, a `process.env.<KEY> changed`, a listener added or removed, `wrote to process.stdout directly` (or stderr), or an `os.homedir()` call under an injected home. The helper has already put the state back, so later tests are not affected. The fix is in the CLI or a library on its path: send that write or read through `deps`.
-  - `runCli: real <key> reached — pass a fake in deps or allowRealRunner: true` means the CLI called a real seam named `runner`, `gh`, `ghAvailable`, `runHook`, `spawn` or `runSuite`. Pass a fake for it in `deps`. A git-only seam (`git`, `gitRunner`) stays real on purpose and runs against the injected `cwd` and `env`.
+  - `runCli: real <key> reached — pass a fake in deps or allowRealRunner: true` means the CLI called a real seam named `runner`, `gh`, `ghAvailable`, `runHook`, `spawn`, `runSuite`, `stationEvent` or `listSessions`. Pass a fake for it in `deps`. A git-only seam (`git`, `gitRunner`) stays real on purpose and runs against the injected `cwd` and `env`.
   - A test that gets an earlier test's answer depends on module-level state under `plugin/bin`. Give that call `fresh: true`.
 - **Red flags:**
   - Catching the helper's throw in the test, or loosening an assertion, to get back to green. A leak is a defect in the CLI's path, and the test just found it.
