@@ -9,6 +9,8 @@ const cp = require('node:child_process');
 const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const path = require('node:path');
+const { ensureOwnDir } = require('../suite-slot');
+const { ensureEntriesDir, machine, TMP_VAR } = require('./paths');
 
 const FIRST_POLL_MS = 50;
 const FIRST_POLL_FOR_MS = 5000;
@@ -472,10 +474,162 @@ function idleCores(prevCpus, cpus) {
   return all > 0 ? (idle * cpus.length) / all : null;
 }
 
+// --- The watch loop (spec Technical Approach, "Ownership", "Give-back and the late start", "The closing line") ---
+
+const isWatched = (c) => c.state === 'heavy' || c.state === 'measuring';
+
+/**
+ * Follow one call: own its entry, find and claim its shell, sample it until it is gone, then remove
+ * the entry and write the closing run line and each heavy or measuring command's measurement.
+ * Every clock, listing and lane write comes from deps.
+ */
+async function watch({ spec, deps }) {
+  const start = deps.now();
+  const weighted = spec.weight !== null && spec.weight !== undefined;
+  const watched = spec.commands.map((c, i) => ({ c, i })).filter(({ c }) => isWatched(c));
+  const names = watched.map(({ c }) => c.name);
+  const claimsDir = path.join(deps.tmp, 'claims');
+  ensureOwnDir(claimsDir, TMP_VAR);
+  const dir = weighted ? ensureEntriesDir(deps.tmp) : null;
+  const runningEntry = (id, askedAt, startedAt) => ({
+    v: 1, id, kind: 'call', state: 'running', pid: deps.pid, shellPid: null, callId: spec.callId, sessionId: spec.sessionId,
+    asker: spec.asker, agentId: spec.agentId, repositoryKey: spec.repositoryKey, repository: spec.repository,
+    worktree: spec.worktree, commands: names, weight: spec.weight, waitBoundMs: null, askedAt, startedAt, mode: spec.mode,
+  });
+
+  // Own: take over the hook's entry, write it again when gone, or write a new one.
+  let entryPath = null;
+  if (weighted) {
+    const startedAt = new Date(start).toISOString();
+    if (spec.mode === 'holding' && spec.entryId) {
+      entryPath = path.join(dir, spec.entryId + '.json');
+      try {
+        deps.updateEntry(entryPath, { pid: deps.pid });
+      } catch (e) {
+        if (!e || e.code !== 'ENOENT') throw e;
+        entryPath = deps.writeEntry(dir, runningEntry(spec.entryId, spec.askedAt, startedAt));
+      }
+    } else {
+      entryPath = deps.writeEntry(dir, runningEntry(deps.newEntryId({ now: start, pid: deps.pid }), spec.askedAt, startedAt));
+    }
+  }
+  const giveBack = () => {
+    if (entryPath) deps.takeForRemoval(entryPath);
+    entryPath = null;
+  };
+
+  let shellPid = null;
+  try {
+    // Search: every FIRST_POLL_MS at first, then every POLL_MS; give the weight back at GIVE_BACK_MS.
+    let gaveBack = false;
+    let processes;
+    let firstSeen;
+    for (;;) {
+      processes = deps.listProcesses();
+      const at = deps.now();
+      if (!processes.some((p) => p.pid === spec.sessionPid)) {
+        giveBack();
+        return;
+      }
+      shellPid = acquireShell({
+        sessionPid: spec.sessionPid, callText: spec.callText, processes, claimsDir, watcherPid: deps.pid,
+        now: at, fsImpl: deps.fsImpl, listProcesses: deps.listProcesses,
+      });
+      if (shellPid !== null) { firstSeen = at; break; }
+      if (entryPath && at - start >= GIVE_BACK_MS) {
+        giveBack();
+        gaveBack = true;
+      }
+      await deps.sleep(at - start < FIRST_POLL_FOR_MS ? FIRST_POLL_MS : POLL_MS);
+    }
+
+    // Found: record the shell on the entry; a late shell gets a new running entry from first sight.
+    const late = weighted && gaveBack;
+    let lost = false;
+    if (late) {
+      const seenAt = new Date(firstSeen).toISOString();
+      entryPath = deps.writeEntry(dir, { ...runningEntry(deps.newEntryId({ now: firstSeen, pid: deps.pid }), seenAt, seenAt), shellPid });
+    } else if (entryPath) {
+      try {
+        deps.updateEntry(entryPath, { shellPid });
+      } catch (e) {
+        if (!e || e.code !== 'ENOENT') throw e;
+        lost = true;
+        entryPath = null;
+      }
+    }
+
+    // Follow: one sample at first sight, then every POLL_MS until the shell is gone.
+    const assigned = new Map();
+    const peaks = spec.commands.map(() => null);
+    const docker = spec.commands.map(() => false);
+    let callPeak = null;
+    const sample = () => {
+      let totals;
+      try {
+        totals = deps.readCpuTotals(totalsPids(shellPid, processes));
+      } catch (_e) {
+        totals = null;
+      }
+      const r = commandCpu({ shellPid, commands: spec.commands, processes, totals, assigned });
+      r.byCommand.forEach((v, i) => { if (v !== null && (peaks[i] === null || v > peaks[i])) peaks[i] = v; });
+      r.dockerByCommand.forEach((v, i) => { if (v) docker[i] = true; });
+      if (r.callMs !== null && (callPeak === null || r.callMs > callPeak)) callPeak = r.callMs;
+    };
+    sample();
+    let prevCpus = deps.cpus();
+    const intervals = [];
+    let goneAt;
+    for (;;) {
+      await deps.sleep(POLL_MS);
+      processes = deps.listProcesses();
+      const at = deps.now();
+      const cpus = deps.cpus();
+      intervals.push(idleCores(prevCpus, cpus));
+      prevCpus = cpus;
+      if (!processes.some((p) => p.pid === shellPid)) { goneAt = at; break; }
+      sample();
+    }
+
+    // End: only the process that removed the entry (or a measuring-only call) writes the line.
+    const wallMs = goneAt - firstSeen;
+    const withRoom = intervals.length > 0 && intervals.every((x) => x !== null && x >= 1);
+    if (lost) return;
+    if (entryPath) {
+      const removed = deps.takeForRemoval(entryPath);
+      entryPath = null;
+      if (removed === null) return;
+    }
+    const line = {
+      event: 'run',
+      askedAt: late ? new Date(firstSeen).toISOString() : spec.askedAt,
+      machine: machine({ hostname: deps.hostname, cores: deps.cores }).name,
+      mode: spec.mode, repository: spec.repository, repositoryKey: spec.repositoryKey, worktree: spec.worktree,
+      asker: spec.asker, commands: names, weight: weighted ? spec.weight : 0, waitedMs: late ? 0 : spec.waitedMs,
+    };
+    if (spec.startedWithoutRoom === true && !late) line.startedWithoutRoom = true;
+    if (!weighted) line.measuring = true;
+    Object.assign(line, {
+      wallMs, cpuMs: callPeak, perCommand: watched.map(({ c, i }) => ({ name: c.name, cpuMs: peaks[i] })),
+      withRoom, startsDocker: docker.some(Boolean), ended: 'done',
+    });
+    deps.appendLine(deps.home, line, { now: () => goneAt });
+    const at = new Date(goneAt).toISOString();
+    for (const { c, i } of watched) {
+      try {
+        deps.recordMeasurement(deps.home, spec.repositoryKey, c.name,
+          { at, wallMs, cpuMs: peaks[i], withRoom, startsDocker: docker[i] }, { now: goneAt });
+      } catch (_e) { /* one command's table write failing skips only that command */ }
+    }
+  } finally {
+    if (shellPid !== null) releaseClaim({ claimsDir, shellPid, watcherPid: deps.pid, fsImpl: deps.fsImpl });
+  }
+}
+
 module.exports = {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS, TAKEOVER_LOCK_STALE_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
-  totalsPids, callFigure, commandCpu, idleCores,
+  totalsPids, callFigure, commandCpu, idleCores, watch,
 };

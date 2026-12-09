@@ -6,7 +6,7 @@ const {
   FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, OUTSIDE_LOAD_EVERY_MS,
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim, TAKEOVER_LOCK_STALE_MS,
-  totalsPids, callFigure, commandCpu, idleCores,
+  totalsPids, callFigure, commandCpu, idleCores, watch,
 } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -967,4 +967,354 @@ test('a look-through child\'s children join the shell\'s own children in one pid
   assert.strictEqual(to(r.assigned, 30), 'look-through');
   assert.deepStrictEqual([40, 45].map((p) => to(r.assigned, p)), [0, 1]);
   assert.deepStrictEqual(r.byCommand, [10, 20]);
+});
+
+// ---- Task 4: the watch loop ----
+const entriesMod = require('../../../plugin/bin/lib/lane/entries');
+const { appendLine, readLines } = require('../../../plugin/bin/lib/lane/log');
+const { entriesDir } = require('../../../plugin/bin/lib/lane/paths');
+
+const T0 = Date.parse('2026-12-09T10:00:00.000Z');
+const iso = (ms) => new Date(ms).toISOString();
+const SESSION = 100;
+const WATCHER = 900;
+const SH = 10;
+const hcmd = (text, state = 'heavy') => ({ name: text, words: text.split(' '), state });
+const shellFor = (text) => "/bin/zsh -c source /tmp/snap && eval '" + text + "' < /dev/null && pwd -P >| /tmp/cwd";
+
+function specOf(over = {}) {
+  return {
+    v: 1, sessionPid: SESSION, sessionId: 'sess-1', callId: 'toolu_1', callText: 'pnpm exec tsc --noEmit', cwd: '/w',
+    agentId: null, asker: 'main', repositoryKey: '/w/.git', repository: 'w', worktree: 'w', mode: 'recording',
+    askedAt: iso(T0 - 2000), waitedMs: 0, startedWithoutRoom: false, entryId: null, weight: 1,
+    commands: [hcmd('pnpm exec tsc --noEmit')], ...over,
+  };
+}
+
+// cumulative os.cpus() readings, 4 cores; each step adds 100 per core with idle = idleCores/4 of it
+const core = (user, idle) => ({ model: 'x', speed: 1, times: { user, nice: 0, sys: 0, idle, irq: 0 } });
+function cpuSeries(intervals) {
+  const readings = [[core(0, 0), core(0, 0), core(0, 0), core(0, 0)]];
+  let idle = 0;
+  let user = 0;
+  for (const x of intervals) {
+    idle += (x / 4) * 100;
+    user += 100 - (x / 4) * 100;
+    readings.push([0, 1, 2, 3].map(() => core(user, idle)));
+  }
+  let n = 0;
+  return () => readings[Math.min(n++, readings.length - 1)];
+}
+const allIdle = () => { let n = 0; return () => { n += 1; return [0, 1, 2, 3].map(() => core(0, n * 100)); }; };
+
+// A fake world: clock (sleep advances now), a listing scripted on elapsed ms, real entries and log
+// over scratch dirs, and a recordMeasurement that records its calls.
+function watchWorld({ spec, listing, totals, cpus, jitter = 0, recordMeasurement } = {}) {
+  const home = scratchDir('ct-lw-home-');
+  const tmp = scratchDir('ct-lw-tmp-');
+  let t = T0;
+  const sleeps = [];
+  const measurements = [];
+  const listedAt = [];
+  const w = {
+    home, tmp, sleeps, measurements, listedAt, dir: entriesDir(tmp), claims: path.join(tmp, 'claims'),
+    entries: () => entriesMod.readEntries(entriesDir(tmp), { isPidAlive: () => true }),
+    lines: () => readLines(home, { from: '2026-12-08', to: '2026-12-10' }),
+  };
+  w.deps = {
+    now: () => t,
+    sleep: async (ms) => { sleeps.push(ms); t += ms + jitter; },
+    pid: WATCHER, home, tmp, hostname: 'mac.local', cores: 4,
+    cpus: cpus || allIdle(),
+    listProcesses: () => { listedAt.push(t - T0); return listing(t - T0, w); },
+    readCpuTotals: (pids) => (totals ? totals(t - T0, pids) : new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }]))),
+    isAlive: () => true,
+    onSignal: () => () => {},
+    writeEntry: entriesMod.writeEntry,
+    readEntries: entriesMod.readEntries,
+    updateEntry: entriesMod.updateEntry,
+    takeForRemoval: entriesMod.takeForRemoval,
+    newEntryId: entriesMod.newEntryId,
+    appendLine: (h, line, opts) => appendLine(h, line, opts),
+    recordMeasurement: recordMeasurement ? (...a) => { measurements.push(a); return recordMeasurement(...a); } : (...a) => { measurements.push(a); },
+    fsImpl: fs,
+  };
+  w.run = () => watch({ spec: spec || specOf(), deps: w.deps });
+  return w;
+}
+
+// The session, and the shell (with children) while from <= e < to.
+function procs(e, { from = 0, to = Infinity, sessionTo = Infinity, text = 'pnpm exec tsc --noEmit', children = [] } = {}) {
+  if (e >= sessionTo) return [P(1, 0, 'launchd')];
+  const out = [P(1, 0, 'launchd'), P(SESSION, 1, 'claude')];
+  if (e >= from && e < to) out.push(P(SH, SESSION, shellFor(text)), ...children);
+  return out;
+}
+
+test('AC15.1, AC15.3: holding mode takes over the hook\'s entry', async () => {
+  let seen = null;
+  const w = watchWorld({
+    spec: specOf({ mode: 'holding', entryId: 'E1' }),
+    listing: (e, world) => { if (seen === null) seen = world.entries(); return procs(e, { to: 2000 }); },
+  });
+  fs.mkdirSync(w.dir, { recursive: true });
+  entriesMod.writeEntry(w.dir, { v: 1, id: 'E1', kind: 'call', state: 'running', pid: 555, shellPid: null, weight: 1, mode: 'holding' });
+  await w.run();
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].entry.id, 'E1');
+  assert.strictEqual(seen[0].entry.pid, WATCHER);
+  assert.strictEqual(seen[0].entry.kind, 'call', 'the hook\'s fields are kept');
+  assert.strictEqual(w.lines().length, 1);
+});
+
+test('AC15.2: an entry already gone is written again with the same id', async () => {
+  let seen = null;
+  const spec = specOf({ mode: 'holding', entryId: 'E2' });
+  const w = watchWorld({ spec, listing: (e, world) => { if (seen === null) seen = world.entries(); return procs(e, { to: 2000 }); } });
+  await w.run();
+  assert.strictEqual(seen.length, 1);
+  const { pid, startedAt, ...rest } = seen[0].entry;
+  assert.strictEqual(pid, WATCHER);
+  assert.strictEqual(startedAt, iso(T0));
+  assert.deepStrictEqual(rest, {
+    v: 1, id: 'E2', kind: 'call', state: 'running', shellPid: null, callId: 'toolu_1', sessionId: 'sess-1', asker: 'main',
+    agentId: null, repositoryKey: '/w/.git', repository: 'w', worktree: 'w', commands: ['pnpm exec tsc --noEmit'], weight: 1,
+    waitBoundMs: null, askedAt: spec.askedAt, mode: 'holding',
+  });
+});
+
+test('AC4.1: the found shell pid is written to the entry', async () => {
+  let seen = null;
+  const w = watchWorld({ listing: (e, world) => { if (e === 1000) seen = world.entries(); return procs(e, { to: 3000 }); } });
+  await w.run();
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].entry.shellPid, SH);
+  assert.strictEqual(seen[0].entry.pid, WATCHER);
+  assert.deepStrictEqual(w.entries(), []);
+});
+
+test('AC3.1, AC3.5: the search polls every 50 ms for 5 s, then every second', async () => {
+  const w = watchWorld({ listing: (e) => procs(e, { from: 7000, to: 9000 }) });
+  await w.run();
+  assert.deepStrictEqual(w.sleeps, [...Array(100).fill(50), 1000, 1000, 1000, 1000]);
+  assert.strictEqual(w.lines().length, 1);
+});
+
+test('AC3.2: no shell in 30 s gives the weight back and writes no line', async () => {
+  const seen = {};
+  const w = watchWorld({ listing: (e, world) => { if (e === 29000 || e === 31000) seen[e] = world.entries().length; return procs(e, { from: Infinity, sessionTo: 40000 }); } });
+  await w.run();
+  assert.deepStrictEqual(seen, { 29000: 1, 31000: 0 });
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.measurements, []);
+});
+
+test('AC3.3: a late shell gets a running entry from first sight with waitedMs 0', async () => {
+  let seen = null;
+  const spec = specOf({ mode: 'holding', entryId: 'E3', startedWithoutRoom: true, waitedMs: 4000 });
+  const w = watchWorld({ spec, listing: (e, world) => { if (e === 36000) seen = world.entries(); return procs(e, { from: 35000, to: 37000 }); } });
+  await w.run();
+  assert.strictEqual(seen.length, 1);
+  const entry = seen[0].entry;
+  assert.notStrictEqual(entry.id, 'E3');
+  assert.strictEqual(entry.state, 'running');
+  assert.strictEqual(entry.askedAt, iso(T0 + 35000));
+  assert.strictEqual(entry.startedAt, entry.askedAt);
+  assert.strictEqual(entry.shellPid, SH);
+  assert.strictEqual(entry.pid, WATCHER);
+  const lines = w.lines();
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].waitedMs, 0);
+  assert.strictEqual(lines[0].askedAt, iso(T0 + 35000));
+  assert.strictEqual('startedWithoutRoom' in lines[0], false);
+  assert.strictEqual(lines[0].wallMs, 2000);
+  assert.deepStrictEqual(w.entries(), []);
+});
+
+test('AC3.4: the search stops when the session is gone', async () => {
+  const w = watchWorld({ listing: (e) => procs(e, { from: Infinity, sessionTo: 2000 }) });
+  await w.run();
+  assert.strictEqual(w.listedAt[w.listedAt.length - 1], 2000);
+  assert.deepStrictEqual(w.lines(), []);
+});
+
+test('RF2: the session ending before a shell is found gives the entry back', async () => {
+  const w = watchWorld({ spec: specOf({ mode: 'holding', entryId: 'E4' }), listing: (e) => procs(e, { from: Infinity, sessionTo: 1000 }) });
+  fs.mkdirSync(w.dir, { recursive: true });
+  entriesMod.writeEntry(w.dir, { v: 1, id: 'E4', kind: 'call', state: 'running', pid: 555, shellPid: null, weight: 1 });
+  await w.run();
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.measurements, []);
+});
+
+test('AC7.1: Scene 1 closing line', async () => {
+  let claimDuring = null;
+  const spec = specOf();
+  const w = watchWorld({
+    spec,
+    jitter: 25,
+    listing: (e, world) => {
+      if (claimDuring === null && e > 0) claimDuring = fs.readdirSync(world.claims);
+      return procs(e, { to: 8000, children: [P(11, SH, 'node /opt/homebrew/bin/pnpm exec tsc --noEmit')] });
+    },
+    // the child's own CPU climbs to 11,300 ms
+    totals: (e) => T({ [SH]: [20, 0], 11: [Math.min(11300, 1500 * (1 + Math.floor(e / 1000))), 0] }),
+  });
+  await w.run();
+  assert.deepStrictEqual(claimDuring, ['shell-10.claim']);
+  assert.deepStrictEqual(fs.readdirSync(w.claims), [], 'the claim is removed');
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.lines(), [{
+    v: 1, event: 'run', askedAt: spec.askedAt, machine: 'mac', mode: 'recording', repository: 'w', repositoryKey: '/w/.git',
+    worktree: 'w', asker: 'main', commands: ['pnpm exec tsc --noEmit'], weight: 1, waitedMs: 0, wallMs: 8200, cpuMs: 11300,
+    perCommand: [{ name: 'pnpm exec tsc --noEmit', cpuMs: 11300 }], withRoom: true, startsDocker: false, ended: 'done',
+  }]);
+});
+
+test('AC7.2: an entry reaped by another process means no line', async () => {
+  const w = watchWorld({
+    listing: (e, world) => {
+      if (e === 1000) for (const r of world.entries()) entriesMod.takeForRemoval(r.path);
+      return procs(e, { to: 3000 });
+    },
+  });
+  await w.run();
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.measurements, []);
+  assert.deepStrictEqual(fs.readdirSync(w.claims), []);
+});
+
+const TSC_VITEST = 'pnpm exec tsc --noEmit && pnpm vitest run';
+test('AC5.1 via watch: the run line carries perCommand 11300/96000 and cpuMs 107300', async () => {
+  const kids = {
+    0: [P(11, SH, 'node /opt/homebrew/bin/pnpm exec tsc --noEmit'), P(13, 11, 'node tsc.js --noEmit')],
+    1000: [P(12, SH, 'node /opt/homebrew/bin/pnpm vitest run'), P(14, 12, 'node vitest.mjs run')],
+  };
+  const sums = { 0: T({ [SH]: [40, 0], 11: [300, 0], 13: [11000, 0] }), 1000: T({ [SH]: [45, 11300], 12: [500, 20000], 14: [75500, 0] }) };
+  const w = watchWorld({
+    spec: specOf({ callText: TSC_VITEST, commands: [hcmd('pnpm exec tsc --noEmit'), hcmd('pnpm vitest run')] }),
+    listing: (e) => procs(e, { text: TSC_VITEST, to: 2000, children: kids[e] || [] }),
+    totals: (e) => sums[e],
+  });
+  await w.run();
+  const [line] = w.lines();
+  assert.deepStrictEqual(line.perCommand, [{ name: 'pnpm exec tsc --noEmit', cpuMs: 11300 }, { name: 'pnpm vitest run', cpuMs: 96000 }]);
+  assert.strictEqual(line.cpuMs, 107300);
+});
+
+async function roomOf(intervals) {
+  const w = watchWorld({ cpus: cpuSeries(intervals), listing: (e) => procs(e, { to: intervals.length * 1000 - 500 }) });
+  await w.run();
+  return w.lines()[0].withRoom;
+}
+test('AC6.2: a run is with room only when every sample had a core idle', async () => {
+  assert.strictEqual(await roomOf([1.2, 3.0, 1.0]), true);
+  assert.strictEqual(await roomOf([1.2, 0.9, 3.0]), false);
+});
+
+test('AC8.1, AC8.3: recordMeasurement once per heavy or measuring command', async () => {
+  const text = 'make all && echo hi && pnpm vitest run';
+  const w = watchWorld({
+    spec: specOf({ callText: text, commands: [hcmd('make all'), hcmd('echo hi', 'not-heavy'), hcmd('pnpm vitest run', 'measuring')] }),
+    listing: (e) => procs(e, { text, to: 2000, children: [P(11, SH, 'make all'), P(15, 11, '/usr/local/bin/docker run x'), P(12, SH, 'node /opt/homebrew/bin/pnpm vitest run')] }),
+    totals: () => T({ [SH]: [0, 0], 11: [100, 0], 15: [200, 0], 12: [700, 0] }),
+  });
+  await w.run();
+  const gone = T0 + 2000;
+  assert.deepStrictEqual(w.measurements, [
+    [w.home, '/w/.git', 'make all', { at: iso(gone), wallMs: 2000, cpuMs: 300, withRoom: true, startsDocker: true }, { now: gone }],
+    [w.home, '/w/.git', 'pnpm vitest run', { at: iso(gone), wallMs: 2000, cpuMs: 700, withRoom: true, startsDocker: false }, { now: gone }],
+  ]);
+  const [line] = w.lines();
+  assert.deepStrictEqual(line.commands, ['make all', 'pnpm vitest run']);
+  assert.strictEqual(line.startsDocker, true);
+  assert.strictEqual(line.cpuMs, 1000);
+});
+
+test('AC8.2: a call of only not-heavy commands writes nothing to the table', async () => {
+  const text = 'ls && echo hi';
+  const w = watchWorld({
+    spec: specOf({ callText: text, commands: [hcmd('ls', 'not-heavy'), hcmd('echo hi', 'unknown')] }),
+    listing: (e) => procs(e, { text, to: 2000 }),
+  });
+  await w.run();
+  assert.deepStrictEqual(w.measurements, []);
+});
+
+test('AC9.1: a measuring-only call holds no entry', async () => {
+  const counts = [];
+  const w = watchWorld({
+    spec: specOf({ weight: null, commands: [hcmd('pnpm exec tsc --noEmit', 'measuring')] }),
+    listing: (e, world) => { counts.push(world.entries().length); return procs(e, { to: 2000 }); },
+  });
+  await w.run();
+  assert.ok(counts.length >= 3);
+  assert.deepStrictEqual(counts.filter((n) => n !== 0), []);
+  assert.deepStrictEqual(w.entries(), []);
+});
+
+test('AC9.2: its line carries measuring: true and weight 0', async () => {
+  const w = watchWorld({
+    spec: specOf({ weight: null, commands: [hcmd('pnpm exec tsc --noEmit', 'measuring')] }),
+    listing: (e) => procs(e, { to: 2000 }),
+  });
+  await w.run();
+  const lines = w.lines();
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].measuring, true);
+  assert.strictEqual(lines[0].weight, 0);
+  assert.strictEqual(lines[0].ended, 'done');
+  assert.strictEqual(w.measurements.length, 1);
+});
+
+test('RF1: a shell gone at the first follow sample still gets one line', async () => {
+  const w = watchWorld({ listing: (e) => procs(e, { to: 500 }) });
+  await w.run();
+  const lines = w.lines();
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].wallMs, 1000);
+  assert.strictEqual(lines[0].withRoom, true, 'the gone sample adds its interval');
+  assert.deepStrictEqual(w.entries(), []);
+});
+
+test('RF3: a name held twice gives two perCommand entries and two measurements', async () => {
+  const text = 'pnpm build && pnpm build';
+  const kids = { 0: [P(71, SH, 'pnpm build')], 1000: [P(72, SH, 'pnpm build')] };
+  const sums = { 0: T({ [SH]: [0, 0], 71: [1000, 0] }), 1000: T({ [SH]: [0, 1000], 72: [3000, 0] }) };
+  const w = watchWorld({
+    spec: specOf({ callText: text, commands: [hcmd('pnpm build'), hcmd('pnpm build')] }),
+    listing: (e) => procs(e, { text, to: 2000, children: kids[e] || [] }),
+    totals: (e) => sums[e],
+  });
+  await w.run();
+  assert.deepStrictEqual(w.lines()[0].perCommand, [{ name: 'pnpm build', cpuMs: 1000 }, { name: 'pnpm build', cpuMs: 3000 }]);
+  assert.deepStrictEqual(w.measurements.map((m) => [m[2], m[3].cpuMs]), [['pnpm build', 1000], ['pnpm build', 3000]]);
+});
+
+test('an entry lost at updateEntry means no closing line', async () => {
+  const w = watchWorld({
+    listing: (e, world) => {
+      if (e === 0) for (const r of world.entries()) fs.unlinkSync(r.path);
+      return procs(e, { to: 3000 });
+    },
+  });
+  await w.run();
+  assert.deepStrictEqual(w.entries(), [], 'the lost entry is not written again');
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.measurements, []);
+  assert.deepStrictEqual(fs.readdirSync(w.claims), []);
+});
+
+test('a recordMeasurement throw skips only that command', async () => {
+  const text = 'make all && pnpm vitest run';
+  const w = watchWorld({
+    spec: specOf({ callText: text, commands: [hcmd('make all'), hcmd('pnpm vitest run')] }),
+    listing: (e) => procs(e, { text, to: 2000 }),
+    recordMeasurement: (home, key, name) => { if (name === 'make all') throw new Error('table locked'); },
+  });
+  await w.run();
+  assert.deepStrictEqual(w.measurements.map((m) => m[2]), ['make all', 'pnpm vitest run']);
+  assert.strictEqual(w.lines().length, 1);
 });
