@@ -21,7 +21,7 @@ const { readState } = require('./lib/lane/state');
 const { listProcesses, laneCapacity, LIST_TIMEOUT_MS } = require('./lib/lane/queue');
 const { readTable, listTables } = require('./lib/lane/table');
 const { readLines } = require('./lib/lane/log');
-const { summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine, weightsTable } = require('./lib/lane/views');
+const { compare, summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine, weightsTable } = require('./lib/lane/views');
 const { isPidAlive } = require('./lib/suite-slot');
 const { coreCount } = require('./lib/core-count');
 const { withLaneLock } = require('./lib/lane/lock');
@@ -381,8 +381,6 @@ function parseWeightsArgs(args) {
   return out;
 }
 
-const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
 // Which table to show: { key, repository } or { refusal } (a stderr line, exit 1).
 function chooseRepository(parsed, home, deps) {
   if (parsed.repository !== null) {
@@ -390,10 +388,10 @@ function chooseRepository(parsed, home, deps) {
     const match = tables.filter((t) => t.repository === parsed.repository);
     if (match.length === 1) return { key: match[0].repositoryKey, repository: match[0].repository };
     if (match.length > 1) {
-      const keys = match.map((t) => t.repositoryKey).sort(byCodePoint);
+      const keys = match.map((t) => t.repositoryKey).sort(compare);
       return { refusal: `ct-lane: ${match.length} repositories on this machine are named ${parsed.repository}: ${keys.join(', ')}. Run ct-lane weights from inside the one you mean.` };
     }
-    const names = [...new Set(tables.map((t) => t.repository))].sort(byCodePoint);
+    const names = [...new Set(tables.map((t) => t.repository))].sort(compare);
     return { refusal: `ct-lane: no repository named ${parsed.repository} on this machine. Repositories with a weights table: ${names.length ? names.join(', ') : 'none'}` };
   }
   let found = null;

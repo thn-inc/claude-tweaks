@@ -237,4 +237,4 @@ function weightsTable(allRows, { machine, cores, repository, all = false } = {})
   return [header, ...layout([COLUMNS, ...body], { right: new Set([1, 2, 3, 4]) })].join('\n');
 }
 
-module.exports = { weightsTable, summaryLine, allLists, formatDuration, formatCount, formatDemand, plural, layout, todayFigures, todayDays, offLine, unavailableLine };
+module.exports = { compare, weightsTable, summaryLine, allLists, formatDuration, formatCount, formatDemand, plural, layout, todayFigures, todayDays, offLine, unavailableLine };

@@ -250,7 +250,7 @@ test('AC8.1 AC8.2 AC8.3 AC8.6: repository refusals', () => {
   const p = setup();
   setHolding(p);
   const dir = scratchDir('lane-views-nogit-');
-  assert.deepStrictEqual(runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => dir }) }),
+  assert.deepStrictEqual(lane(['weights'], p, { cwd: () => dir }),
     { code: 1, stdout: '', stderr: 'ct-lane: name a repository with --repository <name>\n' });
   assert.deepStrictEqual(lane(['weights', '--repository', 'nope'], p),
     { code: 1, stdout: '', stderr: 'ct-lane: no repository named nope on this machine. Repositories with a weights table: none\n' });
@@ -274,7 +274,7 @@ test('AC16.2: weights with an unreadable lane', chmodDenialSkip('chmod 000 is no
   fs.chmodSync(entries, 0);
   const dir = scratchDir('lane-views-nogit-');
   try {
-    const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => dir }) });
+    const r = lane(['weights'], p, { cwd: () => dir });
     assert.strictEqual(r.code, 0);
     assert.strictEqual(r.stderr, '');
     assert.match(r.stdout, UNAVAILABLE);
@@ -288,7 +288,7 @@ test('AC19.1: from a linked worktree the main repository is shown', () => {
   setHolding(p);
   const { main, linked } = initRepoWithLinkedWorktree('lane-views-repo-', 'dispatch', 'linked');
   seedTable(p, repositoryOf(main).key, 'dispatch');
-  const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => linked }) });
+  const r = lane(['weights'], p, { cwd: () => linked });
   assert.strictEqual(r.code, 0, r.stderr);
   assert.ok(r.stdout.startsWith('thomas-mbp (12 cores) \u00b7 dispatch \u00b7 '), r.stdout);
 });
@@ -398,7 +398,7 @@ test('weights: inside a repository with no table yet', () => {
   const p = setup();
   setHolding(p);
   const { main } = initRepoWithLinkedWorktree('lane-views-notable-', 'dispatch', 'linked');
-  assert.deepStrictEqual(runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => main }) }),
+  assert.deepStrictEqual(lane(['weights'], p, { cwd: () => main }),
     { code: 0, stdout: 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 0 heavy commands\n', stderr: '' });
 });
 
