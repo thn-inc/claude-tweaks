@@ -34,7 +34,9 @@ const ASK_FACTS = {
   'human-chose-not-owed': /"Approve all, leave PR open" is a human's answer and owes nothing/,
   'headless-skip': /a Task subagent \(a `\/claude-tweaks:dispatch` call included\) or a scheduled Routine skips this file/,
   'hub-session-asks': /a hub-spawned one included/,
-  'human-turn': /`merge-mode\.md`'s human-turn rule/,
+  'human-turn': /the human-turn sentence in `merge-mode\.md`'s "What it is"/,
+  'kept-prompt-status': /--status KEPT-PROMPT --section/,
+  'record-number': /`\{n\}` being the run's record number/,
   'merge-route': /follow `merge-mode\.md` from its "Resolve the run" section/,
   confirmation: /this answer is the human merge confirmation, so/,
   'never-plain-text': /never as prose or a Next Actions line/,
@@ -52,8 +54,7 @@ test('AC1.1 control: each ask fact goes red when removed', () => {
 test('header is not Review Console', () => {
   const HEADER_RE = /`header`: `"([^"]+)"`/;
   assert.strictEqual(ASK.match(HEADER_RE)[1], 'Merge');
-  assert.notStrictEqual(ASK.match(HEADER_RE)[1], 'Review Console');
   const mutated = ASK.replace('`header`: `"Merge"`', '`header`: `"Review Console"`');
   assert.notStrictEqual(mutated, ASK);
-  assert.strictEqual(mutated.match(HEADER_RE)[1], 'Review Console');
+  assert.throws(() => assert.strictEqual(mutated.match(HEADER_RE)[1], 'Merge'), assert.AssertionError);
 });
