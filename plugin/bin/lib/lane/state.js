@@ -5,7 +5,7 @@
 // its closing line. readState takes no lock; any failure reading the lane comes back as
 // { unavailable } rather than a throw.
 const { laneHome, laneTmp, entriesDir, logDir, machine } = require('./paths');
-const { readEntries, takeForRemoval } = require('./entries');
+const { readEntries, takeForRemoval, restoreEntry } = require('./entries');
 const { appendLine, readLines } = require('./log');
 const { effectiveMode } = require('./mode');
 const { laneCapacity, weightInUse, needsProcesses, laneDeps } = require('./weight');
@@ -64,6 +64,9 @@ function reapGone({ now, deps }) {
     if (row.alive || inHandoverGrace(row.entry, now)) continue;
     const taken = takeForRemoval(row.path);
     if (!taken) continue;
+    // The watcher's takeover can land between the read above and the take, so the entry just taken may
+    // now name a live owner: put it back untouched rather than reap a running call.
+    if (d.isAlive(taken.pid)) { restoreEntry(row.path, taken); continue; }
     removed += 1;
     if (taken.state === 'running' && taken.kind === 'call' && taken.shellPid != null) {
       appendLine(home, closingLine(taken, { now, machine: machineName(d) }), { now: () => now });
