@@ -628,6 +628,50 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
   }
 }
 
+// The work an end without a merge would delete (#6898). `remove` deletes the item's folder, so before it the working copy's
+// changes since the last commit GitHub holds, and the handoff card, are kept in the same {engine dir}/kept-streams/
+// {repo name}-{number}-{run}/ folder the Build streams use (run from the checkpoint branch's, as keepBuildStreams; a branch
+// that names no run keeps nothing and makes no folder). work.patch is a binary diff from `cp.commit` when it was pushed,
+// else from `cp.base`, to the tree stageTree captures from the working copy as it stands (staged, unstaged and untracked
+// files; the index is deleted with the folder, so staging into it is harmless; a nested repository is refused as stageTree
+// does). It covers a local commit never pushed. It is not written when the diff is empty, when the end is a take-out (its
+// working copy is a fresh clone of main with the revert applied, not the item's work: only the card is kept), or when there
+// is no working copy to read (no usable sha, or no work/.git directory: no git call is made, nothing fails). The card is
+// copied as a regular file, no link followed. Never throws: -> { kept, keptDir } (keptDir null when nothing was kept) |
+// { failed } (one printable line, its path kept: a terminal line, never an event). Repeatable: a second call overwrites with
+// the same bytes; a failure part-way leaves a partial kept folder that a repeated end overwrites.
+const SHA40 = /^[0-9a-f]{40}$/;
+
+function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, reason }) {
+  try {
+    let cp;
+    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${itemDir}: ${err && err.message}`); }
+    const run = cp ? runOf(cp.branch) : null;
+    if (run === null) return { kept: [], keptDir: null };
+    const from = cp.pushed === true && SHA40.test(cp.commit) ? cp.commit : (SHA40.test(cp.base) ? cp.base : null);
+    const workDir = path.join(itemDir, 'work');
+    const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
+    let made = false;
+    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } };
+    const kept = [];
+    if (reason !== 'take-out' && from !== null && lstatType(path.join(workDir, '.git')).type === 'directory') {
+      const tree = stageTree({ exec, github, workDir });
+      const r = gitIn(workDir, exec, github).call(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--end-of-options', from, tree, '--']);
+      if (r.error === 'ENOBUFS') throw new Error(`${itemDir}: the diff is larger than the output git may hand back`);
+      if (r.code !== 0 || r.error) throw new Error(`${itemDir}: git diff failed: ${failText(github, r)}`);
+      if (r.stdout !== '') {
+        beforeWrite();
+        files.writeAtomic(path.join(keptDir, 'work.patch'), r.stdout);
+        kept.push('work.patch');
+      }
+    }
+    if (copyRegularFile(path.join(itemDir, 'handoff-card.txt'), path.join(keptDir, 'handoff-card.txt'), beforeWrite)) kept.push('handoff-card.txt');
+    return { kept, keptDir: kept.length > 0 ? keptDir : null };
+  } catch (err) {
+    return { failed: files.collapse(err && err.message, 200) };
+  }
+}
+
 // The working copy only (items/{name}/work), through the same rename-aside path; absent is fine. The checkpoint stays.
 function removeCopy(itemDir) {
   takeAway(path.join(assertItemFolder(itemDir, 'removeCopy'), 'work'));
@@ -733,6 +777,6 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
-  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams,
+  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams, keepEndedWork,
   detachAt, setBaseRef, secondParent,
 };
