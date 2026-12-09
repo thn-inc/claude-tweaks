@@ -468,7 +468,8 @@ function quietDeps(home, tmp, over = {}) {
     stdout: (s) => { out.push(s); }, stderr: () => {}, env: { CT_LANE_HOME: home, CT_LANE_TMP: tmp }, homedir: home, tmpdir: tmp,
     cores: 8, sleep: async (ms) => { sleeps.push(ms); out.push('sleep'); if (over.onSleep) over.onSleep(sleeps.length); }, isAlive: (pid) => pid === 111,
     cpuTimes: () => { k++; return Array.from({ length: 8 }, () => ({ times: { user: k * 100 * frac, nice: 0, sys: 0, idle: k * 100 * (1 - frac), irq: 0 } })); },
-    spawn: () => { counts.spawn++; },
+    // a git init that fails at once: a calm check ends the pass with exit 1 before any fake time passes
+    spawn: () => { counts.spawn++; return { on: (ev, fn) => { if (ev === 'close') fn(1); } }; },
   };
   return { deps, out, sleeps, counts };
 }
@@ -503,9 +504,12 @@ test('AC4.3: two or more busy cores refuse the pass', async () => {
   const busy = quietDeps(home, tmp, { busy: 2 });
   assert.equal(await run(['--day', '2026-12-01', '--pass', 'today'], busy.deps), 3);
   assert.match(busy.out[busy.out.length - 1], /^not started: .*2\.0 of 8 cores busy/);
-  const calm = quietDeps(home, tmp, { busy: 1.9 });
-  await run(['--day', '2026-12-01', '--pass', 'today'], calm.deps);
-  assert.ok(calm.out.includes('quiet: no heavy run live, 1.9 of 8 cores busy. Starting; it stops if a real heavy run starts.\n'));
+  const calm = fakeWorld();
+  seedDay(calm.home);
+  calm.deps.cpuTimes = quietDeps(home, tmp, { busy: 1.9 }).deps.cpuTimes;
+  assert.equal(await run(['--day', '2026-12-01', '--pass', 'today'], calm.deps), 0, calm.stderr);
+  assert.ok(calm.stdout.includes('quiet: no heavy run live, 1.9 of 8 cores busy. Starting; it stops if a real heavy run starts.\n'));
+  assert.ok(!calm.stdout.includes('not started'));
 });
 
 test('AC4.6: the quiet check takes 60 one-second samples', async () => {
@@ -531,4 +535,256 @@ test('AC4.1: a heavy run that starts during the sampling is counted', async () =
   const { deps, out } = quietDeps(home, tmp, { onSleep });
   assert.equal(await run(['--day', '2026-12-01', '--pass', 'today'], deps), 3);
   assert.match(out[out.length - 1], /^not started: the machine is not quiet \(1 heavy runs live,/);
+});
+
+// ---- Task 5: the pass (#6864) ----
+const { passSpecs, resultPath } = require('../tools/lane-replay');
+
+// A fake clock, CPU and spawn. sleep(ms) fires every fake timer due by now + ms at its due time, then
+// resolves on the next microtask. A controller reads its spec, waits script[i].waitMs, prints started,
+// then ends after spec.cpuMs / spec.weight; git exits 0 after gitMs.
+function fakeWorld({ cores = 8, gitMs = 5, script = {} } = {}) {
+  const home = scratchDir('ct-lr-fw-home-');
+  const tmp = scratchDir('ct-lr-fw-tmp-');
+  const laneTmpDir = scratchDir('ct-lr-fw-lane-tmp-');
+  const clock = { now: Date.parse('2026-12-02T08:00:00Z'), timers: [] };
+  const at = (ms, fn) => clock.timers.push({ due: clock.now + ms, fn });
+  const spawned = [];
+  const world = { home, tmp, stdout: '', stderr: '', renames: [], spawned, clock };
+  let controllers = 0;
+  const spawn = (cmd, args, opts = {}) => {
+    const child = new EventEmitter();
+    child.pid = 50000 + spawned.length;
+    child.stdout = new EventEmitter();
+    child.kills = [];
+    child.kill = (sig) => { child.kills.push(sig); };
+    const exit = (code) => { child.emit('exit', code); child.emit('close', code); };
+    const rec = { cmd, args, opts, child, at: clock.now };
+    spawned.push(rec);
+    if (cmd === 'git') {
+      at(gitMs, () => exit(0));
+    } else if (args.includes('--controller')) {
+      const i = controllers++;
+      const spec = JSON.parse(fs.readFileSync(args[args.indexOf('--controller') + 1], 'utf8'));
+      rec.index = i;
+      rec.spec = spec;
+      if (world.onController) world.onController(rec);
+      const say = (o) => child.stdout.emit('data', JSON.stringify(o) + '\n');
+      at((script[i] && script[i].waitMs) || 0, () => {
+        say({ started: clock.now, startedWithoutRoom: false, slotWaitMs: null });
+        at(spec.cpuMs / spec.weight, () => { say({ ended: clock.now }); exit(0); });
+      });
+    }
+    return child;
+  };
+  const sleep = (ms) => {
+    const target = clock.now + ms;
+    for (;;) {
+      clock.timers.sort((a, b) => a.due - b.due);
+      if (!clock.timers.length || clock.timers[0].due > target) break;
+      const t = clock.timers.shift();
+      clock.now = t.due;
+      t.fn();
+    }
+    clock.now = target;
+    return Promise.resolve();
+  };
+  world.deps = {
+    stdout: (s) => { world.stdout += s; }, stderr: (s) => { world.stderr += s; },
+    now: () => clock.now, sleep, spawn, cores,
+    cpuTimes: () => Array.from({ length: cores }, () => ({ times: { user: 0, nice: 0, sys: 0, idle: clock.now, irq: 0 } })),
+    isAlive: () => false,
+    env: { HOME: home, CT_LANE_HOME: home, CT_LANE_TMP: laneTmpDir }, homedir: home, tmpdir: tmp,
+    readFile: fs.readFileSync, writeFile: fs.writeFileSync,
+    rename: (a, b) => { world.renames.push([a, b]); fs.renameSync(a, b); }, rm: fs.rmSync,
+  };
+  return world;
+}
+
+const D5 = '2026-12-01';
+const W0 = Date.parse(D5 + 'T10:00:00Z');
+const r5 = (offsetMs, over = {}) => runLine({ askedAt: new Date(W0 + offsetMs).toISOString(), weight: 2, cpuMs: 6000, ...over });
+const passOf = (w) => JSON.parse(fs.readFileSync(resultPath(w.home, D5, 'today'), 'utf8'));
+function costFile(repoKey, day, lines) {
+  const dir = path.join(repoKey, 'claude-tweaks-test-costs');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, day + '.jsonl'), lines.map((l) => JSON.stringify({ v: 1, event: 'run', tool: 'test-run', worktree: '/a/w', wallMs: 30000, ...l })).join('\n') + '\n');
+}
+const costAt = (startMs, lane) => ({ lane, at: new Date(startMs + 30000).toISOString() });
+
+test('AC5.2 AC5.3 AC5.12 AC5.15 AC19.1 AC19.3: arrival, start and end are ms from time zero', async () => {
+  const w = fakeWorld({ script: { 1: { waitMs: 700 } } });
+  makeLog(w.home, D5, [r5(0), r5(4000), r5(9000)]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  const res = passOf(w);
+  assert.deepEqual(res.runs.map((r) => r.arrivalMs), [0, 4000, 9000]);
+  assert.deepEqual(res.runs.map((r) => r.startMs), [0, 4700, 9000]);
+  for (const r of res.runs) {
+    assert.equal(r.runMs, r.endMs - r.startMs);
+    assert.equal(r.runMs, 3000);
+    assert.equal(r.slotLane, null);
+    assert.equal(r.slotWaitMs, null);
+  }
+});
+
+test('AC5.7 AC19.2: a matched today run carries its slot lane and slot wait', async () => {
+  const w = fakeWorld({ script: { 1: { waitMs: 3000 } } });
+  const key = path.join(scratchDir('ct-lr-repo-'), '.git');
+  // 10 s apart: pairing takes run lines in start order, so a cost line within 5 s of run 0 would pair with it
+  makeLog(w.home, D5, [r5(0, { repositoryKey: key }), r5(10000, { repositoryKey: key }), r5(20000, { repositoryKey: key })]);
+  costFile(key, D5, [costAt(W0 + 10000, 'full')]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  const res = passOf(w);
+  assert.equal(res.runs[1].slotLane, 'full');
+  assert.equal(res.runs[1].slotWaitMs, 3000);
+  assert.equal(res.runs[0].slotLane, null);
+
+  const late = fakeWorld();
+  const lateKey = path.join(scratchDir('ct-lr-repo-'), '.git');
+  makeLog(late.home, D5, [runLine({ askedAt: D5 + 'T23:59:50.000Z', repositoryKey: lateKey, cpuMs: 1000, weight: 1 })]);
+  costFile(lateKey, '2026-12-02', [costAt(Date.parse(D5 + 'T23:59:50.000Z'), 'subset')]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], late.deps), 0, late.stderr);
+  assert.equal(passOf(late).runs[0].slotLane, 'subset');
+
+  const hold = fakeWorld();
+  makeLog(hold.home, D5, [r5(0, { repositoryKey: key }), r5(4000, { repositoryKey: key })]);
+  assert.equal(await run(['--day', D5, '--pass', 'holding'], hold.deps), 0, hold.stderr);
+  const held = JSON.parse(fs.readFileSync(resultPath(hold.home, D5, 'holding'), 'utf8'));
+  for (const r of held.runs) {
+    assert.equal(r.slotLane, null);
+    assert.equal(r.slotWaitMs, null);
+  }
+});
+
+test('AC5.8 AC18.1 AC18.2 AC18.3: only the controllers touch the slot lock and the queue', async () => {
+  const key = path.join(scratchDir('ct-lr-repo-'), '.git');
+  const lines = [r5(0, { repositoryKey: key }), r5(4000, { repositoryKey: key }), r5(9000, { repositoryKey: key })];
+  for (const pass of ['today', 'holding']) {
+    const w = fakeWorld();
+    makeLog(w.home, D5, lines);
+    costFile(key, D5, [costAt(W0, 'quick'), costAt(W0 + 4000, 'full')]);
+    const seen = [];
+    w.onController = (rec) => {
+      const passDir = path.dirname(path.dirname(rec.args[rec.args.indexOf('--controller') + 1]));
+      seen.push({ rec, passDir, files: ['slots', 'lane-home', 'lane-tmp'].flatMap((n) => filesUnder(path.join(passDir, n))) });
+    };
+    assert.equal(await run(['--day', D5, '--pass', pass], w.deps), 0, w.stderr);
+    assert.equal(seen.length, 3);
+    for (const s of seen) assert.deepEqual(s.files, []);
+    const specs = seen.map((s) => s.rec.spec);
+    const passDir = seen[0].passDir;
+    if (pass === 'today') {
+      assert.deepEqual(specs[0].slot, { dir: slotLane(path.join(passDir, 'slots'), 'quick').dir, slots: 1, maxWaitMs: 20000 });
+      assert.deepEqual(specs[1].slot, { dir: slotLane(path.join(passDir, 'slots'), 'full').dir, slots: 1, maxWaitMs: null });
+      assert.equal(specs[2].slot, null);
+      for (const s of specs) assert.equal(s.queue, null);
+    } else {
+      for (const s of specs) {
+        assert.equal(s.slot, null);
+        assert.equal(s.queue.entry.kind, 'self');
+        assert.equal(s.queue.entry.mode, 'holding');
+        assert.equal(s.queue.entry.weight, 2);
+        assert.equal(typeof s.queue.entry.waitBoundMs, 'number');
+        for (const k of ['home', 'tmp', 'slots']) assert.ok(s.queue[k].startsWith(passDir + path.sep), k);
+      }
+    }
+  }
+});
+
+test('AC5.10: the private slot base is never the default or the env\'s override', async () => {
+  const w = fakeWorld();
+  const override = scratchDir('ct-lr-override-');
+  w.deps.env.CT_TEST_SUITE_SLOT_DIR = override;
+  const key = path.join(scratchDir('ct-lr-repo-'), '.git');
+  makeLog(w.home, D5, [r5(0, { repositoryKey: key }), r5(4000, { repositoryKey: key })]);
+  costFile(key, D5, [costAt(W0, 'full'), costAt(W0 + 4000, 'quick')]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  const dirs = w.spawned.filter((s) => s.spec).map((s) => s.spec.slot.dir);
+  assert.equal(dirs.length, 2);
+  for (const dir of dirs) {
+    assert.ok(!dir.startsWith(override));
+    assert.ok(!dir.startsWith(defaultSlotBase(w.deps.env, w.deps.tmpdir)));
+    assert.ok(!dir.startsWith(defaultSlotBase({}, w.deps.tmpdir)));
+  }
+});
+
+test('AC7.1 AC7.2: git status runs once a second in a fixture repository', async () => {
+  const w = fakeWorld({ gitMs: 7 });
+  makeLog(w.home, D5, [r5(0), r5(4000), r5(9000)]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  const git = w.spawned.filter((s) => s.cmd === 'git');
+  const repo = git[0].args[2];
+  assert.deepEqual(git[0].args, ['init', '-q', repo]);
+  assert.equal(path.basename(repo), 'repo');
+  const status = git.slice(1);
+  for (const s of status) {
+    assert.deepEqual(s.args, ['status']);
+    assert.equal(s.opts.cwd, repo);
+  }
+  const t0 = w.spawned.find((s) => s.spec).at;
+  assert.deepEqual(status.map((s) => s.at - t0), Array.from({ length: 12 }, (_, i) => i * 1000));
+  assert.deepEqual(passOf(w).shortCommandMs, Array(12).fill(7));
+});
+
+test('AC8.1 AC8.2 AC8.3: a completed pass prints its line and writes its file by rename', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0), r5(4000), r5(9000)]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  assert.ok(w.stdout.endsWith('pass "today" done: 3 heavy runs, 0.2 min.\n'), w.stdout);
+  const file = path.join(w.home, 'replay', D5, 'today.json');
+  const res = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(Object.keys(res).sort(), ['cores', 'day', 'endedAt', 'leftOut', 'pass', 'runs', 'shortCommandMs', 'startedAt', 'v', 'window'].sort());
+  assert.equal(res.v, 1);
+  assert.equal(res.day, D5);
+  assert.equal(res.pass, 'today');
+  assert.equal(res.cores, 8);
+  assert.equal(res.leftOut, 0);
+  assert.deepEqual(res.window, { from: new Date(W0).toISOString(), to: new Date(W0 + 1200000).toISOString() });
+  assert.deepEqual(Object.keys(res.runs[0]).sort(), ['arrivalMs', 'command', 'endMs', 'runMs', 'slotLane', 'slotWaitMs', 'startMs', 'startedWithoutRoom', 'weight'].sort());
+  assert.equal(res.runs[0].command, 'npm test');
+  assert.equal(new Date(res.startedAt).toISOString(), res.startedAt);
+  assert.equal(Date.parse(res.endedAt) - Date.parse(res.startedAt), 12000);
+  assert.equal(w.renames.length, 1);
+  assert.ok(w.renames[0][0].startsWith(file + '.tmp-'));
+  assert.equal(w.renames[0][1], file);
+  w.clock.now += 3600000;
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0);
+  assert.notEqual(JSON.parse(fs.readFileSync(file, 'utf8')).startedAt, res.startedAt);
+});
+
+test('AC6.6: a holding stand-in\'s bound comes from the machine\'s earlier runs', async () => {
+  const w = fakeWorld();
+  const earlier = [];
+  for (let i = 0; i < 20; i++) earlier.push(runLine({ askedAt: '2026-11-20T10:00:' + String(i).padStart(2, '0') + 'Z', wallMs: 10000 }));
+  earlier.push(runLine({ commands: ['npm run big'], askedAt: '2026-11-20T11:00:00Z', wallMs: 100000 }));
+  makeLog(w.home, '2026-11-20', earlier);
+  makeLog(w.home, D5, [r5(0), r5(4000, { commands: ['npm run other'] }), r5(9000, { commands: ['npm run big'] })]);
+  assert.equal(await run(['--day', D5, '--pass', 'holding'], w.deps), 0, w.stderr);
+  const bounds = w.spawned.filter((s) => s.spec).map((s) => s.spec.queue.entry.waitBoundMs);
+  assert.deepEqual(bounds, [20000, 20000, 170000]);
+});
+
+test('the pass temp folder is gone after the pass', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0)]);
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
+  assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
+});
+
+test('a stand-in that reports failed fails the pass with no result file', async () => {
+  const w = fakeWorld();
+  makeLog(w.home, D5, [r5(0)]);
+  const inner = w.deps.spawn;
+  w.deps.spawn = (cmd, args, opts) => {
+    if (!args.includes('--controller')) return inner(cmd, args, opts);
+    const c = new EventEmitter();
+    c.stdout = new EventEmitter();
+    c.kill = () => {};
+    w.clock.timers.push({ due: w.clock.now + 10, fn: () => { c.stdout.emit('data', '{"unavailable":"no lane"}\n'); c.emit('close', 1); } });
+    return c;
+  };
+  assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 1);
+  assert.match(w.stderr, /no lane/);
+  assert.equal(fs.existsSync(resultPath(w.home, D5, 'today')), false);
+  assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
 });

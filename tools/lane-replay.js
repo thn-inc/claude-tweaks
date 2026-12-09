@@ -235,6 +235,7 @@ function readDay(home, day, deps = {}) {
 
 function withDefaults(deps = {}) {
   return {
+    spawn: require('node:child_process').spawn,
     stdout: (s) => { process.stdout.write(s); },
     stderr: (s) => { process.stderr.write(s); },
     now: Date.now,
@@ -287,6 +288,155 @@ async function quietCheck(deps) {
   return { quiet: live === 0 && busy < 2, live, busy, cores: deps.cores };
 }
 
+const DAY_MS = 86400000;
+const STAND_IN = path.join(__dirname, 'lane-replay-stand-in.js');
+const { slotLane } = require('../plugin/bin/lib/suite-slot');
+const costLog = require('../plugin/bin/lib/test-cost/log');
+
+const shiftDay = (day, n) => new Date(Date.parse(day + 'T00:00:00.000Z') + n * DAY_MS).toISOString().slice(0, 10);
+
+// One spec per replayed run, in arrival order. today: a paired run queues for its lane's suite slot in the
+// pass's private slots folder; holding: every run takes a place in the pass's own lane queue.
+function passSpecs({ pass, runs, window, pairs, widthFor, machineLines, folders, cores }) {
+  return [...runs].sort((a, b) => askedMs(a) - askedMs(b)).map((run) => {
+    const spec = { weight: run.weight, cpuMs: run.cpuMs, slot: null, queue: null };
+    if (pass === 'today') {
+      const cost = pairs.get(run);
+      if (cost) {
+        spec.slot = { dir: slotLane(folders.slots, cost.lane).dir, slots: widthFor(run.repositoryKey), maxWaitMs: cost.lane === 'quick' ? 20000 : null };
+      }
+    } else {
+      const entry = {
+        kind: 'self', state: 'waiting', shellPid: null, callId: null, sessionId: null, asker: run.asker, agentId: null,
+        repositoryKey: run.repositoryKey, repository: run.repository, worktree: run.worktree, commands: run.commands,
+        weight: run.weight, waitBoundMs: holdingBound(machineLines, run, window.from), startedAt: null, mode: 'holding',
+      };
+      spec.queue = { entry, home: folders.laneHome, tmp: folders.laneTmp, slots: folders.slots, cores };
+    }
+    return { run, arrivalMs: askedMs(run) - window.from, spec };
+  });
+}
+
+const resultPath = (home, day, pass) => path.join(home, 'replay', day, pass + '.json');
+
+// Polls with deps.sleep until the child has closed; resolves its exit code.
+async function waitClosed(state, d) {
+  while (!state.closed) await d.sleep(5);
+  return state.code;
+}
+
+function watch(child, now) {
+  const state = { closed: false, code: null, closedAt: null, lines: [], buf: '' };
+  if (child.stdout) {
+    child.stdout.on('data', (b) => {
+      state.buf += String(b);
+      let i;
+      while ((i = state.buf.indexOf('\n')) >= 0) {
+        const raw = state.buf.slice(0, i);
+        state.buf = state.buf.slice(i + 1);
+        if (!raw.trim()) continue;
+        try { state.lines.push(JSON.parse(raw)); } catch { state.lines.push({ failed: 'unparseable line: ' + raw }); }
+      }
+    });
+  }
+  child.on('error', () => { state.closed = true; state.closedAt = now(); if (state.code === null) state.code = 1; });
+  child.on('close', (code) => { if (state.closed) return; state.closed = true; state.closedAt = now(); state.code = code; });
+  return state;
+}
+
+async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
+  const tmp = fs.mkdtempSync(path.join(d.tmpdir, 'ct-lane-replay-'));
+  const folders = { slots: path.join(tmp, 'slots'), laneHome: path.join(tmp, 'lane-home'), laneTmp: path.join(tmp, 'lane-tmp') };
+  const repo = path.join(tmp, 'repo');
+  const specDir = path.join(tmp, 'specs');
+  try {
+    for (const dir of [folders.slots, folders.laneHome, folders.laneTmp, repo, specDir]) fs.mkdirSync(dir);
+    const init = watch(d.spawn('git', ['init', '-q', repo], { stdio: 'ignore' }), d.now);
+    if (await waitClosed(init, d) !== 0) {
+      d.stderr('lane-replay: git init failed in ' + repo + '\n');
+      return 1;
+    }
+    let pairs = new Map();
+    let machineLines = [];
+    if (pass === 'today') {
+      const costs = [];
+      for (const key of new Set(runs.map((r) => r.repositoryKey))) {
+        costs.push(...costLog.readLines(key, { from: day, to: shiftDay(day, 1) }));
+      }
+      pairs = pairCostLines(runs, costs);
+    } else {
+      machineLines = readLines(home, { from: shiftDay(day, -89), to: day });
+    }
+    const widths = new Map();
+    const widthFor = (key) => {
+      if (!widths.has(key)) widths.set(key, resolveWidth(mainCheckout(key), d.env));
+      return widths.get(key);
+    };
+    const specs = passSpecs({ pass, runs, window, pairs, widthFor, machineLines, folders, cores: d.cores });
+    const files = specs.map((s, i) => {
+      const f = path.join(specDir, i + '.json');
+      d.writeFile(f, JSON.stringify(s.spec));
+      return f;
+    });
+
+    const t0 = d.now();
+    const controllers = [];
+    const probes = [];
+    let nextProbe = t0;
+    for (;;) {
+      const now = d.now();
+      while (controllers.length < specs.length && t0 + specs[controllers.length].arrivalMs <= now) {
+        const i = controllers.length;
+        controllers.push(watch(d.spawn(process.execPath, [STAND_IN, '--controller', files[i]], { env: d.env, stdio: ['ignore', 'pipe', 'ignore'] }), d.now));
+      }
+      if (controllers.length === specs.length && controllers.every((c) => c.closed)) break;
+      if (now >= nextProbe) {
+        probes.push({ at: now, state: watch(d.spawn('git', ['status'], { cwd: repo, stdio: 'ignore' }), d.now) });
+        while (nextProbe <= now) nextProbe += 1000;
+      }
+      const nextStart = controllers.length < specs.length ? t0 + specs[controllers.length].arrivalMs : Infinity;
+      await d.sleep(Math.min(nextStart, nextProbe) - now);
+    }
+    for (const p of probes) await waitClosed(p.state, d);
+
+    const out = [];
+    for (let i = 0; i < specs.length; i++) {
+      const c = controllers[i];
+      const started = c.lines.find((l) => typeof l.started === 'number');
+      const ended = c.lines.find((l) => typeof l.ended === 'number');
+      const bad = c.lines.find((l) => l.unavailable !== undefined || l.failed !== undefined);
+      if (c.code !== 0 || !started || !ended || bad) {
+        const why = bad ? (bad.unavailable !== undefined ? 'unavailable: ' + bad.unavailable : 'failed: ' + bad.failed) : 'exit ' + c.code;
+        d.stderr('lane-replay: stand-in ' + i + ' did not complete (' + why + '); no result written.\n');
+        return 1;
+      }
+      const { run, arrivalMs, spec } = specs[i];
+      const startMs = started.started - t0;
+      const endMs = ended.ended - t0;
+      const lane = spec.slot ? pairs.get(run).lane : null;
+      out.push({
+        command: run.commands.join(' && '), weight: run.weight, arrivalMs, startMs, endMs, runMs: endMs - startMs,
+        startedWithoutRoom: started.startedWithoutRoom === true, slotLane: lane, slotWaitMs: lane === null ? null : startMs - arrivalMs,
+      });
+    }
+    const lastEnd = out.reduce((m, r) => Math.max(m, r.endMs), 0);
+    const result = {
+      v: 1, day, pass, window: { from: new Date(window.from).toISOString(), to: new Date(window.to).toISOString() }, cores: d.cores,
+      runs: out, leftOut, shortCommandMs: probes.map((p) => p.state.closedAt - p.at),
+      startedAt: new Date(t0).toISOString(), endedAt: new Date(d.now()).toISOString(),
+    };
+    const file = resultPath(home, day, pass);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const part = file + '.tmp-' + process.pid;
+    d.writeFile(part, JSON.stringify(result, null, 2) + '\n');
+    d.rename(part, file);
+    d.stdout('pass "' + pass + '" done: ' + out.length + ' heavy runs, ' + (lastEnd / 60000).toFixed(1) + ' min.\n');
+    return 0;
+  } finally {
+    d.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 const notQuietLine = (r) => 'not started: the machine is not quiet (' + r.live + ' heavy runs live, ' + r.busy.toFixed(1) + ' of ' +
   r.cores + ' cores busy). Run it when nothing else is building.\n';
 const quietLine = (r) => 'quiet: no heavy run live, ' + r.busy.toFixed(1) + ' of ' + r.cores +
@@ -321,13 +471,16 @@ async function run(argv, deps) {
       return 3;
     }
     d.stdout(quietLine(q));
+    const window = busiestWindow(runs);
+    const inside = (l) => askedMs(l) >= window.from && askedMs(l) < window.to;
+    return runPass({ day: args.day, pass: args.pass, home, window, runs: runs.filter(inside), leftOut: day.lines.filter((l) => leftOutLine(l) && inside(l)).length, deps: d });
   }
   d.stderr('lane-replay: not built yet\n');
   return 1;
 }
 
 module.exports = { busyCores, liveMachineRuns, quietCheck, notQuietLine, quietLine, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
-  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound };
+  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound, passSpecs, resultPath, runPass };
 
 if (require.main === module) {
   Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });
