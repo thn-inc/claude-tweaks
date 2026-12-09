@@ -1419,6 +1419,17 @@ function endedWorld(t, { pushed = false, commit, reason = 'stop', base } = {}) {
   const args = { exec: w.exec, github: w.github, dir, itemDir: w.itemDir, slug: SLUG, number: 7, reason };
   return { w, r, dir, args, workDir: r.workDir, keptDir: path.join(dir, 'kept-streams', 'widgets-7-1') };
 }
+function rewriteCheckpoint(e, fields) {
+  checkpointLib.writeCheckpoint(e.w.itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'item/7-1', base: e.w.base(), ...fields }, () => new Date(CP_EXAMPLE.at));
+}
+
+function cloneAt(e, source, rev) {
+  const fresh = path.join(e.w.root, 'fresh');
+  e.w.sh(e.w.root, 'clone', source, fresh);
+  e.w.sh(fresh, 'checkout', rev);
+  return fresh;
+}
+
 const DBIN = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
 
 function editWorkingCopy(e) {
@@ -1443,9 +1454,7 @@ test('AC1.2: git apply of work.patch on a fresh clone at the base reproduces eve
   const e = endedWorld(t);
   editWorkingCopy(e);
   const r = ws.keepEndedWork(e.args);
-  const fresh = path.join(e.w.root, 'fresh');
-  e.w.sh(e.w.root, 'clone', e.w.bare, fresh);
-  e.w.sh(fresh, 'checkout', e.w.base());
+  const fresh = cloneAt(e, e.w.bare, e.w.base());
   const patch = path.join(r.keptDir, 'work.patch');
   e.w.sh(fresh, 'apply', '--check', patch);
   e.w.sh(fresh, 'apply', patch);
@@ -1458,12 +1467,10 @@ test('AC2.1: a commit made but never pushed is in the patch (diffed from cp.base
   fs.writeFileSync(path.join(e.workDir, 'a.txt'), 'committed locally\n');
   e.w.git(e.workDir, 'commit', '-am', 'local work');
   const local = e.w.git(e.workDir, 'rev-parse', 'HEAD');
-  checkpointLib.writeCheckpoint(e.w.itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'item/7-1', base: e.w.base(), commit: local, pushed: false }, () => new Date(CP_EXAMPLE.at));
+  rewriteCheckpoint(e, { commit: local, pushed: false });
   const r = ws.keepEndedWork(e.args);
   assert.deepStrictEqual(r.kept, ['work.patch']);
-  const fresh = path.join(e.w.root, 'fresh');
-  e.w.sh(e.w.root, 'clone', e.w.bare, fresh);
-  e.w.sh(fresh, 'checkout', e.w.base());
+  const fresh = cloneAt(e, e.w.bare, e.w.base());
   e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
   assert.strictEqual(fs.readFileSync(path.join(fresh, 'a.txt'), 'utf8'), 'committed locally\n');
 });
@@ -1479,15 +1486,13 @@ test('AC3.2: a pushed commit past the base stays out of work.patch; only the cha
   fs.writeFileSync(path.join(e.workDir, 'a.txt'), 'pushed work\n');
   e.w.git(e.workDir, 'commit', '-am', 'pushed work');
   const pushed = e.w.git(e.workDir, 'rev-parse', 'HEAD');
-  checkpointLib.writeCheckpoint(e.w.itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'item/7-1', base: e.w.base(), commit: pushed, pushed: true }, () => new Date(CP_EXAMPLE.at));
+  rewriteCheckpoint(e, { commit: pushed, pushed: true });
   fs.writeFileSync(path.join(e.workDir, 'b.txt'), 'after the push\n');
   const r = ws.keepEndedWork(e.args);
   assert.deepStrictEqual(r.kept, ['work.patch']);
   const patch = readText(path.join(r.keptDir, 'work.patch'));
   assert.ok(!patch.includes('pushed work'), patch);
-  const fresh = path.join(e.w.root, 'fresh');
-  e.w.sh(e.w.root, 'clone', e.workDir, fresh);
-  e.w.sh(fresh, 'checkout', pushed);
+  const fresh = cloneAt(e, e.workDir, pushed);
   e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
   assert.strictEqual(fs.readFileSync(path.join(fresh, 'b.txt'), 'utf8'), 'after the push\n');
   assert.strictEqual(fs.readFileSync(path.join(fresh, 'a.txt'), 'utf8'), 'pushed work\n');
@@ -1548,7 +1553,7 @@ test('AC8.1: no checkpoint run, no working copy .git, or no usable base keeps no
   // a branch that names no run
   const a = endedWorld(t);
   editWorkingCopy(a);
-  checkpointLib.writeCheckpoint(a.w.itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'main', base: a.w.base(), commit: a.w.base(), pushed: false }, () => new Date(CP_EXAMPLE.at));
+  rewriteCheckpoint(a, { branch: 'main', commit: a.w.base(), pushed: false });
   assert.deepStrictEqual(ws.keepEndedWork(a.args), none);
   assert.strictEqual(fs.existsSync(path.join(a.dir, 'kept-streams')), false);
   // a work/ with no .git
@@ -1580,9 +1585,7 @@ test('AC1.3: a text file with invalid UTF-8 bytes is kept byte for byte', (t) =>
   fs.writeFileSync(path.join(e.workDir, 'a.txt'), latin1);
   const r = ws.keepEndedWork(e.args);
   assert.deepStrictEqual(r, { kept: ['work.patch'], keptDir: e.keptDir });
-  const fresh = path.join(e.w.root, 'fresh');
-  e.w.sh(e.w.root, 'clone', e.w.bare, fresh);
-  e.w.sh(fresh, 'checkout', e.w.base());
+  const fresh = cloneAt(e, e.w.bare, e.w.base());
   e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
   assert.ok(fs.readFileSync(path.join(fresh, 'a.txt')).equals(latin1));
   assert.strictEqual(fs.existsSync(path.join(e.w.itemDir, '.work.patch.tmp')), false);

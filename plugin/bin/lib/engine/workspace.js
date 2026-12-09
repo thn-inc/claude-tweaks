@@ -604,7 +604,7 @@ function copyRegularFile(src, dest, beforeWrite) {
 
 // The kept folder of one run, {engine dir}/kept-streams/{repo name}-{number}-{run}/ (#6544, #6898), named in this one
 // place, and a beforeWrite that makes it (0700) at the first file kept, so a keep that keeps nothing makes no folder.
-const keptPrefix = (slug, number) => `${slug.split('/')[1]}-${number}-`;
+function keptPrefix(slug, number) { return `${slug.split('/')[1]}-${number}-`; }
 function keptFolder(dir, slug, number, run) {
   const keptDir = path.join(dir, 'kept-streams', `${keptPrefix(slug, number)}${run}`);
   let made = false;
