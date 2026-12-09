@@ -656,14 +656,15 @@ function keepEndedWork({ exec = defaultRun, github, dir, itemDir, slug, number, 
     const kept = [];
     if (reason !== 'take-out' && from !== null && lstatType(path.join(workDir, '.git')).type === 'directory') {
       const tree = stageTree({ exec, github, workDir });
-      const r = gitIn(workDir, exec, github).call(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--end-of-options', from, tree, '--']);
+      // git writes the patch itself: exec's stdout is decoded as UTF-8, which would alter a text file holding other bytes
+      const tmp = path.join(itemDir, '.work.patch.tmp');
+      fs.rmSync(tmp, { force: true });
+      const r = gitIn(workDir, exec, github).call(['diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', `--output=${tmp}`, '--end-of-options', from, tree, '--']);
       if (r.error === 'ENOBUFS') throw new Error(`${itemDir}: the diff is larger than the output git may hand back`);
       if (r.code !== 0 || r.error) throw new Error(`${itemDir}: git diff failed: ${failText(github, r)}`);
-      if (r.stdout !== '') {
-        beforeWrite();
-        files.writeAtomic(path.join(keptDir, 'work.patch'), r.stdout);
-        kept.push('work.patch');
-      }
+      try {
+        if (lstatType(tmp).type === 'file' && fs.statSync(tmp).size > 0 && copyRegularFile(tmp, path.join(keptDir, 'work.patch'), beforeWrite)) kept.push('work.patch');
+      } finally { fs.rmSync(tmp, { force: true }); }
     }
     if (copyRegularFile(path.join(itemDir, 'handoff-card.txt'), path.join(keptDir, 'handoff-card.txt'), beforeWrite)) kept.push('handoff-card.txt');
     return { kept, keptDir: kept.length > 0 ? keptDir : null };

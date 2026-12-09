@@ -1545,3 +1545,17 @@ test('a working copy git refuses to stage (a nested repository) is a failure, no
   assert.ok('failed' in r && !('kept' in r), JSON.stringify(r));
   assert.ok(r.failed.length > 0 && !r.failed.includes('\n'));
 });
+
+test('AC1.3: a text file with invalid UTF-8 bytes is kept byte for byte', (t) => {
+  const e = endedWorld(t);
+  const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café\n" in latin-1: no NUL, not valid UTF-8
+  fs.writeFileSync(path.join(e.workDir, 'a.txt'), latin1);
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r, { kept: ['work.patch'], keptDir: e.keptDir });
+  const fresh = path.join(e.w.root, 'fresh');
+  e.w.sh(e.w.root, 'clone', e.w.bare, fresh);
+  e.w.sh(fresh, 'checkout', e.w.base());
+  e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
+  assert.ok(fs.readFileSync(path.join(fresh, 'a.txt')).equals(latin1));
+  assert.strictEqual(fs.existsSync(path.join(e.itemDir || e.w.itemDir, '.work.patch.tmp')), false);
+});
