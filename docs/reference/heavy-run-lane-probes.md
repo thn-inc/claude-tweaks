@@ -4,7 +4,7 @@ Local paths are replaced with placeholders, cuts in quoted output are marked wit
 
 **Result: all six measured probes pass — `subagent-interactive`, `repl-mode`, `identical-calls`, `short-process-build`, `bang-command` and `linux`.** Approach A holds in a subagent of an interactive session and in a REPL-mode session, and a person's `!` command does not pass through the hook. The first runs of `short-process-build` and `linux` failed: once-a-second sampling of only the live processes missed most of a build's CPU when the build is many short processes (94.4% of the default load, 81.5% of `npm test` in this checkout, 97.6% on Linux). The reading was changed to also read each process's finished-children CPU, and on the re-run it missed 3.4% of the default load, 1.3% of `npm test` and 1.9% on Linux. The `room-rule` row reports figures, not a verdict: over 20.27 sampled hours a core was idle in 44.2% of seconds, and a run of 8, 41 or 150 s had a core idle throughout 37.6%, 27.5% and 16.7% of the time (#6882).
 
-- **Date measured:** 2026-12-08
+- **Date measured:** 2026-12-08; the `room-rule` shares were reported on 2026-12-09 (#6882), after 20.27 sampled hours
 - **Claude Code:** `claude --version` printed `2.1.325 (Claude Code)` before the runs and `2.1.339 (Claude Code)` after them: an auto-update landed mid-run, and every probe session's banner shows `v2.1.339`, so the session probes ran on 2.1.339. The sampling and Docker runs started no Claude Code session.
 - **Host:** macOS (Darwin 27.2.0), 12 cores; Linux runs in the `node:20` image under Docker (server 29.10.1) on the same Mac
 - **Surface:** interactive `claude` sessions driven through a pty, top-level and Task-dispatched subagent, with and without Code Mode (REPL mode), for record #6853
