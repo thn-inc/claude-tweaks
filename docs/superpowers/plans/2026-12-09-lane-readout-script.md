@@ -241,6 +241,7 @@ git commit -m "Place long calls in lane-readout — join to run lines, tables, o
 ### Task 4: The coverage report
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/lane-readout.js`
@@ -248,7 +249,7 @@ git commit -m "Place long calls in lane-readout — join to run lines, tables, o
 
 **Interfaces:**
 - Consumes: `phases` (Task 1), `readTranscripts` (Task 2), `coverageDay`, `matchRuns`, `lowestRunVersion` (Task 3).
-- Produces: `countDays(lane, calls) -> { perDay: Map<string, CoverageDay>, recordingCounted: string[], holdingCounted: string[] }` (verdict form reuses it); `replayDay(runLines, recordingCounted) -> string|null`; `renderCoverage(...) -> string[]`.
+- Produces: `countDays(lane, calls, today) -> { perDay: Map<string, CoverageDay>, recordingCounted: string[], holdingCounted: string[] }` over the days from `recordingStart` to yesterday only — today never counts, in the rows, the totals or the verdict (Plan Review Clarifications) — (verdict form reuses it); `replayDay(runLines, recordingCounted) -> string|null`; `renderCoverage(...) -> string[]`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -264,7 +265,8 @@ test('AC5.4, AC5.5, AC5.6, AC5.7: the not-seen line names older sessions by most
   // 'not seen on 12-12: 3.1% in 3 sessions started before the build (6.191.0): dispatch-drain-2, flow-hub-812, ct-release · 1.9% in commands still being measured (41 names)'
 });
 test('AC5.8: a 0.0% part is left out, and with both left out the line reads "not seen on <MM-DD>: nothing"', () => {});
-test('AC5.9: the two parts\' shares add up to 100% minus the seen share', () => {});
+test('AC5.9: the two parts\' shares add up to 100% minus the seen share on the exact figures (seenMs + olderMs + measuringMs === longMs), the printed figures being rounded', () => {});
+test('AC6.1: a partial today at 100% seen is neither a row nor a counted day', () => {});
 test('AC6.1, AC6.4: fewer than 7 counted recording days ends with the replay-wait line', () => {
   // 'recording days counted: 2 of 7. Next: the replay, when 7 days count. Decide by 2027-01-09 at the latest.'
 });
@@ -310,7 +312,7 @@ git commit -m "Print the coverage report in lane-readout — rows, not-seen line
 
 **Interfaces:**
 - Consumes: `countDays` (Task 4), `median` (Task 1).
-- Produces: `heavyLines(runLines, countedDays) -> object[]` (run lines on counted days with `ended: 'done'`, no `measuring`, numeric `waitedMs` and `wallMs`); `costChanges(rec, hold) -> Array<{ name, recordingMs, holdingMs }>`; `firstCondition({ recording, holding, excluded: Set<string> }) -> { recordingMs: number|null, holdingMs: number|null, qualifying: { recording: number, holding: number }, lower: boolean }`; `secondCondition({ recording, holding }) -> { recording: { over, heavy, per100 }, holding: { over, heavy, per100 }, notHigher: boolean }`; `demandGroups(lines) -> Array<{ label, ms: number|null }>` for the labels `under 20`, `20 to 39`, `40 and over`; `byCommand(lines) -> Map<string, number|null>`.
+- Produces: `doneLines(runLines, countedDays) -> object[]` (`event: 'run'` lines on counted days with `ended: 'done'`, measuring lines kept — `costChanges`' input, AC11); `heavyLines(runLines, countedDays) -> object[]` (the same without the `measuring` mark — AC9's heavy-run denominator and every time figure's input; a line whose `waitedMs` or `wallMs` is not a number stays in the heavy-run count and is left out of each time or interval figure individually); `costChanges(rec, hold) -> Array<{ name, recordingMs, holdingMs }>` (`rec`/`hold` are `doneLines` of the phase; only `perCommand` entries with a numeric `cpuMs` give figures); `firstCondition({ recording, holding, excluded: Set<string> }) -> { recordingMs: number|null, holdingMs: number|null, qualifying: { recording: number, holding: number }, lower: boolean }`; `secondCondition({ recording, holding }) -> { recording: { over, heavy, per100 }, holding: { over, heavy, per100 }, notHigher: boolean }`; `demandGroups(lines) -> Array<{ label, ms: number|null }>` for the labels `under 20`, `20 to 39`, `40 and over`; `byCommand(lines) -> Map<string, number|null>`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -369,6 +371,7 @@ git commit -m "Compute the lane verdict in lane-readout — two conditions, dema
 ### Task 6: Cross-checks, suites alongside and not-heavy commands
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/lane-readout.js`
@@ -390,7 +393,7 @@ test('AC12.5: congested minutes are those where the time-averaged weight of non-
 test('AC12.6: cores busy outside the lane while congested is the median coresBusyOutside over outside-load lines in congested minutes', () => {});
 test('AC12.8: claims held by queue pull, holding only: count, median waitedMs, and how many reached 180000', () => {});
 test('AC13.1, AC13.3, AC13.4: a counted test-run or verify run line ran alongside when another repository line from a different worktree overlaps [at - wallMs, at]', () => {});
-test('AC13.2, AC13.5: a cost line with a null or missing exitCode is not counted; failed means exitCode not 0', () => {});
+test('AC13.2, AC13.5: a cost line with a null or missing exitCode, or a numeric exitCode with a null or missing wallMs, is not counted; failed means exitCode not 0', () => {});
 test('AC12.7, AC13.6: the row prints both figures and, in brackets, the alongside figure per repository', () => {
   // 'suites that failed: with another suite of the repository alongside 1 of 2 · with none alongside 0 of 1   (claude-tweaks 1 of 2)'
 });
@@ -410,7 +413,7 @@ Expected: FAIL with "suitesAlongside is not a function"
 
 - [ ] **Step 3: Implement**
 
-Capacity is `machine({ hostname: 'x', cores: deps.cores }).capacity` (`deps.cores` defaults to `os.availableParallelism?.() ?? os.cpus().length`). Demand per minute: each line adds `weight × overlapMs` to every minute it overlaps; demand = sum / 60000. Cost lines come from `deps.readCostLines(key, { from, to })` for each `repositoryKey` seen in run lines, `from` = the earliest counted day; the oldest kept day is `dayOf(now - (RETENTION_DAYS - 1) * DAY_MS)` of the test-cost log. The repository's shown name is the run lines' `repository` for that key. The cross-check rows follow the storyboard's labels exactly: `short calls, live (sessions with durations)`, `fleet steps per minute at 30+ busy actors`, `started without room`, `main-session calls over 5 min`, `minutes per day the lane was congested`, `cores busy outside the lane while congested, median`, `suites that failed: …`, `claims held by queue pull`.
+Capacity is `machine({ hostname: 'x', cores: deps.cores }).capacity` (`deps.cores` defaults to `os.availableParallelism?.() ?? os.cpus().length`). Demand per minute: each line adds `weight × overlapMs` to every minute it overlaps; demand = sum / 60000. Cost lines come from `deps.readCostLines(key, { from, to })` for each `repositoryKey` seen in run lines, `from` = the earliest counted day; the oldest kept day is `dayOf(now - RETENTION_DAYS * DAY_MS)` of the test-cost log (its `pruneOld` keeps a day file while `(today - t) / DAY_MS <= RETENTION_DAYS`). The repository's shown name is the run lines' `repository` for that key. The cross-check rows follow the storyboard's labels exactly: `short calls, live (sessions with durations)`, `fleet steps per minute at 30+ busy actors`, `started without room`, `main-session calls over 5 min`, `minutes per day the lane was congested`, `cores busy outside the lane while congested, median`, `suites that failed: …`, `claims held by queue pull`.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
