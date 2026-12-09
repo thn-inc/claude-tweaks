@@ -1058,3 +1058,112 @@ test('a controller that exits on SIGTERM gets no SIGKILL', async () => {
   assert.deepEqual(w.spawned.find((s) => s.spec).child.kills, ['SIGTERM']);
   assert.deepEqual(tempLeft(w), []);
 });
+
+const { compare, gate } = require('../tools/lane-replay');
+const CD = '2026-12-01';
+function cmpRun(arr, end, over = {}) {
+  return { command: 'npm test', weight: 2, arrivalMs: arr, startMs: arr, endMs: end, runMs: end - arr, startedWithoutRoom: false, slotLane: null, slotWaitMs: null, ...over };
+}
+function cmpResult(pass, times, short, over = {}) {
+  return { v: 1, day: CD, pass, window: { from: CD + 'T14:10:00.000Z', to: CD + 'T14:30:00.000Z' }, cores: 8,
+    runs: times.map((ms, i) => cmpRun(i * 1000, i * 1000 + ms)), leftOut: 0, shortCommandMs: short, startedAt: 'x', endedAt: 'y', ...over };
+}
+function putResult(home, pass, res) {
+  const file = resultPath(home, CD, pass);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof res === 'string' ? res : JSON.stringify(res));
+}
+
+test('AC11.1 AC11.2 AC11.3: compare prints the storyboard table', async () => {
+  const home = scratchDir('ct-lr-cmp-');
+  const today = cmpResult('today', [10000, 20000, 30000], [10, 20, 30]);
+  today.runs[1].slotLane = 'full';
+  today.runs[1].slotWaitMs = 4000;
+  const holding = cmpResult('holding', [12000, 18000, 31000], [11, 19, 30]);
+  holding.runs[0].startedWithoutRoom = true;
+  putResult(home, 'today', today);
+  putResult(home, 'holding', holding);
+  const r = await exec(['--day', CD, '--compare'], home);
+  assert.equal(r.code, 0, r.stderr);
+  const lines = r.stdout.split('\n');
+  assert.equal(lines[0], 'the busiest 20 minutes (14:10 to 14:30, 3 heavy runs)     as today    holding');
+  const cells = lines.slice(1, 6).map((l) => l.slice(58).trim().split(/ {2,}/));
+  assert.deepEqual(cells, [['20.0 s', '18.0 s'], ['30.0 s', '31.0 s'], ['20 ms', '19 ms'], ['—', '1'], ['1 runs, median 4.0 s —']]);
+});
+
+test('AC12.1 AC12.2: the gate line for each of the four outcomes', () => {
+  const ok = cmpResult('today', [10000], [10]);
+  const slowV = cmpResult('holding', [20000], [10]);
+  const slowS = cmpResult('holding', [10000], [20]);
+  const slowB = cmpResult('holding', [20000], [20]);
+  assert.equal(gate(ok, cmpResult('holding', [10000], [10])), 'gate: holding is no worse on time to verdict and on the short command.');
+  assert.equal(gate(ok, slowV), 'gate: holding is worse on time to verdict. Do not switch to holding.');
+  assert.equal(gate(ok, slowS), 'gate: holding is worse on the short command. Do not switch to holding.');
+  assert.equal(gate(ok, slowB), 'gate: holding is worse on time to verdict and the short command. Do not switch to holding.');
+});
+
+test('AC12.3: exactly 5% above is no worse and 5.1% above is worse', () => {
+  const today = cmpResult('today', [100000], [10]);
+  assert.match(gate(today, cmpResult('holding', [105000], [10])), /no worse/);
+  assert.match(gate(today, cmpResult('holding', [105100], [10])), /worse on time to verdict\./);
+});
+
+test('AC3.2: left out runs are named before the gate', async () => {
+  const home = scratchDir('ct-lr-cmp-');
+  putResult(home, 'today', cmpResult('today', [1000], [10], { leftOut: 2 }));
+  putResult(home, 'holding', cmpResult('holding', [1000], [10], { leftOut: 2 }));
+  const lines = (await exec(['--day', CD, '--compare'], home)).stdout.trim().split('\n');
+  assert.equal(lines[lines.length - 2], 'left out: 2 runs with no CPU figure');
+  assert.match(lines[lines.length - 1], /^gate: /);
+  putResult(home, 'today', cmpResult('today', [1000], [10]));
+  putResult(home, 'holding', cmpResult('holding', [1000], [10]));
+  assert.doesNotMatch((await exec(['--day', CD, '--compare'], home)).stdout, /left out/);
+});
+
+test('AC13.1: a missing pass names the command to run', async () => {
+  const home = scratchDir('ct-lr-cmp-');
+  putResult(home, 'today', cmpResult('today', [1000], [10]));
+  const r = await exec(['--day', CD, '--compare'], home);
+  assert.equal(r.code, 3);
+  assert.equal(r.stdout, 'no comparison: pass "holding" has not been run for 2026-12-01. Run: node tools/lane-replay.js --day 2026-12-01 --pass holding\n');
+});
+
+test('AC13.2 AC13.3: passes of different runs are refused', async () => {
+  const msg = 'no comparison: the two passes replayed different runs; run both passes again.\n';
+  const variants = [
+    { window: { from: CD + 'T14:11:00.000Z', to: CD + 'T14:30:00.000Z' } },
+    { leftOut: 1 },
+    { runs: [] },
+  ];
+  for (const over of variants) {
+    const home = scratchDir('ct-lr-cmp-');
+    putResult(home, 'today', cmpResult('today', [1000], [10]));
+    putResult(home, 'holding', cmpResult('holding', [1000], [10], over));
+    const r = await exec(['--day', CD, '--compare'], home);
+    assert.equal(r.code, 3);
+    assert.equal(r.stdout, msg);
+  }
+});
+
+test('a result file that is not JSON exits 1', async () => {
+  const home = scratchDir('ct-lr-cmp-');
+  putResult(home, 'today', cmpResult('today', [1000], [10]));
+  putResult(home, 'holding', '{');
+  const r = await exec(['--day', CD, '--compare'], home);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /holding\.json/);
+});
+
+test('AC14.1 AC14.2: today, holding, then compare end with exactly one gate line', async () => {
+  const w = fakeWorld();
+  const base = Date.parse(CD + 'T14:10:00Z');
+  makeLog(w.home, CD, [0, 60000, 300000, 600000].map((o) => runLine({ askedAt: new Date(base + o).toISOString(), weight: 2, cpuMs: 6000 })));
+  for (const argv of [['--pass', 'today'], ['--pass', 'holding']]) {
+    assert.equal(await run(['--day', CD, ...argv], w.deps), 0, w.stderr);
+  }
+  w.stdout = '';
+  assert.equal(await run(['--day', CD, '--compare'], w.deps), 0, w.stderr);
+  const lines = w.stdout.trim().split('\n');
+  assert.match(lines[lines.length - 1], /^gate: /);
+  assert.equal(lines.filter((l) => l.startsWith('gate:')).length, 1);
+});

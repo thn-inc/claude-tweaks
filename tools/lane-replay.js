@@ -558,8 +558,11 @@ async function runPass({ day, pass, home, window, runs, leftOut, deps: d }) {
     return 0;
   } finally {
     // Unregistered only after cleanup: a second signal during the grace is absorbed (stop keeps the first halt).
-    await cleanup();
-    if (typeof unregister === 'function') unregister();
+    try {
+      await cleanup();
+    } finally {
+      if (typeof unregister === 'function') unregister();
+    }
   }
 }
 
@@ -567,6 +570,82 @@ const notQuietLine = (r) => 'not started: the machine is not quiet (' + r.live +
   r.cores + ' cores busy). Run it when nothing else is building.\n';
 const quietLine = (r) => 'quiet: no heavy run live, ' + r.busy.toFixed(1) + ' of ' + r.cores +
   ' cores busy. Starting; it stops if a real heavy run starts.\n';
+
+const timeToVerdict = (r) => r.endMs - r.arrivalMs;
+const pct = (arr, p) => {
+  if (!arr.length) return null;
+  const s = arr.slice().sort((a, b) => a - b);
+  return s[Math.ceil(p * s.length) - 1];
+};
+const secs = (ms) => (ms === null ? '—' : (ms / 1000).toFixed(1) + ' s');
+const hhmm = (iso) => new Date(iso).toISOString().slice(11, 16);
+
+function compare(today, holding) {
+  const header = 'the busiest 20 minutes (' + hhmm(today.window.from) + ' to ' + hhmm(today.window.to) + ', ' + today.runs.length + ' heavy runs)';
+  const times = (r) => r.runs.map(timeToVerdict);
+  const short = (r) => pct(r.shortCommandMs, 0.5);
+  const waits = today.runs.filter((r) => r.slotWaitMs !== null && r.slotWaitMs !== undefined).map((r) => r.slotWaitMs);
+  const ms = (v) => (v === null ? '—' : v + ' ms');
+  const rows = [
+    ['median time from first asking to verdict', secs(pct(times(today), 0.5)), secs(pct(times(holding), 0.5))],
+    ['p90 time from first asking to verdict', secs(pct(times(today), 0.9)), secs(pct(times(holding), 0.9))],
+    ['short command (git status), median', ms(short(today)), ms(short(holding))],
+    ['started without room', '—', String(holding.runs.filter((r) => r.startedWithoutRoom).length)],
+    ["waited for today's suite slot", waits.length + ' runs, median ' + secs(pct(waits, 0.5)), '—'],
+  ];
+  return { rows, header, leftOut: today.leftOut };
+}
+
+function gate(today, holding) {
+  const worse = (t, h) => t !== null && h !== null && h * 100 > t * 105;
+  const verdict = worse(pct(today.runs.map(timeToVerdict), 0.5), pct(holding.runs.map(timeToVerdict), 0.5));
+  const shortCmd = worse(pct(today.shortCommandMs, 0.5), pct(holding.shortCommandMs, 0.5));
+  if (!verdict && !shortCmd) return 'gate: holding is no worse on time to verdict and on the short command.';
+  const what = verdict && shortCmd ? 'time to verdict and the short command' : verdict ? 'time to verdict' : 'the short command';
+  return 'gate: holding is worse on ' + what + '. Do not switch to holding.';
+}
+
+function renderCompare(today, holding) {
+  const c = compare(today, holding);
+  const w = c.header.length + 5;
+  const line = (a, b, h) => a.padEnd(w) + (b.length >= 12 ? b + ' ' : b.padEnd(12)) + h + '\n';
+  let out = line(c.header, 'as today', 'holding');
+  for (const r of c.rows) out += line(r[0], r[1], r[2]);
+  if (c.leftOut !== 0) out += 'left out: ' + c.leftOut + ' runs with no CPU figure\n';
+  return out + gate(today, holding) + '\n';
+}
+
+function runCompare(day, home, d) {
+  const loaded = {};
+  for (const pass of ['today', 'holding']) {
+    const file = resultPath(home, day, pass);
+    let text;
+    try {
+      text = d.readFile(file, 'utf8');
+    } catch (e) {
+      if (e && e.code === 'ENOENT') {
+        d.stdout('no comparison: pass "' + pass + '" has not been run for ' + day + '. Run: node tools/lane-replay.js --day ' + day + ' --pass ' + pass + '\n');
+        return 3;
+      }
+      d.stderr('lane-replay: cannot read ' + file + ': ' + e.message + '\n');
+      return 1;
+    }
+    try {
+      loaded[pass] = JSON.parse(text);
+    } catch (e) {
+      d.stderr('lane-replay: cannot parse ' + file + ': ' + e.message + '\n');
+      return 1;
+    }
+  }
+  const { today, holding } = loaded;
+  if (today.window.from !== holding.window.from || today.window.to !== holding.window.to ||
+      today.runs.length !== holding.runs.length || today.leftOut !== holding.leftOut) {
+    d.stdout('no comparison: the two passes replayed different runs; run both passes again.\n');
+    return 3;
+  }
+  d.stdout(renderCompare(today, holding));
+  return 0;
+}
 
 async function run(argv, deps) {
   const d = withDefaults(deps);
@@ -580,6 +659,7 @@ async function run(argv, deps) {
     return 2;
   }
   const home = laneHome(d.env, d.homedir);
+  if (!args.pass) return runCompare(args.day, home, d);
   const day = readDay(home, args.day, d);
   if (day.error) {
     d.stderr('lane-replay: cannot read ' + logDir(home) + ': ' + (day.error.message || day.error) + '\n');
@@ -601,12 +681,11 @@ async function run(argv, deps) {
     const inside = (l) => askedMs(l) >= window.from && askedMs(l) < window.to;
     return runPass({ day: args.day, pass: args.pass, home, window, runs: runs.filter(inside), leftOut: day.lines.filter((l) => leftOutLine(l) && inside(l)).length, deps: d });
   }
-  d.stderr('lane-replay: not built yet\n');
-  return 1;
 }
 
 module.exports = { busyCores, liveMachineRuns, quietCheck, notQuietLine, quietLine, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
-  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound, passSpecs, resultPath, runPass, stoppedLine };
+  runStart, costStart, costMatches, pairCostLines, mainCheckout, resolveWidth, priorRuns, holdingBound, passSpecs, resultPath, runPass, stoppedLine,
+  timeToVerdict, compare, gate, renderCompare };
 
 if (require.main === module) {
   Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });
