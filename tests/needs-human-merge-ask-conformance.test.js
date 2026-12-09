@@ -28,7 +28,7 @@ const ASK_FACTS = {
   'leave-open-option': /and `Leave PR open` \(description/,
   'one-recommended': /exactly one marked `\(Recommended\)`/,
   'leave-open-recommended': /always `Leave PR open \(Recommended\)`/,
-  'outcome-line': /`Needs-human merge ask: \{outcome\} — PR #\{pr\}`/,
+  'outcome-line': /`Needs-human merge ask: \{merge-outcome\} — PR #\{pr\}`/,
   'needs-human-trigger': /`assess-agent-autonomy verdict needs-human`/,
   'leave-open-trigger': /`recheck-merge leave-open`/,
   'human-chose-not-owed': /"Approve all, leave PR open" is a human's answer and owes nothing/,
@@ -45,7 +45,9 @@ const ASK_FACTS = {
   'reason-source': /`\{reason\}` being merge-check's `RATIONALE:` line rendered earlier in this session/,
   'reason-omitted': /the question omits ` \(\{reason\}\)` — never invent one/,
   'multispec-parent-dir': /reads the same four conditions against `\$MULTISPEC_PARENT_DIR`/,
-  'multispec-placement': /asks at `flow\/multispec-review-console\.md`'s Shared teardown step 2, when that step's recheck leaves the bundle PR open on a needs-human verdict, before the rest of teardown/,
+  'multispec-placement': /asks at `flow\/multispec-review-console\.md`'s Shared teardown step 2, right after that step's recheck leaves the bundle PR open on a needs-human verdict and before steps 3-6/,
+  'multispec-outcome-carries': /That pr-first-merge outcome replaces step 2's leave-open outcome for the rest of Shared teardown \(steps 3-6\): a `merged` outcome gives step 3 its `merged:` release reason and `\$LINK` \(the merge commit sha\), and lifts step 6's "leave PR open" keep-worktree skip/,
+  'multispec-leave-open-description': /the `Leave PR open` description reading `"End the run pending-review; PR #\{pr\} stays open for a human merge"`/,
   'multispec-human-approved': /with `tag: human-approved` in place of `fast-lane`/,
   'multispec-leave-open': /`Leave PR open` continues teardown as today/,
 };
@@ -142,4 +144,13 @@ test('review-console Auto-resolution short-circuit names AskUserQuestion exactly
   const mutated = raw.replace(PTR_TEXT, PTR_TEXT + ' through an `AskUserQuestion` call');
   assert.notStrictEqual(mutated, raw);
   assert.throws(() => assert.strictEqual(askMentionsInAutoSection(mutated), 2), assert.AssertionError);
+});
+
+test('the multi-spec Leave PR open description is stated exactly once', () => {
+  const DESC = /"End the run pending-review; PR #\{pr\} stays open for a human merge"/g;
+  const count = (t) => (t.match(DESC) || []).length;
+  assert.strictEqual(count(ASK), 1);
+  const doubled = ASK + ' "End the run pending-review; PR #{pr} stays open for a human merge"';
+  assert.notStrictEqual(doubled, ASK);
+  assert.throws(() => assert.strictEqual(count(doubled), 1), assert.AssertionError);
 });
