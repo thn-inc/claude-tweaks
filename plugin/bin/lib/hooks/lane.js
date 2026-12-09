@@ -212,4 +212,44 @@ function afterCall(ctx, deps = {}) {
   return undefined;
 }
 
-module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, afterCall, callMarkerPath };
+// ---- Session start ----
+
+// SessionStart: one line when the lane is on but cannot be used, else null. Fires on startup, resume or
+// an absent source (never clear or compact). Checks, in order, that the repository's table file opens
+// when it exists and that the live-entries folder takes a written and deleted probe file; the first
+// fault's message goes in the line. A fault in the check itself is the finding, so nothing throws.
+function sessionStartLine(ctx, deps = {}) {
+  try {
+    const input = ctx.input && typeof ctx.input === 'object' ? ctx.input : {};
+    const source = input.source;
+    if (typeof source === 'string' && source !== 'startup' && source !== 'resume') return null;
+    const state = laneOn(ctx, deps);
+    if (!state.on) return null;
+    const fs = require('fs');
+    const lane = deps.lane || {};
+    const { tableFile, entriesDir, repositoryOf, TMP_VAR } = require('../lane/paths');
+    try {
+      const repo = (lane.repositoryOf || repositoryOf)(ctx.cwd);
+      if (repo) {
+        try {
+          fs.closeSync(fs.openSync(tableFile(state.home, repo.key), 'r'));
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err;
+        }
+      }
+      const dir = entriesDir(state.tmp);
+      require('../suite-slot').ensureOwnDir(dir, TMP_VAR);
+      const probe = path.join(dir, `.probe-${process.pid}`);
+      fs.writeFileSync(probe, '', { mode: 0o600 });
+      fs.unlinkSync(probe);
+    } catch (err) {
+      const message = err && typeof err.message === 'string' ? err.message : String(err);
+      return `claude-tweaks: the machine lane is unavailable (${message}). Heavy runs start without it. Tell the user this once, in your first reply.`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, afterCall, callMarkerPath, sessionStartLine };

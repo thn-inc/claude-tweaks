@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { modeChangeRefusal, beforeCall, afterCall, callMarkerPath } = require('../../../plugin/bin/lib/hooks/lane');
+const { modeChangeRefusal, beforeCall, afterCall, callMarkerPath, sessionStartLine } = require('../../../plugin/bin/lib/hooks/lane');
 const { repositoryOf, tableFile, modeFile } = require('../../../plugin/bin/lib/lane/paths');
 
 const reason = (value) => `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode ${value}`;
@@ -303,4 +303,66 @@ test('F4: mode off removes no marker and writes nothing', () => {
   after_(f, { command: 'pnpm build', duration: 95000 });
   assert.ok(fs.existsSync(marker));
   assert.deepStrictEqual(f.files(f.home), before);
+});
+
+// ---- sessionStartLine ----
+
+const LINE_START = 'claude-tweaks: the machine lane is unavailable (';
+const LINE_END = 'Heavy runs start without it. Tell the user this once, in your first reply.';
+const CANNOT_CHMOD = process.platform === 'win32' || process.getuid?.() === 0;
+
+// Makes the fixture's lane tmp folder and its entries/ unwritable; restored when the test ends.
+function lockTmp(t, f) {
+  const entries = path.join(f.tmp, 'entries');
+  fs.mkdirSync(entries, { recursive: true });
+  fs.chmodSync(entries, 0o500);
+  fs.chmodSync(f.tmp, 0o500);
+  t.after(() => { fs.chmodSync(f.tmp, 0o700); fs.chmodSync(entries, 0o700); });
+}
+
+function startLine(f, source, deps = {}) {
+  const input = source === undefined ? {} : { source };
+  const ctx = { input, cwd: f.repoDir, env: f.env, homeDir: () => f.home };
+  return sessionStartLine(ctx, { platform: 'darwin', tmpdir: () => path.join(f.root, 'os-tmp'), ...deps });
+}
+
+test('AC9: an unwritable lane folder gives the unavailable line on startup and resume', { skip: CANNOT_CHMOD }, (t) => {
+  const f = fixture();
+  lockTmp(t, f);
+  for (const source of ['startup', 'resume', undefined]) {
+    const line = startLine(f, source);
+    assert.ok(typeof line === 'string' && line.startsWith(LINE_START) && line.endsWith(LINE_END), String(source));
+    assert.match(line, /EACCES|permission denied/i);
+  }
+});
+
+test('AC9: a usable lane gives no line, and the probe file is removed', () => {
+  const f = fixture();
+  assert.strictEqual(startLine(f, 'startup'), null);
+  assert.deepStrictEqual(f.files(path.join(f.tmp, 'entries')), []);
+});
+
+test('AC9: an unreadable table file gives the line', { skip: CANNOT_CHMOD }, (t) => {
+  const f = fixture();
+  const file = tableFile(f.home, repositoryOf(f.repoDir).key);
+  fs.chmodSync(file, 0o000);
+  t.after(() => fs.chmodSync(file, 0o600));
+  assert.ok(startLine(f, 'startup').startsWith(LINE_START));
+});
+
+test('AC9: compact and clear never give it; mode off never does', { skip: CANNOT_CHMOD }, (t) => {
+  const f = fixture();
+  lockTmp(t, f);
+  assert.strictEqual(startLine(f, 'compact'), null);
+  assert.strictEqual(startLine(f, 'clear'), null);
+  const off = fixture({ mode: null });
+  lockTmp(t, off);
+  assert.strictEqual(startLine(off, 'startup'), null);
+});
+
+test('AC9: in that state a heavy PreToolUse starts no watcher', { skip: CANNOT_CHMOD }, (t) => {
+  const f = fixture({ rows: { [WEB]: heavy(4) } });
+  lockTmp(t, f);
+  assert.doesNotThrow(() => f.run({ command: TYPED }));
+  assert.strictEqual(f.spawned.length, 0);
 });
