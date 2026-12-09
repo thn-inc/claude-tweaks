@@ -41,9 +41,11 @@ Scope keywords: startWatcher, GUARDED_PROGRAM_WORDS
   - The prefilter needs no mode read.
   - AC 7 holds on both paths.
 
+- **F4 is this part's (user decision, 2026-12-09).** The spec's Non-Goals give the watcher's own logic to #6857. F4, from #6857's ratified SDD ruling 3 and owned by #6858 in #6852's promise table, is taken in here on the maintainer's instruction. It adds the marker file as a second before-call side effect, the after-call removal, and the bounded search in `lib/lane/watcher.js`. The spec's Plan Review Clarifications record it.
+
 ## Review Focus
 
-1. **A `CLAUDE_PID` that is not a positive integer** (`''`, `'0'`, `'abc'`, `'12x'`) with `parentPid` 1 or absent: no watcher starts, and nothing throws. Covered in Task 2.
+1. **A `CLAUDE_PID` that is not a positive integer** (`''`, `'0'`, `'abc'`, `'12x'`) with `parentPid` 0 or absent and no positive `process.ppid` stand-in: no watcher starts, and nothing throws. Any positive integer, 1 included, is a session pid (AC 17). Covered in Task 2.
 2. **A `tool_use_id` with path characters** (`../x`, an empty string, absent): no marker is written outside `<laneTmp>/calls/`, and the watcher still starts with `callMarker: null`. Covered in Task 2.
 3. **A table file that is unreadable, or a lane home that is a file:** `beforeCall` starts no watcher and `afterCall` exits quietly. The call is never touched. Covered in Tasks 2 and 3.
 4. **The refusal and quoting.** `ct-lane 'mode' holding` is still refused, since the tokenizer unquotes. `ct-lane modes x` is allowed. Covered in Task 1.
@@ -80,6 +82,8 @@ Waived plugin/bin/lib/hooks/bash-prefilter.js: no edit — failed calls reach th
 ---
 
 ### Task 1: The mode-change refusal
+
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/hooks/lane.js` (this task adds `modeChangeRefusal` and the module frame)
@@ -137,6 +141,8 @@ Expected: FAIL — `Cannot find module` for `lane.js`; the corpus line `ct-lane 
 
 ### Task 2: Before a call — start the watcher, write the F4 marker
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/hooks/lane.js` (`beforeCall`, the mode gate, `callMarkerPath`)
 - Test: `tests/bin-lib/hooks/lane.test.js`
@@ -151,7 +157,7 @@ Expected: FAIL — `Cannot find module` for `lane.js`; the corpus line `ct-lane 
   - `claudePid(env) -> number | null` from `../run-liveness/process-probe`. Require all of these lazily, after the mode read.
 - Produces:
   - `beforeCall(ctx, deps) -> undefined`, where `ctx = { input, cwd, env, homeDir, finalCommand }`. `homeDir` is a function, as in `hooks.js`'s ctx.
-  - `deps = { spawn, parentPid, now, platform, tmpdir, lane }`. `deps.lane` overrides individual lane functions in tests.
+  - `deps = { spawn, parentPid, now, platform, tmpdir, lane }`, every key optional. `tmpdir` is a function, default `os.tmpdir`, and `now` defaults to `Date.now`. `startWatcher` gets only the defined keys. `deps.lane` overrides individual lane functions in tests.
   - `laneOn(ctx, deps) -> { on: false } | { on: true, mode, home, tmp }` (shared by every entry point).
   - `callMarkerPath(tmp, callId) -> string | null`: `path.join(tmp, 'calls', callId)` when `callId` matches `/^[A-Za-z0-9_-]{1,128}$/`, else `null`. Task 3 and Task 4 use it.
   - The watcher spec gains one field, `callMarker: string | null`.
@@ -160,13 +166,13 @@ Expected: FAIL — `Cannot find module` for `lane.js`; the corpus line `ct-lane 
   - `'AC1: mode off starts nothing and writes nothing'` — no mode file. The spawn is not called, and the fixture home and tmp hold no files afterwards (`readdirSync` recursive is empty or missing).
   - `'AC2: a heavy call starts one watcher with the spec fields'` — table row `apps/web · pnpm vitest run` `state: 'heavy', weight: 4`, cwd = repo root, typed `cd apps/web && pnpm vitest run 2>&1 | tail -3`.
     - The spawn is called once with `process.execPath`, `[<plugin>/bin/lane-watcher.js, <path under CT_LANE_TMP/watcher-specs/>]` and `{ detached: true, stdio: 'ignore', windowsHide: true }` (plus `env`).
-    - The spec file holds `weight: 4, waitedMs: 0, startedWithoutRoom: false, entryId: null, mode: 'recording', asker: 'main', callId: <tool_use_id>` and `commands` `[{ name: 'apps/web · pnpm vitest run', state: 'heavy', … }, { name: 'apps/web · tail -<n>', state: 'unknown', … }]`.
+    - The spec file holds `v: 1, weight: 4, waitedMs: 0, startedWithoutRoom: false, entryId: null, mode: 'recording', asker: 'main', callId: <tool_use_id>` and `commands` `[{ name: 'apps/web · pnpm vitest run', state: 'heavy', … }, { name: 'apps/web · tail -<n>', state: 'unknown', … }]`.
     - The spec holds `callMarker === path.join(tmp, 'calls', <tool_use_id>)`, and that file exists.
     - `beforeCall` returns `undefined`.
   - `'AC3: two heavy commands start one watcher with the heaviest weight'` — `pnpm exec tsc --noEmit && pnpm vitest run` with weights 1 and 4 gives one spawn and `weight: 4`.
   - `'AC4: measuring only starts a watcher with weight null; unknown and not-heavy start none'`.
   - `'AC16: the watcher gets finalCommand, names come from the typed text'` — typed `npm test`, `finalCommand` `ct-test-run -- npm test`, row `. · npm test` heavy gives `callText === 'ct-test-run -- npm test'` and the only command named `. · npm test`.
-  - `'AC17: the session pid'` — `CLAUDE_PID=4242` gives `sessionPid 4242`; unset gives the injected `parentPid`; `CLAUDE_PID` in `['', '0', 'abc', '12x']` with `parentPid: 1` gives the parentPid; neither a positive integer above 1 (`parentPid: 0`) starts no watcher. A cwd in no repository starts nothing and writes nothing.
+  - `'AC17: the session pid'` — `CLAUDE_PID=4242` gives `sessionPid 4242`; unset gives the injected `parentPid`; `CLAUDE_PID` in `['', '0', 'abc', '12x']` with `parentPid: 77` gives `sessionPid 77`; with neither a positive integer (`CLAUDE_PID` `'abc'` and `parentPid: 0`) no watcher starts, as AC 17 states (any positive integer counts, 1 included). A cwd in no repository starts nothing and writes nothing.
   - `'subagent call: asker subagent, agentId kept'`.
   - `'Review Focus 2: an unsafe tool_use_id writes no marker and still starts the watcher'` — ids `'../x'`, `''`, absent give `callMarker: null`, one spawn, and no file outside `watcher-specs/`.
   - `'Review Focus 3: an unreadable lane fails quiet'` — `deps.lane.readTable` throws, so there is no spawn, `undefined` is returned, and nothing is thrown.
@@ -176,16 +182,18 @@ Run: `node --test tests/bin-lib/hooks/lane.test.js`
 Expected: FAIL after Step 1 — `beforeCall is not a function` (the file exists from Task 1)
 - [ ] **Step 3: Implement.** `laneOn` reads `effectiveMode({ home: laneHome(env, homeDir()), env, platform: deps.platform ?? process.platform, replSession: false })`. `mode: 'off'` means `{ on: false }`, whatever `offBecause` is. `beforeCall` follows the spec's Deliverables "Before a call" bullet in its order.
   - `askedAt` is `new Date(deps.now()).toISOString()`. `deps.now` defaults to `Date.now`.
-  - The session pid is `claudePid(env) ?? deps.parentPid ?? process.ppid`. Anything not an integer > 1 starts nothing.
+  - The session pid is `claudePid(env) ?? deps.parentPid ?? process.ppid`. Anything that is not a positive integer starts nothing (AC 17: any positive integer counts).
   - Before calling `startWatcher`, write the marker: `ensureOwnDir(path.join(tmp,'calls'), TMP_VAR)` (from `../suite-slot`), then `writeFileSync(marker, JSON.stringify({ v: 1, callId, sessionPid, at }), { mode: 0o600 })`.
   - Prune markers in that folder whose mtime is more than 1 h old (any error ignored). A marker write fault sets `callMarker: null` and still starts the watcher.
-  - Pass `{ spawn: deps.spawn, env, tmpdir: () => tmp-root }` overrides to `startWatcher` so its spec folder is under the same `laneTmp`. Read `startWatcher`'s `startDeps` in `plugin/bin/lane-watcher.js` before writing this.
+  - Build `startWatcher`'s overrides with only the keys whose value is defined, since `startWatcher` merges `{ ...startDeps, ...overrides }` and an explicit `spawn: undefined` would replace `cp.spawn`. Pass `env` always, and `spawn` only when `deps.spawn` is a function. `deps.tmpdir` is a function returning a string, defaulting to `os.tmpdir`. Passing `env` already places the spec folder under the same `laneTmp` (`startWatcher` resolves `laneTmp(d.env, d.tmpdir())`), so pass `tmpdir: deps.tmpdir` only when it is given. Read `startWatcher`'s `startDeps` in `plugin/bin/lane-watcher.js` before writing this.
   - If `startWatcher` returns `started: false`, remove the marker.
   - The whole body is one try whose catch returns `undefined`.
 - [ ] **Step 4: Run** the same command — Expected: PASS.
 - [ ] **Step 5: Commit** — `git commit -m "Add the lane's before-call step — start one watcher for a heavy or measured call"`.
 
 ### Task 3: After a call — nominate, and cancel the watcher's search
+
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/hooks/lane.js` (`afterCall`)
@@ -217,6 +225,8 @@ Expected: FAIL after Step 1 — `afterCall is not a function`
 - [ ] **Step 5: Commit** — `git commit -m "Add the lane's after-call step — nominate long calls and end the watcher's search"`.
 
 ### Task 4: F4 — the watcher stops searching for a call that ended or never ran
+
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/lane/watcher.js` (the search loop, the finally, the `SEARCH_BOUND_MS` export)
@@ -308,6 +318,8 @@ Expected: FAIL after Step 1 — no row is nominated on the full path
 
 ### Task 7: Skip-path wiring, the hot-path load, and dispatcher invariants
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/hooks.js` (the `require.main` skip branch)
 - Modify: `plugin/bin/lib/lane/mode.js` (move the `../atomic-write` and `./log` requires into `writeMode`)
@@ -324,6 +336,7 @@ Expected: FAIL after Step 1 — no row is nominated on the full path
   - `'AC11: one lane call per hook process'` — a `--require` preload (written to the test's temp dir) wraps `lib/hooks/lane.js`'s `beforeCall`/`afterCall` through `Module.prototype.require` and appends one line per call to a counter file. Over `pre-tool-use` and `post-tool-use`, with payloads `pnpm vitest run` (skip path) and `git commit -m x` (full path) in a fixture repo, mode recording, there is exactly one line per process.
   - `'skip path: a failed call reaches afterCall once'` — `post-tool-use-failure` with `duration_ms: 6000` and an ordinary error gives one line, and the table gains the row (AC 7 on the skip path).
   - `'AC1: mode off prints what it prints today and writes nothing'` — `pnpm vitest run`, heavy in the table, no mode file. stdout is the same as with an empty `CT_LANE_HOME` and no table (empty), and no file appears under the fixture tmp.
+  - `'skip path: a heavy call really spawns the watcher'` — with the mode recording, a heavy row for `node -e 1`, and `CLAUDE_PID` set to a stand-in `sleep 3` child's pid, a skip-path `pre-tool-use` payload leaves `<CT_LANE_TMP>/watcher-specs/` empty again within 5 s. The watcher deletes its spec file on start, so this proves a real `lane-watcher.js` started, and exits once the stand-in ends.
   - `'garbage stdin still exits 0'` for `pre-tool-use`, `post-tool-use`, `post-tool-use-failure` with mode recording. `tests/hooks-dispatcher.test.js`'s invariant must still pass.
   - `'the hot path loads only fs, path and paths for an off lane'` — in a child process, `require('plugin/bin/lib/lane/mode.js')` then print `Object.keys(require.cache)`. Only `mode.js` and `paths.js` from `plugin/` are loaded.
 - [ ] **Step 2: Run the tests to verify they fail**
