@@ -250,12 +250,12 @@ The probe runs' own load, from `~/.cache/claude-tweaks-lane-probes/synthetic-loa
 
 From `~/.cache/claude-tweaks-lane-probes/load-log.jsonl`, one line every 10 minutes from 2026-12-08T08:34:43Z to 2026-12-09T05:14:43Z (125 lines), written by a scratch companion logger (`load-logger.js` in the same folder: `os.loadavg()` and `ps -axo command=` counts):
 
-- **Load average:** 1-minute 2.09 to 381.49 (median 27.75), 5-minute 3.03 to 383.09, 15-minute 3.84 to 326.01. It stayed above 60 from about 2026-12-08 21:14 UTC to 2026-12-09 03:54 UTC and peaked at 381.49 at 2026-12-09 01:14 UTC.
+- **Load average:** 1-minute 2.09 to 381.49 (median 27.75), 5-minute 3.03 to 383.09, 15-minute 3.84 to 326.01. Readings above 60 fell between 2026-12-08 21:14 UTC and 2026-12-09 03:54 UTC (31 of the 41 readings in that window), and it peaked at 381.49 at 2026-12-09 01:14 UTC.
 - **`claude` processes:** 17 to 35 at each reading.
 - **Headless workers** (`claude … -p` command lines): 0 to 4; non-zero in 18 of the 125 readings, the most (4) at 2026-12-08 12:44 UTC.
 - **Maintainer's description of the machine's use:** none was given.
 
-The share of seconds with room fell from 69.0% at the interim report (9.51 hours, run at 2026-12-08 18:38 UTC) to 44.2%: the overnight hours carried the heavy load above.
+The share of seconds with room fell from 69.0% at the interim report this section quoted before (9.51 hours, run at 2026-12-08 18:38 UTC) to 44.2%: the overnight hours carried the heavy load above.
 
 ### Departure from #6853's Technical Approach
 
