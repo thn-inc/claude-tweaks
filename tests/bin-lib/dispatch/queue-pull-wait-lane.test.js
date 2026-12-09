@@ -4,7 +4,16 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { scratchDir } = require('../../helpers/tmp-dir');
-const { rankAfterLaneWait, formatPickLine } = require('../../../plugin/bin/lib/dispatch/queue-pull');
+const { spawnSync } = require('child_process');
+const { rankAfterLaneWait, formatPickLine, sessionPaths } = require('../../../plugin/bin/lib/dispatch/queue-pull');
+const cli = require('../../../plugin/bin/queue-pull.js');
+const { gitRepo, linkedWorktreeOf } = require('../../helpers/git-fixtures');
+const { ensureEntriesDir, repositoryOf } = require('../../../plugin/bin/lib/lane/paths');
+const { writeEntry } = require('../../../plugin/bin/lib/lane/entries');
+const { appendLine } = require('../../../plugin/bin/lib/lane/log');
+const { writeMode } = require('../../../plugin/bin/lib/lane/mode');
+const { withLaneLock } = require('../../../plugin/bin/lib/lane/lock');
+const { laneCapacity } = require('../../../plugin/bin/lib/lane/queue');
 
 const PICK = [{ number: 6801, facets: { priority: null }, createdAt: '2026-01-01T00:00:00Z' }];
 const LANE_DEPS = { marker: 'lane' };
@@ -194,3 +203,237 @@ test('Review Focus 5: a clock that steps back once still ends at the bound', () 
   assert.equal(out.held.cleared, false);
   assert.ok(out.held.waitedMs >= 10000);
 });
+
+// ---- the CLI (Task 2) ----
+const ROOT = path.join(__dirname, '..', '..', '..');
+const CLI_PATH = path.join(ROOT, 'plugin', 'bin', 'queue-pull.js');
+const OTHER = { number: 6802, facets: { priority: null }, createdAt: '2026-02-01T00:00:00Z' };
+const REPO = { key: '/r/.git', repository: 'r', worktree: 'r', worktreeRoot: '/r' };
+let cliSession = 0;
+
+function cliRun(argv, deps = {}) {
+  const out = []; const err = [];
+  const code = cli.run(argv, { stdout: (s) => out.push(s), stderr: (s) => err.push(s), ...deps });
+  return { code, stdout: out.join(''), stderr: err.join('') };
+}
+const dropSession = (sessionId) => fs.rmSync(path.dirname(sessionPaths(sessionId)['dispatch-groups.json']), { recursive: true, force: true });
+function withSession(fn) {
+  const sessionId = `qp-wait-lane-${process.pid}-${cliSession += 1}`;
+  try {
+    return fn(sessionPaths(sessionId), sessionId);
+  } finally {
+    dropSession(sessionId);
+  }
+}
+const fail = (name) => () => { throw new Error(`${name} must not be called`); };
+
+test('AC1.1: --rank --wait-lane parses to a positive integer, absent otherwise', () => {
+  assert.deepEqual(cli.parseArgs(['--rank', '--wait-lane', '180']), { mode: 'rank', transport: null, priority: null, inputs: {}, waitSeconds: 180 });
+  assert.deepEqual(cli.parseArgs(['--rank', '--priority', 'high', '--wait-lane', '180']), { mode: 'rank', transport: null, priority: 'high', inputs: {}, waitSeconds: 180 });
+  assert.deepEqual(cli.parseArgs(['--rank']), { mode: 'rank', transport: null, priority: null, inputs: {} });
+  assert.equal('waitSeconds' in cli.parseArgs(['--rank']), false);
+  assert.equal(cli.parseArgs(['--rank', '--wait-lane', '99999999999']).waitSeconds, 99999999999);
+});
+
+test('AC1.2 AC1.3: bad --wait-lane calls exit 1 with a queue-pull.js line and usage, and write no pick', () => withSession((paths, sessionId) => {
+  const bad = [
+    ['--transport', 'gh', '--wait-lane', '180'],
+    ['--rank', '--wait-lane', '0'],
+    ['--rank', '--wait-lane', '-5'],
+    ['--rank', '--wait-lane', '1.5'],
+    ['--rank', '--wait-lane', 'abc'],
+    ['--rank', '--wait-lane', ''],
+    ['--rank', '--wait-lane'],
+    ['--rank', '--wait-lane', '180', '--wait-lane', '90'],
+    ['--rank', '--wait-lane', '99999999999999999999'],
+  ];
+  for (const argv of bad) {
+    fs.writeFileSync(paths['dispatch-next-pick.json'], 'stale');
+    const r = cliRun(argv, { env: { CLAUDE_CODE_SESSION_ID: sessionId }, ghAvailable: () => true });
+    assert.equal(r.code, 1, JSON.stringify(argv));
+    assert.ok(r.stderr.startsWith('queue-pull.js: '), JSON.stringify(argv));
+    assert.ok(r.stderr.includes('usage:'), JSON.stringify(argv));
+    assert.equal(r.stdout, '', JSON.stringify(argv));
+    assert.equal(fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8'), 'stale', JSON.stringify(argv));
+  }
+}));
+
+test('AC1.4: --help prints a USAGE containing --wait-lane', () => {
+  const r = cliRun(['--help']);
+  assert.equal(r.code, 0);
+  assert.ok(r.stdout.includes('--wait-lane'));
+  assert.equal(r.stdout, cli.USAGE);
+});
+
+test('AC2.2: hold false — same pick bytes as plain --rank, no sleep, no lane line, empty stdout, exit 0', () => withSession((paths, sessionId) => {
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK, [OTHER]]));
+  const env = { CLAUDE_CODE_SESSION_ID: sessionId };
+  assert.equal(cliRun(['--rank'], { env }).code, 0);
+  const plain = fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8');
+  fs.rmSync(paths['dispatch-next-pick.json']);
+  const r = cliRun(['--rank', '--wait-lane', '180'], {
+    env, repositoryOf: () => REPO, readState: () => ({ hold: false }), appendClaimHeld: fail('appendClaimHeld'), sleep: fail('sleep'),
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr, '');
+  assert.equal(fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8'), plain);
+}));
+
+function fakeLane(readState) {
+  const clock = { t: 0 };
+  const appends = [];
+  return {
+    appends,
+    deps: {
+      repositoryOf: () => REPO,
+      readState: (arg) => readState(arg, clock),
+      appendClaimHeld: (arg) => { appends.push(arg); return { written: true }; },
+      now: () => clock.t,
+      sleep: (ms) => {
+        if (clock.t > 1e7) throw new Error('runaway wait loop');
+        clock.t += ms;
+      },
+    },
+  };
+}
+
+test('AC3.4: the CLI prints exactly one pick: line after a 96-second wait', () => withSession((paths, sessionId) => {
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+  const lane = fakeLane(holdUntil(96000));
+  const r = cliRun(['--rank', '--wait-lane', '180'], { env: { CLAUDE_CODE_SESSION_ID: sessionId }, ...lane.deps });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, 'pick: #6801   (waited 96 s for the machine lane to clear)\n');
+  assert.equal(r.stderr, '');
+  assert.equal(lane.appends.length, 1);
+}));
+
+test('AC5.3: a missing dispatch-groups.json after a wait exits 4 and the claim-held line was written', () => withSession((paths, sessionId) => {
+  const lane = fakeLane(holdUntil(3000));
+  const r = cliRun(['--rank', '--wait-lane', '180'], { env: { CLAUDE_CODE_SESSION_ID: sessionId }, ...lane.deps });
+  assert.equal(r.code, 4);
+  assert.ok(r.stderr.startsWith('queue-pull: '), r.stderr);
+  assert.equal(r.stdout, '');
+  assert.equal(lane.appends.length, 1);
+}));
+
+test('AC6.3: readState throwing or returning nothing — exit 0, empty stdout, pick as plain --rank', () => withSession((paths, sessionId) => {
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+  const env = { CLAUDE_CODE_SESSION_ID: sessionId };
+  cliRun(['--rank'], { env });
+  const plain = fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8');
+  for (const readState of [() => { throw new Error('gone'); }, () => undefined]) {
+    fs.rmSync(paths['dispatch-next-pick.json']);
+    const r = cliRun(['--rank', '--wait-lane', '180'], {
+      env, repositoryOf: () => REPO, readState, appendClaimHeld: fail('appendClaimHeld'), sleep: fail('sleep'),
+    });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout, '');
+    assert.equal(fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8'), plain);
+  }
+}));
+
+test('AC7.1 AC7.2: a worktree and its main checkout pass the same repositoryKey', () => withSession((paths, sessionId) => {
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const keys = [];
+  for (const cwd of [main, wt]) {
+    const r = cliRun(['--rank', '--wait-lane', '180'], {
+      env: { CLAUDE_CODE_SESSION_ID: sessionId }, cwd,
+      readState: (arg) => { keys.push(arg.repositoryKey); return { hold: false }; },
+    });
+    assert.equal(r.code, 0);
+  }
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(keys[0], fs.realpathSync(path.join(main, '.git')));
+  assert.equal(repositoryOf(wt).key, repositoryOf(main).key);
+}));
+
+const iso = (ms) => new Date(ms).toISOString();
+function laneFixture(mode, { ci = false, waitSeconds = 180 } = {}) {
+  const base = scratchDir('qp-wait-lane-real-');
+  const p = { home: path.join(base, 'home'), tmp: path.join(base, 'tmp'), slots: path.join(base, 'slots') };
+  const cwd = gitRepo();
+  const sessionId = `qp-wait-lane-real-${process.pid}-${cliSession += 1}`;
+  const paths = sessionPaths(sessionId);
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+  const now = Date.now();
+  withLaneLock(p.home, () => writeMode(p.home, mode, now, { machine: 'mac', previous: 'off' }));
+  writeEntry(ensureEntriesDir(p.tmp), {
+    v: 1, id: `1000-${process.pid}-w1`, kind: 'call', state: 'waiting', pid: process.pid, shellPid: null,
+    callId: 'toolu_1', sessionId: 's1', asker: 'main', agentId: null, repositoryKey: '/a/dispatch/.git', repository: 'dispatch',
+    worktree: 'w', commands: ['test'], weight: 2 * laneCapacity(), waitBoundMs: 1000, askedAt: iso(now - 120000), startedAt: null, mode,
+  });
+  const repo = repositoryOf(cwd);
+  appendLine(p.home, {
+    event: 'run', askedAt: iso(now - 86400000), machine: 'mac', mode, repository: repo.repository, repositoryKey: repo.key,
+    worktree: path.basename(cwd), asker: 'main', commands: ['test'], weight: 1, waitedMs: 0, wallMs: 360000, cpuMs: 1,
+    perCommand: [], withRoom: true, startsDocker: false, ended: 'done',
+  }, { now: () => now });
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k === 'CI' || k === 'CLAUDE_CODE_REMOTE' || k.startsWith('CT_LANE_')) delete env[k];
+  Object.assign(env, { CT_LANE_HOME: p.home, CT_LANE_TMP: p.tmp, CT_TEST_SUITE_SLOT_DIR: p.slots, CLAUDE_CODE_SESSION_ID: sessionId });
+  if (ci) env.CI = '1';
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [CLI_PATH, '--rank', '--wait-lane', String(waitSeconds)], {
+    cwd, env, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true,
+  });
+  dropSession(sessionId);
+  return { result, elapsed: Date.now() - started, home: p.home };
+}
+function claimHeldLines(home) {
+  const dir = path.join(home, 'log');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => l.includes('"event":"claim-held"')));
+}
+function assertReturnsAtOnce({ result, elapsed, home }) {
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(elapsed < 5000, `took ${elapsed} ms`);
+  assert.equal(result.stdout, '');
+  assert.deepEqual(claimHeldLines(home), []);
+}
+
+const SKIP_WIN = { skip: process.platform === 'win32' && 'the lane is off on Windows' };
+test('AC8.1 AC8.2 AC8.3 AC8.4: a real --wait-lane 180 call returns at once when the lane is recording, off, or holding under CI', SKIP_WIN, () => {
+  assertReturnsAtOnce(laneFixture('recording'));
+  assertReturnsAtOnce(laneFixture('off'));
+  assertReturnsAtOnce(laneFixture('holding', { ci: true }));
+});
+
+test('AC8 go-red control: the same fixture holding without CI does wait', SKIP_WIN, () => {
+  const fx = laneFixture('holding', { waitSeconds: 2 });
+  assert.throws(() => assertReturnsAtOnce(fx));
+  assert.ok(fx.elapsed >= 1500, `took ${fx.elapsed} ms`);
+  assert.match(fx.result.stdout, /^pick: #6801   \(the machine lane stayed congested for 2 s; claimed anyway\)\n$/);
+  assert.equal(claimHeldLines(fx.home).length, 1);
+});
+
+test('AC10.1: docs/plugin-structure.md queue-pull command-reference line names --wait-lane <seconds>', () => {
+  const lines = fs.readFileSync(path.join(ROOT, 'docs', 'plugin-structure.md'), 'utf8').split('\n');
+  const line = lines.find((l) => l.startsWith('node plugin/bin/queue-pull.js'));
+  assert.ok(line);
+  const check = (l) => assert.ok(l.includes('--wait-lane <seconds>'));
+  check(line);
+  assert.throws(() => check(line.split('--wait-lane <seconds>').join('')));
+});
+
+test('Global constraint: --help and a plain --rank never load plugin/bin/lib/lane/', () => withSession((paths, sessionId) => {
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+  const count = (extra) => {
+    const script = `
+      const path = require('path');
+      const cli = require(${JSON.stringify(CLI_PATH)});
+      const env = { CLAUDE_CODE_SESSION_ID: ${JSON.stringify(sessionId)} };
+      cli.run(['--help'], { stdout() {} });
+      cli.run(['--rank'], { stdout() {}, stderr() {}, env });
+      ${extra}
+      console.log(Object.keys(require.cache).filter((k) => k.includes(path.join('lib', 'lane') + path.sep)).length);`;
+    const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 20000, windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+    return Number(r.stdout.trim());
+  };
+  assert.equal(count(''), 0);
+  assert.ok(count("cli.run(['--rank', '--wait-lane', '1'], { stdout() {}, stderr() {}, env, sleep() {}, now: () => 0, readState: () => ({ hold: false }) });") > 0);
+}));

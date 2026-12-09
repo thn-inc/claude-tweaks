@@ -3,7 +3,7 @@
 //   node bin/queue-pull.js --transport gh|files [--queue-raw <p>] [--dep-freshness <p>] [--open-numbers <p>]
 //                          [--verified-open-deps <p>] [--in-flight-raw <p>] [--in-flight-claims <p>] [--foreign-states <p>]
 //                          [--named <n[,m…]> --run <id-or-path>]
-//   node bin/queue-pull.js --rank [--priority high|medium|low]
+//   node bin/queue-pull.js --rank [--priority high|medium|low] [--wait-lane <seconds>]
 //   node bin/queue-pull.js --help
 // A thin wrapper over lib/dispatch/queue-pull.js: `queuePull` runs the pull the fenced script in
 // skills/dispatch/queue-pull-script.md runs (every pass, in registry order), and `--rank` runs
@@ -14,6 +14,12 @@
 // `--rank` prints nothing on stdout (the pick lives in the file). A caller with no priority filter
 // omits `--priority` rather than passing an empty value: the script tolerates an empty
 // $PRIORITY_FILTER, this CLI's empty-value rule exits 1. A repeated value flag exits 1 too.
+//
+// --wait-lane (#6861): before ranking, read the machine lane's state for the repository the working
+// folder belongs to (lib/lane/paths.js repositoryOf, lib/lane/state.js readState, in process) and,
+// while its hold is true, re-read once a second up to the bound; then write one claim-held line,
+// rank, and print one pick: line. A lane that cannot be read is not congested: no wait, no line,
+// exit 0. The lane modules are required only on this path.
 //
 // Transports. `gh` pulls through the gh CLI. `files` makes zero gh calls: the calling skill fetched
 // the records (mcp-transport.md) and the input-path flags name its files; each but --foreign-states
@@ -87,12 +93,13 @@ const USAGE = `usage:
   queue-pull.js --transport gh|files [--queue-raw <p>] [--dep-freshness <p>] [--open-numbers <p>]
                 [--verified-open-deps <p>] [--in-flight-raw <p>] [--in-flight-claims <p>] [--foreign-states <p>]
                 [--named <n[,m…]> --run <id-or-path>]
-  queue-pull.js --rank [--priority ${PRIORITIES.join('|')}]
+  queue-pull.js --rank [--priority ${PRIORITIES.join('|')}] [--wait-lane <seconds>]
   queue-pull.js --help
 --transport gh pulls through gh; --transport files reads the files the agent fetched through MCP
 (the input-path flags, valid only with it, default to the session-scoped paths, except
 --foreign-states, which has no default: pass it whenever the agent wrote one). --rank picks the
-next group and writes dispatch-next-pick.json (stdout stays empty). Omit --priority when no
+next group and writes dispatch-next-pick.json (stdout stays empty). --wait-lane waits up to <seconds>
+while the machine lane holds this repository's claims, then ranks; it prints one pick: line when it waited. Omit --priority when no
 filter is set: an empty value exits 1. A value flag may be given only once.
 The --in-flight-claims file must cover the claim of every record in the --in-flight-raw file:
 the pull prints no claim-targets list (mcp-transport.md Step 2's Claim reads), and a
@@ -118,7 +125,7 @@ const INPUT_FLAGS = {
   '--in-flight-claims': 'inFlightClaims',
   '--foreign-states': 'foreignStates',
 };
-const VALUE_FLAGS = new Set(['--transport', '--priority', '--named', '--run', ...Object.keys(INPUT_FLAGS)]);
+const VALUE_FLAGS = new Set(['--transport', '--priority', '--named', '--run', '--wait-lane', ...Object.keys(INPUT_FLAGS)]);
 const NAMED_ELEMENT_RE = /^#?[1-9][0-9]*$/;
 
 // "#12,13" -> [12, 13] (each number once), or null for an empty or non-numeric element.
@@ -163,6 +170,10 @@ function parseArgs(argv) {
       if (!out.named) return { error: `--named must be a comma list of record numbers, got: ${value}` };
     } else if (arg === '--run') {
       out.run = value;
+    } else if (arg === '--wait-lane') {
+      const seconds = /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
+      if (!Number.isSafeInteger(seconds)) return { error: `--wait-lane must be a whole number of seconds above 0, got: ${value}` };
+      out.waitSeconds = seconds;
     } else {
       out.inputs[INPUT_FLAGS[arg]] = value;
     }
@@ -174,6 +185,7 @@ function parseArgs(argv) {
   }
   if (!out.transport) return { error: 'no mode: pass --transport gh|files or --rank' };
   if (out.priority) return { error: '--priority applies only to --rank' };
+  if (out.waitSeconds !== undefined) return { error: '--wait-lane applies only to --rank' };
   if (out.named && !out.run) return { error: '--named needs --run <id-or-path>' };
   if (out.run && !out.named) return { error: '--run is valid only with --named' };
   if (out.transport !== 'files' && Object.keys(out.inputs).length) return { error: 'the input-path flags are valid only with --transport files' };
@@ -215,6 +227,14 @@ function realDeps() {
     ghAvailable: () => require('./lib/repo-resolve').ghAvailable(),
     queuePull: lib.queuePull,
     rankFromFiles: lib.rankFromFiles,
+    rankAfterLaneWait: lib.rankAfterLaneWait,
+    formatPickLine: lib.formatPickLine,
+    // The lane modules load only when --wait-lane calls these.
+    repositoryOf: (cwd) => require('./lib/lane/paths').repositoryOf(cwd),
+    readState: (a) => require('./lib/lane/state').readState(a),
+    appendClaimHeld: (a) => require('./lib/lane/state').appendClaimHeld(a),
+    now: Date.now,
+    sleep: (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
     stdout: (s) => process.stdout.write(s),
     stderr: (s) => process.stderr.write(s),
   };
@@ -255,7 +275,20 @@ function run(argv, deps = {}) {
     if (args.mode === 'rank') {
       // Prints nothing: next-ranking.md redirects node's output into the pick file, and the pick
       // is a whole group of full records, which must not reach the agent's context.
-      dep('rankFromFiles')({ sessionId, priority: args.priority || undefined });
+      if (args.waitSeconds === undefined) {
+        dep('rankFromFiles')({ sessionId, priority: args.priority || undefined });
+        return EXIT.OK;
+      }
+      // --wait-lane (#6861): hold while the machine lane holds this repository's claims, then rank.
+      const result = dep('rankAfterLaneWait')(
+        { sessionId, priority: args.priority || undefined, waitSeconds: args.waitSeconds, cwd: dep('cwd') || process.cwd() },
+        {
+          repositoryOf: dep('repositoryOf'), readState: dep('readState'), appendClaimHeld: dep('appendClaimHeld'),
+          rankFromFiles: dep('rankFromFiles'), now: dep('now'), sleep: dep('sleep'), laneDeps: { env },
+        },
+      );
+      const line = dep('formatPickLine')(result);
+      if (line) out(line + '\n');
       return EXIT.OK;
     }
 
