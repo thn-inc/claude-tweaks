@@ -31,6 +31,14 @@ The broad identifiers this part touches (`holdSlot`, `resolveSuiteSlots`, `resol
 - Tests that turn the lane on delete `CI` and `CLAUDE_CODE_REMOTE` from the child env (`effectiveMode` answers `off` for both) and skip on win32 (`effectiveMode` answers `off` there). Lane state in tests is produced by the real writers (`writeMode`, `writeEntry`, `appendLine`, `writeDeclared`), never hand-written JSON.
 - Commit messages: `{Verb} {what} — {detail}`, ending `(refs #6860)`.
 
+Settled at planning (plan review, 2026-12-09):
+
+- **Only the gate's checks' hold takes the lane in a limit repository.** In a repository that set a limit, the checks' hold takes the lane after its slot: one `kind: "self"` entry and one lane run line per gate call, at the gate row's weight. A CI-answered suite's retry hold and `--baseline` adjudication's `takeSlot` keep their slot exactly as today and take no lane entry there. In a no-limit repository under a lane-held call all three still skip the slot (AC9).
+- **A lane run line's `cpuMs` is always a number.** The gate passes the sum of the ran checks' `cpuUserMs + cpuSystemMs` (an unmeasured check adds 0); the test path passes its cost line's `cpuUserMs + cpuSystemMs` with a null half read as 0 (0 when the run threw before measuring). Weights-table rows keep `cpuMs: null` for an unmeasured run, as `writeDeclared` already does.
+- **One repository for the gate's lane state.** `ownCallName` is computed from `process.cwd()` (where the call was typed); the gate row (`writeGateRow`, `rowWeight`), `takesLaneItself`, the lane entry, `limitSet`, `firstHoldNotice` and `collisionNotice` all use `repositoryOf(runCwd)` (`runCwd = parsed.cwd || process.cwd()`), one key everywhere, so `collisionNotice`'s `readTable` sees the gate's own row.
+- **The collision span is the failing check's own.** `runChecks` reports each check's own start and end in memory (`onSpan`, Task 8; no report.json change), and `collisionNotice` gets the failing check's `startMs`/`endMs`.
+- **A failed tests-family check is `exitCode !== 0`**, `null` (timed out) included: a local check named `tests` or a declared suite.
+
 Governing project skills, quoted (read each before its tasks):
 
 - `.claude/skills/suite-slot-test-env/SKILL.md` (Tasks 4–9): "Build the child env with `slotEnv(dir, extra)` from `tests/helpers/suite-slot-env.js`." / "An in-process `holdSlot` test passes an explicit `env` object, never `process.env`" / "A test that waits on a slot-holding child bounds it with the spawn's own `timeout` and `killSignal: 'SIGKILL'` … Never assert a wall-clock budget to catch a hang: under bounded test concurrency and sibling sessions, elapsed time tracks machine load, not the code." / "A test that lists the slot dir sees `quick/`, `subset/` and `waits/` … beside the lock files, so an assertion that the dir is empty or holds only `slot-*.lock` files must allow for them." / "a test that asserts the scratch path, or that the temp dir holds no `ct-verify-base-*` path, passes a private one in `extra`: `slotEnv(dir, { TMPDIR: t, TMP: t, TEMP: t })`" / "Make the fixture root with `scratchDir(prefix, { realpath: true })`, put the fixture directories under it, pass `CT_RUN_TESTS_REPO_ROOT: fixtureRoot` in `slotEnv`'s `extra`, and spawn with `cwd: fixtureRoot` so relative operands resolve there too".
@@ -116,13 +124,14 @@ Waived plugin/bin/lib/lane/table.js: read only — imported by Tasks 2–3.
 Waived plugin/bin/lib/lane/wait-bound.js: read only — imported by Task 2.
 Waived plugin/bin/lib/lane/queue.js: read only — `waitForRoom` and `findHoldingEntry`, imported by Tasks 1–2.
 
-Files read but not changed: `plugin/bin/lib/suite-slot.js` (frozen, Global Constraints); `plugin/bin/lib/verify/baseline.js` (its `freshWorktree` path is what a `null` `takeSlot` reaches, read in Task 7); `plugin/bin/lib/verify/run.js` (stage order, read in Task 8); `plugin/bin/lib/lane/*.js` and `plugin/bin/lib/atomic-write.js` (imported, Tasks 1–3); `plugin/bin/resolve-policy.js` (imported lazily, Task 1); `plugin/bin/lib/run-liveness/process-probe.js` (the ancestry walk is `findHoldingEntry`'s; nothing here walks processes).
+Files read but not changed: `plugin/bin/lib/suite-slot.js` (frozen, Global Constraints); `plugin/bin/lib/verify/baseline.js` (its `freshWorktree` path is what a `null` `takeSlot` reaches, read in Task 7); `plugin/bin/lib/lane/*.js` and `plugin/bin/lib/atomic-write.js` (imported, Tasks 1–3); `plugin/bin/resolve-policy.js` (imported lazily, Task 1); `plugin/bin/lib/run-liveness/process-probe.js` (the ancestry walk is `findHoldingEntry`'s; nothing here walks processes).
 
 ---
 
 ### Task 1: Lane decisions — limit, mode, the ancestry look, the call's name, the gate's weight
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/test-runs/lane.js`
@@ -215,6 +224,7 @@ git commit -m "Add the test path's lane decisions — limit, ancestry look, call
 ### Task 2: Lane after the slot, and the weights-table rows
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/test-runs/lane.js`
@@ -224,7 +234,7 @@ git commit -m "Add the test path's lane decisions — limit, ancestry look, call
 - Consumes: Task 1's `laneDefaults`, `queueDeps`, `gateWeight`; `waitForRoom` (queue.js), `writeEntry`, `newEntryId`, `takeForRemoval` (entries.js), `ensureEntriesDir`, `entriesDir`, `machine` (paths.js), `laneCapacity` (weight.js), `appendLine` (log.js), `readTable`, `writeDeclared` (table.js), `waitBoundMs` (wait-bound.js).
 - Produces:
   - `rowWeight({ cwd, name, env, deps }) → number | null` — the row's `weight` in `readTable(home, repositoryOf(cwd).key, { now: d.now() })`.
-  - `takeLaneAfterSlot({ cwd, name, weight, mode, env, deps }) → { startedWithoutRoom, waitedMs, release({ wallMs, cpuMs }) }` — a no-op hold (`{ startedWithoutRoom: false, waitedMs: 0, release() {} }`) in mode `off`, outside a repository, or on any failure.
+  - `takeLaneAfterSlot({ cwd, name, weight, mode, env, deps }) → { startedWithoutRoom, waitedMs, release({ wallMs, cpuMs }) }` — `cpuMs` is always a number (Settled at planning);  a no-op hold (`{ startedWithoutRoom: false, waitedMs: 0, release() {} }`) in mode `off`, outside a repository, or on any failure.
   - `writeDeclaredRow({ cwd, name, workers, costLine, takesLaneItself, mode, env, deps }) → row | null` — `costLine`: `{ wallMs, cpuUserMs, cpuSystemMs, exitCode }`; `cpuMs` = the sum when both are numbers, else null.
   - `writeGateRow({ cwd, name, checks, wallMs, exitCode, takesLaneItself, mode, env, deps }) → row | null` — `workers = gateWeight(checks)`, `cpuMs` = the sum of the checks' `cpuUserMs + cpuSystemMs` (null when none is usable).
   - Both rows: `null` and nothing written in mode `off`, with a null `name`, or when `writeDeclared` throws.
@@ -350,6 +360,7 @@ git commit -m "Add the gate's first-hold and collision notices — notices.json 
 ### Task 4: holdSlot takes no slot where the lane holds the call
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/verify/slot.js` (`holdSlot`, lines 62–153, and its comment)
@@ -408,6 +419,7 @@ git commit -m "Skip the suite slot in holdSlot where the lane holds the call —
 ### Task 5: The test path skips the slot under a lane-held call
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/test-run.js` (`resolveSlots`, lines 33–53, and the header)
@@ -478,6 +490,7 @@ git commit -m "Skip the test path's slot under a lane-held call — limit from t
 ### Task 6: The test path takes the lane after the slot and writes its row
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/test-runs/path.js` (`runTestPath`, lines 302–381)
@@ -489,7 +502,7 @@ git commit -m "Skip the test path's slot under a lane-held call — limit from t
   - `name = ownCallName({ cwd, words: ['ct-test-run', '--', ...words] })` (`test-run.js` always passes `argv.slice(1)` after a leading `--`, so the call's words are recoverable without a new parameter).
   - After `bound` and the unslotted line, before `runChild` (so before the path's own signal listeners): when `limitSet && mode !== 'off' && held`, `laneHold = takeLaneAfterSlot({ cwd, name, weight: bound, mode, env, deps: laneDeps })`.
   - After `appendRunLine`: `writeDeclaredRow({ cwd, name, workers: bound, costLine: { wallMs, cpuUserMs, cpuSystemMs, exitCode: code }, takesLaneItself: limitSet, mode, env, deps: laneDeps })` (nothing in mode `off`).
-  - In `finally`, before `held.release()`: `laneHold.release({ wallMs, cpuMs })` with values hoisted from the run (`wallMs` 0 and `cpuMs` null when the run threw first).
+  - In `finally`, before `held.release()`: `laneHold.release({ wallMs, cpuMs })` with values hoisted from the run: `cpuMs = (cpuUserMs ?? 0) + (cpuSystemMs ?? 0)` from the cost line, a number; `wallMs` 0 and `cpuMs` 0 when the run threw first.
 
 - [ ] **Step 1: Append the failing tests:**
 
@@ -504,7 +517,7 @@ test('AC5.1: in a limit repository on a holding machine the calls run holdSlot, 
 });
 test('AC5.3: a SIGTERM to the entry still writes exactly one lane run line and leaves no entry', POSIX, ...);
 // limit fixture, holding lane (empty: room at once); enterAsync with RUNNER_SLEEP_MS 5000; until the marker; SIGTERM;
-// closed; readLines(home) has exactly 1 'run' line; the entries dir is empty; no slot-*.lock.
+// closed; readLines(home) has exactly 1 'run' line, its cpuMs a number; the entries dir is empty; no slot-*.lock.
 test('AC6.1: recording in a limit repository: slot taken, a running entry while the child runs, one run line with "waitedMs":0', POSIX, ...);
 test('AC6.2: mode off in a limit repository: no entry and no lane line', ...);
 test('AC7.1 AC7.2: after a run in recording and in holding the table holds the declared row under ". · ct-test-run -- node <files>"', ...);
@@ -610,19 +623,23 @@ git commit -m "Skip the gate's checks, retry and adjudication slots under a lane
 ### Task 8: The gate takes the lane after the slot, writes its row and prints its notices
 
 **Role:** judgment
+**Review risk:** high
 
 **Files:**
-- Modify: `plugin/bin/verify.js` (`holdFor`; the checks' run at 1244–1269; the report lines before `report:` at 1923)
+- Modify: `plugin/bin/verify.js` (the checks' hold and run at 1241–1269; the report lines before `report:` at 1923)
+- Modify: `plugin/bin/lib/verify/run.js` (`runChecks`, lines 288–318: the `onSpan` option)
 - Test: `tests/bin-lib/verify/cli-slot-lane.test.js`
 - Test: `tests/bin-lib/test-runs/lane.test.js`
+- Test: `tests/bin-lib/verify/run.test.js`
 
 **Interfaces:**
 - Consumes: Task 1's `ownCallName`; Task 2's `takeLaneAfterSlot`, `rowWeight`, `writeGateRow`; Task 3's `firstHoldNotice`, `collisionNotice`; `repositoryOf`; Task 7's `laneRunMode`, `limitSet`, `slotHeld`, `runCwd`.
 - Produces in `main()`:
-  - `gateName = ownCallName({ cwd: process.cwd(), words: ['node', process.argv[1], ...process.argv.slice(2)] })`. The hook names a call from its shell's folder, so the name and the row use `process.cwd()`; the lane entry, the limit and the notices use `runCwd`.
-  - `holdFor`: when `slotHeld(hold) && limitSet && laneRunMode !== 'off'`, `takeLaneAfterSlot({ cwd: runCwd, name: gateName, weight: rowWeight({ cwd: process.cwd(), name: gateName, env: process.env }) ?? workerCap(coreCount(), slots), mode: laneRunMode, env: process.env })`, and the hold's `release` is wrapped to release the lane first (`wallMs` from the acquire; `cpuMs` = the checks' summed cost for the checks' hold, `null` for a retry's or adjudication's), then the slot. A signal ends the process through `holdSlot`'s own handlers; the next lane reader removes the entry with no line, as the spec states.
-  - `checksStartMs` and `checksEndMs` around `runChecks`.
-  - Before `lines.push('', 'report: …')`, only when `!nestedRun`: `writeGateRow({ cwd: process.cwd(), name: gateName, checks: ranChecks, wallMs: checksEndMs - checksStartMs, exitCode: effectivePass ? 0 : 1, takesLaneItself: limitSet, mode: laneRunMode, env: process.env })` when local checks ran; `firstHoldNotice({ repositoryKey, mode: laneRunMode, limitSet, env })`; and, when a local `tests` or declared-suite check exited non-zero, `collisionNotice({ repositoryKey, worktree, startMs: checksStartMs, endMs: checksEndMs, mode: laneRunMode, limitSet, env })` (`repositoryKey` and `worktree` from `repositoryOf(runCwd)`), each pushed as `lines.push('', text)`. The collision window is the whole `runChecks` span: a check's own start is not recorded (adding it would widen report.json's check shape), and the failing tests check ran inside it.
+  - `runChecks({ …, onSpan })` (run.js): an optional `onSpan({ name, startMs, endMs })`, called once per check that ran (not for a skipped one), with `now()` read just before its `runOne` and just after its `retry` settles; a throw from `onSpan` is ignored. Its absence changes nothing.
+  - `gateName = ownCallName({ cwd: process.cwd(), words: ['node', process.argv[1], ...process.argv.slice(2)] })` — the only lane value computed from `process.cwd()`. Every other lane read and write uses `runCwd` and `repo = repositoryOf(runCwd)` (Settled at planning).
+  - At the checks' hold only (not in `holdFor`, so a retry's and adjudication's holds are untouched): right after `checksHold = holdFor(…)`, when `slotHeld(checksHold) && limitSet && laneRunMode !== 'off'`, `checksLane = takeLaneAfterSlot({ cwd: runCwd, name: gateName, weight: rowWeight({ cwd: runCwd, name: gateName, env: process.env }) ?? workerCap(coreCount(), slots), mode: laneRunMode, env: process.env })` and `checksLaneStartMs = Date.now()`. In the existing `finally` that releases `checksHold`, first `checksLane.release({ wallMs: Date.now() - checksLaneStartMs, cpuMs: ranChecks.reduce((n, c) => n + (c.cost && !c.cost.unavailable ? c.cost.cpuUserMs + c.cost.cpuSystemMs : 0), 0) })`, then `checksHold.release()`. A signal ends the process through `holdSlot`'s own handlers; the next lane reader removes the entry with no line, as the spec states.
+  - `runChecks` is called with `onSpan: (s) => checkSpans.set(s.name, s)`; `checksStartMs`/`checksEndMs` (the first span's start, the last span's end) give the gate row's `wallMs`.
+  - Before `lines.push('', 'report: …')`, only when `!nestedRun`: `writeGateRow({ cwd: runCwd, name: gateName, checks: ranChecks, wallMs: checksEndMs - checksStartMs, exitCode: effectivePass ? 0 : 1, takesLaneItself: limitSet, mode: laneRunMode, env: process.env })` when local checks ran; `firstHoldNotice({ repositoryKey: repo.key, mode: laneRunMode, limitSet, env })`; and for the first local check that is `tests` or a declared suite with `exitCode !== 0` (`null`, a timeout, included), `collisionNotice({ repositoryKey: repo.key, worktree: repo.worktree, startMs: checkSpans.get(name).startMs, endMs: checkSpans.get(name).endMs, mode: laneRunMode, limitSet, env })`; each text pushed as `lines.push('', text)`.
   - A nested gate (HELD=1 inherited) writes no row and prints no notice: it runs exactly as a nested run does today, and no suite run writes into the developer's real weights table through it.
 
 - [ ] **Step 1: Append the failing tests** to `cli-slot-lane.test.js`:
@@ -636,7 +653,9 @@ test('AC8.1 AC8.2 AC8.3: a recording run writes one gate row with the checks\' w
 test('AC8.4: mode off writes no row', ...);
 test('AC9.2 AC9.4: with concurrency.suiteSlots: 1 the slot is in report.json and a kind self lane run line follows it', ...);
 // holding, a lane-held call present; report.slot present; readLines(home) has one 'run' line with commands [gateName],
-// weight workerCap(os cores, 1) (no row yet), asker null; its askedAt >= the waits/ 'acquired' line's at.
+// weight workerCap(os cores, 1) (no row yet), asker null; its askedAt >= the waits/ 'acquired' line's at;
+// its cpuMs is a number equal to the sum of report.json's checks' cost.cpuUserMs + cost.cpuSystemMs (an unmeasured check adds 0).
+// A failing local retry or a --baseline run in the same limit repository adds no second run line (one per gate call).
 // Second sub-case: policy.yml 'verify-suite-slots: 1' with --default-suite-slots 1 gives the same.
 test('AC10.1 AC10.2: the first no-limit run on a holding machine prints the notice; a run in a second worktree does not', ...);
 // git worktree add; the exact line asserted in the first run's stdout; absent from the second's.
@@ -645,12 +664,25 @@ test('AC11.1: a failing tests check overlapped by another worktree\'s declared r
 // writeDeclared NAME (source 'declared'); appendLine a run line for worktree 'flow-record-907', the same key,
 // askedAt now - 60000, wallMs 600000; --cmd tests=<exit 1>; stdout matches
 // /^verify: these tests failed while another suite of this repository was running \(flow-record-907, \d\d:\d\d to \d\d:\d\d\)\. This repository set no limit, so its suites run side by side on this machine\. If they share a database or a port, set concurrency\.suiteSlots: 1 in \.claude-tweaks\/verify-scope\.json\.$/m
+test('AC11.1: a timed-out tests check (exitCode null) overlapped by another worktree\'s declared run prints the collision notice', ...);
+// --cmd tests=<sleep 5 s> --cmd-timeout tests=300; same overlapping run line; the same stdout match.
+test('AC11.2 AC18.1: a run that overlapped only the types/lint stage, not the failing tests check, prints no notice', ...);
+// --cmd types=<script that appends, through the checkout's lane log.js, a run line for worktree 'flow-record-907' with
+// askedAt = its own start, waitedMs 0, wallMs 300, then sleeps 1500 ms> --cmd tests=<exit 1>: no notice in stdout.
+// Control (same test): the script writing wallMs 600000 instead prints the notice, so the line is read.
 test('AC11.2: no collision notice when the check passed, or in a limit repository', ...);
 test('AC13.1: a failing gate check leaves its non-zero exitCode on its cost line, a timed-out one null', ...);
 // readLines from plugin/bin/lib/test-cost/log.js over <repo>/.git; --cmd tests=<exit 3> gives 3;
 // --cmd tests=<sleep 5 s> --cmd-timeout tests=300 gives null.
 test('AC16.1: a nested gate (HELD=1) in a limit repository on a holding machine takes no slot, writes no waits line, no lane entry, no run line and no row', ...);
 test('a lane home whose weights folder is a file changes neither the gate\'s exit code nor its report lines', ...);
+```
+
+Append to `tests/bin-lib/verify/run.test.js`:
+
+```js
+test('runChecks onSpan reports each run check\'s own start and end, none for a skipped check, and ignores a throwing onSpan', ...);
+// fake now(); types and lint at once, then tests; a failing types skips tests: spans for types and lint only.
 ```
 
 Append to `lane.test.js`:
@@ -667,18 +699,18 @@ test('AC17.1: two verify.js runs in two worktrees started at once print the firs
 Run: `node --test tests/bin-lib/verify/cli-slot-lane.test.js`
 Expected: FAIL after Step 1 — no gate row, no lane run line, no notice.
 
-- [ ] **Step 3: Implement the lane-after-slot wrap in `holdFor`, the checks' window, the gate row and the two notices** as the Interfaces block states.
+- [ ] **Step 3: Implement `onSpan` in `runChecks`, the lane after the checks' slot, the gate row and the two notices** as the Interfaces block states.
 
 - [ ] **Step 4: Run both files to see them pass**
 
-Run: `node tools/run-tests.js tests/bin-lib/verify/cli-slot-lane.test.js tests/bin-lib/test-runs/lane.test.js`
+Run: `node tools/run-tests.js tests/bin-lib/verify/cli-slot-lane.test.js tests/bin-lib/test-runs/lane.test.js tests/bin-lib/verify/run.test.js`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/verify.js tests/bin-lib/verify/cli-slot-lane.test.js tests/bin-lib/test-runs/lane.test.js
-git commit -m "Take the lane after the gate's slot, write the gate row and print the two notices (refs #6860)"
+git add plugin/bin/verify.js plugin/bin/lib/verify/run.js tests/bin-lib/verify/cli-slot-lane.test.js tests/bin-lib/test-runs/lane.test.js tests/bin-lib/verify/run.test.js
+git commit -m "Take the lane after the gate's checks' slot, write the gate row and print the two notices (refs #6860)"
 ```
 
 ---
@@ -686,6 +718,7 @@ git commit -m "Take the lane after the gate's slot, write the gate row and print
 ### Task 9: The maintainer runner skips its slot under a lane-held call
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/run-tests.js` (header lines 83–105; the slot block at lines 1201–1226)
