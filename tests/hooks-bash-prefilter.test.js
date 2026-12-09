@@ -15,6 +15,7 @@ const {
   WRITE_SHAPES, GUARDED_PROGRAM_WORDS, gitTargets, fileWriteTargets, mkdirTargets, powershellOpaqueCommand, processKillByName,
 } = require('../plugin/bin/lib/hooks/git-command');
 const { teardownTargets } = require('../plugin/bin/lib/hooks/pre-tool-use');
+const { modeChangeRefusal } = require('../plugin/bin/lib/hooks/lane');
 const { typedReads } = require('../plugin/bin/lib/hooks/gh-read-gate');
 
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
@@ -66,6 +67,8 @@ const DIFFERENTIAL_CORPUS = [
   'gh issue view 5', 'gh issue list', 'gh pr view 5', 'gh pr checks 5', 'gh pr diff 5', 'gh pr list', 'gh run list',
   'gh run view 1', 'gh run watch 1', 'gh repo view', 'gh label list', 'gh release view v1', 'gh release list',
   'gh api repos/o/r/pulls', "gh api graphql -f query='{ viewer { login } }'",
+  // #6858: the lane's mode-change refusal, one sole-trigger witness per word of the `lane` family.
+  'ct-lane mode holding', 'node /x/plugin/bin/lane.js mode off',
   'GH pr view 5', '"g"h pr view 5', 'g\\h issue list', 'gh \\\nrun list', 'env -C sub gh label list', 'G=gh; $G pr view 5',
 ];
 const teardown = (command) => teardownTargets({ input: { tool_name: 'Bash', tool_input: { command } }, cwd: CWD });
@@ -74,6 +77,8 @@ const powershell = (command) => (powershellOpaqueCommand(command, CWD) ? [{ acti
 const PARSERS_BY_EVENT = {
   'pre-tool-use': [(c) => gitTargets(c, CWD), (c) => fileWriteTargets(c, CWD), (c) => mkdirTargets(c, CWD), teardown, powershell,
     (c) => processKillByName(c, CWD).map((w) => ({ action: w })),
+    // #6858: the lane's mode-change refusal.
+    (c) => (modeChangeRefusal(c, CWD) ? [{ action: 'lane-mode' }] : []),
     // #6727: the typed-read list; GH_REPO names the repository, so no origin is read.
     (c) => typedReads(c, { cwd: CWD, env: { GH_REPO: 'acme/widgets' } })],
   'post-tool-use': [(c) => gitTargets(c, CWD), teardown],

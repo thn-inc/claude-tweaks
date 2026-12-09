@@ -3666,6 +3666,7 @@ const WRITE_SHAPES = Object.freeze(['cp', 'mv', 'tee', 'sed', 'perl', 'install',
 //   powershell: powershellOpaqueCommand's lead (`powershell`, `pwsh`) — pre-tool-use
 //          only (#3061); post-tool-use's POST_TOOL_USE_WORDS stays scoped to the
 //          git family, since this gate has nothing to check after the fact.
+//   lane:  lane.js's modeChangeRefusal leads (`ct-lane`, `lane.js`) — pre-tool-use only (#6858)
 //   processKill: processKillByName's leads — pre-tool-use only, matched case-insensitively by the prefilter (#4548); post-tool-use stays git-scoped
 // tests/hooks-bash-prefilter.test.js's differential corpus runs the real parsers
 // and fails when a targeted command's word is missing here — for the commands it
@@ -3676,6 +3677,7 @@ const GUARDED_PROGRAM_WORDS = Object.freeze({
   write: WRITE_SHAPES,
   powershell: Object.freeze([...POWERSHELL_LEADS]),
   processKill: PROCESS_KILL_WORDS,
+  lane: Object.freeze(['ct-lane', 'lane.js']),
 });
 
 // Per-shape value-consuming flags. Wrong entries here shift which token is read

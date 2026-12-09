@@ -2659,6 +2659,14 @@ function runInner(ctx, indeterminateTargets, warnings, deps) {
 // function directly, bypassing every gate ahead of it in runInner (record #1268).
 function run(ctx, deps = {}) {
   ctxLib.requireEnv(ctx);
+  // #6858: the lane's mode is a person's choice, so an agent's `ct-lane mode <value>` is refused in every mode (lane.js's
+  // header lists the shapes caught). Required lazily inside the try: a load or run fault allows the call.
+  const command = ctx.input && ctx.input.tool_name === 'Bash' && ctx.input.tool_input && ctx.input.tool_input.command;
+  if (typeof command === 'string') {
+    let refusal = null;
+    try { refusal = require('./lane').modeChangeRefusal(command, ctx.cwd); } catch { /* a fault allows */ }
+    if (typeof refusal === 'string') return denyResult(refusal);
+  }
   const indeterminateTargets = [];
   const warnings = [];
   let out = runInner(ctx, indeterminateTargets, warnings, deps) || {};
