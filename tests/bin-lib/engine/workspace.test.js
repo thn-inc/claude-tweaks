@@ -1483,7 +1483,7 @@ test('AC3.2: a pushed commit past the base stays out of work.patch; only the cha
   fs.writeFileSync(path.join(e.workDir, 'b.txt'), 'after the push\n');
   const r = ws.keepEndedWork(e.args);
   assert.deepStrictEqual(r.kept, ['work.patch']);
-  const patch = fs.readFileSync(path.join(r.keptDir, 'work.patch'), 'utf8');
+  const patch = readText(path.join(r.keptDir, 'work.patch'));
   assert.ok(!patch.includes('pushed work'), patch);
   const fresh = path.join(e.w.root, 'fresh');
   e.w.sh(e.w.root, 'clone', e.workDir, fresh);
