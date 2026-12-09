@@ -47,7 +47,7 @@ const ASK_FACTS = {
   'reason-omitted': /the question omits ` \(\{reason\}\)` — never invent one/,
   'multispec-parent-dir': /reads the same four conditions against `\$MULTISPEC_PARENT_DIR`/,
   'multispec-placement': /asks at `flow\/multispec-review-console\.md`'s Shared teardown step 2, right after that step's recheck leaves the bundle PR open on a needs-human verdict and before steps 3-6/,
-  'multispec-outcome-carries': /That pr-first-merge outcome replaces step 2's leave-open outcome for the rest of Shared teardown \(steps 3-6\): a `merged` outcome gives step 3 its `merged:` release reason and `\$LINK` \(the merge commit sha\), and lifts step 6's "leave PR open" keep-worktree skip/,
+  'multispec-outcome-carries': /That pr-first-merge outcome replaces step 2's leave-open outcome for the rest of Shared teardown \(steps 3-6\): a `merged` outcome gives step 3 its `merged:` release reason and `\$LINK` \(the merge commit sha\), and lifts step 6's "leave PR open" rule that keeps the worktree/,
   'multispec-leave-open-description': /the `Leave PR open` description reading `"End the run pending-review; PR #\{pr\} stays open for a human merge"`/,
   'multispec-human-approved': /with `tag: human-approved` in place of `fast-lane`/,
   'multispec-leave-open': /`Leave PR open` continues teardown as today/,
