@@ -18,6 +18,7 @@ const { laneHome, machine, repositoryOf } = require('./lib/lane/paths');
 const { readState } = require('./lib/lane/state');
 const { listProcesses } = require('./lib/lane/queue');
 const { isPidAlive } = require('./lib/suite-slot');
+const { coreCount } = require('./lib/core-count');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
   ModeUnreadableError, readMode, writeMode, holdingPreview, envOffCause, platformOffCause,
@@ -116,7 +117,7 @@ const realDeps = {
   isAlive: isPidAlive,
   listProcesses,
   osImpl: os,
-  cores: () => (typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length),
+  cores: () => coreCount(),
   listSessions: (env = process.env) => listSessionsWith({
     runPs: psRunner(env),
     readCwd: (pid) => readCwdOf(pid, env),
