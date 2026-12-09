@@ -16,6 +16,8 @@ const NOT_HEAVY_DAYS = 7;
 const MEASURING_DAYS = 7;
 const IDLE_CORES = 0.5;
 const DAY_MS = 86400000;
+const TABLE_DIR_MODE = 0o700;
+const TABLE_FILE_MODE = 0o600;
 
 const isCount = (v) => Number.isFinite(v) && v >= 0;
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -95,14 +97,15 @@ function latestActivity(row) {
 // The one writer frame: lock, read, drop stale measuring rows, change, one
 // atomic rename. A change that returns null writes nothing, so the drop and the
 // unparseable-file replace never reach disk alone. Throws on a lock timeout or
-// a read error other than ENOENT.
-function updateTable(home, key, { now = Date.now(), waitMs, read = fs.readFileSync } = {}, change) {
+// a read error other than ENOENT. Command names keep argument words as typed, so a call can carry
+// a secret into the table: the directory is created 0700 and the file written 0600.
+function updateTable(home, key, { now = Date.now(), waitMs } = {}, change) {
   checkNow(now);
   return withLaneLock(home, () => {
     const file = tableFile(home, key);
     let table = emptyTable(key);
     try {
-      const parsed = parseTable(read(file, 'utf8'));
+      const parsed = parseTable(fs.readFileSync(file, 'utf8'));
       if (parsed.kind === 'refusal') return null;
       if (parsed.kind === 'table') table = parsed.table;
     } catch (e) {
@@ -118,14 +121,14 @@ function updateTable(home, key, { now = Date.now(), waitMs, read = fs.readFileSy
     }
     const result = change(table);
     if (result === null) return null;
-    fs.mkdirSync(weightsDir(home), { recursive: true });
-    writeFileAtomic(file, JSON.stringify(table));
+    fs.mkdirSync(weightsDir(home), { recursive: true, mode: TABLE_DIR_MODE });
+    writeFileAtomic(file, JSON.stringify(table), { mode: TABLE_FILE_MODE });
     return result;
   }, { waitMs });
 }
 
-function nominate(home, key, repository, names, { now = Date.now(), waitMs, read } = {}) {
-  return updateTable(home, key, { now, waitMs, read }, (table) => {
+function nominate(home, key, repository, names, { now = Date.now(), waitMs } = {}) {
+  return updateTable(home, key, { now, waitMs }, (table) => {
     const added = {};
     for (const name of names) {
       const held = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
@@ -171,11 +174,11 @@ function judge(row, now) {
   if (row.state !== before) row.judgedAt = new Date(now).toISOString();
 }
 
-function recordMeasurement(home, key, name, run, { now = Date.now(), waitMs, read } = {}) {
+function recordMeasurement(home, key, name, run, { now = Date.now(), waitMs } = {}) {
   checkNow(now);
   if (!isPlain(run) || !isCount(run.wallMs)) throw new TypeError('run.wallMs must be a finite non-negative number of milliseconds');
   const entry = { at: Number.isFinite(Date.parse(run.at)) ? run.at : new Date(now).toISOString(), wallMs: run.wallMs, cpuMs: isCount(run.cpuMs) ? run.cpuMs : null, withRoom: run.withRoom === true, startsDocker: run.startsDocker === true, workers: null, exitCode: null };
-  return updateTable(home, key, { now, waitMs, read }, (table) => {
+  return updateTable(home, key, { now, waitMs }, (table) => {
     const row = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
     if (!isPlain(row) || row.source === 'declared' || row.source === 'gate') return null;
     row.runs = [...row.runs.filter(isPlain), entry].slice(-RECENT);
@@ -187,13 +190,13 @@ function recordMeasurement(home, key, name, run, { now = Date.now(), waitMs, rea
 }
 
 // A declared test command or the gate: heavy from its first run, weight = workers.
-function writeDeclared(home, key, repository, name, { source, workers, wallMs, cpuMs, exitCode, takesLaneItself }, { now = Date.now(), waitMs, read } = {}) {
+function writeDeclared(home, key, repository, name, { source, workers, wallMs, cpuMs, exitCode, takesLaneItself }, { now = Date.now(), waitMs } = {}) {
   checkNow(now);
   if (source !== 'declared' && source !== 'gate') throw new TypeError("source must be 'declared' or 'gate'");
   if (!Number.isInteger(workers) || workers < 1) throw new TypeError('workers must be an integer of at least 1');
   if (!isCount(wallMs)) throw new TypeError('wallMs must be a finite non-negative number of milliseconds');
   const entry = { at: new Date(now).toISOString(), wallMs, cpuMs: isCount(cpuMs) ? cpuMs : null, withRoom: false, startsDocker: false, workers, exitCode: Number.isInteger(exitCode) ? exitCode : null };
-  return updateTable(home, key, { now, waitMs, read }, (table) => {
+  return updateTable(home, key, { now, waitMs }, (table) => {
     let row = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
     const isNew = !isPlain(row);
     if (isNew) row = { nominatedAt: null, judgedAt: null, startsDocker: false, runs: [] };

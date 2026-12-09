@@ -184,6 +184,12 @@ test('a writer throws on a table path it cannot read (EISDIR) and leaves it alon
   assert.throws(() => T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW }), { code: 'EISDIR' });
   assert.ok(fs.statSync(tableFile(h, KEY)).isDirectory());
 });
+test('nominate creates the weights directory 0700 and writes the table 0600 (names can carry secrets)', { skip: process.platform === 'win32' && 'POSIX modes only' }, () => {
+  const h = home();
+  T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
+  assert.equal(fs.statSync(path.dirname(tableFile(h, KEY))).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(tableFile(h, KEY)).mode & 0o777, 0o600);
+});
 
 test('a measuring row whose runs hold null or a primitive neither throws nor blocks the write, and is dropped when stale', () => {
   for (const runs of [[null], [42]]) {
@@ -419,12 +425,20 @@ test("AC16.1: a second writer attempted between the first writer's read and its 
   const h = home();
   T.nominate(h, KEY, 'dispatch', [BUILD], { now: NOW });
   let inner = null;
-  const read = (file, enc) => {
-    const text = fs.readFileSync(file, enc);
-    try { T.recordMeasurement(h, KEY, BUILD, run(2, 2, true), { now: NOW + 2, waitMs: 0 }); } catch (err) { inner = err; }
+  // The writers take no reader option, so the seam wraps fs.readFileSync for the first table read only.
+  const realRead = fs.readFileSync;
+  let fired = false;
+  fs.readFileSync = function seam(file, ...rest) {
+    const text = realRead.call(fs, file, ...rest);
+    if (!fired && file === tableFile(h, KEY)) {
+      fired = true;
+      try { T.recordMeasurement(h, KEY, BUILD, run(2, 2, true), { now: NOW + 2, waitMs: 0 }); } catch (err) { inner = err; }
+    }
     return text;
   };
-  const first = T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW + 1, read });
+  let first;
+  try { first = T.recordMeasurement(h, KEY, BUILD, run(1, 1, true), { now: NOW + 1 }); } finally { fs.readFileSync = realRead; }
+  assert.ok(fired, 'the seam saw the table read');
   assert.equal(inner && inner.code, 'LOCK_TIMEOUT');
   assert.equal(first.runs.length, 1);
   assert.equal(JSON.parse(disk(h)).rows[BUILD].runs.length, 1);
@@ -452,8 +466,11 @@ test('AC16.1: 10 child processes each recording once on the same row leave exact
   const stop = path.join(h, 'stop');
   const reader = child([tableFile(h, KEY), stop], READER);
   const goAt = String(Date.now() + 1500);
-  await Promise.all(Array.from({ length: 10 }, (_, i) => child([TABLE_JS, h, KEY, BUILD, String(NOW + i + 1), goAt], WRITER)));
-  fs.writeFileSync(stop, '');
+  try {
+    await Promise.all(Array.from({ length: 10 }, (_, i) => child([TABLE_JS, h, KEY, BUILD, String(NOW + i + 1), goAt], WRITER)));
+  } finally {
+    fs.writeFileSync(stop, ''); // a failed writer still stops the reader instead of leaving it to its kill timeout
+  }
   const seen = JSON.parse(await reader);
   const runs = JSON.parse(disk(h)).rows[BUILD].runs;
   assert.equal(runs.length, 10);

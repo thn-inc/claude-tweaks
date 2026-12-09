@@ -113,52 +113,42 @@ test('compound keywords: a loop header and its closer are no command, do runs it
   assert.deepEqual(names('for f in a b; do npm test; done'), ['. · npm test']);
   assert.deepEqual(names('while pnpm build; do sleep 1; done'), ['. · pnpm build', '. · sleep <n>']);
 });
-test('compound keywords: arithmetic for loop', () => {
-  assert.deepEqual(names('for((i=0;i<3;i++)); do npm test; done'), ['. · npm test']);
+// An arithmetic for header (`for((` or `for ((`, unquoted) makes the call one command named from its
+// whole text, as a bare substitution does: the walker's cut of such a header is no ground for names.
+const wholeName = (call) => '. · ' + call.split(/\s+/).filter(Boolean).map((w) => w.replace(/\d+/g, '<n>')).join(' ');
+test('compound keywords: an arithmetic for loop names the call whole, in both spellings', () => {
+  for (const call of ['for((i=0;i<3;i++)); do npm test; done', 'for ((i=0; i<3; i++)); do npm test; done']) assert.deepEqual(names(call), [wholeName(call)], call);
+  assert.deepEqual(names('for((i=0;i<3;i++)); do npm test; done'), ['. · for((i=<n>;i<<n>;i++)); do npm test; done']);
+});
+test('compound keywords: a brace-bodied arithmetic loop, and what follows it, are one whole-call command', () => {
+  assert.deepEqual(names('for((i=0;i<3;i++)) { npm test; }; ls'), ['. · for((i=<n>;i<<n>;i++)) { npm test; }; ls']);
+  assert.deepEqual(names('for((i=0;i<3;i++));\n{ npm test; }'), ['. · for((i=<n>;i<<n>;i++)); { npm test; }']);
+});
+test('compound keywords: an arithmetic header with an empty piece, or split at && || | or holding |=, is named whole', () => {
+  for (const call of ['for((;;)); do npm test; done', 'for((i=0;i<3&&j<2;i++)); do npm test; done', 'for((i=0;i<3||j<2;i++)); do npm test; done',
+    'for((i=0;i<(3|1);i++)); do npm test; done', 'for((i=0;i<3;i|=1)); do npm test; done']) assert.deepEqual(names(call), [wholeName(call)], call);
+});
+test('compound keywords: an arithmetic header nested in another compound, or with g++ and ! in its body, is named whole', () => {
+  for (const call of ['while x; do for((i=0;i<3;i++)); do b; done; done', 'for((;;)); { g++ main.c; ! false; }']) assert.deepEqual(names(call), [wholeName(call)], call);
+});
+test('compound keywords: a quoted for(( or one in a heredoc body is no arithmetic header', () => {
+  assert.deepEqual(names('echo "for((x" && ls'), ['. · echo for((x', '. · ls']);
+  assert.deepEqual(names("echo 'for ((x' && ls"), ['. · echo for ((x', '. · ls']);
+  assert.deepEqual(names('tool <<EOF\nfor((;;)); do x; done\nEOF'), ['. · tool']);
+});
+test('compound keywords: an arithmetic command, alone or after an opener, is no command', () => {
   assert.deepEqual(names('(( x++ )) && ls'), ['. · ls']);
-});
-test('compound keywords: a brace-bodied arithmetic loop names its body and what follows', () => {
-  assert.deepEqual(names('for((i=0;i<3;i++)) { npm test; }; ls'), ['. · npm test', '. · ls']);
-  assert.deepEqual(names('for((;;)); do npm test; done'), ['. · npm test']);
-});
-test('compound keywords: arithmetic header split at && || |', () => {
-  assert.deepEqual(names('for((i=0;i<3&&j<2;i++)); do npm test; done'), ['. · npm test']);
-  assert.deepEqual(names('for((i=0;i<3||j<2;i++)); do npm test; done'), ['. · npm test']);
-  assert.deepEqual(names('for((i=0;i<(3|1);i++)); do npm test; done'), ['. · npm test']);
-  assert.deepEqual(names('for((i=0;i<3;i|=1)); do npm test; done'), ['. · npm test']);
-});
-test('compound keywords: an arithmetic header with no opener found skips its two header pieces only', () => {
-  assert.deepEqual(names('for((i=0;i<3;i++)); npm test; ls'), ['. · npm test', '. · ls']);
-});
-test('compound keywords: an arithmetic loop whose brace body starts a segment (the walker strips the {)', () => {
-  assert.deepEqual(names('for((i=0;i<3;i++)); { npm test; }'), ['. · npm test']);
-  assert.deepEqual(names('for((i=0;i<3;i++));\n{ npm test; }'), ['. · npm test']);
-  assert.deepEqual(names('for((i=0;i<3;i++))\n{ npm test; }'), ['. · npm test']);
-});
-test('compound keywords: a header with an empty piece and a stripped brace names its body (only arithmetic-looking pieces are skipped)', () => {
-  assert.deepEqual(names('for((;;)); { npm test; }'), ['. · npm test']);
-  assert.deepEqual(names('for((;;)); { npm test; ls; }'), ['. · npm test', '. · ls']);
-  assert.deepEqual(names('for((;;)); { npm test; ls; pwd; }'), ['. · npm test', '. · ls', '. · pwd']);
-  assert.deepEqual(names('for((i=0;;i++)); { npm test; ls; }'), ['. · npm test', '. · ls']);
-  assert.deepEqual(names('for((;i<3;)); { a; b; }'), ['. · a', '. · b']);
-});
-test('compound keywords: after an empty-piece header and a stripped brace, a path or a two-letter-hyphen word is a body command', () => {
-  assert.deepEqual(names('for((;;)); { ./run.sh; }'), ['. · ./run.sh']);
-  assert.deepEqual(names('for((;;)); { docker-compose up; }'), ['. · docker-compose up']);
-});
-test('compound keywords: a compound command right after a header with a stripped brace stops the piece skip', () => {
-  assert.deepEqual(names('for((;;)); { while x; do y; done; }'), ['. · x', '. · y']);
-  assert.deepEqual(names('for((;;)); { for((i=0;i<3;i++)); do b; done; }'), ['. · b']);
-});
-test('compound keywords: a later compound command bounds the arithmetic header\'s body search', () => {
-  assert.deepEqual(names('for((i=0;i<3;i++)); { npm test; }; while x; do y; done'), ['. · npm test', '. · x', '. · y']);
-  assert.deepEqual(names('for((i=0;i<3;i++)); { npm test; }; for((;;)) { b; }'), ['. · npm test', '. · b']);
-});
-test('compound keywords: an arithmetic command after an opener is no command', () => {
   assert.deepEqual(names('while ((i<3)); do ls; done'), ['. · ls']);
   assert.deepEqual(names('if ((x>1)); then ls; fi'), ['. · ls']);
   assert.deepEqual(names('! ((x)) || ls'), ['. · ls']);
-  assert.deepEqual(names('for((;;)); do ((n++)); done'), []);
+});
+test('a heredoc body is never a command: only the command that owns it is named', () => {
+  assert.deepEqual(names('{ cat <<EOF\nnpm test\nEOF\n}'), ['. · cat']);
+  assert.deepEqual(names('for f in a b; do cat <<EOF\nnpm test\nEOF\ndone'), ['. · cat']);
+  assert.deepEqual(names('tool <<EOF\na b\nEOF'), ['. · tool']);
+});
+test('a heredoc body holding an unquoted substitution names the whole call, as the shell expands it', () => {
+  assert.deepEqual(names('cat <<EOF\n$(npm test)\nEOF'), ['. · cat <<EOF $(npm test) EOF']);
 });
 test('compound keywords: if and then are dropped, fi is no command', () => {
   assert.deepEqual(names('if true; then npm test; fi'), ['. · true', '. · npm test']);

@@ -2,7 +2,9 @@
 // Lane command names (#6855): one name per command of a Bash call, the stored key of the lane's
 // weights table. A change to these rules is a change to the table's contract (made by
 // expand-contract): every learned row stays under its old name. commandsOf runs in the hook before
-// every Bash call, so it starts no process and requires only fs, path and the shell walker.
+// every Bash call, so it starts no process and requires only fs, path and the shell walker. A call
+// holding a bare substitution or an arithmetic for header is one command named from its whole text;
+// a heredoc body is never a command.
 const fs = require('fs');
 const path = require('path');
 const { forEachShellSegment, dropRedirections, COMPOUND_KEYWORDS } = require('../hooks/git-command');
@@ -50,31 +52,21 @@ function hasBareSubstitution(quoting) {
   return false;
 }
 
-// An arithmetic command word: `((…))`, or the C-style loop header `for((…`. The walker splits a
-// header into segments of their own at `;`, `&&`, `||` and `|`, and drops its closing `))`, so every
-// segment after `for((` up to the body's opener (a bare `do` or `{`) is no command. The search for
-// that opener stops at a segment that starts another compound command (an opener after it is that
-// command's). The walker also strips a `{` that starts a segment (`for((…)); { npm test; }`, or a
-// newline before the `{`), so a brace body can show no opener: then the header is taken to be the
-// `for((` piece and at most the two after it (its `;`-split shape) whose first word looks arithmetic
-// (it holds one of = < > + - * / % ! & | ^, or is all digits; a piece of assignments alone counts),
-// stopping early at a plain command word or a compound start. A word holding none of = < > + * % ! & | ^
-// that starts with ./, ../, / or ~/ or holds two letters, -, two letters (`./run.sh`, `/usr/bin/env`,
-// `docker-compose`) never looks arithmetic. A header with an empty piece (`for((;;))`, whose empty
-// pieces the walker hands as no segment) thus names its body. Residual limits, invisible in the
-// segments: a header split at `&&`, `||` or `|` and followed by a stripped brace leaks its pieces
-// after the second, and a piece that is a bare name (`i` of `i|=1`) leaks; right after a header with
-// an empty piece and a stripped brace, a header piece subtracting multi-letter names
-// (`for((;max-cur;cur++))`) leaks, and a body command whose first word holds an operator character
-// (`g++`, `! cmd`) is skipped as a header piece.
-const ARITHMETIC_RE = /^(?:for)?\(\(/;
-const BODY_OPENERS = new Set(['do', '{']);
-const COMPOUND_STARTS = new Set(['if', 'while', 'until', ...HEADER_WORDS]);
-const HEADER_PIECES = 2;
-const ARITHMETIC_PIECE_RE = /[=<>+\-*/%!&|^]|^\d+$/;
-const OPERATOR_RE = /[=<>+*%!&|^]/;
-const COMMAND_SHAPE_RE = /^(?:\.{1,2}\/|\/|~\/)|[A-Za-z]{2}-[A-Za-z]{2}/;
-const looksArithmetic = (w) => ARITHMETIC_PIECE_RE.test(w) && (OPERATOR_RE.test(w) || !COMMAND_SHAPE_RE.test(w));
+// An arithmetic command word, `((…))`, alone or after an opener: it runs no program, so no command.
+const ARITHMETIC_RE = /^\(\(/;
+// A bare `for((` word, or a bare `for` before a bare `((` word: the C-style loop header. The
+// walker cuts such a header at `;`, `&&`, `||` and `|`, drops its `))` and strips a `{` body
+// opener, so its pieces cannot be told from commands; a call holding one is named whole, as a call
+// holding a bare substitution is (folder = cwd's, words = the call's text split on blanks, digit runs
+// replaced, no path replaced).
+function holdsArithmeticFor({ raw, spanKinds }) {
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i].startsWith('for((') && spanKinds[i].startsWith('bbbbb')) return true;
+    if (raw[i] === 'for' && spanKinds[i] === 'bbb' && i + 1 < raw.length && raw[i + 1].startsWith('((') && spanKinds[i + 1].startsWith('bb')) return true;
+  }
+  return false;
+}
+
 const isBare = (kinds) => [...kinds].every((k) => k === 'b');
 const isBareIn = (set, word, kinds) => set.has(word) && isBare(kinds);
 
@@ -99,13 +91,19 @@ function collapse(words, isPath) {
 const numbered = (w) => (w === FILES ? w : w.replace(DIGITS_RE, NUMBER));
 
 function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathImpl = path } = {}) {
+  // repositoryOf's worktreeRoot is a real path, so a cwd reached through a symlink would otherwise
+  // place every command <outside>; a cwd that cannot be resolved (gone, unreadable) is kept as given.
   let start = cwd;
   try { start = fs.realpathSync(cwd); } catch { /* keep cwd */ }
   const segments = [];
   let whole = false;
-  forEachShellSegment(callText, start, (t, effCwd, quoting, again) => {
+  // A heredoc body's segment (the fifth argument) is text the owning command reads, never a command.
+  forEachShellSegment(callText, start, (t, effCwd, quoting, again, body) => {
     if (whole) return;
-    if (hasBareSubstitution(quoting)) { whole = true; return; }
+    // An unquoted heredoc expands a substitution in its body when the call runs, so a body holding
+    // one names the whole call, as a substitution anywhere else does; any other body text is skipped.
+    if (body) { if (hasBareSubstitution(quoting)) whole = true; return; }
+    if (hasBareSubstitution(quoting) || holdsArithmeticFor(quoting)) { whole = true; return; }
     if (!again) segments.push({ t, effCwd, quoting });
   }, { pathImpl });
   if (whole) {
@@ -114,41 +112,18 @@ function commandsOf(callText, { cwd, worktreeRoot, exists = fs.existsSync, pathI
     return [{ name: displayName(folder, words), folder, words }];
   }
   const out = [];
-  for (const s of segments) {
-    s.kept = dropRedirections(s.t.map((_, i) => i), s.quoting);
-    s.lead = 0;
-    while (s.lead < s.kept.length && isLeadAssignment(s.quoting.raw[s.kept[s.lead]], s.quoting.spanKinds[s.kept[s.lead]])) s.lead += 1;
-    const first = s.lead < s.kept.length ? s.kept[s.lead] : -1;
-    const bareFirst = first !== -1 && isBare(s.quoting.spanKinds[first]);
-    s.opensBody = bareFirst && BODY_OPENERS.has(s.quoting.raw[first]);
-    s.startsCompound = bareFirst && (COMPOUND_STARTS.has(s.quoting.raw[first]) || s.quoting.raw[first].startsWith('for(('));
-    s.looksArithmetic = first === -1 || (bareFirst && looksArithmetic(s.quoting.raw[first]));
-  }
-  // nextBody[k]: the index of the first segment after k that opens a body, or -1 when none does before
-  // a segment that starts another compound command (one backward pass).
-  const nextBody = new Array(segments.length).fill(-1);
-  for (let k = segments.length - 2; k >= 0; k -= 1) {
-    const next = segments[k + 1];
-    nextBody[k] = next.opensBody ? k + 1 : (next.startsCompound ? -1 : nextBody[k + 1]);
-  }
-  let skipBefore = 0; // segments before this index are pieces of a `for((…))` header
-  let piecesLeft = 0; // header pieces still to skip when its body showed no opener
-  for (const [k, s] of segments.entries()) {
-    if (k < skipBefore) continue;
-    if (piecesLeft > 0 && !s.startsCompound && s.looksArithmetic) { piecesLeft -= 1; continue; }
-    piecesLeft = 0;
-    const { t, effCwd, quoting } = s;
-    let { kept, lead } = s;
+  for (const { t, effCwd, quoting } of segments) {
+    let kept = dropRedirections(t.map((_, i) => i), quoting);
+    let lead = 0;
+    while (lead < kept.length && isLeadAssignment(quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
+    // Compound-keyword stripping, beyond the spec's five naming steps (a build deviation recorded in
+    // docs/plans/2026-12-08-lane-command-names-and-weights-table-ledger.md): without it, loop and if
+    // keywords were named as commands (`do npm test`, `done`). Names are the weights table's stored
+    // keys, so changing any rule here changes that contract.
     while (lead < kept.length && isBareIn(OPENER_WORDS, quoting.raw[kept[lead]], quoting.spanKinds[kept[lead]])) lead += 1;
     kept = kept.slice(lead);
     if (kept.length === 0 || LEAD_DIRECTORY_WORDS.has(t[kept[0]])) continue;
-    if (isBare(quoting.spanKinds[kept[0]]) && ARITHMETIC_RE.test(quoting.raw[kept[0]])) {
-      if (quoting.raw[kept[0]].startsWith('for')) {
-        if (nextBody[k] !== -1) skipBefore = nextBody[k];
-        else piecesLeft = HEADER_PIECES;
-      }
-      continue;
-    }
+    if (isBare(quoting.spanKinds[kept[0]]) && ARITHMETIC_RE.test(quoting.raw[kept[0]])) continue;
     if (isBareIn(HEADER_WORDS, quoting.raw[kept[0]], quoting.spanKinds[kept[0]])) continue;
     if (kept.every((i) => isBareIn(CLOSER_WORDS, quoting.raw[i], quoting.spanKinds[i]))) continue;
     const isPathPiece = (w, first) => !first && !w.startsWith('-') && (w.includes('/') || w.includes('.'))
