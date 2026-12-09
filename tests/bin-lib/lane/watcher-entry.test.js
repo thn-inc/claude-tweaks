@@ -105,7 +105,7 @@ test('startWatcher keeps the call text off the spawn argv', () => {
   const { args } = record[0];
   assert.equal(args.length, 2);
   assert.equal(args[0], path.join(path.dirname(CLI), 'lane-watcher.js'));
-  assert.equal(args[1], record[0].args[1]);
+  assert.equal(path.dirname(args[1]), path.join(tmp, 'watcher-specs'));
   assert.ok(!JSON.stringify(record[0]).includes(MARKER));
   assert.ok(fs.readFileSync(args[1], 'utf8').includes(MARKER));
 });
