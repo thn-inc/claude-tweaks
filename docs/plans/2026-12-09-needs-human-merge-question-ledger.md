@@ -15,3 +15,17 @@
 | 11 | build | vacuous assert.doesNotMatch(m[0], /AskUserQuestion/) in the pointer test — Defer-reason: none; routed to the final review's fix wave (fixed in this build). | fixed | Fixed in this build: final-review fix wave 94bf9b8 (confirmed ADDRESSED by its scoped re-review). |
 | 12 | build | widen the AC3.1 plain-text scan from wrap-up/+flow/ to all plugin/skills (git grep shows only the ask file's own "as prose" negation, which the regex does not match) — routed to the final fix wave. | fixed | Fixed in this build: final-review fix wave 94bf9b8 (confirmed ADDRESSED by its scoped re-review). |
 | 13 | build | Follow-up idea (materiality verdict digest, Defer-reason: tangential): the ungranted-member and drain-overlap leave-open carve-outs in wrap-up/review-console.md resolve leave-open with no needs-human verdict, so needs-human-merge-ask.md's condition (c) never fires and a human merge decision may still be owed there — the final review's Declined-to-judge list; post to the digest at wrap-up. | observation | — |
+| 14 | review | Multi-spec condition (c) quantifier ambiguous (needs-human-merge-ask.md:35) — 3c reproduced | fixed | fixed in 039bb6effd (review fix wave) |
+| 15 | review | Plain-text guard matches only the literal "in plain text" (needs-human-merge-ask.md:36) — 3f reproduced + 3a | fixed | fixed in 039bb6effd (review fix wave) |
+| 16 | review | flow summary-template.md:117 names a printed line as the Resume-to-merge outcome source, the ask file names decisions.md — 3a | fixed | fixed in 039bb6effd (review fix wave) |
+| 17 | review | Exact AskUserQuestion count pin in the console Auto-resolution test (conformance test:143/145) — 3a, 3f | open | severity=low |
+| 18 | review | plugin/skills live scan claims an [IL-80] carve-out without saying why an absence sweep is safe (conformance test:107) — 3a | fixed | fixed in 039bb6effd (review fix wave) |
+| 19 | review | No fail-closed rule for a dismissed/denied/errored/free-text answer (needs-human-merge-ask.md:26) — 3c | fixed | fixed in 039bb6effd (review fix wave) |
+| 20 | review | No rule for a failed log-decision.js call on the answer paths (needs-human-merge-ask.md:27) — 3c | fixed | fixed in 039bb6effd (review fix wave) |
+| 21 | review | A --dry-run or verify-exit-3 wrap-up could still ask and merge (needs-human-merge-ask.md:9) — 3e | fixed | fixed in 039bb6effd (review fix wave) |
+| 22 | review | wrap-up SKILL.md Order paragraph does not name the ask (summary-template.md:8) — 3e | fixed | fixed in 039bb6effd (review fix wave) |
+| 23 | review | Citation pin is presence-only (flow summary-template.md:117) — 3f | fixed | fixed in 039bb6effd (review fix wave) |
+| 24 | review | Multispec citation not pinned to Shared teardown step 2 (multispec-review-console.md:190) — 3f | fixed | fixed in 039bb6effd (review fix wave) |
+| 25 | review | Leave-PR-open description counted only inside the ask file (conformance test:155) — 3f | fixed | fixed in 039bb6effd (review fix wave) |
+| 26 | review | New ask not registered in auto-mode-contract.md "What auto does NOT silence"; autonomy-ceiling zero-stall sentence uncarved (needs-human-merge-ask.md:18) — gap-sweep | fixed | fixed in 039bb6effd (review fix wave) |
+| 27 | review | skill-graph.md:400 restates the merge-row mechanism — 3a; tiebreak can't-tell (evidence-unverified) | open | severity=low; routed to the materiality digest at wrap-up (tiebreak can't-tell, evidence-unverified), posted with row 13 |
