@@ -191,7 +191,8 @@ function callTextForms(callText) {
 
 // Lowest pid among the session's direct children whose command holds the call text.
 function findShell({ sessionPid, callText, processes, claimed }) {
-  const forms = callTextForms(callText);
+  const forms = callTextForms(callText).filter((f) => f !== '');
+  if (!forms.length) return null;
   let best = null;
   for (const p of processes) {
     if (p.ppid !== sessionPid || claimed.has(p.pid)) continue;
@@ -229,8 +230,24 @@ function claimShell({ claimsDir, shellPid, watcherPid, processes, now, fsImpl = 
   if (!held || typeof held !== 'object') return false;
   const owner = processes.find((p) => p.pid === held.watcherPid);
   if (owner && owner.command.includes('lane-watcher.js')) return false;
-  try { fsImpl.unlinkSync(file); } catch (_e) { /* a sibling removed it first */ }
-  return create();
+  // Take the stale claim by renaming it to a name only this call uses: of several watchers that read
+  // the same stale claim, one rename wins, and a later one finds no file (or a fresh claim). The
+  // renamed file is re-read; if it no longer holds the stale watcher it is another watcher's fresh
+  // claim, so it is linked back (link fails if the path was retaken) and the shell counts as taken.
+  const taken = file + '.stale-' + watcherPid + '-' + Math.random().toString(36).slice(2);
+  try {
+    fsImpl.renameSync(file, taken);
+  } catch (_e) {
+    return false;
+  }
+  let now2 = null;
+  try { now2 = JSON.parse(fsImpl.readFileSync(taken, 'utf8')); } catch (_e) { /* treated as not stale */ }
+  const stillStale = now2 && now2.watcherPid === held.watcherPid;
+  if (!stillStale) {
+    try { fsImpl.linkSync(taken, file); } catch (_e) { /* path retaken: that claim stands */ }
+  }
+  try { fsImpl.unlinkSync(taken); } catch (_e) { /* already gone */ }
+  return stillStale ? create() : false;
 }
 
 // Find the call's shell and claim it; a refused shell is set aside and the next one tried.

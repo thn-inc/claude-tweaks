@@ -243,6 +243,31 @@ test('RF5: an unparseable claim file is skipped and left in place', () => {
   assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW }), 202);
 });
 
+test('findShell: an empty call text matches nothing', () => {
+  const ps = [proc(201, 100, 'zsh -c eval x')];
+  assert.strictEqual(findShell({ sessionPid: 100, callText: '', processes: ps, claimed: new Set() }), null);
+});
+
+test('claimShell: two watchers racing on one stale claim leave exactly one owner', () => {
+  const { claimsDir, processes } = world();
+  const file = claimPath(claimsDir, 201);
+  seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
+  let nested = false;
+  const racing = { ...fs, readFileSync: (p, enc) => {
+    const text = fs.readFileSync(p, enc);
+    if (p === file && !nested) {
+      nested = true; // watcher 301 has read the stale claim; 302 now runs its whole claim before 301 acts
+      results.b = claimShell({ claimsDir, shellPid: 201, watcherPid: 302, processes, now: NOW, fsImpl: racing });
+    }
+    return text;
+  } };
+  const results = {};
+  results.a = claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW, fsImpl: racing });
+  assert.deepStrictEqual([results.a, results.b], [false, true]);
+  assert.deepStrictEqual(fs.readdirSync(claimsDir), ['shell-201.claim']);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).watcherPid, 302);
+});
+
 test('claimShell: losing the retry race after deleting a stale claim returns false', () => {
   const { claimsDir, processes } = world();
   seed(claimsDir, 201, { v: 1, watcherPid: 999, shellPid: 201, claimedAt: 'x' });
