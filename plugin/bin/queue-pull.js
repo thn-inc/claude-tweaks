@@ -227,6 +227,7 @@ function realDeps() {
     ghAvailable: () => require('./lib/repo-resolve').ghAvailable(),
     queuePull: lib.queuePull,
     rankFromFiles: lib.rankFromFiles,
+    emptyPickFile: lib.emptyPickFile,
     rankAfterLaneWait: lib.rankAfterLaneWait,
     formatPickLine: lib.formatPickLine,
     // The lane modules load only when --wait-lane calls these.
@@ -283,9 +284,12 @@ function run(argv, deps = {}) {
       // --wait-lane (#6861): hold while the machine lane holds this repository's claims, then rank.
       const result = dep('rankAfterLaneWait')(
         { sessionId, priority: args.priority || undefined, waitSeconds: args.waitSeconds, cwd: dep('cwd') || process.cwd() },
+        // laneDeps hands the lane modules the env they read through deps: CT_LANE_HOME, CT_LANE_TMP,
+        // and CI, whose non-empty value turns hold off.
         {
-          repositoryOf: dep('repositoryOf'), readState: dep('readState'), appendClaimHeld: dep('appendClaimHeld'),
-          rankFromFiles: dep('rankFromFiles'), now: dep('now'), sleep: dep('sleep'), laneDeps: { env },
+          emptyPickFile: dep('emptyPickFile'), repositoryOf: dep('repositoryOf'), readState: dep('readState'),
+          appendClaimHeld: dep('appendClaimHeld'), rankFromFiles: dep('rankFromFiles'), now: dep('now'), sleep: dep('sleep'),
+          laneDeps: { env },
         },
       );
       const line = dep('formatPickLine')(result);

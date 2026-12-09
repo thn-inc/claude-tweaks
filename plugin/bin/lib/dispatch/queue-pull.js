@@ -1605,9 +1605,17 @@ function rankFromFiles({ sessionId, priority } = {}) {
   return pick;
 }
 
+// Empties the session's pick file, as rankFromFiles's first write does. --wait-lane calls it before
+// the wait, so a call killed or moved to the background mid-wait leaves an empty file (a --rank
+// stop), never the previous ranking's pick read as fresh.
+function emptyPickFile({ sessionId } = {}) {
+  fs.writeFileSync(sessionPaths(sessionId)['dispatch-next-pick.json'], '');
+}
+
 // #6861: hold the claim while the machine lane is congested (bounded), then rank. Every lane call arrives through deps.
 function rankAfterLaneWait({ sessionId, priority, waitSeconds, cwd }, deps) {
-  const { repositoryOf, readState, appendClaimHeld, rankFromFiles: rank, now, sleep, laneDeps } = deps;
+  const { emptyPickFile: emptyPick, repositoryOf, readState, appendClaimHeld, rankFromFiles: rank, now, sleep, laneDeps } = deps;
+  emptyPick({ sessionId });
   let repo = null;
   try {
     repo = repositoryOf(cwd);
@@ -1626,14 +1634,18 @@ function rankAfterLaneWait({ sessionId, priority, waitSeconds, cwd }, deps) {
     let holding = false;
     try {
       const state = readState({ repositoryKey: repo.key, repository: repo.repository, now: at, deps: laneDeps });
+      // Only a literal hold: true waits. An unreadable, unavailable or non-true answer reads as not
+      // holding, on the first read and every later one: a lane failure never becomes a wait or exit 4.
       holding = !!state && !state.unavailable && state.hold === true;
     } catch (_) {
       holding = false;
     }
+    // Measured after the read, so a slow read counts against the bound and the wait can end one read
+    // past it: waitedMs may exceed boundMs, which is why the timed-out line prints the bound.
     const elapsed = now() - start;
     if (!holding) {
       if (!waiting) return { pick: rank({ sessionId, priority }), held: null };
-      waitedMs = Math.max(0, elapsed);
+      waitedMs = Math.max(0, elapsed); // a clock stepped back below the start never yields a negative wait
       cleared = true;
       break;
     }
@@ -1670,6 +1682,6 @@ function formatPickLine({ pick, held }) {
 }
 
 module.exports = {
-  PASSES, PASS_FIELD_VALUES, SESSION_FILES, END_WRITTEN_FILES, sessionPaths, QueuePullStopped, runPasses, resolveOmit, defaultDeps, makeContext, queuePull, rankNext, rankFromFiles, rankAfterLaneWait, formatPickLine,
+  PASSES, PASS_FIELD_VALUES, SESSION_FILES, END_WRITTEN_FILES, sessionPaths, QueuePullStopped, runPasses, resolveOmit, defaultDeps, makeContext, queuePull, rankNext, rankFromFiles, emptyPickFile, rankAfterLaneWait, formatPickLine,
   STAYING_EXCLUSION_REASONS, RANK_SKIP_REASONS, closedDependencyNumbers,
 };

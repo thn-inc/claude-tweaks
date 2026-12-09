@@ -27,7 +27,9 @@ function harness({ readState, rankFromFiles, repositoryOf, appendClaimHeld, wait
   const order = [];
   const appends = [];
   const ranks = [];
+  const empties = [];
   const deps = {
+    emptyPickFile: (arg) => { empties.push(arg); order.push('empty'); },
     repositoryOf: repositoryOf || (() => ({ key: '/r/.git', repository: 'r', worktree: 'r', worktreeRoot: '/r' })),
     readState: (arg) => { calls.push({ ...arg }); return readState(arg, clock); },
     appendClaimHeld: (arg) => {
@@ -43,7 +45,7 @@ function harness({ readState, rankFromFiles, repositoryOf, appendClaimHeld, wait
     laneDeps: LANE_DEPS,
   };
   const run = () => rankAfterLaneWait({ sessionId: 's', priority: 'p', waitSeconds, cwd: '/r' }, deps);
-  return { clock, sleeps, calls, order, appends, ranks, deps, run };
+  return { clock, sleeps, calls, order, appends, ranks, empties, deps, run };
 }
 
 const holdUntil = (ms) => (_a, clock) => ({ hold: clock.t < ms });
@@ -56,6 +58,7 @@ test('AC2.1 AC6.1: hold false on the first read — no sleep, no claim-held call
     unavailable: () => ({ unavailable: 'x' }),
     'non-true hold': () => ({ hold: 'yes' }),
     empty: () => ({}),
+    'hold false while congested': () => ({ hold: false, congested: true, mode: 'holding', repositoryHeavy: true }),
   };
   for (const [name, readState] of Object.entries(answers)) {
     const h = harness({ readState });
@@ -115,7 +118,7 @@ test('AC4.1 AC4.2: hold forever with --wait-lane 180 — sleeps sum to exactly 1
   assert.equal(h.appends.length, 1);
   assert.equal(h.appends[0].waitedMs, 180000);
   assert.equal(h.appends[0].cleared, false);
-  assert.deepEqual(h.order, ['append', 'rank']);
+  assert.deepEqual(h.order, ['empty', 'append', 'rank']);
 });
 
 test('AC4.3: --wait-lane 90 prints 90 s', () => {
@@ -197,14 +200,14 @@ test('repositoryOf throws — counts as null: readState never called, ranked onc
   assert.equal(h.appends.length, 0);
 });
 
-test('Review Focus 3: a pick whose first record has no number prints pick: ?', () => {
+test('a pick whose first record has no number prints pick: ?', () => {
   assert.equal(
     formatPickLine({ pick: [{}], held: { waitedMs: 5000, cleared: true, boundMs: 180000 } }),
     'pick: ?   (waited 5 s for the machine lane to clear)',
   );
 });
 
-test('Review Focus 5: a clock that steps back once still ends at the bound', () => {
+test('a clock that steps back once still ends at the bound', () => {
   let n = 0;
   const h = harness({ readState: () => ({ hold: true }), waitSeconds: 10 });
   h.deps.now = () => {
@@ -218,7 +221,7 @@ test('Review Focus 5: a clock that steps back once still ends at the bound', () 
   assert.ok(out.held.waitedMs >= 10000);
 });
 
-test('Review Focus 5: a clock that steps back below the start on a cleared wait never reports negative waitedMs', () => {
+test('a clock that steps back below the start on a cleared wait never reports negative waitedMs', () => {
   const h = harness({ readState: (_a, clock) => ({ hold: clock.t < 2000 }) });
   let n = 0;
   h.deps.now = () => {
@@ -229,6 +232,21 @@ test('Review Focus 5: a clock that steps back below the start on a cleared wait 
   const out = h.run();
   assert.equal(out.held.cleared, true);
   assert.ok(out.held.waitedMs >= 0, String(out.held.waitedMs));
+});
+
+test('the pick file is emptied once, before the lane is first read, and with no repository too', () => {
+  const h = harness({
+    readState: (_a, clock) => {
+      assert.deepEqual(h.empties, [{ sessionId: 's' }], 'the pick file must be emptied before the first read');
+      return { hold: clock.t < 3000 };
+    },
+  });
+  h.run();
+  assert.deepEqual(h.empties, [{ sessionId: 's' }]);
+  assert.equal(h.order[0], 'empty');
+  const none = harness({ repositoryOf: () => null, readState: () => assert.fail('readState must not be called') });
+  none.run();
+  assert.deepEqual(none.order, ['empty', 'rank']);
 });
 
 // ---- the CLI (Task 2) ----
@@ -333,6 +351,21 @@ test('AC3.4: the CLI prints exactly one pick: line after a 96-second wait', () =
   assert.equal(r.stdout, 'pick: #6801   (waited 96 s for the machine lane to clear)\n');
   assert.equal(r.stderr, '');
   assert.equal(lane.appends.length, 1);
+}));
+
+test('the CLI empties a stale pick file before the wait, so an interrupted wait never leaves an old pick', () => withSession((paths, sessionId) => {
+  fs.writeFileSync(paths['dispatch-groups.json'], JSON.stringify([PICK]));
+  fs.writeFileSync(paths['dispatch-next-pick.json'], JSON.stringify([OTHER]) + '\n');
+  const seen = [];
+  const lane = fakeLane((_a, clock) => {
+    seen.push(fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8'));
+    return { hold: clock.t < 2000 };
+  });
+  const r = cliRun(['--rank', '--wait-lane', '180'], { env: { CLAUDE_CODE_SESSION_ID: sessionId }, ...lane.deps });
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(seen.length >= 2);
+  assert.ok(seen.every((s) => s === ''), JSON.stringify(seen));
+  assert.equal(fs.readFileSync(paths['dispatch-next-pick.json'], 'utf8'), JSON.stringify(PICK) + '\n');
 }));
 
 test('AC5.3: a missing dispatch-groups.json after a wait exits 4 and the claim-held line was written', () => withSession((paths, sessionId) => {
