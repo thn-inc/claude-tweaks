@@ -10,7 +10,8 @@ const crypto = require('node:crypto');
 const nodeFs = require('node:fs');
 const path = require('node:path');
 const { ensureOwnDir } = require('../suite-slot');
-const { ensureEntriesDir, machine, TMP_VAR } = require('./paths');
+const { ensureEntriesDir, entriesDir, machine, TMP_VAR } = require('./paths');
+const { readEntries } = require('./entries');
 
 const FIRST_POLL_MS = 50;
 const FIRST_POLL_FOR_MS = 5000;
@@ -474,6 +475,84 @@ function idleCores(prevCpus, cpus) {
   return all > 0 ? (idle * cpus.length) / all : null;
 }
 
+// --- The outside-load line (spec Technical Approach, "Outside load") ---
+
+// Each running, live entry's call figure, keyed by entry id; an entry with no integer shellPid in the
+// listing, or an unreadable figure, is left out.
+function laneFigures({ rows, processes, totals }) {
+  const out = new Map();
+  for (const { entry, alive } of rows) {
+    if (!entry || entry.state !== 'running' || !alive || !Number.isInteger(entry.shellPid)) continue;
+    if (!processes.some((p) => p.pid === entry.shellPid)) continue;
+    const figure = callFigure({ shellPid: entry.shellPid, processes, totals });
+    if (figure !== null) out.set(entry.id, figure);
+  }
+  return out;
+}
+
+const minuteName = (minuteMs) => new Date(minuteMs).toISOString().slice(0, 16).replace(':', '-');
+const MARKER_NAME = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})\.marker$/;
+
+/**
+ * One watcher's share of the once-a-minute outside-load line. A sample in minute m that finds a base
+ * kept in minute m - 1 competes for that minute's marker (an exclusive create); the winner writes the
+ * line. A base is only kept from a sample within MINUTE_START_SLACK_MS of its minute's start, so a
+ * watcher that came late in a minute does not compete for it.
+ */
+function createOutsideLoad({ home, tmp, hostname, cores, appendLine, fsImpl = nodeFs }) {
+  const dir = path.join(tmp, 'outside-load');
+  let base = null;
+  const minuteOf = (now) => Math.floor(now / OUTSIDE_LOAD_EVERY_MS);
+  const canKeep = (now) => now - minuteOf(now) * OUTSIDE_LOAD_EVERY_MS <= MINUTE_START_SLACK_MS;
+
+  function needsSample(now) {
+    const m = minuteOf(now);
+    if (base && base.minute === m) return false;
+    return Boolean(base && base.minute === m - 1) || canKeep(now);
+  }
+
+  function compete({ now, cpus, figures, laneWeight }) {
+    const idle = idleCores(base.cpus, cpus);
+    const elapsed = now - base.now;
+    if (idle === null || !(elapsed > 0)) return;
+    ensureOwnDir(dir, TMP_VAR);
+    const startMs = base.minute * OUTSIDE_LOAD_EVERY_MS;
+    try {
+      fsImpl.writeFileSync(path.join(dir, minuteName(startMs) + '.marker'), '', { flag: 'wx' });
+    } catch (e) {
+      if (e && e.code === 'EEXIST') return;
+      throw e;
+    }
+    let rise = 0;
+    for (const [id, figure] of figures) rise += figure - (base.figures.get(id) ?? 0);
+    const busy = cores - idle;
+    const coresBusyOutside = Math.round(Math.max(0, busy - rise / elapsed) * 100) / 100;
+    appendLine(home, {
+      event: 'outside-load', at: new Date(startMs).toISOString(), machine: machine({ hostname, cores }).name,
+      coresBusyOutside, laneWeight,
+    }, { now: () => now });
+    for (const name of fsImpl.readdirSync(dir)) {
+      const m = MARKER_NAME.exec(name);
+      if (!m || Date.parse(m[1] + 'T' + m[2] + ':' + m[3] + ':00.000Z') >= now - MARKER_KEEP_MS) continue;
+      try { fsImpl.unlinkSync(path.join(dir, name)); } catch (_e) { /* gone */ }
+    }
+  }
+
+  function observe({ now, cpus, figures, laneWeight }) {
+    const m = minuteOf(now);
+    if (base && base.minute === m) return;
+    const prior = base && base.minute === m - 1 ? base : null;
+    base = prior;
+    try {
+      if (prior) compete({ now, cpus, figures, laneWeight });
+    } finally {
+      base = canKeep(now) ? { minute: m, now, cpus, figures } : null;
+    }
+  }
+
+  return { observe, needsSample };
+}
+
 // --- The watch loop (spec Technical Approach, "Ownership", "Give-back and the late start", "The closing line") ---
 
 const isWatched = (c) => c.state === 'heavy' || c.state === 'measuring';
@@ -518,6 +597,30 @@ async function watch({ spec, deps }) {
     entryPath = null;
   };
 
+  const outside = createOutsideLoad({
+    home: deps.home, tmp: deps.tmp, hostname: deps.hostname, cores: deps.cores, appendLine: deps.appendLine, fsImpl: deps.fsImpl,
+  });
+  // Only a watcher that holds a running entry competes; an unreadable sample or a failed write skips
+  // this observation and never the call's own measurement.
+  const observeOutside = (processes, at, readCpus) => {
+    if (!entryPath || !outside.needsSample(at)) return;
+    try {
+      const rows = readEntries(entriesDir(deps.tmp), { isPidAlive: deps.isAlive })
+        .filter((r) => r.entry.state === 'running' && r.alive);
+      const pids = new Set();
+      for (const { entry } of rows) {
+        if (Number.isInteger(entry.shellPid) && processes.some((p) => p.pid === entry.shellPid)) {
+          totalsPids(entry.shellPid, processes).forEach((p) => pids.add(p));
+        }
+      }
+      const totals = deps.readCpuTotals([...pids]);
+      outside.observe({
+        now: at, cpus: readCpus(), figures: laneFigures({ rows, processes, totals }),
+        laneWeight: rows.reduce((s, r) => s + (Number(r.entry.weight) || 0), 0),
+      });
+    } catch (_e) { /* skipped */ }
+  };
+
   let shellPid = null;
   try {
     // Search: every FIRST_POLL_MS at first, then every POLL_MS; give the weight back at GIVE_BACK_MS.
@@ -536,6 +639,7 @@ async function watch({ spec, deps }) {
         now: at, fsImpl: deps.fsImpl, listProcesses: deps.listProcesses,
       });
       if (shellPid !== null) { firstSeen = at; break; }
+      observeOutside(processes, at, deps.cpus);
       if (entryPath && at - start >= GIVE_BACK_MS) {
         giveBack();
         gaveBack = true;
@@ -588,6 +692,7 @@ async function watch({ spec, deps }) {
       intervals.push(idleCores(prevCpus, cpus));
       prevCpus = cpus;
       if (!processes.some((p) => p.pid === shellPid)) { goneAt = at; break; }
+      observeOutside(processes, at, () => cpus);
       sample();
     }
 
@@ -631,5 +736,5 @@ module.exports = {
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS, TAKEOVER_LOCK_STALE_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
-  totalsPids, callFigure, commandCpu, idleCores, watch,
+  totalsPids, callFigure, commandCpu, idleCores, laneFigures, createOutsideLoad, watch,
 };

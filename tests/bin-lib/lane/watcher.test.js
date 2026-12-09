@@ -1318,3 +1318,141 @@ test('a recordMeasurement throw skips only that command', async () => {
   assert.deepStrictEqual(w.measurements.map((m) => m[2]), ['make all', 'pnpm vitest run']);
   assert.strictEqual(w.lines().length, 1);
 });
+
+// ---- Task 5: the outside-load line ----
+const { laneFigures, createOutsideLoad } = require('../../../plugin/bin/lib/lane/watcher');
+
+const MIN_MS = 60000;
+const olWorld = () => ({ home: scratchDir('ct-ol-home-'), tmp: scratchDir('ct-ol-tmp-') });
+const olWatcher = ({ home, tmp }, cores = 8) => createOutsideLoad({ home, tmp, hostname: 'mac.local', cores, appendLine, fsImpl: fs });
+const zeroCpus = (cores) => Array.from({ length: cores }, () => core(0, 0));
+// 1000 ticks per core since zeroCpus, idleCores of them idle
+const laterCpus = (cores, idle) => Array.from({ length: cores }, () => core(1000 - (idle / cores) * 1000, (idle / cores) * 1000));
+const olLines = (home) => readLines(home, { from: '2026-12-08', to: '2026-12-10' }).filter((l) => l.event === 'outside-load');
+
+test('AC10.1: three watchers over one minute write one outside-load line', () => {
+  const world = olWorld();
+  const watchers = [olWatcher(world), olWatcher(world), olWatcher(world)];
+  for (const w of watchers) w.observe({ now: T0 + 500, cpus: zeroCpus(8), figures: new Map(), laneWeight: 1 });
+  for (const w of watchers) w.observe({ now: T0 + MIN_MS + 700, cpus: laterCpus(8, 8), figures: new Map(), laneWeight: 1 });
+  const lines = olLines(world.home);
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].at, iso(T0));
+  assert.strictEqual(lines[0].machine, require('../../../plugin/bin/lib/lane/paths').machine({ hostname: 'mac.local', cores: 8 }).name);
+  assert.deepStrictEqual(fs.readdirSync(path.join(world.tmp, 'outside-load')), ['2026-12-09T10-00.marker']);
+});
+
+test('AC10.2: coresBusyOutside is busy cores minus lane cores, floored at 0', () => {
+  const run = (figuresAt, figuresNext, laneWeight = 1) => {
+    const world = olWorld();
+    const w = olWatcher(world);
+    w.observe({ now: T0, cpus: zeroCpus(8), figures: figuresAt, laneWeight: 0 });
+    w.observe({ now: T0 + MIN_MS, cpus: laterCpus(8, 2), figures: figuresNext, laneWeight });
+    return olLines(world.home);
+  };
+  const a = run(new Map([['e1', 1000]]), new Map([['e1', 121000]]));
+  assert.strictEqual(a[0].coresBusyOutside, 4);
+  assert.strictEqual(a[0].laneWeight, 1);
+  const b = run(new Map([['e1', 0]]), new Map([['e1', 600000]]), 3);
+  assert.strictEqual(b[0].coresBusyOutside, 0);
+  assert.strictEqual(b[0].laneWeight, 3);
+  const c = run(new Map(), new Map([['e2', 120000]]));
+  assert.strictEqual(c[0].coresBusyOutside, 4, 'an entry present only at the second sample adds its whole figure');
+  const d = run(new Map(), new Map([['e2', 30000]]));
+  assert.strictEqual(d[0].coresBusyOutside, 5.5);
+});
+
+test('AC10.3: a watcher whose first sample came after the 2 s slack does not compete', () => {
+  const world = olWorld();
+  const w = olWatcher(world);
+  assert.strictEqual(w.needsSample(T0 + MINUTE_START_SLACK_MS + 500), false);
+  w.observe({ now: T0 + MINUTE_START_SLACK_MS + 500, cpus: zeroCpus(8), figures: new Map(), laneWeight: 1 });
+  assert.strictEqual(w.needsSample(T0 + MIN_MS + MINUTE_START_SLACK_MS + 1), false, 'no base: nothing to compete with and too late to start one');
+  w.observe({ now: T0 + MIN_MS + 700, cpus: laterCpus(8, 8), figures: new Map(), laneWeight: 1 });
+  assert.deepStrictEqual(olLines(world.home), []);
+  assert.strictEqual(fs.existsSync(path.join(world.tmp, 'outside-load')), false);
+});
+
+test('needsSample: a base wanted at the minute start, a competing sample in the next minute, nothing between', () => {
+  const w = olWatcher(olWorld());
+  assert.strictEqual(w.needsSample(T0 + 100), true);
+  w.observe({ now: T0 + 100, cpus: zeroCpus(8), figures: new Map(), laneWeight: 1 });
+  assert.strictEqual(w.needsSample(T0 + 1000), false);
+  assert.strictEqual(w.needsSample(T0 + 30000), false);
+  assert.strictEqual(w.needsSample(T0 + MIN_MS + 5000), true, 'a base for the previous minute competes whenever it is seen');
+});
+
+test('a sample with no time or no previous reading writes nothing and leaves the marker for another watcher', () => {
+  const world = olWorld();
+  const w = olWatcher(world);
+  w.observe({ now: T0, cpus: zeroCpus(8), figures: new Map(), laneWeight: 1 });
+  w.observe({ now: T0 + MIN_MS, cpus: zeroCpus(8), figures: new Map(), laneWeight: 1 });
+  assert.deepStrictEqual(olLines(world.home), []);
+  assert.strictEqual(fs.existsSync(path.join(world.tmp, 'outside-load', '2026-12-09T10-00.marker')), false);
+});
+
+test('AC10.4: laneFigures reads every running entry\'s call figure', () => {
+  const row = (id, over) => ({ path: '/x/' + id, alive: true, entry: { id, state: 'running', shellPid: 10, weight: 1, ...over } });
+  const rows = [
+    row('a', {}),
+    { ...row('dead', { shellPid: 20 }), alive: false },
+    row('waiting', { state: 'waiting', shellPid: 30 }),
+    row('noshell', { shellPid: null }),
+    row('gone', { shellPid: 40 }),
+  ];
+  const processes = [P(10, 1, 'sh'), P(11, 10, 'make'), P(20, 1, 'sh'), P(30, 1, 'sh')];
+  const totals = T({ 10: [0, 500], 11: [200, 300], 20: [0, 9], 30: [0, 9] });
+  const figures = laneFigures({ rows, processes, totals });
+  assert.deepStrictEqual([...figures], [['a', 1000]]);
+});
+
+test('markers older than 10 minutes are deleted by the winner', () => {
+  const world = olWorld();
+  const dir = path.join(world.tmp, 'outside-load');
+  fs.mkdirSync(dir, { recursive: true });
+  const name = (ms) => iso(ms).slice(0, 16).replace(':', '-') + '.marker';
+  for (const ms of [T0 - 12 * MIN_MS, T0 - 8 * MIN_MS]) fs.writeFileSync(path.join(dir, name(ms)), '');
+  fs.writeFileSync(path.join(dir, 'keep.txt'), '');
+  const w = olWatcher(world);
+  w.observe({ now: T0, cpus: zeroCpus(8), figures: new Map(), laneWeight: 1 });
+  w.observe({ now: T0 + MIN_MS + 300, cpus: laterCpus(8, 8), figures: new Map(), laneWeight: 1 });
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['keep.txt', name(T0 - 8 * MIN_MS), name(T0)].sort());
+  assert.strictEqual(olLines(world.home).length, 1);
+});
+
+test('the current and previous minute\'s markers survive a sweep a minute apart', () => {
+  const world = olWorld();
+  const w = olWatcher(world);
+  for (let k = 0; k < 3; k += 1) {
+    const cpus = Array.from({ length: 8 }, () => core(0, k * 1000));
+    w.observe({ now: T0 + k * MIN_MS + 300, cpus, figures: new Map(), laneWeight: 1 });
+    w.observe({ now: T0 + k * MIN_MS + 400, cpus, figures: new Map(), laneWeight: 1 });
+  }
+  assert.strictEqual(fs.readdirSync(path.join(world.tmp, 'outside-load')).length, 2);
+});
+
+test('a watcher still searching for its shell competes while it holds an entry', async () => {
+  let totalsReads = 0;
+  const w = watchWorld({
+    listing: (e) => procs(e, { from: 20000, to: 62000 }),
+    totals: (e, pids) => { totalsReads += 1; return new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }])); },
+  });
+  await w.run();
+  const out = w.lines().filter((l) => l.event === 'outside-load');
+  assert.strictEqual(out.length, 1, 'the base came from the search loop: the shell was not there in the first seconds of the minute');
+  assert.strictEqual(out[0].at, iso(T0));
+  assert.strictEqual(out[0].laneWeight, 1);
+  assert.ok(totalsReads > 0);
+  assert.strictEqual(w.lines().filter((l) => l.event === 'run').length, 1);
+});
+
+test('a watcher holding no entry (measuring only) never samples for outside load', async () => {
+  let totalsReads = 0;
+  const w = watchWorld({
+    spec: specOf({ weight: null, commands: [hcmd('pnpm exec tsc --noEmit', 'measuring')] }),
+    listing: (e) => procs(e, { from: 0, to: 62000 }),
+    totals: (e, pids) => { totalsReads += 1; return new Map(pids.map((p) => [p, { ownMs: 0, childrenMs: 0 }])); },
+  });
+  await w.run();
+  assert.deepStrictEqual(w.lines().filter((l) => l.event === 'outside-load'), []);
+});
