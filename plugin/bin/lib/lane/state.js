@@ -151,7 +151,7 @@ function readState({ repositoryKey, repository, now, deps } = {}) {
       outsideHolders,
     };
   } catch (err) {
-    return { unavailable: `${(err && err.code) || 'ERROR'}: ${err && err.message}` };
+    return { unavailable: `${(err && err.code) || 'ERROR'}: ${err && err.message ? err.message : String(err)}` };
   }
 }
 

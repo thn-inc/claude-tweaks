@@ -125,6 +125,7 @@ test('AC9.4: two readers reaping the same entry at once write exactly one line',
   while (fs.readdirSync(sync).filter((n) => n.startsWith('ready-')).length < 2 && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 20));
   }
+  assert.equal(fs.readdirSync(sync).filter((n) => n.startsWith('ready-')).length, 2, 'both children reached the barrier');
   fs.writeFileSync(go, '');
   const outs = (await Promise.all(runs)).map((s) => JSON.parse(s));
   assert.equal(outs.reduce((n, o) => n + o.removed, 0), 1);
@@ -307,4 +308,9 @@ test('AC17.1: readState returns { unavailable } and does not throw on an fs that
   const s = S.readState({ now: f.now, deps: { ...f.deps, env: { ...f.deps.env, CT_LANE_TMP: plain } } });
   assert.equal(typeof s.unavailable, 'string');
   assert.match(s.unavailable, /^ENOTDIR/);
+});
+
+test('AC17.1: a non-Error throw is named in the unavailable message', () => {
+  const f = fixture();
+  const stringFs = { ...fs, readdirSync: () => { throw 'boom'; } };  assert.deepEqual(S.readState({ now: f.now, deps: { ...f.deps, fs: stringFs } }), { unavailable: 'ERROR: boom' });
 });
