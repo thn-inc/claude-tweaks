@@ -495,7 +495,9 @@ function commandCpu({ shellPid, commands, processes, totals, assigned }) {
     const i = assigned.get(c.pid).to;
     if (typeof i === 'number' && i < commands.length) under[i].push(c, ...descendantsOf(c.pid, processes));
   }
-  const dockerByCommand = under.map((procs) => procs.some((p) => programsOf(p.command).includes('docker')));
+  const hasDocker = (procs) => procs.some((p) => programsOf(p.command).includes('docker'));
+  // A call with one command: that command is the call, so docker anywhere under the shell is its.
+  const dockerByCommand = commands.length === 1 ? [hasDocker(descendantsOf(shellPid, processes))] : under.map(hasDocker);
   if (!totals) return { byCommand: commands.map(() => null), callMs: null, dockerByCommand };
   const callMs = callFigure({ shellPid, processes, totals });
   // A call with one command: that command is the call, whatever process runs it.

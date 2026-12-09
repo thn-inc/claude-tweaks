@@ -869,6 +869,21 @@ test('a call with one command gives it the call figure, even when its first word
   assert.deepStrictEqual(unread.byCommand, [null], 'an unreadable sample still gives null');
 });
 
+test('a one-command call is marked for docker anywhere under the shell', () => {
+  const root = path.resolve('/w');
+  const commands = commandsOf('cd apps && pnpm test $(cat x)', { cwd: root, worktreeRoot: root });
+  assert.strictEqual(commands.length, 1);
+  const r = samples(commands, [[
+    [P(10, 1, SHELL), P(11, 10, 'sh -c up'), P(12, 11, '/usr/local/bin/docker compose up')],
+    T({ 10: [0, 0], 11: [10, 0], 12: [20, 0] }),
+  ]]);
+  assert.strictEqual(to(r.assigned, 11), 'other');
+  assert.deepStrictEqual(r.docker, [true]);
+  assert.deepStrictEqual(r.byCommand, [30]);
+  const none = samples(commands, [[[P(10, 1, SHELL), P(11, 10, 'sh -c up')], T({ 10: [0, 0], 11: [10, 0] })]]);
+  assert.deepStrictEqual(none.docker, [false]);
+});
+
 test('a builtin in a two-command call still gets 0', () => {
   const r = samples([cmd('cd x'), cmd('npm test')], [[[P(10, 1, SHELL), P(11, 10, 'node /usr/local/bin/npm test')], T({ 10: [5, 0], 11: [9000, 0] })]]);
   assert.deepStrictEqual(r.byCommand, [0, 9000]);
