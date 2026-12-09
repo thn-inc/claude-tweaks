@@ -42,6 +42,9 @@ function programsOf(command) {
     .map((w) => path.basename(w).replace(/\.(?:js|cjs|mjs)$/, '').replace(/\d+/g, '<n>'));
 }
 
+// Known limitation: a continuation line of a multi-line command that itself begins with
+// pid/ppid/time-shaped tokens ("123 45 0:01.00 ...") parses as a new process, not as part of the
+// previous command. ps -o command= gives no delimiter that tells the two apart.
 function parsePsLine(line) {
   const m = PS_LINE.exec(String(line));
   if (!m) return null;
@@ -84,30 +87,36 @@ const RUSAGE_JXA = [
 
 const RUSAGE_ROW = /^(\d+) (-?\d+) ([A-Za-z0-9+/=]{1,1024})$/;
 
-// Helper output -> Map<pid, { ownMs, childrenMs }>; rc != 0 or a short buffer is left out.
+// Helper output -> Map<pid, { ownMs, childrenMs }>; rc != 0 or a short buffer is left out. A garbled
+// timebase line, or no well-formed row at all, throws (the read as a whole failed).
 function decodeRusage(text) {
   const lines = String(text).split('\n');
   const out = new Map();
   const tb = Buffer.from(lines[0].trim(), 'base64');
-  if (tb.length < 8) return out;
+  if (tb.length < 8) throw new Error('rusage helper output unreadable: no timebase line');
   const k = tb.readUInt32LE(0) / tb.readUInt32LE(4) / 1e6;
+  let rows = 0;
   for (const line of lines.slice(1)) {
     const m = RUSAGE_ROW.exec(line.trim());
-    if (!m || Number(m[2]) !== 0) continue;
+    if (!m) continue;
+    rows += 1;
+    if (Number(m[2]) !== 0) continue;
     const b = Buffer.from(m[3], 'base64');
     if (b.length < 112) continue;
     const u = (off) => Number(b.readBigUInt64LE(off));
     out.set(Number(m[1]), { ownMs: Math.round((u(16) + u(24)) * k), childrenMs: Math.round((u(96) + u(104)) * k) });
   }
+  // The helper prints one row per pid, so a read with no well-formed row is a failed read, not "every pid gone".
+  if (!rows) throw new Error('rusage helper output unreadable: no well-formed row');
   return out;
 }
 
 const clkCache = new WeakMap(); // per execFileSync: an injected fake is consulted once
-function clkTck(execFileSync) {
+function clkTck(execFileSync, env = process.env) {
   if (clkCache.has(execFileSync)) return clkCache.get(execFileSync);
   let clk = 100;
   try {
-    const n = Number(String(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', windowsHide: true })).trim());
+    const n = Number(String(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', windowsHide: true, env })).trim());
     if (n > 0) clk = n;
   } catch (_e) { /* default */ }
   clkCache.set(execFileSync, clk);
@@ -131,7 +140,7 @@ function listProcesses({ platform = process.platform, execFileSync = cp.execFile
     }
     return list;
   }
-  const clk = clkTck(execFileSync);
+  const clk = clkTck(execFileSync, env);
   const list = [];
   for (const name of fsImpl.readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
@@ -150,16 +159,16 @@ function listProcesses({ platform = process.platform, execFileSync = cp.execFile
  * not be read is left out of the Map.
  * @returns {Map<number, { ownMs: number, childrenMs: number }>}
  */
-function readCpuTotals(pids, { platform = process.platform, execFileSync = cp.execFileSync, fsImpl = nodeFs } = {}) {
+function readCpuTotals(pids, { platform = process.platform, execFileSync = cp.execFileSync, fsImpl = nodeFs, env = process.env } = {}) {
   if (!pids.length) return new Map();
   if (platform === 'darwin') {
     const text = String(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', RUSAGE_JXA, ...pids.map(String)], {
-      encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: CPU_TOTALS_TIMEOUT_MS, windowsHide: true,
+      encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: CPU_TOTALS_TIMEOUT_MS, windowsHide: true, env,
     }));
     return decodeRusage(text);
   }
   const out = new Map();
-  const clk = clkTck(execFileSync);
+  const clk = clkTck(execFileSync, env);
   for (const pid of pids) {
     try {
       const st = parseProcStat(fsImpl.readFileSync('/proc/' + pid + '/stat', 'utf8'), clk);
@@ -264,7 +273,10 @@ function releaseLock(target, nonce, fsImpl) {
 // <target>.break-<I> may remove I, and it removes <target> only while <target> still carries I, so
 // two breakers of one old lock never remove a lock someone took after it. The marker is a lock file
 // too: its creator removes it at once, and one left by a breaker that died is itself broken once old
-// (two levels at most). A marker for an identity already gone is inert: that identity never returns.
+// (the lock, its marker, and the marker's own break marker: depth 0, 1, 2). The depth-2 marker is only
+// ever created, never broken: one left by a dead breaker keeps that shell unclaimable until the tmp dir
+// clears (out of model, like the SIGSTOPped holder in claimShell's comment). A marker for an identity
+// already gone is inert: that identity never returns.
 function takeLock(target, body, nowMs, fsImpl, depth) {
   if (createExclusive(target, body, fsImpl)) return true;
   if (depth > 1) return false;
@@ -401,7 +413,9 @@ function entryOf(assigned, p) {
  * One sample's CPU per command, indexed by command position, and the call's figure. `assigned`
  * (Map<childPid, { ppid, to: number|'other'|'look-through' }>) is the caller's, mutated in place
  * across samples; an assignment never changes, and once its process is gone from the shell's tree
- * it is kept under a retired key, so a reused pid is a new child. The caller keeps the peaks.
+ * it is kept under a retired key, so a reused pid is a new child. The caller keeps the peaks. Each
+ * sample is taken to list every process: a pid absent from one sample's listing is retired at once
+ * (a listing that dropped a live process would split its figures across a new assignment).
  * totals null (unreadable): every figure null.
  */
 function commandCpu({ shellPid, commands, processes, totals, assigned }) {
@@ -477,13 +491,17 @@ function idleCores(prevCpus, cpus) {
 
 // --- The outside-load line (spec Technical Approach, "Outside load") ---
 
+// The two tests on an entry row that the outside-load line applies in more than one place.
+const runningAlive = ({ entry, alive }) => Boolean(entry) && entry.state === 'running' && Boolean(alive);
+const hasListedShell = ({ entry }, processes) => Number.isInteger(entry.shellPid) && processes.some((p) => p.pid === entry.shellPid);
+
 // Each running, live entry's call figure, keyed by entry id; an entry with no integer shellPid in the
 // listing, or an unreadable figure, is left out.
 function laneFigures({ rows, processes, totals }) {
   const out = new Map();
-  for (const { entry, alive } of rows) {
-    if (!entry || entry.state !== 'running' || !alive || !Number.isInteger(entry.shellPid)) continue;
-    if (!processes.some((p) => p.pid === entry.shellPid)) continue;
+  for (const row of rows) {
+    if (!runningAlive(row) || !hasListedShell(row, processes)) continue;
+    const { entry } = row;
     const figure = callFigure({ shellPid: entry.shellPid, processes, totals });
     if (figure !== null) out.set(entry.id, figure);
   }
@@ -502,11 +520,13 @@ const MARKER_NAME = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})\.marker$/;
 function createOutsideLoad({ home, tmp, hostname, cores, appendLine, fsImpl = nodeFs }) {
   const dir = path.join(tmp, 'outside-load');
   let base = null;
+  let backedOff = null; // the minute a failed read gave up on
   const minuteOf = (now) => Math.floor(now / OUTSIDE_LOAD_EVERY_MS);
   const canKeep = (now) => now - minuteOf(now) * OUTSIDE_LOAD_EVERY_MS <= MINUTE_START_SLACK_MS;
 
   function needsSample(now) {
     const m = minuteOf(now);
+    if (backedOff === m) return false;
     if (base && base.minute === m) return false;
     return Boolean(base && base.minute === m - 1) || canKeep(now);
   }
@@ -550,7 +570,10 @@ function createOutsideLoad({ home, tmp, hostname, cores, appendLine, fsImpl = no
     }
   }
 
-  return { observe, needsSample };
+  // A failed read is not retried for the rest of that minute.
+  const backOff = (now) => { backedOff = minuteOf(now); };
+
+  return { observe, needsSample, backOff };
 }
 
 // --- The watch loop (spec Technical Approach, "Ownership", "Give-back and the late start", "The closing line") ---
@@ -568,6 +591,9 @@ async function watch({ spec, deps }) {
   const watched = spec.commands.map((c, i) => ({ c, i })).filter(({ c }) => isWatched(c));
   const names = watched.map(({ c }) => c.name);
   const claimsDir = path.join(deps.tmp, 'claims');
+  // Directory creation goes through the real fs on purpose: ensureOwnDir and ensureEntriesDir check
+  // ownership and mode, which a fake fsImpl cannot answer. deps.fsImpl is the seam for the claim and
+  // lock files, whose races are what the tests interleave.
   ensureOwnDir(claimsDir, TMP_VAR);
   const dir = weighted ? ensureEntriesDir(deps.tmp) : null;
   const runningEntry = (id, askedAt, startedAt) => ({
@@ -601,34 +627,82 @@ async function watch({ spec, deps }) {
     home: deps.home, tmp: deps.tmp, hostname: deps.hostname, cores: deps.cores, appendLine: deps.appendLine, fsImpl: deps.fsImpl,
   });
   // Only a watcher that holds a running entry competes; an unreadable sample or a failed write skips
-  // this observation and never the call's own measurement.
+  // this observation (and the rest of that minute's tries) and never the call's own measurement.
   const observeOutside = (processes, at, readCpus) => {
     if (!entryPath || !outside.needsSample(at)) return;
     try {
-      const rows = readEntries(entriesDir(deps.tmp), { isPidAlive: deps.isAlive })
-        .filter((r) => r.entry.state === 'running' && r.alive);
+      const rows = deps.readEntries(entriesDir(deps.tmp), { isPidAlive: deps.isAlive }).filter(runningAlive);
       const pids = new Set();
-      for (const { entry } of rows) {
-        if (Number.isInteger(entry.shellPid) && processes.some((p) => p.pid === entry.shellPid)) {
-          totalsPids(entry.shellPid, processes).forEach((p) => pids.add(p));
-        }
+      for (const row of rows) {
+        if (hasListedShell(row, processes)) totalsPids(row.entry.shellPid, processes).forEach((p) => pids.add(p));
       }
       const totals = deps.readCpuTotals([...pids]);
       outside.observe({
         now: at, cpus: readCpus(), figures: laneFigures({ rows, processes, totals }),
         laneWeight: rows.reduce((s, r) => s + (Number(r.entry.weight) || 0), 0),
       });
-    } catch (_e) { /* skipped */ }
+    } catch (_e) {
+      try { outside.backOff(at); } catch (_e2) { /* skipped */ }
+    }
   };
 
   let shellPid = null;
+  let firstSeen;
+  let late = false;
+  let stopped = false;
+  let removedHere = false; // this watcher removed the entry, so the closing line is its to write
+  let lineWritten = false;
+  const unsubs = [];
+  // A signal removes the claim at once and leaves the entry and the log alone: the entry's owner is
+  // then dead, which is what lets the next reader reap it.
+  const stop = () => {
+    stopped = true;
+    if (shellPid !== null) releaseClaim({ claimsDir, shellPid, watcherPid: deps.pid, fsImpl: deps.fsImpl });
+  };
+  const runFields = () => {
+    const line = {
+      event: 'run',
+      askedAt: late ? new Date(firstSeen).toISOString() : spec.askedAt,
+      machine: machine({ hostname: deps.hostname, cores: deps.cores }).name,
+      mode: spec.mode, repository: spec.repository, repositoryKey: spec.repositoryKey, worktree: spec.worktree,
+      asker: spec.asker, commands: names, weight: weighted ? spec.weight : 0, waitedMs: late ? 0 : spec.waitedMs,
+    };
+    if (spec.startedWithoutRoom === true && !late) line.startedWithoutRoom = true;
+    if (!weighted) line.measuring = true;
+    return line;
+  };
+  // The failure ending: a held entry is removed and one watcher-gone line carries what is known. A
+  // measuring-only call holds no entry and writes nothing (its run is a gap to readers); an entry
+  // lost earlier, or taken by someone else, means this watcher writes nothing on any path. Never throws.
+  const goneEnd = (wallMs) => {
+    try {
+      if (lineWritten) return;
+      if (!removedHere) {
+        if (!entryPath) return;
+        const removed = deps.takeForRemoval(entryPath);
+        entryPath = null;
+        if (removed === null) return;
+        removedHere = true;
+      }
+      const wall = wallMs === undefined ? (firstSeen === undefined ? 0 : deps.now() - firstSeen) : wallMs;
+      deps.appendLine(deps.home, {
+        ...runFields(), wallMs: wall, cpuMs: null, withRoom: false, startsDocker: false, ended: 'watcher-gone',
+      }, { now: deps.now });
+      lineWritten = true;
+    } catch (_e) { /* nothing escapes watch */ }
+  };
+
   try {
+    unsubs.push(deps.onSignal('SIGHUP', () => {}));
+    unsubs.push(deps.onSignal('SIGTERM', stop));
+    unsubs.push(deps.onSignal('SIGINT', stop));
+
     // Search: every FIRST_POLL_MS at first, then every POLL_MS; give the weight back at GIVE_BACK_MS.
     let gaveBack = false;
     let processes;
-    let firstSeen;
     for (;;) {
       processes = deps.listProcesses();
+      if (stopped) return;
       const at = deps.now();
       if (!processes.some((p) => p.pid === spec.sessionPid)) {
         giveBack();
@@ -645,10 +719,11 @@ async function watch({ spec, deps }) {
         gaveBack = true;
       }
       await deps.sleep(at - start < FIRST_POLL_FOR_MS ? FIRST_POLL_MS : POLL_MS);
+      if (stopped) return;
     }
 
     // Found: record the shell on the entry; a late shell gets a new running entry from first sight.
-    const late = weighted && gaveBack;
+    late = weighted && gaveBack;
     let lost = false;
     if (late) {
       const seenAt = new Date(firstSeen).toISOString();
@@ -663,11 +738,13 @@ async function watch({ spec, deps }) {
       }
     }
 
-    // Follow: one sample at first sight, then every POLL_MS until the shell is gone.
+    // Follow: one sample at first sight, then every POLL_MS (from the start of one sample to the
+    // start of the next) until the shell is gone.
     const assigned = new Map();
     const peaks = spec.commands.map(() => null);
     const docker = spec.commands.map(() => false);
     let callPeak = null;
+    let readable = false; // some sample produced a call figure
     const sample = () => {
       let totals;
       try {
@@ -678,15 +755,22 @@ async function watch({ spec, deps }) {
       const r = commandCpu({ shellPid, commands: spec.commands, processes, totals, assigned });
       r.byCommand.forEach((v, i) => { if (v !== null && (peaks[i] === null || v > peaks[i])) peaks[i] = v; });
       r.dockerByCommand.forEach((v, i) => { if (v) docker[i] = true; });
-      if (r.callMs !== null && (callPeak === null || r.callMs > callPeak)) callPeak = r.callMs;
+      if (r.callMs !== null) {
+        readable = true;
+        if (callPeak === null || r.callMs > callPeak) callPeak = r.callMs;
+      }
     };
     sample();
     let prevCpus = deps.cpus();
     const intervals = [];
     let goneAt;
+    let sampleStart = firstSeen;
     for (;;) {
-      await deps.sleep(POLL_MS);
+      await deps.sleep(Math.max(0, POLL_MS - (deps.now() - sampleStart)));
+      if (stopped) return;
+      sampleStart = deps.now();
       processes = deps.listProcesses();
+      if (stopped) return;
       const at = deps.now();
       const cpus = deps.cpus();
       intervals.push(idleCores(prevCpus, cpus));
@@ -696,29 +780,27 @@ async function watch({ spec, deps }) {
       sample();
     }
 
-    // End: only the process that removed the entry (or a measuring-only call) writes the line.
+    // End: only the process that removed the entry (or a measuring-only call) writes the line. No
+    // sample with a call figure ends as a failure does.
     const wallMs = goneAt - firstSeen;
     const withRoom = intervals.length > 0 && intervals.every((x) => x !== null && x >= 1);
     if (lost) return;
+    if (!readable) {
+      goneEnd(wallMs);
+      return;
+    }
     if (entryPath) {
       const removed = deps.takeForRemoval(entryPath);
       entryPath = null;
       if (removed === null) return;
+      removedHere = true;
     }
-    const line = {
-      event: 'run',
-      askedAt: late ? new Date(firstSeen).toISOString() : spec.askedAt,
-      machine: machine({ hostname: deps.hostname, cores: deps.cores }).name,
-      mode: spec.mode, repository: spec.repository, repositoryKey: spec.repositoryKey, worktree: spec.worktree,
-      asker: spec.asker, commands: names, weight: weighted ? spec.weight : 0, waitedMs: late ? 0 : spec.waitedMs,
-    };
-    if (spec.startedWithoutRoom === true && !late) line.startedWithoutRoom = true;
-    if (!weighted) line.measuring = true;
-    Object.assign(line, {
+    deps.appendLine(deps.home, {
+      ...runFields(),
       wallMs, cpuMs: callPeak, perCommand: watched.map(({ c, i }) => ({ name: c.name, cpuMs: peaks[i] })),
       withRoom, startsDocker: docker.some(Boolean), ended: 'done',
-    });
-    deps.appendLine(deps.home, line, { now: () => goneAt });
+    }, { now: () => goneAt });
+    lineWritten = true;
     const at = new Date(goneAt).toISOString();
     for (const { c, i } of watched) {
       try {
@@ -726,7 +808,12 @@ async function watch({ spec, deps }) {
           { at, wallMs, cpuMs: peaks[i], withRoom, startsDocker: docker[i] }, { now: goneAt });
       } catch (_e) { /* one command's table write failing skips only that command */ }
     }
+  } catch (_e) {
+    if (!stopped) goneEnd();
   } finally {
+    for (const unsub of unsubs) {
+      try { if (typeof unsub === 'function') unsub(); } catch (_e) { /* gone */ }
+    }
     if (shellPid !== null) releaseClaim({ claimsDir, shellPid, watcherPid: deps.pid, fsImpl: deps.fsImpl });
   }
 }
@@ -736,5 +823,5 @@ module.exports = {
   MINUTE_START_SLACK_MS, MARKER_KEEP_MS, CPU_TOTALS_TIMEOUT_MS, TAKEOVER_LOCK_STALE_MS,
   parsePsTime, programsOf, listProcesses, readCpuTotals, descendantsOf,
   callTextForms, findShell, claimShell, acquireShell, claimPath, releaseClaim,
-  totalsPids, callFigure, commandCpu, idleCores, laneFigures, createOutsideLoad, watch,
+  totalsPids, callFigure, commandCpu, idleCores, laneFigures, createOutsideLoad, releaseLock, watch,
 };
