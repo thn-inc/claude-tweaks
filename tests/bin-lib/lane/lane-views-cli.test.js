@@ -155,7 +155,7 @@ test('AC5.1 AC5.2: unavailable', { skip: !canChmod && 'chmod 000 is not enforced
   }
 });
 
-test('AC8.4 AC8.5: malformed default-row calls', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+test('AC8.4 AC8.5: malformed default-row calls', () => {
   const p = setup();
   fs.mkdirSync(p.home, { recursive: true });
   fs.mkdirSync(path.join(p.home, 'mode.json')); // an unreadable mode file: refused first
@@ -173,7 +173,7 @@ test('AC9.1 AC9.2 AC9.5: views write nothing', () => {
   lane(['--all'], p);
   lane(['weights', '--repository', 'dispatch', '--all'], p);
   assert.deepStrictEqual(hashTree(p.home, p.tmp, p.slots), before);
-  const MUTATORS = ['writeFile', 'appendFile', 'mkdir', 'mkdtemp', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'symlink', 'link', 'truncate', 'createWriteStream'];
+  const MUTATORS = ['write', 'ftruncate', 'chmod', 'chown', 'writeFile', 'appendFile', 'mkdir', 'mkdtemp', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'symlink', 'link', 'truncate', 'createWriteStream'];
   const calls = [];
   const restores = [];
   const trap = (obj, name, label) => {
@@ -225,11 +225,11 @@ test('AC6.5 AC7.6: weights --repository dispatch end to end', () => {
   assert.strictEqual(r.stderr, '');
   const lines = r.stdout.split('\n');
   assert.strictEqual(lines[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 4 heavy commands (--all shows 5 more: 1 being measured, 4 not heavy)');
-  assert.match(lines[1], /^command {34}weight {2}usual run {2}cost per run {2,}runs {2}how it got here$/);
+  assert.strictEqual(lines[1], 'command                                  weight  usual run  cost per run  runs  how it got here');
   assert.strictEqual(lines.length, 2 + 4 + 1);
   const all = lane(['weights', '--all', '--repository', 'dispatch'], p).stdout;
-  assert.ok(all.includes('not heavy: under 30 core-s') || all.includes('not heavy: under'), all);
-  assert.ok(all.includes('not heavy: it idles'), all);
+  assert.match(all, /  not heavy: under 5 core-s; looked at again from \d\d-\d\d\n/);
+  assert.ok(all.includes('  not heavy: it idles (under half a core on a machine with room)\n'), all);
   assert.ok(all.includes('being measured'), all);
 });
 
@@ -284,6 +284,17 @@ test('AC19.1: from a linked worktree the main repository is shown', () => {
   const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => linked }) });
   assert.strictEqual(r.code, 0, r.stderr);
   assert.ok(r.stdout.startsWith('thomas-mbp (12 cores) \u00b7 dispatch \u00b7 '), r.stdout);
+});
+
+test('weights: a weights folder that cannot be read is reported, not called empty', () => {
+  const p = setup();
+  setHolding(p);
+  fs.writeFileSync(path.join(p.home, 'weights'), 'not a folder');
+  const r = lane(['weights', '--repository', 'dispatch'], p);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.stdout, '');
+  assert.match(r.stderr, /^ct-lane: the weights folder is unreadable \(ENOTDIR: .+\)\.\n$/);
+  assert.ok(!r.stderr.includes('none'));
 });
 
 test('AC19.2 AC19.3: two repositories share a name', () => {
@@ -347,9 +358,26 @@ test('AC10.1 AC10.2: mode and state keep working; help lists everything', () => 
 test('AC16.1: order of checks — off wins outside any repository', () => {
   const p = setup();
   const dir = scratchDir('lane-views-nogit-');
-  const r = runCliSync(LANE, [], { env: laneEnv(p), cwd: dir, deps: fakes(p, { cwd: () => dir }) });
+  const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), cwd: dir, deps: fakes(p, { cwd: () => dir }) });
   assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.stderr, '');
   assert.ok(r.stdout.endsWith(' · off' + OFF_TAIL), r.stdout);
+});
+
+test('AC12: a holder whose folder is in a linked worktree shows its repository and worktree', () => {
+  const p = setup();
+  setHolding(p);
+  const main = path.join(scratchDir('lane-views-holder-'), 'claude-tweaks');
+  fs.mkdirSync(main);
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8', windowsHide: true }); assert.strictEqual(r.status, 0, r.stderr); };
+  git(main, 'init', '-q');
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
+  const linked = path.join(path.dirname(main), 'dispatch-record-4786');
+  git(main, 'worktree', 'add', '-q', linked);
+  holder(p, 901, linked);
+  const row = lane(['--all'], p).stdout.split('\n').find((l) => l.includes('slot holder outside'));
+  assert.ok(row, 'holder row');
+  assert.deepStrictEqual(row.trim().split(/ {2,}/).slice(0, 4), ['6', 'npm test', 'claude-tweaks', 'dispatch-record-4786']);
 });
 
 test('holders: command from ps after the first -- , cut to 60, suite slot when unreadable', () => {

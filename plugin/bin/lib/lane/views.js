@@ -41,7 +41,7 @@ function formatDemand(x) {
 function plural(n, word) {
   if (n === 1) return n + ' ' + word;
   const i = word.indexOf(' ');
-  return n + ' ' + (i === -1 ? word + 's' : word.slice(0, i) + 's' + word.slice(i));
+  return formatCount(n) + ' ' + (i === -1 ? word + 's' : word.slice(0, i) + 's' + word.slice(i));
 }
 
 // Pads each column to its widest cell (right-aligned for the indices in opts.right), two spaces between columns.
@@ -62,11 +62,12 @@ function todayFigures(lines, now) {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   const from = midnight.getTime();
-  const within = (iso) => { const t = Date.parse(iso); return t >= from && t <= now; };
+  const within = (iso) => { const t = Date.parse(iso); return t >= from; };
   const runs = lines.filter((l) => l.event === 'run' && !l.measuring && within(l.askedAt));
   const claims = lines.filter((l) => l.event === 'claim-held' && within(l.at));
-  const waits = runs.map((l) => l.waitedMs).sort((a, b) => a - b);
-  const claimWaits = claims.map((l) => l.waitedMs).sort((a, b) => a - b);
+  const finite = (l) => Number.isFinite(l.waitedMs);
+  const waits = runs.filter(finite).map((l) => l.waitedMs).sort((a, b) => a - b);
+  const claimWaits = claims.filter(finite).map((l) => l.waitedMs).sort((a, b) => a - b);
   return {
     heavyRuns: runs.length,
     medianWaitMs: median(waits),
@@ -112,7 +113,7 @@ function summaryLine(view) {
     state.capacity + ' cores',
     state.mode,
     (state.congested ? 'congested' : 'not congested') + ' (demand ' + demand + ')',
-    runningCount + ' running, ' + state.waiting + ' waiting',
+    formatCount(runningCount) + ' running, ' + formatCount(state.waiting) + ' waiting',
     'today: ' + parts.join(', '),
   ].join(' \u00b7 ');
 }
@@ -130,13 +131,15 @@ function entryRow(e, elapsed, note) {
 
 function allLists(view) {
   const { state, holders, today, now } = view;
+  // An unparseable time sorts last.
+  const byTime = (a, b) => { const x = Number.isFinite(a) ? a : Infinity; const y = Number.isFinite(b) ? b : Infinity; return x === y ? 0 : x < y ? -1 : 1; };
   const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const running = [
     ...state.entries.filter((e) => e.state === 'running').map((e) => ({ weight: e.weight, at: Date.parse(e.startedAt), row: entryRow(e, now - Date.parse(e.startedAt)) })),
     ...holders.map((h) => ({ weight: h.weight, at: Date.parse(h.startedAt), row: entryRow({ ...h, commands: [h.command] }, now - Date.parse(h.startedAt), HOLDER_NOTE) })),
-  ].sort((a, b) => b.weight - a.weight || a.at - b.at).map((x) => x.row);
+  ].sort((a, b) => b.weight - a.weight || byTime(a.at, b.at)).map((x) => x.row);
   const waiting = state.entries.filter((e) => e.state === 'waiting')
-    .sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt) || byId(a, b))
+    .sort((a, b) => byTime(Date.parse(a.askedAt), Date.parse(b.askedAt)) || byId(a, b))
     .map((e) => entryRow(e, now - Date.parse(e.askedAt)));
   const laid = layout([...running, ...waiting], { indent: '  ', right: new Set([0]) });
   const runLines = laid.slice(0, running.length);
@@ -157,7 +160,7 @@ function allLists(view) {
     'running (' + state.running + ' of ' + state.capacity + ' cores)',
     ...(runLines.length ? runLines : none),
     '',
-    'waiting for the machine (' + plural(state.waiting, 'call') + ', ' + state.waitingWeight + ' cores)',
+    'waiting for the machine (' + plural(state.waiting, 'call') + ', ' + formatCount(state.waitingWeight) + ' cores)',
     ...(waitLines.length ? waitLines : none),
     '',
     'today: ' + todayParts.join(' \u00b7 '),
@@ -174,7 +177,8 @@ const numbered = (row) => (row.runs || []).filter((r) => Number.isFinite(r.cpuMs
 function lookedAgain(judgedAt) {
   const at = Date.parse(judgedAt);
   if (!Number.isFinite(at)) return '';
-  const d = new Date(at + NOT_HEAVY_DAYS * 86400000);
+  const d = new Date(at);
+  d.setDate(d.getDate() + NOT_HEAVY_DAYS);
   return '; looked at again from ' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 

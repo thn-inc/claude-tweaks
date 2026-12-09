@@ -18,7 +18,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { laneHome, machine, repositoryOf, weightsDir } = require('./lib/lane/paths');
 const { readState } = require('./lib/lane/state');
-const { listProcesses, laneCapacity } = require('./lib/lane/queue');
+const { listProcesses, laneCapacity, LIST_TIMEOUT_MS } = require('./lib/lane/queue');
 const { readTable } = require('./lib/lane/table');
 const { readLines } = require('./lib/lane/log');
 const { summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine, weightsTable } = require('./lib/lane/views');
@@ -131,7 +131,7 @@ const realDeps = {
   }),
   readLimit: (mainCheckout, env = process.env) => readLimit(mainCheckout, env),
   processCommand: (pid, env = process.env) => execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
-    encoding: 'utf8', windowsHide: true, env: { ...env, LC_ALL: 'C' },
+    encoding: 'utf8', windowsHide: true, timeout: LIST_TIMEOUT_MS, env: { ...env, LC_ALL: 'C' },
   }).trim(),
 };
 
@@ -329,12 +329,7 @@ function views(args, deps) {
   const pre = viewPrelude(deps);
   if (pre.code !== undefined) return pre.code;
   const { home, state: st, now } = pre;
-  let lines;
-  try {
-    lines = readLines(home, todayDays(now));
-  } catch (_err) {
-    lines = [];
-  }
+  const lines = readLines(home, todayDays(now));
   const view = { state: st, holders: st.outsideHolders.map((h) => holderView(deps, h)), today: todayFigures(lines, now), now };
   deps.stdout(`${args.length ? allLists(view) : summaryLine(view)}\n`);
   return 0;
@@ -385,13 +380,14 @@ function parseWeightsArgs(args) {
 }
 
 // The repositories that have a weights table on this machine: { repositoryKey, repository } from each *.json
-// file that parses as v 1 with both strings. An absent folder is no tables.
+// file that parses as v 1 with both strings. An absent folder is no tables; any other read error surfaces.
 function tablesOnMachine(home) {
   let names;
   try {
     names = fs.readdirSync(weightsDir(home));
-  } catch (_err) {
-    return [];
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return [];
+    throw err;
   }
   const found = [];
   for (const name of names.filter((n) => n.endsWith('.json'))) {
@@ -441,18 +437,19 @@ function weights(args, deps) {
   const pre = viewPrelude(deps);
   if (pre.code !== undefined) return pre.code;
   const { home, state: st, now } = pre;
-  const chosen = chooseRepository(parsed, home, deps);
+  let chosen;
+  try {
+    chosen = chooseRepository(parsed, home, deps);
+  } catch (err) {
+    deps.stderr(`ct-lane: the weights folder is unreadable (${err.code || 'ERROR'}: ${err.message}).\n`);
+    return 1;
+  }
   if (chosen.refusal) {
     deps.stderr(`${chosen.refusal}\n`);
     return 1;
   }
   const table = readTable(home, chosen.key, { now });
-  let lines;
-  try {
-    lines = readLines(home, { from: '1970-01-01', to: new Date(now).toISOString().slice(0, 10) });
-  } catch (_err) {
-    lines = [];
-  }
+  const lines = readLines(home, { from: '1970-01-01', to: new Date(now).toISOString().slice(0, 10) });
   const runs = lines.filter((l) => l.event === 'run' && l.repositoryKey === table.repositoryKey && Array.isArray(l.commands));
   const rows = Object.keys(table.rows).map((name) => ({
     name, row: table.rows[name], runCount: runs.filter((l) => l.commands.includes(name)).length,

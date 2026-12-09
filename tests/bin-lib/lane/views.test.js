@@ -266,6 +266,55 @@ test('AC18.4 AC18.5: looked-at-again date is local', () => {
   assert.ok(withTZ('Asia/Tokyo', () => V.weightsTable(rows, o)).endsWith('looked at again from 12-18'));
 });
 
+test('AC18.4 AC18.5: the looked-at-again date adds calendar days across a daylight-saving change', () => {
+  const at = (judgedAt) => [item('x', { state: 'not-heavy', reason: 'under-cost', judgedAt })];
+  const o = { ...W_OPTS, all: true };
+  assert.ok(withTZ('America/Los_Angeles', () => V.weightsTable(at('2026-03-07T23:30:00-08:00'), o)).endsWith('looked at again from 03-14'));
+  assert.ok(withTZ('America/Los_Angeles', () => V.weightsTable(at('2026-10-31T00:30:00-07:00'), o)).endsWith('looked at again from 11-07'));
+});
+
+test('a not-heavy row without a judgedAt or with an unknown reason prints no date', () => {
+  const out = V.weightsTable([
+    item('a-nodate', { state: 'not-heavy', reason: 'under-cost', judgedAt: undefined }),
+    item('b-odd', { state: 'not-heavy', reason: 'something-new' }),
+  ], { ...W_OPTS, all: true });
+  assert.equal(lastCol(out, 'a-nodate'), 'not heavy: under 5 core-s');
+  assert.equal(lastCol(out, 'b-odd'), 'not heavy');
+});
+
+test('todayFigures: no lines, unmeasured and no-room runs, later lines, non-numeric waits', () => withTZ('UTC', () => {
+  const now = Date.parse('2026-12-20T10:00:00Z');
+  assert.deepEqual(V.todayFigures([], now), { heavyRuns: 0, medianWaitMs: null, p90WaitMs: null, startedWithoutRoom: 0, claimsHeld: 0, claimMedianMs: null });
+  const f = V.todayFigures([
+    run('2026-12-20T08:00:00Z', 1000, { measuring: true, startedWithoutRoom: true }),
+    run('2026-12-20T08:00:00Z', 2000, { startedWithoutRoom: true }),
+    run('2026-12-20T12:00:00Z', 4000),
+    run('2026-12-20T09:00:00Z', 'x'),
+    { event: 'claim-held', at: '2026-12-20T09:00:00Z', waitedMs: null },
+    { event: 'claim-held', at: '2026-12-20T09:30:00Z', waitedMs: 6000 },
+  ], now);
+  assert.deepEqual(f, { heavyRuns: 3, medianWaitMs: 3000, p90WaitMs: 4000, startedWithoutRoom: 1, claimsHeld: 2, claimMedianMs: 6000 });
+}));
+
+test('thousands separators in the summary counts and the waiting heading', () => {
+  const v = withState({ state: { running: 1200, waiting: 1500, waitingWeight: 3000 } });
+  assert.ok(V.summaryLine(v).includes(' 1,500 waiting'));
+  assert.ok(V.allLists(v).includes('waiting for the machine (1,500 calls, 3,000 cores)'));
+});
+
+test('lists: an unparseable startedAt or askedAt sorts last', () => {
+  const v = withState({ entries: [
+    { ...ent('r1', 'running', 2, 'bad', 'dispatch', 'wa', 5), startedAt: 'garbage' },
+    ent('r2', 'running', 2, 'good', 'dispatch', 'wb', 9),
+    { ...ent('w1', 'waiting', 1, 'wbad', 'dispatch', 'wc', 5), askedAt: 'garbage' },
+    ent('w2', 'waiting', 1, 'wgood', 'dispatch', 'wd', 9),
+  ], holders: [] });
+  const lines = V.allLists(v).split('\n');
+  const at = (s) => lines.findIndex((l) => l.includes(s));
+  assert.ok(at('good') < at('bad'));
+  assert.ok(at('wgood') < at('wbad'));
+});
+
 test('AC20.1 AC20.2: the runs column is the larger count', () => {
   const out = V.weightsTable([item('big', { runs: cpu(20, 10) }, 2310), item('decl', { source: 'declared', runs: cpu(3, 10) }, 0)], W_OPTS);
   assert.match(out, /big .* 2,310  learned/);
