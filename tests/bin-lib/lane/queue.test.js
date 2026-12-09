@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { scratchDir } = require('../../helpers/tmp-dir');
+process.env.CT_LANE_HOME = scratchDir('ct-q-home-');
+process.env.CT_LANE_TMP = scratchDir('ct-q-tmp-');
 const Q = require('../../../plugin/bin/lib/lane/queue');
 const { workerCap } = require('../../../plugin/bin/lib/verify/slot');
 const { listSlotHolders } = require('../../../plugin/bin/lib/suite-slot');
@@ -51,6 +53,13 @@ test('AC3.2: of two waiting calls that both fit, the earlier is admitted first',
   const d2 = mk({ id: 'd', askedAt: T });
   assert.deepEqual(Q.orderWaiting([d2, c]).map((e) => e.id), ['c', 'd']);
   assert.equal(Q.mayAdmit({ entry: d2, waiting: [c, d2], inUse: 0, capacity: 12, now }), false);
+});
+
+test('mayAdmit: a candidate missing from waiting is ordered after every waiting entry', () => {
+  const earlier = mk({ id: 'a', weight: 2 });
+  const ghost = mk({ id: 'z', weight: 2, askedAt: '2026-12-08T09:00:00.000Z' });
+  const now = Date.parse(earlier.askedAt) + 1000;
+  assert.equal(Q.mayAdmit({ entry: ghost, waiting: [earlier], inUse: 0, capacity: 12, now }), false);
 });
 
 test('orderWaiting leaves running entries out', () => {

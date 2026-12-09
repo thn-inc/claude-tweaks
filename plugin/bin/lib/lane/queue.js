@@ -81,6 +81,7 @@ function mayAdmit({ entry, waiting, inUse, capacity, now }) {
   if (!hasRoom({ inUse, weight: entry.weight, capacity })) return false;
   const ordered = orderWaiting(waiting);
   const at = ordered.findIndex((e) => e.id === entry.id);
+  // A candidate missing from `waiting` is conservatively treated as last: every waiting entry counts as ahead of it.
   const before = at === -1 ? ordered : ordered.slice(0, at);
   return !before.some((e) => hasRoom({ inUse, weight: e.weight, capacity }) || now - Date.parse(e.askedAt) >= PASS_LIMIT_MS);
 }
