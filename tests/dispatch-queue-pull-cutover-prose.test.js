@@ -292,8 +292,12 @@ test('AC9.2 (empty pick file): an empty pick file after the waiting call stops t
 
 test('AC9.3: the #N bullet and the continuation call carry no --wait-lane', () => {
   const check = (t) => assertWaitLaneOnlyWhereAllowed(t, {});
-  assertGoesRed(check, SKILL, null, (t) => t.replace(BULLET_N(t), `${BULLET_N(t)} --wait-lane`));
-  assertGoesRed((t) => assertWaitLaneOnlyWhereAllowed(SKILL, { 'firing-exclusion.md': t }), FIRING, null, (t) => t.replace(CONTINUATION, `--wait-lane ${CONTINUATION}`));
+  check(SKILL);
+  assert.throws(() => check(SKILL.replace(BULLET_N(SKILL), `${BULLET_N(SKILL)} --wait-lane`)), /#N bullet must carry no --wait-lane/);
+  const continuation = (t) => assertWaitLaneOnlyWhereAllowed(SKILL, { 'firing-exclusion.md': t });
+  continuation(FIRING);
+  assert.ok(FIRING.includes(CONTINUATION), 'control clause not in the live text: the continuation call');
+  assert.throws(() => continuation(FIRING.replace(CONTINUATION, `--wait-lane ${CONTINUATION}`)), /firing-exclusion\.md must carry no --wait-lane/);
 });
 
 test('AC9.5 AC9.6: every SKILL.md line with --wait-lane is the Loop or the next bullet, and the three other dispatch files carry none', () => {

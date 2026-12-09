@@ -1608,7 +1608,12 @@ function rankFromFiles({ sessionId, priority } = {}) {
 // #6861: hold the claim while the machine lane is congested (bounded), then rank. Every lane call arrives through deps.
 function rankAfterLaneWait({ sessionId, priority, waitSeconds, cwd }, deps) {
   const { repositoryOf, readState, appendClaimHeld, rankFromFiles: rank, now, sleep, laneDeps } = deps;
-  const repo = repositoryOf(cwd);
+  let repo = null;
+  try {
+    repo = repositoryOf(cwd);
+  } catch (_) {
+    repo = null; // a lane failure never stops the pull: rank at once
+  }
   if (!repo) return { pick: rank({ sessionId, priority }), held: null };
   const boundMs = waitSeconds * 1000;
   let start = null;
@@ -1628,7 +1633,7 @@ function rankAfterLaneWait({ sessionId, priority, waitSeconds, cwd }, deps) {
     const elapsed = now() - start;
     if (!holding) {
       if (!waiting) return { pick: rank({ sessionId, priority }), held: null };
-      waitedMs = elapsed;
+      waitedMs = Math.max(0, elapsed);
       cleared = true;
       break;
     }

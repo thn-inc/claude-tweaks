@@ -273,8 +273,9 @@ function run(argv, deps = {}) {
     const sessionId = env.CLAUDE_CODE_SESSION_ID;
 
     if (args.mode === 'rank') {
-      // Prints nothing: next-ranking.md redirects node's output into the pick file, and the pick
-      // is a whole group of full records, which must not reach the agent's context.
+      // Plain --rank prints nothing: next-ranking.md redirects node's output into the pick file, and
+      // the pick is a whole group of full records, which must not reach the agent's context.
+      // --wait-lane prints one pick: line (the first record's number only) after a wait.
       if (args.waitSeconds === undefined) {
         dep('rankFromFiles')({ sessionId, priority: args.priority || undefined });
         return EXIT.OK;

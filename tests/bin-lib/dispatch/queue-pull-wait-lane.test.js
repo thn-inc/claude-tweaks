@@ -184,6 +184,19 @@ test('AC12.1: repositoryOf null — readState never called, nothing held', () =>
   assert.equal(h.calls.length, 0);
 });
 
+test('repositoryOf throws — counts as null: readState never called, ranked once, nothing held', () => {
+  const h = harness({
+    repositoryOf: () => { throw new Error('lane paths gone'); },
+    readState: () => assert.fail('readState must not be called'),
+  });
+  const out = h.run();
+  assert.equal(out.held, null);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.ranks.length, 1);
+  assert.equal(h.sleeps.length, 0);
+  assert.equal(h.appends.length, 0);
+});
+
 test('Review Focus 3: a pick whose first record has no number prints pick: ?', () => {
   assert.equal(
     formatPickLine({ pick: [{}], held: { waitedMs: 5000, cleared: true, boundMs: 180000 } }),
@@ -203,6 +216,19 @@ test('Review Focus 5: a clock that steps back once still ends at the bound', () 
   assert.ok(h.sleeps.every((s) => s <= 1000));
   assert.equal(out.held.cleared, false);
   assert.ok(out.held.waitedMs >= 10000);
+});
+
+test('Review Focus 5: a clock that steps back below the start on a cleared wait never reports negative waitedMs', () => {
+  const h = harness({ readState: (_a, clock) => ({ hold: clock.t < 2000 }) });
+  let n = 0;
+  h.deps.now = () => {
+    n += 1;
+    if (n === 6) h.clock.t = -5000; // the clearing read's elapsed computation, below the start
+    return h.clock.t;
+  };
+  const out = h.run();
+  assert.equal(out.held.cleared, true);
+  assert.ok(out.held.waitedMs >= 0, String(out.held.waitedMs));
 });
 
 // ---- the CLI (Task 2) ----
