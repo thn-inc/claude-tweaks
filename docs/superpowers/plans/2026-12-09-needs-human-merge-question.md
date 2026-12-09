@@ -31,14 +31,17 @@ Every step that can render the merge question after a `needs-human` merge-check:
 ## Review Focus
 
 1. An attended "Approve all, leave PR open" is a human's answer — it must not trigger a second ask. (Task 1: `human-chose-not-owed` fact.)
-2. A headless caller (dispatch call, Routine, subagent) has nobody to answer — it must skip the ask and end `pending-review` as today. (Task 1: `headless-skip` fact.)
+2. A Task subagent (a `/claude-tweaks:dispatch` call included) or a scheduled Routine has nobody to answer — it must skip the ask and end `pending-review` as today; a hub-spawned top-level session does ask. (Task 1: `headless-skip` fact.)
 3. A `"Review Console"` header would be denied by the #3712 hook at `unattended` and stall the run. (Task 1: `header` + `not-console-header` facts, and the `header is not Review Console` test.)
-4. A PR whose `mergeability:` line reads `DIRTY —` (conflict or not caught up) cannot merge — recommending `Merge` there would mislead. (Task 1: `dirty-recommend` fact.)
+4. A hub that answers a question itself picks the Recommended option — recommending `Merge` would let it merge a PR merge-check routed to a human. (Task 1: `leave-open-recommended` fact; Planning Decisions in the spec.)
 5. Restating the question in a second skill file would let the copies drift (AC2.1). (Task 2: `stated once` scan.)
 
 ---
 
 ### Task 1: The needs-human merge ask sub-file
+
+**Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/skills/wrap-up/needs-human-merge-ask.md`
@@ -60,11 +63,13 @@ const ASK_FACTS = {
   'merge-option': /`Merge`/,
   'leave-open-option': /`Leave PR open`/,
   'one-recommended': /exactly one marked `\(Recommended\)`/,
-  'dirty-recommend': /`Leave PR open \(Recommended\)` when the run's `mergeability:` line starts with `DIRTY —`/,
+  'leave-open-recommended': /always `Leave PR open \(Recommended\)`/,
+  'outcome-line': /`Needs-human merge ask: \{outcome\} — PR #\{pr\}`/,
   'needs-human-trigger': /`assess-agent-autonomy verdict needs-human`/,
   'leave-open-trigger': /`recheck-merge leave-open`/,
   'human-chose-not-owed': /"Approve all, leave PR open" is a human's answer and owes nothing/,
-  'headless-skip': /a subagent, a scheduled Routine, or any other headless caller skips this file/,
+  'headless-skip': /a Task subagent \(a `\/claude-tweaks:dispatch` call included\) or a scheduled Routine skips this file/,
+  'hub-session-asks': /a hub-spawned one included/,
   'human-turn': /`merge-mode\.md`'s human-turn rule/,
   'merge-route': /follow `merge-mode\.md` from its "Resolve the run" section/,
   'confirmation': /this answer is the human merge confirmation/,
@@ -88,9 +93,9 @@ Expected: FAIL with ENOENT for `plugin/skills/wrap-up/needs-human-merge-ask.md`
 Sections, in order, with this exact copy for every phrase the facts pin:
 
 - `# Needs-Human Merge Ask` — one paragraph: read by `SKILL.md`'s Phase 4 order; the one place this rule is stated (#6911); `review-console.md`, `merge-mode.md` and `/claude-tweaks:flow`'s `summary-template.md` cite it.
-- `## When it applies` — all four must hold: (a) `integration-model: pr-first` and `run-state.json` carries a `pr`; (b) the Review Console's merge half ended leave-open without a human choosing it — `console.json`'s `merge.resolution` reads `leave-open`, or `console-resolve.js --recheck-merge` printed `recheck-merge leave-open`; an attended "Approve all, leave PR open" is a human's answer and owes nothing; (c) this run's `decisions.md` carries `assess-agent-autonomy verdict needs-human` or the verdict-not-confirmed line's `treated as needs-human`; (d) it is a human's own turn, by `merge-mode.md`'s human-turn rule: a subagent, a scheduled Routine, or any other headless caller skips this file and ends `pending-review` as today. Also skipped under `MULTISPEC_REVIEW_DEFER=1` — a multi-spec bundle has no same-session merge entry (`merge-mode.md` binds one record).
-- `## The question` — exactly one `AskUserQuestion` call: `header`: `"Merge"` — never `"Review Console"`, the header `pre-tool-use.js`'s ask gate (#3712) denies under `consoleAutoResolve`; `question`: `"PR #{pr} needs a human merge decision: merge-check said needs-human ({reason}). Merge it now?"`, `{reason}` being the parenthesised reason on the logged verdict line; `multiSelect`: `false`; two options, `Merge` (description `"Merge PR #{pr} now — this answer is the human merge confirmation"`) and `Leave PR open` (description `"End the run pending-review; /claude-tweaks:wrap-up #{n} merge merges it later"`), exactly one marked `(Recommended)`: `Leave PR open (Recommended)` when the run's `mergeability:` line starts with `DIRTY —` (a conflict or a catch-up that could not run), else `Merge (Recommended)`.
-- `## On the answer` — `Merge`: log via `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "{run-dir}" --status AUTO --section "/wrap-up" --step "Needs-human merge ask" --text "merge confirmed by the AskUserQuestion answer" --reversibility "low (merge)"` (`{run-dir}` per `_shared/timing-render.md`'s archive-path rule), then follow `merge-mode.md` from its "Resolve the run" section — this answer is the human merge confirmation, so `{tag}` = `human-approved`. `Leave PR open`: log the same way with `--text "left open by the AskUserQuestion answer" --reversibility high`; the run ends `pending-review`.
+- `## When it applies` — all four must hold: (a) `integration-model: pr-first` and `run-state.json` carries a `pr`; (b) the Review Console's merge half ended leave-open without a human choosing it — `console.json`'s `merge.resolution` reads `leave-open`, or `console-resolve.js --recheck-merge` printed `recheck-merge leave-open`; an attended "Approve all, leave PR open" is a human's answer and owes nothing; (c) this run's `decisions.md` carries `assess-agent-autonomy verdict needs-human` or the verdict-not-confirmed line's `treated as needs-human`; (d) it is a human's own turn, by `merge-mode.md`'s human-turn rule: a session that holds `AskUserQuestion` asks (a top-level session, a hub-spawned one included, whose question reaches the hub); a Task subagent (a `/claude-tweaks:dispatch` call included) or a scheduled Routine skips this file and ends `pending-review` as today. Also skipped under `MULTISPEC_REVIEW_DEFER=1` — a multi-spec bundle has no same-session merge entry (`merge-mode.md` binds one record).
+- `## The question` — exactly one `AskUserQuestion` call: `header`: `"Merge"` — never `"Review Console"`, the header `pre-tool-use.js`'s ask gate (#3712) denies under `consoleAutoResolve`; `question`: `"PR #{pr} needs a human merge decision: merge-check said needs-human ({reason}). Merge it now?"`, `{reason}` being the parenthesised reason on the logged verdict line; `multiSelect`: `false`; two options, `Merge` (description `"Merge PR #{pr} now — this answer is the human merge confirmation"`) and `Leave PR open` (description `"End the run pending-review; /claude-tweaks:wrap-up #{n} merge merges it later"`), exactly one marked `(Recommended)` — always `Leave PR open (Recommended)`: the needs-human verdict routed this merge to a human, and a hub that answers a question itself picks the recommended option.
+- `## On the answer` — `Merge`: log via `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "{run-dir}" --status AUTO --section "/wrap-up" --step "Needs-human merge ask" --text "merge confirmed by the AskUserQuestion answer" --reversibility "low (merge)"` (`{run-dir}` per `_shared/timing-render.md`'s archive-path rule), then follow `merge-mode.md` from its "Resolve the run" section — this answer is the human merge confirmation, so `{tag}` = `human-approved`. Merge mode's own outcome (`merged`, `armed` or `pending-review`) becomes the run's merge outcome: the phase-trace report is not re-rendered; print one line `Needs-human merge ask: {outcome} — PR #{pr}` after it, and a `/claude-tweaks:flow` parent's Pipeline Summary reads that outcome from the merge lines merge mode logs to `decisions.md`. `Leave PR open`: log the same way with `--text "left open by the AskUserQuestion answer" --reversibility high`; the run ends `pending-review`.
 - `## Never in plain text` — a merge decision owed on a human's turn is asked only through this question, never as prose or a Next Actions line; the `/claude-tweaks:wrap-up #{n} merge` and resume-to-merge rows `/claude-tweaks:flow` renders are handoffs left after a `Leave PR open` answer or a headless run, not the ask.
 - `## Placement` — the last step of wrap-up's Phase 4, after the phase-trace report, so a `/claude-tweaks:flow` parent's Pipeline Summary reads the final outcome.
 
