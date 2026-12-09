@@ -68,7 +68,7 @@ test('AC2.1 AC2.2 AC2.3: the busiest window starts at the first 14:10 line', () 
 test('AC5.5 AC16.3: only done run lines with cpuMs above 0 and no measuring mark get a stand-in', () => {
   assert.equal(standInEligible(runLine()), true);
   for (const over of [{ measuring: true }, { ended: 'not-started' }, { ended: 'watcher-gone' }, { cpuMs: 0 }, { cpuMs: null },
-    { event: 'mode' }, { weight: 0 }, { askedAt: 'nope' }]) {
+    { event: 'mode' }, { weight: 0 }, { weight: 1.5 }, { commands: 'npm test' }, { askedAt: 'nope' }]) {
     assert.equal(standInEligible(runLine(over)), false, JSON.stringify(over));
   }
 });
@@ -82,6 +82,10 @@ test('AC3.1 AC16.1 AC16.2: left-out lines are removed before the window is chose
   const inside = (ls) => ls.filter((l) => leftOutLine(l) && Date.parse(l.askedAt) >= w.from && Date.parse(l.askedAt) < w.to).length;
   assert.equal(inside(lines), 0);
   assert.equal(inside(lines.concat([runLine({ askedAt: at('14:05'), ended: 'watcher-gone', cpuMs: null })])), 1);
+  assert.equal(leftOutLine(runLine({ ended: 'watcher-gone', cpuMs: null })), true);
+  for (const over of [{ weight: 1.5 }, { weight: 0 }, { commands: 'npm test' }, { askedAt: 'nope' }]) {
+    assert.equal(leftOutLine(runLine({ ended: 'watcher-gone', cpuMs: null, ...over })), false, JSON.stringify(over));
+  }
   assert.equal(leftOutLine(runLine({ measuring: true, cpuMs: 0 })), false);
   assert.equal(leftOutLine(runLine({ ended: 'not-started', cpuMs: 0 })), false);
 });
@@ -126,5 +130,5 @@ test('AC15.1: plugin-structure lists the script', () => {
   const hits = text.split('\n').filter((l) => l.startsWith('node tools/lane-replay.js --day <YYYY-MM-DD>'));
   assert.equal(hits.length, 1);
   assert.ok(hits[0].includes('maintainer-side, not shipped'));
-  assert.match(hits[0], /exit 0.*1.*2.*3/);
+  assert.match(hits[0], /; exit 0 done, 1 [^;]*, 2 [^;]*, 3 [^;]*;/);
 });

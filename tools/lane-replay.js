@@ -7,19 +7,48 @@
 //   node tools/lane-replay.js --day <YYYY-MM-DD> (--pass today|holding | --compare) [--help]
 //
 // Reading. The day's `run` lines come from <lane home>/log/<day>.jsonl through the lane's readLines; a line
-// whose askedAt is not on that UTC day is not the day's. A run line gets a stand-in command only when it is
-// `ended: "done"`, has no `measuring` mark, a finite cpuMs above 0, a finite weight above 0 and a parseable
-// askedAt. Lines that are not that but would otherwise be heavy runs (no `measuring` mark, not
-// `not-started`, and `watcher-gone` or a cpuMs of null or 0) are "left out": they are removed before the
-// window is chosen and counted when asked inside it.
+// whose askedAt is not on that UTC day is not the day's. A run line is malformed when its weight is not a
+// positive integer, its commands is not an array, or its askedAt does not parse: it gets no stand-in and is
+// not counted anywhere. A well-formed run line gets a stand-in only when it is `ended: "done"`, has no
+// `measuring` mark and a finite cpuMs above 0. Well-formed lines that would otherwise be heavy runs (no
+// `measuring` mark, not `not-started`, and `watcher-gone` or a cpuMs of null or 0) are "left out": they
+// are removed before the window is chosen and counted when asked inside it.
 //
 // Window. The busiest 20 minutes: of the windows [t, t + 20 min) that start at a usable line's askedAt, the
 // one with the greatest summed weight; a tie goes to the earlier. With no usable run line the script prints
 // `no runs: the lane's log has no run lines for <day>.` and exits 3 without creating <lane home>/replay.
 //
-// Passes (Tasks 2-7 of the plan): pairing of run lines with test-cost rows, the stand-in controller
-// (tools/lane-replay/stand-in.js), the quiet-machine check, the today and holding passes, which write
-// <lane home>/replay/<day>/<pass>.json, and the comparison with its gate line.
+// Passes. Run lines are paired with the test-cost log's lines, a stand-in controller per replayed run takes
+// today's suite slot (--pass today) or a place in the replay's own lane queue (--pass holding), after a
+// quiet-machine check; each pass writes <lane home>/replay/<day>/<pass>.json, and --compare renders the two
+// passes with the gate line.
+//
+// Decisions where the spec is silent:
+//   - leftOut counts the well-formed left-out lines asked inside the chosen window; measuring and
+//     not-started lines are not heavy runs and are not counted.
+//   - In the today pass every matched stand-in has slotLane set to its lane and slotWaitMs = startMs -
+//     arrivalMs, including a quick-lane stand-in whose 20-second wait ran out and started without a slot.
+//     An unmatched stand-in and every holding stand-in have slotLane null and slotWaitMs null.
+//     startedWithoutRoom is false for every today stand-in.
+//   - The done line's <m> is the pass's minutes from time zero to the last stand-in's end, to one decimal.
+//   - Times in the compare table are seconds to one decimal followed by " s"; the short command is whole
+//     milliseconds followed by " ms"; the slot row's today cell is "<n> runs, median <x.x> s".
+//   - The quiet check takes 61 readings of cpuTimes() one second apart and averages the 60 busy figures
+//     between them.
+//   - The slot width of a run whose repositoryKey does not end in ".git" (no main checkout to read) is 1,
+//     the resolveSuiteSlots default; it is not resolved from the matched cost line's worktree. Width is what
+//     the repository resolves when the replay runs, not when the run was recorded.
+//
+// Run it from a terminal or as a person's `!` command. Typed through an agent's Bash call in a session the
+// lane records, the call gets its own entry in the machine's lane (the stand-ins' CPU counts under its
+// shell), so the quiet check refuses and its CPU enters the machine's log.
+//
+// Not detected: the stop check reads the machine's lane once a second, so a real heavy run that starts and
+// ends between two reads is not seen; the quiet rule is checked only before a pass, so load outside the
+// lane that starts during a pass (an IDE indexing, Docker) is not detected; the gate is one run of each
+// pass, with no repeat and no measured noise floor (the 5% margin is the approved rule). Run a pass for a
+// day that has ended (UTC): the log of a day in progress grows and the two passes would replay different
+// runs.
 //
 // Exit codes: 0 done; 1 runtime failure (the log folder unreadable for a reason other than absence, a pass
 // that failed); 2 a usage error; 3 not run (no runs, an unquiet machine, passes that do not match).
@@ -77,17 +106,23 @@ function parseArgs(argv) {
 const isRun = (l) => !!l && typeof l === 'object' && l.event === 'run';
 const askedMs = (l) => (typeof l.askedAt === 'string' ? Date.parse(l.askedAt) : NaN);
 
-function standInEligible(line) {
+// A run line the replay can read: weight a positive integer, commands an array, askedAt parseable.
+function wellFormed(line) {
   return isRun(line)
-    && line.ended === 'done'
-    && line.measuring !== true
-    && Number.isFinite(line.cpuMs) && line.cpuMs > 0
-    && Number.isFinite(line.weight) && line.weight > 0
+    && Number.isInteger(line.weight) && line.weight > 0
+    && Array.isArray(line.commands)
     && !Number.isNaN(askedMs(line));
 }
 
+function standInEligible(line) {
+  return wellFormed(line)
+    && line.ended === 'done'
+    && line.measuring !== true
+    && Number.isFinite(line.cpuMs) && line.cpuMs > 0;
+}
+
 function leftOutLine(line) {
-  return isRun(line)
+  return wellFormed(line)
     && line.measuring !== true
     && line.ended !== 'not-started'
     && (line.ended === 'watcher-gone' || !Number.isFinite(line.cpuMs) || line.cpuMs === 0);
@@ -124,11 +159,9 @@ function readDay(home, day, deps = {}) {
 }
 
 function withDefaults(deps = {}) {
-  let out = '';
-  let err = '';
   return {
-    stdout: (s) => { out += s; process.stdout.write(s); },
-    stderr: (s) => { err += s; process.stderr.write(s); },
+    stdout: (s) => { process.stdout.write(s); },
+    stderr: (s) => { process.stderr.write(s); },
     now: Date.now,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     cores: os.cpus().length,
@@ -172,5 +205,5 @@ async function run(argv, deps) {
 module.exports = { USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run };
 
 if (require.main === module) {
-  run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+  Promise.resolve(run(process.argv.slice(2))).then((c) => { process.exitCode = c; });
 }
