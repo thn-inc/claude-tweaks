@@ -10,3 +10,26 @@
 | 6 | build | SDD ruling — Task 8 AC13.1 burns BURN(3200); sleep 2 instead of a ~2.2 s burn: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
 | 7 | build | SDD ruling — Unbounded shell search kept per AC 3; bounding/cancel belongs to Hook records heavy runs: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
 | 8 | build/skill | lock-race-test-seam extends: a wx claim with a stale-takeover lock (plugin/bin/lib/lane/watcher.js claimShell) was proven by a seeded interleaving harness over an fs fake (480 orderings, tests/bin-lib/lane/watcher.test.js), not file-lock.js's read seam — a wrinkle the skill does not yet name | open | — |
+| 9 | review | Convention at tests/bin-lib/lane/watcher.test.js:1 | accepted | accepted (intentional): test file size (1,805 lines) follows the 863-line module and its worker-thread claim-race harness (lock-race-test-seam); the two size findings are one |
+| 10 | review | Convention at tests/bin-lib/lane/watcher.macos.test.js:42 | accepted | accepted (intentional): the macOS end-to-end test realpaths its own temp dir and cleans it in test.after; scratchDir would not change behaviour |
+| 11 | review | Performance at plugin/bin/lib/lane/watcher.js:738 | accepted | accepted (intentional): process listing per poll has no push alternative; 50 ms polling is capped at 5 s by the spec's search rule |
+| 12 | review | Performance at plugin/bin/lib/lane/watcher.js:165 | accepted | accepted (intentional): one osascript read per sample is the spec's chosen macOS method (Technical Approach), bounded by CPU_TOTALS_TIMEOUT_MS |
+| 13 | review | Performance at plugin/bin/lib/lane/watcher.js:340 | accepted | accepted (intentional): the fresh listing after reading a claim is required for a correct staleness judgment; it costs only while two watchers contend for one shell |
+| 14 | review | Architecture at plugin/bin/lib/lane/watcher.js:285 | accepted | accepted (intentional): claimShell needs a lock that answers taken at once; file-lock.js's withLock waits, and the takeover lock is a recorded spec deviation with race tests |
+| 15 | review | Architecture at plugin/bin/lane-watcher.js:77 | accepted | accepted (intentional): AC 11 and AC 12 make lane-watcher.js export startWatcher: it is the contract the Hook records heavy runs part requires |
+| 16 | review | Convention at plugin/bin/lib/lane/watcher.js:2: stale module header | fixed | fixed in 1a391a7493 |
+| 17 | review | Convention at plugin/bin/lib/lane/watcher.js:14: unused readEntries import | fixed | fixed in 1a391a7493 |
+| 18 | review | Convention at plugin/bin/lib/lane/watcher.js:403: ASSIGNMENT regex duplicated names.js's | fixed | fixed in 1a391a7493 |
+| 19 | review | Convention at plugin/bin/lane-watcher.js:31: fourth inline core-count expression | fixed | fixed in 1a391a7493 |
+| 20 | review | Convention at tests/bin-lib/lane/watcher.test.js:1372: duplicate RF3 label and untraceable test tags | fixed | fixed in 1a391a7493 |
+| 21 | review | Error handling at plugin/bin/lib/lane/watcher.js:97: zero timebase denominator gave Infinity instead of a throw | fixed | fixed in 1a391a7493 |
+| 22 | review | Error handling at plugin/bin/lane-watcher.js:59: a v1 spec without commands was deleted then threw | fixed | fixed in 1a391a7493 |
+| 23 | review | Test quality at tests/bin-lib/lane/watcher.test.js:438: EEXIST injection keyed on write count | fixed | fixed in 1a391a7493 |
+| 24 | review | Test quality at tests/bin-lib/lane/watcher.test.js:316: dead renameSync hook and stale comment | fixed | fixed in 1a391a7493 |
+| 25 | review | Test quality at plugin/bin/lib/lane/watcher.js:717: failure ending after another process reaped the entry was untested | fixed | fixed in 1a391a7493 |
+| 26 | review | Ownability at plugin/bin/lib/lane/watcher.js:488: last-match fallback unexplained | fixed | fixed in 1a391a7493 |
+| 27 | review | Ownability at plugin/bin/lib/lane/watcher.js:107: rusage_info_v1 offsets unexplained | fixed | fixed in 1a391a7493 |
+| 28 | review | Ownability at plugin/bin/lib/lane/watcher.js:729: no-op SIGHUP handler unexplained | fixed | fixed in 1a391a7493 |
+| 29 | review | Architecture at plugin/bin/lib/lane/watcher.js:618: watch is one ~240-line closure over shared mutable locals | accepted | Defer-reason: genuinely-larger — digested (rule no-evidence); digest entry https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7548340261 |
+| 30 | review | Convention at plugin/bin/lib/lane/watcher.js:182: descendantsOf repeats engine/worker.js's walk | accepted | Defer-reason: pre-existing-outside-diff — digested (rule policy-reason); digest entry https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7548340261 |
+| 31 | review | Skill at tests/bin-lib/lane/watcher.test.js:444: no review/skill entry for the lock-race-test-seam extension | accepted | tiebreak can't-tell — digested; digest entry https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7548340261 |
