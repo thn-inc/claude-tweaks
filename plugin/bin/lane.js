@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 'use strict';
 
-// bin/lane.js — `ct-lane` (order #6852, record #6854): the machine lane's CLI, normally reached through
-// bin/ct-lane. Today one subcommand, `mode`: print the lane's mode, switch it, or preview a switch to
-// holding. Only this file writes mode.json (through lib/lane/mode.js's writeMode, under withLaneLock).
+// bin/lane.js — `ct-lane` (order #6852, records #6854, #6856): the machine lane's CLI, normally reached through
+// bin/ct-lane. Two subcommands. `mode`: print the lane's mode, switch it, or preview a switch to
+// holding; only this file writes mode.json (through lib/lane/mode.js's writeMode, under withLaneLock).
+// `state [--repository <name>]`: print the lane's congestion and hold as one JSON line.
 //
 // Exit codes: 0 printed or switched, a holding preview included; 1 the lane is unavailable — its folder or
-// mode file cannot be read or written; 2 usage, or switching on refused on this platform.
+// mode file cannot be read or written (for `state`: the unavailable line on stdout); 2 usage, or switching
+// on refused on this platform.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { laneHome, machine } = require('./lib/lane/paths');
+const { laneHome, machine, repositoryOf } = require('./lib/lane/paths');
+const { readState } = require('./lib/lane/state');
+const { listProcesses } = require('./lib/lane/queue');
+const { isPidAlive } = require('./lib/suite-slot');
 const { coreCount } = require('./lib/core-count');
 const { withLaneLock } = require('./lib/lane/lock');
 const {
@@ -20,7 +25,9 @@ const {
 } = require('./lib/lane/mode');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
 
-const USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]';
+const MODE_USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]';
+const STATE_USAGE = 'usage: ct-lane state [--repository <name>]';
+const USAGE = MODE_USAGE + '\n' + STATE_USAGE.replace('usage: ', '       ');
 const NOTE = "  If a repository's suites share a database or a port, set concurrency.suiteSlots: 1 in its .claude-tweaks/verify-scope.json first.";
 
 // Sessions started before this build: ps lines are `<pid> <lstart: 5 words> <command...>`.
@@ -106,6 +113,10 @@ const realDeps = {
   homeDir: () => os.homedir(),
   tmpdir: () => os.tmpdir(),
   hostname: () => os.hostname(),
+  cwd: () => process.cwd(),
+  isAlive: isPidAlive,
+  listProcesses,
+  osImpl: os,
   cores: () => coreCount(),
   listSessions: (env = process.env) => listSessionsWith({
     runPs: psRunner(env),
@@ -115,11 +126,14 @@ const realDeps = {
   readLimit: (mainCheckout, env = process.env) => readLimit(mainCheckout, env),
 };
 
-function homeOf(deps) {
+// os.homedir() only when no variable names the home (laneHome's last fallback).
+function homeFallback(deps) {
   const env = deps.env;
-  // os.homedir() only when no variable names the home (laneHome's last fallback).
-  const fallback = env.CT_LANE_HOME || env.HOME || env.USERPROFILE ? '' : deps.homeDir();
-  return laneHome(env, fallback);
+  return (env.CT_LANE_HOME || env.HOME || env.USERPROFILE) ? '' : deps.homeDir();
+}
+
+function homeOf(deps) {
+  return laneHome(deps.env, homeFallback(deps));
 }
 
 function modeLine(stored) {
@@ -243,16 +257,58 @@ function mode(args, deps) {
   if (args.length === 1 && (args[0] === 'off' || args[0] === 'recording')) return switchTo(args[0], deps);
   if (args.length === 1 && args[0] === 'holding') return preview(deps);
   if (args.length === 2 && args[0] === 'holding' && args[1] === '--confirm') return switchTo('holding', deps);
-  deps.stderr(`${USAGE}\n`);
+  deps.stderr(`${MODE_USAGE}\n`);
   return 2;
 }
 
-const SUBCOMMANDS = { mode };
+const STATE_KEYS = ['v', 'machine', 'at', 'mode', 'capacity', 'running', 'waiting', 'waitingWeight', 'demand',
+  'demandLastMinute', 'congested', 'repositoryHeavy', 'hold'];
+
+function state(args, deps) {
+  let which;
+  if (args.length === 0) {
+    let found = null;
+    try {
+      found = repositoryOf(deps.cwd());
+    } catch (_err) {
+      found = null; // an unreadable working folder is outside any repository
+    }
+    which = found ? { repositoryKey: found.key } : {};
+  } else if (args.length === 2 && args[0] === '--repository' && args[1] !== '' && !args[1].startsWith('--')) {
+    which = { repository: args[1] };
+  } else {
+    deps.stderr(`${STATE_USAGE}\n`);
+    return 2;
+  }
+  const result = readState({
+    ...which,
+    deps: {
+      env: deps.env, tmpdir: deps.tmpdir(), homedir: homeFallback(deps), now: deps.now, isAlive: deps.isAlive,
+      listProcesses: deps.listProcesses, osImpl: deps.osImpl, hostname: deps.hostname(), platform: deps.platform,
+    },
+  });
+  if (result.unavailable) {
+    deps.stdout(`ct-lane: the machine lane is unavailable (${result.unavailable}).\n`);
+    return 1;
+  }
+  deps.stdout(`${JSON.stringify(Object.fromEntries(STATE_KEYS.map((k) => [k, result[k]])))}\n`);
+  return 0;
+}
+
+const SUBCOMMANDS = { mode, state };
 
 function run(argv, deps = realDeps) {
   const help = (a) => a.length === 1 && (a[0] === '--help' || a[0] === '-h');
-  if (help(argv) || (argv[0] === 'mode' && help(argv.slice(1)))) {
+  if (help(argv)) {
     deps.stdout(`${USAGE}\n`);
+    return 0;
+  }
+  if (argv[0] === 'mode' && help(argv.slice(1))) {
+    deps.stdout(`${MODE_USAGE}\n`);
+    return 0;
+  }
+  if (argv[0] === 'state' && help(argv.slice(1))) {
+    deps.stdout(`${STATE_USAGE}\n`);
     return 0;
   }
   if (argv.length === 0 || !Object.prototype.hasOwnProperty.call(SUBCOMMANDS, argv[0])) {
@@ -262,6 +318,6 @@ function run(argv, deps = realDeps) {
   return SUBCOMMANDS[argv[0]](argv.slice(1), deps);
 }
 
-module.exports = { run, realDeps, SUBCOMMANDS, USAGE, listSessionsWith, psRunner };
+module.exports = { run, realDeps, SUBCOMMANDS, USAGE, MODE_USAGE, STATE_USAGE, listSessionsWith, psRunner };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2), realDeps);
