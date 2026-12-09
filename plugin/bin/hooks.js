@@ -56,7 +56,7 @@ if (require.main === module) {
           const { mode } = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
           if (mode !== 'off') {
             const lane = require('./lib/hooks/lane');
-            const ctx = { input, cwd: input.cwd, env: process.env, homeDir: os.homedir };
+            const ctx = { input, cwd: input.cwd || process.cwd(), env: process.env, homeDir: os.homedir };
             if (event === 'pre-tool-use') {
               const updated = EARLY.json && EARLY.json.hookSpecificOutput && EARLY.json.hookSpecificOutput.updatedInput;
               lane.beforeCall({ ...ctx, finalCommand: (updated && updated.command) ?? (input.tool_input && input.tool_input.command) });
