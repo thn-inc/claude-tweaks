@@ -4,7 +4,7 @@
 // repository set a suite limit, which lane mode applies, whether the call that started this process
 // already holds the lane (the ancestry look), what the lane would call this run, and how heavy the gate is.
 // Never throws: a lane failure answers the slot as today (null, false, 'off' or a weight of 1), and nothing
-// here prints. Only this module reads or writes <laneHome>/notices.json (added with the notices).
+// here prints. Only this module reads or writes <laneHome>/notices.json (the first-hold notice's once-per-repository record).
 //
 // Every function takes an env and an injectable deps bag (laneDefaults) so tests drive the clock, the
 // sleep and the lane readers; the lane's own modules (plugin/bin/lib/lane/) stay the only stores.
@@ -12,6 +12,7 @@
 // quoteWord comes from ./path lazily (inside ownCallName): path.js requires this module, and a top-level
 // destructure here would see an unfinished export object whenever path.js is loaded first.
 
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { effectiveMode } = require('../lane/mode');
@@ -24,10 +25,20 @@ const { readTable, writeDeclared } = require('../lane/table');
 const { waitBoundMs } = require('../lane/wait-bound');
 const { laneCapacity } = require('../lane/weight');
 const { withLaneLock } = require('../lane/lock');
+const { writeFileAtomic } = require('../atomic-write');
 const { isPidAlive } = require('../suite-slot');
 const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('../verify/declaration');
 
 const POLICY_KEY = 'verify-suite-slots';
+
+const FIRST_HOLD_NOTICE = "verify: this machine's lane now holds heavy runs, so this repository's suites no longer wait for a slot and may run side by side. If they share a database or a port, set concurrency.suiteSlots: 1 in .claude-tweaks/verify-scope.json.";
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const clockText = (ms) => { const t = new Date(ms); return pad2(t.getHours()) + ':' + pad2(t.getMinutes()); };
+
+function collisionText(worktree, fromMs, toMs) {
+  return `verify: these tests failed while another suite of this repository was running (${worktree}, ${clockText(fromMs)} to ${clockText(toMs)}). This repository set no limit, so its suites run side by side on this machine. If they share a database or a port, set concurrency.suiteSlots: 1 in .claude-tweaks/verify-scope.json.`;
+}
 
 // "This repository set a limit": a declared count, an invalid or unreadable policy entry, or an entry whose
 // source is anything but the schema default. The entry's value is never the question.
@@ -275,7 +286,68 @@ function writeGateRow({ cwd, name, checks, wallMs, exitCode, takesLaneItself, mo
   return writeRow({ cwd, name, source: 'gate', workers: gateWeight(checks), wallMs, cpuMs, exitCode, takesLaneItself, mode, env, deps });
 }
 
+// The once-per-repository first-hold line: the text the first time a holding lane meets a repository that set
+// no limit, null every time after (and for any other mode, a limit, no repository, or any failure). The
+// read-modify-write of notices.json runs under the lane's lock, so two gates at once print it once.
+function firstHoldNotice({ repositoryKey, mode, limitSet, env, deps, waitMs }) {
+  try {
+    if (mode !== 'holding' || limitSet || !repositoryKey) return null;
+    const d = laneDefaults(deps);
+    const home = laneHome(env, d.homedir);
+    const file = path.join(home, 'notices.json');
+    return d.withLaneLock(home, () => {
+      let state = { v: 1, firstHold: {} };
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (parsed && parsed.v === 1 && parsed.firstHold && typeof parsed.firstHold === 'object') state = parsed;
+      } catch { /* missing or unparseable reads as empty */ }
+      if (Object.hasOwn(state.firstHold, repositoryKey)) return null;
+      state.firstHold[repositoryKey] = new Date(d.now()).toISOString();
+      writeFileAtomic(file, JSON.stringify(state));
+      return FIRST_HOLD_NOTICE;
+    }, { waitMs, env });
+  } catch {
+    return null;
+  }
+}
+
+// The collision line for a failed tests-family check: the earliest other-worktree run of this repository that
+// overlapped the check's own span [startMs, endMs] and ran a command the weights table knows as declared or
+// gate. Null when nothing overlapped, the repository set a limit, the mode is not holding, or on any failure.
+function collisionNotice({ repositoryKey, worktree, startMs, endMs, mode, limitSet, env, deps }) {
+  try {
+    if (mode !== 'holding' || limitSet || !repositoryKey) return null;
+    const d = laneDefaults(deps);
+    const home = laneHome(env, d.homedir);
+    const tmp = laneTmp(env, d.tmpdir);
+    const rows = d.readTable(home, repositoryKey, { now: d.now() }).rows;
+    const heavy = (commands) => Array.isArray(commands) && commands.some((n) => Object.hasOwn(rows, n) && (rows[n].source === 'declared' || rows[n].source === 'gate'));
+    const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+    const spans = [];
+    for (const l of d.readLines(home, { from: day(startMs), to: day(endMs) })) {
+      if (!l || l.event !== 'run') continue;
+      const from = Date.parse(l.askedAt) + (Number.isFinite(l.waitedMs) ? l.waitedMs : 0);
+      spans.push({ l, from, to: from + l.wallMs });
+    }
+    for (const { entry, alive } of d.readEntries(entriesDir(tmp), { isPidAlive: d.isAlive })) {
+      if (!alive) continue;
+      const from = Date.parse(entry.startedAt || entry.askedAt);
+      spans.push({ l: entry, from, to: d.now() });
+    }
+    let best = null;
+    for (const s of spans) {
+      if (s.l.repositoryKey !== repositoryKey || s.l.worktree === worktree || !heavy(s.l.commands)) continue;
+      if (!Number.isFinite(s.from) || !Number.isFinite(s.to) || s.from > endMs || s.to < startMs) continue;
+      if (!best || s.from < best.from) best = s;
+    }
+    return best ? collisionText(best.l.worktree, best.from, best.to) : null;
+  } catch {
+    return null;
+  }
+}
+
 module.exports = {
+  FIRST_HOLD_NOTICE, collisionText, firstHoldNotice, collisionNotice,
   rowWeight, takeLaneAfterSlot, writeDeclaredRow, writeGateRow,
   repositorySetLimit, readPolicyEntry, readLimitSet, laneDefaults, queueDeps, laneMode, laneHoldsCall, ownCallName, gateWeight,
 };

@@ -382,3 +382,183 @@ test('a row write that fails (weights folder is a file) returns null and never t
   assert.equal(writeDeclaredRow({ cwd: w.repo, name: NAME, workers: 1, costLine, takesLaneItself: false, mode: 'recording', env: w.env, deps: w.deps }), null);
   assert.equal(writeGateRow({ cwd: w.repo, name: NAME, checks: [], wallMs: 1, exitCode: 0, takesLaneItself: false, mode: 'recording', env: w.env, deps: w.deps }), null);
 });
+
+// ---- first-hold and collision notices (Task 3) ----
+const { firstHoldNotice, collisionNotice, FIRST_HOLD_NOTICE } = lane;
+const { appendLine } = require('../../../plugin/bin/lib/lane/log');
+const { writeEntry, newEntryId } = require('../../../plugin/bin/lib/lane/entries');
+const { ensureEntriesDir } = require('../../../plugin/bin/lib/lane/paths');
+const { spawnSync } = require('node:child_process');
+
+const FIRST_TEXT = "verify: this machine's lane now holds heavy runs, so this repository's suites no longer wait for a slot and may run side by side. If they share a database or a port, set concurrency.suiteSlots: 1 in .claude-tweaks/verify-scope.json.";
+const noticesFile = (home) => path.join(home, 'notices.json');
+
+test('AC10.1 AC10.2: firstHoldNotice prints once per repository key and records it', POSIX, () => {
+  const w = afterSlotWorld();
+  const a = { repositoryKey: 'k1', mode: 'holding', limitSet: false, env: w.env, deps: w.deps };
+  assert.equal(firstHoldNotice(a), FIRST_TEXT);
+  assert.equal(FIRST_HOLD_NOTICE, FIRST_TEXT);
+  assert.equal(firstHoldNotice(a), null);
+  const saved = JSON.parse(fs.readFileSync(noticesFile(w.fx.home), 'utf8'));
+  assert.equal(saved.v, 1);
+  assert.deepEqual(Object.keys(saved.firstHold), ['k1']);
+  assert.equal(typeof saved.firstHold.k1, 'string');
+  assert.equal(new Date(saved.firstHold.k1).toISOString(), saved.firstHold.k1);
+  assert.equal(firstHoldNotice({ ...a, repositoryKey: 'k2' }), FIRST_TEXT);
+});
+
+test('AC10.3: never in a repository that set a limit, nor in mode recording or off', POSIX, () => {
+  const w = afterSlotWorld();
+  const a = { repositoryKey: 'k1', env: w.env, deps: w.deps };
+  assert.equal(firstHoldNotice({ ...a, mode: 'holding', limitSet: true }), null);
+  assert.equal(firstHoldNotice({ ...a, mode: 'recording', limitSet: false }), null);
+  assert.equal(firstHoldNotice({ ...a, mode: 'off', limitSet: false }), null);
+  assert.equal(firstHoldNotice({ ...a, mode: 'holding', limitSet: false, repositoryKey: null }), null);
+  assert.equal(fs.existsSync(noticesFile(w.fx.home)), false);
+});
+
+test('an unparseable notices.json or one with v 2 reads as empty, and the notice prints', POSIX, () => {
+  for (const body of ['{not json', JSON.stringify({ v: 2, firstHold: { k1: 'x' } })]) {
+    const w = afterSlotWorld();
+    fs.writeFileSync(noticesFile(w.fx.home), body);
+    assert.equal(firstHoldNotice({ repositoryKey: 'k1', mode: 'holding', limitSet: false, env: w.env, deps: w.deps }), FIRST_TEXT);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(noticesFile(w.fx.home), 'utf8')).firstHold), ['k1']);
+  }
+});
+
+test('AC17.1: a second notice attempted between the first one\'s read and its write is refused, and the key is recorded once', POSIX, () => {
+  const w = afterSlotWorld();
+  const a = { repositoryKey: 'k1', mode: 'holding', limitSet: false, env: w.env, deps: w.deps };
+  const real = fs.readFileSync;
+  let fired = 0;
+  let inner = 'unset';
+  fs.readFileSync = function (p, ...rest) {
+    if (p === noticesFile(w.fx.home) && fired === 0) {
+      fired++;
+      fs.readFileSync = real;
+      inner = firstHoldNotice({ ...a, waitMs: 0 });
+    }
+    return real.call(this, p, ...rest);
+  };
+  let outer;
+  try { outer = firstHoldNotice(a); } finally { fs.readFileSync = real; }
+  assert.equal(fired, 1);
+  assert.equal(inner, null);
+  assert.equal(outer, FIRST_TEXT);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(noticesFile(w.fx.home), 'utf8')).firstHold), ['k1']);
+});
+
+test('AC17.1: two child processes started at once print the notice exactly once between them', POSIX, () => {
+  const w = afterSlotWorld();
+  const go = path.join(w.fx.home, 'go.flag');
+  const code = `
+    const fs = require('fs');
+    const lane = require(${JSON.stringify(path.resolve(__dirname, '../../../plugin/bin/lib/test-runs/lane'))});
+    fs.writeFileSync(process.argv[1] + '.' + process.pid, '');
+    while (!fs.existsSync(process.argv[1])) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    process.stdout.write(lane.firstHoldNotice({ repositoryKey: 'k1', mode: 'holding', limitSet: false, env: process.env, deps: {}, waitMs: 5000 }) || '');
+  `;
+  const { spawn } = require('node:child_process');
+  const outs = [];
+  let done = 0;
+  const kids = [0, 1].map(() => {
+    const c = spawn(process.execPath, ['-e', code, go], { env: w.env, stdio: ['ignore', 'pipe', 'inherit'], timeout: 20000, killSignal: 'SIGKILL' });
+    let out = '';
+    c.stdout.on('data', (b) => { out += b; });
+    c.on('close', () => { outs.push(out); done++; });
+    return c;
+  });
+  return new Promise((resolve, reject) => {
+    const started = setInterval(() => {
+      const n = fs.readdirSync(w.fx.home).filter((f) => f.startsWith('go.flag.')).length;
+      if (n === 2) { clearInterval(started); fs.writeFileSync(go, ''); }
+    }, 10);
+    const finish = setInterval(() => {
+      if (done < 2) return;
+      clearInterval(finish);
+      try {
+        assert.deepEqual(outs.filter((o) => o !== '').length, 1);
+        assert.ok(outs.includes(FIRST_TEXT));
+        resolve();
+      } catch (e) { reject(e); }
+    }, 20);
+    setTimeout(() => { clearInterval(started); clearInterval(finish); kids.forEach((k) => k.kill('SIGKILL')); reject(new Error('children did not finish')); }, 25000).unref();
+  });
+});
+
+function collisionWorld(opts) {
+  const w = afterSlotWorld({ mode: 'holding', ...opts });
+  const at = (h, m) => new Date(2026, 11, 9, h, m).getTime();
+  w.at = at;
+  w.deps = { ...w.deps, now: () => at(10, 30) };
+  w.line = (over = {}) => appendLine(w.fx.home, {
+    event: 'run', askedAt: new Date(at(10, 2)).toISOString(), waitedMs: 0, wallMs: 7 * 60000, repositoryKey: w.key,
+    worktree: 'flow-record-907', commands: [NAME], mode: 'holding', ...over,
+  }, { now: w.deps.now });
+  w.row = (name = NAME, source = 'declared') => writeDeclared(w.fx.home, w.key, 'r', name, { source, workers: 3, wallMs: 1000, cpuMs: 1000, exitCode: 0, takesLaneItself: false }, { now: w.deps.now() });
+  w.ask = (over = {}) => collisionNotice({
+    repositoryKey: w.key, worktree: 'flow-record-1000', startMs: at(10, 5), endMs: at(10, 6), mode: 'holding', limitSet: false, env: w.env, deps: w.deps, ...over,
+  });
+  return w;
+}
+
+test('AC11.1: collisionNotice names flow-record-907, 10:02 to 10:09, in the exact text', POSIX, () => {
+  const w = collisionWorld();
+  w.row();
+  w.line();
+  assert.equal(w.ask(), "verify: these tests failed while another suite of this repository was running (flow-record-907, 10:02 to 10:09). This repository set no limit, so its suites run side by side on this machine. If they share a database or a port, set concurrency.suiteSlots: 1 in .claude-tweaks/verify-scope.json.");
+});
+
+test('AC11.2: nothing when no run overlapped, when the repository set a limit, or in mode off', POSIX, () => {
+  const w = collisionWorld();
+  w.row();
+  w.line();
+  assert.equal(w.ask({ startMs: w.at(10, 20), endMs: w.at(10, 21) }), null);
+  assert.equal(w.ask({ limitSet: true }), null);
+  assert.equal(w.ask({ mode: 'off' }), null);
+  assert.equal(w.ask({ mode: 'recording' }), null);
+});
+
+test('AC18.1: a live entry of another worktree (waiting: from askedAt) is named', POSIX, () => {
+  const w = collisionWorld();
+  w.row();
+  writeEntry(ensureEntriesDir(w.fx.tmp), {
+    v: 1, id: newEntryId({ pid: process.pid }), kind: 'self', state: 'waiting', pid: process.pid, shellPid: null,
+    repositoryKey: w.key, repository: 'r', worktree: 'flow-record-55', commands: [NAME], weight: 3,
+    askedAt: new Date(w.at(10, 4)).toISOString(), startedAt: null, mode: 'holding',
+  });
+  assert.equal(w.ask(), "verify: these tests failed while another suite of this repository was running (flow-record-55, 10:04 to 10:30). This repository set no limit, so its suites run side by side on this machine. If they share a database or a port, set concurrency.suiteSlots: 1 in .claude-tweaks/verify-scope.json.");
+});
+
+test('AC18.1: of two overlapping runs the one that started first is named', POSIX, () => {
+  const w = collisionWorld();
+  w.row();
+  w.line({ worktree: 'late', askedAt: new Date(w.at(10, 4)).toISOString() });
+  w.line({ worktree: 'early', askedAt: new Date(w.at(10, 1)).toISOString() });
+  assert.match(w.ask(), /\(early, 10:01 to 10:08\)/);
+});
+
+test('AC18.2: commands whose rows are learned only (a build) give null', POSIX, () => {
+  const w = collisionWorld();
+  require('../../../plugin/bin/lib/lane/table').nominate(w.fx.home, w.key, 'r', ['. · npm run build'], { now: w.deps.now() });
+  w.line({ commands: ['. · npm run build'] });
+  assert.equal(w.ask(), null);
+  w.line({ commands: ['. · unknown'] });
+  assert.equal(w.ask(), null);
+});
+
+test('AC18.2: a line from the same worktree, or from another repositoryKey, gives null', POSIX, () => {
+  const w = collisionWorld();
+  w.row();
+  w.line({ worktree: 'flow-record-1000' });
+  w.line({ repositoryKey: 'other' });
+  assert.equal(w.ask(), null);
+});
+
+test('a gate row counts as heavy, and an unreadable lane answers null', POSIX, () => {
+  const w = collisionWorld();
+  w.row('. · node <files> --local', 'gate');
+  w.line({ commands: ['. · node <files> --local'] });
+  assert.match(w.ask(), /flow-record-907/);
+  assert.equal(collisionNotice({ repositoryKey: w.key, worktree: 'x', startMs: NaN, endMs: NaN, mode: 'holding', limitSet: false, env: w.env, deps: w.deps }), null);
+});
