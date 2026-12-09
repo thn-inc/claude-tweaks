@@ -475,15 +475,14 @@ test('bad table: an unparseable table or v: 2 reads as no rows', () => {
 
 test('AC5.1: a day counts at seen exactly 90% of long-call time and not at 89.99%', () => {
   const r = repo();
-  const seenLane = (calls, lines) => laneOf(calls, lines);
   const s1 = mkCall(r, { durMs: 900000 });
   const m1 = mkCall(r, { durMs: 100000, startMs: T0 + 60000 });
-  const d1 = L.coverageDay([s1, m1], seenLane([s1, m1], [lineFor(r)]));
+  const d1 = L.coverageDay([s1, m1], laneOf([s1, m1], [lineFor(r)]));
   assert.equal(d1.seenMs, 900000);
   assert.equal(d1.counts, true);
   const s2 = mkCall(r, { durMs: 899900 });
   const m2 = mkCall(r, { durMs: 100100, startMs: T0 + 60000 });
-  const d2 = L.coverageDay([s2, m2], seenLane([s2, m2], [lineFor(r)]));
+  const d2 = L.coverageDay([s2, m2], laneOf([s2, m2], [lineFor(r)]));
   assert.equal(d2.seenMs + d2.measuringMs + d2.olderMs, d2.longMs);
   assert.equal(d2.counts, false);
   assert.equal(L.coverageDay([], laneOf([], [])).counts, false);

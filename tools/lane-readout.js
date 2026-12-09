@@ -137,6 +137,13 @@ function median(values) {
   return sorted[Math.ceil(0.5 * sorted.length) - 1];
 }
 
+// Appends value to the list under key, creating the list on first use.
+function addTo(map, key, value) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
 function parseArgs(argv) {
   const out = { ok: true, coverage: false, day: null, byCommand: false, projectsDirs: [], help: false };
   for (let i = 0; i < argv.length; i++) {
@@ -574,14 +581,7 @@ function countDays(lane, calls, today) {
   const holdingCounted = [];
   if (!ph.recordingStart) return { perDay, recordingCounted, holdingCounted };
   const byDay = new Map();
-  for (const c of calls) {
-    let list = byDay.get(c.day);
-    if (!list) {
-      list = [];
-      byDay.set(c.day, list);
-    }
-    list.push(c);
-  }
+  for (const c of calls) addTo(byDay, c.day, c);
   const last = dayOf(Date.parse(today + 'T00:00:00.000Z') - DAY_MS);
   for (let t = Date.parse(ph.recordingStart + 'T00:00:00.000Z'); dayOf(t) <= last; t += DAY_MS) {
     const d = dayOf(t);
@@ -666,12 +666,7 @@ function cpuFigures(lines) {
   for (const l of lines) {
     for (const c of Array.isArray(l.perCommand) ? l.perCommand : []) {
       if (!c || typeof c.name !== 'string' || !num(c.cpuMs)) continue;
-      let list = out.get(c.name);
-      if (!list) {
-        list = [];
-        out.set(c.name, list);
-      }
-      list.push(c.cpuMs);
+      addTo(out, c.name, c.cpuMs);
     }
   }
   return out;
@@ -776,12 +771,7 @@ function demandGroups(lines) {
   for (const l of lines) {
     const t = askedMs(l);
     if (!Number.isFinite(t)) continue;
-    let list = byWindow.get(windowOf(t));
-    if (!list) {
-      list = [];
-      byWindow.set(windowOf(t), list);
-    }
-    list.push(l);
+    addTo(byWindow, windowOf(t), l);
   }
   return DEMAND_GROUPS.map(([label, lo, hi]) => {
     const values = [];
@@ -801,7 +791,6 @@ function byCommand(lines) {
 }
 
 // --- the cross-checks (AC 12-14) ---
-const SHORT_CALL_MS = 30000;
 const BUSY_ACTORS = 30;
 const CLAIM_REACHED_MS = 180000;
 const dur = (ms) => (ms === null ? '—' : ms < MINUTE_MS ? Math.round(ms / 1000) + ' s' : Math.round(ms / MINUTE_MS) + ' min');
@@ -894,7 +883,7 @@ function crossChecks(ctx) {
   const row = (label, v, flag = '') => condRow(label, v.recording, v.holding, flag).trimEnd();
   const lines = [];
 
-  const short = both((p) => dur2ms(median(calls.filter((c) => phaseOf(c.day) === p && c.durMs < SHORT_CALL_MS && !matches.has(c.id)).map((c) => c.durMs))));
+  const short = both((p) => dur2ms(median(calls.filter((c) => phaseOf(c.day) === p && c.durMs < LONG_CALL_MS && !matches.has(c.id)).map((c) => c.durMs))));
   const fleet = both((p) => {
     const values = [];
     for (const [m, v] of ctx.minutes || new Map()) if (phaseOf(dayOf(m)) === p && v.files.size >= BUSY_ACTORS) values.push(v.tools);
