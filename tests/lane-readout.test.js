@@ -925,3 +925,49 @@ test('AC14.1: the three not-heavy commands with the most Bash call time print in
   const lines = xc([], { calls: [c1, c2], rowsFor: () => ({ '. · npm test': { state: 'not-heavy', startsDocker: true } }), fsDeps: fsDeps() });
   assert.equal(lines.at(-1), 'largest not-heavy commands by call time: npm test 2.0 h (starts Docker)');
 });
+
+// --- read-only proof, the end-to-end readout, the command reference (Task 7) ---
+function hashTree(dir) {
+  const out = {};
+  const walk = (p) => {
+    for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+      const f = path.join(p, e.name);
+      if (e.isDirectory()) walk(f); else out[path.relative(dir, f)] = require('crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+test('AC16.1: the verdict form and --coverage leave the mode file, tables and log files byte-identical', () => {
+  const lines = [...burst(REC_DAYS[0], 3), ...burst(HOLD_DAYS[0], 3, { mode: 'holding' })];
+  const home = laneHomeWith({ lines, mode: { mode: 'recording' }, tables: { '/r/.git': { npm: 1 } } });
+  const projects = scratchDir('ct-lane-readout-');
+  const before = hashTree(home);
+  assert.ok(Object.keys(before).length >= 3);
+  for (const argv of [[], ['--coverage'], ['--by-command']]) {
+    call([...argv, '--projects-dir', projects], { laneHome: home });
+    assert.deepEqual(hashTree(home), before);
+  }
+});
+
+test('AC18.1: end to end: 7 counted days in each phase render the readout in the storyboard\'s order and exit 0', () => {
+  const lines = [...REC_DAYS.flatMap((d) => burst(d, 10)), ...HOLD_DAYS.flatMap((d) => burst(d, 10, { mode: 'holding' }))];
+  const v = verdictOf(lines);
+  assert.equal(v.code, 0);
+  const text = v.out.join('\n');
+  const marks = ['recording', 'at equal demand', 'cross-checks', 'largest not-heavy', 'releases that changed', 'verdict:'];
+  let from = 0;
+  for (const m of marks) {
+    const i = text.indexOf(m, from);
+    assert.ok(i >= 0, 'missing or out of order: ' + m + '\n' + text);
+    from = i + m.length;
+  }
+});
+
+test('AC19.1: docs/plugin-structure.md has one line beginning "node tools/lane-readout.js [--coverage" marked maintainer-side and not shipped, naming exits 0 to 3', () => {
+  const lines = require('./helpers/read-skill').readText(path.join(__dirname, '..', 'docs', 'plugin-structure.md')).split('\n').filter((l) => l.startsWith('node tools/lane-readout.js [--coverage'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /maintainer-side, not shipped/);
+  for (const code of ['0', '1', '2', '3']) assert.match(lines[0], new RegExp('\\b' + code + ' '));
+});
