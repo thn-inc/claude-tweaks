@@ -719,7 +719,8 @@ test('AC15.1: both conditions met prints the keep line and exits 0', () => {
     'holding                7          10                 —']);
   assert.equal(v.out[4], "the verdict's two conditions                                  recording   holding");
   const rel = v.out.findIndex((l) => l.startsWith('releases that'));
-  assert.equal(v.out[rel - 1], '');
+  assert.equal(v.out[rel - 2].startsWith('  claims held by queue pull'), true);
+  assert.equal(v.out[rel - 1].startsWith('largest not-heavy commands by call time:'), true);
   assert.equal(v.out[rel + 1], '');
 });
 
@@ -748,4 +749,165 @@ test('verdict through run: the verdict form is printed to stdout with its exit c
   const r = call([], { laneHome: laneHomeWith({ lines: [runLine({ askedAt: at('2026-12-10') })] }), readdir: (dir, o) => fs.readdirSync(dir, o) });
   assert.equal(r.code, 3);
   assert.equal(r.stdout, 'no verdict: 0 of 7 recording days count.\n');
+});
+
+// --- the cross-checks (Task 6) ---
+const costLog = require('../plugin/bin/lib/test-cost/log');
+const HDR_X = 'cross-checks'.padEnd(62) + 'recording   holding';
+const xc = (runLines, extra = {}) => L.crossChecks({ runLines, counted: countedOf(), recording: L.heavyLines(runLines, REC_DAYS), holding: L.heavyLines(runLines, HOLD_DAYS), ...extra });
+const rowOf = (lines, label) => lines.find((l) => l.startsWith('  ' + label));
+const cells = (row, label) => row.slice(('  ' + label).length).trim().split(/\s{2,}/);
+const rd = REC_DAYS[0];
+const hd = HOLD_DAYS[0];
+const shortCall = (day, durMs, extra = {}) => ({ id: 'k' + seq++, sessionId: 'S', cwd: '/nowhere', command: 'x', startMs: dayMs(day), endMs: dayMs(day) + durMs, durMs, day, ...extra });
+
+test('AC12: the block opens with the cross-checks header and keeps the storyboard labels in order', () => {
+  const lines = xc(bothPhases());
+  assert.equal(lines[0], HDR_X);
+  const labels = ['short calls, live (sessions with durations)', 'fleet steps per minute at 30+ busy actors', 'started without room', 'main-session calls over 5 min',
+    'minutes per day the lane was congested', 'cores busy outside the lane while congested, median', 'suites that failed: ', 'claims held by queue pull'];
+  assert.deepEqual(lines.slice(1, 9).map((l, i) => l.startsWith('  ' + labels[i])), labels.map(() => true));
+  assert.equal(lines.at(-1), 'largest not-heavy commands by call time: none');
+});
+
+test('AC12.1: short calls, live is the median duration of transcript Bash calls under 30 s with no lane run line', () => {
+  const label = 'short calls, live (sessions with durations)';
+  const calls = [shortCall(rd, 100), shortCall(rd, 200), shortCall(rd, 400), shortCall(rd, 29999 + 1), shortCall(rd, 5), shortCall(hd, 150)];
+  const matched = calls[4];
+  const lines = xc([], { calls, matches: new Map([[matched.id, runLine()]]) });
+  assert.deepEqual(cells(rowOf(lines, label), label), ['200 ms', '150 ms']);
+});
+
+test('AC12.2: fleet steps per minute is the median of tool calls over minutes with 30 or more busy files', () => {
+  const label = 'fleet steps per minute at 30+ busy actors';
+  const m = (tools, files) => ({ tools, files: new Set(Array.from({ length: files }, (_, i) => 'f' + i)) });
+  const base = dayMs(rd);
+  const minutes = new Map([[base, m(100, 30)], [base + 60000, m(120, 31)], [base + 120000, m(999, 29)], [base + 180000, m(140, 35)], [dayMs(hd), m(131, 40)]]);
+  assert.deepEqual(cells(rowOf(xc([], { minutes }), label), label), ['120', '131']);
+});
+
+test('AC12.3: started without room counts run lines with startedWithoutRoom: true, holding only, whatever their end', () => {
+  const label = 'started without room';
+  const lines = [...burst(rd, 2, { startedWithoutRoom: true }), ...burst(hd, 2, { mode: 'holding', startedWithoutRoom: true }),
+    ...burst(hd, 1, { mode: 'holding', startedWithoutRoom: true, ended: 'watcher-gone' }), ...burst(hd, 1, { mode: 'holding' })];
+  assert.deepEqual(cells(rowOf(xc(lines), label), label), ['—', '3']);
+});
+
+test('AC12.4: main-session calls over 5 min counts asker main lines whose waitedMs + wallMs exceeds 300000', () => {
+  const label = 'main-session calls over 5 min';
+  const lines = [...burst(rd, 1, { waitedMs: 100000, wallMs: 200001 }), ...burst(rd, 1, { waitedMs: 100000, wallMs: 200000 }),
+    ...burst(rd, 1, { asker: 'subagent', wallMs: 400000 }), ...burst(hd, 2, { mode: 'holding', wallMs: 300001 })];
+  assert.deepEqual(cells(rowOf(xc(lines), label), label), ['1', '2']);
+});
+
+test('AC12.5: congested minutes are those where the time-averaged weight of non-measuring lines over [askedAt, askedAt + waitedMs + wallMs] exceeds the core count; the row is the median over counted days', () => {
+  // capacity from deps.cores; a line weighing 13 for a whole minute on 12 cores congests it, 12 does not; a half-minute weight 26 averages 13
+  const m0 = Date.parse('2026-12-10T10:00:00.000Z');
+  const mk = (weight, wallMs, extra = {}) => runLine({ askedAt: iso(m0), weight, wallMs, waitedMs: 0, ...extra });
+  assert.deepEqual([...L.congestedMinutes([mk(13, 60000)], 12)], [m0]);
+  assert.deepEqual([...L.congestedMinutes([mk(12, 60000)], 12)], []);
+  assert.deepEqual([...L.congestedMinutes([mk(26, 30000)], 12)], [m0]);
+  assert.deepEqual([...L.congestedMinutes([mk(13, 'x'), mk('y', 60000)], 12)], []);
+  assert.deepEqual([...L.congestedMinutes([mk(7, 60000), mk(6, 60000)], 12)], [m0]);
+  const label = 'minutes per day the lane was congested';
+  const lines = [...REC_DAYS.map((d, i) => runLine({ askedAt: iso(dayMs(d)), weight: 13, wallMs: 60000 * (i < 4 ? 2 : 0) })),
+    runLine({ askedAt: iso(dayMs(hd)), mode: 'holding', weight: 13, wallMs: 180000 }),
+    runLine({ askedAt: iso(dayMs(rd)), weight: 99, wallMs: 600000, measuring: true })];
+  // recording days: 4 with 2 minutes, 3 with none -> median 2; holding: 3 on one day, 0 on six -> median 0
+  assert.deepEqual(cells(rowOf(xc(lines, { cores: 12 }), label), label), ['2', '0']);
+});
+
+test('AC12.6: cores busy outside the lane while congested is the median coresBusyOutside over outside-load lines in congested minutes', () => {
+  const label = 'cores busy outside the lane while congested, median';
+  const lines = [runLine({ askedAt: iso(dayMs(rd)), weight: 13, wallMs: 120000 }), runLine({ askedAt: iso(dayMs(hd)), mode: 'holding', weight: 13, wallMs: 60000 })];
+  const ol = (ms, n) => ({ event: 'outside-load', at: iso(ms), coresBusyOutside: n });
+  const laneLines = [ol(dayMs(rd) + 1000, 3), ol(dayMs(rd) + 61000, 4), ol(dayMs(rd) + 130000, 99), ol(dayMs(hd) + 5000, 3.4), ol(dayMs(hd) + 70000, 50)];
+  assert.deepEqual(cells(rowOf(xc(lines, { cores: 12, laneLines }), label), label), ['3.0', '3.4']);
+});
+
+test('AC12.8: claims held by queue pull, holding only: count, median waitedMs, and how many reached 180000', () => {
+  const label = 'claims held by queue pull';
+  const claim = (day, waitedMs) => ({ event: 'claim-held', at: iso(dayMs(day)), waitedMs, cleared: true });
+  const laneLines = [claim(hd, 120000), claim(hd, 180000), claim(HOLD_DAYS[1], 60000), claim(rd, 999999)];
+  const row = rowOf(xc([], { laneLines }), label);
+  assert.equal(row, condRowText(label, '—', '3', '(median 2 min, 1 reached 3 min)'));
+});
+function condRowText(label, r, h, flag) { return ('  ' + label).padEnd(62) + r.padStart(9) + h.padStart(10) + '   ' + flag; }
+
+const cost = (key, wt, atMs, wallMs, exitCode, extra = {}) => ({ repositoryKey: key, v: 1, at: iso(atMs), worktree: wt, tool: 'test-run', event: 'run', wallMs, exitCode, ...extra });
+
+test('AC13.1, AC13.3, AC13.4: a counted test-run or verify run line ran alongside when another repository line from a different worktree overlaps [at - wallMs, at]', () => {
+  const t = dayMs(rd);
+  const a = cost('K', 'w1', t + 10000, 10000, 1);
+  const b = cost('K', 'w2', t + 15000, 10000, 0);
+  const c = cost('K', 'w1', t + 100000, 1000, 1);
+  const d = cost('K', 'w1', t + 10000 + 3000, 1000, 0, { tool: 'verify' });
+  const same = L.suitesAlongside([a, b, c]);
+  assert.deepEqual([same.alongside, same.none], [{ failed: 1, n: 2 }, { failed: 1, n: 1 }]);
+  assert.deepEqual([...same.perRepository], [['K', { failed: 1, n: 2 }]]);
+  // the same worktree never counts as alongside; another repository never does either
+  const solo = L.suitesAlongside([a, d, cost('Z', 'w9', t + 10000, 10000, 0)]);
+  assert.deepEqual([solo.alongside.n, solo.none.n], [0, 3]);
+  // a line of another tool or event is not counted
+  assert.equal(L.suitesAlongside([{ ...b, tool: 'other' }, { ...b, event: 'start' }]).none.n, 0);
+});
+
+test('AC13.2, AC13.5: a cost line with a null or missing exitCode, or a numeric exitCode with a null or missing wallMs, is not counted; failed means exitCode not 0', () => {
+  const t = dayMs(rd);
+  const lines = [cost('K', 'a', t, 5000, null), cost('K', 'b', t, 5000, undefined), cost('K', 'c', t, null, 0), cost('K', 'd', t, undefined, 1),
+    cost('K', 'e', t, 5000, 2), cost('K', 'f', t + 99000, 5000, 0)];
+  const r = L.suitesAlongside(lines);
+  assert.deepEqual([r.alongside.n, r.none.n, r.none.failed], [0, 2, 1]);
+});
+
+test('AC12.7, AC13.6: the row prints both figures and, in brackets, the alongside figure per repository', () => {
+  const t = dayMs(rd);
+  const key = '/r/.git';
+  const costs = [cost(key, 'w1', t + 10000, 10000, 1), cost(key, 'w2', t + 12000, 10000, 0), cost(key, 'w3', t + 500000, 1000, 0)];
+  const lines = xc([runLine({ repositoryKey: key, repository: 'claude-tweaks', askedAt: iso(t) })], { readCostLines: () => costs.map(({ repositoryKey, ...l }) => l), now: NOW });
+  assert.equal(rowOf(lines, 'suites that failed: '),
+    '  suites that failed: with another suite of the repository alongside 1 of 2 · with none alongside 0 of 1   (claude-tweaks 1 of 2)');
+});
+
+test('AC13.1: one test writes its cost lines through test-cost/log.js appendRunLine and reads them back through the default readCostLines', () => {
+  const commonDir = scratchDir('ct-lane-readout-');
+  const t = dayMs(rd);
+  for (const [wt, ms, wall, code] of [['w1', t + 20000, 15000, 1], ['w2', t + 25000, 15000, 0], ['w1', t + 900000, 1000, 0]]) {
+    const r = costLog.appendRunLine(commonDir, { tool: 'test-run', event: 'run', wallMs: wall, exitCode: code }, { worktree: wt, now: () => ms });
+    assert.equal(r.written, true);
+  }
+  const lines = xc([runLine({ repositoryKey: commonDir, repository: 'repo-a', askedAt: iso(t) })], { now: NOW });
+  assert.equal(rowOf(lines, 'suites that failed: '),
+    '  suites that failed: with another suite of the repository alongside 1 of 2 · with none alongside 0 of 1   (repo-a 1 of 2)');
+});
+
+test('retention: a recording start before the oldest kept cost day prints the no-longer-kept line', () => {
+  // 'suites alongside: cost lines before <date> are no longer kept (<k> of <n> counted recording days)'
+  const early = [runLine({ askedAt: '2026-11-10T10:00:00.000Z' })];
+  const counted = { recordingCounted: ['2026-11-10', '2026-11-25', '2026-12-10'], holdingCounted: HOLD_DAYS, perDay: new Map() };
+  const lines = L.crossChecks({ runLines: early, counted, recording: [], holding: [], now: NOW, readCostLines: () => [] });
+  assert.equal(lines.includes('  suites alongside: cost lines before 2026-11-20 are no longer kept (1 of 3 counted recording days)'), true);
+  assert.equal(lines.some((l) => l.startsWith('  suites that failed: ')), true);
+  assert.equal(xc([runLine({ askedAt: iso(dayMs(rd)) })], { now: NOW, readCostLines: () => [] }).some((l) => l.includes('no longer kept')), false);
+});
+
+test('AC14.1: the three not-heavy commands with the most Bash call time print in hours, with (starts Docker) where marked', () => {
+  // 'largest not-heavy commands by call time: gh pr checks <n> --watch 6.1 h · sleep <n> 2.2 h · docker compose run web-e2e 1.9 h (starts Docker)'
+  const H = 3600000;
+  const rows = {
+    'gh pr checks <n> --watch': { state: 'not-heavy' }, '. · sleep <n>': { state: 'not-heavy' },
+    'docker compose run web-e2e': { state: 'not-heavy', startsDocker: true }, small: { state: 'not-heavy' }, big: { state: 'heavy' },
+  };
+  const mk = (names, ms) => ({ durMs: ms, names });
+  const calls = [mk(['gh pr checks <n> --watch'], 6.1 * H), mk(['. · sleep <n>', 'big'], 2.2 * H), mk(['docker compose run web-e2e'], 1.9 * H), mk(['small'], 0.1 * H), mk(['sleep <n>'], 0)];
+  const top = L.notHeavyTop(calls, (c) => ({ names: c.names, repo: { key: 'K' } }), () => rows);
+  assert.deepEqual(top.map((t) => [t.name, Math.round(t.ms / H * 10) / 10, t.startsDocker]),
+    [['gh pr checks <n> --watch', 6.1, false], ['sleep <n>', 2.2, false], ['docker compose run web-e2e', 1.9, true]]);
+  // through the block: one real repository, a call counted only on a counted day
+  const r = repo();
+  const day = rd;
+  const c1 = mkCall(r, { day, durMs: 2 * H, command: 'npm test' });
+  const c2 = mkCall(r, { day: '2026-12-01', durMs: 9 * H, command: 'npm test' });
+  const lines = xc([], { calls: [c1, c2], rowsFor: () => ({ '. · npm test': { state: 'not-heavy', startsDocker: true } }), fsDeps: fsDeps() });
+  assert.equal(lines.at(-1), 'largest not-heavy commands by call time: npm test 2.0 h (starts Docker)');
 });

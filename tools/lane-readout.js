@@ -619,10 +619,163 @@ function byCommand(lines) {
   return new Map([...values.keys()].sort().map((n) => [n, median(values.get(n))]));
 }
 
-// Task 6 fills this slot with the cross-checks block and the largest not-heavy commands line.
-function crossChecks(_ctx) {
-  return [];
+// --- the cross-checks (AC 12-14) ---
+const { machine } = require('../plugin/bin/lib/lane/paths');
+const costLog = require('../plugin/bin/lib/test-cost/log');
+const SHORT_CALL_MS = 30000;
+const BUSY_ACTORS = 30;
+const CLAIM_REACHED_MS = 180000;
+const median2 = (values) => (values.length ? median(values) : null);
+const dur = (ms) => (ms === null ? '—' : ms < MINUTE_MS ? Math.round(ms / 1000) + ' s' : Math.round(ms / MINUTE_MS) + ' min');
+const phaseOfDay = (counted) => {
+  const rec = new Set(counted.recordingCounted);
+  const hold = new Set(counted.holdingCounted);
+  return (day) => (rec.has(day) ? 'recording' : hold.has(day) ? 'holding' : null);
+};
+
+// UTC minutes (their start) in which demand is above capacity: the time-average over the minute of the weight of
+// each line over [askedAt, askedAt + waitedMs + wallMs]; a line whose weight, waitedMs or wallMs is not a number adds nothing.
+function congestedMinutes(runLines, capacity) {
+  const sum = new Map();
+  for (const l of runLines) {
+    const t = askedMs(l);
+    if (!Number.isFinite(t) || ttv(l) === null || !num(l.weight)) continue;
+    const e = t + ttv(l);
+    for (let m = Math.floor(t / MINUTE_MS) * MINUTE_MS; m < e; m += MINUTE_MS) {
+      sum.set(m, (sum.get(m) || 0) + l.weight * (Math.min(e, m + MINUTE_MS) - Math.max(t, m)));
+    }
+  }
+  return new Set([...sum].filter(([, v]) => v > capacity * MINUTE_MS).map(([m]) => m));
 }
+
+// AC 13: cost lines (each with a repositoryKey) of tool test-run or verify, event run; a line ran alongside when
+// another counted line of the same repository from a different worktree overlaps [at - wallMs, at].
+function suitesAlongside(costLines) {
+  const counted = [];
+  for (const l of costLines) {
+    if (!l || (l.tool !== 'test-run' && l.tool !== 'verify') || l.event !== 'run') continue;
+    if (!num(l.exitCode) || !num(l.wallMs)) continue;
+    const end = Date.parse(l.at);
+    if (!Number.isFinite(end)) continue;
+    counted.push({ l, end, start: end - l.wallMs });
+  }
+  const out = { alongside: { failed: 0, n: 0 }, none: { failed: 0, n: 0 }, perRepository: new Map() };
+  for (const a of counted) {
+    const together = counted.some((b) => b !== a && b.l.repositoryKey === a.l.repositoryKey && b.l.worktree !== a.l.worktree
+      && b.start <= a.end && a.start <= b.end);
+    const failed = a.l.exitCode !== 0 ? 1 : 0;
+    const bucket = together ? out.alongside : out.none;
+    bucket.n += 1;
+    bucket.failed += failed;
+    if (together) {
+      const r = out.perRepository.get(a.l.repositoryKey) || { failed: 0, n: 0 };
+      r.n += 1;
+      r.failed += failed;
+      out.perRepository.set(a.l.repositoryKey, r);
+    }
+  }
+  return out;
+}
+
+// AC 14: the transcript Bash call time of each command judged not heavy, a call giving its whole duration to
+// each of its names; the printed name drops a leading ". · ".
+function notHeavyTop(calls, contexts, rowsFor) {
+  const by = new Map();
+  for (const c of calls) {
+    const ctx = contexts(c);
+    if (!ctx.repo) continue;
+    const rows = rowsFor(ctx.repo.key);
+    for (const n of ctx.names) {
+      const row = Object.hasOwn(rows, n) ? rows[n] : null;
+      if (!row || row.state !== 'not-heavy') continue;
+      const name = n.replace(/^\. · /, '');
+      const e = by.get(name) || { name, ms: 0, startsDocker: false };
+      e.ms += c.durMs;
+      if (row.startsDocker === true) e.startsDocker = true;
+      by.set(name, e);
+    }
+  }
+  return [...by.values()].sort((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).slice(0, 3);
+}
+
+// The cross-checks block (storyboard labels) and the largest not-heavy commands line.
+function crossChecks(ctx) {
+  const { runLines, counted, recording, holding } = ctx;
+  const calls = ctx.calls || [];
+  const fsDeps = ctx.fsDeps || {};
+  const rowsFor = ctx.rowsFor || (() => ({}));
+  const matches = ctx.matches || new Map();
+  const phaseOf = phaseOfDay(counted);
+  const days = { recording: counted.recordingCounted, holding: counted.holdingCounted };
+  const both = (f) => ({ recording: f('recording'), holding: f('holding') });
+  const row = (label, v, flag = '') => condRow(label, v.recording, v.holding, flag).trimEnd();
+  const lines = [];
+
+  const short = both((p) => dur2ms(median2(calls.filter((c) => phaseOf(c.day) === p && c.durMs < SHORT_CALL_MS && !matches.has(c.id)).map((c) => c.durMs))));
+  const fleet = both((p) => {
+    const values = [];
+    for (const [m, v] of ctx.minutes || new Map()) if (phaseOf(dayOf(m)) === p && v.files.size >= BUSY_ACTORS) values.push(v.tools);
+    return median2(values) === null ? '—' : String(median2(values));
+  });
+  const heavy = { recording, holding };
+  const noRoom = runLines.filter((l) => l && l.event === 'run' && l.startedWithoutRoom === true && Number.isFinite(askedMs(l)));
+  const room = both((p) => (p === 'recording' ? '—' : String(noRoom.filter((l) => phaseOf(dayOf(askedMs(l))) === p).length)));
+  const main = both((p) => String(heavy[p].filter((l) => l.asker === 'main' && ttv(l) !== null && ttv(l) > OVER_MS).length));
+  const capacity = machine({ hostname: 'x', cores: ctx.cores || 1 }).capacity;
+  const minutesOver = both((p) => congestedMinutes(heavy[p], capacity));
+  const congested = both((p) => {
+    const perDay = days[p].map((d) => [...minutesOver[p]].filter((m) => dayOf(m) === d).length);
+    return median2(perDay) === null ? '—' : String(median2(perDay));
+  });
+  const outside = both((p) => {
+    const values = (ctx.laneLines || []).filter((l) => l && l.event === 'outside-load' && num(l.coresBusyOutside)
+      && Number.isFinite(Date.parse(l.at)) && minutesOver[p].has(Math.floor(Date.parse(l.at) / MINUTE_MS) * MINUTE_MS))
+      .map((l) => l.coresBusyOutside);
+    return median2(values) === null ? '—' : median2(values).toFixed(1);
+  });
+  lines.push('cross-checks'.padEnd(COND_LABEL) + 'recording   holding');
+  lines.push(row('short calls, live (sessions with durations)', short));
+  lines.push(row('fleet steps per minute at 30+ busy actors', fleet));
+  lines.push(row('started without room', room));
+  lines.push(row('main-session calls over 5 min', main));
+  lines.push(row('minutes per day the lane was congested', congested));
+  lines.push(row('cores busy outside the lane while congested, median', outside));
+
+  const names = new Map();
+  for (const l of runLines) if (l && l.event === 'run' && typeof l.repositoryKey === 'string' && !names.has(l.repositoryKey)) names.set(l.repositoryKey, l.repository);
+  const all = [...counted.recordingCounted, ...counted.holdingCounted].sort();
+  const readCost = ctx.readCostLines || costLog.readLines;
+  const countedAll = new Set(all);
+  const costLines = [];
+  if (all.length) {
+    for (const key of names.keys()) {
+      for (const l of readCost(key, { from: all[0], to: dayOf(ctx.now || Date.now()) })) {
+        if (l && typeof l.at === 'string' && countedAll.has(dayOf(l.at))) costLines.push({ ...l, repositoryKey: key });
+      }
+    }
+  }
+  const sa = suitesAlongside(costLines);
+  const per = [...sa.perRepository].map(([k, v]) => [String(names.get(k) || k), v]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  lines.push(`  suites that failed: with another suite of the repository alongside ${sa.alongside.failed} of ${sa.alongside.n} · with none alongside ${sa.none.failed} of ${sa.none.n}`
+    + (per.length ? `   (${per.map(([n, v]) => `${n} ${v.failed} of ${v.n}`).join(' · ')})` : ''));
+  const phs = phases(runLines.filter((l) => l && l.event === 'run'));
+  const oldest = dayOf(Date.parse(dayOf(ctx.now || Date.now()) + 'T00:00:00.000Z') - costLog.RETENTION_DAYS * DAY_MS);
+  if (phs.recordingStart && phs.recordingStart < oldest) {
+    lines.push(`  suites alongside: cost lines before ${oldest} are no longer kept (${counted.recordingCounted.filter((d) => d < oldest).length} of ${counted.recordingCounted.length} counted recording days)`);
+  }
+  const claims = (ctx.laneLines || []).filter((l) => l && l.event === 'claim-held' && num(l.waitedMs) && Number.isFinite(Date.parse(l.at))
+    && phaseOf(dayOf(Date.parse(l.at))) === 'holding');
+  lines.push(condRow('claims held by queue pull', '—', String(claims.length),
+    claims.length ? `(median ${dur(median(claims.map((l) => l.waitedMs)))}, ${claims.filter((l) => l.waitedMs >= CLAIM_REACHED_MS).length} reached ${dur(CLAIM_REACHED_MS)})` : '').trimEnd());
+
+  const inCounted = calls.filter((c) => countedAll.has(c.day));
+  const top = notHeavyTop(inCounted, (c) => callContext(c, fsDeps), rowsFor);
+  lines.push('largest not-heavy commands by call time: ' + (top.length
+    ? top.map((t) => `${t.name} ${(t.ms / 3600000).toFixed(1)} h${t.startsDocker ? ' (starts Docker)' : ''}`).join(' · ')
+    : 'none'));
+  return lines;
+}
+function dur2ms(ms) { return ms === null ? '—' : Math.round(ms) + ' ms'; }
 
 const secs = (ms) => (ms === null ? '—' : Math.round(ms / 1000) + ' s');
 const COND_LABEL = 62;
@@ -630,7 +783,7 @@ const condRow = (label, r, h, flag) => ('  ' + label).padEnd(COND_LABEL) + r.pad
 const per100 = (v) => (v === null ? '—' : v.toFixed(1));
 
 // The verdict form (AC 7-11, 15): { code, out } from the run lines and the counted days.
-function verdictForm({ runLines, counted, byCommand: withCommands = false }) {
+function verdictForm({ runLines, counted, byCommand: withCommands = false, lane = {} }) {
   const rc = counted.recordingCounted;
   const hc = counted.holdingCounted;
   if (rc.length < DAYS_NEEDED) return { code: 3, out: [`no verdict: ${rc.length} of ${DAYS_NEEDED} recording days count.`] };
@@ -667,7 +820,7 @@ function verdictForm({ runLines, counted, byCommand: withCommands = false }) {
     out.push('', 'per command (median time to verdict)');
     for (const n of names) out.push('  ' + n + '   recording ' + secs(rcm.has(n) ? rcm.get(n) : null) + '   holding ' + secs(hcm.has(n) ? hcm.get(n) : null));
   }
-  out.push('', ...crossChecks({ runLines, counted, recording, holding }));
+  out.push('', ...crossChecks({ ...lane, runLines, counted, recording, holding }));
   out.push('releases that changed run cost between the phases: ' + (changes.length
     ? changes.map((c) => `${c.name} (recording ${c.recordingMs.toLocaleString('en-US')} ms, holding ${c.holdingMs.toLocaleString('en-US')} ms)`).join(' · ')
     : 'none'));
@@ -733,13 +886,15 @@ function run(argv, deps = {}) {
       holdingCounted: counted.holdingCounted, replay: replayDay(runLines, counted.recordingCounted) || counted.recordingCounted[0] }).join('\n') + '\n');
     return 0;
   }
-  const verdict = verdictForm({ runLines, counted, byCommand: args.byCommand });
+  const verdict = verdictForm({ runLines, counted, byCommand: args.byCommand,
+    lane: { calls: transcripts.calls, minutes: transcripts.minutes, matches, rowsFor: cl.rowsFor, fsDeps: d, laneLines: lane.lines,
+      cores: d.cores || (os.availableParallelism ? os.availableParallelism() : os.cpus().length), readCostLines: d.readCostLines, now: d.now() } });
   d.stdout(verdict.out.join('\n') + '\n');
   return verdict.code;
 }
 
 module.exports = { run, parseArgs, phases, readLane, dayOf, median, defaultRoots, readTranscripts, USAGE,
   MATCH_WINDOW_MS, LONG_CALL_MS, callContext, matchRuns, isJudged, compareVersions, lowestRunVersion, place, coverageDay, tableRows, countDays, replayDay, renderCoverage,
-  doneLines, heavyLines, costChanges, firstCondition, secondCondition, demandGroups, byCommand, crossChecks, verdictForm };
+  doneLines, heavyLines, congestedMinutes, suitesAlongside, notHeavyTop, costChanges, firstCondition, secondCondition, demandGroups, byCommand, crossChecks, verdictForm };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));
