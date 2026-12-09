@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { runCliSync } = require('../../helpers/run-cli');
-const { ensureEntriesDir } = require('../../../plugin/bin/lib/lane/paths');
+const { ensureEntriesDir, tableFile, repositoryOf } = require('../../../plugin/bin/lib/lane/paths');
 const { writeEntry } = require('../../../plugin/bin/lib/lane/entries');
 const { appendLine } = require('../../../plugin/bin/lib/lane/log');
 const { writeMode } = require('../../../plugin/bin/lib/lane/mode');
@@ -167,9 +167,11 @@ test('AC8.4 AC8.5: malformed default-row calls', { skip: !canChmod && 'chmod 000
 test('AC9.1 AC9.2 AC9.5: views write nothing', () => {
   const p = setup();
   busy(p);
+  seedTable(p, '/a/dispatch/.git', 'dispatch');
   const before = hashTree(p.home, p.tmp, p.slots);
   lane([], p);
   lane(['--all'], p);
+  lane(['weights', '--repository', 'dispatch', '--all'], p);
   assert.deepStrictEqual(hashTree(p.home, p.tmp, p.slots), before);
   const MUTATORS = ['writeFile', 'appendFile', 'mkdir', 'mkdtemp', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'symlink', 'link', 'truncate', 'createWriteStream'];
   const calls = [];
@@ -187,12 +189,133 @@ test('AC9.1 AC9.2 AC9.5: views write nothing', () => {
   }
   const codes = [];
   try {
-    for (const argv of [[], ['--all'], ['--help'], ['--bogus']]) codes.push(lane(argv, p).code);
+    for (const argv of [[], ['--all'], ['--help'], ['--bogus'], ['weights', '--repository', 'dispatch', '--all']]) codes.push(lane(argv, p).code);
   } finally {
     for (const restore of restores) restore();
   }
   assert.deepStrictEqual(calls, []);
-  assert.deepStrictEqual(codes, [0, 0, 0, 2]);
+  assert.deepStrictEqual(codes, [0, 0, 0, 2, 0]);
+});
+
+const wrow = (over) => ({ state: 'heavy', source: 'learned', nominatedAt: iso(T - 864e5), judgedAt: iso(T - 864e5), reason: null, weight: 1, usualRunMs: 8000, costMedianMs: 11000, startsDocker: false, takesLaneItself: false, runs: [], ...over });
+const cpuRuns = (x) => [{ at: iso(T - 864e5), wallMs: 1000, cpuMs: x, withRoom: true, startsDocker: false, workers: null, exitCode: 0 }];
+const heavyRows = () => ({
+  '. \u00b7 pnpm --filter web exec tsc --noEmit': wrow({ weight: 1, usualRunMs: 8000, costMedianMs: 11000, runs: cpuRuns(400) }),
+  'apps/web \u00b7 pnpm vitest run': wrow({ weight: 4, usualRunMs: 41000, costMedianMs: 96000, runs: cpuRuns(300) }),
+  '. \u00b7 pnpm --filter hub exec tsc --noEmit': wrow({ weight: 1, usualRunMs: 22000, costMedianMs: 27000, runs: cpuRuns(200) }),
+  'apps/web \u00b7 pnpm vitest run <files>': wrow({ weight: 1, usualRunMs: 9000, costMedianMs: 9000, runs: cpuRuns(100) }),
+  m1: wrow({ state: 'measuring', runs: cpuRuns(10) }),
+  n1: wrow({ state: 'not-heavy', reason: 'under-cost' }),
+  n2: wrow({ state: 'not-heavy', reason: 'under-cost' }),
+  n3: wrow({ state: 'not-heavy', reason: 'under-cost' }),
+  n4: wrow({ state: 'not-heavy', reason: 'idles' }),
+});
+function seedTable(p, key, repository, rows = heavyRows()) {
+  const file = tableFile(p.home, key);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ v: 1, repositoryKey: key, repository, rows }));
+}
+
+test('AC6.5 AC7.6: weights --repository dispatch end to end', () => {
+  const p = setup();
+  setHolding(p);
+  seedTable(p, '/a/dispatch/.git', 'dispatch');
+  const r = lane(['weights', '--repository', 'dispatch'], p);
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.stderr, '');
+  const lines = r.stdout.split('\n');
+  assert.strictEqual(lines[0], 'thomas-mbp (12 cores) \u00b7 dispatch \u00b7 4 heavy commands (--all shows 5 more: 1 being measured, 4 not heavy)');
+  assert.match(lines[1], /^command {34}weight {2}usual run {2}cost per run {2,}runs {2}how it got here$/);
+  assert.strictEqual(lines.length, 2 + 4 + 1);
+  const all = lane(['weights', '--all', '--repository', 'dispatch'], p).stdout;
+  assert.ok(all.includes('not heavy: under 30 core-s') || all.includes('not heavy: under'), all);
+  assert.ok(all.includes('not heavy: it idles'), all);
+  assert.ok(all.includes('being measured'), all);
+});
+
+test('AC8.1 AC8.2 AC8.3 AC8.6: repository refusals', () => {
+  const p = setup();
+  setHolding(p);
+  const dir = scratchDir('lane-views-nogit-');
+  assert.deepStrictEqual(runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => dir }) }),
+    { code: 1, stdout: '', stderr: 'ct-lane: name a repository with --repository <name>\n' });
+  assert.deepStrictEqual(lane(['weights', '--repository', 'nope'], p),
+    { code: 1, stdout: '', stderr: 'ct-lane: no repository named nope on this machine. Repositories with a weights table: none\n' });
+  seedTable(p, '/a/dispatch/.git', 'dispatch');
+  seedTable(p, '/a/claude-tweaks/.git', 'claude-tweaks');
+  assert.deepStrictEqual(lane(['weights', '--repository', 'nope'], p),
+    { code: 1, stdout: '', stderr: 'ct-lane: no repository named nope on this machine. Repositories with a weights table: claude-tweaks, dispatch\n' });
+});
+
+test('AC8.4 AC8.5: malformed weights calls', () => {
+  const p = setup();
+  for (const extra of [['--repository'], ['--repository', 'a', '--repository', 'b'], ['extra'], ['--all', '--all'], ['--repository', '--all']]) {
+    assert.deepStrictEqual(lane(['weights', ...extra], p), { code: 2, stdout: '', stderr: VIEW_USAGE + '\n' }, extra.join(' '));
+  }
+});
+
+test('AC16.2: weights with an unreadable lane', { skip: !canChmod && 'chmod 000 is not enforced here' }, () => {
+  const p = setup();
+  setHolding(p);
+  const entries = ensureEntriesDir(p.tmp);
+  fs.chmodSync(entries, 0);
+  const dir = scratchDir('lane-views-nogit-');
+  try {
+    const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => dir }) });
+    assert.strictEqual(r.code, 0);
+    assert.strictEqual(r.stderr, '');
+    assert.match(r.stdout, UNAVAILABLE);
+  } finally {
+    fs.chmodSync(entries, 0o755);
+  }
+});
+
+test('AC19.1: from a linked worktree the main repository is shown', () => {
+  const p = setup();
+  setHolding(p);
+  const main = path.join(scratchDir('lane-views-repo-'), 'dispatch');
+  fs.mkdirSync(main);
+  const git = (cwd, ...a) => { const r = spawnSync('git', a, { cwd, encoding: 'utf8', windowsHide: true }); assert.strictEqual(r.status, 0, r.stderr); };
+  git(main, 'init', '-q');
+  git(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
+  const linked = path.join(path.dirname(main), 'linked');
+  git(main, 'worktree', 'add', '-q', linked);
+  seedTable(p, repositoryOf(main).key, 'dispatch');
+  const r = runCliSync(LANE, ['weights'], { env: laneEnv(p), deps: fakes(p, { cwd: () => linked }) });
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.ok(r.stdout.startsWith('thomas-mbp (12 cores) \u00b7 dispatch \u00b7 '), r.stdout);
+});
+
+test('AC19.2 AC19.3: two repositories share a name', () => {
+  const p = setup();
+  setHolding(p);
+  seedTable(p, '/b/dispatch/.git', 'dispatch');
+  seedTable(p, '/a/dispatch/.git', 'dispatch');
+  assert.deepStrictEqual(lane(['weights', '--repository', 'dispatch'], p), {
+    code: 1, stdout: '',
+    stderr: 'ct-lane: 2 repositories on this machine are named dispatch: /a/dispatch/.git, /b/dispatch/.git. Run ct-lane weights from inside the one you mean.\n',
+  });
+});
+
+test('AC20.3: runs are counted from every kept day of the log', () => {
+  const p = setup();
+  setHolding(p);
+  const name = 'apps/web \u00b7 pnpm vitest run';
+  seedTable(p, '/a/dispatch/.git', 'dispatch', { [name]: wrow({ runs: cpuRuns(300) }) });
+  for (const d of [1, 2, 3]) appendLine(p.home, runLine({ askedAt: iso(T - d * 864e5), commands: [name, 'other'] }), { now: () => T });
+  appendLine(p.home, runLine({ commands: [name], repositoryKey: '/b/dispatch/.git' }), { now: () => T });
+  appendLine(p.home, runLine({ commands: ['other'] }), { now: () => T });
+  const row = lane(['weights', '--repository', 'dispatch'], p).stdout.split('\n')[2];
+  assert.ok(/ {2,}3 {2,}learned$/.test(row), row);
+});
+
+test('weights: an unparseable table file is not a repository', () => {
+  const p = setup();
+  setHolding(p);
+  seedTable(p, '/a/dispatch/.git', 'dispatch');
+  fs.writeFileSync(path.join(p.home, 'weights', 'junk.json'), '{');
+  assert.strictEqual(lane(['weights', '--repository', 'nope'], p).stderr,
+    'ct-lane: no repository named nope on this machine. Repositories with a weights table: dispatch\n');
 });
 
 test('AC9.3 AC9.4: a dead waiting entry is the only change', () => {

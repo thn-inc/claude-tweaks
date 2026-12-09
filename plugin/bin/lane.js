@@ -16,11 +16,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { laneHome, machine, repositoryOf } = require('./lib/lane/paths');
+const { laneHome, machine, repositoryOf, weightsDir } = require('./lib/lane/paths');
 const { readState } = require('./lib/lane/state');
 const { listProcesses, laneCapacity } = require('./lib/lane/queue');
+const { readTable } = require('./lib/lane/table');
 const { readLines } = require('./lib/lane/log');
-const { summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine } = require('./lib/lane/views');
+const { summaryLine, allLists, todayFigures, todayDays, offLine, unavailableLine, weightsTable } = require('./lib/lane/views');
 const { isPidAlive } = require('./lib/suite-slot');
 const { coreCount } = require('./lib/core-count');
 const { withLaneLock } = require('./lib/lane/lock');
@@ -367,7 +368,100 @@ function state(args, deps) {
   return 0;
 }
 
-const SUBCOMMANDS = { mode, state };
+// [--repository <name>] [--all], any order, each at most once; null for anything else.
+function parseWeightsArgs(args) {
+  const out = { repository: null, all: false };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--all' && !out.all) {
+      out.all = true;
+    } else if (args[i] === '--repository' && out.repository === null && i + 1 < args.length && args[i + 1] !== '' && !args[i + 1].startsWith('--')) {
+      out.repository = args[i + 1];
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+// The repositories that have a weights table on this machine: { repositoryKey, repository } from each *.json
+// file that parses as v 1 with both strings. An absent folder is no tables.
+function tablesOnMachine(home) {
+  let names;
+  try {
+    names = fs.readdirSync(weightsDir(home));
+  } catch (_err) {
+    return [];
+  }
+  const found = [];
+  for (const name of names.filter((n) => n.endsWith('.json'))) {
+    try {
+      const t = JSON.parse(fs.readFileSync(path.join(weightsDir(home), name), 'utf8'));
+      if (t && t.v === 1 && typeof t.repositoryKey === 'string' && typeof t.repository === 'string') {
+        found.push({ repositoryKey: t.repositoryKey, repository: t.repository });
+      }
+    } catch (_err) {
+      // not a table
+    }
+  }
+  return found;
+}
+
+const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// Which table to show: { key, repository } or { refusal } (a stderr line, exit 1).
+function chooseRepository(parsed, home, deps) {
+  if (parsed.repository !== null) {
+    const tables = tablesOnMachine(home);
+    const match = tables.filter((t) => t.repository === parsed.repository);
+    if (match.length === 1) return { key: match[0].repositoryKey, repository: match[0].repository };
+    if (match.length > 1) {
+      const keys = match.map((t) => t.repositoryKey).sort(byCodePoint);
+      return { refusal: `ct-lane: ${match.length} repositories on this machine are named ${parsed.repository}: ${keys.join(', ')}. Run ct-lane weights from inside the one you mean.` };
+    }
+    const names = [...new Set(tables.map((t) => t.repository))].sort(byCodePoint);
+    return { refusal: `ct-lane: no repository named ${parsed.repository} on this machine. Repositories with a weights table: ${names.length ? names.join(', ') : 'none'}` };
+  }
+  let found = null;
+  try {
+    found = repositoryOf(deps.cwd());
+  } catch (_err) {
+    found = null;
+  }
+  if (!found) return { refusal: 'ct-lane: name a repository with --repository <name>' };
+  return { key: found.key, repository: found.repository };
+}
+
+function weights(args, deps) {
+  const parsed = parseWeightsArgs(args);
+  if (!parsed) {
+    deps.stderr(`${VIEW_USAGE}\n`);
+    return 2;
+  }
+  const pre = viewPrelude(deps);
+  if (pre.code !== undefined) return pre.code;
+  const { home, state: st, now } = pre;
+  const chosen = chooseRepository(parsed, home, deps);
+  if (chosen.refusal) {
+    deps.stderr(`${chosen.refusal}\n`);
+    return 1;
+  }
+  const table = readTable(home, chosen.key, { now });
+  let lines;
+  try {
+    lines = readLines(home, { from: '1970-01-01', to: new Date(now).toISOString().slice(0, 10) });
+  } catch (_err) {
+    lines = [];
+  }
+  const runs = lines.filter((l) => l.event === 'run' && l.repositoryKey === table.repositoryKey && Array.isArray(l.commands));
+  const rows = Object.keys(table.rows).map((name) => ({
+    name, row: table.rows[name], runCount: runs.filter((l) => l.commands.includes(name)).length,
+  }));
+  deps.stdout(`${weightsTable(rows, { machine: pre.machine, cores: st.capacity, repository: table.repository || chosen.repository, all: parsed.all })}\n`);
+  return 0;
+}
+
+const SUBCOMMANDS = { mode, state, weights };
 
 function run(argv, deps = realDeps) {
   const help = (a) => a.length === 1 && (a[0] === '--help' || a[0] === '-h');
