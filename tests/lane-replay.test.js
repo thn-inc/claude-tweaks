@@ -55,7 +55,7 @@ test('AC1.2: usage errors exit 2 with the usage line on stderr', async () => {
 
 test('AC2.1 AC2.2 AC2.3: the busiest window starts at the first 14:10 line', () => {
   const lines = [runLine({ askedAt: at('14:00'), weight: 1 })];
-  for (let i = 0; i < 12; i++) lines.push(runLine({ askedAt: at('14:' + String(10 + i * 1).padStart(2, '0')), weight: 4 }));
+  for (let i = 0; i < 12; i++) lines.push(runLine({ askedAt: at('14:' + String(10 + i).padStart(2, '0')), weight: 4 }));
   lines.push(runLine({ askedAt: at('16:00'), weight: 12 }));
   const w = busiestWindow(lines);
   assert.equal(w.from, Date.parse('2026-12-01T14:10:00Z'));
@@ -112,7 +112,7 @@ test("a line asked on the next UTC day inside the day's file is not read as that
   assert.equal(lines[0].askedAt, '2026-12-01T14:00:00Z');
 });
 
-test('an unreadable log folder exits 1', { ...chmodDenialSkip('root reads a mode 000 folder') }, async () => {
+test('an unreadable log folder exits 1', chmodDenialSkip('root reads a mode 000 folder'), async () => {
   const home = scratchDir('ct-lr-');
   makeLog(home, '2026-12-01', [runLine()]);
   fs.chmodSync(logDir(home), 0);
@@ -125,7 +125,7 @@ test('an unreadable log folder exits 1', { ...chmodDenialSkip('root reads a mode
   }
 });
 
-test('an unreadable day file exits 1', { ...chmodDenialSkip('root reads a mode 000 file') }, async () => {
+test('an unreadable day file exits 1', chmodDenialSkip('root reads a mode 000 file'), async () => {
   const home = scratchDir('ct-lr-');
   makeLog(home, '2026-12-01', [runLine()]);
   const f = path.join(logDir(home), '2026-12-01.jsonl');
@@ -267,7 +267,7 @@ test('AC6.1 AC6.2 AC6.3: the holding bound uses the last 20 earlier runs of that
 // ---- Task 3: the stand-in controller and worker (#6864) ----
 const os = require('os');
 const { EventEmitter } = require('events');
-const { spawn: spawnChild, spawnSync } = require('child_process');
+const { spawn: spawnChild } = require('child_process');
 const { burn, standIn } = require('../tools/lane-replay-stand-in');
 const { acquireSlot, slotLane, defaultSlotBase } = require('../plugin/bin/lib/suite-slot');
 const { entriesDir } = require('../plugin/bin/lib/lane/paths');
@@ -622,6 +622,7 @@ function fakeWorld({ cores = 8, gitMs = 5, script = {} } = {}) {
 const D5 = '2026-12-01';
 const W0 = Date.parse(D5 + 'T10:00:00Z');
 const r5 = (offsetMs, over = {}) => runLine({ askedAt: new Date(W0 + offsetMs).toISOString(), weight: 2, cpuMs: 6000, ...over });
+const tempLeft = (w) => fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-'));
 const passOf = (w) => JSON.parse(fs.readFileSync(resultPath(w.home, D5, 'today'), 'utf8'));
 function costFile(repoKey, day, lines) {
   const dir = path.join(repoKey, 'claude-tweaks-test-costs');
@@ -786,7 +787,7 @@ test('the pass temp folder is gone after the pass', async () => {
   const w = fakeWorld();
   makeLog(w.home, D5, [r5(0)]);
   assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 0, w.stderr);
-  assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
+  assert.deepEqual(tempLeft(w), []);
 });
 
 test('a stand-in that reports failed fails the pass with no result file', async () => {
@@ -804,7 +805,7 @@ test('a stand-in that reports failed fails the pass with no result file', async 
   assert.equal(await run(['--day', D5, '--pass', 'today'], w.deps), 1);
   assert.equal(w.stdout.endsWith("stopped: the replay's own lane could not be read (no lane).\n"), true);
   assert.equal(fs.existsSync(resultPath(w.home, D5, 'today')), false);
-  assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
+  assert.deepEqual(tempLeft(w), []);
 });
 
 test('AC5.6: two repositories with same-named worktrees each pair only with their own cost line', async () => {
@@ -834,7 +835,7 @@ test('Review Focus 3: a controller that cannot start mid-pass kills the others',
   const first = w.spawned.find((s) => s.spec);
   assert.deepEqual(first.child.kills, ['SIGTERM', 'SIGKILL'], 'the running controller');
   for (const s of w.spawned.filter((x) => x !== first)) assert.deepEqual(s.child.kills, [], 'closed children are left alone');
-  assert.deepEqual(fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-')), []);
+  assert.deepEqual(tempLeft(w), []);
 });
 
 test('a result file that cannot be written prints the reason, leaves no part file and exits 1', async () => {
@@ -924,7 +925,6 @@ test('the loop wakes when the last controller closes, not at its next sleep', as
 
 const { stoppedLine } = require('../tools/lane-replay');
 const { modeFile, weightsDir } = require('../plugin/bin/lib/lane/paths');
-const tempLeft = (w) => fs.readdirSync(w.tmp).filter((n) => n.startsWith('ct-lane-replay-'));
 
 test('AC9.1 AC9.2 AC9.3: a real heavy run stops the pass and keeps nothing', async () => {
   const w = fakeWorld();

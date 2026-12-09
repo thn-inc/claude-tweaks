@@ -613,7 +613,8 @@ function gate(today, holding) {
   const verdict = worse(pct(today.runs.map(timeToVerdict), 0.5), pct(holding.runs.map(timeToVerdict), 0.5));
   const shortCmd = worse(pct(today.shortCommandMs, 0.5), pct(holding.shortCommandMs, 0.5));
   if (!verdict && !shortCmd) return 'gate: holding is no worse on time to verdict and on the short command.';
-  const what = verdict && shortCmd ? 'time to verdict and the short command' : verdict ? 'time to verdict' : 'the short command';
+  let what = 'the short command';
+  if (verdict) what = shortCmd ? 'time to verdict and the short command' : 'time to verdict';
   return 'gate: holding is worse on ' + what + '. Do not switch to holding.';
 }
 
@@ -708,17 +709,15 @@ async function runInner(argv, deps) {
     d.stdout("no runs: the lane's log has no run lines for " + args.day + '.\n');
     return 3;
   }
-  if (args.pass) {
-    const q = await quietCheck(d);
-    if (!q.quiet) {
-      d.stdout(notQuietLine(q));
-      return 3;
-    }
-    d.stdout(quietLine(q));
-    const window = busiestWindow(runs);
-    const inside = (l) => askedMs(l) >= window.from && askedMs(l) < window.to;
-    return runPass({ day: args.day, pass: args.pass, home, window, runs: runs.filter(inside), leftOut: day.lines.filter((l) => leftOutLine(l) && inside(l)).length, deps: d });
+  const q = await quietCheck(d);
+  if (!q.quiet) {
+    d.stdout(notQuietLine(q));
+    return 3;
   }
+  d.stdout(quietLine(q));
+  const window = busiestWindow(runs);
+  const inside = (l) => askedMs(l) >= window.from && askedMs(l) < window.to;
+  return runPass({ day: args.day, pass: args.pass, home, window, runs: runs.filter(inside), leftOut: day.lines.filter((l) => leftOutLine(l) && inside(l)).length, deps: d });
 }
 
 module.exports = { busyCores, liveMachineRuns, quietCheck, notQuietLine, quietLine, USAGE, parseArgs, standInEligible, leftOutLine, busiestWindow, readDay, run,
