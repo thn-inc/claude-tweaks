@@ -148,14 +148,17 @@ jobs:
           TEMP: ${{ runner.temp }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        # Timeout budget (90-min job limit): each shard's suite is about 4-7 min at
-        # 8 shards (measured 5.1-9.1 min at 6, run 48650841223) and is bounded at 20
-        # (--cmd-timeout tests=1200000). Reruns of the failing files run 4 at a time
-        # (verify-scope.json concurrency.reruns, #5189). Each hung file costs up to
+        # Timeout budget (90-min job limit): each shard's suite is projected at about
+        # 4-7 min at 8 shards (measured 5.1-9.1 min at 6, run 48650841223) and is
+        # bounded at 20 (--cmd-timeout tests=1200000). Each hung file costs up to
         # 10 min (--baseline-timeout tests=600000) in each of the base, isolated and
-        # retry phases, so up to 4 hung files cost 3 x 10 = 30 min in parallel and 8
-        # hung files 60: 20 + 60 = 80 min, inside 90 — verify still writes its report
-        # and the filer still runs.
+        # retry phases. A timeout sign in a failing check's log, or a rerun that hits
+        # its --baseline-timeout, switches the later phases to one at a time
+        # (baseline.js), so hung files run serially and the budget is the serial worst
+        # case: two hung files cost 20 + 2 x 3 x 10 = 80 min, inside 90. More than
+        # that may overrun the job before verify writes its report. Reruns run 4 at a
+        # time (verify-scope.json concurrency.reruns, #5189), which only shortens
+        # reruns that do not time out.
         # --no-baseline-fixed skips the extra full `npm test` at base that
         # computes the report-only `fixed` list: nothing here reads it, so that
         # extra suite run would only spend the budget above.
