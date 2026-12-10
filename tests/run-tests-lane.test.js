@@ -27,9 +27,11 @@ function fixtureRoot() {
 // Runs the runner (or a copy at `runner`) over a fixture root; the lane holds this test process's call unless `mode` is off.
 function run({ root = fixtureRoot(), mode = 'holding', extra = {}, runner = RUNNER } = {}) {
   const slotDir = scratchDir('run-tests-lane-slots-', { realpath: true });
+  // The inner runner's own run root (ct-test-runs) goes in a private TMPDIR, never the outer runner's.
+  const tmp = scratchDir('run-tests-lane-tmp-', { realpath: true });
   const lane = laneFixture({ mode });
   lane.holdCall({ shellPid: process.pid });
-  const env = laneChildEnv(slotEnv(slotDir, { CT_RUN_TESTS_REPO_ROOT: root, ...lane.env, ...extra }));
+  const env = laneChildEnv(slotEnv(slotDir, { CT_RUN_TESTS_REPO_ROOT: root, TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...lane.env, ...extra }));
   const result = spawnSync(process.execPath, [runner, 'tests/one.test.js'], { cwd: root, env, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' });
   return { result, slotDir, root, ignored: result.stderr.split('\n').filter((l) => IGNORED.test(l)) };
 }

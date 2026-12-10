@@ -66,6 +66,21 @@ test('AC9.3: concurrency.suiteSlots: 1 in verify-scope.json takes the slot under
   assert.deepStrictEqual({ lane: slot.lane, index: slot.index, slots: slot.slots }, { lane: 'full', index: 0, slots: 1 });
 });
 
+// A declaration that exists but does not parse may carry a limit, so it counts as one — as test-run.js and
+// tools/run-tests.js read it (lane.js readDeclaredSlots).
+test('AC9.3: a verify-scope.json that does not parse counts as a set limit: the slot is taken under a lane-held call', POSIX, async () => {
+  const r = tmpGitRepo();
+  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), '{ "checks": { "tests": { "unit": "placeholder" } }, "rules": [], "concurrency": { "suiteSlots": 1');
+  const { env } = laneHeld();
+  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
+  assert.strictEqual(run.code, 0, run.stdout + run.stderr);
+  assert.match(run.stderr, /concurrency ignored/);
+  const { slot } = reportAt(r);
+  assert.ok(slot, 'the unreadable declaration takes the slot');
+  assert.deepStrictEqual({ lane: slot.lane, index: slot.index, slots: slot.slots }, { lane: 'full', index: 0, slots: 1 });
+});
+
 test('AC9.1: mode off takes the slot as today', POSIX, async () => {
   const r = tmpGitRepo();
   const { env } = laneHeld('off');
@@ -262,6 +277,37 @@ test('AC11.1: a timed-out tests check (exitCode null) overlapped by another work
   const run = await runCli(['--cmd', 'tests=' + nodeCmd('setTimeout(() => {}, 5000)'), '--cmd-timeout', 'tests=300'], { cwd: r.repo, env, ...BOUND });
   assert.strictEqual(run.code, 1, run.stdout + run.stderr);
   assert.strictEqual(reportAt(r).checks.tests.exitCode, null);
+  assert.match(run.stdout, COLLISION);
+});
+
+test('AC11.1: when the first failed suite was not overlapped but the second was, the collision notice is printed', POSIX, async () => {
+  const r = tmpGitRepo();
+  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { unit: 'placeholder', integ: 'placeholder' } }, rules: [] }));
+  r.git('add', '.');
+  r.git('commit', '-q', '-m', 'declaration');
+  const base = r.git('rev-parse', 'HEAD').trim();
+  const branch = r.git('symbolic-ref', '--short', 'HEAD').trim();
+  const { lane, env } = laneOnly('holding');
+  const rep = repositoryOf(r.repo);
+  writeDeclared(lane.home, rep.key, rep.repository, DECLARED, { source: 'declared', workers: 3, wallMs: 1000, cpuMs: 1000, exitCode: 0, takesLaneItself: false });
+  // integ writes another worktree's run line as it starts, then fails: the line overlaps integ, never unit before it.
+  const script = path.join(tmpDir(), 'other-run.js');
+  fs.writeFileSync(script, [
+    'const { appendLine } = require(process.argv[2]);',
+    "appendLine(process.env.CT_LANE_HOME, { event: 'run', askedAt: new Date().toISOString(), waitedMs: 0, wallMs: 600000, repositoryKey: process.argv[3], worktree: 'flow-record-907', commands: [process.argv[4]], mode: 'holding' }, { now: Date.now });",
+    'process.exit(1);',
+  ].join('\n'));
+  const logJs = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'lane', 'log.js');
+  const integ = 'node "' + script + '" "' + logJs + '" "' + rep.key + '" "' + DECLARED + '"';
+  // --baseline keeps the suites running after unit fails, so both run and both fail.
+  const args = ['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', branch, '--cmd', 'unit=' + nodeCmd('process.exit(1)'), '--cmd', 'integ=' + integ,
+    '--baseline', base, '--baseline-cmd', 'unit=node -e 0 {file}', '--baseline-cmd', 'integ=node -e 0 {file}'];
+  const run = await runCli(args, { cwd: r.repo, env, ...BOUND });
+  assert.strictEqual(run.code, 1, run.stdout + run.stderr);
+  const { checks } = reportAt(r);
+  assert.deepStrictEqual([checks.unit.exitCode, checks.integ.exitCode], [1, 1]);
+  assert.strictEqual(runLines(lane.home).length, 1, 'the integ script wrote its line');
   assert.match(run.stdout, COLLISION);
 });
 
