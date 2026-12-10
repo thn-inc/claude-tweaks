@@ -189,6 +189,13 @@ function beforeCall(ctx, deps = {}) {
     const placed = (lane.lookupCall || lookupCall)(table, commands);
     if (placed.heavyNames.length === 0 && placed.measuringNames.length === 0) return undefined;
     if (placed.takesLaneItself) return undefined;
+    // A routed test command takes the lane under its routed name (`ct-test-run -- …`, test-runs/path.js), a
+    // name the typed text never yields: look the final text up as well, so the suite is not held twice.
+    const finalText = typeof ctx.finalCommand === 'string' ? ctx.finalCommand : typed;
+    if (finalText !== typed) {
+      const routed = (lane.commandsOf || require('../lane/names').commandsOf)(finalText, { cwd, worktreeRoot: repo.worktreeRoot });
+      if ((lane.lookupCall || lookupCall)(table, routed).takesLaneItself) return undefined;
+    }
     const env = ctx.env || {};
     const sessionPid = (lane.claudePid || require('../run-liveness/process-probe').claudePid)(env)
       ?? deps.parentPid ?? process.ppid;

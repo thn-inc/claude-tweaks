@@ -59,10 +59,10 @@ function fixture({ mode = 'holding', rows = {} } = {}) {
     platform: 'darwin',
     tmpdir: () => osTmp,
   };
-  f.run = ({ command, input = {}, envOver = {}, deps = {} } = {}) => {
+  f.run = ({ command, finalCommand = command, input = {}, envOver = {}, deps = {} } = {}) => {
     const ctx = {
       input: { cwd: repoDir, session_id: 's1', tool_use_id: 'toolu_01', tool_input: { command }, ...input },
-      cwd: repoDir, env: { ...env, ...envOver }, homeDir: () => home, finalCommand: command,
+      cwd: repoDir, env: { ...env, ...envOver }, homeDir: () => home, finalCommand,
     };
     return beforeCall(ctx, { ...f.deps, ...deps, lane: { ...f.lane, ...(deps.lane || {}) } });
   };
@@ -179,6 +179,23 @@ test('AC9.1: takesLaneItself returns at once and starts no watcher, in holding a
     const f = fixture({ mode, rows: { '. · npm test': heavy(4, 41000, { takesLaneItself: true }) } });
     f.occupy(12);
     assert.strictEqual(f.run({ command: 'npm test' }), undefined, mode);
+    assert.strictEqual(f.waits.length, 0, mode);
+    assert.strictEqual(f.sleeps, 0, mode);
+    assert.strictEqual(f.specs.length, 0, mode);
+    assert.deepStrictEqual(f.markers(), [], mode);
+  }
+});
+
+test('a typed test command routed to ct-test-run, whose routed row takes the lane itself, is not held twice', () => {
+  // The test path marks its row under the routed name (test-runs/path.js); the typed name can still earn
+  // a heavy row of its own, so only the final text shows that the call takes the lane itself.
+  for (const mode of ['holding', 'recording']) {
+    const f = fixture({ mode, rows: {
+      '. · npm test': heavy(4, 41000),
+      '. · ct-test-run -- npm test': heavy(4, 41000, { takesLaneItself: true }),
+    } });
+    f.occupy(12);
+    assert.strictEqual(f.run({ command: 'npm test', finalCommand: 'ct-test-run -- npm test' }), undefined, mode);
     assert.strictEqual(f.waits.length, 0, mode);
     assert.strictEqual(f.sleeps, 0, mode);
     assert.strictEqual(f.specs.length, 0, mode);
