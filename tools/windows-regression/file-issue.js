@@ -9,7 +9,8 @@
 // (`--shards-dir <dir> --expect <n>`, #5685), decides the job's exit code, and — on
 // `main` only — files ONE `type:bug` GitHub issue naming the test files that
 // newly fail (or comments on the open issue already covering this commit; a run
-// that names no failing file also takes an open "(not adjudicated)" one). The workflow's result IS this CLI's exit code.
+// that names no attributable file also takes an open "(not adjudicated)" one).
+// The workflow's result IS this CLI's exit code.
 //
 // Optional flags: `--log <path>` (with `--report` only) — the uncapped verify
 // log of the tests check, the excerpt source when readable (an unreadable one is
@@ -642,12 +643,13 @@ function lookupMergedPr(repo, sha, deps) {
 
 // The open issue already covering this run, or null: one of ours (titled
 // TITLE_PREFIX…) naming this commit's short sha, else — for a run that names no
-// attributable file (`shaOnly` false: not adjudicated, nothing attributed) — one of ours
-// ending in the not-adjudicated suffix. Any verdict that names attributable files, in either
-// mode and adjudicated or not, never falls back: its regressions would be buried in another
-// commit's never-auto-closed issue. Each lookup puts its distinguishing words in the search, so a busy label can't push the
-// match past --limit. A failing or unparseable listing is "none": it must never
-// block filing.
+// attributable file (`shaOnly` false: not adjudicated, nothing attributed) — one
+// of ours ending in the not-adjudicated suffix. Any verdict that names
+// attributable files, in either mode and adjudicated or not, never falls back:
+// its regressions would be buried in another commit's never-auto-closed issue.
+// Each lookup puts its distinguishing words in the search, so a busy label can't
+// push the match past --limit. A failing or unparseable listing is "none": it
+// must never block filing.
 function findExistingIssue(repo, short, shaOnly, deps) {
   const ours = (search) => {
     const issues = JSON.parse(deps.gh(['issue', 'list', '--repo', repo, '--state', 'open', '--label', LABEL,
