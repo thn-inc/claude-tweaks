@@ -13,3 +13,6 @@ tests/bin-lib/reconcile/archive-merged-real-ps.test.js
 
 # refused: setuid ps — the entry-marker case runs ps -o args= -p on a real entry.js child, and the sandbox refuses to start the setuid-root ps
 tests/test-container-setup-real-ps.test.js
+
+# refused: setuid ps — the claimShell real-list case calls claimShell and acquireShell with no listProcesses, so shell-claim lists processes through proc-read's /bin/ps, and the sandbox refuses to start the setuid-root ps
+tests/bin-lib/lane/watcher-real-ps.test.js
