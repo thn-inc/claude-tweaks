@@ -5,15 +5,31 @@
 // verdict + issue filer (#3316).
 //
 // Reads the report.json that `plugin/bin/verify.js --baseline <base> --json`
-// wrote on the windows-latest job, decides the job's exit code, and — on
+// wrote on the windows-latest job (`--report <path>`), or every shard's report
+// (`--shards-dir <dir> --expect <n>`, #5685), decides the job's exit code, and — on
 // `main` only — files ONE `type:bug` GitHub issue naming the test files that
 // newly fail (or comments on the open issue already covering this commit / the
 // open "(not adjudicated)" one). The workflow's result IS this CLI's exit code.
 //
-// Optional flags: `--log <path>` — the uncapped verify log of the tests check,
-// the excerpt source when readable (an unreadable one is a stderr note, not an
-// error; the report's capped failingRegion is the fallback). `--base <sha>` —
-// the commit verify compared against, named in the issue's lead line.
+// Optional flags: `--log <path>` (with `--report` only) — the uncapped verify
+// log of the tests check, the excerpt source when readable (an unreadable one is
+// a stderr note, not an error; the report's capped failingRegion is the
+// fallback). `--base <sha>` — the commit verify compared against, named in the
+// issue's lead line.
+//
+// Shards (#5685): `--shards-dir <dir> --expect <n>` reads
+// <dir>/verify-report-<k>/verify-report.json and its verify-logs/tests.log for
+// k = 1..n — the layout actions/download-artifact writes for
+// `pattern: verify-report-*` without merge-multiple — and reaches ONE verdict:
+// a pass only when every shard's report is present and passes; adjudicated only
+// when every report is present and every failing shard is adjudicated. A run
+// files at most one issue per commit, listing the adjudicated shards' newly
+// failing files (even under the "(not adjudicated)" title) and naming every
+// shard without a verdict (no report, or not adjudicated) in its own section.
+// The shards' logs, joined, are the excerpt source. No shard report at all is
+// the "no verify report" case below. Closing fixed records reads the union of
+// the shards' failing sets, and is skipped when any shard's set is unknown or
+// missing.
 //
 // Excerpts follow `baselineAdjudicated.attributedTests` (#3723): one per test
 // the adjudication attributed as new, so a file's pre-existing failure is not
@@ -41,7 +57,8 @@
 //      (a non-main ref files nothing); or the report is missing / unreadable /
 //      not a JSON object (on main, that also files a "no verify report" issue —
 //      the next push would otherwise take the unevaluated commit as its base);
-//      or a `gh` failure while filing
+//      or a `gh` failure while filing. With --shards-dir: any shard's report
+//      missing, or any shard failing
 //   2  malformed invocation
 //
 // Fails closed: a failed run whose adjudication never ran or crashed
@@ -51,6 +68,7 @@
 // Maintainer-only tooling under tools/ — not shipped plugin payload.
 
 const fs = require('fs');
+const path = require('path');
 const { execFileSync } = require('child_process');
 const { tapLines } = require('../../plugin/bin/lib/verify/extract.js');
 
@@ -63,18 +81,19 @@ const EXCERPT_MAX_LINES = 12;
 const EXCERPTS_PER_FILE = 5;
 const FALLBACK_LINES = 200;
 const NOT_RUN = 'baseline adjudication did not run';
-const REQUIRED_FLAGS = ['--report', '--ref', '--sha', '--repo', '--run-url'];
-const OPTIONAL_FLAGS = ['--log', '--base'];
+const REQUIRED_FLAGS = ['--ref', '--sha', '--repo', '--run-url'];
+// --report and --shards-dir are the two modes: exactly one is required.
+const OPTIONAL_FLAGS = ['--report', '--shards-dir', '--expect', '--log', '--base'];
 const NOT_ADJUDICATED_SUFFIX = '(not adjudicated)';
 const TITLE_PREFIX = 'Windows regression: ';
 const GH_TIMEOUT_MS = 60000;
 
-const USAGE = `usage: file-issue.js --report <path> --ref <ref> --sha <sha> --repo <owner/name> --run-url <url>
-                     [--log <path>] [--base <sha>]
+const USAGE = `usage: file-issue.js --report <path> [--log <path>] --ref <ref> --sha <sha> --repo <owner/name> --run-url <url> [--base <sha>]
+       file-issue.js --shards-dir <dir> --expect <n> --ref <ref> --sha <sha> --repo <owner/name> --run-url <url> [--base <sha>]
 
-Reads verify.js's report.json and, when the verify outcome is a failure on
-${MAIN_REF}, files one ${LABEL} issue naming the newly failing test files — or
-comments on the open issue already covering this commit.
+Reads verify.js's report.json (or every shard's) and, when the verify outcome is
+a failure on ${MAIN_REF}, files one ${LABEL} issue naming the newly failing
+test files — or comments on the open issue already covering this commit.
 
 On ${MAIN_REF}, on every readable report, after filing, it also closes open
 regression records whose listed files are all absent from the head's failing
@@ -85,14 +104,22 @@ file list, an unknown filing commit, or a non-ancestor one stays open. A
 bot:in-progress record gets one comment, not a close. A gh failure there never
 changes the exit code.
 
-  --log <path>   the uncapped verify log of the tests check; the excerpt source
-                 when readable, else the report's capped failingRegion
-  --base <sha>   the commit verify compared against, named in the issue
+  --report <path>     verify.js's report.json for the whole suite
+  --log <path>        with --report: the uncapped verify log of the tests check;
+                      the excerpt source when readable, else the report's capped
+                      failingRegion
+  --shards-dir <dir>  the shards' reports instead: <dir>/verify-report-<k>/
+                      verify-report.json and verify-logs/tests.log, k = 1..n.
+                      One verdict for all of them — a pass only when every
+                      report is present and passes; at most one issue, which
+                      names each shard without a verdict
+  --expect <n>        with --shards-dir: the number of shards (positive integer)
+  --base <sha>        the commit verify compared against, named in the issue
 
 exit codes:
   0  the verify outcome is a pass — nothing filed (fixed records may be closed)
-  1  the verify outcome is a failure (filed on main only), the report is
-     unreadable, or a \`gh\` failure while filing
+  1  the verify outcome is a failure (filed on main only), the report (or any
+     shard's) is unreadable, or a \`gh\` failure while filing
   2  malformed invocation
 `;
 
@@ -108,6 +135,14 @@ function parseArgs(argv) {
   }
   const missing = REQUIRED_FLAGS.filter((f) => !(f.slice(2) in opts));
   if (missing.length) return { error: `missing required flag(s): ${missing.join(', ')}` };
+  if (('report' in opts) === ('shards-dir' in opts)) return { error: 'exactly one of --report or --shards-dir is required' };
+  if ('log' in opts && !('report' in opts)) return { error: '--log requires --report' };
+  if ('expect' in opts && !('shards-dir' in opts)) return { error: '--expect requires --shards-dir' };
+  if ('shards-dir' in opts) {
+    if (!('expect' in opts)) return { error: '--shards-dir requires --expect' };
+    if (!/^[1-9]\d*$/.test(opts.expect)) return { error: `--expect must be a positive integer, got ${opts.expect}` };
+    opts.expect = Number(opts.expect);
+  }
   return { opts };
 }
 
@@ -419,7 +454,11 @@ function possibleRename(entry) {
   return Number.isInteger(h) && h === b && h > 0 && Array.isArray(absent) && absent.length === tests.length;
 }
 
-function composeIssue({ report, verdict, sha, base, pr, runUrl, logText }) {
+// `notes` (--shards-dir): one line per shard without a verdict, listed in their
+// own section ahead of the files, so the body cap can never drop them. With
+// notes, a not-adjudicated verdict still lists the files the adjudicated shards
+// attributed; without them (--report) such a verdict lists none, as before.
+function composeIssue({ report, verdict, sha, base, pr, runUrl, logText, notes = [] }) {
   const short = sha.slice(0, 9);
   const title = verdict.adjudicated
     ? `${TITLE_PREFIX}${verdict.attributable.length} test file(s) newly failing after ${short}`
@@ -431,7 +470,8 @@ function composeIssue({ report, verdict, sha, base, pr, runUrl, logText }) {
     pr ? `**Merged PR:** #${pr.number} (${pr.url})` : '**Merged PR:** unknown',
     `**Run:** ${runUrl}`,
   ];
-  if (verdict.adjudicated) {
+  if (notes.length) parts.push(['### Shards without a verdict', ...notes.map((n) => `- ${n}`)].join('\n'));
+  if (verdict.adjudicated || (notes.length > 0 && verdict.attributable.length > 0)) {
     // Every file name first, excerpts after — the body cap can only drop excerpts.
     const timedOut = new Set(timedOutOf(report));
     // The uncapped log first when readable; a file no log line names retries on
@@ -468,7 +508,8 @@ function composeIssue({ report, verdict, sha, base, pr, runUrl, logText }) {
       if (excerpt !== null) excerpts.push(`#### \`${file}\`\n\n_${why} — excerpt around the first log line naming this file._\n\n${fence(excerpt)}`);
     }
     if (excerpts.length) parts.push(['### Failure excerpts', ...excerpts].join('\n\n'));
-  } else {
+  }
+  if (!verdict.adjudicated) {
     const output = regionLines.slice(0, FALLBACK_LINES).join('\n');
     const cause = verdict.reason === NOT_RUN ? NOT_RUN : `${NOT_RUN}: ${verdict.reason}`;
     parts.push(`### Failing output (${cause})\n\n${output ? fence(output) : '(no failing output captured)'}`);
@@ -490,6 +531,95 @@ function composeNoReportIssue({ sha, runUrl, problem }) {
       '_Filed by .github/workflows/windows-regression.yml. Shape it with /claude-tweaks:specify before building._',
     ].join('\n\n'),
   };
+}
+
+// { report } or { problem } — the one place a report file is read and checked.
+function readReport(reportPath, deps) {
+  let report;
+  try {
+    report = JSON.parse(deps.readFile(reportPath));
+  } catch (e) {
+    return { problem: `cannot read report ${reportPath}: ${e.message}` };
+  }
+  return isPlainObject(report) ? { report } : { problem: `report ${reportPath} is not a JSON object` };
+}
+
+// Every shard's report and tests log under `dir` (#5685), k = 1..expect. A shard
+// whose report is unreadable, unparseable or not an object is `missing`, with
+// its problem; an unreadable log is a stderr note only.
+function readShards(dir, expect, deps) {
+  const shards = [];
+  const missing = [];
+  for (let id = 1; id <= expect; id++) {
+    const shardDir = path.join(dir, `verify-report-${id}`);
+    const read = readReport(path.join(shardDir, 'verify-report.json'), deps);
+    if (read.problem) { missing.push({ id, problem: read.problem }); continue; }
+    const shard = { id, report: read.report };
+    const logPath = path.join(shardDir, 'verify-logs', 'tests.log');
+    try {
+      shard.logText = deps.readFile(logPath);
+    } catch (e) {
+      deps.stderr(`${TOOL}: shard ${id}/${expect}: cannot read log ${logPath}: ${e.message}\n`);
+    }
+    shards.push(shard);
+  }
+  return { shards, missing };
+}
+
+// The evidence closeFixedIssues reads from one report.
+function evidenceOf(report) {
+  return { set: headFailingSet(report), skip: closeSkipReason(report), flaky: flakyPassedOf(report) };
+}
+
+// One verdict from every shard (#5685). `report` is a merged report carrying
+// exactly what composeIssue reads: the failing region (the unadjudicated failing
+// shards' when there are any — the raw output a not-adjudicated issue quotes —
+// else every failing shard's, the excerpt fallback), each region headed
+// `# shard <k>`; the unioned timedOut and attributedTests. `notes` names each
+// shard without a verdict. `evidence` is the union of the shards' failing sets —
+// unknown when any shard's is unknown or missing.
+function combineShards({ shards, missing }) {
+  const n = shards.length + missing.length;
+  const judged = shards.map((s) => ({ ...s, verdict: classify(s.report) }));
+  const failing = judged.filter((s) => s.verdict.outcome === 'fail');
+  const unadjudicated = failing.filter((s) => !s.verdict.adjudicated);
+  const notes = [
+    ...missing.map((m) => ({ id: m.id, line: `shard ${m.id}/${n}: no verify report (${m.problem})` })),
+    ...unadjudicated.map((s) => ({ id: s.id, line: `shard ${s.id}/${n}: not adjudicated — ${s.verdict.reason}` })),
+  ].sort((a, b) => a.id - b.id).map((x) => x.line);
+  const adjudicated = notes.length === 0;
+  const verdict = {
+    outcome: missing.length === 0 && failing.length === 0 ? 'pass' : 'fail',
+    adjudicated,
+    attributable: [...new Set(failing.filter((s) => s.verdict.adjudicated).flatMap((s) => s.verdict.attributable))].sort(),
+    reason: adjudicated ? null : `${notes.length} of ${n} shard(s) without a verdict`,
+  };
+  const failingRegion = (unadjudicated.length ? unadjudicated : failing)
+    .map((s) => ({ id: s.id, region: failingRegionOf(s.report) }))
+    .filter((x) => x.region)
+    .map((x) => `# shard ${x.id}\n${x.region}`)
+    .join('\n');
+  const attributedTests = {};
+  for (const s of shards) {
+    const ba = s.report.baselineAdjudicated;
+    if (isPlainObject(ba) && isPlainObject(ba.attributedTests)) Object.assign(attributedTests, ba.attributedTests);
+  }
+  const report = {
+    checks: { tests: { failingRegion } },
+    baselineAdjudicated: { timedOut: [...new Set(shards.flatMap((s) => timedOutOf(s.report)))], attributedTests },
+  };
+  const sets = shards.map((s) => ({ id: s.id, set: headFailingSet(s.report) }));
+  const unknown = sets.find((x) => x.set.unknown);
+  let set;
+  if (missing.length) set = { unknown: `shard ${missing[0].id}/${n} has no verify report` };
+  else if (unknown) set = { unknown: `shard ${unknown.id}/${n}: ${unknown.set.unknown}` };
+  else set = { files: [...new Set(sets.flatMap((x) => x.set.files))] };
+  const evidence = {
+    set,
+    skip: shards.map((s) => closeSkipReason(s.report)).find((r) => r !== null) || null,
+    flaky: [...new Set(shards.flatMap((s) => flakyPassedOf(s.report)))],
+  };
+  return { verdict, report, notes, evidence };
 }
 
 function lookupMergedPr(repo, sha, deps) {
@@ -532,26 +662,46 @@ function run(argv, deps) {
   const parsed = parseArgs(argv);
   if (parsed.help) { deps.stdout(USAGE); return 0; }
   if (parsed.error) { err(`${TOOL}: ${parsed.error}`); deps.stderr(USAGE); return 2; }
-  const { report: reportPath, ref, sha, repo, 'run-url': runUrl, log: logPath, base } = parsed.opts;
+  const { report: reportPath, 'shards-dir': shardsDir, expect, ref, sha, repo, 'run-url': runUrl, log: logPath, base } = parsed.opts;
 
-  let report;
-  let problem = null;
-  try {
-    report = JSON.parse(deps.readFile(reportPath));
-    if (!isPlainObject(report)) problem = `report ${reportPath} is not a JSON object`;
-  } catch (e) {
-    problem = `cannot read report ${reportPath}: ${e.message}`;
-  }
-  if (problem !== null) {
+  const noReport = (problem) => {
     err(`${TOOL}: ${problem}`);
     // On main this commit was never evaluated, yet the next push compares
     // against it — its regressions would silently become that run's baseline.
     if (ref === MAIN_REF) fileOrComment(composeNoReportIssue({ sha, runUrl, problem }), { repo, sha, adjudicated: false }, deps);
     return 1;
+  };
+
+  let report;
+  let verdict;
+  let evidence;
+  let notes = [];
+  let readLog;
+  if (shardsDir !== undefined) {
+    const { shards, missing } = readShards(shardsDir, expect, deps);
+    if (shards.length === 0) return noReport(missing.map((m) => `shard ${m.id}/${expect}: ${m.problem}`).join('; '));
+    ({ report, verdict, notes, evidence } = combineShards({ shards, missing }));
+    for (const note of notes) err(`${TOOL}: ${note}`);
+    const logs = shards.map((s) => s.logText).filter((t) => typeof t === 'string');
+    readLog = () => (logs.length ? logs.join('\n') : undefined);
+  } else {
+    const read = readReport(reportPath, deps);
+    if (read.problem) return noReport(read.problem);
+    report = read.report;
+    verdict = classify(report);
+    evidence = evidenceOf(report);
+    readLog = () => {
+      if (!logPath || !verdict.adjudicated) return undefined;
+      try {
+        return deps.readFile(logPath);
+      } catch (e) {
+        err(`${TOOL}: cannot read log ${logPath}: ${e.message} — using the report's failing region`);
+        return undefined;
+      }
+    };
   }
 
-  const verdict = classify(report);
-  const closeCtx = { report, repo, sha, runUrl };
+  const closeCtx = { evidence, repo, sha, runUrl };
   if (verdict.outcome === 'pass') {
     out(`${TOOL}: pass — nothing to file`);
     if (ref === MAIN_REF) closeFixedIssues(closeCtx, deps);
@@ -559,16 +709,8 @@ function run(argv, deps) {
   }
   if (ref !== MAIN_REF) { out(`${TOOL}: fail on ${ref} — not filing (main only)`); return 1; }
 
-  let logText;
-  if (logPath && verdict.adjudicated) {
-    try {
-      logText = deps.readFile(logPath);
-    } catch (e) {
-      err(`${TOOL}: cannot read log ${logPath}: ${e.message} — using the report's failing region`);
-    }
-  }
-
-  const issue = composeIssue({ report, verdict, sha, base, pr: lookupMergedPr(repo, sha, deps), runUrl, logText });
+  const logText = readLog();
+  const issue = composeIssue({ report, verdict, sha, base, pr: lookupMergedPr(repo, sha, deps), runUrl, logText, notes });
   fileOrComment(issue, { repo, sha, adjudicated: verdict.adjudicated }, deps);
   closeFixedIssues(closeCtx, deps);
   return 1;
@@ -580,15 +722,15 @@ const FILES_PASS_MARKER = '<!-- windows-regression-files-pass -->';
 
 // Close (or, for a bot:in-progress record, comment once on) every open regression
 // record whose listed files all pass at this head and whose filing commit is an
-// ancestor of it (#6222). Every gh failure is a stderr line; the exit code is the
-// caller's.
-function closeFixedIssues({ report, repo, sha, runUrl }, deps) {
+// ancestor of it (#6222). `evidence` is evidenceOf one report, or
+// combineShards' union of every shard's. Every gh failure is a stderr line; the
+// exit code is the caller's.
+function closeFixedIssues({ evidence, repo, sha, runUrl }, deps) {
   const out = (s) => deps.stdout(`${s}\n`);
   const err = (s) => deps.stderr(`${s}\n`);
   const short = sha.slice(0, 9);
-  const set = headFailingSet(report);
+  const { set, skip } = evidence;
   if (set.unknown) { err(`${TOOL}: not closing fixed records — head failing set unknown (${set.unknown})`); return; }
-  const skip = closeSkipReason(report);
   if (skip) { err(`${TOOL}: not closing fixed records — ${skip}`); return; }
   let records;
   try {
@@ -600,7 +742,7 @@ function closeFixedIssues({ report, repo, sha, runUrl }, deps) {
     return;
   }
   const failing = new Set(set.files);
-  const flaky = new Set(flakyPassedOf(report));
+  const flaky = new Set(evidence.flaky);
   for (const r of records) {
     if (!isPlainObject(r) || !Number.isInteger(r.number) || typeof r.title !== 'string'
       || !r.title.startsWith(TITLE_PREFIX) || typeof r.body !== 'string') continue;
@@ -688,4 +830,4 @@ function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = { run, classify, findMergedPr, composeIssue, parseArgs, defaultDeps, USAGE, headFailingSet, closeSkipReason, listedFiles, trackedFilesOf, flakyPassedOf, recordShaOf, FILES_PASS_MARKER };
+module.exports = { run, classify, findMergedPr, composeIssue, parseArgs, readShards, combineShards, closeFixedIssues, defaultDeps, USAGE, headFailingSet, closeSkipReason, listedFiles, trackedFilesOf, flakyPassedOf, recordShaOf, FILES_PASS_MARKER };
