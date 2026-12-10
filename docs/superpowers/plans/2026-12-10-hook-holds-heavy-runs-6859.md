@@ -52,7 +52,7 @@
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/lane/watcher.test.js` using the file's `watchWorld`, `specOf`, `procs`:
   - Replace "an entry lost at updateEntry means no closing line" with `test('F5: an entry gone at the shellPid update is written again with the same id and the run is measured', …)`: same listing (unlink every entry at `e === 0`), then assert `w.entries()` is empty after the run (the watcher removed its own entry at the end), `w.lines().length === 1` with `ended: 'done'`, and `w.measurements.length === 1`; and capture, from inside a wrapped `deps.updateEntry`/`deps.writeEntry`, that the rewritten entry has the original id, `pid: WATCHER` and `shellPid: SH`.
-  - Add `test('F5 race: a reap that takes and puts back the entry around the shellPid update keeps one entry, the watcher\'s, with its shell', …)` for holding mode (`specOf({ mode: 'holding', entryId: 'E5' })`, an `E5` running entry written before the run as AC15.1 does): wrap `w.deps.updateEntry` so that on the call whose patch has `shellPid` it first does `const taken = entriesMod.takeForRemoval(file)` (the reaper's take), then delegates (which throws ENOENT), and in a `finally` calls `entriesMod.restoreEntry(file, taken)` and records its return. Assert the wrapper fired once, `restoreEntry` returned `false` (the watcher's rewrite already held the path), the entry read back mid-run (capture inside the listing after the update) has `id: 'E5'`, `pid: WATCHER`, `shellPid: SH`, and the run ends with one `done` line.
+  - Add `test('F5 race: a reap that takes and puts back the entry around the shellPid update keeps one entry, the watcher\'s, with its shell', …)` for holding mode (`specOf({ mode: 'holding', entryId: 'E5' })`, an `E5` running entry written before the run as AC15.1 does): wrap `w.deps.updateEntry` so that on the call whose patch has `shellPid` it first does `taken = entriesMod.takeForRemoval(file)` (the reaper's take), then delegates (which throws ENOENT). Cover both orders of the reaper's put-back, one test each: (a) **put-back after the rewrite** (F5's order) — wrap `w.deps.writeEntry` so that, after delegating on the rewrite call, it runs `restored = entriesMod.restoreEntry(file, taken)`; assert `restored === false` (the watcher's rewrite already held the path); (b) **put-back before the rewrite** — the `updateEntry` wrapper calls `restoreEntry(file, taken)` in a `finally` (returns `true`), and the watcher's rewrite then replaces the restored copy. In both, assert each wrapper fired once, the entry read back mid-run (capture inside the listing after the update) has `id: 'E5'`, `pid: WATCHER`, `shellPid: SH`, and the run ends with one `done` line.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -89,7 +89,7 @@ git commit -m "Keep a watcher's run when its entry is briefly missing — #6852 
 - Produces: `beforeCall(ctx, deps)` stays synchronous, returns `undefined`. New `deps` keys: `sleep(ms)` (default: `waitForRoom`'s own `Atomics.wait`, i.e. omit the key), `pid` (default `process.pid`), `isAlive`, `osImpl`, `listProcesses`, plus existing `now`, `tmpdir`, `platform`; overridable `deps.lane.waitForRoom`. Task 3 passes these through from `pre-tool-use.js` as `deps.laneDeps`.
 
 Behavior to implement (in order, inside the existing try):
-1. After `lookupCall`: if `placed.takesLaneItself` → return (no wait, no marker, no watcher) in recording and holding.
+1. After `lookupCall`: if `placed.takesLaneItself` → return (no wait, no marker, no watcher) in recording and holding. Then the existing `sessionPid` resolution and its early return run **before** step 2, so a call that can have no watcher never joins the queue (test: `holding: a call with no valid session pid never waits` — `CLAUDE_PID` unset and `deps.parentPid: 0`; the `waitForRoom` spy is not called).
 2. If `state.mode === 'holding' && placed.heavy`: build the waiting entry exactly `{ v: 1, id: newEntryId({ now: askedAtMs, pid }), kind: 'call', state: 'waiting', pid, shellPid: null, callId, sessionId, asker, agentId, repositoryKey: repo.key, repository: repo.repository, worktree: repo.worktree, commands: <names of heavy and measuring commands, in call order>, weight: placed.weight, waitBoundMs: placed.waitBoundMs, askedAt, startedAt: null, mode: 'holding' }` (`askedAt` = the hook's start, the same `now` read already taken), and call `waitForRoom` once with `deps: { env, homedir: ctx.homeDir(), tmpdir: <the tmpdir string laneOn used>, platform, now, sleep?, isAlive?, osImpl?, listProcesses? }` (only keys present in the hook's deps besides env/homedir/tmpdir/platform/now). A throw from it ends the step: no marker, no watcher.
 3. `waitedMs/startedWithoutRoom/entryId`: from the return when it has no `unavailable`; when `unavailable` is set → `entryId: null`, `startedWithoutRoom: false`, `waitedMs: now() - askedAtMs` on the hook's clock.
 4. Only then write the F4 marker (moved below the wait for every mode — Review Focus 1) and call `startWatcher` once with the spec #6858 builds plus those three fields. On `started: false`, leave the running entry as it is (the grace rule removes it).
@@ -106,7 +106,7 @@ Fixture (reuse `tests/bin-lib/hooks/lane.test.js`'s `fixture` shape, copied into
   - `AC6.1: weight 16 on 12 cores waits while any weight is in use and starts once nothing else is` — `onSleep` removes the occupying entry after the 3rd sleep; `startedWithoutRoom: false`, `waitedMs 3000`.
   - `AC8.1: two heavy commands (8 s weight 1, 41 s weight 4) wait as weight 4 with bound waitBoundMs(49000) = 98000` — assert the waiting entry's `weight` and `waitBoundMs` (captured from a wrapped `deps.lane.waitForRoom` that delegates to the real one) and `waitedMs 98000`.
   - `AC9.1: takesLaneItself returns at once and starts no watcher, in holding and in recording`
-  - `AC10.1 AC10.2: the live-entries folder made unwritable during the wait fails open` — `onSleep` (2nd sleep) removes the occupier then `chmod 0o500` the entries dir (restore in `finally`); assert return `undefined`, spec `entryId: null`, `startedWithoutRoom: false`, `waitedMs` = clock elapsed before the fault (2000). Skip on win32.
+  - `AC10.1 AC10.2: the live-entries folder made unwritable during the wait fails open` — `onSleep` (2nd sleep) removes the occupier then `chmod 0o500` the entries dir (restore in `finally`); assert return `undefined`, spec `entryId: null`, `startedWithoutRoom: false`, `waitedMs` = clock elapsed before the fault (2000). Gate it with `chmodDenialSkip('root bypasses directory modes')` from `tests/helpers/root.js` (as `tests/hooks-launcher.test.js:565` does), plus the win32 skip.
   - `AC13.1 AC13.2: the hand-off keeps one entry` — after admission with room: exactly one entry file, id = the waiting entry's id, `state: 'running'`, `startedAt` set, spec `entryId` equal to it; then with the hook pid reported dead and `now` = startedAt + 10 s, `readState({ deps })` (from `plugin/bin/lib/lane/state.js`) reports `running` equal to the call's weight exactly once.
   - `AC14.1: readTable or waitForRoom throwing fails open: returns undefined, no watcher, no marker` (two sub-cases).
   - `holding: a measuring-only call and a not-heavy call never wait` (Review Focus 2) — `waitForRoom` spy not called.
@@ -135,6 +135,7 @@ git commit -m "Make the lane hook wait for room in holding mode — #6859"
 ### Task 3: The wait runs only after the gates decided, on both paths
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/hooks/pre-tool-use.js` (`laneBefore`, line ~2725: pass `{ spawn: ctx.spawn, ...(deps && deps.laneDeps) }`; comment names `deps.laneDeps` as the test seam for the wait's clock)
@@ -206,6 +207,7 @@ git commit -m "Give the PreToolUse Bash hook a 360 s timeout and document the la
 ### Task 5: Real-process tests: the killed waiter and the end-to-end held call
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `tests/hooks-lane-holding.test.js` (AC7; runs on Linux and macOS, skipped on win32)
