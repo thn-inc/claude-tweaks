@@ -204,13 +204,11 @@ function beforeCall(ctx, deps = {}) {
     let waited = { waitedMs: 0, startedWithoutRoom: false, entryId: null };
     if (state.mode === 'holding' && placed.heavy) {
       const pid = Number.isInteger(deps.pid) ? deps.pid : process.pid;
-      const entry = {
-        v: 1,
-        id: require('../lane/entries').newEntryId({ now, pid }),
-        kind: 'call',
+      const { newEntryId, callEntry } = require('../lane/entries');
+      const entry = callEntry({
+        id: newEntryId({ now, pid }),
         state: 'waiting',
         pid,
-        shellPid: null,
         callId: callId ?? null,
         sessionId,
         asker,
@@ -224,7 +222,7 @@ function beforeCall(ctx, deps = {}) {
         askedAt,
         startedAt: null,
         mode: 'holding',
-      };
+      });
       const waitDeps = { env, homedir: ctx.homeDir(), tmpdir: state.osTmp, platform: deps.platform ?? process.platform, now: clock };
       for (const key of ['sleep', 'isAlive', 'osImpl', 'listProcesses']) if (deps[key] !== undefined) waitDeps[key] = deps[key];
       const got = (lane.waitForRoom || require('../lane/queue').waitForRoom)({ entry, deps: waitDeps });

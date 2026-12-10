@@ -12,6 +12,7 @@ const { ensureEntriesDir, entriesDir, machine, TMP_VAR } = require('./paths');
 const { acquireShell, releaseClaim } = require('./shell-claim');
 const { totalsPids, commandCpu, idleCores, laneFigures, runningAlive, hasListedShell } = require('./command-cpu');
 const { createOutsideLoad } = require('./outside-load');
+const { callEntry } = require('./entries');
 
 const FIRST_POLL_MS = 50;
 const FIRST_POLL_FOR_MS = 5000;
@@ -40,10 +41,10 @@ async function watch({ spec, deps }) {
   // ownership and mode, which a fake fsImpl cannot answer. deps.fsImpl is the seam for the claim and
   // lock files, whose races are what the tests interleave.
   let dir = null;
-  const runningEntry = (id, askedAt, startedAt) => ({
-    v: 1, id, kind: 'call', state: 'running', pid: deps.pid, shellPid: null, callId: spec.callId, sessionId: spec.sessionId,
-    asker: spec.asker, agentId: spec.agentId, repositoryKey: spec.repositoryKey, repository: spec.repository,
-    worktree: spec.worktree, commands: names, weight: spec.weight, waitBoundMs: null, askedAt, startedAt, mode: spec.mode,
+  const runningEntry = (id, askedAt, startedAt) => callEntry({
+    id, state: 'running', pid: deps.pid, callId: spec.callId, sessionId: spec.sessionId, asker: spec.asker,
+    agentId: spec.agentId, repositoryKey: spec.repositoryKey, repository: spec.repository, worktree: spec.worktree,
+    commands: names, weight: spec.weight, waitBoundMs: null, askedAt, startedAt, mode: spec.mode,
   });
 
   // Own: take over the hook's entry, write it again when gone, or write a new one. Called inside the
