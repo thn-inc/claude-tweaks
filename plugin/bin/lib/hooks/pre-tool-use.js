@@ -1786,8 +1786,9 @@ function isFreshForgeDegradeMemo(at, now, ttlMs) {
 // instead always wrapped, so the memo can see the degrade, and is also called
 // on a memo hit with no detection at all. This gate passes `timeoutMs: HOOK_FORGE_PROBE_TIMEOUT_MS`
 // rather than inheriting `gh-timeout-ms` (up to 60 s, retried once = 120 s)
-// because it runs inside a PreToolUse lifecycle hook (no per-hook timeout in
-// hooks.json, so Claude Code's default command-hook timeout applies) and must
+// because it runs inside a PreToolUse lifecycle hook (its hooks.json
+// registration carries a 360 s timeout, sized for the gh read gate's and the
+// machine lane's holds, #6859) and must
 // keep docs/hooks.md's never-break-a-session invariant. 5000 ms per attempt
 // gives a 15 s worst case (git 5 s + two 5 s attempts, record #4578 Decision
 // Q2). `check-pr-bookkeeping.js` (via pr-bookkeeping/precondition.js) runs as a
