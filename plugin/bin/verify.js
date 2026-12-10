@@ -687,6 +687,13 @@ async function main() {
     const declared = parsed.cmds.find((c) => c.name === name);
     return declared && typeof declared.timeout === 'number' ? declared.timeout : null;
   };
+  // #5685: the bound for a check's per-file base, isolated and retry runs — its
+  // --baseline-timeout when given, else timeoutOf (the #3063 behavior). The
+  // base full run keeps timeoutOf: it is the whole suite, not one file.
+  const fileTimeoutOf = (name) => {
+    const bound = (parsed.baselineTimeouts || []).find((t) => t.name === name);
+    return bound ? bound.ms : timeoutOf(name);
+  };
   // The per-file --baseline template map (#3043). Under --scope (#3511) the
   // block below completes it from the declaration's retry templates.
   const baselineCmdMap = new Map(parsed.baselineCmds.map((b) => [b.name, b.template]));
@@ -1412,6 +1419,7 @@ async function main() {
               spawnImpl: spawn,
               envOf,
               timeoutOf,
+              fileTimeoutOf,
               git: bgit,
               computeFixed: !parsed.noBaselineFixed,
               takeSlot: () => {
@@ -1954,7 +1962,7 @@ async function main() {
         // #3063 AC2: a timed-out base/isolated run is no evidence either
         // way — the file stays attributable, but naming the timeout here
         // (rather than a bare file list) says why it has none.
-        const note = b.timedOut && b.timedOut.includes(file) ? ' (timed out — base/isolated run exceeded its --cmd-timeout bound)' : '';
+        const note = b.timedOut && b.timedOut.includes(file) ? ' (timed out — a per-file base/isolated run exceeded its bound)' : '';
         lines.push(`ATTRIBUTABLE: ${file}${note}`);
       }
       for (const file of b.flakyPassed) {

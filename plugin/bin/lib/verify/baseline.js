@@ -442,7 +442,7 @@ function backOffRan(concurrency) {
 
 async function adjudicate({
   checks, baselineCmds, base, baseSha, cwd = null, logDir, runOne, spawnImpl, now = Date.now,
-  envOf = () => null, timeoutOf = () => null, git, env = process.env, computeFixed = true,
+  envOf = () => null, timeoutOf = () => null, fileTimeoutOf = timeoutOf, git, env = process.env, computeFixed = true,
   platform = process.platform,
   // #5150: the declared rerun limit — null (undeclared) runs one rerun at a time. A declared limit
   // above 1 drops to 1 for every later phase once timeout evidence appears (a failing check's own
@@ -568,9 +568,11 @@ async function adjudicate({
   // full-suite --cmd-timeout (a generous bound — one file should finish
   // well inside the budget the whole suite gets) when the caller declared
   // one; absent a declared timeout this stays null, unchanged from before.
+  // #5685: fileTimeoutOf (the --baseline-timeout bound) overrides it for these
+  // per-file runs; it defaults to timeoutOf.
   const run = (w, kind, dir) => runOne({
     name: `${w.check}-${kind}-${slug(w.file)}`, command: w.command, logDir, spawnImpl, now, cwd: dir,
-    env: envOf(w.check), timeout: timeoutOf(w.check),
+    env: envOf(w.check), timeout: fileTimeoutOf(w.check),
   });
   const headResolvesDeps = Boolean(env.NODE_PATH) || hasNodeModulesUpward(headDir);
   // #5119: every rerun below needs a failing file present at base — its base run, its isolated
@@ -637,7 +639,7 @@ async function adjudicate({
     const used = { baseline: null, isolated: null, retry: null };
     const baseRuns = await pool(work, limit, (w, k) => (atBase[k] ? runAtBase({
       name: `${w.check}-baseline-${slug(w.file)}`, command: w.command, logDir, spawnImpl, now, cwd: baseDir,
-      env: envOf(w.check), timeout: timeoutOf(w.check),
+      env: envOf(w.check), timeout: fileTimeoutOf(w.check),
     }) : null));
     if (baseSpawned) used.baseline = limit;
     if (limit > 1 && baseRuns.some(timedOutRun)) { limit = 1; reason = PHASE_TIMEOUT_REASON.baseline; }

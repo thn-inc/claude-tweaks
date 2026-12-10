@@ -222,6 +222,41 @@ test('#3063: adjudicate defaults timeoutOf to a no-op — every per-file run get
   assert.deepStrictEqual(seenTimeouts, [null, null]);
 });
 
+// #5685: the per-file base, isolated and retry runs take fileTimeoutOf; the base full run keeps timeoutOf.
+// Two adjudications reach every run kind: one whose isolated run covers base (so the base full run
+// follows), one whose isolated run fails an extra test (so the retry runs).
+const timeoutsByKind = async ({ withFileTimeoutOf }) => {
+  const seen = {};
+  for (const isolated of [NAMED({ fails: [['x']], passes: ['slow'] }), NAMED({ fails: [['x'], ['slow']] })]) {
+    const logs = {
+      [`baseline:${R}`]: NAMED({ fails: [['x']], passes: ['slow'] }),
+      [`isolated:${R}`]: isolated,
+      [`isolated-retry:${R}`]: NAMED({ fails: [['x']], passes: ['slow'] }),
+    };
+    const { p, dir } = logFile(NAMED({ fails: [['x'], ['slow']] }));
+    const { git, runOne: baseRunOne } = fakes({ outcomes: { [`baseline:${R}`]: 1, [`isolated:${R}`]: 1, [`isolated-retry:${R}`]: 1, [`base-full:${R}`]: 1 }, logs });
+    const runOne = async (args) => { seen[kindOf(args.name)] = args.timeout; return baseRunOne(args); };
+    await adjudicate({
+      checks: [{ name: 'tests', exitCode: 1, logPath: p, command: `node --test ${R}` }], baselineCmds: tmpl, base: 'x', baseSha: 'b'.repeat(40),
+      cwd: '/repo', logDir: dir, runOne, git, computeFixed: true, timeoutOf: () => 2400000,
+      ...(withFileTimeoutOf ? { fileTimeoutOf: () => 600000 } : {}),
+    });
+  }
+  return seen;
+};
+
+test('AC4.1: per-file base, isolated and retry runs use fileTimeoutOf, the base full run keeps timeoutOf', async () => {
+  assert.deepStrictEqual(await timeoutsByKind({ withFileTimeoutOf: true }), {
+    baseline: 600000, isolated: 600000, 'isolated-retry': 600000, 'base-full': 2400000,
+  });
+});
+
+test('fileTimeoutOf omitted: per-file runs take timeoutOf, the #3063 behavior', async () => {
+  assert.deepStrictEqual(await timeoutsByKind({ withFileTimeoutOf: false }), {
+    baseline: 2400000, isolated: 2400000, 'isolated-retry': 2400000, 'base-full': 2400000,
+  });
+});
+
 test('Review Focus 4: the scratch worktree is removed even when a run throws (#3043)', async () => {
   const { p, dir } = logFile(SPEC(['tests/a.test.js']));
   const { git, runOne, calls } = fakes({ outcomes: {}, throwOn: 'baseline:tests/a.test.js' });

@@ -346,6 +346,37 @@ test('#3063: without --cmd-timeout no check carries a timeout key (unchanged par
   for (const c of got.cmds) assert.ok(!('timeout' in c));
 });
 
+test('AC4.1: --baseline-timeout tests=600000 parses to baselineTimeouts [{name:"tests", ms:600000}]', () => {
+  const got = parseArgs(['--cmd', 'tests=x', '--baseline', 'origin/main', '--baseline-cmd', 'tests=node --test {file}', '--baseline-timeout', 'tests=600000']);
+  assert.deepStrictEqual(got.baselineTimeouts, [{ name: 'tests', ms: 600000 }]);
+  assert.ok(!('baselineTimeouts' in parseArgs(['--cmd', 'tests=x'])));
+});
+
+test('--baseline-timeout without --baseline is a usage error', () => {
+  assert.throws(() => parseArgs(['--cmd', 'tests=x', '--baseline-timeout', 'tests=1000']), (e) => e instanceof UsageError && /--baseline\b/.test(e.message));
+  assert.throws(() => parseArgs(['--stamp-status', '--baseline-timeout', 'tests=1000']), UsageError);
+});
+
+test('--baseline-timeout naming no --cmd is a usage error', () => {
+  assert.throws(
+    () => parseArgs(['--cmd', 'tests=x', '--baseline', 'origin/main', '--baseline-cmd', 'tests=t {file}', '--baseline-timeout', 'lint=1000']),
+    (e) => e instanceof UsageError && /--baseline-timeout "lint" names no declared --cmd/.test(e.message),
+  );
+});
+
+test('duplicate --baseline-timeout for one check is a usage error', () => {
+  assert.throws(
+    () => parseArgs(['--cmd', 'tests=x', '--baseline', 'origin/main', '--baseline-cmd', 'tests=t {file}', '--baseline-timeout', 'tests=1', '--baseline-timeout', 'tests=2']),
+    (e) => e instanceof UsageError && /duplicate --baseline-timeout for tests/.test(e.message),
+  );
+});
+
+test('a non-integer or non-positive --baseline-timeout ms is a usage error', () => {
+  for (const bad of ['tests=10m', 'tests=0', 'tests=1.5', 'tests', '=5']) {
+    assert.throws(() => parseArgs(['--cmd', 'tests=x', '--baseline', 'origin/main', '--baseline-cmd', 'tests=t {file}', '--baseline-timeout', bad]), UsageError, bad);
+  }
+});
+
 test('#3063: USAGE names --cmd-timeout', () => {
   assert.ok(USAGE.includes('--cmd-timeout <name>=<ms>'));
 });

@@ -9,7 +9,7 @@ const USAGE =
   + '[--cmd-env <name>=<KEY=VALUE> ...] [--cmd-timeout <name>=<ms> ...] [--json <path>] '
   + '[--log-dir <dir>] [--count-stamp <path>] [--no-stamp] [--git-dir <dir>] [--run <dir>] '
   + '[--cwd <dir>] [--default-suite-slots <n>] '
-  + '[--baseline <ref> --baseline-cmd <name>=<template-with-{file}> ... [--no-baseline-fixed]] '
+  + '[--baseline <ref> --baseline-cmd <name>=<template-with-{file}> ... [--baseline-timeout <name>=<ms> ...] [--no-baseline-fixed]] '
   + '[--scope <path> [--base <ref>] [--integration-branch <name>]] [--stamp-suite] [--local] '
   + '| verify.js --stamp-status [--git-dir <dir>] [--scope <path>] '
   + '| verify.js --changed-files [--base <ref>] [--integration-branch <name>] [--ignore-stamp]\n'
@@ -39,7 +39,7 @@ const USAGE =
 // (head-not-pushed). Never a test failure (1) and never a usage error (2).
 const EXIT_NO_VERDICT = 3;
 
-const VALUE_FLAGS = new Set(['--cmd', '--cmd-env', '--cmd-timeout', '--json', '--log-dir', '--count-stamp', '--git-dir', '--scope', '--base', '--integration-branch', '--run', '--cwd', '--baseline', '--baseline-cmd', '--default-suite-slots']);
+const VALUE_FLAGS = new Set(['--cmd', '--cmd-env', '--cmd-timeout', '--json', '--log-dir', '--count-stamp', '--git-dir', '--scope', '--base', '--integration-branch', '--run', '--cwd', '--baseline', '--baseline-cmd', '--baseline-timeout', '--default-suite-slots']);
 
 // --cmd-env (#2779): <check-name>=<KEY=VALUE>, repeatable. Split on the first
 // two `=` only, so VALUE keeps any later `=` intact.
@@ -66,6 +66,19 @@ function parseCmdTimeout(value) {
   const msText = value.slice(eq + 1);
   if (!/^[1-9][0-9]*$/.test(msText)) {
     throw new UsageError(`--cmd-timeout ${name} must be a positive integer millisecond value, got: ${msText}`);
+  }
+  return { name, ms: Number(msText) };
+}
+
+// --baseline-timeout (#5685): same shape and messages as --cmd-timeout; bounds
+// only the per-file base, isolated and retry runs of a --baseline adjudication.
+function parseBaselineTimeout(value) {
+  const eq = value.indexOf('=');
+  if (eq <= 0) throw new UsageError(`--baseline-timeout value must be <check-name>=<ms>, got: ${value}`);
+  const name = value.slice(0, eq);
+  const msText = value.slice(eq + 1);
+  if (!/^[1-9][0-9]*$/.test(msText)) {
+    throw new UsageError(`--baseline-timeout ${name} must be a positive integer millisecond value, got: ${msText}`);
   }
   return { name, ms: Number(msText) };
 }
@@ -106,6 +119,7 @@ function tokenize(argv) {
   let baseline = null;
   let defaultSuiteSlots = null;
   const baselineCmds = [];
+  const baselineTimeouts = [];
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === '--stamp-status') { stampStatus = true; continue; }
@@ -143,6 +157,7 @@ function tokenize(argv) {
       }
       if (flag === '--cmd-env') { cmdEnvs.push(parseCmdEnv(value)); continue; }
       if (flag === '--cmd-timeout') { cmdTimeouts.push(parseCmdTimeout(value)); continue; }
+      if (flag === '--baseline-timeout') { baselineTimeouts.push(parseBaselineTimeout(value)); continue; }
       if (flag === '--default-suite-slots') {
         // #5119: the project-wide slot count when verify-scope.json declares none.
         if (!/^[1-9]\d*$/.test(value)) throw new UsageError(`--default-suite-slots must be a positive integer, got: ${value}`);
@@ -166,7 +181,7 @@ function tokenize(argv) {
   }
   return {
     cmds, cmdEnvs, cmdTimeouts, json, logDir, countStamp, gitDir, stampStatus, noStamp, scope, base, integrationBranch,
-    changedFiles, ignoreStamp, stampSuite, local, run, cwd, baseline, baselineCmds, noBaselineFixed, defaultSuiteSlots,
+    changedFiles, ignoreStamp, stampSuite, local, run, cwd, baseline, baselineCmds, baselineTimeouts, noBaselineFixed, defaultSuiteSlots,
   };
 }
 
@@ -224,11 +239,13 @@ function attachCmdEnvAndTimeout(raw) {
 function toResult(raw) {
   const {
     cmds, json, logDir, countStamp, gitDir, stampStatus, noStamp, scope, base, integrationBranch, changedFiles,
-    ignoreStamp, stampSuite, run, cwd, baseline, baselineCmds, cmdEnvs, noBaselineFixed, defaultSuiteSlots,
+    ignoreStamp, stampSuite, run, cwd, baseline, baselineCmds, baselineTimeouts, cmdEnvs, noBaselineFixed, defaultSuiteSlots,
   } = raw;
   return {
     cmds, json, logDir, countStamp, gitDir, stampStatus, noStamp, scope, base, integrationBranch, changedFiles,
     ignoreStamp, stampSuite, run, cwd, baseline, baselineCmds, noBaselineFixed, defaultSuiteSlots,
+    // #5685: present only when passed, so a run without it parses to the shape it always did.
+    ...(baselineTimeouts.length ? { baselineTimeouts } : {}),
     // #5369: present only when passed, so a run without it parses to the shape it always did.
     ...(raw.local ? { local: true } : {}),
     // #3022: every --cmd-env entry, matched or not — verify.js's own
@@ -257,7 +274,7 @@ const DEFAULT_SUITE_SLOTS_MODE_CONFLICT = '--default-suite-slots applies to a ch
 const LOCAL_MODE_CONFLICT = '--local applies to a check run — not to --stamp-status or --changed-files';
 
 function hasBaselineFlags(raw) {
-  return raw.baseline !== null || raw.baselineCmds.length > 0 || raw.noBaselineFixed;
+  return raw.baseline !== null || raw.baselineCmds.length > 0 || raw.baselineTimeouts.length > 0 || raw.noBaselineFixed;
 }
 
 // --stamp-status (#1921): a read-only mode needing no --cmd at all. Every
@@ -336,6 +353,15 @@ function validateCheckRun(raw) {
   if (raw.baseline !== null && raw.baselineCmds.length === 0 && !raw.scope) throw new UsageError('--baseline requires at least one --baseline-cmd');
   if (raw.baseline === null && raw.baselineCmds.length) throw new UsageError('--baseline-cmd requires --baseline');
   if (raw.baseline === null && raw.noBaselineFixed) throw new UsageError('--no-baseline-fixed requires --baseline');
+  if (raw.baseline === null && raw.baselineTimeouts.length) throw new UsageError('--baseline-timeout requires --baseline');
+  const seenBaselineTimeouts = new Set();
+  for (const t of raw.baselineTimeouts) {
+    if (seenBaselineTimeouts.has(t.name)) throw new UsageError(`duplicate --baseline-timeout for ${t.name}`);
+    seenBaselineTimeouts.add(t.name);
+    if (!raw.cmds.some((c) => c.name === t.name)) {
+      throw new UsageError(`--baseline-timeout "${t.name}" names no declared --cmd (declared: ${raw.cmds.map((c) => c.name).join(', ') || 'none'})`);
+    }
+  }
   const seenBaselineNames = new Set();
   for (const b of raw.baselineCmds) {
     // #3511: under --scope a suite may be declared only in the declaration, which
