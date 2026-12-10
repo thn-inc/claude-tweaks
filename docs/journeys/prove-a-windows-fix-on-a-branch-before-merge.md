@@ -19,7 +19,7 @@ files:
 ### 1. Dispatch the workflow on the branch — `gh workflow run windows-regression.yml --ref {branch}`
 - **Action:** Push the branch, then dispatch the workflow against it. Find the run with `gh run list --workflow windows-regression.yml --branch {branch}`.
 - **Should feel:** Like an ordinary CI trigger: one command, and a run you can watch.
-- **Should understand:** The run takes about as long as a post-merge run (six parallel shards, targeting under 12 minutes, to be measured once it runs on `main`), and it never opens or comments on an issue for a non-`main` ref.
+- **Should understand:** The run takes about as long as a post-merge run (eight parallel shards, targeting under 12 minutes, to be measured once it runs on `main`), and it never opens or comments on an issue for a non-`main` ref.
 - **Red flags:** The dispatch is rejected because the branch was never pushed, or the run starts against `main` instead of `{branch}`.
 
 ### 2. Read which commit the run compared against — the `windows` job's "Resolve the comparison base" step

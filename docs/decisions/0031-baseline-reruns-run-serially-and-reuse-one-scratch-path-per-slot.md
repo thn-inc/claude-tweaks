@@ -67,9 +67,10 @@ matched no live worktree.
 
 ## Consequences
 
-- This repo's own adjudications go serial. Its declaration does not adopt `reruns`, which is pinned
-  by the test that parses the committed `verify-scope.json` with the previous release's reader, so
-  an installed older build keeps reading it.
+- This repo's own adjudications went serial first. Its declaration now adopts `reruns: 4` (#5189),
+  so the post-merge Windows job's per-file reruns run four at a time. The test that parses the
+  committed `verify-scope.json` with the latest release's reader pins that an installed build keeps
+  reading it.
 - The reuse contract: a slot-holding run owns its slot's path; a run that holds no slot never uses
   one.
 - Residual risk. The slot module's once-only race (two reclaimers of one dead lock) can still put

@@ -1115,13 +1115,14 @@ test('no ${{ }} is interpolated into any run: script body — inline or block sc
   for (const body of scripts) assert.ok(!body.includes('${{'), `interpolation in a run script: ${body}`);
 });
 
-test('AC4.1/R7: the suite bound is --cmd-timeout tests=1200000, the per-file bound --baseline-timeout tests=600000, inside timeout-minutes: 90 — two hung files under serial reruns (#5150, #5685)', () => {
+test('AC4.1/R7: the suite bound is --cmd-timeout tests=1200000, the per-file bound --baseline-timeout tests=600000, inside timeout-minutes: 90 — eight hung files under four-at-a-time reruns (#5189, #5685)', () => {
   const windows = jobBlock('windows');
   assert.match(windows, /--cmd-timeout tests=1200000/);
   assert.match(windows, /--baseline-timeout tests=600000/);
   assert.doesNotMatch(windows, /2400000|2700000/);
   assert.match(windows, /^    timeout-minutes:\s*90\s*$/m);
   assert.doesNotMatch(WORKFLOW, /timeout-minutes:\s*300/);
+  assert.match(windows, /concurrency\.reruns/, 'the budget comment names the rerun concurrency it computes from');
 });
 
 test('fail-fast: false, so one shard\'s failure never cancels the others', () => {
