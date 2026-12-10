@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const { scratchDir } = require('./helpers/tmp-dir');
+const { chmodDenialSkip } = require('./helpers/root');
 const os = require('os');
 const path = require('path');
 const sessionStart = require('../plugin/bin/lib/hooks/session-start');
@@ -1860,4 +1861,24 @@ test('#3845: the resume re-stamp fails open — unknown pid, fallback attributio
   assert.strictEqual((await resumeStamp({ attribution: 'fallback' })).ownerPid, 111, 'a guessed run is never re-stamped');
   assert.strictEqual((await resumeStamp({ sessionId: 'other-session' })).ownerPid, 111, 'a run recorded for another session');
   assert.ok(!('ownerPid' in (await resumeStamp({ state: { ownerPid: undefined } }))), 'an unstamped run stays unstamped');
+});
+
+test('#6858: lane unavailable line joins additionalContext', chmodDenialSkip('root bypasses mode bits'), async (t) => {
+  const project = tmpProject();
+  const root = scratchDir('ct-ss-lane-');
+  const home = path.join(root, 'home');
+  const laneTmp = path.join(root, 'tmp');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'mode.json'), JSON.stringify({ v: 1, mode: 'recording', since: '2026-12-01T00:00:00.000Z', setBy: 'person' }));
+  fs.mkdirSync(path.join(laneTmp, 'entries'), { recursive: true });
+  fs.chmodSync(path.join(laneTmp, 'entries'), 0o500);
+  fs.chmodSync(laneTmp, 0o500);
+  t.after(() => { fs.chmodSync(laneTmp, 0o700); fs.chmodSync(path.join(laneTmp, 'entries'), 0o700); });
+  const env = { ...process.env, CT_LANE_HOME: home, CT_LANE_TMP: laneTmp, CI: '', CLAUDE_CODE_REMOTE: '' };
+  const out = await runSessionStart({ input: { source: 'startup' }, runDir: null, runState: null, cwd: project, env });
+  const text = out.json.hookSpecificOutput.additionalContext;
+  assert.ok(text.includes('claude-tweaks: the machine lane is unavailable ('));
+  assert.ok(text.includes('Heavy runs start without it. Tell the user this once, in your first reply.'));
+  const compact = await runSessionStart({ input: { source: 'compact' }, runDir: null, runState: null, cwd: project, env });
+  assert.ok(!JSON.stringify(compact).includes('machine lane is unavailable'));
 });
