@@ -4,13 +4,15 @@
 // sampling it (proc-read.js, command-cpu.js) and the outside load (outside-load.js), then the closing
 // `run` line and the table measurements. It never signals or waits on a process. The shell search ends
 // when the session is gone, when the call's marker file is gone (the call ended or never ran), or at
-// SEARCH_BOUND_MS (#6852 F4); the watcher removes the marker when it ends.
+// SEARCH_BOUND_MS (#6852 F4); the watcher removes the marker when it ends. An entry missing at the
+// instant the shell is recorded (a reap's take-and-put-back, #6852 F5) is written again, as the takeover does.
 const path = require('node:path');
 const { ensureOwnDir } = require('../suite-slot');
 const { ensureEntriesDir, entriesDir, machine, TMP_VAR } = require('./paths');
 const { acquireShell, releaseClaim } = require('./shell-claim');
 const { totalsPids, commandCpu, idleCores, laneFigures, runningAlive, hasListedShell } = require('./command-cpu');
 const { createOutsideLoad } = require('./outside-load');
+const { callEntry } = require('./entries');
 
 const FIRST_POLL_MS = 50;
 const FIRST_POLL_FOR_MS = 5000;
@@ -39,15 +41,16 @@ async function watch({ spec, deps }) {
   // ownership and mode, which a fake fsImpl cannot answer. deps.fsImpl is the seam for the claim and
   // lock files, whose races are what the tests interleave.
   let dir = null;
-  const runningEntry = (id, askedAt, startedAt) => ({
-    v: 1, id, kind: 'call', state: 'running', pid: deps.pid, shellPid: null, callId: spec.callId, sessionId: spec.sessionId,
-    asker: spec.asker, agentId: spec.agentId, repositoryKey: spec.repositoryKey, repository: spec.repository,
-    worktree: spec.worktree, commands: names, weight: spec.weight, waitBoundMs: null, askedAt, startedAt, mode: spec.mode,
+  const runningEntry = (id, askedAt, startedAt) => callEntry({
+    id, state: 'running', pid: deps.pid, callId: spec.callId, sessionId: spec.sessionId, asker: spec.asker,
+    agentId: spec.agentId, repositoryKey: spec.repositoryKey, repository: spec.repository, worktree: spec.worktree,
+    commands: names, weight: spec.weight, waitBoundMs: null, askedAt, startedAt, mode: spec.mode,
   });
 
   // Own: take over the hook's entry, write it again when gone, or write a new one. Called inside the
   // failure path's try, so a throw here never rejects watch.
   let entryPath = null;
+  let ownedEntry = null; // the last entry this watcher holds, so a vanished one can be written again
   const own = () => {
     ensureOwnDir(claimsDir, TMP_VAR);
     if (!weighted) return;
@@ -56,13 +59,16 @@ async function watch({ spec, deps }) {
     if (spec.mode === 'holding' && spec.entryId) {
       entryPath = path.join(dir, spec.entryId + '.json');
       try {
-        deps.updateEntry(entryPath, { pid: deps.pid });
+        const next = deps.updateEntry(entryPath, { pid: deps.pid });
+        ownedEntry = next && typeof next === 'object' ? next : runningEntry(spec.entryId, spec.askedAt, startedAt);
       } catch (e) {
         if (!e || e.code !== 'ENOENT') throw e;
-        entryPath = deps.writeEntry(dir, runningEntry(spec.entryId, spec.askedAt, startedAt));
+        ownedEntry = runningEntry(spec.entryId, spec.askedAt, startedAt);
+        entryPath = deps.writeEntry(dir, ownedEntry);
       }
     } else {
-      entryPath = deps.writeEntry(dir, runningEntry(deps.newEntryId({ now: start, pid: deps.pid }), spec.askedAt, startedAt));
+      ownedEntry = runningEntry(deps.newEntryId({ now: start, pid: deps.pid }), spec.askedAt, startedAt);
+      entryPath = deps.writeEntry(dir, ownedEntry);
     }
   };
   const giveBack = () => {
@@ -120,7 +126,7 @@ async function watch({ spec, deps }) {
   };
   // The failure ending: a held entry is removed and one watcher-gone line carries what is known. A
   // measuring-only call holds no entry and writes nothing (its run is a gap to readers); an entry
-  // lost earlier, or taken by someone else, means this watcher writes nothing on any path. Never throws.
+  // given back, or taken by someone else, means this watcher writes nothing on any path. Never throws.
   const goneEnd = (wallMs) => {
     try {
       if (lineAttempted) return;
@@ -184,22 +190,21 @@ async function watch({ spec, deps }) {
 
     // Found: record the shell on the entry; a late shell gets a new running entry from first sight.
     late = weighted && gaveBack;
-    let lost = false;
     if (late) {
       const seenAt = new Date(firstSeen).toISOString();
-      entryPath = deps.writeEntry(dir, { ...runningEntry(deps.newEntryId({ now: firstSeen, pid: deps.pid }), seenAt, seenAt), shellPid });
+      ownedEntry = { ...runningEntry(deps.newEntryId({ now: firstSeen, pid: deps.pid }), seenAt, seenAt), shellPid };
+      entryPath = deps.writeEntry(dir, ownedEntry);
     } else if (entryPath) {
       try {
-        deps.updateEntry(entryPath, { shellPid });
+        const next = deps.updateEntry(entryPath, { shellPid });
+        if (next && typeof next === 'object') ownedEntry = next;
       } catch (e) {
         if (!e || e.code !== 'ENOENT') throw e;
-        lost = true;
-        entryPath = null;
+        // Gone for an instant (a reap's take-and-put-back, #6852 F5): write it again with the same id.
+        ownedEntry = { ...ownedEntry, pid: deps.pid, shellPid };
+        entryPath = deps.writeEntry(dir, ownedEntry);
       }
     }
-    // An entry lost here means no line and no measurement on any path: stop now (the finally
-    // releases the claim) rather than sample a shell whose figures nothing will write.
-    if (lost) return;
 
     // Follow: one sample at first sight, then every POLL_MS (from the start of one sample to the
     // start of the next) until the shell is gone.

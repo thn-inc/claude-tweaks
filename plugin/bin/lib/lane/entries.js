@@ -16,6 +16,19 @@ function newEntryId({ now = Date.now(), pid = process.pid } = {}) {
   return `${now}-${pid}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
+// A call entry with the fields part #6854 (Lane files and mode) defines, in that order; shellPid is null
+// until the watcher finds the call's shell. The hook's waiting entry and the watcher's running entry
+// both come from here, so the field list has one owner.
+function callEntry({
+  id, state, pid, callId, sessionId, asker, agentId, repositoryKey, repository, worktree, commands, weight, waitBoundMs,
+  askedAt, startedAt, mode,
+}) {
+  return {
+    v: 1, id, kind: 'call', state, pid, shellPid: null, callId, sessionId, asker, agentId, repositoryKey, repository,
+    worktree, commands, weight, waitBoundMs, askedAt, startedAt, mode,
+  };
+}
+
 function writeEntry(dir, entry) {
   if (!entry || entry.v !== 1 || typeof entry.id !== 'string' || !ENTRY_NAME.test(entry.id + '.json')) {
     throw new TypeError('lane entry needs v: 1 and a string id of letters, digits, dot, underscore or dash');
@@ -94,4 +107,4 @@ function restoreEntry(file, entry) {
   }
 }
 
-module.exports = { newEntryId, writeEntry, readEntries, updateEntry, takeForRemoval, restoreEntry };
+module.exports = { newEntryId, callEntry, writeEntry, readEntries, updateEntry, takeForRemoval, restoreEntry };

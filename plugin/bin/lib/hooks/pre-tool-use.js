@@ -1786,12 +1786,13 @@ function isFreshForgeDegradeMemo(at, now, ttlMs) {
 // instead always wrapped, so the memo can see the degrade, and is also called
 // on a memo hit with no detection at all. This gate passes `timeoutMs: HOOK_FORGE_PROBE_TIMEOUT_MS`
 // rather than inheriting `gh-timeout-ms` (up to 60 s, retried once = 120 s)
-// because it runs inside a PreToolUse lifecycle hook (no per-hook timeout in
-// hooks.json, so Claude Code's default command-hook timeout applies) and must
-// keep docs/hooks.md's never-break-a-session invariant. 5000 ms per attempt
-// gives a 15 s worst case (git 5 s + two 5 s attempts, record #4578 Decision
-// Q2). `check-pr-bookkeeping.js` (via pr-bookkeeping/precondition.js) runs as a
-// CLI, not a hook, passes no `timeoutMs`, and so follows the ladder.
+// because it runs inside a PreToolUse lifecycle hook (its hooks.json
+// registration carries a 360 s timeout, sized for the gh read gate's and the
+// machine lane's holds, #6859) and must keep docs/hooks.md's
+// never-break-a-session invariant. 5000 ms per attempt gives a 15 s worst case
+// (git 5 s + two 5 s attempts, record #4578 Decision Q2).
+// `check-pr-bookkeeping.js` (via pr-bookkeeping/precondition.js) runs as a CLI,
+// not a hook, passes no `timeoutMs`, and so follows the ladder.
 //
 // `opts.degradeMemoTtlMs` (#4830) is an opt-in run-scoped degrade memo, and only
 // this gate opts in (precondition.js passes `{ onDegrade }` alone and gets
@@ -2721,7 +2722,9 @@ function run(ctx, deps = {}) {
 // #6858: a Bash call that was not denied hands the lane the text that will actually run (the routed or rewritten
 // command when an outcome carries one, else the typed one), so its watcher can start. A denied call never reaches
 // it. lane.js is required lazily inside the try (a load or run fault costs only the lane); `deps.laneHandler` is a test
-// seam replacing that module (not lane.js's own `deps.lane`, which holds single-function overrides). Returns `out` unchanged.
+// seam replacing that module (not lane.js's own `deps.lane`, which holds single-function overrides). #6859: beforeCall may
+// wait here (holding mode), so it runs only after every gate above has decided; `deps.laneDeps` is the test seam that
+// hands it the wait's clock and sleep (now, sleep, ...). Returns `out` unchanged.
 function laneBefore(ctx, out, deps) {
   try {
     const hso = out.json && out.json.hookSpecificOutput;
@@ -2731,7 +2734,7 @@ function laneBefore(ctx, out, deps) {
     if (typeof typed !== 'string') return out;
     const { finalCommandOf } = require('./lane');
     const lane = (deps && deps.laneHandler) || require('./lane');
-    lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: finalCommandOf(typed, hso) }, { spawn: ctx.spawn });
+    lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: finalCommandOf(typed, hso) }, { spawn: ctx.spawn, ...(deps && deps.laneDeps) });
   } catch { /* a lane fault never breaks a call */ }
   return out;
 }
