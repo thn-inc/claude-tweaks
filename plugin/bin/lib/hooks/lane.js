@@ -181,7 +181,8 @@ function beforeCall(ctx, deps = {}) {
     if (!repo) return undefined;
     const typed = input.tool_input && input.tool_input.command;
     if (typeof typed !== 'string') return undefined;
-    const now = (typeof deps.now === 'function' ? deps.now : Date.now)();
+    const clock = typeof deps.now === 'function' ? deps.now : Date.now;
+    const now = clock();
     const commands = (lane.commandsOf || require('../lane/names').commandsOf)(typed, { cwd, worktreeRoot: repo.worktreeRoot });
     const { readTable, lookupCall } = require('../lane/table');
     const table = (lane.readTable || readTable)(state.home, repo.key, { now });
@@ -202,7 +203,6 @@ function beforeCall(ctx, deps = {}) {
     const sessionId = input.session_id ?? null;
     let waited = { waitedMs: 0, startedWithoutRoom: false, entryId: null };
     if (state.mode === 'holding' && placed.heavy) {
-      const clock = typeof deps.now === 'function' ? deps.now : Date.now;
       const pid = Number.isInteger(deps.pid) ? deps.pid : process.pid;
       const entry = {
         v: 1,

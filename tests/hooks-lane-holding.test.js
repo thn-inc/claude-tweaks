@@ -23,7 +23,7 @@ const SLOTS = scratchDir('ct-lane-hold-slots-');
 
 // A holding lane that is full: one live running entry, owned by this test process, weighing the whole
 // capacity of this machine (the child sees the same os.availableParallelism()), and a heavy row for CALL
-// with no usual run time (so the wait bound is the 20 s default).
+// with a 360 s usual run time (so the wait bound is 240 s and a loaded machine cannot run it out early).
 function fullLane(cwd) {
   const laneHome = path.join(scratchDir('ct-lane-hold-home-'), 'lane');
   const laneTmp = path.join(scratchDir('ct-lane-hold-tmp-'), 'lane');
@@ -32,7 +32,7 @@ function fullLane(cwd) {
   const names = commandsOf(CALL, { cwd, worktreeRoot: repo.worktreeRoot }).map((c) => c.name);
   fs.mkdirSync(path.dirname(tableFile(laneHome, repo.key)), { recursive: true });
   const rows = {};
-  for (const n of names) rows[n] = { state: 'heavy', weight: 4 };
+  for (const n of names) rows[n] = { state: 'heavy', weight: 4, usualRunMs: 360000 };
   fs.writeFileSync(tableFile(laneHome, repo.key), JSON.stringify({ v: 1, repositoryKey: repo.key, repository: repo.repository, rows }));
   const capacity = os.availableParallelism();
   const id = newEntryId({ now: Date.now(), pid: process.pid });

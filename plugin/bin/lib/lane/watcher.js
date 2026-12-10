@@ -125,7 +125,7 @@ async function watch({ spec, deps }) {
   };
   // The failure ending: a held entry is removed and one watcher-gone line carries what is known. A
   // measuring-only call holds no entry and writes nothing (its run is a gap to readers); an entry
-  // lost earlier, or taken by someone else, means this watcher writes nothing on any path. Never throws.
+  // given back, or taken by someone else, means this watcher writes nothing on any path. Never throws.
   const goneEnd = (wallMs) => {
     try {
       if (lineAttempted) return;

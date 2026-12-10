@@ -1788,11 +1788,11 @@ function isFreshForgeDegradeMemo(at, now, ttlMs) {
 // rather than inheriting `gh-timeout-ms` (up to 60 s, retried once = 120 s)
 // because it runs inside a PreToolUse lifecycle hook (its hooks.json
 // registration carries a 360 s timeout, sized for the gh read gate's and the
-// machine lane's holds, #6859) and must
-// keep docs/hooks.md's never-break-a-session invariant. 5000 ms per attempt
-// gives a 15 s worst case (git 5 s + two 5 s attempts, record #4578 Decision
-// Q2). `check-pr-bookkeeping.js` (via pr-bookkeeping/precondition.js) runs as a
-// CLI, not a hook, passes no `timeoutMs`, and so follows the ladder.
+// machine lane's holds, #6859) and must keep docs/hooks.md's
+// never-break-a-session invariant. 5000 ms per attempt gives a 15 s worst case
+// (git 5 s + two 5 s attempts, record #4578 Decision Q2).
+// `check-pr-bookkeeping.js` (via pr-bookkeeping/precondition.js) runs as a CLI,
+// not a hook, passes no `timeoutMs`, and so follows the ladder.
 //
 // `opts.degradeMemoTtlMs` (#4830) is an opt-in run-scoped degrade memo, and only
 // this gate opts in (precondition.js passes `{ onDegrade }` alone and gets

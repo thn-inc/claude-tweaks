@@ -1502,15 +1502,15 @@ test('F5: an entry gone at the shellPid update is written again with the same id
     },
   });
   const realWrite = w.deps.writeEntry;
-  const firstId = [];
+  const writtenIds = [];
   w.deps.writeEntry = (dir, entry) => {
-    firstId.push(entry.id);
-    if (firstId.length === 2) rewrites.push(entry);
+    writtenIds.push(entry.id);
+    if (writtenIds.length === 2) rewrites.push(entry);
     return realWrite(dir, entry);
   };
   await w.run();
-  assert.strictEqual(firstId.length, 2, 'the fresh entry and one rewrite');
-  assert.strictEqual(rewrites[0].id, firstId[0], 'the same id');
+  assert.strictEqual(writtenIds.length, 2, 'the fresh entry and one rewrite');
+  assert.strictEqual(rewrites[0].id, writtenIds[0], 'the same id');
   assert.strictEqual(rewrites[0].pid, WATCHER);
   assert.strictEqual(rewrites[0].shellPid, SH);
   assert.deepStrictEqual(w.entries(), [], 'the watcher removed its own entry at the end');
