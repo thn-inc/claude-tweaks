@@ -79,6 +79,23 @@ Three conventions follow from how this repo works, and all are visible below:
 * Lane queue and state: reap puts back an entry the watcher… ([#6915](https://github.com/thn-inc/claude-tweaks/issues/6915)) ([b48e27c](https://github.com/thn-inc/claude-tweaks/commit/b48e27c8c7bafcb81c1e2ecb8346d89e3b439234))
 * The deputy cuts a failing line before it scrubs machine… ([#6925](https://github.com/thn-inc/claude-tweaks/issues/6925)) ([9b30a0e](https://github.com/thn-inc/claude-tweaks/commit/9b30a0ece2fdc23e96f3608af33dff87f9fd8da8))
 
+### Highlights
+* Reworded the test-slot documentation so it stays accurate whether a machine's heavy-run lane is off, recording or holding.
+* Added a holding mode for the machine lane, in which a heavy command waits a bounded time for room on the machine before it starts and always starts after that wait.
+* Added a recording mode for the machine lane, in which the plugin learns which commands are heavy and measures their runs without delaying or changing any call.
+* Let declared test runs and the verify gate share the machine's heavy-run lane, so on a machine whose lane holds, suites of repositories without their own limit no longer wait one at a time for a slot.
+* Added a maintainer replay that tests, on a quiet machine, whether holding heavy runs in the machine lane would have been faster than today.
+* Keeps the file name in the failing lines the engine's deputy records when the engine's folder path is long.
+* Keep a stopped engine item's unpushed changes and handoff card on the machine instead of deleting them with its folder.
+* Let a dispatch drain wait up to three minutes for a congested machine to clear before it picks its next record, when the machine's lane is set to hold heavy runs.
+* Added a one-line machine lane summary, a fuller list of running and waiting heavy runs, and a per-repository table of which commands the lane treats as heavy.
+* A flow run whose merge check needs a human now always asks the merge question through the question tool, so it reaches the hub instead of waiting unseen in the run's own tab.
+* Added a machine-wide queue for heavy local runs and a `ct-lane state` command that reports whether the machine is congested.
+* Added a background measurer that records how long each heavy local run took and how much CPU it used.
+* Added a maintainer readout that reports how much of each day the machine lane saw and whether holding heavy runs paid off.
+* Taught the machine-wide lane to recognise heavy commands and their weight from what their runs cost, with no list to keep.
+* Added `ct-lane mode`, a person's switch for a machine-wide lane for heavy local runs, which ships switched off.
+
 ## [6.193.0](https://github.com/thn-inc/claude-tweaks/compare/v6.192.0...v6.193.0) (2026-12-08)
 
 
