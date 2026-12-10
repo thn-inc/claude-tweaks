@@ -94,9 +94,9 @@ test('#5685: --baseline-timeout bounds a per-file base run that hangs, well insi
   const r = baselineRepo();
   headCommit(r);
   const hangAtBase = 'tests=' + nodeCmd("if (process.cwd().includes('ct-verify-base')) setInterval(() => {}, 1000); else process.exit(1)") + ' "{file}"';
-  const started = Date.now();
-  const { code, stdout } = await runCli(['--cmd', SUITE, '--cmd-timeout', 'tests=60000', '--baseline', r.baseSha, '--baseline-cmd', hangAtBase, '--baseline-timeout', 'tests=2000', '--no-stamp'], r.opts);
-  assert.ok(Date.now() - started < 40000, 'the base run was bounded by --baseline-timeout, not --cmd-timeout');
+  // --cmd-timeout is far above the runCli kill: were the base run bounded by it rather than by
+  // --baseline-timeout, runCli would kill verify.js and the exit code below would not be 1.
+  const { code, stdout } = await runCli(['--cmd', SUITE, '--cmd-timeout', 'tests=3600000', '--baseline', r.baseSha, '--baseline-cmd', hangAtBase, '--baseline-timeout', 'tests=2000', '--no-stamp'], { ...r.opts, timeout: 90000 });
   assert.strictEqual(code, 1, stdout);
   assert.ok(adjudicationReport(r).timedOut.includes('tests/env.test.js'), JSON.stringify(adjudicationReport(r)));
 });
