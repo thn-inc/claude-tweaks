@@ -1022,14 +1022,12 @@ function runBaseStep({ repo, env }) {
   const script = body.map((l) => l.slice(indent)).join('\n');
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-wr-base-out-'));
   try {
-    const githubEnv = path.join(out, 'github_env.txt');
     const githubOutput = path.join(out, 'github_output.txt');
-    fs.writeFileSync(githubEnv, '');
     fs.writeFileSync(githubOutput, '');
     const stdout = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...process.env, GITHUB_ENV: githubEnv, GITHUB_OUTPUT: githubOutput, ...env },
+      env: { ...process.env, GITHUB_OUTPUT: githubOutput, ...env },
     });
     const base = fs.readFileSync(githubOutput, 'utf8').match(/^base=(.*)$/m);
     return { base: base ? base[1].trim() : '', stdout };
@@ -1100,7 +1098,7 @@ test('AC4.1/R7: the suite bound is --cmd-timeout tests=1200000, the per-file bou
 });
 
 test('fail-fast: false, so one shard\'s failure never cancels the others', () => {
-  assert.match(jobBlock('windows'), /strategy:\s*\n\s*# [^\n]*\n\s*fail-fast:\s*false\s*\n/);
+  assert.match(jobBlock('windows'), /strategy:\s*\n(?:\s*#[^\n]*\n)*\s*fail-fast:\s*false\s*\n/);
 });
 
 test('the shard count is written once in the matrix and once in --expect, and they agree; shards are numbered 1..n', () => {

@@ -11,18 +11,19 @@
 # on the default branch itself. main's history is not linear, so HEAD^1 alone
 # would mis-base a direct multi-commit push.
 #
-# Three jobs, split for least privilege and for wall-clock time. `base` runs once on
-# ubuntu and resolves the comparison base, so the six windows shards agree on it.
-# `windows` runs the whole test suite — the repo's own code — as six parallel
-# shards (matrix shard 1..6, npm test --shard k/6) with a read-only token. Each
-# shard's verify.js runs its slice on this commit and, for each failing test file,
-# on the base — only failures that are new on this commit count — and uploads its
-# report and logs as the artifact verify-report-<k>. `file` runs on ubuntu, never
-# executes the suite, and is the only job granted issue-write permission: the filer
-# reads the six artifacts as one verdict (--shards-dir, --expect) and files one
-# type:bug issue on main (or comments on the open one); a shard with no report or no
-# verdict is named in the issue rather than read as a pass. On main it also closes open regression
-# records whose files pass on the head (it runs on a passing verify too, via
+# Three jobs, split for least privilege and for wall-clock time. `base` runs once
+# on ubuntu and resolves the comparison base, so every windows shard agrees on it.
+# `windows` runs the whole test suite — the repo's own code — as a matrix of
+# parallel shards (npm test --shard k/n) with a read-only token. Each shard's
+# verify.js runs its slice on this commit and, for each failing test file, on the
+# base — only failures that are new on this commit count — and uploads its report
+# and logs as that shard's artifact. `file` runs on ubuntu, never executes the
+# suite, and is the only job granted issue-write permission: the filer reads every
+# shard's artifact as one verdict (--shards-dir, --expect) and files one type:bug
+# issue on main (or comments on the open one); a shard with no report or no
+# verdict is named in the issue rather than read as a pass. On main it also closes
+# open regression records whose files pass on the head (it runs on a passing
+# verify too, via
 # its always-run condition; the job's existing issue-write grant covers the close
 # and its read-only contents grant covers the compare API). The filer's exit
 # code is the workflow's result (0 = clean; 1 = new failures, an unreadable
