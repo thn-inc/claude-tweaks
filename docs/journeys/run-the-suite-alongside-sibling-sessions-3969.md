@@ -15,7 +15,7 @@ files:
 **Persona:** A claude-tweaks maintainer with several Claude sessions open on this repo. Each session's pipeline runs `npm test` through `plugin/bin/verify.js`, and the maintainer also runs it by hand.
 **Goal:** Every session gets a trustworthy suite result without the machine becoming unusable or `$TMPDIR` filling with leaked fixtures.
 **Entry point:** `npm test -- --full` (`node tools/run-tests.js --full`), run directly, or as a `verify.js --cmd tests="npm test"` check. A plain `npm test` typed at the top level now runs only the impact-selected subset (`run-a-plain-npm-test-on-the-impact-subset-5319.md`). It takes the same slot as described below, from the quick lane (at most 4 files) or the subset lane (5 or more) instead of the whole-suite lane.
-**Success state:** One full suite runs at a time machine-wide, at about half the cores. Any other run says plainly that it is waiting and for whom, then runs in the order it arrived. Each run's temp files live under one per-run directory that is gone when the run ends, whether by exit, Ctrl-C, or a kill.
+**Success state:** One full suite runs at a time machine-wide, at about half the cores; on a machine whose lane holds (`ct-lane mode holding`), this repository sets no suite limit, so runs under a call the lane holds take no slot and run side by side (`run-suites-side-by-side-under-the-machine-lane-6860.md`). Any other run says plainly that it is waiting and for whom, then runs in the order it arrived. Each run's temp files live under one per-run directory that is gone when the run ends, whether by exit, Ctrl-C, or a kill.
 
 ## Steps
 
@@ -52,7 +52,6 @@ files:
   - The run starts on its own once its turn comes. A `verify.js --cmd-timeout` counts the wait against its bound.
 - **Red flags:**
   - Two full suites running at once with the default settings, on a machine whose lane does not hold. Where the lane holds (`ct-lane mode holding`) the runner takes no slot under a held call, because this repository sets no limit, and two suites run side by side by design.
-  - Two full suites running at once with the default settings.
   - A run that started later taking the slot ahead of one already waiting.
   - A wait that never ends while the named pid is gone. A holder or queued run already dead when the run starts loses its place at once; one that dies mid-wait loses it on the next 2-second poll. A ticket whose pid was reused by another process, or whose run is stopped (not dead), blocks the queue until someone deletes the ticket file the line names.
 
