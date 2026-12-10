@@ -3,7 +3,8 @@
 // room, the weight already in use, outside slot holders, the process listing, and the injectable
 // deps. It requires neither of them, so the lane's modules depend one way: weight <- state <- queue.
 // Outside-holder rule: a suite-slot holder that sits under no running entry's recorded shell and is not
-// a running self entry's owner (or its descendant) is outside the lane and weighs workerCap(capacity, 1).
+// a self entry's owner (running, or waiting: it took its slot first, #6860) or a descendant is outside the lane
+// and weighs workerCap(capacity, 1).
 // Fail-open posture: a process listing that cannot be read (null) makes every holder count as outside,
 // so the lane over-counts weight rather than admitting a call it cannot prove has room.
 const os = require('os');
@@ -55,6 +56,9 @@ function weightInUse({ entries, holders, processes, capacity }) {
     if (e.kind === 'self') covered.add(e.pid);
     if (e.shellPid != null) covered.add(e.shellPid);
   }
+  // A waiting self entry already holds its own suite slot (slot first, lane second, #6860): that holder is the
+  // entry itself, whose weight counts once it runs, so it never counts as an outside holder against its own room.
+  for (const e of entries) if (e.kind === 'self' && e.state === 'waiting') covered.add(e.pid);
   const weight = outsideWeight(capacity);
   const outsideHolders = [];
   for (const h of holders) {

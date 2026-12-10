@@ -104,13 +104,14 @@ test('AC6.2: a holder under a running entry\'s recorded shell adds 0', () => {
   assert.equal(run(999).inUse, 10);
 });
 
-test('AC19.1: a slot holder that is, or descends from, a running self entry\'s owner adds 0', () => {
+test('AC19.1: a slot holder that is, or descends from, a self entry\'s owner adds 0, running or waiting (#6860: slot first, lane second)', () => {
   const self = mk({ kind: 'self', state: 'running', pid: 500, weight: 0 });
   const processes = [{ pid: 501, ppid: 500 }, { pid: 500, ppid: 1 }];
   assert.equal(Q.weightInUse({ entries: [self], holders: [holder(500)], processes, capacity: 12 }).inUse, 0);
   assert.equal(Q.weightInUse({ entries: [self], holders: [holder(501)], processes, capacity: 12 }).inUse, 0);
   const waitingSelf = { ...self, state: 'waiting' };
-  assert.equal(Q.weightInUse({ entries: [waitingSelf], holders: [holder(500)], processes, capacity: 12 }).inUse, 6);
+  assert.equal(Q.weightInUse({ entries: [waitingSelf], holders: [holder(500)], processes, capacity: 12 }).inUse, 0);
+  assert.equal(Q.weightInUse({ entries: [waitingSelf], holders: [holder(777)], processes, capacity: 12 }).inUse, 6);
 });
 
 test('AC20.1: the outside holder\'s weight is workerCap(capacity, 1)', () => {
