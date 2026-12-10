@@ -65,7 +65,7 @@ const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
 const {
   laneMode, laneHoldsCall, repositorySetLimit, readPolicyEntry, ownCallName, takeLaneAfterSlot, rowWeight, writeGateRow,
-  firstHoldNotice, collisionNotice,
+  firstHoldNotice, collisionNotice, readDeclaredSlots, UNREADABLE,
 } = require('./lib/test-runs/lane');
 const { repositoryOf } = require('./lib/lane/paths');
 const { splitWords } = require('./lib/test-runs/declared');
@@ -1041,9 +1041,13 @@ async function main() {
   let limitSet = true;
   if (laneRunMode !== 'off') {
     const top = reads.locations(runCwd).toplevel;
-    limitSet = repositorySetLimit({
-      declaredSlots: decl ? decl.concurrency.suiteSlots : concurrencyOf().suiteSlots,
-      policyEntry: top ? readPolicyEntry({ root: canonicalRealpath(top), env: process.env }) : null,
+    const root = top ? canonicalRealpath(top) : null;
+    // Without --scope, lane.js's one definition of the default declaration read, as test-run.js and
+    // tools/run-tests.js use: one that exists but does not parse or validate may carry a limit, so it counts as one.
+    const declaredSlots = decl ? decl.concurrency.suiteSlots : (top ? readDeclaredSlots(root) : concurrencyOf().suiteSlots);
+    limitSet = declaredSlots === UNREADABLE || repositorySetLimit({
+      declaredSlots,
+      policyEntry: top ? readPolicyEntry({ root, env: process.env }) : null,
     });
   }
   let laneAnswer = null;
@@ -1996,13 +2000,14 @@ async function main() {
     }
     const repositoryKey = laneRepo ? laneRepo.key : null;
     const notices = [firstHoldNotice({ repositoryKey, mode: laneRunMode, limitSet, env: process.env })];
-    const failedSuite = ranChecks.find((c) => (c.name === 'tests' || (decl && decl.suites.includes(c.name)))
-      && checkSpans.has(c.name) && c.exitCode !== 0);
-    if (failedSuite) {
-      const span = checkSpans.get(failedSuite.name);
-      notices.push(collisionNotice({
+    // Each failed tests-family check in turn, until one was overlapped: the first may not have been.
+    for (const c of ranChecks) {
+      if (!(c.name === 'tests' || (decl && decl.suites.includes(c.name))) || !checkSpans.has(c.name) || c.exitCode === 0) continue;
+      const span = checkSpans.get(c.name);
+      const text = collisionNotice({
         repositoryKey, worktree: laneRepo ? laneRepo.worktree : null, startMs: span.startMs, endMs: span.endMs, mode: laneRunMode, limitSet, env: process.env,
-      }));
+      });
+      if (text) { notices.push(text); break; }
     }
     for (const text of notices) if (text) lines.push('', text);
   }
