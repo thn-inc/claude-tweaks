@@ -40,6 +40,23 @@ if (require.main === module) {
     if (EARLY.json) {
       try { require('fs').writeSync(1, JSON.stringify(EARLY.json)); } catch { /* never breaks a session */ }
     }
+    // #6858: the machine lane's one call for this process, made by lib/hooks/lane.js's skipPathCall
+    // (its header holds the owner rule: the full path will not run here). Lane modules load only once
+    // the mode is known to be on; startWatcher uses its own default spawn (detached, unref'd, stdio
+    // ignored: it outlives the exit below). A fault anywhere ends quietly.
+    try {
+      const event = process.argv[2];
+      if (event === 'pre-tool-use' || event === 'post-tool-use' || event === 'post-tool-use-failure') {
+        const input = JSON.parse(EARLY.raw);
+        if (input && input.tool_name === 'Bash') {
+          const os = require('os');
+          const { laneHome } = require('./lib/lane/paths');
+          const { effectiveMode } = require('./lib/lane/mode');
+          const read = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
+          if (read.mode !== 'off') require('./lib/hooks/lane').skipPathCall(event, input, { mode: read, earlyJson: EARLY.json, env: process.env, cwd: process.cwd() });
+        }
+      }
+    } catch { /* a lane fault never breaks a session */ }
     process.exit(0);
   }
 }

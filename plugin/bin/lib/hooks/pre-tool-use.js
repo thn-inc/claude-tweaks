@@ -2659,6 +2659,14 @@ function runInner(ctx, indeterminateTargets, warnings, deps) {
 // function directly, bypassing every gate ahead of it in runInner (record #1268).
 function run(ctx, deps = {}) {
   ctxLib.requireEnv(ctx);
+  // #6858: the lane's mode is a person's choice, so an agent's `ct-lane mode <value>` is refused in every mode (lane.js's
+  // header lists the shapes caught). Required lazily inside the try: a load or run fault allows the call.
+  const command = ctx.input && ctx.input.tool_name === 'Bash' && ctx.input.tool_input && ctx.input.tool_input.command;
+  if (typeof command === 'string') {
+    let refusal = null;
+    try { refusal = require('./lane').modeChangeRefusal(command, ctx.cwd); } catch { /* a fault allows */ }
+    if (typeof refusal === 'string') return denyResult(refusal);
+  }
   const indeterminateTargets = [];
   const warnings = [];
   let out = runInner(ctx, indeterminateTargets, warnings, deps) || {};
@@ -2701,13 +2709,31 @@ function run(ctx, deps = {}) {
       + `If this project requires an isolated worktree, verify manually.`,
     );
   }
-  if (!notes.length) return withRouting(ctx, out, deps);
+  if (!notes.length) return laneBefore(ctx, withRouting(ctx, out, deps), deps);
 
   const json = { ...(out.json || {}) };
   json.systemMessage = json.systemMessage ? [json.systemMessage, ...notes].join(' ') : notes.join(' ');
   // exit stays 0 on every path, deny included — the deny signal is the stdout
   // JSON's permissionDecision, never the exit code (see this file's header).
-  return withRouting(ctx, { ...out, exit: 0, json }, deps);
+  return laneBefore(ctx, withRouting(ctx, { ...out, exit: 0, json }, deps), deps);
+}
+
+// #6858: a Bash call that was not denied hands the lane the text that will actually run (the routed or rewritten
+// command when an outcome carries one, else the typed one), so its watcher can start. A denied call never reaches
+// it. lane.js is required lazily inside the try (a load or run fault costs only the lane); `deps.laneHandler` is a test
+// seam replacing that module (not lane.js's own `deps.lane`, which holds single-function overrides). Returns `out` unchanged.
+function laneBefore(ctx, out, deps) {
+  try {
+    const hso = out.json && out.json.hookSpecificOutput;
+    if (hso && hso.permissionDecision === 'deny') return out;
+    const input = ctx && ctx.input;
+    const typed = input && input.tool_name === 'Bash' && input.tool_input && input.tool_input.command;
+    if (typeof typed !== 'string') return out;
+    const { finalCommandOf } = require('./lane');
+    const lane = (deps && deps.laneHandler) || require('./lane');
+    lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: finalCommandOf(typed, hso) }, { spawn: ctx.spawn });
+  } catch { /* a lane fault never breaks a call */ }
+  return out;
 }
 
 // #6630: a typed, declared test command is routed to `ct-test-run -- <command>`; a shape the hook

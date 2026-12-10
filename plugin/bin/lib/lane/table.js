@@ -125,7 +125,7 @@ function latestActivity(row) {
 // unparseable-file replace never reach disk alone. Throws on a lock timeout or
 // a read error other than ENOENT. Command names keep argument words as typed, so a call can carry
 // a secret into the table: the directory is created 0700 and the file written 0600.
-function updateTable(home, key, { now = Date.now(), waitMs } = {}, change) {
+function updateTable(home, key, { now = Date.now(), waitMs, env } = {}, change) {
   checkNow(now);
   return withLaneLock(home, () => {
     const file = tableFile(home, key);
@@ -150,11 +150,11 @@ function updateTable(home, key, { now = Date.now(), waitMs } = {}, change) {
     fs.mkdirSync(weightsDir(home), { recursive: true, mode: TABLE_DIR_MODE });
     writeFileAtomic(file, JSON.stringify(table), { mode: TABLE_FILE_MODE });
     return result;
-  }, { waitMs });
+  }, { waitMs, env });
 }
 
-function nominate(home, key, repository, names, { now = Date.now(), waitMs } = {}) {
-  return updateTable(home, key, { now, waitMs }, (table) => {
+function nominate(home, key, repository, names, { now = Date.now(), waitMs, env } = {}) {
+  return updateTable(home, key, { now, waitMs, env }, (table) => {
     const added = {};
     for (const name of names) {
       const held = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;

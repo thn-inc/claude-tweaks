@@ -51,6 +51,7 @@ const EVENT_MODULES = [
   'plugin/bin/lib/hooks/test-route.js',
   'plugin/bin/lib/hooks/test-route-session.js',
   'plugin/bin/lib/hooks/test-route-gate.js',
+  'plugin/bin/lib/hooks/lane.js',
 ];
 const CALL_NAMES = ['repoInfo', 'runGit', 'writeRunState', 'resolveIntegrationBranch', 'preferRemoteTrackingRef'];
 
@@ -76,6 +77,7 @@ const FLOORS = {
   'plugin/bin/lib/hooks/named-run.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/test-route.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/test-route-session.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
+  'plugin/bin/lib/hooks/lane.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
   'plugin/bin/lib/hooks/test-route-gate.js': { repoInfo: 0, runGit: 0, writeRunState: 0, resolveIntegrationBranch: 0, preferRemoteTrackingRef: 0 },
 };
 
