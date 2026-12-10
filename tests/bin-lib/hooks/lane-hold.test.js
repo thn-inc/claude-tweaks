@@ -301,3 +301,66 @@ test('holding: the waiting entry carries exactly the spec\'s fields and lands un
   for (const key of ['now', 'sleep', 'isAlive', 'listProcesses']) assert.strictEqual(deps[key], f.deps[key], key);
   assert.strictEqual(deps.osImpl, f.deps.osImpl);
 });
+
+// ---- the wait runs after the gates decided, on both hook paths (Task 3) ----
+
+const preToolUseHook = require('../../../plugin/bin/lib/hooks/pre-tool-use');
+const { runHookCli, hookEnv } = require('../../helpers/hook-event');
+
+// A pre-tool-use ctx for the fixture's repo, with the fixture's env, so run() reaches laneBefore.
+const gateCtx = (f, command) => ({
+  input: { tool_name: 'Bash', tool_input: { command }, cwd: f.repoDir, session_id: 's1', tool_use_id: 'toolu_01' },
+  cwd: f.repoDir, env: { ...f.env, CI: '', CLAUDE_CODE_REMOTE: '' }, homeDir: () => f.home,
+});
+
+test('AC11.1: a call another gate denies is denied without waiting', () => {
+  const f = fixture({ rows: { [WEB]: heavy(4, 41000) } });
+  f.occupy(12);
+  const before = f.entryFiles().length;
+  const out = preToolUseHook.run(gateCtx(f, TYPED), {
+    laneDeps: { ...f.deps, lane: f.lane },
+    testRoute: { routeBash: () => ({ action: 'refuse', message: 'no' }) },
+  });
+  assert.strictEqual(out.json.hookSpecificOutput.permissionDecision, 'deny');
+  assert.strictEqual(f.t, NOW);
+  assert.strictEqual(f.sleeps, 0);
+  assert.strictEqual(f.waits.length, 0);
+  assert.strictEqual(f.entryFiles().length, before);
+  assert.strictEqual(f.specs.length, 0);
+});
+
+test('AC3.3: the outcome after a wait equals the outcome with no wait, and carries no lane text', () => {
+  const waited = fixture({ rows: { [WEB]: heavy(4, 41000) } });
+  waited.occupy(12);
+  const waitedOut = preToolUseHook.run(gateCtx(waited, TYPED), {
+    laneDeps: { ...waited.deps, lane: waited.lane }, testRoute: { routeBash: () => null },
+  });
+  assert.strictEqual(waited.t - NOW, 82000);
+  const quiet = fixture({ mode: 'off', rows: { [WEB]: heavy(4, 41000) } });
+  const quietOut = preToolUseHook.run(gateCtx(quiet, TYPED), {
+    laneDeps: { ...quiet.deps, lane: quiet.lane }, testRoute: { routeBash: () => null },
+  });
+  assert.strictEqual(quiet.t, NOW);
+  assert.deepStrictEqual(waitedOut, quietOut);
+  const json = waitedOut.json || {};
+  assert.strictEqual(json.systemMessage, undefined);
+  assert.strictEqual(json.hookSpecificOutput && json.hookSpecificOutput.permissionDecision, undefined);
+  assert.ok(!JSON.stringify(waitedOut).includes('additionalContext'));
+});
+
+test('AC3: the event path through runHookCli prints no lane text on a call that needs no wait', { skip: process.platform === 'win32' && 'the lane is off on Windows by design' }, async () => {
+  const f = fixture({ rows: { '. · pnpm vitest run': heavy(4, 41000) } });
+  const spawned = [];
+  const spawnFake = (...args) => { spawned.push(args); return { pid: 99, on() {}, unref() {} }; };
+  const res = await runHookCli(['pre-tool-use'], {
+    cwd: f.repoDir,
+    env: hookEnv({ ...f.env, CI: '', CLAUDE_CODE_REMOTE: '' }),
+    deps: { spawn: spawnFake },
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'pnpm vitest run' }, cwd: f.repoDir, session_id: 's1', tool_use_id: 'toolu_01' }),
+  });
+  assert.strictEqual(res.code, 0);
+  assert.ok(!/lane|waiting|holding|room/i.test(res.stdout), res.stdout);
+  assert.strictEqual(res.stderr, '');
+  assert.strictEqual(spawned.length, 1);
+  assert.strictEqual(path.basename(spawned[0][1][0]), 'lane-watcher.js');
+});

@@ -41,7 +41,8 @@ if (require.main === module) {
       try { require('fs').writeSync(1, JSON.stringify(EARLY.json)); } catch { /* never breaks a session */ }
     }
     // #6858: the machine lane's one call for this process, made by lib/hooks/lane.js's skipPathCall
-    // (its header holds the owner rule: the full path will not run here). Lane modules load only once
+    // (its header holds the owner rule: the full path will not run here). In holding mode that call may wait,
+    // synchronously, for room (#6859) before the process.exit(0) below; the early gate has already decided. Lane modules load only once
     // the mode is known to be on; startWatcher uses its own default spawn (detached, unref'd, stdio
     // ignored: it outlives the exit below). A fault anywhere ends quietly.
     try {
