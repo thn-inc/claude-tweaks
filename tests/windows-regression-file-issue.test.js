@@ -650,6 +650,33 @@ test('F3: an adjudicated run does not comment on an unrelated "(not adjudicated)
   assert.ok(created(deps));
 });
 
+test('--report mode: a not-adjudicated report naming attributable files files its own issue, never the generic (not adjudicated) one', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const deps = fakeDeps({ pass: false, baselineAdjudicated: { eligible: false, reason: 'x', attributable: ['tests/a.test.js'] } },
+    { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') });
+  assert.equal(run(argv(), deps), 1);
+  assert.equal(commented(deps), undefined);
+  assert.ok(created(deps));
+  assert.equal(deps.calls.gh.filter((c) => c.args[1] === 'list').length, 1, 'only the sha search runs');
+});
+
+test('no report at all: the no-report issue falls back to an open (not adjudicated) issue from another commit', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const deps = fakeDeps(undefined, { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') });
+  assert.equal(run(argv(), deps), 1);
+  assert.equal(created(deps), undefined);
+  assert.equal(commented(deps).args[2], '8');
+});
+
+test('the not-adjudicated fallback never matches another commit\'s issue that does not end in "(not adjudicated)"', () => {
+  const list = issueList(8, 'Windows regression: 1 test file(s) newly failing after 111111111');
+  const deps = fakeDeps({ pass: false, baselineAdjudicated: { eligible: false, reason: 'x' } },
+    { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') });
+  assert.equal(run(argv(), deps), 1);
+  assert.equal(commented(deps), undefined);
+  assert.ok(created(deps));
+});
+
 test('F3: a failing or unparseable issue list falls through to create', () => {
   for (const gh of [{ 'issue list': new Error('HTTP 502') }, { 'issue list': 'not json' }, { 'issue list': '{"a":1}' }]) {
     const deps = fakeDeps(adjudicated('tests/a.test.js'), gh);

@@ -85,6 +85,17 @@ test('--scope: --baseline-timeout naming a declared suite with no --cmd is accep
   assert.match(bad.stderr, /--baseline-timeout "web" names no --cmd or declared suite \(--cmd: none; suites: unit, other\)/);
 });
 
+test('#5685: --baseline-timeout bounds the base run of a declared-only suite (no --cmd, no --cmd-timeout) under --scope', async () => {
+  const hangAtBase = nodeCmd("if (process.cwd().includes('ct-verify-base')) setInterval(() => {}, 1000); else process.exit(1)") + ' "{file}"';
+  const r = scopedBaselineRepo({ retry: { unit: hangAtBase } });
+  const started = Date.now();
+  const { code, stdout, stderr } = await runCli([...r.scoped, '--baseline-timeout', 'unit=2000'], { ...r.opts, timeout: 90000 });
+  assert.ok(Date.now() - started < 60000, 'the base run was bounded by --baseline-timeout');
+  assert.strictEqual(code, 1, stdout + stderr);
+  const report = JSON.parse(fs.readFileSync(path.join(r.gitDir, 'claude-tweaks-verify', 'report.json'), 'utf8'));
+  assert.ok(report.baselineAdjudicated.timedOut.includes('tests/env.test.js'), JSON.stringify(report.baselineAdjudicated));
+});
+
 test('--scope: --baseline with no --baseline-cmd and no declared retry template is a usage error (exit 2) (#3511)', async () => {
   const r = scopedBaselineRepo({ retry: undefined });
   const { code, stderr } = await runCli(r.scoped, r.opts);
