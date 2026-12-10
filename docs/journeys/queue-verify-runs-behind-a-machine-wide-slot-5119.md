@@ -5,6 +5,7 @@ files:
   - plugin/bin/lib/verify/run.js
   - plugin/bin/lib/verify/baseline.js
   - plugin/bin/verify.js
+  - plugin/bin/lib/test-runs/lane.js
   - plugin/bin/lib/verify/declaration.js
   - plugin/skills/test/suite-slots.md
   - plugin/skills/test/verification.md
@@ -16,7 +17,7 @@ files:
 **Persona:** A developer running several `/claude-tweaks:flow` or `/claude-tweaks:dispatch` sessions at once on one machine, in any project. The project's suites share something finite: one database server, one device, a port range, or simply memory. Before #5119 every session's `verify.js` started its suites, its flaky retries and its `--baseline` adjudication reruns the moment it reached them. With enough sessions, the shared resource starved and the reruns made it worse.
 **Goal:** Every session still gets a trustworthy verdict, but only as many suites run at once as the project says its shared resources can take.
 **Entry point:** The verification procedure (`/claude-tweaks:test`, or `/claude-tweaks:build`'s Common Step 5). It runs `verify.js` with `--default-suite-slots {slots}`, the `verify-suite-slots` policy value. Optionally the project declares `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json`.
-**Success state:** At most `suiteSlots` full suites (and, separately, `suiteSlots` subset or static runs, and `suiteSlots` quick runs) run at once machine-wide. Each waiting run says what it waits for and how to raise the limit, then runs in the order it arrived. An interrupted run lets its test runner tear down before the slot frees. A run nested inside a held one never deadlocks.
+**Success state:** At most `suiteSlots` full suites (and, separately, `suiteSlots` subset or static runs, and `suiteSlots` quick runs) run at once machine-wide. Each waiting run says what it waits for and how to raise the limit, then runs in the order it arrived. An interrupted run lets its test runner tear down before the slot frees. A run nested inside a held one never deadlocks. On a machine whose lane holds, a repository that set no limit takes no slot at all (step 7).
 
 ## Steps
 
@@ -105,10 +106,25 @@ files:
   - A listed suite beside an unlisted declared suite taking the quick or subset lane.
   - Listing a large suite to dodge the queue: the list is the project vouching that each suite is small.
 
+### 7. A repository that set no limit, on a machine whose lane holds
+- **URL:** the verification output; `report.json`.
+- **Action:** Run the verification procedure in a repository with no `concurrency.suiteSlots` and no `verify-suite-slots` policy value, from a session whose call the machine lane (`ct-lane mode holding`) already holds.
+- **Should feel:** No queue at all: suites in sibling worktrees run side by side, and the lane's weight is the limit.
+- **Should understand:**
+  - "Set no limit" is read from where the value came from, not the value: the skills always pass `--default-suite-slots 1`, and an unset key still counts as no limit. A limit of 1 set explicitly in the policy file or the declaration is a limit.
+  - Such a run takes no slot for its checks, a CI-failed suite's retry or `--baseline` adjudication. `report.json` has no `slot`, `retrySlot` or `baselineAdjudicated.slot`, and the wait log gains no line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and `CT_TEST_WORKERS`.
+  - A repository that set a limit keeps steps 1 to 6 unchanged and then takes the lane itself after its slot, so it holds no machine weight while it waits for the slot.
+  - Any run the lane does not hold for (mode off or recording, `CI` set, no held call found within 1 second, an unreadable lane) takes the slot as in steps 1 to 6.
+  - `run-suites-side-by-side-under-the-machine-lane-6860.md` walks the notices that go with it.
+- **Red flags:**
+  - A no-limit repository on a holding machine still queuing for a slot under a held call.
+  - A repository that set a limit running without its slot.
+
 ## Origin
 - Created during build of #5119. A consumer project's parallel sessions starved a shared database server: every session's suites and baseline reruns ran at once, and timeouts amplified the reruns.
 - Updated after #5119's review fixes: adjudication queues only once a rerun will spawn, the signal grace ends early and announces itself, slot waits no longer count toward the verify-minutes budget, a queued dispatched subagent ends `STATUS: BLOCKED`, and an other-user lock dir names `CT_TEST_SUITE_SLOT_DIR`.
 - Step 4 extended by #5150: on a signal during adjudication the slot is freed only after the per-slot scratch is removed (`holdSlot` releases in-handler only as the last signal listener). The same `concurrency` block also takes `reruns` and `timeoutPatterns`, walked in `run-a-deterministic-verification-check.md` Step 11.
 - Step 6 added during build of #5368: CI-answered runs waited 447 to 954 s in the full lane to run the one-second `journeys` suite, so a declaration can now list small suites under `subsetLaneSuites`.
 - Updated by #5761: a third, quick lane (`CT_TEST_QUICK_SLOTS` in the runner only) takes listed suites and impact subsets of at most 4 files, and every slot-taking run appends to a wait log that `node tools/slot-waits.js` summarizes.
+- Updated by #6860: step 7 covers the repository that set no limit on a machine whose lane holds, which takes no slot, and the repository that set one, which takes the lane after its slot.
 - Related: `run-the-suite-alongside-sibling-sessions-3969.md` (the same lock as `tools/run-tests.js` holds it in this repo) and `run-parallel-pipelines-without-per-task-full-suites-5117.md` (fewer full-suite runs per pipeline, the other half of the load problem).
