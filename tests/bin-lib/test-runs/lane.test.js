@@ -204,6 +204,7 @@ function afterSlotWorld(opts) {
   return { fx, repo, env, c, deps, key: repositoryOf(repo).key };
 }
 const todayLines = (home) => readLines(home, { from: '1970-01-01', to: '2999-12-31' });
+const runLines = (home) => todayLines(home).filter((l) => l.event === 'run');
 const entryFiles = (tmp) => fs.readdirSync(entriesDir(tmp)).filter((f) => f.endsWith('.json'));
 
 test('AC5.2: a full lane and a 41 s usual run wait 82,000 fake ms, then start without room', POSIX, () => {
@@ -215,7 +216,7 @@ test('AC5.2: a full lane and a 41 s usual run wait 82,000 fake ms, then start wi
   assert.equal(h.waitedMs, 82000);
   assert.equal(h.startedWithoutRoom, true);
   h.release({ wallMs: 5000, cpuMs: 9000 });
-  const runs = todayLines(w.fx.home).filter((l) => l.event === 'run');
+  const runs = runLines(w.fx.home);
   assert.equal(runs.length, 1);
   const line = runs[0];
   assert.equal(line.waitedMs, 82000);
@@ -254,7 +255,7 @@ test('AC6.1: recording writes a running entry at once and one run line with "wai
   assert.equal(live[0].shellPid, null);
   h.release({ wallMs: 10, cpuMs: 20 });
   assert.equal(readEntries(entriesDir(w.fx.tmp)).length, 0);
-  const runs = todayLines(w.fx.home).filter((l) => l.event === 'run');
+  const runs = runLines(w.fx.home);
   assert.equal(runs.length, 1);
   assert.equal(runs[0].waitedMs, 0);
   assert.equal('startedWithoutRoom' in runs[0], false);
@@ -266,7 +267,7 @@ test('AC6.2: mode off writes no entry and no line', POSIX, () => {
   assert.deepEqual({ w: h.waitedMs, s: h.startedWithoutRoom }, { w: 0, s: false });
   h.release({ wallMs: 1, cpuMs: 1 });
   assert.equal(fs.existsSync(entriesDir(w.fx.tmp)), false);
-  assert.deepEqual(todayLines(w.fx.home).filter((l) => l.event === 'run'), []);
+  assert.deepEqual(runLines(w.fx.home), []);
 });
 
 test('a null name (no single command found) takes nothing, like the rows', POSIX, () => {
@@ -274,7 +275,7 @@ test('a null name (no single command found) takes nothing, like the rows', POSIX
   const h = takeLaneAfterSlot({ cwd: w.repo, name: null, weight: 2, mode: 'recording', env: w.env, deps: w.deps });
   h.release({ wallMs: 1, cpuMs: 1 });
   assert.equal(fs.existsSync(entriesDir(w.fx.tmp)), false);
-  assert.deepEqual(todayLines(w.fx.home).filter((l) => l.event === 'run'), []);
+  assert.deepEqual(runLines(w.fx.home), []);
 });
 
 test('release writes its line once: a second release, or an entry already taken, writes nothing', POSIX, () => {
@@ -282,11 +283,11 @@ test('release writes its line once: a second release, or an entry already taken,
   const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'recording', env: w.env, deps: w.deps });
   h.release({ wallMs: 1, cpuMs: 1 });
   h.release({ wallMs: 1, cpuMs: 1 });
-  assert.equal(todayLines(w.fx.home).filter((l) => l.event === 'run').length, 1);
+  assert.equal(runLines(w.fx.home).length, 1);
   const g = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'recording', env: w.env, deps: w.deps });
   for (const f of entryFiles(w.fx.tmp)) fs.unlinkSync(path.join(entriesDir(w.fx.tmp), f));
   g.release({ wallMs: 1, cpuMs: 1 });
-  assert.equal(todayLines(w.fx.home).filter((l) => l.event === 'run').length, 1);
+  assert.equal(runLines(w.fx.home).length, 1);
 });
 
 test('an unavailable lane (home is a regular file) returns a no-op hold and never throws', POSIX, () => {
@@ -308,7 +309,7 @@ test('an unavailable answer from waitForRoom is a no-op hold: no wait reported, 
   assert.equal(h.startedWithoutRoom, false);
   h.release({ wallMs: 1, cpuMs: 1 });
   assert.equal(fs.existsSync(entriesDir(w.fx.tmp)), false);
-  assert.deepEqual(todayLines(w.fx.home).filter((l) => l.event === 'run'), []);
+  assert.deepEqual(runLines(w.fx.home), []);
 });
 
 test('a row write with an omitted or unknown mode fails closed: null and no row', POSIX, () => {
