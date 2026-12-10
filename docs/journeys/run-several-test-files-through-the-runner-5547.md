@@ -51,7 +51,7 @@ files:
   - The files run as an explicit subset: no impact selection, a run of at most 4 test files takes the quick slot lane and more the subset lane, `--test-concurrency` at the runner's default unless `--test-concurrency=<n>` or `CT_TEST_CONCURRENCY` says otherwise.
   - Arguments starting `--test-` or `--experimental-test-` reach `node --test` unchanged, in both `--flag=value` and `--flag value` forms.
   - The runner's own lines are on stderr, so TAP read from stdout is exactly what node wrote.
-  - When a sibling session holds every slot of the run's lane, the run waits and says so: `run-tests.js: waiting for a test-suite slot — held by pid N (cwd …)`.
+  - When a sibling session holds every slot of the run's lane, the run waits and says so: `run-tests.js: waiting for a test-suite slot — held by pid N (cwd …)`. On a machine whose lane holds (`ct-lane mode holding`), this repository sets no suite limit, so a run under a call the lane holds takes no slot and never waits (`run-suites-side-by-side-under-the-machine-lane-6860.md`).
   - A file that does not exist, sits outside the checkout or does not end in `.test.js`, files mixed with a directory root, `--files-from`, `--shard`, `--record-durations` or `--full`, and an unknown dash argument each exit 1 with one `run-tests.js:` line and start nothing.
 - **Red flags:**
   - A `run-tests.js:` line inside the TAP stream.
@@ -65,7 +65,7 @@ files:
 - **Should understand:**
   - The guard reads the script the call names (at most 256 KB). A JavaScript file is matched when it refers to `child_process` and either holds a `--test` argument beside a node program reference or holds a string that runs `node --test` as a command. A shell file is matched when it holds a direct test run.
   - The reason opens `This repository's guard blocked a script that starts node --test itself`, quotes what matched, and gives the form: `spawnSync(process.execPath, ['tools/run-tests.js', ...flags, ...files], { cwd: checkoutRoot })`, called once per mutant from inside the mutant's own checkout.
-  - Each call queues in the quick lane (a few files) or the subset lane (5 or more), like any other subset run, so a loop on a busy machine waits its turn per mutant.
+  - Each call queues in the quick lane (a few files) or the subset lane (5 or more), like any other subset run, so a loop on a busy machine waits its turn per mutant, unless the machine lane holds the call, when it takes no slot (step 3).
   - Repo tooling under the six skipped directories is never read, and an unreadable or missing script is allowed.
 - **Red flags:**
   - A scratch script denied only because its text mentions the words, with no `child_process` reference.
@@ -77,4 +77,5 @@ files:
 - Steps 1–4 built in this session. The guard is a repo-local hook registered in `.claude/settings.json`; nothing under `plugin/` changed.
 - Step 1 updated during build of #5794: the hook command sources a sh prefilter, so a Bash call the guard can never deny no longer starts node. Every deny and allow in steps 1–4 is unchanged.
 - Updated during build of #5761: a run of at most 4 test files takes the quick slot lane, more the subset lane.
+- Updated at wrap-up of #6860: steps 3 and 4 note that under a holding machine lane a run takes no slot and does not wait.
 - Related: `run-the-suite-alongside-sibling-sessions-3969.md` (the slot, temp root and git settings a runner-driven run gets), `verify-only-the-tests-a-change-can-affect-4024.md` (the `--files-from` subset route) and `prove-a-test-discriminates-in-a-scratch-checkout-4556.md` (single-file discrimination runs, which stay direct).
