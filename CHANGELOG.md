@@ -53,6 +53,49 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.194.0](https://github.com/thn-inc/claude-tweaks/compare/v6.193.0...v6.194.0) (2026-12-10)
+
+
+### Features
+
+* Command names and the weights table ([#6855](https://github.com/thn-inc/claude-tweaks/issues/6855)) ([9509324](https://github.com/thn-inc/claude-tweaks/commit/95093242f134351374ed8c3371b77252397f2469))
+* Hook holds heavy runs ([#6859](https://github.com/thn-inc/claude-tweaks/issues/6859)) ([d11db4c](https://github.com/thn-inc/claude-tweaks/commit/d11db4c1974d5f91beb9d904cde524391e4afaa5))
+* Hook records heavy runs ([#6858](https://github.com/thn-inc/claude-tweaks/issues/6858)) ([a0f99e6](https://github.com/thn-inc/claude-tweaks/commit/a0f99e62571b6cb69d921e8cce1440594d2e88bf))
+* Lane files and mode ([#6854](https://github.com/thn-inc/claude-tweaks/issues/6854)) ([91a0045](https://github.com/thn-inc/claude-tweaks/commit/91a0045e28e6ba2f73b27a2fbbf959897aa27f14))
+* Lane queue and state ([#6856](https://github.com/thn-inc/claude-tweaks/issues/6856)) ([0869305](https://github.com/thn-inc/claude-tweaks/commit/086930571216bfdae29c12c8abc89206912ad7ad))
+* Lane readout script ([#6865](https://github.com/thn-inc/claude-tweaks/issues/6865)) ([223b3f0](https://github.com/thn-inc/claude-tweaks/commit/223b3f08348addae8b3ed0e14f8e5b202ff256d7))
+* Lane replay script ([#6864](https://github.com/thn-inc/claude-tweaks/issues/6864)) ([132ec1e](https://github.com/thn-inc/claude-tweaks/commit/132ec1ebc465f0357076764b4c8a3e4837d97662))
+* Lane views ([#6862](https://github.com/thn-inc/claude-tweaks/issues/6862)) ([8297176](https://github.com/thn-inc/claude-tweaks/commit/8297176ac3b1a6c65b709c2f61b52c273b9e329f))
+* Queue pull waits for the lane ([#6861](https://github.com/thn-inc/claude-tweaks/issues/6861)) ([a5ca451](https://github.com/thn-inc/claude-tweaks/commit/a5ca451d73760ceaeeb70ca7cd1942f2193c4e58))
+* Skill text for every mode ([#6863](https://github.com/thn-inc/claude-tweaks/issues/6863)) ([1288382](https://github.com/thn-inc/claude-tweaks/commit/1288382a9dfde3980118e0622b54a4e462d3433c))
+* Test path and gate take the lane ([#6860](https://github.com/thn-inc/claude-tweaks/issues/6860)) ([5cac160](https://github.com/thn-inc/claude-tweaks/commit/5cac160db11ceb736285262acdac7cdd465a1223))
+* Watcher ([#6857](https://github.com/thn-inc/claude-tweaks/issues/6857)) ([2b57723](https://github.com/thn-inc/claude-tweaks/commit/2b5772368953ec7776b3263637058b2dc94d0718))
+
+
+### Bug Fixes
+
+* Always ask the needs-human merge question through… ([#6911](https://github.com/thn-inc/claude-tweaks/issues/6911)) ([bc7528f](https://github.com/thn-inc/claude-tweaks/commit/bc7528f3a53636ab9d581f96b6d852aac8f39ce0))
+* engine: a stopped item's staged-only work is deleted with… ([#6898](https://github.com/thn-inc/claude-tweaks/issues/6898)) ([39a9705](https://github.com/thn-inc/claude-tweaks/commit/39a970567511a0cf7b6005ebe3420a31e9348a07))
+* Lane queue and state: reap puts back an entry the watcher… ([#6915](https://github.com/thn-inc/claude-tweaks/issues/6915)) ([b48e27c](https://github.com/thn-inc/claude-tweaks/commit/b48e27c8c7bafcb81c1e2ecb8346d89e3b439234))
+* The deputy cuts a failing line before it scrubs machine… ([#6925](https://github.com/thn-inc/claude-tweaks/issues/6925)) ([9b30a0e](https://github.com/thn-inc/claude-tweaks/commit/9b30a0ece2fdc23e96f3608af33dff87f9fd8da8))
+
+### Highlights
+* Reworded the test-slot documentation so it stays accurate whether a machine's heavy-run lane is off, recording or holding.
+* Added a holding mode for the machine lane, in which a heavy command waits a bounded time for room on the machine before it starts and always starts after that wait.
+* Added a recording mode for the machine lane, in which the plugin learns which commands are heavy and measures their runs without delaying or changing any call.
+* Let declared test runs and the verify gate share the machine's heavy-run lane, so on a machine whose lane holds, suites of repositories without their own limit no longer wait one at a time for a slot.
+* Added a maintainer replay that tests, on a quiet machine, whether holding heavy runs in the machine lane would have been faster than today.
+* Keeps the file name in the failing lines the engine's deputy records when the engine's folder path is long.
+* Keep a stopped engine item's unpushed changes and handoff card on the machine instead of deleting them with its folder.
+* Let a dispatch drain wait up to three minutes for a congested machine to clear before it picks its next record, when the machine's lane is set to hold heavy runs.
+* Added a one-line machine lane summary, a fuller list of running and waiting heavy runs, and a per-repository table of which commands the lane treats as heavy.
+* A flow run whose merge check needs a human now always asks the merge question through the question tool, so it reaches the hub instead of waiting unseen in the run's own tab.
+* Added a machine-wide queue for heavy local runs and a `ct-lane state` command that reports whether the machine is congested.
+* Added a background measurer that records how long each heavy local run took and how much CPU it used.
+* Added a maintainer readout that reports how much of each day the machine lane saw and whether holding heavy runs paid off.
+* Taught the machine-wide lane to recognise heavy commands and their weight from what their runs cost, with no list to keep.
+* Added `ct-lane mode`, a person's switch for a machine-wide lane for heavy local runs, which ships switched off.
+
 ## [6.193.0](https://github.com/thn-inc/claude-tweaks/compare/v6.192.0...v6.193.0) (2026-12-08)
 
 
