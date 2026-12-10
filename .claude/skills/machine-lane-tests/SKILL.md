@@ -19,7 +19,7 @@ The lane keeps state in two machine-wide folders and starts detached processes t
 
 ## Reference
 
-- Code: `plugin/bin/lib/lane/` (`paths.js`, `mode.js`, `watcher.js`, `table.js`, `names.js`), `plugin/bin/lib/hooks/lane.js`, `plugin/bin/lane-watcher.js`
-- Tests: `tests/bin-lib/lane/`, `tests/bin-lib/hooks/lane.test.js`, `tests/hooks-lane-recording.test.js`, `tests/hooks-lane-recording.macos.test.js`
-- Docs: `docs/hooks.md` ("Machine lane"), `docs/reference/heavy-run-lane-probes.md`, `docs/journeys/let-sessions-record-heavy-runs-6858.md`
+- Code: `plugin/bin/lib/lane/` (`paths.js`, `mode.js`, `watcher.js`, `table.js`, `names.js`, `queue.js`'s `waitForRoom`, `entries.js`'s `callEntry`), `plugin/bin/lib/hooks/lane.js`, `plugin/bin/lane-watcher.js`
+- Tests: `tests/bin-lib/lane/`, `tests/bin-lib/hooks/lane.test.js`, `tests/hooks-lane-recording.test.js`, `tests/hooks-lane-recording.macos.test.js`, `tests/bin-lib/hooks/lane-hold.test.js`, `tests/hooks-lane-holding.test.js`, `tests/hooks-lane-holding.macos.test.js`
+- Docs: `docs/hooks.md` ("Machine lane"), `docs/reference/heavy-run-lane-probes.md`, `docs/journeys/let-sessions-record-heavy-runs-6858.md`, `docs/journeys/let-heavy-runs-wait-for-room-6859.md`
 - Related skills: `hook-event-in-process-tests`, `suite-slot-test-env`, `lock-race-test-seam`, `shell-scanner-bash-differential`
