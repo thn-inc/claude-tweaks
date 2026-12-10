@@ -1,0 +1,1 @@
+[{"tag":"parked","record":6530,"title":"Candidate: a blind replay","action":"Wake parked record: #6518 is closed","command":"gh issue edit 6530 --remove-label parked"}]
