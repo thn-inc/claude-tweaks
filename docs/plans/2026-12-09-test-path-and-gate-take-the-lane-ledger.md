@@ -10,3 +10,4 @@
 | 6 | build | SDD ruling — collisionNotice reads run lines from the UTC day before the check's start: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
 | 7 | build | SDD ruling — verify.js installs its own signal teardown under a lane-held checks' hold: ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 8 | build | Task 9 minor: run-tests-lane.test.js left a ct-test-runs entry in the outer runner's TMPDIR | fixed | Fixed in the final fix wave (56d4ec6169): run() gives the inner runner a private TMPDIR/TMP/TEMP via scratchDir. |
+| 9 | build/skill | suite-slot-test-env: slotEnv (and run-tests.js withSandbox) now set CT_LANE_HOME/CT_LANE_TMP to private never-created paths so slot tests never see a real holding lane — the skill's slotEnv description should say so (diverges). | observation | — |
