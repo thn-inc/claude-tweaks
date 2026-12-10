@@ -16,9 +16,9 @@ function newEntryId({ now = Date.now(), pid = process.pid } = {}) {
   return `${now}-${pid}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
-// A call entry with Lane files and mode's fields in their order, shellPid null until the watcher finds
-// the call's shell. The hook's waiting entry and the watcher's running entry both come from here, so
-// the field list has one owner.
+// A call entry with the fields part #6854 (Lane files and mode) defines, in that order; shellPid is null
+// until the watcher finds the call's shell. The hook's waiting entry and the watcher's running entry
+// both come from here, so the field list has one owner.
 function callEntry({
   id, state, pid, callId, sessionId, asker, agentId, repositoryKey, repository, worktree, commands, weight, waitBoundMs,
   askedAt, startedAt, mode,

@@ -14,3 +14,4 @@
 | 10 | review | lane-hold tests read the waitForRoom hand-off argument — lens 3f, lane-hold.test.js:50 | accepted | don't fix: the entry is the spec's named interface (Deliverable 'The wait', AC8); outcomes are asserted too |
 | 11 | review | takesLaneItself skip misses a routed test command (typed npm test vs ct-test-run -- npm test row), so a holding-mode suite with a suite limit is held twice — gap-sweep, lane.js:191 | open | severity=high |
 | 12 | review | lens 3f info row: read of lane-hold tests, no defect found — tiebreak cant-tell | accepted | digested (tiebreak-cant-tell): https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7581769785 |
+| 13 | review/hindsight | [skill: machine-lane-tests] lane fixtures must key rows by the name their writer produces — AC9 keyed the typed npm test, the test path writes ct-test-run -- npm test | deferred | staged/reflect-1.md (skill edit, Review Console) |
