@@ -17,6 +17,11 @@ const {
 const POSIX = { skip: process.platform === 'win32' };
 const BOUND = { timeout: 60000, killSignal: 'SIGKILL' };
 
+function writeClaudeTweaksFile(repo, name, contents) {
+  fs.mkdirSync(path.join(repo, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.claude-tweaks', name), contents);
+}
+
 // A slot dir, a lane in `mode` whose entry holds this test process's call, and the child env for both.
 function laneHeld(mode = 'holding') {
   const dir = tmpDir();
@@ -45,8 +50,7 @@ test('AC9.3: verify-suite-slots unset and --default-suite-slots 1 count as no li
 
 test('AC9.3: verify-suite-slots: 1 in policy.yml with --default-suite-slots 1 takes the slot as today', POSIX, async () => {
   const r = tmpGitRepo();
-  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'policy.yml'), 'verify-suite-slots: 1\n');
+  writeClaudeTweaksFile(r.repo, 'policy.yml', 'verify-suite-slots: 1\n');
   const { env } = laneHeld();
   const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`, '--default-suite-slots', '1'], { cwd: r.repo, env, ...BOUND });
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
@@ -55,8 +59,7 @@ test('AC9.3: verify-suite-slots: 1 in policy.yml with --default-suite-slots 1 ta
 
 test('AC9.3: concurrency.suiteSlots: 1 in verify-scope.json takes the slot under a lane-held call', POSIX, async () => {
   const r = tmpGitRepo();
-  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
+  writeClaudeTweaksFile(r.repo, 'verify-scope.json', JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
   const { env } = laneHeld();
   const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
@@ -70,8 +73,7 @@ test('AC9.3: concurrency.suiteSlots: 1 in verify-scope.json takes the slot under
 // tools/run-tests.js read it (lane.js readDeclaredSlots).
 test('AC9.3: a verify-scope.json that does not parse counts as a set limit: the slot is taken under a lane-held call', POSIX, async () => {
   const r = tmpGitRepo();
-  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), '{ "checks": { "tests": { "unit": "placeholder" } }, "rules": [], "concurrency": { "suiteSlots": 1');
+  writeClaudeTweaksFile(r.repo, 'verify-scope.json', '{ "checks": { "tests": { "unit": "placeholder" } }, "rules": [], "concurrency": { "suiteSlots": 1');
   const { env } = laneHeld();
   const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
@@ -139,10 +141,7 @@ function laneOnly(mode = 'holding', extra = {}) {
   const lane = laneFixture({ mode });
   return { dir, lane, env: laneChildEnv(slotEnv(dir, { ...lane.env, ...extra })) };
 }
-const policyLimit = (repo) => {
-  fs.mkdirSync(path.join(repo, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(repo, '.claude-tweaks', 'policy.yml'), 'verify-suite-slots: 1\n');
-};
+const policyLimit = (repo) => writeClaudeTweaksFile(repo, 'policy.yml', 'verify-suite-slots: 1\n');
 // A declared row and an overlapping run line from another worktree of the same repository.
 function otherWorktreeRun(lane, repo, over = {}) {
   const r = repositoryOf(repo);
@@ -206,8 +205,7 @@ async function assertOneSelfRunLine({ r, args, dir, lane, env }) {
 
 test('AC9.2 AC9.4: with concurrency.suiteSlots: 1 the slot is in report.json and a kind self lane run line follows it', POSIX, async () => {
   const r = tmpGitRepo();
-  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
+  writeClaudeTweaksFile(r.repo, 'verify-scope.json', JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
   const held = laneHeld();
   await assertOneSelfRunLine({ r, args: ['--cmd', 'types=' + BUSY, '--cmd', 'tests=' + nodeCmd('0')], ...held });
 
@@ -300,8 +298,7 @@ test('AC11.1: a timed-out tests check (exitCode null) overlapped by another work
 
 test('AC11.1: when the first failed suite was not overlapped but the second was, the collision notice is printed', POSIX, async () => {
   const r = tmpGitRepo();
-  fs.mkdirSync(path.join(r.repo, '.claude-tweaks'), { recursive: true });
-  fs.writeFileSync(path.join(r.repo, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { unit: 'placeholder', integ: 'placeholder' } }, rules: [] }));
+  writeClaudeTweaksFile(r.repo, 'verify-scope.json', JSON.stringify({ checks: { tests: { unit: 'placeholder', integ: 'placeholder' } }, rules: [] }));
   r.git('add', '.');
   r.git('commit', '-q', '-m', 'declaration');
   const base = r.git('rev-parse', 'HEAD').trim();

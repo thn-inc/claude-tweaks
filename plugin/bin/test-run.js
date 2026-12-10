@@ -40,8 +40,7 @@ function resolveSlots({ root, env }) {
   // lane.js's one definition of a declaration read: a declaration that exists but does not parse or validate
   // may carry a limit, so it counts as one (limitSet) while leaving the slot count to the other sources.
   const read = readDeclaredSlots(root);
-  const unreadable = read === UNREADABLE;
-  const declared = unreadable ? null : read;
+  const declared = read === UNREADABLE ? null : read;
   let flag = null;
   const entry = readPolicyEntry({ root, env });
   if (entry && Number.isInteger(entry.value) && entry.value >= 1) flag = entry.value;
