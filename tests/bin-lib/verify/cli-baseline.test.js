@@ -248,8 +248,7 @@ test('AC9.1: under a lane-held call --baseline adjudication takes no slot — no
   const t = tmpDir();
   const dir = tmpDir();
   const lane = laneFixture();
-  lane.holdCall({ shellPid: process.pid });
-  const res = await runCli(BASELINE_ARGS(r), {
+  const res = await lane.runHeld(process.execPath, [CLI, ...BASELINE_ARGS(r)], {
     cwd: r.repo, env: laneChildEnv(slotEnv(dir, { TMPDIR: t, TMP: t, TEMP: t, ...lane.env })), timeout: 60000, killSignal: 'SIGKILL',
   });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
