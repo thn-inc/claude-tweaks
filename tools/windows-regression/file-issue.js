@@ -509,10 +509,17 @@ function composeIssue({ report, verdict, sha, base, pr, runUrl, logText, notes =
     }
     if (excerpts.length) parts.push(['### Failure excerpts', ...excerpts].join('\n\n'));
   }
+  // With notes (--shards-dir) the cause is the shards' own reason — adjudication
+  // ran on the other shards — and no failing output means every present shard
+  // passed: the notes section already names the shards without a verdict.
   if (!verdict.adjudicated) {
     const output = regionLines.slice(0, FALLBACK_LINES).join('\n');
-    const cause = verdict.reason === NOT_RUN ? NOT_RUN : `${NOT_RUN}: ${verdict.reason}`;
-    parts.push(`### Failing output (${cause})\n\n${output ? fence(output) : '(no failing output captured)'}`);
+    if (notes.length) {
+      if (output) parts.push(`### Failing output (${verdict.reason})\n\n${fence(output)}`);
+    } else {
+      const cause = verdict.reason === NOT_RUN ? NOT_RUN : `${NOT_RUN}: ${verdict.reason}`;
+      parts.push(`### Failing output (${cause})\n\n${output ? fence(output) : '(no failing output captured)'}`);
+    }
   }
   parts.push('_Filed by .github/workflows/windows-regression.yml — failures were compared against the push\'s base commit (verify.js --baseline). Shape it with /claude-tweaks:specify before building._');
   return { title, body: truncateBody(parts.join('\n\n')) };
@@ -546,7 +553,8 @@ function readReport(reportPath, deps) {
 
 // Every shard's report and tests log under `dir` (#5685), k = 1..expect. A shard
 // whose report is unreadable, unparseable or not an object is `missing`, with
-// its problem; an unreadable log is a stderr note only.
+// its problem. A failing shard's log is read too; an unreadable one is a stderr
+// note only.
 function readShards(dir, expect, deps) {
   const shards = [];
   const missing = [];
@@ -555,13 +563,14 @@ function readShards(dir, expect, deps) {
     const read = readReport(path.join(shardDir, 'verify-report.json'), deps);
     if (read.problem) { missing.push({ id, problem: read.problem }); continue; }
     const shard = { id, report: read.report };
+    shards.push(shard);
+    if (classify(read.report).outcome === 'pass') continue;
     const logPath = path.join(shardDir, 'verify-logs', 'tests.log');
     try {
       shard.logText = deps.readFile(logPath);
     } catch (e) {
       deps.stderr(`${TOOL}: shard ${id}/${expect}: cannot read log ${logPath}: ${e.message}\n`);
     }
-    shards.push(shard);
   }
   return { shards, missing };
 }
@@ -572,9 +581,9 @@ function evidenceOf(report) {
 }
 
 // One verdict from every shard (#5685). `report` is a merged report carrying
-// exactly what composeIssue reads: the failing region (the unadjudicated failing
-// shards' when there are any — the raw output a not-adjudicated issue quotes —
-// else every failing shard's, the excerpt fallback), each region headed
+// exactly what composeIssue reads: every failing shard's region, the
+// unadjudicated ones first (the raw output a not-adjudicated issue quotes leads
+// with them; the adjudicated ones stay the excerpt fallback), each headed
 // `# shard <k>`; the unioned timedOut and attributedTests. `notes` names each
 // shard without a verdict. `evidence` is the union of the shards' failing sets —
 // unknown when any shard's is unknown or missing.
@@ -594,7 +603,7 @@ function combineShards({ shards, missing }) {
     attributable: [...new Set(failing.filter((s) => s.verdict.adjudicated).flatMap((s) => s.verdict.attributable))].sort(),
     reason: adjudicated ? null : `${notes.length} of ${n} shard(s) without a verdict`,
   };
-  const failingRegion = (unadjudicated.length ? unadjudicated : failing)
+  const failingRegion = [...unadjudicated, ...failing.filter((s) => s.verdict.adjudicated)]
     .map((s) => ({ id: s.id, region: failingRegionOf(s.report) }))
     .filter((x) => x.region)
     .map((x) => `# shard ${x.id}\n${x.region}`)
@@ -722,7 +731,9 @@ const FILES_PASS_MARKER = '<!-- windows-regression-files-pass -->';
 
 // Close (or, for a bot:in-progress record, comment once on) every open regression
 // record whose listed files all pass at this head and whose filing commit is an
-// ancestor of it (#6222). `evidence` is evidenceOf one report, or
+// ancestor of it (#6222). A "(not adjudicated)" record is never closed: its list
+// (if any) holds only what was adjudicated — in shards mode, not the shard that
+// never reported. `evidence` is evidenceOf one report, or
 // combineShards' union of every shard's. Every gh failure is a stderr line; the
 // exit code is the caller's.
 function closeFixedIssues({ evidence, repo, sha, runUrl }, deps) {
@@ -747,6 +758,7 @@ function closeFixedIssues({ evidence, repo, sha, runUrl }, deps) {
     if (!isPlainObject(r) || !Number.isInteger(r.number) || typeof r.title !== 'string'
       || !r.title.startsWith(TITLE_PREFIX) || typeof r.body !== 'string') continue;
     const n = r.number;
+    if (r.title.endsWith(NOT_ADJUDICATED_SUFFIX)) { err(`${TOOL}: #${n} left open — not-adjudicated record`); continue; }
     const files = trackedFilesOf(r);
     if (files === null) { err(`${TOOL}: #${n} left open — no parseable file list`); continue; }
     if (files.some((f) => failing.has(f))) continue;

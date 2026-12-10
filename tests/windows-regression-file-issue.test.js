@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { run, findMergedPr, classify, headFailingSet, closeSkipReason, listedFiles, trackedFilesOf, flakyPassedOf, recordShaOf, FILES_PASS_MARKER } = require('../tools/windows-regression/file-issue');
+const { run, findMergedPr, classify, combineShards, headFailingSet, closeSkipReason, listedFiles, trackedFilesOf, flakyPassedOf, recordShaOf, FILES_PASS_MARKER } = require('../tools/windows-regression/file-issue');
 const { readText } = require('./helpers/read-skill');
 
 const SHA = 'abcdef1234567';
@@ -1202,7 +1202,7 @@ test('AC1.5: a (not adjudicated) record is never closed', () => {
   const { deps } = closeRun(PASS_FULL, [rec]);
   assert.deepEqual(closedNums(deps), []);
   assert.equal(deps.calls.stderr.length, 1);
-  assert.match(deps.calls.stderr[0], /#6 left open — no parseable file list/);
+  assert.match(deps.calls.stderr[0], /#6 left open — not-adjudicated record/);
 });
 
 test('AC1.6: a bot:in-progress record is commented on, not closed', () => {
@@ -1330,7 +1330,7 @@ test('AC1.1/AC3.1: three shards, shard 2 has no report, shard 3 newly fails test
   assert.match(call.input, /### Shards without a verdict\n- shard 2\/3: no verify report \(cannot read report [^\n]*verify-report-2[^\n]*: ENOENT\)/);
   assert.match(call.input, /### Newly failing test files\n- `tests\/a\.test\.js`/);
   assert.ok(call.input.includes('from the shard log'), 'the excerpt is read from the shard logs');
-  assert.ok(deps.calls.stderr.some((l) => /cannot read log [^\n]*verify-report-1/.test(l)), 'an unreadable log is a stderr note');
+  assert.ok(!deps.calls.read.some((p) => p.includes('verify-report-1') && p.endsWith('tests.log')), 'a passing shard\'s log is not read');
 });
 
 test('AC3.2: a shard whose suite timed out (not adjudicated: "tests exited without a numeric code") is named under Shards without a verdict, the other shards\' files are still listed', () => {
@@ -1341,7 +1341,8 @@ test('AC3.2: a shard whose suite timed out (not adjudicated: "tests exited witho
   assert.ok(body.includes('- shard 2/3: not adjudicated — tests exited without a numeric code'));
   assert.match(body, /### Newly failing test files\n- `tests\/a\.test\.js`\n- `tests\/b\.test\.js`/);
   assert.match(body, /# shard 2\nhung shard output/, 'the unadjudicated shard\'s raw output is quoted');
-  assert.ok(!body.includes('tests/a.test.js region\n'), 'an adjudicated shard\'s region is not in the raw output');
+  assert.match(body, /### Failing output \(1 of 3 shard\(s\) without a verdict\)\n/, 'shards mode has its own cause — adjudication ran on the other shards');
+  assert.match(body, /# shard 2\nhung shard output\n# shard 1\nnot ok 1 - tests\/a\.test\.js region\n# shard 3\nnot ok 1 - tests\/b\.test\.js region/, 'the unadjudicated output first, the adjudicated regions after it');
 });
 
 test('AC3.3: every present shard passes but one is missing — exit 1, the issue is titled "(not adjudicated)" and names the missing shard', () => {
@@ -1350,6 +1351,7 @@ test('AC3.3: every present shard passes but one is missing — exit 1, the issue
   assert.equal(flag(created(deps), '--title'), 'Windows regression: tests failing after abcdef123 (not adjudicated)');
   assert.match(created(deps).input, /- shard 3\/3: no verify report \(/);
   assert.doesNotMatch(created(deps).input, /### Newly failing test files/);
+  assert.doesNotMatch(created(deps).input, /### Failing output/, 'no shard failed, so there is no failing output to quote');
 });
 
 test('AC5.1: three shards each newly failing a different file — exactly one gh issue create, listing all three files; with an open issue for this sha, exactly one gh issue comment and no create', () => {
@@ -1360,6 +1362,7 @@ test('AC5.1: three shards each newly failing a different file — exactly one gh
   assert.equal(flag(created(fresh.deps), '--title'), 'Windows regression: 3 test file(s) newly failing after abcdef123');
   assert.match(created(fresh.deps).input, /### Newly failing test files\n- `tests\/a\.test\.js`\n- `tests\/b\.test\.js`\n- `tests\/c\.test\.js`\n/);
   assert.doesNotMatch(created(fresh.deps).input, /Shards without a verdict/);
+  assert.ok(fresh.deps.calls.stderr.some((l) => /shard 1\/3: cannot read log [^\n]*verify-report-1/.test(l)), 'a failing shard\'s unreadable log is a stderr note');
   const existing = shardRun(reports, { gh: { 'issue list': (args) => (flag({ args }, '--search') === SHA_SEARCH
     ? issueList(12, 'Windows regression: 3 test file(s) newly failing after abcdef123') : '[]') } });
   assert.equal(existing.code, 1);
@@ -1373,6 +1376,8 @@ test('AC2.1: all shards pass — exit 0, nothing filed, on a non-main ref too', 
     assert.equal(code, 0, ref);
     assert.equal(creates(deps).length, 0, ref);
     assert.match(deps.calls.stdout.join(''), /pass — nothing to file/, ref);
+    assert.ok(!deps.calls.stderr.some((l) => l.includes('cannot read log')), 'a passing shard\'s log is never read');
+    assert.ok(!deps.calls.read.some((p) => p.endsWith('tests.log')), ref);
   }
 });
 
@@ -1420,4 +1425,44 @@ test('--shards-dir with --report, --expect without --shards-dir, --expect 0 — 
     assert.match(deps.calls.stderr[0], why, args.join(' '));
     assert.equal(deps.calls.gh.length, 0);
   }
+});
+
+test('a (not adjudicated) record whose listed files all pass is left open — in both modes', () => {
+  const rec = { ...record(8, ['tests/a.test.js']), title: 'Windows regression: tests failing after 111111111 (not adjudicated)' };
+  const gh = { 'issue list': closeList(rec), api: compareAs('ahead') };
+  const single = closeRun(PASS_FULL, [rec]);
+  const shards = shardRun([PASS_FULL, PASS_FULL], { gh });
+  for (const { deps, code } of [single, shards]) {
+    assert.equal(code, 0);
+    assert.deepEqual(closedNums(deps), []);
+    assert.equal(commented(deps), undefined);
+    assert.deepEqual(deps.calls.stderr, ['windows-regression: #8 left open — not-adjudicated record\n']);
+  }
+});
+
+test('a present shard whose failing set is unknown is named in a note and closing is skipped', () => {
+  const gh = { 'issue list': closeList(record(4, ['tests/a.test.js'])), api: compareAs('ahead') };
+  const { deps, code } = shardRun([PASS_FULL, SHARD_HUNG, PASS_FULL], { gh });
+  assert.equal(code, 1);
+  assert.match(created(deps).input, /- shard 2\/3: not adjudicated — tests exited without a numeric code/);
+  assert.deepEqual(closedNums(deps), []);
+  assert.equal(closeListed(deps), false);
+  assert.ok(deps.calls.stderr.includes('windows-regression: not closing fixed records — head failing set unknown (shard 2/3: baseline adjudication did not run and the tests check did not pass)\n'));
+});
+
+test('combineShards — one verdict, notes in shard order, the union of the evidence', () => {
+  const report = (r) => ({ ...r, checks: { tests: { ...r.checks.tests } } });
+  const a = { ...shardFail('tests/a.test.js'), baselineAdjudicated: { ...shardFail('tests/a.test.js').baselineAdjudicated, failingFiles: ['tests/a.test.js', 'tests/old.test.js'], flakyPassed: ['tests/f.test.js'] } };
+  const all = combineShards({ shards: [{ id: 1, report: report(a) }, { id: 2, report: PASS_FULL }, { id: 3, report: shardFail('tests/b.test.js') }], missing: [] });
+  assert.deepEqual(all.verdict, { outcome: 'fail', adjudicated: true, attributable: ['tests/a.test.js', 'tests/b.test.js'], reason: null });
+  assert.deepEqual(all.notes, []);
+  assert.deepEqual(all.evidence, { set: { files: ['tests/a.test.js', 'tests/old.test.js', 'tests/b.test.js'] }, skip: null, flaky: ['tests/f.test.js'] });
+  assert.equal(all.report.checks.tests.failingRegion, '# shard 1\nnot ok 1 - tests/a.test.js region\n# shard 3\nnot ok 1 - tests/b.test.js region');
+  const pass = combineShards({ shards: [{ id: 1, report: PASS_FULL }, { id: 2, report: PASS_FULL }], missing: [] });
+  assert.equal(pass.verdict.outcome, 'pass');
+  assert.deepEqual(pass.evidence.set, { files: [] });
+  const gaps = combineShards({ shards: [{ id: 1, report: SHARD_HUNG }, { id: 3, report: shardFail('tests/c.test.js') }], missing: [{ id: 2, problem: 'gone' }] });
+  assert.deepEqual(gaps.verdict, { outcome: 'fail', adjudicated: false, attributable: ['tests/c.test.js'], reason: '2 of 3 shard(s) without a verdict' });
+  assert.deepEqual(gaps.notes, ['shard 1/3: not adjudicated — tests exited without a numeric code', 'shard 2/3: no verify report (gone)']);
+  assert.deepEqual(gaps.evidence.set, { unknown: 'shard 2/3 has no verify report' });
 });
