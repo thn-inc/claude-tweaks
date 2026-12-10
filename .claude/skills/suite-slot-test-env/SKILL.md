@@ -13,6 +13,7 @@ Build the child env with `slotEnv(dir, extra)` from `tests/helpers/suite-slot-en
 
 - deletes `CT_TEST_SUITE_SLOT_HELD`; `CT_TEST_WORKERS` (set when the suite itself runs under a slot-holding `verify.js`, and a value already set wins over the cap `holdSlot` computes); the slot-count knobs `CT_TEST_SUITE_SLOTS`, `CT_TEST_SUBSET_SLOTS` and `CT_TEST_QUICK_SLOTS` that `tools/run-tests.js` reads; and `NODE_TEST_CONTEXT`, which makes a nested `node --test` run its files as a worker;
 - points `CT_TEST_SUITE_SLOT_DIR` at the test's own temp `dir`, never the shared `<tmpdir>/ct-test-suite-slots`;
+- points `CT_LANE_HOME` and `CT_LANE_TMP` at `<dir>/lane-home` and `<dir>/lane-tmp`, which are never created (#6860), so the heavy-run lane (`plugin/bin/lib/lane/`) reads as mode off and a child on a machine whose real lane is holding still takes its slot; mode off creates nothing, so a test's `readdirSync(dir)` is unchanged;
 - applies `extra` last, so a test of the nested-run path passes `slotEnv(dir, { CT_TEST_SUITE_SLOT_HELD: '1' })` and still gets a private lock dir.
 
 The `#5119` tests in `tests/bin-lib/verify/cli-slot.test.js`, `cli-slot-queue.test.js` and `cli-slot-signals.test.js` are the worked example; `ci-cli.test.js` and `impact-cli.test.js` use the same helper. An in-process `holdSlot` test passes an explicit `env` object, never `process.env` (`hold` in `tests/bin-lib/verify/slot.test.js`). `withSandbox` in `tests/run-tests-isolation.test.js` predates the helper and strips the same keys inline for `tools/run-tests.js` children.
@@ -21,6 +22,10 @@ A `tools/run-tests.js` child that names at most 4 test files (file operands, `--
 
 A `verify.js` child picks its lane from the checks it runs, not from a file count alone: `full` when any local check runs a full-suite command, `quick` when every local check is a declared suite listed in `subsetLaneSuites` (running its declared command) or the impact subset of at most 4 files, `subset` otherwise (`chooseLane` in `plugin/bin/lib/verify/slot.js`; a flaky retry of a CI-answered suite holds its own slot, quick for at most 4 files, recorded as the retried check's `retrySlot`). It holds the same slot count in every lane and ignores the `CT_TEST_*_SLOTS` knobs. Assert the lane through the report's `slot.lane` (`withoutWait` in `tests/bin-lib/verify/cli-helpers.js` drops `waitedMs` for a whole-object compare) or the `lane` field of its wait-log line, as `impact-cli.test.js` and `ci-cli.test.js` do.
 
+## Tests that exercise the heavy-run lane
+
+Since #6860 `verify.js`, `plugin/bin/test-run.js` (`ct-test-run`) and `tools/run-tests.js` join the machine-wide heavy-run lane, so a test that spawns one of them must isolate the lane home as well as the suite slot; otherwise its child reads the machine's real lane, and the test either proves nothing or waits behind, and writes run lines into, the real one. `slotEnv`'s default covers every test that is not about the lane (lane off, above). A test whose child must meet a lane (holding, a held call, a declared limit) builds a private one with `laneFixture({ mode })` from `tests/helpers/lane-fixture.js`: a scratch home and tmp, the mode file written by the real writer, and `holdCall({ shellPid, weight, repository })` to hold a call the way the lane's watcher does. Pass `lane.env` in `slotEnv`'s `extra` so it wins over the never-created defaults, and wrap the result in `laneChildEnv`, which deletes `CI` and `CLAUDE_CODE_REMOTE` (either forces the lane off, `plugin/bin/lib/lane/mode.js`): `laneChildEnv(slotEnv(dir, { ...lane.env, ...extra }))`, as `tests/bin-lib/verify/cli-slot-lane.test.js`, `tests/run-tests-lane.test.js` and the AC17.1 test in `tests/bin-lib/test-runs/lane.test.js` do. `withSandbox` in `tests/run-tests-isolation.test.js` sets the same two variables under its sandbox for its `tools/run-tests.js` children.
+
 ## Every other spawn helper defaults to HELD=1
 
 A helper that spawns `verify.js` and is given no env defaults the child to `{ ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }`, never bare `process.env` (`runCli` in `cli.test.js` and `impact-cli.test.js`, `fakeGhEnv` in `ci-cli.test.js`, `nestedRunEnv` in `cli.test.js`; commit `7a0dd1776`). Under `npm test` the two are the same. A direct `node --test <file>` has no runner and no HELD, so a bare `process.env` default sends every run in that file through the real machine-wide slot. Only tests that exercise acquisition opt back in, through `slotEnv`.
@@ -28,6 +33,10 @@ A helper that spawns `verify.js` and is given no env defaults the child to `{ ..
 ## A hang fails through the spawn timeout
 
 A test that waits on a slot-holding child bounds it with the spawn's own `timeout` and `killSignal: 'SIGKILL'` (`spawnVerifyWithScript` in `cli.test.js`), so a stuck child becomes a failed assertion, never a stuck suite. Never assert a wall-clock budget to catch a hang: under bounded test concurrency and sibling sessions, elapsed time tracks machine load, not the code.
+
+## A fake-clock world bounds its fake time
+
+A test that drives a slot- or queue-waiting loop in-process, with a fake `now` and a `sleep` that advances the clock and resolves at once, has no spawn timeout to fall back on: the loop never yields to the event loop, so no timer (the runner's per-test timeout included) can end it, and a stop path that ignores its halt spins until V8 runs out of memory instead of failing. Give the fake `sleep` a ceiling: throw once the target time passes the longest the code under test can legitimately run, plus a margin, so the bug fails on an assertion. `fakeWorld` in `tests/lane-replay.test.js` throws past the replay window's end plus one hour (#6864).
 
 ## A slot-holding `--baseline` child writes under its own temp dir
 
@@ -53,6 +62,7 @@ Since #6643 the runner leaves `*.macos.test.js` files out of every run but `--ma
 | Deleting only `CT_TEST_SUITE_SLOT_HELD` | The child uses the real machine-wide lock dir, an inherited `CT_TEST_WORKERS` overrides the computed cap, and an inherited `NODE_TEST_CONTEXT` changes how a nested `node --test` runs |
 | A spawn helper whose no-env default is bare `process.env` | A direct `node --test` of that file queues every run on the real lock |
 | Asserting elapsed time to catch a hang | Load-sensitive; the spawn timeout turns the hang into a failure instead |
+| Passing a `laneFixture` env without `laneChildEnv` | In a CI job or a cloud session `CI` or `CLAUDE_CODE_REMOTE` forces the lane off, so the test passes against the lane-off path while claiming lane behavior |
 
 ## Reference
 

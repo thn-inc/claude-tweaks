@@ -2206,6 +2206,16 @@ test('AC10.2: after a stop and a new admission the checkpoint holds deputyAnswer
   assert.deepStrictEqual([first.deputyAnswered, first.asked], [SEEDED, 2]);
 });
 
+test('an admission after an end that kept work on this machine takes the next run, never the kept one (#6898)', async (t) => {
+  const w = world(t);
+  fs.mkdirSync(path.join(w.dir, 'kept-streams', 'widgets-7-1'), { recursive: true });
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.ok(first, 'admitted');
+  assert.strictEqual(first.branch, 'item/7-2', 'run 1 never reached GitHub, but its kept folder is here');
+});
+
 test('AC10.2: an admission with no engine-deputy marker seeds deputyAnswered null', async (t) => {
   const w = world(t);
   w.comments.push({ number: 7, id: 10, login: 'someone', type: 'User', body: '<!-- engine-deputy widgets#7 q1 ceiling -->' });

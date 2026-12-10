@@ -555,3 +555,59 @@ test('#5761 AC19.2: plugin-structure.md has a slot-waits.js entry in tools/', ()
 test('#5761 AC19.3: slotEnv removes CT_TEST_QUICK_SLOTS', () => {
   assert.ok(!('CT_TEST_QUICK_SLOTS' in slotEnv('/d', {}, { CT_TEST_QUICK_SLOTS: '3' })));
 });
+
+// Every file under `dir` as { path, bytes, mtimeMs }, sorted — the snapshot a read-only call must leave equal.
+function snapshotTree(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { out.push({ path: p, dir: true }); walk(p); continue; }
+      out.push({ path: p, bytes: fs.readFileSync(p, 'utf8'), mtimeMs: fs.statSync(p).mtimeMs });
+    }
+  };
+  walk(dir);
+  return out.sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+function holderFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-slot-list-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const holder = (pid, n) => JSON.stringify({ pid, startedAt: `2026-12-09T00:00:0${n}.000Z`, cwd: `/work/${n}` });
+  fs.mkdirSync(path.join(base, 'subset'));
+  fs.mkdirSync(path.join(base, 'quick'));
+  fs.mkdirSync(path.join(base, 'waits'));
+  fs.writeFileSync(path.join(base, 'slot-0.lock'), holder(424242, 1));
+  fs.writeFileSync(path.join(base, 'subset', 'slot-1.lock'), holder(424242, 2));
+  fs.writeFileSync(path.join(base, 'quick', 'slot-0.lock'), holder(424242, 3));
+  fs.writeFileSync(path.join(base, 'slot-1.lock'), holder(424243, 4));
+  fs.writeFileSync(path.join(base, 'slot-2.lock'), 'not json');
+  fs.writeFileSync(path.join(base, 'ticket-0.json'), holder(424242, 5));
+  fs.writeFileSync(path.join(base, 'slot-0.reclaim'), '');
+  return base;
+}
+
+test('AC7.1: listSlotHolders lists live holders in the full, subset and quick directories', (t) => {
+  const base = holderFixture(t);
+  const got = mod.listSlotHolders(base, { isAlive: (p) => p === 424242 });
+  assert.deepStrictEqual(got, [
+    { lane: 'full', index: 0, pid: 424242, cwd: '/work/1', startedAt: '2026-12-09T00:00:01.000Z' },
+    { lane: 'subset', index: 1, pid: 424242, cwd: '/work/2', startedAt: '2026-12-09T00:00:02.000Z' },
+    { lane: 'quick', index: 0, pid: 424242, cwd: '/work/3', startedAt: '2026-12-09T00:00:03.000Z' },
+  ]);
+});
+
+test('AC7.1 AC7.2: listSlotHolders never creates, removes or rewrites a file', (t) => {
+  const base = holderFixture(t);
+  const before = snapshotTree(base);
+  mod.listSlotHolders(base, { isAlive: (p) => p === 424242 });
+  assert.deepStrictEqual(snapshotTree(base), before);
+});
+
+test('AC7.1: listSlotHolders on a missing base returns []', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-slot-list-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const base = path.join(root, 'absent');
+  assert.deepStrictEqual(mod.listSlotHolders(base, { isAlive: () => true }), []);
+  assert.strictEqual(fs.existsSync(base), false);
+});

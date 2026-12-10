@@ -4,6 +4,8 @@ Loaded by `/claude-tweaks:wrap-up` Phase 4's "The phase-trace report", which alw
 
 References inside the blocks below to "this file" and to a `## Next Actions` section "below" resolve to `SKILL.md`, not to this file.
 
+When it applies, `needs-human-merge-ask.md` runs after this report renders — the one ask for a merge decision a needs-human merge-check left owed (#6911).
+
 **This file renders a record, never a decision.** In every mode — `auto`, `hybrid`, interactive, standalone — cleanup, configuration, queue-write, memory, and upstream proposals are decided at the Wrap-Up Review Console (`review-console.md` in this skill's directory), which runs on every wrap-up because Phase 1 guarantees a run directory. What this template renders is the **record of what the console decided**. Never present a batch table, an `AskUserQuestion`, or a per-item prompt here: a second decision point duplicates the console and breaks both the "one decision per message" convention and the bookend promise of at most two stops.
 
 **Standalone multi-record batch.** When this wrap-up covers N already-completed, already-merged records from one batch (e.g. following up on a `/flow` multi-record run whose pipeline run directory was already archived — no live materialized header to key a single-record template on), render **one consolidated summary** covering all N records — a table with one row per record, mirroring `flow/multispec-summary.md`'s Multi-Spec Summary shape — rather than forcing the single-record template below N separate times.

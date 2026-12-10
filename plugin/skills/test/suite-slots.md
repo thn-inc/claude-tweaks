@@ -63,6 +63,15 @@ On SIGINT, SIGTERM or SIGHUP while holding a slot, `verify.js` sends that signal
 
 `report.json` records the checks' slot as `slot`, the adjudication's as `baselineAdjudicated.slot`, and a CI-answered suite's local retry hold as that check's `checks.{suite}.retrySlot`: `{lane, index, waitedMs, slots, source}`, where `lane` is `full`, `subset` or `quick` and `source` is `declaration`, `flag` or `default`. `lane` is an open set: a reader must accept a lane name it does not know. A run that took no slot has no `slot` field, and a check whose retry took none has no `retrySlot`.
 
+## Under the machine lane
+
+When `ct-lane mode` says `holding` and the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the slot depends on whether the project set a limit: `concurrency.suiteSlots` in the declaration or the `verify-suite-slots` policy key, a 1 written in either included. The default of 1 a skill passes as `--default-suite-slots` is not a limit.
+
+- **No limit set:** the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. The first such run in a repository prints a one-time notice saying its suites may now run side by side and how to set a limit; a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
+- **A limit set:** the run takes its slot as above, then its checks' hold takes the lane, so the suite also counts against the machine's heavy-run room.
+
+In mode off or recording, with `CI` set, or when no held call is found, the slot works exactly as this file describes above. `docs/journeys/run-suites-side-by-side-under-the-machine-lane-6860.md` walks both cases.
+
 ## Sizing
 
 The right `suiteSlots` depends on what the suites share (one database server, one device, a port range, memory), not on core count. A 30-minute suite with 9 sessions at 1 slot is a queue of about 4.5 hours, so raise the count until the shared resource, not the queue, is the limit.

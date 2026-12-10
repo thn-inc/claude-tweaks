@@ -54,4 +54,12 @@ test('docs/plugin-structure.md lists test-runs.md and the test-runs module', () 
   assert.match(lineStartingWith(text, '| test |'), /test-runs\.md/);
   const moduleLine = lineStartingWith(text, 'plugin/bin/lib/test-runs/');
   assert.match(moduleLine, /declared\.js/);
+  assert.match(moduleLine, /lane\.js/);
+  assert.match(moduleLine, /takes no slot/);
+});
+
+test("policy-schema.md's verify-suite-slots row says verify.js reads only the key's source (#6860)", () => {
+  const row = lineStartingWith(readText(path.join(ROOT, 'plugin', 'skills', '_shared', 'policy-schema.md')), '| `verify-suite-slots`');
+  assert.doesNotMatch(row, /verify\.js never reads/);
+  assert.match(row, /reads only this key's/);
 });

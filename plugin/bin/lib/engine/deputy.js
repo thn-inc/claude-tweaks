@@ -311,7 +311,7 @@ async function consider(s, cp, desc) {
   const picked = await state.peekPick(s, model);
   if (!picked.ok) return no('no-account');
   // they go on the call's events, which leave this machine: a failing line can name a path of it
-  const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3).map((l) => s.scrub(l)) : [];
+  const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3, s.scrub) : [];
   return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing };
 }
 

@@ -14,8 +14,9 @@
 // Interrupting verify.js or test-run (SIGINT/SIGTERM/SIGHUP): the slot hold's signal teardown calls
 // removeActiveRuns, which removes every run folder this process started and has not finished. That holds
 // only while a hold installed a handler: with no hold (holdSlot returned null: an inherited
-// CT_TEST_SUITE_SLOT_HELD=1) or a bounded wait that timed out, a signal leaves the folder for the 24 h
-// sweep, as a SIGKILL does. The test-run wiring is tested through its injected holdSlot; verify.js's
+// CT_TEST_SUITE_SLOT_HELD=1), a bounded wait that timed out, or test-run's lane-held hold (#6860), a signal leaves
+// the folder for the 24 h sweep, as a SIGKILL does; verify.js installs the same teardown itself for a lane-held
+// hold. The test-run wiring is tested through its injected holdSlot; verify.js's
 // (beforeRelease: killAndClean) has no test seam and is checked by reading only. A late descendant cannot
 // recreate a removed folder: the preload makes folders non-recursively.
 //

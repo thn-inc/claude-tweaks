@@ -99,6 +99,15 @@ test('nextRun is 1 with no branch and highest+1 otherwise, ignoring item/7-x for
   assert.throws(() => ws.branchName(7, 1.5), { code: 'bad-argument' });
 });
 
+test('keptRuns names the runs of this item kept on this machine, and none with no kept-streams folder', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-runs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.deepStrictEqual(ws.keptRuns(dir, 'acme/widgets', 7), []);
+  for (const n of ['widgets-7-1', 'widgets-7-3', 'widgets-70-9', 'widgets-7-x', 'widgets-7-0', 'gadgets-7-5', 'widgets-7-2-1']) fs.mkdirSync(path.join(dir, 'kept-streams', n), { recursive: true });
+  assert.deepStrictEqual(ws.keptRuns(dir, 'acme/widgets', 7).sort(), ['item/7-1', 'item/7-3']);
+  assert.strictEqual(ws.nextRun(ws.keptRuns(dir, 'acme/widgets', 7), 7), 4, 'a run never pushed is not taken again');
+});
+
 test('create makes the branch at main\'s commit and leaves the engine token in no file under the clone', (t) => {
   const w = world(t);
   const r = w.make();
@@ -1396,4 +1405,213 @@ test('secondParent names a merge commit\'s second parent', (t) => {
   const res = up(w, r);
   assert.strictEqual(res.state, 'merged');
   assert.strictEqual(ws.secondParent({ ...w.ctx(r.workDir), commit: res.commit }), moved);
+});
+
+// ---- keepEndedWork (#6898): an end without a merge keeps the unpushed work and the handoff card ----
+function endedWorld(t, { pushed = false, commit, reason = 'stop', base } = {}) {
+  const w = world(t);
+  const r = w.make();
+  const dir = path.join(w.root, 'engine');
+  const baseSha = base === undefined ? w.base() : base;
+  const cp = { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'item/7-1', commit: commit || baseSha || 'f'.repeat(40), pushed };
+  if (baseSha === null) delete cp.base; else cp.base = baseSha;
+  checkpointLib.writeCheckpoint(w.itemDir, cp, () => new Date(CP_EXAMPLE.at));
+  const args = { exec: w.exec, github: w.github, dir, itemDir: w.itemDir, slug: SLUG, number: 7, reason };
+  return { w, r, dir, args, workDir: r.workDir, keptDir: path.join(dir, 'kept-streams', 'widgets-7-1') };
+}
+function rewriteCheckpoint(e, fields) {
+  checkpointLib.writeCheckpoint(e.w.itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch: 'item/7-1', base: e.w.base(), ...fields }, () => new Date(CP_EXAMPLE.at));
+}
+
+function cloneAt(e, source, rev) {
+  const fresh = path.join(e.w.root, 'fresh');
+  e.w.sh(e.w.root, 'clone', source, fresh);
+  e.w.sh(fresh, 'checkout', rev);
+  return fresh;
+}
+
+const DBIN = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+
+function editWorkingCopy(e) {
+  const { w, workDir } = e;
+  fs.writeFileSync(path.join(workDir, 'a.txt'), 'a staged\n');
+  w.git(workDir, 'add', 'a.txt');
+  fs.writeFileSync(path.join(workDir, 'b.txt'), 'b unstaged\n');
+  fs.writeFileSync(path.join(workDir, 'c.txt'), 'c untracked\n');
+  fs.writeFileSync(path.join(workDir, 'd.bin'), DBIN);
+  fs.rmSync(path.join(workDir, '.gitignore'));
+}
+
+test('AC1.1: an unpushed working copy (staged, unstaged, untracked, binary, deleted) is kept as work.patch', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r, { kept: ['work.patch'], keptDir: e.keptDir });
+  assert.deepStrictEqual(fs.readdirSync(e.keptDir), ['work.patch']);
+});
+
+test('AC1.2: git apply of work.patch on a fresh clone at the base reproduces every file byte for byte', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  const r = ws.keepEndedWork(e.args);
+  const fresh = cloneAt(e, e.w.bare, e.w.base());
+  const patch = path.join(r.keptDir, 'work.patch');
+  e.w.sh(fresh, 'apply', '--check', patch);
+  e.w.sh(fresh, 'apply', patch);
+  for (const n of ['a.txt', 'b.txt', 'c.txt', 'd.bin']) assert.ok(fs.readFileSync(path.join(fresh, n)).equals(fs.readFileSync(path.join(e.workDir, n))), n);
+  assert.strictEqual(fs.existsSync(path.join(fresh, '.gitignore')), false);
+});
+
+test('AC2.1: a commit made but never pushed is in the patch (diffed from cp.base)', (t) => {
+  const e = endedWorld(t);
+  fs.writeFileSync(path.join(e.workDir, 'a.txt'), 'committed locally\n');
+  e.w.git(e.workDir, 'commit', '-am', 'local work');
+  const local = e.w.git(e.workDir, 'rev-parse', 'HEAD');
+  rewriteCheckpoint(e, { commit: local, pushed: false });
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r.kept, ['work.patch']);
+  const fresh = cloneAt(e, e.w.bare, e.w.base());
+  e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
+  assert.strictEqual(fs.readFileSync(path.join(fresh, 'a.txt'), 'utf8'), 'committed locally\n');
+});
+
+test('AC3.1: a working copy equal to its pushed commit writes no work.patch', (t) => {
+  const e = endedWorld(t, { pushed: true });
+  assert.deepStrictEqual(ws.keepEndedWork(e.args), { kept: [], keptDir: null });
+  assert.strictEqual(fs.existsSync(path.join(e.dir, 'kept-streams')), false);
+});
+
+test('AC3.2: a pushed commit past the base stays out of work.patch; only the changes since it are kept', (t) => {
+  const e = endedWorld(t);
+  fs.writeFileSync(path.join(e.workDir, 'a.txt'), 'pushed work\n');
+  e.w.git(e.workDir, 'commit', '-am', 'pushed work');
+  const pushed = e.w.git(e.workDir, 'rev-parse', 'HEAD');
+  rewriteCheckpoint(e, { commit: pushed, pushed: true });
+  fs.writeFileSync(path.join(e.workDir, 'b.txt'), 'after the push\n');
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r.kept, ['work.patch']);
+  const patch = readText(path.join(r.keptDir, 'work.patch'));
+  assert.ok(!patch.includes('pushed work'), patch);
+  const fresh = cloneAt(e, e.workDir, pushed);
+  e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
+  assert.strictEqual(fs.readFileSync(path.join(fresh, 'b.txt'), 'utf8'), 'after the push\n');
+  assert.strictEqual(fs.readFileSync(path.join(fresh, 'a.txt'), 'utf8'), 'pushed work\n');
+});
+
+test('AC4.1: handoff-card.txt is copied byte for byte', (t) => {
+  const e = endedWorld(t, { pushed: true });
+  const card = Buffer.from('card ✓ no trailing newline', 'utf8');
+  fs.writeFileSync(path.join(e.w.itemDir, 'handoff-card.txt'), card);
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r, { kept: ['handoff-card.txt'], keptDir: e.keptDir });
+  assert.ok(fs.readFileSync(path.join(e.keptDir, 'handoff-card.txt')).equals(card));
+});
+
+test('AC4.2: a handoff card that is a link is not followed or copied', { skip: !POSIX }, (t) => {
+  const e = endedWorld(t, { pushed: true });
+  const outside = path.join(e.w.root, 'outside.txt');
+  fs.writeFileSync(outside, 'secret\n');
+  fs.symlinkSync(outside, path.join(e.w.itemDir, 'handoff-card.txt'));
+  assert.deepStrictEqual(ws.keepEndedWork(e.args), { kept: [], keptDir: null });
+  assert.strictEqual(fs.existsSync(path.join(e.dir, 'kept-streams')), false);
+});
+
+test('AC7.1: a second keepEndedWork call overwrites with the same bytes', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  fs.writeFileSync(path.join(e.w.itemDir, 'handoff-card.txt'), 'card\n');
+  const first = ws.keepEndedWork(e.args);
+  const patch = fs.readFileSync(path.join(first.keptDir, 'work.patch'));
+  const second = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(second, { kept: ['work.patch', 'handoff-card.txt'], keptDir: e.keptDir });
+  assert.ok(fs.readFileSync(path.join(e.keptDir, 'work.patch')).equals(patch));
+  assert.deepStrictEqual(fs.readdirSync(e.keptDir).sort(), ['handoff-card.txt', 'work.patch']);
+});
+
+test('AC7.2: kept work is private: files 0600, folder 0700', { skip: !POSIX }, (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  fs.writeFileSync(path.join(e.w.itemDir, 'handoff-card.txt'), 'card\n');
+  ws.keepEndedWork(e.args);
+  assert.strictEqual(fs.statSync(e.keptDir).mode & 0o777, 0o700);
+  for (const n of ['work.patch', 'handoff-card.txt']) assert.strictEqual(fs.statSync(path.join(e.keptDir, n)).mode & 0o777, 0o600, n);
+});
+
+test('a take-out keeps the handoff card and never a work.patch', (t) => {
+  const e = endedWorld(t, { reason: 'take-out' });
+  editWorkingCopy(e);
+  fs.writeFileSync(path.join(e.w.itemDir, 'handoff-card.txt'), 'card\n');
+  const mark = e.w.calls.length;
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r, { kept: ['handoff-card.txt'], keptDir: e.keptDir });
+  assert.deepStrictEqual(fs.readdirSync(e.keptDir), ['handoff-card.txt']);
+  assert.strictEqual(e.w.calls.length, mark, 'no git call');
+});
+
+test('AC8.1: no checkpoint run, no working copy .git, or no usable base keeps no patch and makes no folder', (t) => {
+  const none = { kept: [], keptDir: null };
+  // a branch that names no run
+  const a = endedWorld(t);
+  editWorkingCopy(a);
+  rewriteCheckpoint(a, { branch: 'main', commit: a.w.base(), pushed: false });
+  assert.deepStrictEqual(ws.keepEndedWork(a.args), none);
+  assert.strictEqual(fs.existsSync(path.join(a.dir, 'kept-streams')), false);
+  // a work/ with no .git
+  const b = endedWorld(t);
+  fs.rmSync(path.join(b.workDir, '.git'), { recursive: true, force: true });
+  const mark = b.w.calls.length;
+  assert.deepStrictEqual(ws.keepEndedWork(b.args), none);
+  assert.deepStrictEqual(b.w.calls.slice(mark), [], 'no git call');
+  assert.strictEqual(fs.existsSync(path.join(b.dir, 'kept-streams')), false);
+  // no base and nothing pushed
+  const c = endedWorld(t, { base: null });
+  editWorkingCopy(c);
+  assert.deepStrictEqual(ws.keepEndedWork(c.args), none);
+  assert.strictEqual(fs.existsSync(path.join(c.dir, 'kept-streams')), false);
+});
+
+test('a working copy git refuses to stage (a nested repository) is a failure, not a throw', (t) => {
+  const e = endedWorld(t);
+  fs.mkdirSync(path.join(e.workDir, 'sub', '.git'), { recursive: true });
+  let r;
+  assert.doesNotThrow(() => { r = ws.keepEndedWork(e.args); });
+  assert.ok('failed' in r && !('kept' in r), JSON.stringify(r));
+  assert.ok(r.failed.length > 0 && !r.failed.includes('\n'));
+});
+
+test('AC1.3: a text file with invalid UTF-8 bytes is kept byte for byte', (t) => {
+  const e = endedWorld(t);
+  const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café\n" in latin-1: no NUL, not valid UTF-8
+  fs.writeFileSync(path.join(e.workDir, 'a.txt'), latin1);
+  const r = ws.keepEndedWork(e.args);
+  assert.deepStrictEqual(r, { kept: ['work.patch'], keptDir: e.keptDir });
+  const fresh = cloneAt(e, e.w.bare, e.w.base());
+  e.w.sh(fresh, 'apply', path.join(r.keptDir, 'work.patch'));
+  assert.ok(fs.readFileSync(path.join(fresh, 'a.txt')).equals(latin1));
+  assert.strictEqual(fs.existsSync(path.join(e.w.itemDir, '.work.patch.tmp')), false);
+});
+
+test('a stale work/.git/index.lock (a kill during an earlier add) does not stop the keep', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  fs.writeFileSync(path.join(e.workDir, '.git', 'index.lock'), '');
+  assert.deepStrictEqual(ws.keepEndedWork(e.args), { kept: ['work.patch'], keptDir: e.keptDir });
+});
+
+test('a git diff that fails is { failed } with its own message first, and leaves no .work.patch.tmp', (t) => {
+  const e = endedWorld(t);
+  editWorkingCopy(e);
+  const exec = (f, a, o) => {
+    if (a.includes('diff')) {
+      const out = a.find((x) => x.startsWith('--output='));
+      fs.writeFileSync(out.slice('--output='.length), 'partial');
+      return { code: 128, signal: null, stdout: '', stderr: 'fatal: diff blew up', error: null };
+    }
+    return e.w.exec(f, a, o);
+  };
+  const r = ws.keepEndedWork({ ...e.args, exec });
+  assert.ok('failed' in r && !('kept' in r), JSON.stringify(r));
+  assert.ok(r.failed.startsWith('git diff failed:') && r.failed.includes('diff blew up'), r.failed);
+  assert.strictEqual(fs.existsSync(path.join(e.w.itemDir, '.work.patch.tmp')), false);
+  assert.strictEqual(fs.existsSync(path.join(e.keptDir, 'work.patch')), false);
 });

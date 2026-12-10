@@ -947,3 +947,50 @@ test('a sidecar the killed shell writes after the timeout is removed when the ch
   Object.values(children)[0].emit('close', null);
   assert.ok(!fs.existsSync(timesFile));
 });
+
+test('runChecks onSpan reports each run check\'s own start and end, none for a skipped check, and ignores a throwing onSpan', async () => {
+  let t = 1000;
+  const now = () => t;
+  const { spawnImpl, children } = makeFakeSpawn({ types: { manual: true }, lint: { manual: true }, tests: { manual: true } });
+  const spans = [];
+  const done = runChecks({
+    cmds: [{ name: 'types', command: 'types' }, { name: 'lint', command: 'lint' }, { name: 'tests', command: 'tests' }],
+    logDir: tmpLogDir(), spawnImpl, now, onSpan: (s) => { spans.push(s); throw new Error('ignored'); },
+  });
+  await new Promise((r) => setImmediate(r));
+  t = 1300;
+  children.types.emit('close', 0);
+  await new Promise((r) => setImmediate(r));
+  t = 1500;
+  children.lint.emit('close', 0);
+  for (let i = 0; i < 5 && !children.tests; i++) await new Promise((r) => setImmediate(r));
+  t = 2600;
+  children.tests.emit('close', 0);
+  const results = await done;
+  assert.deepStrictEqual(results.map((r) => r.exitCode), [0, 0, 0]);
+  assert.deepStrictEqual(spans, [
+    { name: 'types', startMs: 1000, endMs: 1300 },
+    { name: 'lint', startMs: 1000, endMs: 1500 },
+    { name: 'tests', startMs: 1500, endMs: 2600 },
+  ]);
+
+  const failing = makeFakeSpawn({ types: { exit: 1 }, lint: { exit: 0 } });
+  const skipped = [];
+  const r2 = await runChecks({
+    cmds: [{ name: 'types', command: 'types' }, { name: 'lint', command: 'lint' }, { name: 'tests', command: 'tests' }],
+    logDir: tmpLogDir(), spawnImpl: failing.spawnImpl, now, onSpan: (s) => skipped.push(s.name),
+  });
+  assert.strictEqual(r2[2].skipped, 'fail-fast');
+  assert.deepStrictEqual(skipped.sort(), ['lint', 'types']);
+});
+
+test('runChecks onSpan ends a retried check\'s span after its retry settles', async () => {
+  let t = 0;
+  const { spawnImpl } = makeFakeSpawn({ tests: { exit: 1 } });
+  const spans = [];
+  await runChecks({
+    cmds: [{ name: 'tests', command: 'tests' }], logDir: tmpLogDir(), spawnImpl, now: () => t,
+    retry: async (r) => { t = 9000; return { ...r, exitCode: 0 }; }, onSpan: (s) => spans.push(s),
+  });
+  assert.deepStrictEqual(spans, [{ name: 'tests', startMs: 0, endMs: 9000 }]);
+});

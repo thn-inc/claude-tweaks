@@ -102,7 +102,9 @@
 // `--files-from`, impact selection, `--macos`'s listing) of at most QUICK_MAX_FILES files, a name pattern not
 // changing the class.
 // A run that takes a slot appends `queued` and `acquired` lines to `<slot dir>/waits/` and a `released` line when
-// it lets go; a nested run (CT_TEST_SUITE_SLOT_HELD=1) takes no slot and writes none.
+// it lets go; a nested run (CT_TEST_SUITE_SLOT_HELD=1) takes no slot and writes none. On a machine whose lane holds
+// (mode `holding`) a run in a repository that set no limit takes no slot when the lane already holds the call it
+// runs under, and says so in one line when it ignores a slot-count variable (#6860).
 
 const fs = require('fs');
 const os = require('os');
@@ -1203,26 +1205,40 @@ if (require.main === module) {
   let lockPath = null;
   let waitLog = null;
   if (process.env.CT_TEST_SUITE_SLOT_HELD !== '1') {
-    // The subset leaf sits under the fixed-name slot base, so the base is ownership-checked too.
-    const slotBase = defaultSlotBase(process.env, os.tmpdir());
-    ensureOwnDir(slotBase, SLOT_DIR_VAR);
-    // `roots` and `files` are read here, after the win32 fallback above, so a fallen-back run is `full`.
-    const laneName = runLane({ roots, fileCount: files.length });
-    const lane = slotLane(slotBase, laneName);
-    waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: files.length, pattern: hasNamePattern(parsed.nodeFlags), tool: LABEL };
-    lockPath = acquireSlot({
-      dir: lane.dir,
-      slotsVar: lane.slotsVar,
-      label: LABEL,
-      waitLog,
-      slots: resolveSlots(process.env, console.error, lane.slotsVar, LABEL, lane.defaultSlots),
-      pid: process.pid,
-      cwd: REPO_ROOT,
-      isAlive: isPidAlive,
-      now: Date.now,
-      sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-      log: console.error,
-    });
+    // On a holding lane a repository without a limit takes no slot under a call the lane holds. The lane module
+    // is required here, lazily: a copied runner without it takes its slot as today.
+    let laneHeld = false;
+    try {
+      const { readLimitSet, laneHoldsCall } = require(path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'test-runs', 'lane'));
+      laneHeld = laneHoldsCall({ pid: process.pid, env: process.env, limitSet: readLimitSet({ root: REPO_ROOT, env: process.env }) }) !== null;
+    } catch {
+      laneHeld = false;
+    }
+    if (laneHeld) {
+      const ignored = ['CT_TEST_SUITE_SLOTS', 'CT_TEST_SUBSET_SLOTS', 'CT_TEST_QUICK_SLOTS'].filter((v) => process.env[v] !== undefined);
+      if (ignored.length > 0) console.error(`run-tests.js: ${ignored.join(', ')} ignored: this machine's lane holds this run, so it takes no suite slot.`);
+    } else {
+      // The subset leaf sits under the fixed-name slot base, so the base is ownership-checked too.
+      const slotBase = defaultSlotBase(process.env, os.tmpdir());
+      ensureOwnDir(slotBase, SLOT_DIR_VAR);
+      // `roots` and `files` are read here, after the win32 fallback above, so a fallen-back run is `full`.
+      const laneName = runLane({ roots, fileCount: files.length });
+      const lane = slotLane(slotBase, laneName);
+      waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: files.length, pattern: hasNamePattern(parsed.nodeFlags), tool: LABEL };
+      lockPath = acquireSlot({
+        dir: lane.dir,
+        slotsVar: lane.slotsVar,
+        label: LABEL,
+        waitLog,
+        slots: resolveSlots(process.env, console.error, lane.slotsVar, LABEL, lane.defaultSlots),
+        pid: process.pid,
+        cwd: REPO_ROOT,
+        isAlive: isPidAlive,
+        now: Date.now,
+        sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+        log: console.error,
+      });
+    }
   }
 
   // From here the slot is held, so a signal must forward to the child and let the cleanup below
