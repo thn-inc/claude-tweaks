@@ -172,8 +172,9 @@ const postPayload = (cwd, command, extra = {}) => skipPayload(cwd, command, { ho
 
 const child = (event, input, env, preload) => spawnSync(process.execPath, [...(preload ? ['--require', preload] : []), HOOKS, event], { input, env, encoding: 'utf8', timeout: 30000 });
 
-// A counter preload: one line per beforeCall/afterCall of lib/hooks/lane.js, and one 'handler:<file>' line per event
-// handler module loaded (only the full path loads one), appended to LANE_COUNTER.
+// A counter preload: one line per beforeCall/afterCall of lib/hooks/lane.js (on the skip path, the call skipPathCall
+// reports it made, since its own call to beforeCall/afterCall is inside the module), and one 'handler:<file>' line per
+// event handler module loaded (only the full path loads one), appended to LANE_COUNTER.
 function counterPreload() {
   const file = path.join(scratchDir('ct-lane-preload-'), 'count.js');
   fs.writeFileSync(file, [
@@ -189,7 +190,7 @@ function counterPreload() {
     "  if (['pre-tool-use.js', 'post-tool-use.js', 'post-tool-use-failure.js'].includes(base) && resolved.includes('hooks')) { fs.appendFileSync(process.env.LANE_COUNTER, 'handler:' + base + '\\n'); return m; }",
     '  if (resolved !== process.env.LANE_FILE) return m;',
     "  const note = (name) => fs.appendFileSync(process.env.LANE_COUNTER, name + '\\n');",
-    "  return { ...m, beforeCall: (...a) => { note('before'); return m.beforeCall(...a); }, afterCall: (...a) => { note('after'); return m.afterCall(...a); } };",
+    "  return { ...m, beforeCall: (...a) => { note('before'); return m.beforeCall(...a); }, afterCall: (...a) => { note('after'); return m.afterCall(...a); }, skipPathCall: (...a) => { const made = m.skipPathCall(...a); if (made) note(made); return made; } };",
     '};',
   ].join('\n'));
   return file;

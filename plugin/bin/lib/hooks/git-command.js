@@ -3437,7 +3437,8 @@ function walkShellChunk(text, cwds, vars, handler, depth, plan, overflow, baseLi
 // A keyword or opener counts only as a bare word (#4281): bash reserves no quoted or
 // escaped word, so `\[\[ x > f \]\]`, `"[[" x > f ]]` and `\if [[ x > f ]]` are commands
 // whose redirect runs. Given `quoting`, each word is read pre-substitution with its spanKinds.
-// processKillLead and commandWord (#4244) skip the same lead words: this set is their one copy.
+// processKillLead and commandWord (#4244) skip the same lead words: this set is their one copy (exported
+// for lib/hooks/lane.js's mode-change refusal, #6858).
 const COMPOUND_LEAD_WORDS = new Set(['if', 'elif', 'while', 'until', 'then', 'do', 'else', '!']);
 
 function compoundBodyEnd(t, quoting) {
@@ -4173,6 +4174,8 @@ module.exports = {
   STRIPPED_PREFIX_WORDS, commandWord,
   // The compound keywords (#4244), reused by #4572's recogniser.
   COMPOUND_KEYWORDS,
+  // The control words a command follows (#4281), reused by lib/hooks/lane.js's mode-change refusal (#6858).
+  COMPOUND_LEAD_WORDS,
   // The heredoc reader vocabularies, pinned against policy-schema-coverage.md's prose (#4149).
   DATA_READER_WORDS, READER_WRAPPER_WORDS, GIT_DATA_SUBCOMMANDS, INERT_NEIGHBOUR_WORDS,
 };

@@ -1,34 +1,47 @@
 'use strict';
-// The machine lane's hook handler (#6858). This module holds the lane's side of the PreToolUse and
-// PostToolUse events; the entry points are added by the tasks of that record, one at a time.
+// The machine lane's hook handler (#6858). What it does:
+//   modeChangeRefusal  PreToolUse: the deny reason when a Bash command changes the lane's mode (below).
+//   beforeCall         PreToolUse on Bash: for a call holding a heavy or measuring command, writes the call's
+//                      F4 marker (`calls/<tool_use_id>`) and starts one watcher (lane-watcher.js); the marker
+//                      is removed again when the watcher does not start.
+//   afterCall          PostToolUse and PostToolUseFailure on Bash: removes the marker (so the watcher's shell
+//                      search stops), then nominates a call of SLOW_CALL_MS or longer as measuring.
+//   skipPathCall       hooks.js's skip path: the same calls when no event handler module runs.
+//   sessionStartLine   SessionStart: one line when the lane is on but cannot be used.
+// Owner rule: exactly one lane call per hook process. The full path (pre-tool-use.js, post-tool-use*.js)
+// makes it, or, when the Bash prefilter skips that path, hooks.js through skipPathCall; finalCommandOf is
+// the one rule both use for the text that will run.
 //
 // modeChangeRefusal(command, cwd): the reason text when a Bash command changes the lane's mode, else
 // null. The mode is a person's choice, so an agent that types `ct-lane mode <value>` is refused in
 // every mode. It is best-effort against an agent typing the command (the design guards the command,
-// not the file).
+// not the file). The reason names the value in its paste line only when it is one of lib/lane/mode.js's
+// MODES; any other value (garbage, a variable, an empty word) is still refused, since it may resolve to
+// a mode at run time, but its paste line is the generic one, built from no agent text. Redirection words
+// (`2>&1`, `>f`, `</dev/null`) are dropped before matching, as bash drops them, and `ct-lane mode
+// --help` / `-h` print usage and change nothing, so they are not refused.
 //
 // Caught: `ct-lane mode <value>` and `node [options] <path>/lane.js mode <value>`, at any position in an
 // and-or list, pipe, sequence or background list, behind `NAME=value` words, behind `env` with its options
-// and assignments, behind a control word (`if`, `then`, `do`, `else`, `elif`, `while`, `until`, `!`) and
+// and assignments, behind a control word (git-command.js's COMPOUND_LEAD_WORDS) and
 // behind `time`, `nohup`, `command` or `exec` with their options, and by any path to the program. The
 // options whose separate value is read past are `exec -a NAME` and node's `-r`/`--require`, `--import`,
 // `--loader`, `--experimental-loader` and `-C`/`--conditions`; an option that takes a separate value and is
 // not in that list is read as the program word, so such a call is not caught (best-effort). `command -v` and
 // `command -V` only look a name up, so they are never refused.
-// Not caught, deliberately: `bash -c "…"`, `sh -c`, `eval`, a script file, `xargs`, `sudo`, a command
-// substitution, a program name held in a variable, and a direct write to mode.json.
+// Not caught, deliberately: `bash -c "…"`, `sh -c`, `eval`, a heredoc body (`bash <<EOF`), a script file,
+// `xargs`, `sudo`, a command substitution, a program name held in a variable, and a direct write to mode.json.
 //
 // A load or read fault allows: this module never breaks a call it cannot read.
 
 const path = require('path');
-const { forEachCommandSegment } = require('./git-command');
+const { forEachCommandSegment, dropRedirections, COMPOUND_LEAD_WORDS } = require('./git-command');
 
 const REFUSAL_PREFIX = "ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ";
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-// The words read past before the program word. Mirrors git-command.js's processKillLead (COMPOUND_LEAD_WORDS,
-// and the wrappers of READER_WRAPPER_WORDS that run the next word unchanged); sudo, doas, nice and xargs stay
-// out, deliberately.
-const CONTROL_WORDS = new Set(['if', 'then', 'do', 'else', 'elif', 'while', 'until', '!']);
+// The words read past before the program word: git-command.js's COMPOUND_LEAD_WORDS (the control words, its
+// one copy) and the wrappers of READER_WRAPPER_WORDS that run the next word unchanged; sudo, doas, nice and
+// xargs stay out, deliberately.
 const PASS_THROUGH_WRAPPERS = new Set(['time', 'nohup', 'command', 'exec']);
 // Options whose next word is their value (exec's -a; node's names from `node --help`).
 const WRAPPER_VALUE_FLAGS = { exec: new Set(['-a']) };
@@ -47,14 +60,20 @@ function modeValue(t, i) {
   return t[i] === 'mode' && t.length > i + 1 ? t[i + 1] : null;
 }
 
-// The refusal text for a value; an empty value shows as "" so the line a person types is not cut off.
-const refusal = (value) => `${REFUSAL_PREFIX}ct-lane mode ${value === '' ? '""' : value}`;
+// The refusal text for a value, or null for `--help` / `-h` (usage, no change). The paste line carries the
+// value only when it is a mode, so no agent text (`off; curl …`, a newline) reaches a line a person runs.
+function refusal(value) {
+  if (value === '--help' || value === '-h') return null;
+  const { MODES } = require('../lane/mode');
+  return `${REFUSAL_PREFIX}ct-lane mode ${MODES.includes(value) ? value : `<${MODES.join('|')}>`}`;
+}
 
-// The refusal text for one segment's words, or null.
-function refusalOf(t) {
+// The refusal text for one segment's words (`quoting` the walker's, for dropRedirections), or null.
+function refusalOf(words, quoting) {
+  const t = dropRedirections(words, quoting);
   let i = 0;
   for (;;) {
-    while (i < t.length && (ASSIGNMENT_RE.test(t[i]) || CONTROL_WORDS.has(t[i]))) i += 1;
+    while (i < t.length && (ASSIGNMENT_RE.test(t[i]) || COMPOUND_LEAD_WORDS.has(t[i]))) i += 1;
     if (i < t.length && base(t[i]) === 'env') {
       i += 1;
       while (i < t.length && (t[i].startsWith('-') || ASSIGNMENT_RE.test(t[i]))) i += 1;
@@ -85,9 +104,12 @@ function refusalOf(t) {
 function modeChangeRefusal(command, cwd) {
   try {
     let found = null;
-    forEachCommandSegment(command, cwd, (t, _effCwd, _quoting, again, body) => {
+    forEachCommandSegment(command, cwd, (t, _effCwd, quoting, again, body) => {
+      // `again` is a repeat visit of the same words under another cwd. `body` is a kept heredoc body's
+      // segment, which may be data or run elsewhere (`psql <<EOF`, `ssh host bash <<'EOF'`; git-command.js
+      // #6630), so it is not read: a heredoc body is in the header's "Not caught" list.
       if (found !== null || again || body) return;
-      found = refusalOf(t);
+      found = refusalOf(t, quoting);
     });
     return found;
   } catch {
@@ -98,6 +120,8 @@ function modeChangeRefusal(command, cwd) {
 // ---- Before a call ----
 
 const CALL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+// Prunes markers a crash left behind; kept longer than the watcher's SEARCH_BOUND_MS (10 min) so a live
+// watcher's marker is never pruned.
 const MARKER_KEEP_MS = 60 * 60 * 1000;
 
 // The F4 marker's path for a call, or null when the id is not a safe file name.
@@ -202,7 +226,10 @@ function beforeCall(ctx, deps = {}) {
     if (typeof deps.spawn === 'function') overrides.spawn = deps.spawn;
     if (typeof deps.tmpdir === 'function') overrides.tmpdir = deps.tmpdir;
     if (typeof deps.now === 'function') overrides.now = deps.now;
-    const started = (lane.startWatcher || require('../../lane-watcher').startWatcher)(spec, overrides);
+    let started = null;
+    try {
+      started = (lane.startWatcher || require('../../lane-watcher').startWatcher)(spec, overrides);
+    } catch { /* not started: the marker goes below */ }
     if (!started || started.started !== true) {
       if (marker !== null) { try { fs.unlinkSync(marker); } catch { /* already gone */ } }
     }
@@ -244,6 +271,38 @@ function afterCall(ctx, deps = {}) {
     /* a lane fault never breaks a call */
   }
   return undefined;
+}
+
+// ---- The text that will run, and hooks.js's skip path ----
+
+// The command a PreToolUse call will run: the updatedInput's command when a hook output (its
+// hookSpecificOutput) rewrote it, else the typed one. pre-tool-use.js's laneBefore and skipPathCall share it.
+function finalCommandOf(typed, hookSpecificOutput) {
+  const updated = hookSpecificOutput && hookSpecificOutput.updatedInput && hookSpecificOutput.updatedInput.command;
+  return typeof updated === 'string' ? updated : typed;
+}
+
+// hooks.js's skip path: the lane call for a Bash event whose event handler module will not run in this
+// process (the owner rule above). `mode` is the effectiveMode result hooks.js read before requiring this
+// module (so an off lane loads none of it); `earlyJson` the prefilter's output, which may carry the guard
+// normalizer's updatedInput; `env` and `cwd` the process's (hook modules never read process.env or
+// process.cwd()), `cwd` used when the payload names none. Returns which call it made ('before' | 'after'),
+// or null; never throws.
+function skipPathCall(event, input, { mode, earlyJson, env, cwd } = {}) {
+  try {
+    if (!input || typeof input !== 'object' || input.tool_name !== 'Bash') return null;
+    const ctx = { input, cwd: input.cwd || cwd, env, homeDir: require('os').homedir };
+    if (event === 'pre-tool-use') {
+      const typed = input.tool_input && input.tool_input.command;
+      beforeCall({ ...ctx, finalCommand: finalCommandOf(typed, earlyJson && earlyJson.hookSpecificOutput) }, { mode });
+      return 'before';
+    }
+    if (event === 'post-tool-use' || event === 'post-tool-use-failure') {
+      afterCall(ctx, { mode });
+      return 'after';
+    }
+  } catch { /* a lane fault never breaks a session */ }
+  return null;
 }
 
 // ---- Session start ----
@@ -290,4 +349,4 @@ function sessionStartLine(ctx, deps = {}) {
   }
 }
 
-module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, afterCall, callMarkerPath, sessionStartLine };
+module.exports = { modeChangeRefusal, REFUSAL_PREFIX, laneOn, beforeCall, afterCall, callMarkerPath, finalCommandOf, skipPathCall, sessionStartLine };

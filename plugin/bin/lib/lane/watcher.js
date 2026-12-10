@@ -16,6 +16,8 @@ const FIRST_POLL_MS = 50;
 const FIRST_POLL_FOR_MS = 5000;
 const POLL_MS = 1000;
 const GIVE_BACK_MS = 30000;
+// The search's backstop for a call that never runs and fires no after-call event to remove its marker
+// (a PreToolUse deny, a cancelled call): 10 minutes, well past any wait before a shell starts.
 const SEARCH_BOUND_MS = 600000;
 
 // --- The watch loop (spec Technical Approach, "Ownership", "Give-back and the late start", "The closing line") ---
@@ -149,6 +151,11 @@ async function watch({ spec, deps }) {
     let gaveBack = false;
     let processes;
     for (;;) {
+      // The marker is read before the listing (#6852 F4): a background call's after-call event removes
+      // it at launch while its shell lives on, so a listing taken after the marker is seen gone still
+      // holds that shell and gets one claim try; read after, a listing older than the shell would end
+      // the search with the shell never claimed.
+      const markerGone = typeof spec.callMarker === 'string' && !deps.fsImpl.existsSync(spec.callMarker);
       processes = deps.listProcesses();
       if (stopped) return;
       const at = deps.now();
@@ -161,8 +168,8 @@ async function watch({ spec, deps }) {
         now: at, fsImpl: deps.fsImpl, listProcesses: deps.listProcesses,
       });
       if (shellPid !== null) { firstSeen = at; break; }
-      // The call ended or never ran (#6852 F4): its marker is gone, or the search has run its bound.
-      if ((typeof spec.callMarker === 'string' && !deps.fsImpl.existsSync(spec.callMarker)) || at - start >= SEARCH_BOUND_MS) {
+      // The call ended or never ran (#6852 F4): its marker was gone before this listing, or the search has run its bound.
+      if (markerGone || at - start >= SEARCH_BOUND_MS) {
         giveBack();
         return;
       }

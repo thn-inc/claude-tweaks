@@ -40,11 +40,10 @@ if (require.main === module) {
     if (EARLY.json) {
       try { require('fs').writeSync(1, JSON.stringify(EARLY.json)); } catch { /* never breaks a session */ }
     }
-    // #6858: the machine lane's one call for this process. Owner rule: the skip path calls the lane
-    // only because the full path (pre-tool-use.js, post-tool-use*.js) will not run in this process, so
-    // exactly one of the two makes the call. Lane modules load only once the mode is known to be on;
-    // deps are {} so startWatcher uses its own default spawn (detached, unref'd, stdio ignored: it
-    // outlives the exit below). A fault anywhere ends quietly.
+    // #6858: the machine lane's one call for this process, made by lib/hooks/lane.js's skipPathCall
+    // (its header holds the owner rule: the full path will not run here). Lane modules load only once
+    // the mode is known to be on; startWatcher uses its own default spawn (detached, unref'd, stdio
+    // ignored: it outlives the exit below). A fault anywhere ends quietly.
     try {
       const event = process.argv[2];
       if (event === 'pre-tool-use' || event === 'post-tool-use' || event === 'post-tool-use-failure') {
@@ -54,16 +53,7 @@ if (require.main === module) {
           const { laneHome } = require('./lib/lane/paths');
           const { effectiveMode } = require('./lib/lane/mode');
           const read = effectiveMode({ home: laneHome(process.env, os.homedir()), env: process.env, platform: process.platform });
-          if (read.mode !== 'off') {
-            const lane = require('./lib/hooks/lane');
-            const ctx = { input, cwd: input.cwd || process.cwd(), env: process.env, homeDir: os.homedir };
-            if (event === 'pre-tool-use') {
-              const updated = EARLY.json && EARLY.json.hookSpecificOutput && EARLY.json.hookSpecificOutput.updatedInput;
-              lane.beforeCall({ ...ctx, finalCommand: (updated && updated.command) ?? (input.tool_input && input.tool_input.command) }, { mode: read });
-            } else {
-              lane.afterCall(ctx, { mode: read });
-            }
-          }
+          if (read.mode !== 'off') require('./lib/hooks/lane').skipPathCall(event, input, { mode: read, earlyJson: EARLY.json, env: process.env, cwd: process.cwd() });
         }
       }
     } catch { /* a lane fault never breaks a session */ }

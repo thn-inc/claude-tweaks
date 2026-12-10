@@ -1288,6 +1288,21 @@ test('F4: a shell found in the same poll the marker is gone is still measured', 
   assert.strictEqual(w.measurements.length, 1);
 });
 
+test('F4: a marker removed after a listing that predates the shell: a fresh listing still claims it', async () => {
+  // A background call's PostToolUse removes the marker at launch while its shell lives on.
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  fs.writeFileSync(marker, '');
+  const w = watchWorld({
+    spec: specOf({ callMarker: marker }),
+    listing: (e) => { if (e === 2000) fs.unlinkSync(marker); return procs(e, { from: 2001, to: 5000 }); },
+  });
+  await w.run();
+  const lines = w.lines();
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].ended, 'done');
+  assert.strictEqual(w.measurements.length, 1);
+});
+
 test('F4: the watcher removes its marker after a normal measured run', async () => {
   const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
   fs.writeFileSync(marker, '');

@@ -2729,9 +2729,9 @@ function laneBefore(ctx, out, deps) {
     const input = ctx && ctx.input;
     const typed = input && input.tool_name === 'Bash' && input.tool_input && input.tool_input.command;
     if (typeof typed !== 'string') return out;
+    const { finalCommandOf } = require('./lane');
     const lane = (deps && deps.laneHandler) || require('./lane');
-    const updated = hso && hso.updatedInput && hso.updatedInput.command;
-    lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: typeof updated === 'string' ? updated : typed }, { spawn: ctx.spawn });
+    lane.beforeCall({ input, cwd: ctx.cwd, env: ctx.env, homeDir: ctx.homeDir, finalCommand: finalCommandOf(typed, hso) }, { spawn: ctx.spawn });
   } catch { /* a lane fault never breaks a call */ }
   return out;
 }

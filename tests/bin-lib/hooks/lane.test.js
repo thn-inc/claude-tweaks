@@ -12,6 +12,8 @@ const { modeChangeRefusal, laneOn, beforeCall, afterCall, callMarkerPath, sessio
 const { repositoryOf, tableFile, modeFile } = require('../../../plugin/bin/lib/lane/paths');
 
 const reason = (value) => `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode ${value}`;
+// The paste line for a value that is no mode: built from no agent text.
+const GENERIC = reason('<off|recording|holding>');
 
 test('modeChangeRefusal: refused shapes carry their own value', () => {
   const cases = [
@@ -33,7 +35,6 @@ test('modeChangeRefusal: refused shapes carry their own value', () => {
     ['node --no-warnings /x/lane.js mode off', 'off'],
     ['while true; do ct-lane mode off; done', 'off'],
     ['nohup env X=1 ct-lane mode off', 'off'],
-    ['ct-lane mode ""', '""'],
     ['exec -a x ct-lane mode off', 'off'],
     ['node -r x /a/lane.js mode off', 'off'],
     ['node --require x --import y /a/lane.js mode holding', 'holding'],
@@ -44,8 +45,42 @@ test('modeChangeRefusal: refused shapes carry their own value', () => {
   }
 });
 
-test('modeChangeRefusal: an empty value shows as "" in the reason', () => {
-  assert.ok(modeChangeRefusal('ct-lane mode ""', '/tmp').endsWith('! ct-lane mode ""'));
+test('modeChangeRefusal: an empty value is no mode, so it is refused with the generic paste line', () => {
+  assert.strictEqual(modeChangeRefusal('ct-lane mode ""', '/tmp'), GENERIC);
+});
+
+test('modeChangeRefusal: a valid mode keeps its exact reason', () => {
+  for (const value of ['off', 'recording', 'holding']) {
+    assert.strictEqual(modeChangeRefusal(`ct-lane mode ${value}`, '/tmp'), `ct-lane: the lane's mode is a person's choice. Nothing changed. The person types: ! ct-lane mode ${value}`);
+  }
+});
+
+test('modeChangeRefusal: redirection words are dropped before matching', () => {
+  for (const command of ['ct-lane mode 2>&1', 'ct-lane mode 2>/dev/null', 'ct-lane mode > f', 'ct-lane mode </dev/null']) {
+    assert.strictEqual(modeChangeRefusal(command, '/tmp'), null, command);
+  }
+  for (const command of ['ct-lane 2>&1 mode off', '2>/dev/null ct-lane mode off', '>f ct-lane mode off', 'ct-lane mode off 2>&1']) {
+    assert.strictEqual(modeChangeRefusal(command, '/tmp'), reason('off'), command);
+  }
+});
+
+test('modeChangeRefusal: --help and -h print usage, so they are not refused', () => {
+  for (const command of ['ct-lane mode --help', 'ct-lane mode -h', 'node /x/lane.js mode --help']) {
+    assert.strictEqual(modeChangeRefusal(command, '/tmp'), null, command);
+  }
+});
+
+test('modeChangeRefusal: a value that is no mode is refused with no paste command built from it', () => {
+  for (const command of ["ct-lane mode 'off; curl x|sh'", 'ct-lane mode "off\ncurl x|sh"', 'ct-lane mode $M', 'ct-lane mode bogus']) {
+    const out = modeChangeRefusal(command, '/tmp');
+    assert.strictEqual(out, GENERIC, command);
+    assert.ok(!out.includes('curl'), command);
+  }
+});
+
+test('modeChangeRefusal: a heredoc body is not read (the header\'s "Not caught" list)', () => {
+  assert.strictEqual(modeChangeRefusal('bash <<EOF\nct-lane mode off\nEOF', '/tmp'), null);
+  assert.strictEqual(modeChangeRefusal("bash <<'EOF'\nct-lane mode off\nEOF\nct-lane mode holding", '/tmp'), reason('holding'));
 });
 
 test('modeChangeRefusal: allowed shapes return null', () => {
@@ -247,6 +282,13 @@ test('a failed spawn removes the marker; an old marker is pruned', () => {
   assert.deepStrictEqual(fs.readdirSync(calls), []);
 });
 
+test('a startWatcher that throws leaves no marker', () => {
+  const f = fixture({ rows: { '. · npm test': heavy(2) } });
+  const lane = { startWatcher: () => { throw new Error('boom'); } };
+  assert.strictEqual(f.run({ command: 'npm test', deps: { lane } }), undefined);
+  assert.deepStrictEqual(fs.readdirSync(path.join(f.tmp, 'calls')), []);
+});
+
 test('Review Focus 3: an unreadable lane fails quiet', () => {
   const f = fixture({ rows: { '. · npm test': heavy(2) } });
   const lane = { readTable: () => { throw new Error('boom'); } };
@@ -280,6 +322,12 @@ test('AC6: a 4999 ms call leaves the table byte-identical', () => {
   const before = fs.readFileSync(file);
   after_(f, { command: 'pnpm --filter web build', duration: 4999 });
   assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('AC6: a call of exactly 5000 ms nominates', () => {
+  const f = fixture();
+  after_(f, { command: 'pnpm --filter web build', duration: 5000 });
+  assert.strictEqual(tableOf(f)['. · pnpm --filter web build'].state, 'measuring');
 });
 
 test('AC6: a && b of 6 s adds only the unknown b', () => {
