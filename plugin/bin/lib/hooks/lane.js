@@ -1,9 +1,11 @@
 'use strict';
 // The machine lane's hook handler (#6858). What it does:
 //   modeChangeRefusal  PreToolUse: the deny reason when a Bash command changes the lane's mode (below).
-//   beforeCall         PreToolUse on Bash: for a call holding a heavy or measuring command, writes the call's
-//                      F4 marker (`calls/<tool_use_id>`) and starts one watcher (lane-watcher.js); the marker
-//                      is removed again when the watcher does not start.
+//   beforeCall         PreToolUse on Bash: for a call holding a heavy or measuring command, in holding mode
+//                      first waits for room when the call is heavy (lib/lane/queue.js's waitForRoom, #6859),
+//                      then writes the call's F4 marker (`calls/<tool_use_id>`) and starts one watcher
+//                      (lane-watcher.js); the marker is removed again when the watcher does not start. A call
+//                      whose heavy command takes the lane itself (takesLaneItself) is skipped in every mode.
 //   afterCall          PostToolUse and PostToolUseFailure on Bash: removes the marker (so the watcher's shell
 //                      search stops), then nominates a call of SLOW_CALL_MS or longer as measuring.
 //   skipPathCall       hooks.js's skip path: the same calls when no event handler module runs.
@@ -129,7 +131,8 @@ function callMarkerPath(tmp, callId) {
   return typeof callId === 'string' && CALL_ID_RE.test(callId) ? path.join(tmp, 'calls', callId) : null;
 }
 
-// Whether the lane is on for this call: { on: false } | { on: true, mode, home, tmp }. Lane modules load
+// Whether the lane is on for this call: { on: false } | { on: true, mode, home, tmp, osTmp }, osTmp the system
+// temp folder read once (deps.tmpdir, else os.tmpdir). Lane modules load
 // only after the mode is known to be on, so a call with the lane off costs one small require.
 function laneOn(ctx, deps = {}) {
   const os = require('os');
@@ -142,7 +145,8 @@ function laneOn(ctx, deps = {}) {
   const { mode } = deps.mode || effectiveMode({ home, env, platform: deps.platform ?? process.platform, replSession: false });
   if (mode === 'off') return { on: false };
   const tmpdir = typeof deps.tmpdir === 'function' ? deps.tmpdir : os.tmpdir;
-  return { on: true, mode, home, tmp: laneTmp(env, tmpdir()) };
+  const osTmp = tmpdir();
+  return { on: true, mode, home, tmp: laneTmp(env, osTmp), osTmp };
 }
 
 // Removes markers more than an hour old. Every error is ignored.
@@ -159,7 +163,11 @@ function pruneMarkers(dir, now) {
 }
 
 // PreToolUse on Bash: start one watcher for a call that holds a heavy or measuring command, and write
-// the call's F4 marker first. Returns undefined; a fault anywhere ends the step quietly.
+// the call's F4 marker first. In holding mode a heavy call first waits for room: its waiting entry is
+// written and admitted by waitForRoom, and the running entry it leaves is handed to the watcher by id
+// (entryId). The marker is written only after the wait, so no watcher's shell search runs while the hook
+// still waits. A lane that becomes unavailable during the wait starts the call without room and with no
+// entry. Returns undefined; a fault anywhere (a throw from the wait included) ends the step quietly.
 function beforeCall(ctx, deps = {}) {
   try {
     const state = laneOn(ctx, deps);
@@ -179,6 +187,7 @@ function beforeCall(ctx, deps = {}) {
     const table = (lane.readTable || readTable)(state.home, repo.key, { now });
     const placed = (lane.lookupCall || lookupCall)(table, commands);
     if (placed.heavyNames.length === 0 && placed.measuringNames.length === 0) return undefined;
+    if (placed.takesLaneItself) return undefined;
     const env = ctx.env || {};
     const sessionPid = (lane.claudePid || require('../run-liveness/process-probe').claudePid)(env)
       ?? deps.parentPid ?? process.ppid;
@@ -188,6 +197,41 @@ function beforeCall(ctx, deps = {}) {
         : placed.unknownNames.includes(name) ? 'unknown' : 'not-heavy');
     const askedAt = new Date(now).toISOString();
     const callId = input.tool_use_id;
+    const agentId = input.agent_id ?? null;
+    const asker = agentId ? 'subagent' : 'main';
+    const sessionId = input.session_id ?? null;
+    let waited = { waitedMs: 0, startedWithoutRoom: false, entryId: null };
+    if (state.mode === 'holding' && placed.heavy) {
+      const clock = typeof deps.now === 'function' ? deps.now : Date.now;
+      const pid = Number.isInteger(deps.pid) ? deps.pid : process.pid;
+      const entry = {
+        v: 1,
+        id: require('../lane/entries').newEntryId({ now, pid }),
+        kind: 'call',
+        state: 'waiting',
+        pid,
+        shellPid: null,
+        callId: callId ?? null,
+        sessionId,
+        asker,
+        agentId,
+        repositoryKey: repo.key,
+        repository: repo.repository,
+        worktree: repo.worktree,
+        commands: commands.map((c) => c.name).filter((name) => placed.heavyNames.includes(name) || placed.measuringNames.includes(name)),
+        weight: placed.weight,
+        waitBoundMs: placed.waitBoundMs,
+        askedAt,
+        startedAt: null,
+        mode: 'holding',
+      };
+      const waitDeps = { env, homedir: ctx.homeDir(), tmpdir: state.osTmp, platform: deps.platform ?? process.platform, now: clock };
+      for (const key of ['sleep', 'isAlive', 'osImpl', 'listProcesses']) if (deps[key] !== undefined) waitDeps[key] = deps[key];
+      const got = (lane.waitForRoom || require('../lane/queue').waitForRoom)({ entry, deps: waitDeps });
+      waited = got.unavailable
+        ? { waitedMs: clock() - now, startedWithoutRoom: false, entryId: null }
+        : { waitedMs: got.waitedMs, startedWithoutRoom: got.startedWithoutRoom, entryId: got.entryId };
+    }
     const { ensureOwnDir } = require('../suite-slot');
     let marker = callMarkerPath(state.tmp, callId);
     if (marker !== null) {
@@ -200,24 +244,23 @@ function beforeCall(ctx, deps = {}) {
         marker = null;
       }
     }
-    const agentId = input.agent_id ?? null;
     const spec = {
       v: 1,
       sessionPid,
-      sessionId: input.session_id ?? null,
+      sessionId,
       callId: callId ?? null,
       callText: typeof ctx.finalCommand === 'string' ? ctx.finalCommand : typed,
       cwd,
       agentId,
-      asker: agentId ? 'subagent' : 'main',
+      asker,
       repositoryKey: repo.key,
       repository: repo.repository,
       worktree: repo.worktree,
       mode: state.mode,
       askedAt,
-      waitedMs: 0,
-      startedWithoutRoom: false,
-      entryId: null,
+      waitedMs: waited.waitedMs,
+      startedWithoutRoom: waited.startedWithoutRoom,
+      entryId: waited.entryId,
       weight: placed.weight,
       commands: commands.map((c) => ({ name: c.name, words: c.words, state: stateOf(c.name) })),
       callMarker: marker,
