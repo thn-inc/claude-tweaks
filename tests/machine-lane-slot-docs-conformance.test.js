@@ -16,11 +16,11 @@ const VERIFICATION = path.join(TEST_SKILL, 'verification.md');
 const GETTING_STARTED = path.join(ROOT, 'docs', 'getting-started.md');
 const POLICY_SCHEMA = path.join(ROOT, 'plugin', 'skills', '_shared', 'policy-schema.md');
 
-const checkFacts = (text, facts, label) => {
+function checkFacts(text, facts, label) {
   const missing = missingFactsOf(facts);
   assert.deepEqual(missing(text), [], `${label} must state every fact (#6863)`);
   assertEveryMatchGoesRed(text, facts, missing);
-};
+}
 
 const LEAD_FACTS = [
   [/a `verify\.js` run takes before its checks, when it takes one/, "AC8: the lead-in conditions the slot"],
@@ -84,7 +84,6 @@ test('AC9.4: Sizing scopes the queue example and says a shared resource sets con
 test('Under the machine lane scopes itself to mode holding and gives the look to the no-limit case', () => {
   checkFacts(sectionOf(readText(SUITE_SLOTS), '## Under the machine lane'), LANE_FACTS, 'suite-slots.md "## Under the machine lane"');
 });
-
 
 const STEP_3_FACTS = [
   [/unless the lane holds for the call in a repository that set no limit/, "AC3: step 3 takes a slot unless the lane holds and no limit is set"],
