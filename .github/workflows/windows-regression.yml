@@ -100,7 +100,7 @@ jobs:
       # One shard's failure must not cancel the others: the file job needs every verdict.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     permissions:
       contents: read
     env:
@@ -149,7 +149,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         # Timeout budget (90-min job limit): each shard's suite is projected at about
-        # 4-7 min at 8 shards (measured 5.1-9.1 min at 6, run 48650841223) and is
+        # 3-7 min at 12 shards (measured 4.1-9.7 min at 8, run 48657593190) and is
         # bounded at 20 (--cmd-timeout tests=1200000). Each hung file costs up to
         # 10 min (--baseline-timeout tests=600000) in each of the base, isolated and
         # retry phases. A timeout sign in a failing check's log, or a rerun that hits
@@ -217,7 +217,7 @@ jobs:
         run: >-
           node tools/windows-regression/file-issue.js
           --shards-dir "$RUNNER_TEMP/verify"
-          --expect 8
+          --expect 12
           ${BASE_SHA:+--base "$BASE_SHA"}
           --ref "$GITHUB_REF"
           --sha "$GITHUB_SHA"

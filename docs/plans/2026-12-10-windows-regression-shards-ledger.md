@@ -9,4 +9,4 @@
 | 5 | build | SDD ruling — closeFixedIssues must skip records titled "… (not adjudicated)": ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
 | 6 | build | SDD ruling — the two residual comment nits after the fix-wave re-review (file-issue.js:12 says "names n: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
 | 7 | build | Parked observation: file-issue.js grew to ~880 lines; the final review agreed no change is needed now | observation | Observation: no change needed; a shard-module split only pays off if the file keeps growing |
-| 8 | ops | CI/CD change: .github/workflows/windows-regression.yml reshaped into base + 8-shard matrix + file job (reason-not-auto: requires-signoff) — branch dispatches 48654698366 and 48657593190 exercised it live; first main runs after merge are the real proof (AC6) | open | — |
+| 8 | ops | CI/CD change: .github/workflows/windows-regression.yml reshaped into base + 12-shard matrix + file job (reason-not-auto: requires-signoff) — branch dispatches 48654698366 and 48657593190 exercised it live; first main runs after merge are the real proof (AC6) | open | — |
