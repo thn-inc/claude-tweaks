@@ -2,6 +2,7 @@
 files:
   - tools/run-tests.js
   - plugin/bin/lib/suite-slot.js
+  - plugin/bin/lib/test-runs/lane.js
   - tests/run-tests-isolation.test.js
   - plugin/bin/lib/deps.js
   - tests/helpers/git-template.js
@@ -14,7 +15,7 @@ files:
 **Persona:** A claude-tweaks maintainer with several Claude sessions open on this repo. Each session's pipeline runs `npm test` through `plugin/bin/verify.js`, and the maintainer also runs it by hand.
 **Goal:** Every session gets a trustworthy suite result without the machine becoming unusable or `$TMPDIR` filling with leaked fixtures.
 **Entry point:** `npm test -- --full` (`node tools/run-tests.js --full`), run directly, or as a `verify.js --cmd tests="npm test"` check. A plain `npm test` typed at the top level now runs only the impact-selected subset (`run-a-plain-npm-test-on-the-impact-subset-5319.md`). It takes the same slot as described below, from the quick lane (at most 4 files) or the subset lane (5 or more) instead of the whole-suite lane.
-**Success state:** One full suite runs at a time machine-wide, at about half the cores. Any other run says plainly that it is waiting and for whom, then runs in the order it arrived. Each run's temp files live under one per-run directory that is gone when the run ends, whether by exit, Ctrl-C, or a kill.
+**Success state:** One full suite runs at a time machine-wide, at about half the cores; on a machine whose lane holds (`ct-lane mode holding`), this repository sets no suite limit, so runs under a call the lane holds take no slot and run side by side (`run-suites-side-by-side-under-the-machine-lane-6860.md`). Any other run says plainly that it is waiting and for whom, then runs in the order it arrived. Each run's temp files live under one per-run directory that is gone when the run ends, whether by exit, Ctrl-C, or a kill.
 
 ## Steps
 
@@ -50,7 +51,7 @@ files:
   - Waiting runs take the slot in the order they arrived, never by whichever polls first. A run with a higher `CT_TEST_SUITE_SLOTS` limit may still take a slot that the runs ahead of it are not allowed to use.
   - The run starts on its own once its turn comes. A `verify.js --cmd-timeout` counts the wait against its bound.
 - **Red flags:**
-  - Two full suites running at once with the default settings.
+  - Two full suites running at once with the default settings, on a machine whose lane does not hold. Where the lane holds (`ct-lane mode holding`) the runner takes no slot under a held call, because this repository sets no limit, and two suites run side by side by design.
   - A run that started later taking the slot ahead of one already waiting.
   - A wait that never ends while the named pid is gone. A holder or queued run already dead when the run starts loses its place at once; one that dies mid-wait loses it on the next 2-second poll. A ticket whose pid was reused by another process, or whose run is stopped (not dead), blocks the queue until someone deletes the ticket file the line names.
 
@@ -75,6 +76,7 @@ files:
   - Nested runs (a test that itself spawns `run-tests.js`) skip the slot via `CT_TEST_SUITE_SLOT_HELD=1`, so they never deadlock on the parent's lock. A bare nested run, and a bare `npm test` that `verify.js` spawns, also run the whole set and never consult the impact map, because a child does what its parent asked.
   - Under a pipeline, `verify.js` now takes the slot itself and runs `npm test` with `CT_TEST_SUITE_SLOT_HELD=1`, so that child skips the lock. An exported `CT_TEST_SUITE_SLOTS` then governs only direct `npm test` runs. verify.js's own count comes from `concurrency.suiteSlots` or the `verify-suite-slots` policy key (`queue-verify-runs-behind-a-machine-wide-slot-5119.md`).
   - The suite's own slot tests still pass with a raised knob. Their sandboxed runner children start without `CT_TEST_SUITE_SLOTS`, `CT_TEST_SUBSET_SLOTS` or `CT_TEST_QUICK_SLOTS`, so they always measure the default of one slot.
+  - Under a holding lane the runner prints one `run-tests.js: CT_TEST_SUITE_SLOTS ignored: this machine's lane holds this run, so it takes no suite slot.` line when any of the three slot variables is set; it is not an error (#6860).
 - **Red flags:**
   - Raising `CT_TEST_SUITE_SLOTS` globally to make waits go away, when the waits were protecting the machine.
   - A suite run with `CT_TEST_SUITE_SLOTS=2` failing `run-tests.js waits for a slot held by a live pid` with a 60-second timeout — the knob leaked into the test's sandboxed child.
@@ -105,4 +107,5 @@ files:
 - Updated at wrap-up of #5547: step 4 now covers a per-run `--test-concurrency=<n>` on the runner's command line.
 - Updated during build of #5768: step 1 now covers the runner's per-run git template (`GIT_TEMPLATE_DIR`), which carries the maintenance-off keys and `receive.autogc=false` into every repo a test creates. Step 1's maintenance red flag now points at a test that drops or overrides the template. A traced full run went from 759 maintenance processes to 0.
 - Updated during build of #5771: step 1 now covers the sample-free runner template, the same template for a bare `node --test` run, and fixture identities written without a `git config` process.
+- Updated during build of #6860: where the machine lane holds the run, the runner takes no suite slot and names the slot variables it ignores.
 - Related: `act-on-a-red-wall-clock-budget-scan-3491.md` (another constraint on tests that run under load).

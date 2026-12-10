@@ -10,6 +10,9 @@
 // with the reason on stdout (not declared / slot unavailable) or stderr (usage), and a closing
 // `test-run: nothing ran (exit 2).` line on stdout. `--help`/`-h` prints the usage line and exits 0.
 //
+// Under a heavy-run lane that already holds the typed call (#6860), a repository that set no suite limit takes
+// no suite slot: resolveSlots reports whether a limit was set, and runTestPath asks the lane.
+//
 // Test seam: CT_TEST_RUN_QUICK_WAIT_MS (a positive integer, read by realDeps only) replaces the 20 s
 // quick-lane wait limit.
 
@@ -20,7 +23,7 @@ const { appendUnslotted } = require('./lib/suite-slot');
 const { appendRunLine, readLines } = require('./lib/test-cost/log');
 const { resolvePluginVersion } = require('./lib/plugin-version');
 const { coreCount } = require('./lib/core-count');
-const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('./lib/verify/declaration');
+const { readPolicyEntry, readLimitSet, readDeclaredSlots, UNREADABLE } = require('./lib/test-runs/lane');
 
 const USAGE = 'test-run: usage: ct-test-run -- <command...>';
 const QUICK_WAIT_MS = 20000;
@@ -31,25 +34,17 @@ function quickWaitFrom(env) {
 }
 
 // Slot count: the declaration's concurrency.suiteSlots, else the verify-suite-slots policy key, else 1.
-// A declaration or policy read failure leaves that source out.
+// A declaration or policy read failure leaves that source out. limitSet: the repository set a limit (its
+// declaration's count, or a verify-suite-slots entry that is not the schema default; an unreadable policy counts).
 function resolveSlots({ root, env }) {
-  let declared = null;
-  try {
-    const r = readDeclaration(resolveScopePath(DECLARATION_PATH, root, root));
-    if (r.ok && r.decl) declared = r.decl.concurrency.suiteSlots;
-  } catch (_err) {
-    declared = null;
-  }
+  // lane.js's one definition of a declaration read: a declaration that exists but does not parse or validate
+  // may carry a limit, so it counts as one (limitSet) while leaving the slot count to the other sources.
+  const read = readDeclaredSlots(root);
+  const declared = read === UNREADABLE ? null : read;
   let flag = null;
-  try {
-    const { resolvePolicy, callerDeps } = require('./resolve-policy');
-    const out = resolvePolicy({ keys: ['verify-suite-slots'] }, callerDeps({ cwd: root, env, stderr: () => {} }));
-    const entry = out && out.code === 0 && out.result ? out.result['verify-suite-slots'] : null;
-    if (entry && Number.isInteger(entry.value) && entry.value >= 1) flag = entry.value;
-  } catch (_err) {
-    flag = null;
-  }
-  return resolveSuiteSlots({ declared, flag });
+  const entry = readPolicyEntry({ root, env });
+  if (entry && Number.isInteger(entry.value) && entry.value >= 1) flag = entry.value;
+  return { ...resolveSuiteSlots({ declared, flag }), limitSet: readLimitSet({ root, env, declaredSlots: read, policyEntry: entry }) };
 }
 
 const realDeps = {
