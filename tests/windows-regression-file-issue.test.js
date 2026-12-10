@@ -1098,7 +1098,13 @@ test('AC4.1/R7: the suite bound is --cmd-timeout tests=1200000, the per-file bou
 });
 
 test('fail-fast: false, so one shard\'s failure never cancels the others', () => {
-  assert.match(jobBlock('windows'), /strategy:\s*\n(?:\s*#[^\n]*\n)*\s*fail-fast:\s*false\s*\n/);
+  const lines = jobBlock('windows').split('\n');
+  const at = lines.findIndex((l) => /^\s*strategy:\s*$/.test(l));
+  assert.ok(at !== -1, 'strategy: present');
+  const indent = lines[at].search(/\S/);
+  let end = lines.findIndex((l, i) => i > at && l.trim() !== '' && l.search(/\S/) <= indent);
+  if (end === -1) end = lines.length;
+  assert.match(lines.slice(at, end).join('\n'), /^\s*fail-fast:\s*false\s*$/m);
 });
 
 test('the shard count is written once in the matrix and once in --expect, and they agree; shards are numbered 1..n', () => {
