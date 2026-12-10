@@ -1493,21 +1493,84 @@ test('a name held twice gives two perCommand entries and two measurements', asyn
   assert.deepStrictEqual(w.measurements.map((m) => [m[2], m[3].cpuMs]), [['pnpm build', 1000], ['pnpm build', 3000]]);
 });
 
-test('an entry lost at updateEntry means no closing line', async () => {
+test('F5: an entry gone at the shellPid update is written again with the same id and the run is measured', async () => {
+  const rewrites = [];
   const w = watchWorld({
     listing: (e, world) => {
       if (e === 0) for (const r of world.entries()) fs.unlinkSync(r.path);
       return procs(e, { to: 3000 });
     },
   });
+  const realWrite = w.deps.writeEntry;
+  const firstId = [];
+  w.deps.writeEntry = (dir, entry) => {
+    firstId.push(entry.id);
+    if (firstId.length === 2) rewrites.push(entry);
+    return realWrite(dir, entry);
+  };
   await w.run();
-  assert.deepStrictEqual(w.listedAt, [0], 'the watcher stops at once: no further listing');
-  assert.deepStrictEqual(w.sleeps, [], 'and no sampling sleep');
-  assert.deepStrictEqual(w.entries(), [], 'the lost entry is not written again');
-  assert.deepStrictEqual(w.lines(), []);
-  assert.deepStrictEqual(w.measurements, []);
-  assert.deepStrictEqual(fs.readdirSync(w.claims), []);
+  assert.strictEqual(firstId.length, 2, 'the fresh entry and one rewrite');
+  assert.strictEqual(rewrites[0].id, firstId[0], 'the same id');
+  assert.strictEqual(rewrites[0].pid, WATCHER);
+  assert.strictEqual(rewrites[0].shellPid, SH);
+  assert.deepStrictEqual(w.entries(), [], 'the watcher removed its own entry at the end');
+  assert.strictEqual(w.lines().length, 1);
+  assert.strictEqual(w.lines()[0].ended, 'done');
+  assert.strictEqual(w.measurements.length, 1);
 });
+
+// The reaper's take-and-put-back (#6915) around the shellPid update, in both orders of the put-back.
+for (const order of ['after', 'before']) {
+  test('F5 race: a reap that takes and puts back the entry ' + order + ' the rewrite keeps one entry, the watcher\'s, with its shell', async () => {
+    let seenMid = null;
+    let taken = null;
+    let restored = null;
+    let updateFired = 0;
+    let writeFired = 0;
+    const w = watchWorld({
+      spec: specOf({ mode: 'holding', entryId: 'E5' }),
+      listing: (e, world) => { if (e === 1000) seenMid = world.entries(); return procs(e, { to: 3000 }); },
+    });
+    fs.mkdirSync(w.dir, { recursive: true });
+    const file = path.join(w.dir, 'E5.json');
+    entriesMod.writeEntry(w.dir, { v: 1, id: 'E5', kind: 'call', state: 'running', pid: 555, shellPid: null, weight: 1, mode: 'holding' });
+    const realUpdate = w.deps.updateEntry;
+    const realWrite = w.deps.writeEntry;
+    w.deps.updateEntry = (f, patch) => {
+      if (!('shellPid' in patch)) return realUpdate(f, patch);
+      updateFired += 1;
+      taken = entriesMod.takeForRemoval(file);
+      try {
+        return realUpdate(f, patch);
+      } finally {
+        if (order === 'before') {
+          restored = entriesMod.restoreEntry(file, taken);
+          assert.strictEqual(restored, true);
+        }
+      }
+    };
+    w.deps.writeEntry = (dir, entry) => {
+      if (taken === null) return realWrite(dir, entry);
+      writeFired += 1;
+      const r = realWrite(dir, entry);
+      if (order === 'after') {
+        restored = entriesMod.restoreEntry(file, taken);
+        assert.strictEqual(restored, false, 'the rewrite already held the path');
+      }
+      return r;
+    };
+    await w.run();
+    assert.strictEqual(updateFired, 1);
+    assert.strictEqual(writeFired, 1);
+    assert.strictEqual(seenMid.length, 1);
+    assert.strictEqual(seenMid[0].entry.id, 'E5');
+    assert.strictEqual(seenMid[0].entry.pid, WATCHER);
+    assert.strictEqual(seenMid[0].entry.shellPid, SH);
+    assert.deepStrictEqual(w.entries(), []);
+    assert.strictEqual(w.lines().length, 1);
+    assert.strictEqual(w.lines()[0].ended, 'done');
+  });
+}
 
 test('a recordMeasurement throw skips only that command', async () => {
   const text = 'make all && pnpm vitest run';
