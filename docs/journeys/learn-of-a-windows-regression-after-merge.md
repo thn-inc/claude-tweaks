@@ -6,6 +6,7 @@ files:
   - tools/run-tests.js
   - plugin/bin/verify.js
   - plugin/bin/lib/verify/baseline.js
+  - .claude-tweaks/verify-scope.json
 ---
 
 # Learn of a Windows Regression After Merge
@@ -57,4 +58,4 @@ files:
 
 ## Origin
 
-Record #3316 — post-merge Windows regression guard (PR #3390). Record #3404 — excerpts now read TAP structure from verify's shared `tapLines` classifier (`plugin/bin/lib/verify/extract.js`) instead of the filer's own boundary rules. Record #3568 — the base step names its third source, the merge-base with `origin/main` for a `workflow_dispatch` run (the branch-side flow is `prove-a-windows-fix-on-a-branch-before-merge.md`). Record #3723: excerpts follow the tests the baseline comparison attributed as new (`baselineAdjudicated.attributedTests`, by suite path), with a labelled first-match fallback, a 5-per-file cap, and a possible-rename note. Record #6222: on `main` the filer closes its own records whose files pass again (step 5), ancestor-gated, with one marker comment for a `bot:in-progress` record.
+Record #3316 — post-merge Windows regression guard (PR #3390). Record #3404 — excerpts now read TAP structure from verify's shared `tapLines` classifier (`plugin/bin/lib/verify/extract.js`) instead of the filer's own boundary rules. Record #3568 — the base step names its third source, the merge-base with `origin/main` for a `workflow_dispatch` run (the branch-side flow is `prove-a-windows-fix-on-a-branch-before-merge.md`). Record #3723: excerpts follow the tests the baseline comparison attributed as new (`baselineAdjudicated.attributedTests`, by suite path), with a labelled first-match fallback, a 5-per-file cap, and a possible-rename note. Record #6222: on `main` the filer closes its own records whose files pass again (step 5), ancestor-gated, with one marker comment for a `bot:in-progress` record. Record #5685: the job runs as a `base` job, a matrix of `windows` shards and one `file` verdict across every shard's report (a missing or not-adjudicated shard is named in the issue); `verify.js --baseline-timeout` bounds each per-file rerun at 10 minutes, and the repo's verify-scope declaration reruns failing files four at a time (#5189).
