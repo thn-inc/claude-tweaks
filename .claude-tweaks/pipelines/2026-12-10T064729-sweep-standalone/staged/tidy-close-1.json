@@ -1,0 +1,1 @@
+[{"tag":"pr","record":4564,"title":"PR #4567: truncation warnings, record closed","action":"Close stale failing PR #4567 (record #4564 closed)","command":"gh pr close 4567 -c \"Stale: record #4564 is closed\""}]
