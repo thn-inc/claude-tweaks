@@ -1377,6 +1377,22 @@ test('AC3.2: a shard whose suite timed out (not adjudicated: "tests exited witho
   assert.match(body, /# shard 2\nhung shard output\n# shard 1\nnot ok 1 - tests\/a\.test\.js region\n# shard 3\nnot ok 1 - tests\/b\.test\.js region/, 'the unadjudicated output first, the adjudicated regions after it');
 });
 
+test('a shards-mode run with a hung shard and attributable files from the others files its own issue, never commenting on another commit\'s (not adjudicated) issue', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const { deps, code } = shardRun([shardFail('tests/a.test.js'), SHARD_HUNG], { gh: { 'issue list': list } });
+  assert.equal(code, 1);
+  assert.equal(commented(deps), undefined);
+  assert.equal(creates(deps).length, 1);
+  assert.deepEqual(deps.calls.gh.filter((c) => c.args[1] === 'list').length, 1, 'only the sha search runs');
+});
+
+test('a shards-mode run with no attributable file still falls back to an open (not adjudicated) issue', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const { deps } = shardRun([PASS_FULL, SHARD_HUNG], { gh: { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') } });
+  assert.equal(commented(deps).args[2], '8');
+  assert.equal(creates(deps).length, 0);
+});
+
 test('AC3.3: every present shard passes but one is missing — exit 1, the issue is titled "(not adjudicated)" and names the missing shard', () => {
   const { deps, code } = shardRun([PASS_FULL, PASS_FULL, null]);
   assert.equal(code, 1);

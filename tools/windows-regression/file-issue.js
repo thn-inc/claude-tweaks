@@ -642,11 +642,14 @@ function lookupMergedPr(repo, sha, deps) {
 
 // The open issue already covering this run, or null: one of ours (titled
 // TITLE_PREFIX…) naming this commit's short sha, else — for a run that was not
-// adjudicated — one of ours ending in the not-adjudicated suffix. Each lookup
+// adjudicated and names no attributable file (`shaOnly` false) — one of ours ending in the
+// not-adjudicated suffix. A run that names attributable files (adjudicated, or a shards-mode
+// run where one shard hung) never falls back: its regressions would be buried in another
+// commit's never-auto-closed issue. Each lookup
 // puts its distinguishing words in the search, so a busy label can't push the
 // match past --limit. A failing or unparseable listing is "none": it must never
 // block filing.
-function findExistingIssue(repo, short, adjudicated, deps) {
+function findExistingIssue(repo, short, shaOnly, deps) {
   const ours = (search) => {
     const issues = JSON.parse(deps.gh(['issue', 'list', '--repo', repo, '--state', 'open', '--label', LABEL,
       '--search', search, '--json', 'number,title', '--limit', '50']));
@@ -656,7 +659,7 @@ function findExistingIssue(repo, short, adjudicated, deps) {
   };
   try {
     const hit = ours(`Windows regression ${short} in:title`).find((i) => i.title.includes(short))
-      || (adjudicated ? undefined
+      || (shaOnly ? undefined
         : ours('Windows regression not adjudicated in:title').find((i) => i.title.endsWith(NOT_ADJUDICATED_SUFFIX)));
     return hit ? hit.number : null;
   } catch (e) {
@@ -677,7 +680,7 @@ function run(argv, deps) {
     err(`${TOOL}: ${problem}`);
     // On main this commit was never evaluated, yet the next push compares
     // against it — its regressions would silently become that run's baseline.
-    if (ref === MAIN_REF) fileOrComment(composeNoReportIssue({ sha, runUrl, problem }), { repo, sha, adjudicated: false }, deps);
+    if (ref === MAIN_REF) fileOrComment(composeNoReportIssue({ sha, runUrl, problem }), { repo, sha, shaOnly: false }, deps);
     return 1;
   };
 
@@ -720,7 +723,7 @@ function run(argv, deps) {
 
   const logText = readLog();
   const issue = composeIssue({ report, verdict, sha, base, pr: lookupMergedPr(repo, sha, deps), runUrl, logText, notes });
-  fileOrComment(issue, { repo, sha, adjudicated: verdict.adjudicated }, deps);
+  fileOrComment(issue, { repo, sha, shaOnly: verdict.adjudicated || verdict.attributable.length > 0 }, deps);
   closeFixedIssues(closeCtx, deps);
   return 1;
 }
@@ -805,10 +808,10 @@ function closeFixedIssues({ evidence, repo, sha, runUrl }, deps) {
 
 // Comment on the open issue already covering this commit, else file a new one.
 // A gh failure is a stderr line; the caller's exit code is 1 either way.
-function fileOrComment({ title, body }, { repo, sha, adjudicated }, deps) {
+function fileOrComment({ title, body }, { repo, sha, shaOnly }, deps) {
   const out = (s) => deps.stdout(`${s}\n`);
   const err = (s) => deps.stderr(`${s}\n`);
-  const existing = findExistingIssue(repo, sha.slice(0, 9), adjudicated, deps);
+  const existing = findExistingIssue(repo, sha.slice(0, 9), shaOnly, deps);
   if (existing !== null) {
     try {
       deps.gh(['issue', 'comment', String(existing), '--repo', repo, '--body-file', '-'], body);
