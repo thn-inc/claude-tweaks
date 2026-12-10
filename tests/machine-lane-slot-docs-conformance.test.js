@@ -35,7 +35,8 @@ const OPENING_FACTS = [
   [/in a cloud or Routine sandbox/, "AC10: a cloud sandbox"],
   [/one typed in a person's terminal/, "AC10: a run typed in a person's terminal"],
   [/`concurrency\.suiteSlots` in `\.claude-tweaks\/verify-scope\.json` or `verify-suite-slots` in `\.claude-tweaks\/policy\.yml` or the user-wide factory policy/, "AC10: the limit inputs, the factory policy included"],
-  [/That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included\./, "the rule covers every hold, retries and baseline adjudication included"],];
+  [/That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included\./, "the rule covers every hold, retries and baseline adjudication included"],
+];
 const COUNT_FACTS = [
   [/The count bounds only runs that take a slot: on a machine whose lane holds, the lane bounds the runs it holds for in a repository that set no limit\./, "AC9: the count bounds only runs that take a slot"],
   [/`verify-suite-slots: 1` written in `\.claude-tweaks\/policy\.yml` is a limit/, "AC9: verify-suite-slots: 1 is a limit"],
