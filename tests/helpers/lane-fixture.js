@@ -29,6 +29,8 @@ function laneFixture({ mode = 'holding' } = {}) {
     holdCall({ shellPid: child.pid, ...hold });
     let stdout = '';
     let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (c) => { stdout += c; });
     child.stderr.on('data', (c) => { stderr += c; });
     const timer = setTimeout(() => { child.kill(killSignal); }, timeout);

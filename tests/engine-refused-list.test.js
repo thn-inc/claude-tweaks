@@ -145,7 +145,7 @@ test('#6945: a suite that calls claimShell or acquireShell with no listProcesses
   assert.deepEqual(only("require('../lane/shell-claim'); claimShell({ claimsDir, shellPid: 1 });\n"), []);
   assert.deepEqual(only("require('../lane/shell-claim'); acquireShell({ sessionPid: 1, processes });\n"), []);
   assert.equal(only("require('../lane/shell-claim'); claimShell({ claimsDir, listProcesses: () => [] });\n").length, 1);
-  assert.equal(only("// claimShell({ claimsDir })\n").length, 1);
+  assert.equal(only("require('../lane/shell-claim');\n// claimShell({ claimsDir })\n").length, 1);
   assert.equal(only('claimShell({ claimsDir });\n').length, 1);
 });
 

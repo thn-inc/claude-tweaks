@@ -34,6 +34,7 @@ function laneHeld(mode = 'holding') {
 
 // The same lane with this test process's call held, for the tests that run the gate through runCli.
 function laneHeldOwn(mode = 'holding') {
+  // In every caller the gate runs with a set limit or inherited HELD=1, so laneHoldsCall returns before it looks and the process.pid hold is never looked up (it only seeds the live ['call'] entry those tests assert).
   const held = laneHeld(mode);
   held.lane.holdCall({ shellPid: process.pid });
   return held;
