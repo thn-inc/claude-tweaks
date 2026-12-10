@@ -922,13 +922,13 @@ test('L10: stepContaining finds a step at any indentation and is not cut by a de
   assert.equal(stepContaining(block, 'id: target'), ['    - name: one', '      with:', '        paths:', '          - a', '          - b', '      id: target'].join('\n'));
 });
 
-test('F4: the filer runs in a separate ubuntu job after windows, if: always() on the job', () => {
+test('F4: the filer runs in a separate ubuntu job after base and windows, if: always() on the job', () => {
   const windows = jobBlock('windows');
   const file = jobBlock('file');
   assert.ok(!windows.includes('file-issue.js'), 'windows job does not run the filer');
   assert.ok(file.includes('file-issue.js'), 'file job runs the filer');
   assert.match(file, /runs-on:\s*ubuntu-latest/);
-  assert.match(file, /needs:\s*windows/);
+  assert.match(file, /needs:\s*\[base, windows\]/);
   assert.match(file, /^    if:\s*always\(\)\s*$/m, 'if: always() on the job itself');
   assert.match(windows, /runs-on:\s*windows-latest/);
   assert.match(stepContaining(windows, 'id: verify'), /continue-on-error:\s*true/);
@@ -946,18 +946,22 @@ test('F4: issues: write is granted only to the file job; the windows job is cont
   assert.equal(WORKFLOW.match(/issues: write/g).length, 1);
 });
 
-test('F4: the windows job uploads verify-report and the file job downloads it, tolerating a miss', () => {
+test('AC3.1: each shard uploads verify-report-<shard> with if: always(); the file job downloads pattern verify-report-* (no merge-multiple) and runs file-issue.js --shards-dir, tolerating a miss', () => {
   const windows = jobBlock('windows');
   const file = jobBlock('file');
-  assert.match(stepContaining(windows, 'upload-artifact@v7'), /name: verify-report/);
+  const upload = stepContaining(windows, 'upload-artifact@v7');
+  assert.match(upload, /^\s*if:\s*always\(\)\s*$/m);
+  assert.match(upload, /name: verify-report-\$\{\{\s*matrix\.shard\s*\}\}/);
+  assert.match(upload, /verify-report\.json/);
+  assert.match(upload, /verify-logs/);
   const dlAt = file.indexOf('download-artifact@v8');
   const download = file.slice(dlAt, file.indexOf(stepAnchor(file), dlAt));
-  assert.ok(dlAt !== -1 && /name: verify-report/.test(download) && /continue-on-error:\s*true/.test(download), 'download step tolerates a missing artifact');
-  assert.match(file, /--report "\$RUNNER_TEMP\/verify\/verify-report\.json"/);
-  assert.match(file, /--log "\$RUNNER_TEMP\/verify\/verify-logs\/tests\.log"/);
-  assert.match(file, /BASE_SHA:\s*\$\{\{\s*needs\.windows\.outputs\.base\s*\}\}/);
+  assert.ok(dlAt !== -1 && /pattern: verify-report-\*/.test(download) && !/merge-multiple/.test(download) && /continue-on-error:\s*true/.test(download), 'download step tolerates a missing artifact');
+  assert.match(file, /--shards-dir "\$RUNNER_TEMP\/verify"/);
+  assert.doesNotMatch(file, /--report|--log /);
+  assert.match(file, /BASE_SHA:\s*\$\{\{\s*needs\.base\.outputs\.base\s*\}\}/);
   assert.match(file, /--base "\$BASE_SHA"/);
-  assert.match(windows, /outputs:\s*\n      base:\s*\$\{\{\s*steps\.base\.outputs\.base\s*\}\}/);
+  assert.match(jobBlock('base'), /outputs:\s*\n      base:\s*\$\{\{\s*steps\.base\.outputs\.base\s*\}\}/);
 });
 
 test('F2b: verify opts out of the base full run — nothing here reads `fixed`, so another suite run would only spend job budget (#3313)', () => {
@@ -965,17 +969,26 @@ test('F2b: verify opts out of the base full run — nothing here reads `fixed`, 
   assert.match(windows, /--baseline-cmd tests="node --test \{file\}"\s+--no-baseline-fixed/);
 });
 
-test('#5370: the windows job passes --local, so the declaration\'s localRuns never refuses its unscoped run', () => {
-  assert.match(stepContaining(jobBlock('windows'), 'id: verify'), /--cmd tests="npm test -- --full"\s+--local\s/);
+test('AC1.1: each windows shard verifies its slice against the push base — npm test -- --full --shard ${{ matrix.shard }}/${{ strategy.job-total }}, --baseline "$BASE", --local (#5370)', () => {
+  const windows = jobBlock('windows');
+  const verify = stepContaining(windows, 'id: verify');
+  assert.match(verify, /--cmd tests="npm test -- --full --shard \$SHARD\/\$SHARDS"\s+--local\s/);
+  assert.match(verify, /^\s*SHARD:\s*\$\{\{\s*matrix\.shard\s*\}\}\s*$/m);
+  assert.match(verify, /^\s*SHARDS:\s*\$\{\{\s*strategy\.job-total\s*\}\}\s*$/m);
+  assert.match(windows, /needs:\s*base\s*\n/);
+  assert.match(windows, /BASE:\s*\$\{\{\s*needs\.base\.outputs\.base\s*\}\}/);
 });
 
-test('F2: verify compares against "$BASE"; the base step reads PUSH_BEFORE and falls back to HEAD^1', () => {
+test('AC2.1: base resolution runs once, in the base job, keeping the workflow_dispatch merge-base branch and the HEAD^1 fallback; windows compares against "$BASE"', () => {
   const windows = jobBlock('windows');
+  const base = jobBlock('base');
   assert.match(windows, /--baseline "\$BASE"/);
   assert.doesNotMatch(windows, /--baseline HEAD\^1/);
-  const stepAt = windows.indexOf('id: base');
-  assert.ok(stepAt !== -1 && stepAt < windows.indexOf('id: verify'), 'base step precedes verify');
-  const step = windows.slice(stepAt, windows.indexOf('id: verify'));
+  assert.doesNotMatch(windows, /id: base|git merge-base|PUSH_BEFORE/);
+  assert.match(base, /runs-on:\s*ubuntu-latest/);
+  assert.match(base, /fetch-depth:\s*0/);
+  assert.equal(WORKFLOW.match(/id: base/g).length, 1);
+  const step = stepContaining(base, 'id: base');
   assert.match(step, /PUSH_BEFORE:\s*\$\{\{\s*github\.event\.before\s*\}\}/);
   assert.match(step, /EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/);
   assert.match(step, /INTEGRATION_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
@@ -983,7 +996,6 @@ test('F2: verify compares against "$BASE"; the base step reads PUSH_BEFORE and f
   assert.match(step, /git merge-base HEAD/);
   assert.match(step, /git rev-parse HEAD\^1/);
   assert.match(step, /git cat-file -e/);
-  assert.match(step, /GITHUB_ENV/);
   assert.match(step, /GITHUB_OUTPUT/);
 });
 
@@ -1005,7 +1017,7 @@ function fixtureRepo() {
 // Runs the literal `id: base` run body (dedented) in a fixture repo, the way the
 // runner does (bash --noprofile --norc -eo pipefail), and reads back `base=`.
 function runBaseStep({ repo, env }) {
-  const body = runScripts(stepContaining(jobBlock('windows'), 'id: base'))[0].split('\n').slice(1);
+  const body = runScripts(stepContaining(jobBlock('base'), 'id: base'))[0].split('\n').slice(1);
   const indent = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
   const script = body.map((l) => l.slice(indent)).join('\n');
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-wr-base-out-'));
@@ -1078,11 +1090,27 @@ test('no ${{ }} is interpolated into any run: script body — inline or block sc
   for (const body of scripts) assert.ok(!body.includes('${{'), `interpolation in a run script: ${body}`);
 });
 
-test('R7: verify bounds each tests run with a 40-minute --cmd-timeout inside the 300-minute job limit — two hung files under serial reruns (#5150, #5490)', () => {
+test('AC4.1/R7: the suite bound is --cmd-timeout tests=1200000, the per-file bound --baseline-timeout tests=600000, inside timeout-minutes: 90 — two hung files under serial reruns (#5150, #5685)', () => {
   const windows = jobBlock('windows');
-  assert.match(windows, /--cmd-timeout tests=2400000/);
-  assert.doesNotMatch(windows, /2700000/);
-  assert.match(windows, /^    timeout-minutes:\s*300\s*$/m);
+  assert.match(windows, /--cmd-timeout tests=1200000/);
+  assert.match(windows, /--baseline-timeout tests=600000/);
+  assert.doesNotMatch(windows, /2400000|2700000/);
+  assert.match(windows, /^    timeout-minutes:\s*90\s*$/m);
+  assert.doesNotMatch(WORKFLOW, /timeout-minutes:\s*300/);
+});
+
+test('fail-fast: false, so one shard\'s failure never cancels the others', () => {
+  assert.match(jobBlock('windows'), /strategy:\s*\n\s*# [^\n]*\n\s*fail-fast:\s*false\s*\n/);
+});
+
+test('the shard count is written once in the matrix and once in --expect, and they agree; shards are numbered 1..n', () => {
+  const matrix = jobBlock('windows').match(/matrix:\s*\n\s*shard:\s*\[([^\]]*)\]/);
+  assert.ok(matrix, 'matrix shard list present');
+  const shards = matrix[1].split(',').map((x) => Number(x.trim()));
+  assert.deepEqual(shards, shards.map((_, i) => i + 1));
+  const expect = jobBlock('file').match(/--expect (\d+)/);
+  assert.ok(expect, '--expect present');
+  assert.equal(Number(expect[1]), shards.length);
 });
 
 test('the workflow no longer claims linear history', () => {
