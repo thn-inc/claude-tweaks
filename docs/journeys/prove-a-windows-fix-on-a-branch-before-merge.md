@@ -5,6 +5,7 @@ files:
   - tools/windows-regression/file-issue.js
   - tests/helpers/root.js
   - tests/helpers/path-stub.js
+  - .claude-tweaks/verify-scope.json
 ---
 
 # Prove a Windows Fix on a Branch Before Merge
@@ -40,4 +41,5 @@ files:
 - Step 3 extended by #4290: chmod-denial tests skip on win32 with one shared reason, so a skip line is expected, not a regression.
 - Step 3 extended by #4285: PATH-stub tests skip on win32 with one shared reason, for the same reason.
 - Step 3 extended by #4433: each stub test is judged by whether its assertion needs the stub; one that keeps running on win32 says why in a `// Runs on win32:` comment.
+- Steps 1 and 3 extended by #5685: the run is sharded, so it downloads one `verify-report-<k>` directory per shard, and its verdict is the `file` job's single verdict across them.
 - Related records: #3316 (the guard itself), #3517, #3518, #3523 (Windows fixes whose acceptance criteria require this dispatch).
