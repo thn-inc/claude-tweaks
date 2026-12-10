@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 fd73afbeb37163f25c4c74bcc7a206e438e388bb82726b621df2311384c3c11b
+Source: docs/hooks.md sha256 2ca3be6b19d3ccc07e5bb7c989f1e46f3a9cff5fb91a7a2ee4da01b59abab161
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -49,6 +49,7 @@ A short version written for workers. The long document is the source; follow the
 - Call `ctxLib.requireEnv(ctx)` first in each event's `run`.
 - A helper only hook events call takes `env` as required, with no `process.env` default.
 - In a verb handler, reach stdout, stderr, cwd and env only through `deps`; `await deps.stdout` where a caller parses the output.
+- Lane code: one lane call per hook process, never two.
 - Test an event in-process through `tests/helpers/hook-event.js`'s `runHookCli`; a test that fakes git calls `isolateRepoInfoCache(t)` first.
 
 ## Guard normalizer

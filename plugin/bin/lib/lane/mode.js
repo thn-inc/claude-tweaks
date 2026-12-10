@@ -4,9 +4,7 @@
 // Readers never create anything; callers of writeMode hold withLaneLock.
 const fs = require('node:fs');
 const path = require('node:path');
-const { writeFileAtomic } = require('../atomic-write');
 const { modeFile, weightsDir } = require('./paths');
-const { appendLine } = require('./log');
 
 const MODES = ['off', 'recording', 'holding'];
 // docs/reference/heavy-run-lane-probes.md ## Results row "linux": pass, measured 2026-12-08
@@ -45,7 +43,10 @@ function readMode(home) {
   return { mode: v.mode, since: v.since, setBy: v.setBy === undefined ? null : v.setBy };
 }
 
+// writeMode's requires are lazy: the hook's hot path reads the mode and never writes it.
 function writeMode(home, mode, now, { machine, previous }) {
+  const { writeFileAtomic } = require('../atomic-write');
+  const { appendLine } = require('./log');
   const record = { v: 1, mode, since: new Date(now).toISOString(), setBy: 'person' };
   fs.mkdirSync(home, { recursive: true });
   writeFileAtomic(modeFile(home), JSON.stringify(record));

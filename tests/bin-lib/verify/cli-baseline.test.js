@@ -7,6 +7,7 @@ const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 const { slotEnv } = require('../../helpers/suite-slot-env');
+const { laneFixture, laneChildEnv } = require('../../helpers/lane-fixture');
 const { CLI, tmpDir, runCli, tmpGitRepo, passStampFiles, commitFile, baselineRepo, SUITE, PER_FILE, nestedRunEnv, headCommit } = require('./cli-helpers');
 const { initRepo } = require('../../helpers/git-fixtures');
 const { warmCallStartsNoGit } = require('../../helpers/git-trace');
@@ -239,6 +240,25 @@ test('AC7.1: a nested run takes no slot, so its scratch stays a fresh ct-verify-
   assert.match(path.basename(path.dirname(adj.scratch.path)), /^ct-verify-base-/);
   assert.ok(!('slot' in adj), JSON.stringify(adj.slot));
   assert.ok(!('fallback' in adj.scratch), JSON.stringify(adj.scratch));
+});
+
+test('AC9.1: under a lane-held call --baseline adjudication takes no slot — no baselineAdjudicated.slot, a fresh ct-verify-base-* scratch, waits/ absent', { skip: process.platform === 'win32' }, async () => {
+  const r = baselineRepo();
+  headCommit(r);
+  const t = tmpDir();
+  const dir = tmpDir();
+  const lane = laneFixture();
+  lane.holdCall({ shellPid: process.pid });
+  const res = await runCli(BASELINE_ARGS(r), {
+    cwd: r.repo, env: laneChildEnv(slotEnv(dir, { TMPDIR: t, TMP: t, TEMP: t, ...lane.env })), timeout: 60000, killSignal: 'SIGKILL',
+  });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const adj = adjudicationReport(r);
+  assert.strictEqual(adj.eligible, true, JSON.stringify(adj));
+  assert.match(path.basename(path.dirname(adj.scratch.path)), /^ct-verify-base-/);
+  assert.ok(!('slot' in adj), JSON.stringify(adj.slot));
+  assert.ok(!('fallback' in adj.scratch), JSON.stringify(adj.scratch));
+  assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false, 'no slot was queued for');
 });
 
 test('--baseline: a stale ct-verify-base-* scratch worktree from an earlier interrupted run is named on stderr, and left alone (#3064)', async () => {

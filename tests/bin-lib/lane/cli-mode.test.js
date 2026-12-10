@@ -16,7 +16,8 @@ const { readDeclaration } = require('../../../plugin/bin/lib/verify/declaration'
 const LANE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'bin', 'lane.js');
 const T20 = Date.parse('2026-12-20T10:00:00Z');
 const T18 = Date.parse('2026-12-18T10:00:00Z');
-const USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]\n';
+const MODE_USAGE = 'usage: ct-lane mode [off|recording|holding [--confirm]]\n';
+const USAGE = 'usage:\n  ct-lane [--all]\n  ct-lane weights [--repository <name>] [--all]\n  ct-lane state [--repository <name>]\n  ct-lane mode [off|recording|holding [--confirm]]\n';
 const RECORDING = 'recording since 2026-12-20, set by a person. The lane recognises, weighs and logs heavy runs; nothing waits.';
 
 function setup() {
@@ -361,14 +362,21 @@ test('AC10.1: an unwritable home folder exits 1 with the unavailable line', () =
   assert.match(r.stderr, /^ct-lane: the machine lane is unavailable \([A-Z]+: .+\)\. Nothing changed\.\n$/);
 });
 
-test('AC11.1: an unknown value, a stray flag and bare ct-lane print the usage line to stderr with exit 2', () => {
-  for (const argv of [['mode', 'sideways'], ['mode', 'holding', '--force'], [], ['mode', 'recording', '--confirm'], ['lanes']]) {
+test('AC11.1: an unknown value, a stray flag and an unknown word print the usage to stderr with exit 2; bare ct-lane prints the off view', () => {
+  for (const [argv, usage] of [[['mode', 'sideways'], MODE_USAGE], [['mode', 'holding', '--force'], MODE_USAGE],
+    [['mode', 'recording', '--confirm'], MODE_USAGE], [['lanes'], USAGE]]) {
     const p = setup();
-    assert.deepStrictEqual(lane(argv, p), { code: 2, stdout: '', stderr: USAGE }, argv.join(' '));
+    assert.deepStrictEqual(lane(argv, p), { code: 2, stdout: '', stderr: usage }, argv.join(' '));
     assert.strictEqual(lstatType(p.home).type, 'missing');
   }
-  for (const argv of [['--help'], ['-h'], ['mode', '--help']]) {
-    assert.deepStrictEqual(lane(argv, setup()), { code: 0, stdout: USAGE, stderr: '' }, argv.join(' '));
+  const bare = lane([], setup());
+  assert.strictEqual(bare.code, 0);
+  assert.ok(bare.stdout.endsWith('off. Nothing is recorded and nothing waits. To record: ct-lane mode recording\n'), bare.stdout);
+  const q = setup();
+  lane([], q);
+  assert.strictEqual(lstatType(q.home).type, 'missing');
+  for (const [argv, usage] of [[['--help'], USAGE], [['-h'], USAGE], [['mode', '--help'], MODE_USAGE]]) {
+    assert.deepStrictEqual(lane(argv, setup()), { code: 0, stdout: usage, stderr: '' }, argv.join(' '));
   }
 });
 
@@ -404,9 +412,9 @@ test('a second switch attempted inside the first\'s lock is refused', () => {
   // The seam is `now`: lane.js reads deps.now() inside withLaneLock, as writeMode's argument.
   const p = setup();
   let inner = null;
-  let calls = 0;
   const now = () => {
-    if (calls++ === 0) {
+    // Probe until a call lands inside the lock: a probe outside it takes and frees the lock and throws nothing.
+    if (inner === null) {
       try { withLaneLock(p.home, () => {}, { waitMs: 0 }); } catch (err) { inner = err; }
     }
     return T20;
@@ -418,10 +426,11 @@ test('a second switch attempted inside the first\'s lock is refused', () => {
   assert.strictEqual(dayLines(p.home, '2026-12-20').length, 1);
 });
 
-test('realDeps carries listSessions and readLimit', () => {
+test('realDeps carries listSessions, readLimit and processCommand', () => {
   const { realDeps } = require(LANE);
   assert.strictEqual(typeof realDeps.listSessions, 'function');
   assert.strictEqual(typeof realDeps.readLimit, 'function');
+  assert.strictEqual(typeof realDeps.processCommand, 'function');
 });
 
 test('spawn smoke: node plugin/bin/lane.js mode exits 0 with the as-shipped line', () => {

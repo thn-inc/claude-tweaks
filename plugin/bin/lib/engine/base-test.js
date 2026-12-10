@@ -22,12 +22,13 @@ const baselineCommand = (card) => {
 };
 
 // The first `max` failure lines of a test run's output, each trimmed and collapsed to one short line.
-function failingLines(output, max = 3) {
+// `scrub` runs before the cut: a cut through a long path leaves a partial root the scrubber cannot keep.
+function failingLines(output, max = 3, scrub = (text) => text) {
   const out = [];
   for (const raw of String(output).split('\n')) {
     const line = raw.trim();
     // the spec reporter's summary header `✖ failing tests:` is not a failing test
-    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(line, 160));
+    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(scrub(line), 160));
     if (out.length >= max) break;
   }
   return out;
@@ -89,7 +90,8 @@ async function compareWithBase(s, cp, { tree, command, version, testCtx, runTest
   putBack();
   if (r.setupFault) return { verdict: 'setup', lines: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true };
   if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], cached: false, detail: null, reason: r.reason, ran: true };
-  const lines = failingLines(r.output);
+  // scrubbed before the cut, so the terminal shows these lines' paths named; the paths beside them stay real
+  const lines = failingLines(r.output, 3, s.scrub);
   files.writeAtomic(outFile(s.itemDir), r.output);
   record(s.dir, key, { outcome: r.outcome, lines }, s.now());
   return { verdict: r.outcome === 'failed' ? 'red' : 'green', lines, cached: false, detail: null, reason: null, ran: true };

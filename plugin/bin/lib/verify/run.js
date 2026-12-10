@@ -261,16 +261,29 @@ function failed(result) {
   return result.exitCode !== 0; // spawnError results carry exitCode null -> failed
 }
 
+// Runs one check and reports its own span to onSpan (#6860): now() just before runOne, just after the
+// retry settles. A throwing onSpan is ignored.
+async function spanned(c, now, onSpan, run) {
+  const startMs = now();
+  const r = await run();
+  if (onSpan) {
+    try { onSpan({ name: c.name, startMs, endMs: now() }); } catch { /* the span is advisory */ }
+  }
+  return r;
+}
+
 // Runs c unless skip is true, in which case it records a fail-fast skip
 // without spawning. A failed result is offered to `retry` (verify.js's
 // flaky hook, #1925) BEFORE the fail-fast decision, so a suite retried to
 // a pass never leaves the checks behind it skipped. `anyFailed ||
 // failed(r)` short-circuits on a skip result (anyFailed is already true
 // whenever skip is true), so anyFailed stays accurate either way.
-async function runOrSkip(c, ctx, skip) {
+async function runOrSkip(c, ctx, skip, onSpan) {
   if (skip) return { name: c.name, command: c.command, skipped: 'fail-fast' };
-  const r = await runOne({ ...c, ...ctx });
-  return failed(r) ? ctx.retry(r, ctx) : r;
+  return spanned(c, ctx.now, onSpan, async () => {
+    const r = await runOne({ ...c, ...ctx });
+    return failed(r) ? ctx.retry(r, ctx) : r;
+  });
 }
 
 // cmds: [{name, command}] in argv order. Returns results in stage order:
@@ -285,9 +298,11 @@ async function runOrSkip(c, ctx, skip) {
 // needs every suite's evidence. Off (the default) is the fail-fast above.
 // `track` (#5119), when given, reaches every runOne here and rides in the
 // ctx handed to `retry`, so a retry's spawns join the same set.
+// `onSpan({ name, startMs, endMs })` (#6860), when given, is called once per check that ran (never for a
+// skipped one) with that check's own start and end.
 async function runChecks({
   cmds, logDir, spawnImpl = require('child_process').spawn, now = Date.now, retry = async (r) => r, cwd = null,
-  continueSuitesAfterFailure = false, track = null, measure = null,
+  continueSuitesAfterFailure = false, track = null, measure = null, onSpan = null,
 }) {
   const ctx = {
     logDir, spawnImpl, now, retry, cwd, track, measure,
@@ -297,18 +312,18 @@ async function runChecks({
   const testsCmd = cmds.find((c) => c.name === 'tests') || null;
   const unknown = cmds.filter((c) => !STAGE1.includes(c.name) && c.name !== 'tests');
 
-  const stage1Results = await Promise.all(stage1.map((c) => runOne({ ...c, ...ctx })));
+  const stage1Results = await Promise.all(stage1.map((c) => spanned(c, now, onSpan, () => runOne({ ...c, ...ctx }))));
   results.push(...stage1Results);
   let anyFailed = stage1Results.some(failed);
 
   if (testsCmd !== null) {
-    const r = await runOrSkip(testsCmd, ctx, anyFailed);
+    const r = await runOrSkip(testsCmd, ctx, anyFailed, onSpan);
     results.push(r);
     anyFailed = anyFailed || (!continueSuitesAfterFailure && failed(r));
   }
 
   for (const c of unknown) {
-    const r = await runOrSkip(c, ctx, anyFailed);
+    const r = await runOrSkip(c, ctx, anyFailed, onSpan);
     results.push(r);
     anyFailed = anyFailed || (!continueSuitesAfterFailure && failed(r));
   }

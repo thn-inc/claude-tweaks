@@ -734,6 +734,9 @@ async function withSandbox(fixture, testName, fn) {
       TMPDIR: sb.childTmp,
       TMP: sb.childTmp,
       TEMP: sb.childTmp,
+      // The lane (#6860): a private home and tmp, so a sandboxed run never reads the machine's own lane.
+      CT_LANE_HOME: path.join(tmp, 'lane-home'),
+      CT_LANE_TMP: path.join(tmp, 'lane-tmp'),
     };
     delete sb.env.CT_TEST_SUITE_SLOT_HELD;
     delete sb.env.CT_TEST_SUITE_SLOTS;
@@ -745,6 +748,19 @@ async function withSandbox(fixture, testName, fn) {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
+
+test('withSandbox isolates the lane: both variables sit under the sandbox and neither path exists after a run', async () => {
+  let seen = null;
+  await withSandbox(...PROBE, (sb) => {
+    seen = { home: sb.env.CT_LANE_HOME, tmp: sb.env.CT_LANE_TMP, root: path.dirname(sb.slotDir) };
+    assert.ok(seen.home.startsWith(seen.root + path.sep), seen.home);
+    assert.ok(seen.tmp.startsWith(seen.root + path.sep), seen.tmp);
+    const result = runRunner(sb, { timeout: 120000 });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+  });
+  assert.strictEqual(fs.existsSync(seen.home), false);
+  assert.strictEqual(fs.existsSync(seen.tmp), false);
+});
 
 const RUNNER = path.join(ROOT, 'tools', 'run-tests.js');
 // Places a copy of the runner at `<root>/tools/run-tests.js` beside the slot-lock module it requires

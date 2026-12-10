@@ -4,6 +4,7 @@
 // (updateTable) that nominate and the later writers go through. Nothing on the
 // reader path starts a process.
 const fs = require('fs');
+const path = require('path');
 const { tableFile, weightsDir, TABLE_RUNS_KEPT } = require('./paths');
 const { withLaneLock } = require('./lock');
 const { writeFileAtomic } = require('../atomic-write');
@@ -37,6 +38,29 @@ function parseTable(text) {
   if (t.v === 1 && isPlain(t.rows)) return { kind: 'table', table: t };
   if (Object.hasOwn(t, 'v') && t.v !== 1) return { kind: 'refusal' };
   return { kind: 'unparseable' };
+}
+
+// The tables in the weights folder that name their repository: [{ repositoryKey, repository }], each file judged by
+// parseTable, so a file readTable would treat as empty is never listed. An absent folder is no tables; any other
+// error reading the folder is thrown, so an unreadable folder is never mistaken for an empty one.
+function listTables(home) {
+  let names;
+  try {
+    names = fs.readdirSync(weightsDir(home));
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return [];
+    throw err;
+  }
+  const found = [];
+  for (const name of names.filter((n) => n.endsWith('.json'))) {
+    let text;
+    try { text = fs.readFileSync(path.join(weightsDir(home), name), 'utf8'); } catch { continue; }
+    const parsed = parseTable(text);
+    if (parsed.kind !== 'table') continue;
+    const { repositoryKey, repository } = parsed.table;
+    if (typeof repositoryKey === 'string' && typeof repository === 'string') found.push({ repositoryKey, repository });
+  }
+  return found;
 }
 
 function isUnknown(row, now) {
@@ -101,7 +125,7 @@ function latestActivity(row) {
 // unparseable-file replace never reach disk alone. Throws on a lock timeout or
 // a read error other than ENOENT. Command names keep argument words as typed, so a call can carry
 // a secret into the table: the directory is created 0700 and the file written 0600.
-function updateTable(home, key, { now = Date.now(), waitMs } = {}, change) {
+function updateTable(home, key, { now = Date.now(), waitMs, env } = {}, change) {
   checkNow(now);
   return withLaneLock(home, () => {
     const file = tableFile(home, key);
@@ -126,11 +150,11 @@ function updateTable(home, key, { now = Date.now(), waitMs } = {}, change) {
     fs.mkdirSync(weightsDir(home), { recursive: true, mode: TABLE_DIR_MODE });
     writeFileAtomic(file, JSON.stringify(table), { mode: TABLE_FILE_MODE });
     return result;
-  }, { waitMs });
+  }, { waitMs, env });
 }
 
-function nominate(home, key, repository, names, { now = Date.now(), waitMs } = {}) {
-  return updateTable(home, key, { now, waitMs }, (table) => {
+function nominate(home, key, repository, names, { now = Date.now(), waitMs, env } = {}) {
+  return updateTable(home, key, { now, waitMs, env }, (table) => {
     const added = {};
     for (const name of names) {
       const held = Object.hasOwn(table.rows, name) ? table.rows[name] : undefined;
@@ -213,4 +237,4 @@ function writeDeclared(home, key, repository, name, { source, workers, wallMs, c
   });
 }
 
-module.exports = { writeDeclared, HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, readTable, lookupCall, nominate, recordMeasurement };
+module.exports = { writeDeclared, HEAVY_COST_MS, JUDGE_AFTER, RECENT, NOT_HEAVY_DAYS, MEASURING_DAYS, IDLE_CORES, isCount, readTable, listTables, lookupCall, nominate, recordMeasurement };

@@ -10,6 +10,7 @@ const path = require('path');
 const {
   acquireSlot, releaseSlot, isPidAlive, ensureOwnDir, slotLane, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
 } = require('../suite-slot');
+const { coreCount } = require('../core-count');
 
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
@@ -58,71 +59,38 @@ function workerCap(cores, slots) {
   return Math.max(1, Math.floor(cores / (2 * slots)));
 }
 
-// Takes one of `slots` machine-wide suite slots in `lane` ('full', 'subset' or 'quick') and holds it
-// until release(). The same `slots` count applies in every lane (verify.js ignores the CT_TEST_*
-// count knobs). The hold writes its queued/acquired/released lines to the wait log in
-// `<slot base>/waits`, with `files` (the run's file count, or null when unknown) and tool
-// `tool` (default `verify.js`, also the wait-line label prefix); a log failure is reported once through
-// `log` and never fails the hold. `maxWaitMs` (null = unbounded) gives up the wait: it returns
-// `{ timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} }` (`queuedAtMs`: the time the
-// `queued` line was stamped with), holding nothing and leaving `env` alone; the caller starts
-// unslotted and logs it with appendUnslotted.
-// Returns null, touching nothing (no lock, no log line), when there is nothing to queue for (`lane` null) or a
-// parent already holds a slot for this process tree (CT_TEST_SUITE_SLOT_HELD=1), so a nested
-// verify.js or run-tests.js never waits on its own parent. While held, every child inherits
-// CT_TEST_SUITE_SLOT_HELD=1 and a CT_TEST_WORKERS cap (a value the caller set wins); release
-// restores both. The slot is freed on every exit path: an 'exit' hook, and SIGINT/SIGTERM/SIGHUP
-// handlers that first run `beforeRelease(signal)` (verify.js stops its running checks there),
-// then — only when no other listener for that signal remains — release and exit 128+n.
-// Otherwise adjudicate()'s own handler, registered later, removes its scratch worktree and exits,
-// and the 'exit' hook releases the slot after that removal (#5150). The acquire wait is
-// synchronous: no check runs while a run waits. A lock dir it cannot use throws
-// SlotUnavailableError. `cores` defaults to the core count, read only once a slot is held, from
-// `osImpl.availableParallelism()`, or `osImpl.cpus().length` on a Node without it (before 18.14).
-function holdSlot({
-  lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
-  cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,
-  sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-  log = (l) => process.stderr.write(`${l}\n`), proc = process, maxWaitMs = null, tool = 'verify.js',
-}) {
-  if (env.CT_TEST_SUITE_SLOT_HELD === '1' || lane === null) return null;
-  const base = defaultSlotBase(env, tmpdir);
-  const startedMs = now();
-  const waitLog = {
-    dir: path.join(base, 'waits'), lane, files, pattern: false, tool, warn: log,
-  };
-  let lockPath;
-  let queuedAtMs = startedMs;
+function laneAnswers(laneHolds) {
   try {
-    ensureOwnDir(base, SLOT_DIR_VAR);
-    lockPath = acquireSlot({
-      dir: slotLane(base, lane).dir, slots, pid, cwd, isAlive, now, sleep, log,
-      label: `${tool} [${lane} lane]`, hint: slotHint(source), waitLog, maxWaitMs, onQueued: (ms) => { queuedAtMs = ms; },
-    });
-  } catch (err) {
-    throw new SlotUnavailableError(String((err && err.message) || err));
+    return laneHolds() === true;
+  } catch {
+    return false;
   }
-  const waitedMs = now() - startedMs;
-  // A bounded wait expired: no slot is held, so the env stays untouched and no handler is registered.
-  if (lockPath === null) return { timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} };
-  const cpuCount = cores ?? (typeof osImpl.availableParallelism === 'function' ? osImpl.availableParallelism() : osImpl.cpus().length);
+}
+
+// The lane-held hold: the same env the slot hold sets (HELD, and a one-slot worker cap unless the caller set one).
+function laneHeldHold(env, cpuCount) {
   const prior = { CT_TEST_SUITE_SLOT_HELD: env.CT_TEST_SUITE_SLOT_HELD, CT_TEST_WORKERS: env.CT_TEST_WORKERS };
   env.CT_TEST_SUITE_SLOT_HELD = '1';
-  if (env.CT_TEST_WORKERS === undefined) env.CT_TEST_WORKERS = String(workerCap(cpuCount, slots));
+  if (env.CT_TEST_WORKERS === undefined) env.CT_TEST_WORKERS = String(workerCap(cpuCount, 1));
   let released = false;
-  const handlers = [];
   const release = () => {
     if (released) return;
     released = true;
-    releaseSlot(lockPath, pid, { waitLog, now });
     for (const [key, value] of Object.entries(prior)) {
       if (value === undefined) delete env[key];
       else env[key] = value;
     }
-    proc.removeListener('exit', release);
-    for (const [sig, handler] of handlers) proc.removeListener(sig, handler);
   };
-  proc.on('exit', release);
+  return {
+    laneHeld: true, lane: null, waitedMs: 0, release,
+  };
+}
+
+// One listener per signal in SIGNALS: run beforeRelease(sig), then, when no later listener is left, release and exit
+// with 128 + the signal's number. Returns the function that removes the listeners. holdSlot installs it for a held
+// slot; verify.js installs it itself for a lane-held hold (#6860), which registers nothing here.
+function installSignalTeardown({ proc = process, beforeRelease = () => {}, release, log = (l) => process.stderr.write(`${l}\n`) }) {
+  const handlers = [];
   for (const sig of SIGNALS) {
     const handler = () => {
       const last = proc.listenerCount(sig) === 1;
@@ -144,6 +112,83 @@ function holdSlot({
     handlers.push([sig, handler]);
     proc.on(sig, handler);
   }
+  return () => {
+    for (const [sig, handler] of handlers) proc.removeListener(sig, handler);
+  };
+}
+
+// Takes one of `slots` machine-wide suite slots in `lane` ('full', 'subset' or 'quick') and holds it
+// until release(). The same `slots` count applies in every lane (verify.js ignores the CT_TEST_*
+// count knobs). The hold writes its queued/acquired/released lines to the wait log in
+// `<slot base>/waits`, with `files` (the run's file count, or null when unknown) and tool
+// `tool` (default `verify.js`, also the wait-line label prefix); a log failure is reported once through
+// `log` and never fails the hold. `maxWaitMs` (null = unbounded) gives up the wait: it returns
+// `{ timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} }` (`queuedAtMs`: the time the
+// `queued` line was stamped with), holding nothing and leaving `env` alone; the caller starts
+// unslotted and logs it with appendUnslotted.
+// Returns null, touching nothing (no lock, no log line), when there is nothing to queue for (`lane` null) or a
+// parent already holds a slot for this process tree (CT_TEST_SUITE_SLOT_HELD=1), so a nested
+// verify.js or run-tests.js never waits on its own parent. While held, every child inherits
+// CT_TEST_SUITE_SLOT_HELD=1 and a CT_TEST_WORKERS cap (a value the caller set wins); release
+// restores both. The slot is freed on every exit path: an 'exit' hook, and SIGINT/SIGTERM/SIGHUP
+// handlers that first run `beforeRelease(signal)` (verify.js stops its running checks there),
+// then — only when no other listener for that signal remains — release and exit 128+n.
+// Otherwise adjudicate()'s own handler, registered later, removes its scratch worktree and exits,
+// and the 'exit' hook releases the slot after that removal (#5150). The acquire wait is
+// synchronous: no check runs while a run waits. A lock dir it cannot use throws
+// SlotUnavailableError. When `limitSet` is false and the injected `laneHolds()` answers true (a throw
+// reads as false; this module never requires test-runs/lane.js, which would cycle through lane/weight.js,
+// #6860) the machine's lane holds the call: no slot is taken, no wait line is written, no handler is
+// registered, and the hold is `{ laneHeld: true, lane: null, waitedMs: 0, release }` — callers read it
+// as no slot. `cores` defaults to the core count, read only once a slot is held, from
+// `osImpl.availableParallelism()`, or `osImpl.cpus().length` on a Node without it (before 18.14).
+function holdSlot({
+  lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
+  cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,
+  sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+  log = (l) => process.stderr.write(`${l}\n`), proc = process, maxWaitMs = null, tool = 'verify.js',
+  laneHolds = () => false, limitSet = true,
+}) {
+  if (env.CT_TEST_SUITE_SLOT_HELD === '1' || lane === null) return null;
+  if (!limitSet && laneAnswers(laneHolds)) return laneHeldHold(env, cores ?? coreCount(osImpl));
+  const base = defaultSlotBase(env, tmpdir);
+  const startedMs = now();
+  const waitLog = {
+    dir: path.join(base, 'waits'), lane, files, pattern: false, tool, warn: log,
+  };
+  let lockPath;
+  let queuedAtMs = startedMs;
+  try {
+    ensureOwnDir(base, SLOT_DIR_VAR);
+    lockPath = acquireSlot({
+      dir: slotLane(base, lane).dir, slots, pid, cwd, isAlive, now, sleep, log,
+      label: `${tool} [${lane} lane]`, hint: slotHint(source), waitLog, maxWaitMs, onQueued: (ms) => { queuedAtMs = ms; },
+    });
+  } catch (err) {
+    throw new SlotUnavailableError(String((err && err.message) || err));
+  }
+  const waitedMs = now() - startedMs;
+  // A bounded wait expired: no slot is held, so the env stays untouched and no handler is registered.
+  if (lockPath === null) return { timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} };
+  const cpuCount = cores ?? coreCount(osImpl);
+  const prior = { CT_TEST_SUITE_SLOT_HELD: env.CT_TEST_SUITE_SLOT_HELD, CT_TEST_WORKERS: env.CT_TEST_WORKERS };
+  env.CT_TEST_SUITE_SLOT_HELD = '1';
+  if (env.CT_TEST_WORKERS === undefined) env.CT_TEST_WORKERS = String(workerCap(cpuCount, slots));
+  let released = false;
+  let removeTeardown = () => {};
+  const release = () => {
+    if (released) return;
+    released = true;
+    releaseSlot(lockPath, pid, { waitLog, now });
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+    proc.removeListener('exit', release);
+    removeTeardown();
+  };
+  proc.on('exit', release);
+  removeTeardown = installSignalTeardown({ proc, beforeRelease, release, log });
   // `base` is the lock dir the slot was taken under: with `index` it keys the scratch worktree path
   // a --baseline adjudication reuses (#5150).
   return {
@@ -152,5 +197,5 @@ function holdSlot({
 }
 
 module.exports = {
-  resolveSuiteSlots, chooseLane, workerCap, holdSlot, SlotUnavailableError,
+  resolveSuiteSlots, chooseLane, workerCap, holdSlot, installSignalTeardown, SlotUnavailableError,
 };

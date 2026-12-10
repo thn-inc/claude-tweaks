@@ -48,6 +48,16 @@ test('AC1: a red base counts no trip', async (t) => {
   assert.ok(!w.lines.some((l) => l.includes('the working copy was')), w.lines.join(' | '));
 });
 
+test('a red base\'s failing line over 160 characters only before the scrub keeps its file name in the event', async (t) => {
+  const w = world(t);
+  const long = 'p'.repeat(120);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - reads ' + path.join(w.dir, long, 'x.js') + '\n'));
+  const r = await go(w);
+  assert.ok(r.text.includes('not ok 1 - reads ' + path.join('<engine folder>', long, 'x.js')), r.text);
+});
+
 test('the red-base wait with this repo\'s real baseline command keeps the setup-not-item clause and all three failing lines in the event', async (t) => {
   const w = world(t);
   const realCommand = 'npm test -- --full --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt';

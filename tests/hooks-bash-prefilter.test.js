@@ -15,6 +15,7 @@ const {
   WRITE_SHAPES, GUARDED_PROGRAM_WORDS, gitTargets, fileWriteTargets, mkdirTargets, powershellOpaqueCommand, processKillByName,
 } = require('../plugin/bin/lib/hooks/git-command');
 const { teardownTargets } = require('../plugin/bin/lib/hooks/pre-tool-use');
+const { modeChangeRefusal } = require('../plugin/bin/lib/hooks/lane');
 const { typedReads } = require('../plugin/bin/lib/hooks/gh-read-gate');
 
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
@@ -66,6 +67,8 @@ const DIFFERENTIAL_CORPUS = [
   'gh issue view 5', 'gh issue list', 'gh pr view 5', 'gh pr checks 5', 'gh pr diff 5', 'gh pr list', 'gh run list',
   'gh run view 1', 'gh run watch 1', 'gh repo view', 'gh label list', 'gh release view v1', 'gh release list',
   'gh api repos/o/r/pulls', "gh api graphql -f query='{ viewer { login } }'",
+  // #6858: the lane's mode-change refusal, one sole-trigger witness per word of the `lane` family.
+  'ct-lane mode holding', 'node /x/plugin/bin/lane.js mode off',
   'GH pr view 5', '"g"h pr view 5', 'g\\h issue list', 'gh \\\nrun list', 'env -C sub gh label list', 'G=gh; $G pr view 5',
 ];
 const teardown = (command) => teardownTargets({ input: { tool_name: 'Bash', tool_input: { command } }, cwd: CWD });
@@ -74,6 +77,8 @@ const powershell = (command) => (powershellOpaqueCommand(command, CWD) ? [{ acti
 const PARSERS_BY_EVENT = {
   'pre-tool-use': [(c) => gitTargets(c, CWD), (c) => fileWriteTargets(c, CWD), (c) => mkdirTargets(c, CWD), teardown, powershell,
     (c) => processKillByName(c, CWD).map((w) => ({ action: w })),
+    // #6858: the lane's mode-change refusal.
+    (c) => (modeChangeRefusal(c, CWD) ? [{ action: 'lane-mode' }] : []),
     // #6727: the typed-read list; GH_REPO names the repository, so no origin is read.
     (c) => typedReads(c, { cwd: CWD, env: { GH_REPO: 'acme/widgets' } })],
   'post-tool-use': [(c) => gitTargets(c, CWD), teardown],
@@ -90,7 +95,9 @@ for (const event of Object.keys(PARSERS_BY_EVENT)) {
   test(`${event}: every command a guard parser targets takes the full-handler path (#3092)`, () => {
     for (const command of DIFFERENTIAL_CORPUS) {
       if (!targeted(event, command)) continue;
-      assert.strictEqual(shouldRunFull(event, bash(command)), true,
+      // #6858: an injected env and a cwd in no checkout, so the #6630 test-route gate cannot make the line full
+      // (no env: every call is may-start): the line takes the full path only through its own word.
+      assert.strictEqual(shouldRunFull(event, { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV }), true,
         `${event} prefilter skips ${JSON.stringify(command)} although a guard parser targets it`);
     }
   });
@@ -147,7 +154,7 @@ for (const command of [
   'GH.exe api repos/o/r', 'cd x && gh run view 1',
 ]) {
   test(`pre-tool-use runs the full handler for: ${command}`, () => {
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true);
+    assert.strictEqual(fullAtCorpusCwd(command), true);
   });
 }
 
@@ -217,7 +224,7 @@ for (const command of ['echo hi', 'cmd 2>&1', 'cmd >&2', 'echo x > /dev/null', '
 
 test('AC3.1 #4015: the differential corpus lists the glued shape, and it takes the full-handler path', () => {
   assert.ok(DIFFERENTIAL_CORPUS.includes('echo foo>tracked.js'));
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo foo>tracked.js')), true);
+  assert.strictEqual(fullAtCorpusCwd('echo foo>tracked.js'), true);
 });
 
 // #4210 F1/F3: the prefilter shares redirectWriteTargets, so a `>` in a nested
@@ -241,18 +248,18 @@ test('#4210 F1 F3: hasFileRedirection skips a nested or quoted leading `>`, and 
 
 test('AC3.1 #4210: the differential corpus lists the quoted-word shape, and it takes the full-handler path', () => {
   assert.ok(DIFFERENTIAL_CORPUS.includes('echo "hi">tracked.js'));
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo "hi">tracked.js')), true);
+  assert.strictEqual(fullAtCorpusCwd('echo "hi">tracked.js'), true);
 });
 
 test('AC1.1 #4294: the differential corpus lists the escaped-blank shape, and it takes the full-handler path', () => {
   assert.ok(DIFFERENTIAL_CORPUS.includes('echo $M\\ >tracked.js'));
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo $M\\ >tracked.js')), true);
+  assert.strictEqual(fullAtCorpusCwd('echo $M\\ >tracked.js'), true);
   assert.strictEqual(hasFileRedirection('echo $M\\ >tracked.js'), true);
   assert.strictEqual(hasFileRedirection('echo $M>tracked.js'), false);
 });
 
 test('shouldRunFull ORs hasFileRedirection into pre-tool-use only, never post-tool-use', () => {
-  assert.strictEqual(shouldRunFull('pre-tool-use', bash('echo x > f.js')), true);
+  assert.strictEqual(fullAtCorpusCwd('echo x > f.js'), true);
   assert.strictEqual(shouldRunFull('post-tool-use', bash('echo x > f.js')), false,
     'post-tool-use never consumes fileWriteTargets, so widening it here would cost every redirecting post-tool-use call for nothing');
 });
@@ -399,6 +406,11 @@ fs.mkdirSync(path.join(SANDBOX, '.git'), { recursive: true });
 fs.mkdirSync(CACHE_TMP, { recursive: true });
 const CACHE_ENV = { TMPDIR: CACHE_TMP, TEMP: CACHE_TMP };
 const CACHE_SID = 'prefilter-cache';
+// The differential corpus's cwd (used by its tests above): a folder in no git checkout, so under CACHE_ENV a call there
+// skips unless a covered word (or another prefilter rule) sends it to the full handler.
+const CORPUS_CWD = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prefilter-corpus-')));
+after(() => fs.rmSync(CORPUS_CWD, { recursive: true, force: true }));
+const fullAtCorpusCwd = (command) => shouldRunFull('pre-tool-use', { ...bash(command), cwd: CORPUS_CWD }, { env: CACHE_ENV });
 
 // Writes (or extends) the session file with a cache entry for `dir`'s checkout: its declaration's own
 // mtime and size, and `words` as the declared first words. `declare` writes a declaration first.
@@ -610,7 +622,7 @@ test('#4281: a NUL in the command is dropped, so a parser target behind one take
   // bash 3.2 and 5, fed through stdin: `echo x > b<NUL>junk` writes bjunk, and `gi<NUL>t commit -m x` runs git commit.
   for (const command of ['echo x > /main/b\0junk', 'gi\0t commit -m x']) {
     assert.ok(targeted('pre-tool-use', command), JSON.stringify(command));
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, JSON.stringify(command));
+    assert.strictEqual(fullAtCorpusCwd(command), true, JSON.stringify(command));
   }
   assert.strictEqual(shouldRunFull('post-tool-use', bash('gi\0t commit -m x')), true);
 });
@@ -626,7 +638,7 @@ test('#4281: a backslash-newline inside a program word is joined, so the word re
   for (const command of ['g\\\nit commit -m x', 't\\\nee f1', '"g\\\nit" commit -m x', 'echo a\\\\\ntee f1', 'x\\\\\nG=gi; ${G}t push',
     'echo a\\\\\nG=gi; $\\\n{G}t push', 'echo a\\\\\nX=it; g$\\\nX push', 'echo a\\\\\nG\\\n=gi; ${G}t push']) {
     assert.ok(targeted('pre-tool-use', command), JSON.stringify(command));
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, JSON.stringify(command));
+    assert.strictEqual(fullAtCorpusCwd(command), true, JSON.stringify(command));
   }
   assert.strictEqual(shouldRunFull('post-tool-use', bash('g\\\nit commit -m x')), true);
 });
@@ -634,7 +646,7 @@ test('#4281: a backslash-newline inside a program word is joined, so the word re
 test('#4281: a redirect on a cd line takes the full-handler path', () => {
   // bash 3.2 and 5: `\cd sub > f1` and `cd sub > f1` write f1 in the starting cwd.
   for (const command of ['\\cd sub > f1', 'cd sub > f1']) {
-    assert.strictEqual(shouldRunFull('pre-tool-use', bash(command)), true, command);
+    assert.strictEqual(fullAtCorpusCwd(command), true, command);
   }
 });
 
@@ -1055,4 +1067,15 @@ test('#6630: shouldRunFull has no process.env fallback: a call with no env goes 
   assert.strictEqual(shouldRunFull('pre-tool-use', payload, { env: CACHE_ENV }), false, 'control: a cwd in no checkout is a hit with no declared words');
   assert.strictEqual(shouldRunFull('pre-tool-use', payload), true);
   assert.strictEqual(shouldRunFull('pre-tool-use', payload, {}), true);
+});
+
+// #6858: the differential corpus above calls shouldRunFull with no env, so mayStartTest makes every line full and
+// cannot see a missing word. With an injected env and a cwd in no checkout, `ct-lane mode holding` goes full only
+// through the `lane` family of GUARDED_PROGRAM_WORDS.
+test('#6858: with an injected env, ct-lane mode holding takes the full-handler path through the lane family alone', () => {
+  const nogit = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-prefilter-lane-')));
+  after(() => fs.rmSync(nogit, { recursive: true, force: true }));
+  const run = (command) => shouldRunFull('pre-tool-use', { ...bash(command), cwd: nogit }, { env: CACHE_ENV });
+  assert.strictEqual(run('ls -la'), false, 'control: a cwd in no checkout skips an unrelated command');
+  assert.strictEqual(run('ct-lane mode holding'), true);
 });
