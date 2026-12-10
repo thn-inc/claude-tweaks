@@ -11,6 +11,10 @@ const { missingFactsOf, assertEveryMatchGoesRed, lineStartingWith, sectionOf } =
 const ROOT = path.join(__dirname, '..');
 const TEST_SKILL = path.join(ROOT, 'plugin', 'skills', 'test');
 const SUITE_SLOTS = path.join(TEST_SKILL, 'suite-slots.md');
+const TEST_RUNS = path.join(TEST_SKILL, 'test-runs.md');
+const VERIFICATION = path.join(TEST_SKILL, 'verification.md');
+const GETTING_STARTED = path.join(ROOT, 'docs', 'getting-started.md');
+const POLICY_SCHEMA = path.join(ROOT, 'plugin', 'skills', '_shared', 'policy-schema.md');
 
 const checkFacts = (text, facts, label) => {
   const missing = missingFactsOf(facts);
@@ -31,6 +35,7 @@ const OPENING_FACTS = [
   [/in a cloud or Routine sandbox/, "AC10: a cloud sandbox"],
   [/one typed in a person's terminal/, "AC10: a run typed in a person's terminal"],
   [/`concurrency\.suiteSlots` in `\.claude-tweaks\/verify-scope\.json` or `verify-suite-slots` in `\.claude-tweaks\/policy\.yml`/, "AC10: the two limit inputs"],
+  [/That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included\./, "the rule covers every hold, retries and baseline adjudication included"],
 ];
 const COUNT_FACTS = [
   [/The count bounds only runs that take a slot: on a machine whose lane holds, the lane bounds the runs it holds for in a repository that set no limit\./, "AC9: the count bounds only runs that take a slot"],
@@ -46,6 +51,10 @@ const HELD_FACTS = [
 const SIZING_FACTS = [
   [/For runs that take a slot, a 30-minute suite/, "AC9: the queue example applies to runs that take a slot"],
   [/sets `concurrency\.suiteSlots`, so its suites keep their own limit when the machine's lane holds/, "AC9: a shared database or port sets concurrency.suiteSlots"],
+];
+const LANE_FACTS = [
+  [/In mode `holding`, the slot depends on whether the project set a limit/, "the section is scoped to mode holding"],
+  [/\*\*No limit set:\*\* when the lane holds the call `verify\.js` runs under \(it looks for up to 1 second; a miss takes the slot as above\)/, "the look-and-miss clause belongs to the no-limit case"],
 ];
 
 test('AC8.1 AC8.2: the lead-in conditions the slot and still says what the file covers and when to read it', () => {
@@ -72,11 +81,10 @@ test('AC9.4: Sizing scopes the queue example and says a shared resource sets con
   checkFacts(sectionOf(readText(SUITE_SLOTS), '## Sizing'), SIZING_FACTS, 'suite-slots.md "## Sizing"');
 });
 
+test('Under the machine lane scopes itself to mode holding and gives the look to the no-limit case', () => {
+  checkFacts(sectionOf(readText(SUITE_SLOTS), '## Under the machine lane'), LANE_FACTS, 'suite-slots.md "## Under the machine lane"');
+});
 
-const TEST_RUNS = path.join(TEST_SKILL, 'test-runs.md');
-const VERIFICATION = path.join(TEST_SKILL, 'verification.md');
-const GETTING_STARTED = path.join(ROOT, 'docs', 'getting-started.md');
-const POLICY_SCHEMA = path.join(ROOT, 'plugin', 'skills', '_shared', 'policy-schema.md');
 
 const STEP_3_FACTS = [
   [/unless the lane holds for the call in a repository that set no limit/, "AC3: step 3 takes a slot unless the lane holds and no limit is set"],

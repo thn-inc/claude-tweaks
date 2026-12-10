@@ -4,8 +4,8 @@ The machine-wide suite slot a `verify.js` run takes before its checks, when it t
 
 Several sessions on one machine each running a full suite at once is the cost this bounds. A `verify.js` run that takes a slot takes it from a machine-wide lock before it runs a local check, holds it through the checks and their flaky retries, then releases it. Whether a run takes one depends on the machine's heavy-run lane (`ct-lane mode`) and on whether the repository set a limit, `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json` or `verify-suite-slots` in `.claude-tweaks/policy.yml` (`## How many slots` says what counts):
 
-- **No slot:** a run takes no slot only when the machine's lane is in mode `holding` and holds for the call the run runs under, and the repository set no limit. The lane bounds those runs instead (`## Under the machine lane`).
-- **A limit set:** a repository that set a limit takes its slot first, in every mode, and the lane after it where the lane holds.
+- **No slot:** a run takes no slot only when the machine's lane is in mode `holding` and holds for the call the run runs under, and the repository set no limit. That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included. The lane bounds those runs instead (`## Under the machine lane`).
+- **A limit set:** a repository that set a limit takes its slot first, in every mode, and the lane after it when the lane is in mode `holding`.
 - **Every other run** takes the slot as this file describes: the lane is `off` or `recording`; the lane is unavailable (`CI` set, `CLAUDE_CODE_REMOTE` set in a cloud or Routine sandbox, a platform the lane does not run on such as Windows, a mode or lane file that cannot be read); or no lane-held call is above the run (one typed in a person's terminal, where the hook does not run; one left running in the background after its call ended; the first runs of a declared command the lane does not yet hold as heavy).
 
 `report.json` tells them apart: a run that took no slot has no `slot` field.
@@ -71,9 +71,9 @@ On SIGINT, SIGTERM or SIGHUP while holding a slot, `verify.js` sends that signal
 
 ## Under the machine lane
 
-When the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the slot depends on whether the project set a limit (`## How many slots`):
+In mode `holding`, the slot depends on whether the project set a limit (`## How many slots`):
 
-- **No limit set:** the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. The first such run in a repository prints a one-time notice saying its suites may now run side by side and how to set a limit; a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
+- **No limit set:** when the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. The first such run in a repository prints a one-time notice saying its suites may now run side by side and how to set a limit; a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
 - **A limit set:** the run takes its slot as above, then its checks' hold takes the lane, so the suite also counts against the machine's heavy-run room.
 
 `docs/journeys/run-suites-side-by-side-under-the-machine-lane-6860.md` walks both cases.
