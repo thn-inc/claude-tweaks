@@ -54,7 +54,7 @@ files:
 - **Action:** Fix the line the message names: `<file>:<line>: reads process.env (Scan A)`, `reads process.cwd (Scan A)`, or `<file>:<line>: runGit( call does not name env (Scan B)` (also for `repoInfo(`, `writeRunState(`, `resolveIntegrationBranch(` and `preferRemoteTrackingRef(`).
 - **Should feel:** Like a lint error with a line number.
 - **Should understand:**
-  - Scan A covers every hook event module plus `dispatch-prompt-gate.js`, `skill-invocation.js`, `inflight-pr-gate.js`, `named-run.js` and `gh-read-gate.js`, default parameters included. Scan B needs `env` inside the call's own parentheses, so an `env` moved into a variable built elsewhere does not count.
+  - Scan A covers every hook event module plus `dispatch-prompt-gate.js`, `skill-invocation.js`, `inflight-pr-gate.js`, `named-run.js`, `gh-read-gate.js`, the three test-route modules (`test-route.js`, `test-route-session.js`, `test-route-gate.js`) and `lane.js`, default parameters included. Scan B needs `env` inside the call's own parentheses, so an `env` moved into a variable built elsewhere does not count.
   - `repoInfo`'s environment is its third parameter: `repoInfo(p, opts, { env })`.
   - Each module has a floor per call name. `<file>: matched N runGit( calls, floor M` means the scan found fewer calls than the floor. Either the matcher stopped matching (repair the matcher) or a real call was removed (lower the floor to the new count). Raise a floor when a call is added, so the next silent drop is caught.
   - `hooks.js dispatches event modules the scans do not read: add them to EVENT_MODULES and FLOORS here:` followed by module paths means `hooks.js`'s own `EVENT_MODULES` map dispatches an event module the scan list lacks. Add each path to the test's `EVENT_MODULES` array and give it a `FLOORS` entry.
@@ -75,6 +75,7 @@ files:
 ## Origin
 - Created during build of #5377, which moved `tests/hooks-dispatcher.test.js`, `tests/teardown-gate.test.js`, `tests/user-prompt-submit.test.js`, `tests/skill-invocation.test.js`, `tests/hooks-run-attribution.test.js` and `tests/run-integrity.test.js` onto `runHookCli` and made every hook event module read its environment from the context.
 - Step 3 updated during wrap-up of #5377: review commit 20c8e4067 tied the scan list to `hooks.js`'s `EVENT_MODULES`, which added the missing-module message.
+- Step 3 updated during wrap-up of #6858: its list of extra modules Scan A reads now names the test-route modules (#6630) and `lane.js` (#6858), which the test's `EVENT_MODULES` already holds.
 - Updated during wrap-up of #6727: `tests/hooks-gh-read-gate.test.js` joined the converted files with one real process (Step 4), and `gh-read-gate.js` joined Scan A (Step 3).
 - Updated during wrap-up of #6630: the persona's event list gains `permission-denied`, the hook event #6630 added.
 - Related: `call-a-plugin-bin-cli-in-process-from-a-test-5374.md` (the `runCli` helper this builds on), `act-on-a-red-cli-entry-conformance-scan-5374.md` (where `hooks.js` is a named exemption).

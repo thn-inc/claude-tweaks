@@ -11,7 +11,7 @@ const { totalsPids, callFigure, commandCpu, idleCores, laneFigures } = require('
 const {
   OUTSIDE_LOAD_EVERY_MS, MINUTE_START_SLACK_MS, MARKER_KEEP_MS, createOutsideLoad,
 } = require('../../../plugin/bin/lib/lane/outside-load');
-const { FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, watch } = require('../../../plugin/bin/lib/lane/watcher');
+const { FIRST_POLL_MS, FIRST_POLL_FOR_MS, POLL_MS, GIVE_BACK_MS, SEARCH_BOUND_MS, watch } = require('../../../plugin/bin/lib/lane/watcher');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
@@ -1246,6 +1246,99 @@ test('AC3.4: the search stops when the session is gone', async () => {
   assert.deepStrictEqual(w.lines(), []);
 });
 
+// F4 (#6852): the search ends with the call, or at its bound.
+test('F4: a marker removed before the shell is found ends the search with no line and no entry', async () => {
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  fs.writeFileSync(marker, '');
+  const w = watchWorld({
+    spec: specOf({ callMarker: marker }),
+    listing: (e) => { if (e === 2000) fs.unlinkSync(marker); return procs(e, { from: Infinity }); },
+  });
+  await w.run();
+  assert.ok(w.listedAt[w.listedAt.length - 1] <= 2000 + POLL_MS, 'the last listing is at 2000 or the next poll');
+  assert.ok(w.listedAt[w.listedAt.length - 1] >= 2000);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.measurements, []);
+});
+
+test('F4: a live marker does not end the search before SEARCH_BOUND_MS, and the bound ends it', async () => {
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  fs.writeFileSync(marker, '');
+  const w = watchWorld({ spec: specOf({ callMarker: marker }), listing: (e) => procs(e, { from: Infinity }) });
+  await w.run();
+  const last = w.listedAt[w.listedAt.length - 1];
+  assert.ok(last >= SEARCH_BOUND_MS && last <= SEARCH_BOUND_MS + POLL_MS, 'last listing ' + last);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+  assert.strictEqual(fs.existsSync(marker), false, 'the marker is removed when the watcher ends');
+});
+
+test('F4: a shell found in the same poll the marker is gone is still measured', async () => {
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  fs.writeFileSync(marker, '');
+  const w = watchWorld({
+    spec: specOf({ callMarker: marker }),
+    listing: (e) => { if (e === 1000) fs.rmSync(marker, { force: true }); return procs(e, { from: 1000, to: 3000 }); },
+  });
+  await w.run();
+  const lines = w.lines();
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].ended, 'done');
+  assert.strictEqual(w.measurements.length, 1);
+});
+
+test('F4: a marker removed after a listing that predates the shell: a fresh listing still claims it', async () => {
+  // A background call's PostToolUse removes the marker at launch while its shell lives on.
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  fs.writeFileSync(marker, '');
+  const w = watchWorld({
+    spec: specOf({ callMarker: marker }),
+    listing: (e) => { if (e === 2000) fs.unlinkSync(marker); return procs(e, { from: 2001, to: 5000 }); },
+  });
+  await w.run();
+  const lines = w.lines();
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].ended, 'done');
+  assert.strictEqual(w.measurements.length, 1);
+});
+
+test('F4: the watcher removes its marker after a normal measured run', async () => {
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  fs.writeFileSync(marker, '');
+  const w = watchWorld({ spec: specOf({ callMarker: marker }), listing: (e) => procs(e, { to: 2000 }) });
+  await w.run();
+  assert.strictEqual(w.lines().length, 1);
+  assert.strictEqual(fs.existsSync(marker), false);
+});
+
+test('F4: a null callMarker leaves the session-gone stop in place', async () => {
+  const w = watchWorld({ spec: specOf({ callMarker: null }), listing: (e) => procs(e, { from: Infinity, sessionTo: 40000 }) });
+  await w.run();
+  assert.strictEqual(w.listedAt[w.listedAt.length - 1], 40000);
+  assert.deepStrictEqual(w.lines(), []);
+});
+
+test('F4: a null callMarker still ends the search at SEARCH_BOUND_MS', async () => {
+  const w = watchWorld({ spec: specOf({ callMarker: null }), listing: (e) => procs(e, { from: Infinity }) });
+  await w.run();
+  const last = w.listedAt[w.listedAt.length - 1];
+  assert.ok(last >= SEARCH_BOUND_MS && last <= SEARCH_BOUND_MS + POLL_MS, 'last listing ' + last);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+});
+
+test('F4: a marker already gone before the first poll ends the search at once', async () => {
+  const marker = path.join(scratchDir('ct-lw-mk-'), 'toolu_1');
+  const w = watchWorld({ spec: specOf({ callMarker: marker }), listing: (e) => procs(e, { from: Infinity }) });
+  await w.run();
+  assert.deepStrictEqual(w.listedAt, [0]);
+  assert.deepStrictEqual(w.lines(), []);
+  assert.deepStrictEqual(w.entries(), []);
+  assert.deepStrictEqual(w.measurements, []);
+  assert.strictEqual(fs.existsSync(marker), false);
+});
+
 test('the session ending before a shell is found gives the entry back', async () => {
   const w = watchWorld({ spec: specOf({ mode: 'holding', entryId: 'E4' }), listing: (e) => procs(e, { from: Infinity, sessionTo: 1000 }) });
   fs.mkdirSync(w.dir, { recursive: true });
@@ -1400,21 +1493,84 @@ test('a name held twice gives two perCommand entries and two measurements', asyn
   assert.deepStrictEqual(w.measurements.map((m) => [m[2], m[3].cpuMs]), [['pnpm build', 1000], ['pnpm build', 3000]]);
 });
 
-test('an entry lost at updateEntry means no closing line', async () => {
+test('F5: an entry gone at the shellPid update is written again with the same id and the run is measured', async () => {
+  const rewrites = [];
   const w = watchWorld({
     listing: (e, world) => {
       if (e === 0) for (const r of world.entries()) fs.unlinkSync(r.path);
       return procs(e, { to: 3000 });
     },
   });
+  const realWrite = w.deps.writeEntry;
+  const writtenIds = [];
+  w.deps.writeEntry = (dir, entry) => {
+    writtenIds.push(entry.id);
+    if (writtenIds.length === 2) rewrites.push(entry);
+    return realWrite(dir, entry);
+  };
   await w.run();
-  assert.deepStrictEqual(w.listedAt, [0], 'the watcher stops at once: no further listing');
-  assert.deepStrictEqual(w.sleeps, [], 'and no sampling sleep');
-  assert.deepStrictEqual(w.entries(), [], 'the lost entry is not written again');
-  assert.deepStrictEqual(w.lines(), []);
-  assert.deepStrictEqual(w.measurements, []);
-  assert.deepStrictEqual(fs.readdirSync(w.claims), []);
+  assert.strictEqual(writtenIds.length, 2, 'the fresh entry and one rewrite');
+  assert.strictEqual(rewrites[0].id, writtenIds[0], 'the same id');
+  assert.strictEqual(rewrites[0].pid, WATCHER);
+  assert.strictEqual(rewrites[0].shellPid, SH);
+  assert.deepStrictEqual(w.entries(), [], 'the watcher removed its own entry at the end');
+  assert.strictEqual(w.lines().length, 1);
+  assert.strictEqual(w.lines()[0].ended, 'done');
+  assert.strictEqual(w.measurements.length, 1);
 });
+
+// The reaper's take-and-put-back (#6915) around the shellPid update, in both orders of the put-back.
+for (const order of ['after', 'before']) {
+  test('F5 race: a reap that takes and puts back the entry ' + order + ' the rewrite keeps one entry, the watcher\'s, with its shell', async () => {
+    let seenMid = null;
+    let taken = null;
+    let restored = null;
+    let updateFired = 0;
+    let writeFired = 0;
+    const w = watchWorld({
+      spec: specOf({ mode: 'holding', entryId: 'E5' }),
+      listing: (e, world) => { if (e === 1000) seenMid = world.entries(); return procs(e, { to: 3000 }); },
+    });
+    fs.mkdirSync(w.dir, { recursive: true });
+    const file = path.join(w.dir, 'E5.json');
+    entriesMod.writeEntry(w.dir, { v: 1, id: 'E5', kind: 'call', state: 'running', pid: 555, shellPid: null, weight: 1, mode: 'holding' });
+    const realUpdate = w.deps.updateEntry;
+    const realWrite = w.deps.writeEntry;
+    w.deps.updateEntry = (f, patch) => {
+      if (!('shellPid' in patch)) return realUpdate(f, patch);
+      updateFired += 1;
+      taken = entriesMod.takeForRemoval(file);
+      try {
+        return realUpdate(f, patch);
+      } finally {
+        if (order === 'before') {
+          restored = entriesMod.restoreEntry(file, taken);
+          assert.strictEqual(restored, true);
+        }
+      }
+    };
+    w.deps.writeEntry = (dir, entry) => {
+      if (taken === null) return realWrite(dir, entry);
+      writeFired += 1;
+      const r = realWrite(dir, entry);
+      if (order === 'after') {
+        restored = entriesMod.restoreEntry(file, taken);
+        assert.strictEqual(restored, false, 'the rewrite already held the path');
+      }
+      return r;
+    };
+    await w.run();
+    assert.strictEqual(updateFired, 1);
+    assert.strictEqual(writeFired, 1);
+    assert.strictEqual(seenMid.length, 1);
+    assert.strictEqual(seenMid[0].entry.id, 'E5');
+    assert.strictEqual(seenMid[0].entry.pid, WATCHER);
+    assert.strictEqual(seenMid[0].entry.shellPid, SH);
+    assert.deepStrictEqual(w.entries(), []);
+    assert.strictEqual(w.lines().length, 1);
+    assert.strictEqual(w.lines()[0].ended, 'done');
+  });
+}
 
 test('a recordMeasurement throw skips only that command', async () => {
   const text = 'make all && pnpm vitest run';

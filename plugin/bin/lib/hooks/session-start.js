@@ -218,6 +218,11 @@ async function run(ctx) {
     }
   } catch { /* best-effort */ }
   try {
+    // #6858: one line when the machine lane is switched on but cannot be read or written.
+    const laneLine = require('./lane').sessionStartLine(ctx);
+    if (laneLine) parts.push(laneLine);
+  } catch { /* best-effort */ }
+  try {
     // #2736: detection lives in session-residue.js, shared with `hooks.js
     // check-session-residue` (wrap-up's Review Console resurfacing check) so
     // the two can never drift on what counts as residue or what resolution
