@@ -6,6 +6,7 @@ files:
   - plugin/hooks/hooks.json
   - plugin/bin/lib/lane/queue.js
   - plugin/bin/lib/lane/watcher.js
+  - plugin/bin/lib/lane/entries.js
 ---
 
 # Let Heavy Runs Wait for Room
