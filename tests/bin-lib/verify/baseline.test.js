@@ -235,25 +235,25 @@ const timeoutsByKind = async ({ withFileTimeoutOf }) => {
     };
     const { p, dir } = logFile(NAMED({ fails: [['x'], ['slow']] }));
     const { git, runOne: baseRunOne } = fakes({ outcomes: { [`baseline:${R}`]: 1, [`isolated:${R}`]: 1, [`isolated-retry:${R}`]: 1, [`base-full:${R}`]: 1 }, logs });
-    const runOne = async (args) => { seen[kindOf(args.name)] = args.timeout; return baseRunOne(args); };
+    const runOne = async (args) => { (seen[kindOf(args.name)] ||= new Set()).add(args.timeout); return baseRunOne(args); };
     await adjudicate({
       checks: [{ name: 'tests', exitCode: 1, logPath: p, command: `node --test ${R}` }], baselineCmds: tmpl, base: 'x', baseSha: 'b'.repeat(40),
       cwd: '/repo', logDir: dir, runOne, git, computeFixed: true, timeoutOf: () => 2400000,
       ...(withFileTimeoutOf ? { fileTimeoutOf: () => 600000 } : {}),
     });
   }
-  return seen;
+  return Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, [...v]]));
 };
 
 test('AC4.1: per-file base, isolated and retry runs use fileTimeoutOf, the base full run keeps timeoutOf', async () => {
   assert.deepStrictEqual(await timeoutsByKind({ withFileTimeoutOf: true }), {
-    baseline: 600000, isolated: 600000, 'isolated-retry': 600000, 'base-full': 2400000,
+    baseline: [600000], isolated: [600000], 'isolated-retry': [600000], 'base-full': [2400000],
   });
 });
 
 test('fileTimeoutOf omitted: per-file runs take timeoutOf, the #3063 behavior', async () => {
   assert.deepStrictEqual(await timeoutsByKind({ withFileTimeoutOf: false }), {
-    baseline: 2400000, isolated: 2400000, 'isolated-retry': 2400000, 'base-full': 2400000,
+    baseline: [2400000], isolated: [2400000], 'isolated-retry': [2400000], 'base-full': [2400000],
   });
 });
 

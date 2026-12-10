@@ -353,7 +353,7 @@ test('AC4.1: --baseline-timeout tests=600000 parses to baselineTimeouts [{name:"
 });
 
 test('--baseline-timeout without --baseline is a usage error', () => {
-  assert.throws(() => parseArgs(['--cmd', 'tests=x', '--baseline-timeout', 'tests=1000']), (e) => e instanceof UsageError && /--baseline\b/.test(e.message));
+  assert.throws(() => parseArgs(['--cmd', 'tests=x', '--baseline-timeout', 'tests=1000']), (e) => e instanceof UsageError && e.message === '--baseline-timeout requires --baseline');
   assert.throws(() => parseArgs(['--stamp-status', '--baseline-timeout', 'tests=1000']), UsageError);
 });
 
@@ -373,7 +373,11 @@ test('duplicate --baseline-timeout for one check is a usage error', () => {
 
 test('a non-integer or non-positive --baseline-timeout ms is a usage error', () => {
   for (const bad of ['tests=10m', 'tests=0', 'tests=1.5', 'tests', '=5']) {
-    assert.throws(() => parseArgs(['--cmd', 'tests=x', '--baseline', 'origin/main', '--baseline-cmd', 'tests=t {file}', '--baseline-timeout', bad]), UsageError, bad);
+    assert.throws(
+      () => parseArgs(['--cmd', 'tests=x', '--baseline', 'origin/main', '--baseline-cmd', 'tests=t {file}', '--baseline-timeout', bad]),
+      (e) => e instanceof UsageError && /^--baseline-timeout (value must be <check-name>=<ms>|tests must be a positive integer millisecond value), got: /.test(e.message),
+      bad,
+    );
   }
 });
 

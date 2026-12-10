@@ -32,6 +32,7 @@ const USAGE =
   + '\nnote: under --scope, --baseline-cmd is optional and may name a declared suite — each '
   + 'declared suite falls back to the declaration\'s retry.{suite} template (#3511).'
   + '\nnote: --cwd must stay inside the checkout verify.js runs from (a subdirectory, e.g. a monorepo package); a --cwd in another repository or worktree is a usage error (exit 2), since the pass stamp and report always belong to the invoking checkout (#3799).'
+  + '\nnote: --baseline-timeout <name>=<ms> (repeatable, valid only with --baseline) bounds each per-file base, isolated and retry run of that check; absent, those runs take the check\'s --cmd-timeout.'
   + '\nnote: --local runs every selected suite on this machine and never consults a declared ci source; under a declaration with localRuns "on-request" a CI-declared suite runs here only with it, a --scope run CI cannot answer exits 3 (no verdict yet, never a test failure), under any declaration a --scope run whose HEAD GitHub does not know (head-not-pushed) exits 3 too (#5800), and a run naming a CI-declared suite with neither --scope nor --local exits 2 (#5369).';
 
 // #5369: exit code for "no verdict yet" — a --scope run whose CI-declared suite
@@ -57,28 +58,16 @@ function parseCmdEnv(value) {
   return { name, key, value: pair.slice(pairEq + 1) };
 }
 
-// --cmd-timeout (#3063): <check-name>=<ms>, repeatable (one per check). Split
-// on the first `=` only, so a future non-numeric suffix can't hide a typo.
-function parseCmdTimeout(value) {
+// --cmd-timeout (#3063) and --baseline-timeout (#5685): <check-name>=<ms>,
+// repeatable (one per check). Split on the first `=` only, so a future
+// non-numeric suffix can't hide a typo.
+function parseNamedMs(flag, value) {
   const eq = value.indexOf('=');
-  if (eq <= 0) throw new UsageError(`--cmd-timeout value must be <check-name>=<ms>, got: ${value}`);
+  if (eq <= 0) throw new UsageError(`${flag} value must be <check-name>=<ms>, got: ${value}`);
   const name = value.slice(0, eq);
   const msText = value.slice(eq + 1);
   if (!/^[1-9][0-9]*$/.test(msText)) {
-    throw new UsageError(`--cmd-timeout ${name} must be a positive integer millisecond value, got: ${msText}`);
-  }
-  return { name, ms: Number(msText) };
-}
-
-// --baseline-timeout (#5685): same shape and messages as --cmd-timeout; bounds
-// only the per-file base, isolated and retry runs of a --baseline adjudication.
-function parseBaselineTimeout(value) {
-  const eq = value.indexOf('=');
-  if (eq <= 0) throw new UsageError(`--baseline-timeout value must be <check-name>=<ms>, got: ${value}`);
-  const name = value.slice(0, eq);
-  const msText = value.slice(eq + 1);
-  if (!/^[1-9][0-9]*$/.test(msText)) {
-    throw new UsageError(`--baseline-timeout ${name} must be a positive integer millisecond value, got: ${msText}`);
+    throw new UsageError(`${flag} ${name} must be a positive integer millisecond value, got: ${msText}`);
   }
   return { name, ms: Number(msText) };
 }
@@ -156,8 +145,8 @@ function tokenize(argv) {
         continue;
       }
       if (flag === '--cmd-env') { cmdEnvs.push(parseCmdEnv(value)); continue; }
-      if (flag === '--cmd-timeout') { cmdTimeouts.push(parseCmdTimeout(value)); continue; }
-      if (flag === '--baseline-timeout') { baselineTimeouts.push(parseBaselineTimeout(value)); continue; }
+      if (flag === '--cmd-timeout') { cmdTimeouts.push(parseNamedMs('--cmd-timeout', value)); continue; }
+      if (flag === '--baseline-timeout') { baselineTimeouts.push(parseNamedMs('--baseline-timeout', value)); continue; }
       if (flag === '--default-suite-slots') {
         // #5119: the project-wide slot count when verify-scope.json declares none.
         if (!/^[1-9]\d*$/.test(value)) throw new UsageError(`--default-suite-slots must be a positive integer, got: ${value}`);
