@@ -23,7 +23,7 @@ files:
 - **Should understand:** The run takes about as long as a post-merge run (twelve parallel shards; at six shards the slowest shard took 16.2 min and the run 17 min (run 48650841223), at eight 12.4 min and 13 min (run 48657593190); twelve shards plus four-at-a-time reruns target under 12 minutes, to be measured on `main` after merge), and it never opens or comments on an issue for a non-`main` ref.
 - **Red flags:** The dispatch is rejected because the branch was never pushed, or the run starts against `main` instead of `{branch}`.
 
-### 2. Read which commit the run compared against — the `windows` job's "Resolve the comparison base" step
+### 2. Read which commit the run compared against — the `base` job's "Resolve the comparison base" step
 - **Action:** Open the step log and read the `Comparison base: {sha} ({source})` line.
 - **Should feel:** Unambiguous. The source in parentheses says which base was chosen and why.
 - **Should understand:** A dispatch on a feature branch reads `merge-base with origin/main`, so the base is the tip of `main` that the branch forked from, before any of the branch's own commits. The only time a dispatch reads `HEAD^1 fallback` is when it runs on `main` itself (the merge-base would be HEAD) or when `origin/main` cannot be resolved.

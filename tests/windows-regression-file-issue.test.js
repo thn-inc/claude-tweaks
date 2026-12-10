@@ -1002,6 +1002,7 @@ test('AC1.1: each windows shard verifies its slice against the push base — npm
   assert.match(verify, /--cmd tests="npm test -- --full --shard \$SHARD\/\$SHARDS"\s+--local\s/);
   assert.match(verify, /^\s*SHARD:\s*\$\{\{\s*matrix\.shard\s*\}\}\s*$/m);
   assert.match(verify, /^\s*SHARDS:\s*\$\{\{\s*strategy\.job-total\s*\}\}\s*$/m);
+  assert.match(verify, /--baseline "\$BASE"/);
   assert.match(windows, /needs:\s*base\s*\n/);
   assert.match(windows, /BASE:\s*\$\{\{\s*needs\.base\.outputs\.base\s*\}\}/);
 });
@@ -1362,7 +1363,7 @@ test('#6222: files named in the workflow\'s own re-comments count as tracked by 
   assert.deepEqual(closedNums(gone.deps), ['4']);
 });
 
-// --shards-dir (#5685): the six windows shard jobs' reports, read as one verdict.
+// --shards-dir (#5685): every windows shard job's report, read as one verdict.
 const SHARDS_DIR = path.join('tmp', 'verify');
 const shardPath = (k, ...rest) => path.join(SHARDS_DIR, `verify-report-${k}`, ...rest);
 // reports[k-1] is shard k's report (null: none; a string: its raw text); logs[k] its tests.log.
