@@ -254,7 +254,7 @@ test('holding: a call with no valid session pid never waits', () => {
   assert.strictEqual(f.waits.length, 0);
   assert.strictEqual(f.sleeps, 0);
   assert.strictEqual(f.specs.length, 0);
-  assert.deepStrictEqual(f.entryFiles().length, 1);
+  assert.strictEqual(f.entryFiles().length, 1);
 });
 
 test('holding: no call marker exists while the hook waits', () => {
