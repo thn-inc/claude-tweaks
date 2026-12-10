@@ -5,6 +5,7 @@ files:
   - tests/engine-loopback-list.test.js
   - tests/sandbox-refused-suites.txt
   - tests/engine-refused-list.test.js
+  - tests/helpers/lane-fixture.js
   - tools/run-tests.js
   - plugin/bin/lib/engine/sandbox.js
   - docs/engine-setup-measurements.md
