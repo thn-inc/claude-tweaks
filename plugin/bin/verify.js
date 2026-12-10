@@ -754,6 +754,12 @@ async function main() {
         scopeUsageExit(`--scope: --baseline-cmd "${stray.name}" names no --cmd or declared suite (--cmd: ${cmdNames || 'none'}; suites: ${decl.suites.join(', ') || 'none'})`);
         return;
       }
+      const strayTimeout = (parsed.baselineTimeouts || []).find((t) => !known.has(t.name));
+      if (strayTimeout) {
+        const cmdNames = parsed.cmds.map((c) => c.name).join(', ');
+        scopeUsageExit(`--scope: --baseline-timeout "${strayTimeout.name}" names no --cmd or declared suite (--cmd: ${cmdNames || 'none'}; suites: ${decl.suites.join(', ') || 'none'})`);
+        return;
+      }
       for (const name of decl.suites) {
         if (!baselineCmdMap.has(name) && decl.retry[name]) baselineCmdMap.set(name, decl.retry[name]);
       }

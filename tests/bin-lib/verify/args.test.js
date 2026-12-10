@@ -450,6 +450,13 @@ test('--scope: --baseline-cmd naming a suite with no --cmd parses — verify.js 
   const got = parseArgs(['--scope', 'd.json', '--integration-branch', 'main', '--baseline', 'x', '--baseline-cmd', 'unit=node --test {file}']);
   assert.deepStrictEqual(got.baselineCmds.map((b) => b.name), ['unit']);
 });
+test('--scope: --baseline-timeout naming a suite with no --cmd parses — verify.js checks it against the declaration (#5685)', () => {
+  const got = parseArgs(['--scope', 'd.json', '--integration-branch', 'main', '--baseline', 'x', '--baseline-timeout', 'unit=1000']);
+  assert.deepStrictEqual(got.baselineTimeouts, [{ name: 'unit', ms: 1000 }]);
+});
+test('--scope: --baseline-timeout still rejects a duplicate name (#5685)', () => {
+  assert.throws(() => parseArgs(['--scope', 'd.json', '--integration-branch', 'main', '--baseline', 'x', '--baseline-timeout', 'unit=1', '--baseline-timeout', 'unit=2']), /duplicate --baseline-timeout for unit/);
+});
 test('--scope: a --baseline-cmd template without {file} and a duplicate name are still usage errors (#3511)', () => {
   const s = ['--scope', 'd.json', '--integration-branch', 'main', '--baseline', 'x'];
   assert.throws(() => parseArgs([...s, '--baseline-cmd', 'unit=npm test']), /must contain \{file\}/);

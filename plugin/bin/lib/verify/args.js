@@ -347,7 +347,8 @@ function validateCheckRun(raw) {
   for (const t of raw.baselineTimeouts) {
     if (seenBaselineTimeouts.has(t.name)) throw new UsageError(`duplicate --baseline-timeout for ${t.name}`);
     seenBaselineTimeouts.add(t.name);
-    if (!raw.cmds.some((c) => c.name === t.name)) {
+    // #3511: as for --baseline-cmd below, under --scope the name may be a declared suite — verify.js's scope block checks it.
+    if (!raw.scope && !raw.cmds.some((c) => c.name === t.name)) {
       throw new UsageError(`--baseline-timeout "${t.name}" names no declared --cmd (declared: ${raw.cmds.map((c) => c.name).join(', ') || 'none'})`);
     }
   }
