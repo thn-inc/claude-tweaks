@@ -34,12 +34,12 @@ const OPENING_FACTS = [
   [/the lane is unavailable \(`CI` set/, "AC10: CI set makes the lane unavailable"],
   [/in a cloud or Routine sandbox/, "AC10: a cloud sandbox"],
   [/one typed in a person's terminal/, "AC10: a run typed in a person's terminal"],
-  [/`concurrency\.suiteSlots` in `\.claude-tweaks\/verify-scope\.json` or `verify-suite-slots` in `\.claude-tweaks\/policy\.yml`/, "AC10: the two limit inputs"],
-  [/That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included\./, "the rule covers every hold, retries and baseline adjudication included"],
-];
+  [/`concurrency\.suiteSlots` in `\.claude-tweaks\/verify-scope\.json` or `verify-suite-slots` in `\.claude-tweaks\/policy\.yml` or the user-wide factory policy/, "AC10: the limit inputs, the factory policy included"],
+  [/That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included\./, "the rule covers every hold, retries and baseline adjudication included"],];
 const COUNT_FACTS = [
   [/The count bounds only runs that take a slot: on a machine whose lane holds, the lane bounds the runs it holds for in a repository that set no limit\./, "AC9: the count bounds only runs that take a slot"],
   [/`verify-suite-slots: 1` written in `\.claude-tweaks\/policy\.yml` is a limit/, "AC9: verify-suite-slots: 1 is a limit"],
+  [/a value the user-wide factory policy supplies \(`CLAUDE_TWEAKS_FACTORY_POLICY` or `~\/\.claude-tweaks\/factory-policy\.yml`, which limits every repository on the machine\)/, "a factory-policy value is a limit"],
   [/the `--default-suite-slots` value the skills pass is not one \(an unset key is passed as `1` and still counts as no limit\)/, "AC9: the flag value is not a limit"],
 ];
 const LOCK_FACTS = [
@@ -55,6 +55,7 @@ const SIZING_FACTS = [
 const LANE_FACTS = [
   [/In mode `holding`, the slot depends on whether the project set a limit/, "the section is scoped to mode holding"],
   [/\*\*No limit set:\*\* when the lane holds the call `verify\.js` runs under \(it looks for up to 1 second; a miss takes the slot as above\)/, "the look-and-miss clause belongs to the no-limit case"],
+  [/Whether or not the lane held its call, the first run in mode `holding` in such a repository prints a one-time notice/, "the notices fire on any holding run with no limit, held or not"],
 ];
 
 test('AC8.1 AC8.2: the lead-in conditions the slot and still says what the file covers and when to read it', () => {
@@ -89,6 +90,10 @@ const STEP_3_FACTS = [
   [/unless the lane holds for the call in a repository that set no limit/, "AC3: step 3 takes a slot unless the lane holds and no limit is set"],
   [/When it takes a slot, a quick run that waits 20 s starts without one \(`test-run: quick lane full, started without a slot after 20 s\.`/, "AC3: the 20 s rule applies when the run takes a slot, line quoted verbatim"],
 ];
+const GATE_LINE_FACTS = [
+  [/inside the slot it holds, or with none where the lane holds the call/, "the gate routes with no slot where the lane holds the call"],
+  [/`lane` \(the held slot's lane, `null` when the gate holds no slot\)/, "the verify line's lane is null without a slot"],
+];
 const SLOT_HELD_FACTS = [
   [/`1` while a slot is held, where the lane holds the run, or when the run is unslotted/, "AC10: CT_TEST_SUITE_SLOT_HELD is 1 where the lane holds the run"],
 ];
@@ -113,6 +118,16 @@ test('AC3.1 AC3.2 AC10.2: test-runs.md step 3 conditions the slot and keeps the 
 
 test("AC10.2: test-runs.md says CT_TEST_SUITE_SLOT_HELD is 1 where the lane holds the run", () => {
   checkFacts(lineStartingWith(readText(TEST_RUNS), "A repository's own runner may read"), SLOT_HELD_FACTS, 'test-runs.md CT_TEST_SUITE_SLOT_HELD sentence');
+});
+
+test('the gate sentence says a lane-held gate holds no slot and logs a null lane', () => {
+  checkFacts(lineStartingWith(readText(TEST_RUNS), 'The `run` line carries'), GATE_LINE_FACTS, 'test-runs.md gate sentence');
+});
+
+test('the unconditional slot sentences are gone from suite-slots.md', () => {
+  const text = readText(SUITE_SLOTS);
+  assert.doesNotMatch(text, /The machine-wide suite slot `verify\.js` queues for before it runs checks/, 'the old lead-in said every run queues (#6863)');
+  assert.doesNotMatch(text, /(^|\. )`verify\.js` takes a slot from a machine-wide lock/m, 'the old opening said every run takes a slot (#6863)');
 });
 
 test('AC10.3: verification.md points to suite-slots.md for when a run takes a slot', () => {

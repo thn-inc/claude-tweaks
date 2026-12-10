@@ -2,7 +2,7 @@ The machine-wide suite slot a `verify.js` run takes before its checks, when it t
 
 # Suite slots
 
-Several sessions on one machine each running a full suite at once is the cost this bounds. A `verify.js` run that takes a slot takes it from a machine-wide lock before it runs a local check, holds it through the checks and their flaky retries, then releases it. Whether a run takes one depends on the machine's heavy-run lane (`ct-lane mode`) and on whether the repository set a limit, `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json` or `verify-suite-slots` in `.claude-tweaks/policy.yml` (`## How many slots` says what counts):
+Several sessions on one machine each running a full suite at once is the cost this bounds. A `verify.js` run that takes a slot takes it from a machine-wide lock before it runs a local check, holds it through the checks and their flaky retries, then releases it. Whether a run takes one depends on the machine's heavy-run lane (`ct-lane mode`) and on whether the repository set a limit, `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json` or `verify-suite-slots` in `.claude-tweaks/policy.yml` or the user-wide factory policy (`## How many slots` says what counts):
 
 - **No slot:** a run takes no slot only when the machine's lane is in mode `holding` and holds for the call the run runs under, and the repository set no limit. That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included. The lane bounds those runs instead (`## Under the machine lane`).
 - **A limit set:** a repository that set a limit takes its slot first, in every mode, and the lane after it when the lane is in mode `holding`.
@@ -26,7 +26,7 @@ Several sessions on one machine each running a full suite at once is the cost th
 
 ## How many slots
 
-The count bounds only runs that take a slot: on a machine whose lane holds, the lane bounds the runs it holds for in a repository that set no limit. `verify-suite-slots: 1` written in `.claude-tweaks/policy.yml` is a limit, like any value there or a declared `concurrency.suiteSlots`; the `--default-suite-slots` value the skills pass is not one (an unset key is passed as `1` and still counts as no limit). The count, applied to all three lanes, is the first of:
+The count bounds only runs that take a slot: on a machine whose lane holds, the lane bounds the runs it holds for in a repository that set no limit. `verify-suite-slots: 1` written in `.claude-tweaks/policy.yml` is a limit, like any value there, a value the user-wide factory policy supplies (`CLAUDE_TWEAKS_FACTORY_POLICY` or `~/.claude-tweaks/factory-policy.yml`, which limits every repository on the machine), or a declared `concurrency.suiteSlots`; the `--default-suite-slots` value the skills pass is not one (an unset key is passed as `1` and still counts as no limit). The count, applied to all three lanes, is the first of:
 
 1. `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json`
 2. the `verify-suite-slots` policy key (`_shared/policy-schema.md`), passed by the caller as `--default-suite-slots {n}`
@@ -73,7 +73,7 @@ On SIGINT, SIGTERM or SIGHUP while holding a slot, `verify.js` sends that signal
 
 In mode `holding`, the slot depends on whether the project set a limit (`## How many slots`):
 
-- **No limit set:** when the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. The first such run in a repository prints a one-time notice saying its suites may now run side by side and how to set a limit; a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
+- **No limit set:** when the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. Whether or not the lane held its call, the first run in mode `holding` in such a repository prints a one-time notice saying its suites may now run side by side and how to set a limit, and a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
 - **A limit set:** the run takes its slot as above, then its checks' hold takes the lane, so the suite also counts against the machine's heavy-run room.
 
 `docs/journeys/run-suites-side-by-side-under-the-machine-lane-6860.md` walks both cases.
