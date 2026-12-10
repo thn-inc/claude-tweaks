@@ -1295,6 +1295,16 @@ test('the failing lines the deputy was shown reach the call\'s record and its ev
   assert.ok(!JSON.stringify(w.events()).includes(w.dir), 'no event holds the engine folder');
 });
 
+test('a failing line over 160 characters only before the scrub reaches the record and events uncut', async (t) => {
+  useDeputy(t);
+  const long = 'p'.repeat(120);
+  const { w } = await thirdTripWorld(t, ['ANSWER: pass\nREASON: not sure'], (dir) => 'not ok 1 - reads ' + path.join(dir, long, 'x.js') + '\n');
+  const line = 'not ok 1 - reads ' + path.join('<engine folder>', long, 'x.js');
+  const held = kinds(w, 'held')[0];
+  assert.deepStrictEqual(held.deputy.failing, [line], JSON.stringify(held.deputy));
+  assert.deepStrictEqual(w.cp().deputyCall.failing, [line]);
+});
+
 test('a throw after the deputy\'s launch ends the call in this process: a later pass of the same engine makes no second call', async (t) => {
   useDeputy(t);
   const { w, launch } = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });

@@ -33,7 +33,7 @@ files:
 - **Should feel:** like the engine saying "this is your machine, not the item", with the evidence on the line.
 - **Should understand:**
   - The engine ran the base command on the item's base commit in the same working copy, then put the copy back on the item's branch, commit and tree.
-  - The printed line reads `#{n} waiting (setup): the base {sha7} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted · the base's output: {item folder}/base-test.out · its verdict is kept in {engine folder}/base-tests.json; remove that entry to test the base again · failing: {up to three not ok / ✖ lines}`. The paths come before the failing lines, so the 300-character cut on the printed line shortens failing lines, never the paths.
+  - The printed line reads `#{n} waiting (setup): the base {sha7} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted · the base's output: {item folder}/base-test.out · its verdict is kept in {engine folder}/base-tests.json; remove that entry to test the base again · failing: {up to three not ok / ✖ lines}`. Inside a failing line the engine folder is written `<engine folder>` and the home `~`, because those lines are scrubbed before they are cut to 160 characters. The paths come before the failing lines, so the 300-character cut on the printed line shortens failing lines, never the paths.
   - The waiting event (what `engine status` and the hub show) carries the same text with the engine folder written `<engine folder>`, and keeps every failing line whole.
   - The full base output is in the item's folder as `base-test.out`.
 - **Red flags:**
