@@ -33,6 +33,10 @@ function laneFixture({ mode = 'holding' } = {}) {
     child.stderr.on('data', (c) => { stderr += c; });
     const timer = setTimeout(() => { child.kill(killSignal); }, timeout);
     return new Promise((resolve) => {
+      child.on('error', (error) => {
+        clearTimeout(timer);
+        resolve({ code: null, signal: null, stdout, stderr, pid: child.pid, error });
+      });
       child.on('close', (code, signal) => {
         clearTimeout(timer);
         resolve({ code, signal, stdout, stderr, pid: child.pid });

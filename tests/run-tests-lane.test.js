@@ -23,7 +23,7 @@ function fixtureRoot() {
   return root;
 }
 
-// Runs the runner (or a copy at `runner`) over a fixture root; the lane holds this test process's call unless `mode` is off.
+// Runs the runner (or a copy at `runner`) over a fixture root; the lane holds the child's own pid (via runHeld) unless `mode` is off.
 async function run({ root = fixtureRoot(), mode = 'holding', extra = {}, runner = RUNNER } = {}) {
   const slotDir = scratchDir('run-tests-lane-slots-', { realpath: true });
   // The inner runner's own run root (ct-test-runs) goes in a private TMPDIR, never the outer runner's.
