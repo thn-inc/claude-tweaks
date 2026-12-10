@@ -35,6 +35,7 @@ Scope keywords: 300-minute, 2400000, -n verify-report
 ### Task 1: `verify.js --baseline-timeout` — a per-file bound for baseline reruns
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/verify/args.js` (USAGE line 9, `VALUE_FLAGS` line 42, a `parseBaselineTimeout` beside `parseCmdTimeout` lines 60-71, tokenizer near line 145, attach/validate beside `attachCmdEnvAndTimeout` lines 179-217)
@@ -114,7 +115,7 @@ Scope keywords: 300-minute, 2400000, -n verify-report
 
 ### Task 4: Docs that state the job's shape or limits
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Modify: `docs/journeys/learn-of-a-windows-regression-after-merge.md` (line 28: duration, "150 minutes", "per-file baseline run at 20 (`--cmd-timeout`)"; line 29: "300-minute limit"; describe six shards, one verdict, a missing shard named in the issue)
@@ -132,7 +133,7 @@ Scope keywords: 300-minute, 2400000, -n verify-report
 
 **Files:** none committed.
 
-Waived AC6.1: three consecutive post-merge runs on main can only be observed after merge; this task measures one branch dispatch's wall time as the pre-merge proxy, and the PR body names the post-merge check.
+Waived AC6.1: three consecutive post-merge runs on main can only be observed after merge (spec's Plan Review Clarifications: kept as written, checked after merge); this task measures one branch dispatch's wall time as the pre-merge proxy only, and the PR body names the post-merge check.
 
 - [ ] **Step 1:** After the branch is pushed: `gh workflow run windows-regression.yml --ref worktree-flow-record-5685`; find the run with `gh run list --workflow windows-regression.yml --branch worktree-flow-record-5685 --limit 1 --json databaseId,status,conclusion,createdAt,updatedAt`.
 - [ ] **Step 2:** Wait for it (one background poll loop). Expected: six `windows (n)` jobs ran in parallel, the `file` job concluded, the run's wall time is recorded.
