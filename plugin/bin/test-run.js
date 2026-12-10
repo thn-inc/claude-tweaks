@@ -23,7 +23,7 @@ const { appendUnslotted } = require('./lib/suite-slot');
 const { appendRunLine, readLines } = require('./lib/test-cost/log');
 const { resolvePluginVersion } = require('./lib/plugin-version');
 const { coreCount } = require('./lib/core-count');
-const { readPolicyEntry, repositorySetLimit, readDeclaredSlots, UNREADABLE } = require('./lib/test-runs/lane');
+const { readPolicyEntry, readLimitSet, readDeclaredSlots, UNREADABLE } = require('./lib/test-runs/lane');
 
 const USAGE = 'test-run: usage: ct-test-run -- <command...>';
 const QUICK_WAIT_MS = 20000;
@@ -45,7 +45,7 @@ function resolveSlots({ root, env }) {
   let flag = null;
   const entry = readPolicyEntry({ root, env });
   if (entry && Number.isInteger(entry.value) && entry.value >= 1) flag = entry.value;
-  return { ...resolveSuiteSlots({ declared, flag }), limitSet: unreadable || repositorySetLimit({ declaredSlots: declared, policyEntry: entry }) };
+  return { ...resolveSuiteSlots({ declared, flag }), limitSet: readLimitSet({ root, env, declaredSlots: read, policyEntry: entry }) };
 }
 
 const realDeps = {

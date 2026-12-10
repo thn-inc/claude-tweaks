@@ -216,6 +216,24 @@ test('AC9.2 AC9.4: with concurrency.suiteSlots: 1 the slot is in report.json and
   await assertOneSelfRunLine({ r: p, args: ['--cmd', 'tests=' + nodeCmd('0'), '--default-suite-slots', '1'], ...laneHeld() });
 });
 
+test('AC9.2: in a limit repository the lane run line carries the weight of the gate\'s existing row, not the worker cap', POSIX, async () => {
+  const r = tmpGitRepo();
+  policyLimit(r.repo);
+  const held = laneHeld();
+  const args = ['--cmd', 'tests=' + nodeCmd('0'), '--default-suite-slots', '1'];
+  const key = repositoryOf(r.repo).key;
+  const name = gateNameOf(r.repo, args);
+  writeDeclared(held.lane.home, key, repositoryOf(r.repo).repository, name,
+    { source: 'gate', workers: workerCap(coreCount(), 1) + 3, wallMs: 1000, cpuMs: 1000, exitCode: 0, takesLaneItself: false });
+  const rowWeight = readTable(held.lane.home, key).rows[name].weight;
+  assert.notStrictEqual(rowWeight, workerCap(coreCount(), 1));
+  const run = await runCli(args, { cwd: r.repo, env: held.env, ...BOUND });
+  assert.strictEqual(run.code, 0, run.stdout + run.stderr);
+  const runs = runLines(held.lane.home);
+  assert.strictEqual(runs.length, 1, JSON.stringify(runs));
+  assert.strictEqual(runs[0].weight, rowWeight);
+});
+
 test('AC9.4: a failing local retry or a --baseline run in a limit repository adds no second lane run line', POSIX, async () => {
   const f = flakyRepo({ extraDecl: { concurrency: { suiteSlots: 1 } } });
   const fh = laneHeld();

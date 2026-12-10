@@ -59,31 +59,6 @@ function workerCap(cores, slots) {
   return Math.max(1, Math.floor(cores / (2 * slots)));
 }
 
-// Takes one of `slots` machine-wide suite slots in `lane` ('full', 'subset' or 'quick') and holds it
-// until release(). The same `slots` count applies in every lane (verify.js ignores the CT_TEST_*
-// count knobs). The hold writes its queued/acquired/released lines to the wait log in
-// `<slot base>/waits`, with `files` (the run's file count, or null when unknown) and tool
-// `tool` (default `verify.js`, also the wait-line label prefix); a log failure is reported once through
-// `log` and never fails the hold. `maxWaitMs` (null = unbounded) gives up the wait: it returns
-// `{ timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} }` (`queuedAtMs`: the time the
-// `queued` line was stamped with), holding nothing and leaving `env` alone; the caller starts
-// unslotted and logs it with appendUnslotted.
-// Returns null, touching nothing (no lock, no log line), when there is nothing to queue for (`lane` null) or a
-// parent already holds a slot for this process tree (CT_TEST_SUITE_SLOT_HELD=1), so a nested
-// verify.js or run-tests.js never waits on its own parent. While held, every child inherits
-// CT_TEST_SUITE_SLOT_HELD=1 and a CT_TEST_WORKERS cap (a value the caller set wins); release
-// restores both. The slot is freed on every exit path: an 'exit' hook, and SIGINT/SIGTERM/SIGHUP
-// handlers that first run `beforeRelease(signal)` (verify.js stops its running checks there),
-// then — only when no other listener for that signal remains — release and exit 128+n.
-// Otherwise adjudicate()'s own handler, registered later, removes its scratch worktree and exits,
-// and the 'exit' hook releases the slot after that removal (#5150). The acquire wait is
-// synchronous: no check runs while a run waits. A lock dir it cannot use throws
-// SlotUnavailableError. When `limitSet` is false and the injected `laneHolds()` answers true (a throw
-// reads as false; this module never requires test-runs/lane.js, which would cycle through lane/weight.js,
-// #6860) the machine's lane holds the call: no slot is taken, no wait line is written, no handler is
-// registered, and the hold is `{ laneHeld: true, lane: null, waitedMs: 0, release }` — callers read it
-// as no slot. `cores` defaults to the core count, read only once a slot is held, from
-// `osImpl.availableParallelism()`, or `osImpl.cpus().length` on a Node without it (before 18.14).
 function laneAnswers(laneHolds) {
   try {
     return laneHolds() === true;
@@ -142,6 +117,31 @@ function installSignalTeardown({ proc = process, beforeRelease = () => {}, relea
   };
 }
 
+// Takes one of `slots` machine-wide suite slots in `lane` ('full', 'subset' or 'quick') and holds it
+// until release(). The same `slots` count applies in every lane (verify.js ignores the CT_TEST_*
+// count knobs). The hold writes its queued/acquired/released lines to the wait log in
+// `<slot base>/waits`, with `files` (the run's file count, or null when unknown) and tool
+// `tool` (default `verify.js`, also the wait-line label prefix); a log failure is reported once through
+// `log` and never fails the hold. `maxWaitMs` (null = unbounded) gives up the wait: it returns
+// `{ timedOut: true, lane, waitedMs, queuedAtMs, base, release() {} }` (`queuedAtMs`: the time the
+// `queued` line was stamped with), holding nothing and leaving `env` alone; the caller starts
+// unslotted and logs it with appendUnslotted.
+// Returns null, touching nothing (no lock, no log line), when there is nothing to queue for (`lane` null) or a
+// parent already holds a slot for this process tree (CT_TEST_SUITE_SLOT_HELD=1), so a nested
+// verify.js or run-tests.js never waits on its own parent. While held, every child inherits
+// CT_TEST_SUITE_SLOT_HELD=1 and a CT_TEST_WORKERS cap (a value the caller set wins); release
+// restores both. The slot is freed on every exit path: an 'exit' hook, and SIGINT/SIGTERM/SIGHUP
+// handlers that first run `beforeRelease(signal)` (verify.js stops its running checks there),
+// then — only when no other listener for that signal remains — release and exit 128+n.
+// Otherwise adjudicate()'s own handler, registered later, removes its scratch worktree and exits,
+// and the 'exit' hook releases the slot after that removal (#5150). The acquire wait is
+// synchronous: no check runs while a run waits. A lock dir it cannot use throws
+// SlotUnavailableError. When `limitSet` is false and the injected `laneHolds()` answers true (a throw
+// reads as false; this module never requires test-runs/lane.js, which would cycle through lane/weight.js,
+// #6860) the machine's lane holds the call: no slot is taken, no wait line is written, no handler is
+// registered, and the hold is `{ laneHeld: true, lane: null, waitedMs: 0, release }` — callers read it
+// as no slot. `cores` defaults to the core count, read only once a slot is held, from
+// `osImpl.availableParallelism()`, or `osImpl.cpus().length` on a Node without it (before 18.14).
 function holdSlot({
   lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
   cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,

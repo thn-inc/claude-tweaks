@@ -78,11 +78,13 @@ function readDeclaredSlots(root) {
   }
 }
 
-function readLimitSet({ root, env }) {
+// The one composition of "set a limit". The callers that already hold the declared count or the policy entry
+// pass them; undefined reads them here.
+function readLimitSet({ root, env, declaredSlots, policyEntry }) {
   try {
-    const declared = readDeclaredSlots(root);
+    const declared = declaredSlots === undefined ? readDeclaredSlots(root) : declaredSlots;
     if (declared === UNREADABLE) return true;
-    return repositorySetLimit({ declaredSlots: declared, policyEntry: readPolicyEntry({ root, env }) });
+    return repositorySetLimit({ declaredSlots: declared, policyEntry: policyEntry === undefined ? readPolicyEntry({ root, env }) : policyEntry });
   } catch {
     return true;
   }
@@ -100,6 +102,7 @@ function laneDefaults(deps = {}) {
     hostname: os.hostname(),
     osImpl: os,
     isAlive: isPidAlive,
+    proc: process,
     ...deps,
   };
 }
@@ -197,6 +200,7 @@ function tableRow({ cwd, name, env, deps }) {
   return Object.hasOwn(table.rows, name) ? table.rows[name] : null;
 }
 
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const NO_HOLD = () => ({ startedWithoutRoom: false, waitedMs: 0, release() {} });
 
 // Takes the lane for a run that already holds its slot: one kind "self" entry, and on release one run line.
@@ -222,7 +226,18 @@ function takeLaneAfterSlot({ cwd, name, weight, mode, env, deps }) {
     let waitedMs = 0;
     let startedWithoutRoom = false;
     if (mode === 'holding') {
-      const r = d.waitForRoom({ entry, deps: queueDeps(env, d) });
+      // holdSlot's signal listeners are registered by now, and a JS listener cannot run while waitForRoom blocks
+      // the thread; its presence also turns off Node's default exit. Take them off for the wait so a signal ends
+      // the process (the slot lock and the waiting entry are reclaimed by their dead-pid rules), then put them back.
+      const proc = d.proc;
+      const parked = SIGNALS.map((sig) => [sig, proc.listeners(sig)]);
+      for (const [sig] of parked) proc.removeAllListeners(sig);
+      let r;
+      try {
+        r = d.waitForRoom({ entry, deps: queueDeps(env, d) });
+      } finally {
+        for (const [sig, fns] of parked) for (const fn of fns) proc.on(sig, fn);
+      }
       if (r.unavailable) return NO_HOLD();
       waitedMs = r.waitedMs;
       startedWithoutRoom = r.startedWithoutRoom === true;

@@ -312,6 +312,28 @@ test('an unavailable answer from waitForRoom is a no-op hold: no wait reported, 
   assert.deepEqual(runLines(w.fx.home), []);
 });
 
+test('the lane wait runs with no SIGINT, SIGTERM or SIGHUP listener, and they are back after it (even after a throw)', POSIX, () => {
+  const { EventEmitter } = require('node:events');
+  const SIGS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const throws of [false, true]) {
+    const w = afterSlotWorld();
+    const proc = new EventEmitter();
+    const listener = () => {};
+    proc.on('SIGTERM', listener);
+    const during = {};
+    const waitForRoom = () => {
+      for (const sig of SIGS) during[sig] = proc.listenerCount(sig);
+      if (throws) throw new Error('boom');
+      return { waitedMs: 0, startedWithoutRoom: false, entryId: null };
+    };
+    const h = takeLaneAfterSlot({ cwd: w.repo, name: NAME, weight: 1, mode: 'holding', env: w.env, deps: { ...w.deps, waitForRoom, proc } });
+    assert.deepEqual(during, { SIGINT: 0, SIGTERM: 0, SIGHUP: 0 });
+    assert.deepEqual(proc.listeners('SIGTERM'), [listener]);
+    assert.equal(proc.listenerCount('SIGINT') + proc.listenerCount('SIGHUP'), 0);
+    h.release({ wallMs: 1, cpuMs: 1 });
+  }
+});
+
 test('a row write with an omitted or unknown mode fails closed: null and no row', POSIX, () => {
   const w = afterSlotWorld();
   const costLine = { wallMs: 1, cpuUserMs: 1, cpuSystemMs: 1, exitCode: 0 };

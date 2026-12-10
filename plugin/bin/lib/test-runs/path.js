@@ -334,7 +334,7 @@ async function runTestPath({ words, deps }) {
   // when the run ends (the finally below), a signalled run included.
   const name = ownCallName({ cwd, words: ['ct-test-run', '--', ...words] });
   const laneHold = limitSet && mode !== 'off' && held
-    ? takeLaneAfterSlot({ cwd, name, weight: bound, mode, env, deps: laneDeps })
+    ? takeLaneAfterSlot({ cwd, name, weight: bound, mode, env, deps: { ...laneDeps, proc } })
     : null;
 
   let code = 1;

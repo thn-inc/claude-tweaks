@@ -64,8 +64,8 @@ const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/
 const { removeActiveRuns } = require('./lib/test-cost/process-starts');
 const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
 const {
-  laneMode, laneHoldsCall, repositorySetLimit, readPolicyEntry, ownCallName, takeLaneAfterSlot, rowWeight, writeGateRow,
-  firstHoldNotice, collisionNotice, readDeclaredSlots, UNREADABLE,
+  laneMode, laneHoldsCall, readLimitSet, ownCallName, takeLaneAfterSlot, rowWeight, writeGateRow,
+  firstHoldNotice, collisionNotice, readDeclaredSlots,
 } = require('./lib/test-runs/lane');
 const { repositoryOf } = require('./lib/lane/paths');
 const { splitWords } = require('./lib/test-runs/declared');
@@ -1045,10 +1045,7 @@ async function main() {
     // Without --scope, lane.js's one definition of the default declaration read, as test-run.js and
     // tools/run-tests.js use: one that exists but does not parse or validate may carry a limit, so it counts as one.
     const declaredSlots = decl ? decl.concurrency.suiteSlots : (top ? readDeclaredSlots(root) : concurrencyOf().suiteSlots);
-    limitSet = declaredSlots === UNREADABLE || repositorySetLimit({
-      declaredSlots,
-      policyEntry: top ? readPolicyEntry({ root, env: process.env }) : null,
-    });
+    limitSet = readLimitSet({ root, env: process.env, declaredSlots, policyEntry: top ? undefined : null });
   }
   let laneAnswer = null;
   const laneHolds = () => {
@@ -1066,12 +1063,18 @@ async function main() {
   }
   const track = new Set();
   const killTracked = (signal) => stopTrees(track, signal);
+  // A signal during the checks runs killAndClean and then exits, so the gate's lane entry (taken later; set below) is released there too.
+  let releaseLaneOnSignal = () => {};
   // the checks' counter run folders go with them: collect never runs once the signal handler exits
   const killAndClean = (signal) => {
     try {
       killTracked(signal);
     } finally {
-      removeActiveRuns();
+      try {
+        removeActiveRuns();
+      } finally {
+        releaseLaneOnSignal();
+      }
     }
   };
   // Every hold's queue wait, summed: the verify event carries it, so the
@@ -1305,10 +1308,12 @@ async function main() {
     // #6860: in a repository that set a limit, the checks' hold (only it: a retry's and adjudication's holds keep
     // their slot alone) takes the lane after its slot — one kind "self" entry and one run line per gate call.
     if (slotHeld(checksHold) && limitSet && laneRunMode !== 'off') {
+      // A first run has no measured gate row; the per-slot worker cap is what the slot already allows this run.
       checksLane = takeLaneAfterSlot({
         cwd: runCwd, name: gateName, weight: rowWeight({ cwd: runCwd, name: gateName, env: process.env }) ?? workerCap(coreCount(), slots), mode: laneRunMode, env: process.env,
       });
       checksLaneStartMs = Date.now();
+      releaseLaneOnSignal = () => checksLane.release({ wallMs: Date.now() - checksLaneStartMs, cpuMs: 0 });
     }
     // #6629: a nested gate (HELD=1 inherited) leaves its checks untouched.
     const routed = nestedRun || !localCmds.length
