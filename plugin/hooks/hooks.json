@@ -32,7 +32,7 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "pre-tool-use"] }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/hooks.js", "pre-tool-use"], "timeout": 360 }
         ]
       },
       {
