@@ -656,7 +656,7 @@ test('slotEnv points CT_LANE_HOME and CT_LANE_TMP under the slot dir and lets ex
   assert.equal(slotEnv('/x/slots', {}, {}).CT_LANE_HOME, path.join('/x/slots', 'lane-home'));
 });
 
-test('AC2.1: no limit, holding, an ancestor entry: runs with no wait line, no queued line, HELD=1 and CT_TEST_WORKERS = BOUND, and no lane entry or run line of its own', POSIX, async () => {
+test('AC2.1: no limit, holding, an entry under its own pid: runs with no wait line, no queued line, HELD=1 and CT_TEST_WORKERS = BOUND, and no lane entry or run line of its own', POSIX, async () => {
   const fx = makeFixture();
   const lane = laneFixture({ mode: 'holding' });
   try {
@@ -667,7 +667,7 @@ test('AC2.1: no limit, holding, an ancestor entry: runs with no wait line, no qu
     const j = lastJson(r.stdout);
     assert.equal(j.env.CT_TEST_SUITE_SLOT_HELD, '1');
     assert.equal(j.env.CT_TEST_WORKERS, String(BOUND));
-    assert.equal(fs.readdirSync(path.join(lane.tmp, 'entries')).length, 1, 'only the fixture entry');
+    assert.deepEqual(fs.readdirSync(path.join(lane.tmp, 'entries')), [path.basename(r.entry)], 'only the hold entry');
     assert.equal(readLaneLines(lane.home, LANE_DAYS).some((l) => l.event === 'run'), false);
     assert.equal(fs.existsSync(fx.slots), false, 'no slot dir either');
   } finally { cleanup(fx); }

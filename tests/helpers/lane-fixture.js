@@ -23,10 +23,12 @@ function laneFixture({ mode = 'holding' } = {}) {
     });
   }
   // Spawns file with args and holds the lane's call under the child's own pid (the entry's shellPid), so the
-  // child's ancestor walk finds it at its own pid and no ps is needed (#6945). Resolves on close.
-  function runHeld(file, args, { cwd, env, timeout = 60000, killSignal = 'SIGKILL', hold = {} } = {}) {
+  // child's ancestor walk finds it at its own pid and no ps is needed (#6945). env is required: a child left on
+  // the inherited process.env reads the machine's lane, not this one. Resolves on close, entry naming the hold.
+  function runHeld(file, args, { cwd, env, timeout = 60000, killSignal = 'SIGKILL' } = {}) {
+    if (!env) throw new Error('runHeld needs env: pass laneChildEnv({ ...base, ...lane.env }) so the child reads this lane');
     const child = spawn(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    holdCall({ shellPid: child.pid, ...hold });
+    const entry = holdCall({ shellPid: child.pid });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -37,11 +39,11 @@ function laneFixture({ mode = 'holding' } = {}) {
     return new Promise((resolve) => {
       child.on('error', (error) => {
         clearTimeout(timer);
-        resolve({ code: null, signal: null, stdout, stderr, pid: child.pid, error });
+        resolve({ code: null, signal: null, stdout, stderr, pid: child.pid, entry, error });
       });
       child.on('close', (code, signal) => {
         clearTimeout(timer);
-        resolve({ code, signal, stdout, stderr, pid: child.pid });
+        resolve({ code, signal, stdout, stderr, pid: child.pid, entry });
       });
     });
   }

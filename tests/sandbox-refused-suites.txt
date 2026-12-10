@@ -16,3 +16,6 @@ tests/test-container-setup-real-ps.test.js
 
 # refused: setuid ps — the claimShell real-list case calls claimShell and acquireShell with no listProcesses, so shell-claim lists processes through proc-read's /bin/ps, and the sandbox refuses to start the setuid-root ps
 tests/bin-lib/lane/watcher-real-ps.test.js
+
+# refused: setuid ps — the ancestor-climb case calls findHoldingEntry with no listProcesses, so laneDeps lists processes through weight.js's ps, and the sandbox refuses to start the setuid-root ps
+tests/bin-lib/lane/queue-real-ps.test.js
