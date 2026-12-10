@@ -71,3 +71,55 @@ test('AC9.3: While a slot is held says when CT_TEST_WORKERS is set under a lane-
 test('AC9.4: Sizing scopes the queue example and says a shared resource sets concurrency.suiteSlots', () => {
   checkFacts(sectionOf(readText(SUITE_SLOTS), '## Sizing'), SIZING_FACTS, 'suite-slots.md "## Sizing"');
 });
+
+
+const TEST_RUNS = path.join(TEST_SKILL, 'test-runs.md');
+const VERIFICATION = path.join(TEST_SKILL, 'verification.md');
+const GETTING_STARTED = path.join(ROOT, 'docs', 'getting-started.md');
+const POLICY_SCHEMA = path.join(ROOT, 'plugin', 'skills', '_shared', 'policy-schema.md');
+
+const STEP_3_FACTS = [
+  [/unless the lane holds for the call in a repository that set no limit/, "AC3: step 3 takes a slot unless the lane holds and no limit is set"],
+  [/When it takes a slot, a quick run that waits 20 s starts without one \(`test-run: quick lane full, started without a slot after 20 s\.`/, "AC3: the 20 s rule applies when the run takes a slot, line quoted verbatim"],
+];
+const SLOT_HELD_FACTS = [
+  [/`1` while a slot is held, where the lane holds the run, or when the run is unslotted/, "AC10: CT_TEST_SUITE_SLOT_HELD is 1 where the lane holds the run"],
+];
+const VERIFY_POINTER_FACTS = [
+  [/A run that takes a machine-wide slot queues for it first; `suite-slots\.md` in this skill's directory says when/, "AC10: the line 50 pointer"],
+];
+const FOREGROUND_FACTS = [
+  [/When the run takes a slot \(`suite-slots\.md` says when\), its queue wait counts against that timeout too/, "AC4: the queue wait counts when the run takes a slot"],
+  [/set a `verify\.js` call's `timeout` to the 600s foreground ceiling/, "AC4: the 600s ceiling"],
+];
+const GETTING_STARTED_FACTS = [
+  [/one suite at a time only where the machine's lane does not hold the run/, "AC5: getting-started's condition"],
+];
+const ROW_FACTS = [
+  [/one suite at a time only where the machine's lane does not hold the run/, "AC5: the row's condition"],
+  [/Unset resolves `1`/, "AC5: Unset resolves 1"],
+];
+
+test('AC3.1 AC3.2 AC10.2: test-runs.md step 3 conditions the slot and keeps the quick-lane line verbatim', () => {
+  checkFacts(lineStartingWith(readText(TEST_RUNS), '3. Take a suite slot'), STEP_3_FACTS, 'test-runs.md step 3');
+});
+
+test("AC10.2: test-runs.md says CT_TEST_SUITE_SLOT_HELD is 1 where the lane holds the run", () => {
+  checkFacts(lineStartingWith(readText(TEST_RUNS), "A repository's own runner may read"), SLOT_HELD_FACTS, 'test-runs.md CT_TEST_SUITE_SLOT_HELD sentence');
+});
+
+test('AC10.3: verification.md points to suite-slots.md for when a run takes a slot', () => {
+  checkFacts(lineStartingWith(readText(VERIFICATION), 'A run that takes a machine-wide slot'), VERIFY_POINTER_FACTS, 'verification.md slot pointer');
+});
+
+test('AC4.1 AC4.2 AC10.3: the Foreground rule counts the queue wait when the run takes a slot and keeps the 600s ceiling', () => {
+  checkFacts(lineStartingWith(readText(VERIFICATION), '**Foreground rule.**'), FOREGROUND_FACTS, 'verification.md Foreground rule');
+});
+
+test("AC5.1 AC10.4: getting-started.md conditions one suite at a time on the lane", () => {
+  checkFacts(lineStartingWith(readText(GETTING_STARTED), '**Verify scope**'), GETTING_STARTED_FACTS, 'getting-started.md Verify scope');
+});
+
+test("AC5.1 AC5.2 AC10.4: the verify-suite-slots row conditions one suite at a time and keeps Unset resolves 1", () => {
+  checkFacts(lineStartingWith(readText(POLICY_SCHEMA), '| `verify-suite-slots`'), ROW_FACTS, 'policy-schema.md verify-suite-slots row');
+});
