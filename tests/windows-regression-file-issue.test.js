@@ -1466,3 +1466,11 @@ test('combineShards — one verdict, notes in shard order, the union of the evid
   assert.deepEqual(gaps.notes, ['shard 1/3: not adjudicated — tests exited without a numeric code', 'shard 2/3: no verify report (gone)']);
   assert.deepEqual(gaps.evidence.set, { unknown: 'shard 2/3 has no verify report' });
 });
+
+test('a regular record with no "Newly failing test files" section stays open — no parseable file list', () => {
+  const rec = { number: 9, title: 'Windows regression: 1 test file(s) newly failing after 111111111', body: 'lead\n\n### Something else\n- `tests/a.test.js`', labels: [], comments: [] };
+  const { deps, code } = closeRun(PASS_FULL, [rec]);
+  assert.equal(code, 0);
+  assert.deepEqual(closedNums(deps), []);
+  assert.deepEqual(deps.calls.stderr, ['windows-regression: #9 left open — no parseable file list\n']);
+});
