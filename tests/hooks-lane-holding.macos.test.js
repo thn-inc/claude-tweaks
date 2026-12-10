@@ -1,6 +1,9 @@
 'use strict';
 // The lane's wait end to end on macOS (#6859): a heavy call in a full holding lane is held by the real hook
 // for the wait bound, then starts without room, and the real watcher logs one run line with startedWithoutRoom.
+// The bounds are not read off a clock: the upper one (the hook exits within 20 s + 3 s) is spawnSync's timeout
+// (a hook still running then is killed, which shows as a signal and an error), the lower one (it waited out
+// its 20 s bound) is the run line's waitedMs, the hook's own measure carried by the watcher.
 // Real processes only (the hook, a stand-in session, the watcher); every process this test starts is stopped
 // by the pid it captured, the watcher by removing its call marker (which ends its search).
 
@@ -77,11 +80,10 @@ test('AC12.1 AC12.2: a held call end to end on macOS', { skip: process.platform 
     assert.ok(session.pid > 0);
 
     // The real hook holds for the 20 s bound (no usual run time), then lets the call start without room.
-    const t0 = Date.now();
-    const pre = spawnSync(process.execPath, [HOOKS, 'pre-tool-use'], { cwd, env: { ...env, CLAUDE_PID: String(session.pid) }, input: payload, encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' });
-    const elapsed = Date.now() - t0;
+    const pre = spawnSync(process.execPath, [HOOKS, 'pre-tool-use'], { cwd, env: { ...env, CLAUDE_PID: String(session.pid) }, input: payload, encoding: 'utf8', timeout: 23000, killSignal: 'SIGTERM' });
+    assert.strictEqual(pre.error, undefined, 'the hook ended within 23 s: ' + (pre.error && pre.error.code));
+    assert.strictEqual(pre.signal, null);
     assert.strictEqual(pre.status, 0, pre.stderr);
-    assert.ok(elapsed >= 19000 && elapsed <= 23000, 'the hook held ' + elapsed + ' ms');
     fs.writeFileSync(go, 'go');
 
     let runs = [];
@@ -95,6 +97,7 @@ test('AC12.1 AC12.2: a held call end to end on macOS', { skip: process.platform 
     runs = runLines(laneHome);
     assert.strictEqual(runs.length, 1, 'one run line');
     assert.strictEqual(runs[0].startedWithoutRoom, true, JSON.stringify(runs[0]));
+    assert.ok(runs[0].waitedMs >= 20000, 'the hook waited out its bound: ' + JSON.stringify(runs[0]));
     assert.strictEqual(runs[0].ended, 'done');
   } finally {
     if (session && session.pid) { try { process.kill(session.pid); } catch { /* already gone */ } }
