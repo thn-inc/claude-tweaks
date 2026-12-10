@@ -18,7 +18,6 @@ A short version written for workers. The long document is the source; follow the
 - Deny only through `hookSpecificOutput.permissionDecision: 'deny'` in the stdout JSON, never through the exit code.
 - Never let an exception escape a hook: wrap each optional block (banner, probe, write) in its own try/catch so a failure costs only that block.
 - Require a module that can fail to load lazily inside a try, so a load fault never disables a deny gate.
-- Every hold in one PreToolUse `Bash` call (the gh read gate's `MAX_HOOK_HOLD_MS`, 60 s; the machine lane's holding-mode wait, up to `NO_FIT_WAIT_MS`, 240 s, which runs only after every gate has decided) stays inside that registration's `"timeout": 360` in `plugin/hooks/hooks.json`; a new or longer hold raises that timeout with it.
 - A new module must pass the garbage-stdin invariant test in `tests/hooks-dispatcher.test.js`.
 - CLI verbs of `hooks.js` (`record-worktree`, `close-run`, …) are a separate contract and may exit non-zero; an exception escaping a verb writes `claude-tweaks: {verb}: {message}` to stderr and exits 1.
 - When adding a verb or flag, update `hooks.js`'s `VERBS`, usage and `KNOWN_FLAGS`; `--help` prints usage and exits 0, an undeclared flag exits 1.
