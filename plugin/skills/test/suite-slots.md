@@ -1,8 +1,14 @@
-The machine-wide suite slot `verify.js` queues for before it runs checks (#5119) — the three lanes, how many slots a project gets, what a held slot sets for its children, and how to size it. Read when a run prints `waiting for a test-suite slot`, a report carries `slot`, or a project wants more than one slot.
+The machine-wide suite slot a `verify.js` run takes before its checks, when it takes one (#5119) — when a run takes a slot, the three lanes, how many slots a project gets, what a held slot sets for its children, and how to size it. Read when a run prints `waiting for a test-suite slot`, a report carries `slot`, or a project wants more than one slot.
 
 # Suite slots
 
-Several sessions on one machine each running a full suite at once is the cost this bounds. `verify.js` takes a slot from a machine-wide lock before it runs a local check, holds it through the checks and their flaky retries, then releases it.
+Several sessions on one machine each running a full suite at once is the cost this bounds. A `verify.js` run that takes a slot takes it from a machine-wide lock before it runs a local check, holds it through the checks and their flaky retries, then releases it. Whether a run takes one depends on the machine's heavy-run lane (`ct-lane mode`) and on whether the repository set a limit, `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json` or `verify-suite-slots` in `.claude-tweaks/policy.yml` or the user-wide factory policy (`## How many slots` says what counts):
+
+- **No slot:** a run takes no slot only when the machine's lane is in mode `holding` and holds for the call the run runs under, and the repository set no limit. That covers every hold the run takes, its CI-answered retry and its `--baseline` adjudication included. The lane bounds those runs instead (`## Under the machine lane`).
+- **A limit set:** a repository that set a limit takes its slot first, in every mode, and the lane after it when the lane is in mode `holding`.
+- **Every other run** takes the slot as this file describes: the lane is `off` or `recording`; the lane is unavailable (`CI` set, `CLAUDE_CODE_REMOTE` set in a cloud or Routine sandbox, a platform the lane does not run on such as Windows, a mode or lane file that cannot be read); or no lane-held call is above the run (one typed in a person's terminal, where the hook does not run; one left running in the background after its call ended; the first runs of a declared command the lane does not yet hold as heavy).
+
+`report.json` tells them apart: a run that took no slot has no `slot` field.
 
 ## Lanes
 
@@ -20,7 +26,7 @@ Several sessions on one machine each running a full suite at once is the cost th
 
 ## How many slots
 
-The slot count, applied to all three lanes, is the first of:
+The count bounds only runs that take a slot: on a machine whose lane holds, the lane bounds the runs it holds for in a repository that set no limit. `verify-suite-slots: 1` written in `.claude-tweaks/policy.yml` is a limit, like any value there, a value the user-wide factory policy supplies (`CLAUDE_TWEAKS_FACTORY_POLICY` or `~/.claude-tweaks/factory-policy.yml`, which limits every repository on the machine), or a declared `concurrency.suiteSlots`; the `--default-suite-slots` value the skills pass is not one (an unset key is passed as `1` and still counts as no limit). The count, applied to all three lanes, is the first of:
 
 1. `concurrency.suiteSlots` in `.claude-tweaks/verify-scope.json`
 2. the `verify-suite-slots` policy key (`_shared/policy-schema.md`), passed by the caller as `--default-suite-slots {n}`
@@ -38,7 +44,7 @@ A reader that knows the `concurrency` block but predates these keys rejects the 
 
 ## The lock
 
-The lock dir is `CT_TEST_SUITE_SLOT_DIR`, else `<os tmpdir>/ct-test-suite-slots`, one per machine: every project's `verify.js` runs queue in it together. The full lane is the directory itself, the subset and quick lanes its `subset/` and `quick/` subdirectories. Every run that takes a slot also appends `queued`, `acquired` and `released` lines to the wait log, `waits/<YYYY-MM-DD>.jsonl` (UTC day) under it, and day files older than 14 days are removed; `node tools/slot-waits.js` (a claude-tweaks maintainer tool) summarizes it per lane. A waiting run prints one stderr line, `verify.js [{lane} lane]: waiting for a test-suite slot — held by pid …` when a slot's holder blocks it, or `… — queued behind pid {n} (cwd …) since …` when an earlier waiter's ticket does, naming that process and ending with how to raise the limit (only `concurrency.suiteSlots` when the declaration set the count, since the policy key loses to it). A dead holder's slot is reclaimed.
+The lock dir is `CT_TEST_SUITE_SLOT_DIR`, else `<os tmpdir>/ct-test-suite-slots`, one per machine: every run that takes a slot, from every project, queues in it together. The full lane is the directory itself, the subset and quick lanes its `subset/` and `quick/` subdirectories. Every run that takes a slot also appends `queued`, `acquired` and `released` lines to the wait log, `waits/<YYYY-MM-DD>.jsonl` (UTC day) under it, and day files older than 14 days are removed; `node tools/slot-waits.js` (a claude-tweaks maintainer tool) summarizes it per lane. A waiting run prints one stderr line, `verify.js [{lane} lane]: waiting for a test-suite slot — held by pid …` when a slot's holder blocks it, or `… — queued behind pid {n} (cwd …) since …` when an earlier waiter's ticket does, naming that process and ending with how to raise the limit (only `concurrency.suiteSlots` when the declaration set the count, since the policy key loses to it). A dead holder's slot is reclaimed.
 
 The wait counts against the calling tool's timeout: with fewer slots than concurrent sessions, a run can queue behind several full suites before its checks start. `verification.md`'s Foreground rule says which timeout to set and how to read a call that comes back queued.
 
@@ -57,7 +63,7 @@ go test -p ${CT_TEST_WORKERS:-4} ./...
 pytest -n ${CT_TEST_WORKERS:-4}
 ```
 
-`CT_TEST_WORKERS` is set only below a `verify.js` that holds a slot, and a nested `verify.js` there inherits it. It is unset in CI, in a direct run of the test command, and under any other parent runner that does not set it (such as the claude-tweaks repo's own maintainer test runner). So every use needs a default (4 above; the number is the project's choice). Without one, `--test-concurrency=` exits 9 and `go test -p ./...` takes `./...` as the `-p` value. Checks run through `cmd.exe` on Windows, which has no `:-` default: set it in a wrapper script the check command calls (`if not defined CT_TEST_WORKERS set CT_TEST_WORKERS=4`).
+`CT_TEST_WORKERS` is set only below a `verify.js` that holds a slot or that runs where the lane holds for the call (there `max(1, floor(cores / 2))`, the one-slot value), and a nested `verify.js` there inherits it. It is unset in CI, in a direct run of the test command, and under any other parent runner that does not set it (such as the claude-tweaks repo's own maintainer test runner). So every use needs a default (4 above; the number is the project's choice). Without one, `--test-concurrency=` exits 9 and `go test -p ./...` takes `./...` as the `-p` value. Checks run through `cmd.exe` on Windows, which has no `:-` default: set it in a wrapper script the check command calls (`if not defined CT_TEST_WORKERS set CT_TEST_WORKERS=4`).
 
 On SIGINT, SIGTERM or SIGHUP while holding a slot, `verify.js` sends that signal to each running check's process group and waits up to 5 seconds for them to exit, so a test runner's own teardown (containers, temp databases, worker shutdown) runs. The wait ends as soon as every group has exited (on Linux a group whose processes are all exited but not yet reaped counts as exited), and it prints one stderr line when it starts. A check's output, teardown output included, goes straight to its log file, never through a pipe, so no amount of it stalls the check during the wait. For the same reason a background process a check leaves running does not keep `verify.js` waiting, and whatever it writes after the check exits is not part of the run's result. `verify.js` then kills each tree still alive, frees the slot and exits 128 plus the signal number (130, 143, 129). During `--baseline` adjudication, adjudication's own handler also runs: it removes its scratch worktree and exits with the same code, and the slot is freed only after that removal. On Windows there is no signal to forward, so each tree is killed at once. While a slot is held each local check runs in its own session (setsid: its own process group and no controlling terminal), so a terminal's Ctrl-C reaches only `verify.js`, which forwards it, and a check that opens `/dev/tty` gets no terminal. Known limit: a SIGKILL sent to `verify.js`'s own process group does not reach a running check, so the orphaned check keeps running while its slot is reclaimed as a dead holder's.
 
@@ -65,13 +71,13 @@ On SIGINT, SIGTERM or SIGHUP while holding a slot, `verify.js` sends that signal
 
 ## Under the machine lane
 
-When `ct-lane mode` says `holding` and the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the slot depends on whether the project set a limit: `concurrency.suiteSlots` in the declaration or the `verify-suite-slots` policy key, a 1 written in either included. The default of 1 a skill passes as `--default-suite-slots` is not a limit.
+In mode `holding`, the slot depends on whether the project set a limit (`## How many slots`):
 
-- **No limit set:** the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. The first such run in a repository prints a one-time notice saying its suites may now run side by side and how to set a limit; a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
+- **No limit set:** when the lane holds the call `verify.js` runs under (it looks for up to 1 second; a miss takes the slot as above), the run takes no slot and writes no wait-log line. Its checks still see `CT_TEST_SUITE_SLOT_HELD=1` and a `CT_TEST_WORKERS` of half the cores. Whether or not the lane held its call, the first run in mode `holding` in such a repository prints a one-time notice saying its suites may now run side by side and how to set a limit, and a failing test check that overlapped another worktree's lane-held run gets a line naming that worktree and the time.
 - **A limit set:** the run takes its slot as above, then its checks' hold takes the lane, so the suite also counts against the machine's heavy-run room.
 
-In mode off or recording, with `CI` set, or when no held call is found, the slot works exactly as this file describes above. `docs/journeys/run-suites-side-by-side-under-the-machine-lane-6860.md` walks both cases.
+`docs/journeys/run-suites-side-by-side-under-the-machine-lane-6860.md` walks both cases.
 
 ## Sizing
 
-The right `suiteSlots` depends on what the suites share (one database server, one device, a port range, memory), not on core count. A 30-minute suite with 9 sessions at 1 slot is a queue of about 4.5 hours, so raise the count until the shared resource, not the queue, is the limit.
+The right `suiteSlots` depends on what the suites share (one database server, one device, a port range, memory), not on core count. For runs that take a slot, a 30-minute suite with 9 sessions at 1 slot is a queue of about 4.5 hours, so raise the count until the shared resource, not the queue, is the limit. A repository whose suites share a database or a port sets `concurrency.suiteSlots`, so its suites keep their own limit when the machine's lane holds.
