@@ -74,15 +74,24 @@ const COUNT_WORDS = {
   17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty',
 };
 
-// Every KNOWS name is a backticked bullet of the "Names a part adds to `knows`" list; every about key and card key is a table row
-// of the `about` list.
+// Every KNOWS name is a backticked bullet of the "Names a part adds to `knows`" list; every about key and card key is a backticked
+// bullet of the `about` list (the lines after the paragraph that starts "A `held` event may carry `about`", up to the next blank line
+// that follows the list).
 function assertKnowsAndAbout(text) {
   const { KNOWS } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'word'));
   const lines = section(text, 'Event kinds');
-  const bullets = lines.filter((l) => l.startsWith('- `')).map((l) => ticked(l.split(/[:,]? [—:]|: /)[0]));
-  for (const e of KNOWS) assert.ok(bullets.some((b) => b[0] === e.name), `the knows list names ${e.name}`);
-  for (const k of S.ABOUT_KEYS) assert.ok(bullets.some((b) => b.includes(k)), `the about list has a bullet for ${k}`);
-  for (const k of S.ABOUT_CARD_KEYS) assert.ok(bullets.some((b) => b.includes(`card.${k}`)), `the about list has a bullet for card.${k}`);
+  const bulletsOf = (ls) => ls.filter((l) => l.startsWith('- `')).map((l) => ticked(l.split(/[:,]? [—:]|: /)[0]));
+  const knows = bulletsOf(lines);
+  for (const e of KNOWS) assert.ok(knows.some((b) => b[0] === e.name), `the knows list names ${e.name}`);
+  const start = lines.findIndex((l) => l.startsWith('A `held` event may carry `about`'));
+  assert.ok(start >= 0, 'the document has the about paragraph');
+  const first = lines.findIndex((l, i) => i > start && l.startsWith('- `'));
+  assert.ok(first >= 0, 'the about paragraph has its list');
+  let end = lines.findIndex((l, i) => i > first && !l.startsWith('- `'));
+  if (end < 0) end = lines.length;
+  const about = bulletsOf(lines.slice(first, end));
+  for (const k of S.ABOUT_KEYS) assert.ok(about.some((b) => b.includes(k)), `the about list has a bullet for ${k}`);
+  for (const k of S.ABOUT_CARD_KEYS) assert.ok(about.some((b) => b.includes(`card.${k}`)), `the about list has a bullet for card.${k}`);
 }
 
 function assertDocMatchesCode(text) {

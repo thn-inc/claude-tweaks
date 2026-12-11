@@ -15,7 +15,7 @@ guards · read these with the bar; none of them is in the median
   total spend ÷ merged items                  —        every worker and try, held and stopped items included
   questions asked of you per merged item      —        every hold and every acceptance question
   refused at admit                            2 of 3 small, ready, granted: not small 1 · set aside 1
-  the loop's time                             working 2% · waiting for you 0% · waiting for tokens 50% · paused 0% · nothing to take 48%
+  the loop's time                             working 2% · waiting for you 48% · waiting for tokens 50% · paused 0% · nothing to take 0%
   dearest item · dearest single step          0.052 (#7001, 1 trip back) · 0.033
   worker starts per merged item               —
   trips back, by reason                       tests failed 1
