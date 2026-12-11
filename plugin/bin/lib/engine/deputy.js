@@ -302,27 +302,30 @@ async function consider(s, cp, desc) {
   if (!deputyDay.weighs(model, weights)) return no('no-weights');
   // the hold's own repository's limit, against this machine's day across every repository (one events.jsonl)
   const limit = read.values['deputy-points'];
+  let day = null;
   try {
-    const { total } = deputyDay.pointsToday({ events: deputyDay.readEvents(s.dir), weights, today: dayOf(files.isoOf(s.ctx.now)) });
-    if (total >= limit) return no('over-limit', { limit });
+    const today = dayOf(files.isoOf(s.ctx.now));
+    const { total } = deputyDay.pointsToday({ events: deputyDay.readEvents(s.dir), weights, today });
+    day = { date: today, used: total, limit };
+    if (total >= limit) return no('over-limit', { limit, day });
   } catch { return no('call-failed'); }
   const made = callInput(s, cp, desc, kind);
-  if (made.shown[SHOWN[kind]].length === 0) return no('nothing-to-quote');
+  if (made.shown[SHOWN[kind]].length === 0) return no('nothing-to-quote', { day });
   const picked = await state.peekPick(s, model);
-  if (!picked.ok) return no('no-account');
+  if (!picked.ok) return no('no-account', { day });
   // they go on the call's events, which leave this machine: a failing line can name a path of it
   const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3, s.scrub) : [];
-  return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing };
+  return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing, day };
 }
 
 // A model's reading as the event and the checkpoint keep it: one line without a reference, this machine's paths named.
 const readingOf = (s, text) => (typeof text === 'string' ? s.scrub(files.collapse(holds.modelText(text), 400)) : null);
 
-function noAnswer(s, { outcome, cause, block = null, reading = null, points = null, failing = [], handed, runs, limit, notice }) {
+function noAnswer(s, { outcome, cause, block = null, reading = null, points = null, failing = [], handed, runs, limit, notice, day }) {
   const standIn = standInFor(cause);
   return {
     answered: false, outcome, cause, standIn, standInText: standInText(standIn, { repoName: repoOf(s), handed, runs, limit, cause }),
-    block, reading, points, failing, ...(notice ? { notice } : {}),
+    block, reading, points, failing, ...(notice ? { notice } : {}), ...(day ? { day } : {}),
   };
 }
 
@@ -330,7 +333,7 @@ function noAnswer(s, { outcome, cause, block = null, reading = null, points = nu
 // tally here: its tokens are on its `interrupted` event).
 function repeated(s, call) {
   const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
-  return noAnswer(s, { outcome: call.step, cause: call.cause, block, reading: call.reading === undefined ? null : call.reading, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [] });
+  return noAnswer(s, { outcome: call.step, cause: call.cause, block, reading: call.reading === undefined ? null : call.reading, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [], day: call.day });
 }
 
 // The launch: tools none, the model and effort of cp.models.read, the picked account, nothing to read. -> the launcher's result,
@@ -371,7 +374,7 @@ async function run(s, cp, desc) {
   const starts = (checkpoint.readCheckpoint(s.itemDir).starts || 0) + 1;
   const name = `deputy-${s.number}-${starts}`;
   const tally = `workers/${name}.tally.jsonl`;
-  const base = { ask, hold: reason, tally, failing: c.failing };
+  const base = { ask, hold: reason, tally, failing: c.failing, ...(c.day ? { day: c.day } : {}) };
   // the intent: a restart's sweep finds the process by the worker record, and resume() ends a call cut off here
   state.put(s, { starts, deputyCall: { ...base, step: 'calling', standIn: null }, worker: { name, step: 'deputy.call', try: 1, tally, started: files.isoOf(s.ctx.now) }, ...state.running(s) });
   const r = await launch(s, checkpoint.readCheckpoint(s.itemDir), c, name);
@@ -402,7 +405,7 @@ async function run(s, cp, desc) {
     const reading = failed ? null : readingOf(s, verdict.reading);
     const standIn = standInFor(verdict.cause);
     state.put(s, { deputyCall: { ...base, step: failed ? 'failed' : 'passed', standIn, cause: verdict.cause, points, reading }, worker: null, engine: null });
-    return noAnswer(s, { outcome: failed ? 'failed' : 'passed', cause: verdict.cause, block, reading, points, failing: c.failing });
+    return noAnswer(s, { outcome: failed ? 'failed' : 'passed', cause: verdict.cause, block, reading, points, failing: c.failing, day: c.day });
   }
   const { reply } = verdict;
   const points = block ? deputyDay.blockPoints(block, c.weights) : 0;
@@ -477,7 +480,7 @@ function askRefused(s) {
   const call = cp.deputyCall;
   const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
   const desc = { reason: call.hold, ...call.desc, standIn: 'error', standInText: standInText('error', { cause: 'carry-refused' }) };
-  const deputy = { rule: RULE, outcome: 'refused', cause: 'carry-refused', reading: null, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [] };
+  const deputy = { rule: RULE, outcome: 'refused', cause: 'carry-refused', reading: null, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [], ...(call.day ? { day: call.day } : {}) };
   return state.postHold(s, desc, { deputy, worker: block, posted: true });
 }
 

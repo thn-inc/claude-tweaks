@@ -492,6 +492,60 @@ async function ceilingHeld(t, reply, { deputyOn = {} } = {}) {
   return { w, launch, box, held: kinds(w, 'held')[0] };
 }
 
+const { readText } = require('../../helpers/read-skill');
+const GOLDEN = path.join(__dirname, '..', '..', 'fixtures', 'engine', 'deputy-answers-level.json');
+// events of item 7 without their per-run fields and without deputy.day; comment bodies of the engine
+const levelOf = (w) => ({
+  events: w.events().filter((e) => e.item === 7).map(strip).map((e) => (e.deputy ? { ...e, deputy: (({ day, ...rest }) => rest)(e.deputy) } : e)),
+  comments: mine(w).map((c) => c.body),
+});
+
+test('#6956 AC16.1: at answers a fixture hold and reply write the events and post the comments pinned before this change, deputy.day aside', async (t) => {
+  const answered = levelOf((await answeredCeiling(t)).w);
+  t.mock.restoreAll();
+  const passed = levelOf((await ceilingHeld(t, 'ANSWER: pass\nREASON: not sure')).w);
+  const got = { answered, passed };
+  if (process.env.DEPUTY_ANSWERS_LEVEL_WRITE === '1') fs.writeFileSync(GOLDEN, JSON.stringify(got, null, 2) + '\n');
+  assert.deepStrictEqual(got, JSON.parse(readText(GOLDEN)));
+});
+
+test('#6956 AC12.1: a hold the day was read for carries day: the UTC date, the points used before this call, the limit in force', async (t) => {
+  useDeputy(t);
+  const { w, launch } = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });
+  spentToday(w, 0.04);
+  await goWith(w, launch);
+  const { day } = kinds(w, 'held')[0].deputy;
+  assert.deepStrictEqual([day.date, day.limit], [new Date(w.now).toISOString().slice(0, 10), 0.1]);
+  assert.ok(Math.abs(day.used - 0.04) < 1e-9, String(day.used));
+  t.mock.restoreAll();
+  useDeputy(t);
+  const over = ceilingWorld(t);
+  spentToday(over.w, 0.10);
+  await goWith(over.w, over.launch);
+  const o = kinds(over.w, 'held')[0].deputy;
+  assert.deepStrictEqual([o.cause, o.day.limit], ['over-limit', 0.1]);
+  assert.ok(o.day.used >= o.day.limit);
+});
+
+test('#6956 AC12.2: a hold the day was not read for carries no day: off, settings unread, no weights, not the deputy kind', async (t) => {
+  for (const [cause, deputyOn] of [['off', { on: false }], ['settings-unread', { read: () => ({ ok: false, why: 'x' }) }]]) {
+    const { held } = await ceilingHeld(t, undefined, { deputyOn });
+    assert.deepStrictEqual([held.deputy.cause, 'day' in held.deputy], [cause, false]);
+    t.mock.restoreAll();
+  }
+  useDeputy(t);
+  const none = ceilingWorld(t, { weightsText: null });
+  await goWith(none.w, none.launch);
+  assert.deepStrictEqual([kinds(none.w, 'held')[0].deputy.cause, 'day' in kinds(none.w, 'held')[0].deputy], ['no-weights', false]);
+  t.mock.restoreAll();
+  useDeputy(t);
+  const g = world(t, { ghCap: 2000 });
+  weights(g);
+  g.queue.push(edit('g', cardText('gap', { open: 'which file?' })));
+  await goWith(g, deputyLaunch(g, []));
+  assert.deepStrictEqual([kinds(g, 'held')[0].deputy.cause, 'day' in kinds(g, 'held')[0].deputy], ['not-handed-over', false]);
+});
+
 test('AC2.1: no QUOTE line, a partial-line quote, or only a quote from the failing output posts the question and writes no decided event', async (t) => {
   for (const quotes of [[], ['QUOTE: Changed: src/a.js'], ['QUOTE: not ok 1 - a failing test of its own']]) {
     const { w, launch, held } = await ceilingHeld(t, ['ANSWER: change', 'NOTE: read less', 'REASON: too big', ...quotes].join('\n'));
@@ -1008,7 +1062,7 @@ test('a refused run-again posts the refusal reply, then the usual question once 
   assert.ok(refusals(w)[0].id < qs[0].id, 'the refusal reply, then the question');
   const held = kinds(w, 'held');
   assert.strictEqual(held.length, 1);
-  assert.deepStrictEqual(held[0].deputy, { rule: 1, outcome: 'refused', cause: 'carry-refused', reading: null, points: w.cp().deputyCall.points, failing: w.cp().deputyCall.failing });
+  assert.deepStrictEqual(held[0].deputy, { rule: 1, outcome: 'refused', cause: 'carry-refused', reading: null, points: w.cp().deputyCall.points, failing: w.cp().deputyCall.failing, day: w.cp().deputyCall.day });
   assert.ok(held[0].deputy.points > 0 && held[0].deputy.failing.includes('not ok 3 - the service timed out'));
   assert.deepStrictEqual([held[0].question.standIn, held[0].question.standInText], ['error', 'the deputy could not answer: ' + deputy.ERROR_WORDS['carry-refused']]);
   assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);

@@ -296,7 +296,7 @@ async function hold(s, desc) {
   if (got.answered || got.ended) return got.result;
   const called = got.outcome !== 'not-called';
   return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText }, {
-    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing },
+    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing, ...(got.day ? { day: got.day } : {}) },
     worker: got.block, notice: got.notice || null, posted: called,
   });
 }
