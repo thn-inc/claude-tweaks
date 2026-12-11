@@ -511,6 +511,20 @@ function deputyFigures({ facts, w, now }) {
   return { byKind, passedByKind, byFailing, warnings, day, limits };
 }
 
+// The branch figures (#6957): the period's visit events are the ones carrying branchState (a Build started, a passing
+// Test finished); an event an older engine wrote carries none and is in neither number.
+function branchFigures({ facts, inWindow }) {
+  const visits = facts.events.filter((e) => typeof e.branchState === 'string' && inWindow(ms(e)));
+  const count = (state) => visits.filter((e) => e.branchState === state).length;
+  return {
+    visits: visits.length,
+    behind: visits.filter((e) => shapes.BEHIND_STATES.includes(e.branchState)).length,
+    updated: count('brought-up-to-date'),
+    conflict: count('conflict'),
+    failed: count('update-failed'),
+  };
+}
+
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
 // `baseline` are readInputs' tagged results. No text in it but the notices.
 function figures({ facts, weighed, weights, baseline: base, process: proc, verdicts = null, comparison = null, now }) {
@@ -521,7 +535,7 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   const repos = input.period ? [...new Set(facts.events.filter((e) => e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
     .map((e) => e.repo))] : [];
   const stands = standsFigures({ facts, weighed, now, repos });
-  return { header: headerFigures(input), measure, guards, stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
+  return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
 }
 
 // ---- the render ----
@@ -674,6 +688,13 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   if (guards.driverStays.length) out.push(row('  the driver stays: the engine would not take', guards.driverStays.map((x) => safe(x, 80)).join(', ')));
   else if (inputs.comparison && inputs.comparison.invalid !== undefined) {
     out.push(row('  the two admissions compared', `${period.COMPARISON_FILE} is not valid (${files.collapse(inputs.comparison.invalid, 160)})`));
+  }
+  out.push('');
+
+  const br = fig.branches;
+  out.push(`  visits that started behind main: ${br.behind} of ${br.visits}`);
+  if (br.updated + br.conflict + br.failed > 0) {
+    out.push(`  brought up to date before ${br.updated} visits · left as it was, a conflict: ${br.conflict} · not updated: ${br.failed}`);
   }
   out.push('');
 

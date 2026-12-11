@@ -27,6 +27,8 @@ guards · read these with the bar; none of them is in the median
   held for a gap                              0 of 1
   old merge check on the merged diffs         not run yet: it is run once, when the period ends
 
+  visits that started behind main: 0 of 0
+
 answered for you · last 7 days
   "Clean accepts": none
 
