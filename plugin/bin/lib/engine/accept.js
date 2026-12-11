@@ -371,8 +371,8 @@ function askAccept(s, cp) {
   }
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
-  mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n },
-    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) });
+  mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null },
+    { kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) });
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }

@@ -1011,3 +1011,16 @@ test('AC11.3: a change note over the limit on the question asked again is refuse
     assert.strictEqual(checkpoint.readMaterial(w.itemDir).note, LIMIT_NOTES[name], name);
   }
 });
+
+test('AC10.7: take-out\'s held event carries behindVisits and resets the count', async (t) => {
+  const { w } = await askedTakeOut(t);
+  trunkMovesOn(w);
+  const zero = { behind: 0, updated: false, conflictFiles: null };
+  writeCp(w, { branchVisits: { ...zero, behind: 3 }, branchVisit: { visit: 2, fields: { branchState: 'behind' } } });
+  answer(w, '/answer take-out it broke the empty list');
+  await runOut(w);
+  assert.strictEqual(helds(w).pop().behindVisits, 3);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.branchVisits, zero);
+  assert.strictEqual(cp.branchVisit, null);
+});

@@ -7,6 +7,7 @@ const { WORDS, NOTE_MAX, runAgainStep } = require('./answers');
 const question = require('./question');
 const pulls = require('./pulls');
 const deputyRule = require('./deputy-rule');
+const { branchVisitsOf } = require('./checkpoint');
 const { neutralize } = require('../driver/events');
 
 const ALL = ['merge', 'change', 'stop'];
@@ -152,10 +153,20 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
   return `${quiet(body)}\n${markerLine(repoName, number, ask, reason)}`;
 }
 
+// The lines a question holds about the item's branch (#6957): a conflict first, then an update. `conflictFiles` and `updated`
+// are the checkpoint's branchVisits, which the held move resets.
+function branchLines({ updated, conflictFiles }) {
+  return [
+    ...(conflictFiles === null || conflictFiles === undefined ? [] : [`its branch conflicts with main in ${conflictFiles === 1 ? '1 file' : `${conflictFiles} files`}`]),
+    ...(updated ? ['its branch was brought up to date with main before this visit'] : []),
+  ];
+}
+
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
+  const { reason, where, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
+  const found = [...desc.found, ...branchLines(branchVisitsOf(cp))];
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -189,4 +200,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, deputyAnswered, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, withdraw, highestAsk, deputyAnswered, withdrawnLine };

@@ -1512,3 +1512,14 @@ test('AC10.3: the Accept question of an item seeded with deputyAnswered needs re
   assert.deepStrictEqual(q.why, ['deputy-answered']);
   assert.ok(questions(w)[0].body.includes('Needs reading: yes'), questions(w)[0].body);
 });
+
+test('AC10.6: the acceptance question\'s held event carries behindVisits and resets the count', async (t) => {
+  const { w } = await toAccept(t);
+  const zero = { behind: 0, updated: false, conflictFiles: null };
+  writeCp(w, { branchVisits: { ...zero, behind: 2 }, branchVisit: { visit: 2, fields: { branchState: 'behind' } } });
+  await run(w);
+  assert.strictEqual(helds(w).pop().behindVisits, 2);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.branchVisits, zero);
+  assert.strictEqual(cp.branchVisit, null);
+});
