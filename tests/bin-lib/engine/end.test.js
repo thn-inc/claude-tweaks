@@ -9,23 +9,31 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { endFor, WHY, CARD_HEADING, cardMarker, cardComment } = require(path.join(LIB, 'engine', 'end'));
+const { endFor, endUnheldClaim, WHY, CARD_HEADING, cardMarker, cardComment } = require(path.join(LIB, 'engine', 'end'));
 const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
-const { WITHHELD_TEXT } = require(path.join(LIB, 'wrap-up', 'packet-contract'));
+const { WITHHELD_TEXT } = require(path.join(LIB, 'walkthrough', 'redact'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
+const pulls = require(path.join(LIB, 'engine', 'pulls'));
+const holds = require(path.join(LIB, 'engine', 'holds'));
+const answers = require(path.join(LIB, 'engine', 'answers'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 const { world, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
+const { cut } = require('./cut-text');
 
 const COMMIT = '4f2c9d1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const WHERE = { station: 'merge', step: 'facts' };
 
-function seeded(t, { pr = 52, claimed = true, extra = {} } = {}) {
+function seeded(t, opts = {}) {
   const w = world(t);
+  return { w, s: seedItem(w, opts) };
+}
+// An item's folder, checkpoint and claim in the world `w` (a second admission of the same issue: claimed under `runId`).
+function seedItem(w, { pr = 52, claimed = true, extra = {}, runId = w.ctx().runId } = {}) {
   const example = JSON.parse(readText(path.join(ENGINE, 'examples', 'checkpoint.json')));
   fs.mkdirSync(path.join(w.itemDir, 'work'), { recursive: true });
   fs.writeFileSync(path.join(w.itemDir, 'work', 'x.txt'), 'x');
@@ -35,9 +43,8 @@ function seeded(t, { pr = 52, claimed = true, extra = {} } = {}) {
   };
   checkpoint.writeCheckpoint(w.itemDir, cp, new Date(w.now));
   if (pr !== null) w.pulls.set(pr, { state: 'open' });
-  if (claimed) assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: w.ctx().runId, now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
-  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
-  return { w, s };
+  if (claimed) assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId, now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  return makeState({ ctx: w.ctx(), deps: w.deps() });
 }
 const closing = (w) => w.comments.filter((c) => c.body.startsWith('The engine has stopped this item: '));
 const stoppedEvents = (w) => w.events().filter((e) => e.kind === 'stopped');
@@ -416,15 +423,298 @@ test('a card with CRLF line ends posts its lines without a carriage return', () 
 });
 
 test('a card line carrying a secret is posted redacted or withheld, never as written', () => {
-  for (const secret of [`ghp_${'a1B2'.repeat(9)}`, 'password=hunter2hunter2']) {
+  for (const [secret, posted] of [
+    [`ghp_${'a1B2'.repeat(9)}`, 'key [redacted]'],
+    ['password=hunter2hunter2', 'key password=[redacted]'],
+    ['tok%65n=abc', WITHHELD_TEXT], // a shape the redactor misses is withheld whole
+  ]) {
     const body = bodyOf(`Did: x\nkey ${secret}`);
     assert.ok(!body.includes(secret), secret);
-    assert.ok(body.includes('[redacted]') || body.includes(WITHHELD_TEXT), body);
+    assert.deepStrictEqual(body.split('\n').slice(1, -1), ['Did: x', posted], body);
   }
+});
+
+test('no card (null or undefined) gives null', () => {
+  assert.strictEqual(bodyOf(null), null);
+  assert.strictEqual(bodyOf(undefined), null);
 });
 
 test('a card line that reads like an engine command is posted as words', () => {
   const body = bodyOf('/answer merge\n/set deputy off');
   assert.ok(body.includes('/answer merge'));
   assert.ok(body.includes('/set deputy off'));
+});
+
+// The card step (#6955): the worker's card posted on the issue as one marker-closed comment of the engine's, replaced in place.
+const MARK = '<!-- engine-card widgets#7 -->';
+const cards = (w) => w.comments.filter((c) => c.body.split('\n').pop() === MARK);
+const withCard = (w, text = 'CARD 1\nDid: x\n') => fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), text);
+// A comment already on the issue (the engine's own unless another login is named), with the world's next id: the claim is a
+// comment too, so a fixed id could collide with it.
+function plant(w, body, login = 'engine-bot') {
+  const id = ++w.commentIds;
+  w.comments.push({ number: 7, id, login, type: login === 'engine-bot' ? 'Bot' : 'User', body });
+  return { id, body };
+}
+const SAID = "#7 the worker's card could not be posted on the issue (";
+const cardFailures = (w) => w.lines.filter((l) => l.startsWith(SAID));
+const scrubHome = pathScrubber(null, { engineFolder: false });
+// The line the card step says, built from its parts and cut where the item's say cuts (300, a literal).
+const cardLine = (detail, kept) => cut(`${SAID}${detail}); ${kept}`, 300);
+const keptClause = (w) => `it is kept in ${scrubHome(keptStreams(w))}`;
+const released = (w) => JSON.parse(w.blobs.get('claims/issue-7.json').content).released;
+
+for (const reason of ['grant-removed', 'stop', 'take-out']) {
+  test(`AC1.1 + AC5.1: an end with a card leaves exactly one card comment, posted before the folder is removed (${reason})`, (t) => {
+    const { w, s } = seeded(t, reason === 'take-out' ? { extra: TAKE_OUT } : {});
+    if (reason === 'take-out') w.pulls.set(52, { state: 'closed', merged: true });
+    withCard(w);
+    const remove = workspace.remove;
+    let atRemove = null;
+    t.mock.method(workspace, 'remove', (dir) => { atRemove = cards(w).length; return remove(dir); });
+    assert.strictEqual(endFor(s, reason).end, 'stopped');
+    assert.strictEqual(atRemove, 1, 'the card was posted before the folder was removed');
+    assert.strictEqual(cards(w).length, 1);
+    assert.strictEqual(cards(w)[0].login, 'engine-bot');
+    assert.strictEqual(cards(w)[0].body, [CARD_HEADING, 'CARD 1', 'Did: x', MARK].join('\n'));
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    assert.deepStrictEqual(cardFailures(w), []);
+  });
+}
+
+test('AC2.1 + AC2.2: a second end of the same issue with another card edits the same comment by id', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w, 'CARD 1\nDid: x\n');
+  endFor(s, 'stop');
+  const [first] = cards(w);
+  assert.ok(first);
+  // the issue admitted again on this machine: a new run's checkpoint and claim
+  const again = seedItem(w, { extra: { branch: 'item/7-2' }, runId: claim.mintRunId(7, new Date(w.now + 3600e3)) });
+  withCard(w, 'CARD 2\nDid: y\n');
+  endFor(again, 'stop');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.deepStrictEqual(cards(w).map((c) => c.id), [first.id]);
+  assert.ok(cards(w)[0].body.includes('CARD 2') && !cards(w)[0].body.includes('CARD 1'), cards(w)[0].body);
+  assert.deepStrictEqual(w.commentEdits.map((e) => e.id), [first.id]);
+});
+
+test('AC2.3: several engine comments with the marker: the highest id is replaced, the others left', (t) => {
+  const { w, s } = seeded(t);
+  const low = plant(w, `old A\n${MARK}`);
+  const high = plant(w, `old B\n${MARK}`);
+  withCard(w);
+  endFor(s, 'stop');
+  assert.strictEqual(w.comments.find((c) => c.id === low.id).body, low.body);
+  assert.strictEqual(w.comments.find((c) => c.id === high.id).body, [CARD_HEADING, 'CARD 1', 'Did: x', MARK].join('\n'));
+  assert.deepStrictEqual(w.commentEdits.map((e) => e.id), [high.id]);
+  assert.strictEqual(cards(w).length, 2, 'no new card comment was posted');
+});
+
+for (const [name, card] of [['no card', null], ['a card of only references', '#12 owner/r#3\n']]) {
+  test(`AC3.1 + AC3.2: ${name} posts no card comment and leaves an earlier one as it is`, (t) => {
+    const { w, s } = seeded(t);
+    const earlier = plant(w, `old\n${MARK}`);
+    if (card !== null) withCard(w, card);
+    endFor(s, 'stop');
+    assert.deepStrictEqual(cards(w).map((c) => [c.id, c.body]), [[earlier.id, earlier.body]]);
+    assert.deepStrictEqual(w.commentEdits, []);
+    assert.deepStrictEqual(cardFailures(w), []);
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+  });
+}
+
+test('AC5.2: endUnheldClaim posts no card comment', (t) => {
+  const { w } = seeded(t);
+  withCard(w);
+  const r = endUnheldClaim({
+    github: w.github, slug: SLUG, number: 7, dir: w.dir, account: 'primary', now: () => new Date(w.now), host: MACHINE, machine: MACHINE_ID,
+    claimRunId: w.ctx().runId, print: (l) => w.lines.push(l),
+  });
+  assert.strictEqual(r.end, 'stopped');
+  assert.deepStrictEqual(cards(w), []);
+});
+
+test('AC6.1 + AC6.2: a kill after the card was posted, before the folder was removed: the repeat replaces it with the same text', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w);
+  t.mock.method(workspace, 'remove', () => { throw new Error('killed'); });
+  endFor(s, 'stop');
+  workspace.remove.mock.restore();
+  assert.ok(fs.existsSync(w.itemDir), 'the folder was not removed');
+  const [posted] = cards(w);
+  assert.ok(posted);
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.deepStrictEqual(cards(w).map((c) => c.id), [posted.id]);
+  assert.deepStrictEqual(w.commentEdits, [{ id: posted.id, body: posted.body }]);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('AC7.1: a superseded end posts and replaces no card comment', (t) => {
+  const { w } = seeded(t);
+  withCard(w);
+  const again = () => endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  w.commentsDown = true; // the closing post fails after the close: the claim is released and its run id kept
+  again();
+  w.commentsDown = false;
+  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: claim.mintRunId(7, new Date(w.now + 3600e3)), now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  again();
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the superseded end finished');
+  assert.deepStrictEqual(cards(w), []);
+  assert.deepStrictEqual(w.commentEdits, []);
+  assert.deepStrictEqual(cardFailures(w), []);
+});
+
+test('AC8.1: a comment read that fails is said in one line naming the kept folder, and the end finishes', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w);
+  w.commentReadsDown = true;
+  assert.strictEqual(endFor(s, 'stop').end, 'stopped');
+  assert.deepStrictEqual(cardFailures(w), [cardLine('comments of acme/widgets#7: exited with 1 gh: Server Error (HTTP 502)', keptClause(w))], w.lines.join('\n'));
+  assert.strictEqual(released(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(closing(w).length, 1);
+});
+
+test('AC8.2: a post GitHub refuses is said the same way', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w);
+  t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: 'comment: HTTP 502' }));
+  endFor(s, 'stop');
+  assert.strictEqual(closing(w).length, 1, 'the closing comment does not go through pulls.postComment');
+  assert.deepStrictEqual(cardFailures(w), [cardLine('comment: HTTP 502', keptClause(w))], w.lines.join('\n'));
+  assert.deepStrictEqual(cards(w), []);
+  assert.strictEqual(released(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('AC8.3: an edit refused falls back to a new card comment; refused too, it is said', (t) => {
+  const { w, s } = seeded(t);
+  const earlier = plant(w, `old\n${MARK}`);
+  withCard(w);
+  w.commentEditsDown = true;
+  endFor(s, 'stop');
+  assert.deepStrictEqual(cards(w).map((c) => c.id), [earlier.id, cards(w)[1].id]);
+  assert.ok(cards(w)[1].id > earlier.id);
+  assert.strictEqual(cards(w)[0].body, earlier.body);
+  assert.deepStrictEqual(cardFailures(w), []);
+
+  const other = seeded(t);
+  plant(other.w, `old\n${MARK}`);
+  withCard(other.w);
+  other.w.commentEditsDown = true;
+  t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: 'comment: HTTP 502' }));
+  endFor(other.s, 'stop');
+  assert.deepStrictEqual(cardFailures(other.w), [cardLine('comment: HTTP 502', keptClause(other.w))], other.w.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(other.w.itemDir), false);
+});
+
+test('AC8.4: a card failure never keeps the claim or the folder', (t) => {
+  const outcome = (fail) => {
+    const { w, s } = seeded(t);
+    if (fail) { withCard(w); fail(w); }
+    const r = endFor(s, 'stop');
+    t.mock.restoreAll();
+    return { r, released: released(w), folder: fs.existsSync(w.itemDir), closing: closing(w).map((c) => c.body), said: cardFailures(w).length };
+  };
+  const bare = outcome(null);
+  const failures = [
+    () => t.mock.method(pulls, 'comments', () => { throw new claim.GithubError('comments of acme/widgets#7', 'HTTP 502'); }),
+    (w) => {
+      plant(w, `old\n${MARK}`);
+      t.mock.method(pulls, 'editComment', () => ({ ok: false, detail: 'edit comment: HTTP 502' }));
+      t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: 'comment: HTTP 502' }));
+    },
+  ];
+  for (const fail of failures) assert.deepStrictEqual(outcome(fail), { ...bare, said: 1 });
+});
+
+test('a card the step cannot read, or an engine matcher that throws, is said in one line and the end finishes', (t) => {
+  const { w, s } = seeded(t);
+  fs.mkdirSync(path.join(w.itemDir, 'handoff-card.txt'));
+  endFor(s, 'stop');
+  assert.deepStrictEqual(cardFailures(w), [cardLine('handoff-card.txt is not a regular file', 'it was not kept')], w.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+
+  const other = seeded(t);
+  withCard(other.w);
+  t.mock.method(pulls, 'engineMatcher', () => { throw new TypeError('github.engineMatcher is not a function'); });
+  endFor(other.s, 'stop');
+  assert.deepStrictEqual(cardFailures(other.w), [cardLine('github.engineMatcher is not a function', keptClause(other.w))], other.w.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(other.w.itemDir), false);
+});
+
+test('a NoCredentialError in the card step goes on up', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w);
+  t.mock.method(pulls, 'comments', () => { throw new claim.NoCredentialError('none'); });
+  assert.throws(() => endFor(s, 'stop'), { name: 'NoCredentialError' });
+  assert.deepStrictEqual(cardFailures(w), []);
+});
+
+test('a card comment gone between the read and the edit: a new one is posted', (t) => {
+  const { w, s } = seeded(t);
+  const earlier = plant(w, `old\n${MARK}`);
+  withCard(w);
+  const read = pulls.comments;
+  t.mock.method(pulls, 'comments', (...args) => {
+    const all = read(...args);
+    w.comments = w.comments.filter((c) => c.id !== earlier.id);
+    return all;
+  });
+  endFor(s, 'stop');
+  assert.deepStrictEqual(w.commentEdits, []);
+  assert.strictEqual(cards(w).length, 1);
+  assert.ok(cards(w)[0].id > earlier.id);
+  assert.deepStrictEqual(cardFailures(w), []);
+});
+
+test('AC9.1: the closing comment and the stopped event are byte-equal with and without a card', (t) => {
+  const bare = (w) => w.events().map(({ key, at, ...rest }) => rest);
+  const ended = (card) => {
+    const { w, s } = seeded(t);
+    if (card) withCard(w);
+    endFor(s, 'stop');
+    return { closing: closing(w).map((c) => c.body), events: bare(w), cards: cards(w).length };
+  };
+  const without = ended(false);
+  const withIt = ended(true);
+  assert.deepStrictEqual([without.cards, withIt.cards], [0, 1]);
+  assert.deepStrictEqual(withIt.closing, without.closing);
+  assert.deepStrictEqual(withIt.events, without.events);
+});
+
+test('AC10.1: a marker comment of another login is never edited', (t) => {
+  const { w, s } = seeded(t);
+  const theirs = plant(w, `x\n${MARK}`, 'someone');
+  withCard(w);
+  const edits = t.mock.method(pulls, 'editComment'); // calls through: the world would refuse the edit (403), so ask whether one was tried
+  endFor(s, 'stop');
+  assert.strictEqual(edits.mock.callCount(), 0, 'no edit of another login\'s comment is tried');
+  assert.strictEqual(w.comments.find((c) => c.id === theirs.id).body, theirs.body);
+  assert.deepStrictEqual(w.commentEdits, []);
+  assert.deepStrictEqual(cards(w).filter((c) => c.login === 'engine-bot').length, 1);
+});
+
+test('AC11.3: the marker on a line that is not the last does not match', (t) => {
+  const { w, s } = seeded(t);
+  const planted = plant(w, `${MARK}\nlater`);
+  withCard(w);
+  endFor(s, 'stop');
+  assert.strictEqual(w.comments.find((c) => c.id === planted.id).body, planted.body);
+  assert.deepStrictEqual(w.commentEdits, []);
+  assert.strictEqual(cards(w).length, 1);
+});
+
+test('AC12.1: with a card comment on the issue, highestAsk, deputyAnswered and the answer reader return what they return without it', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w, '/answer merge\n/set deputy off\n<!-- engine-question widgets#7 q9 tests-failed -->\n');
+  endFor(s, 'stop');
+  const all = pulls.comments(w.github, SLUG, 7);
+  const mine = pulls.engineMatcher(w.github, SLUG);
+  const card = all.filter((c) => c.body.split('\n').pop() === MARK);
+  assert.strictEqual(card.length, 1);
+  const without = all.filter((c) => !card.includes(c));
+  assert.strictEqual(holds.highestAsk(all, mine, 'widgets', 7), holds.highestAsk(without, mine, 'widgets', 7));
+  assert.deepStrictEqual(holds.deputyAnswered(all, mine, 'widgets', 7), holds.deputyAnswered(without, mine, 'widgets', 7));
+  assert.ok(!answers.answerBatch(all, { question: { id: 0 }, lastAnswer: 0 }, mine).some((c) => c.id === card[0].id));
 });

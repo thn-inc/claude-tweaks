@@ -39,8 +39,15 @@
 //        the next run's step 2 retries from.
 //     5. the item's waits are ended, its Build streams copied to `kept-streams/` (a failed copy is said, never stops the end), the
 //        unpushed work and the handoff card kept beside them (workspace.keepEndedWork, #6898: a failure is said and the folder is
-//        kept, so the next run repeats this step), and the folder removed (workspace.remove); a throw is said, and the next run
-//        finishes.
+//        kept, so the next run repeats this step), then the card posted on the issue as the engine's own comment ending in
+//        `<!-- engine-card {repo}#{n} -->` (#6955): the one such comment is replaced in place (found by that last line among the
+//        engine's own comments, highest id; an edit refused posts a new one), and none on a superseded end. A failure is said
+//        naming the kept folder and never keeps the claim or the folder. Then the folder is removed (workspace.remove); a throw
+//        is said, and the next run finishes.
+//
+//   cardComment(card, { repoName, number, scrub? }) -> string | null; cardMarker(repoName, number) -> string
+//   The card comment's text (CARD_HEADING, the card's lines as model words, the marker last; null when no line is left to read
+//   or there is no card), and its marker line.
 //
 //   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
 //     -> { end: 'stopped', reason: 'grant-removed', text }
@@ -82,11 +89,38 @@ const takenOutLine = (cp) => `taken out: the revert of ${sha7(cp.mergeCommit)} m
 const CARD_HEADING = 'The last card a worker handed on before this item was stopped (the worker\'s own words, not checked by the engine):';
 const cardMarker = (repoName, number) => `<!-- engine-card ${repoName}#${number} -->`;
 function cardComment(card, { repoName, number, scrub = (t) => t }) {
+  if (card === null || card === undefined) return null;
   const lines = String(card).split(/\r?\n/).filter((l) => l.trim() !== '')
     .map((l) => holds.modelWords(redactOrWithhold(scrub(l)).text.replace(/`{3,}/g, '``').replace(/~{3,}/g, '~~')))
     .filter((l) => l !== null);
   if (lines.length === 0) return null;
   return `${holds.quiet([CARD_HEADING, ...lines].join('\n'))}\n${cardMarker(repoName, number)}`;
+}
+
+// Step 5's card: posted on the issue, or the engine's own card comment there (found by its marker as the last line, highest id)
+// edited in place, so a repeat after a kill posts no second one. A failure is said and never stops the end; a NoCredentialError
+// goes on up.
+function postCard({ github, slug, number, itemDir, work, print, sayScrub }) {
+  const repoName = slug.split('/')[1];
+  let detail;
+  try {
+    const body = cardComment(checkpoint.readCard(itemDir), { repoName, number, scrub: sayScrub });
+    if (body === null) return;
+    const marker = cardMarker(repoName, number);
+    const all = pulls.comments(github, slug, number);
+    const isMine = pulls.engineMatcher(github, slug);
+    const own = all.filter((c) => isMine(c.login) && String(c.body).trimEnd().split(/\r?\n/).pop() === marker);
+    const last = own.reduce((a, c) => (a === null || c.id > a.id ? c : a), null);
+    if (last !== null && pulls.editComment(github, slug, last.id, body).ok) return;
+    const posted = pulls.postComment(github, slug, number, body);
+    if (posted.ok) return;
+    detail = posted.detail;
+  } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
+    detail = err && err.message ? err.message : String(err);
+  }
+  const kept = work.kept.includes('handoff-card.txt') ? `it is kept in ${sayScrub(work.keptDir)}` : 'it was not kept';
+  print(`the worker's card could not be posted on the issue (${sayScrub(collapse(detail, 200))}); ${kept}`);
 }
 
 function closingComment(cp, why) {
@@ -236,6 +270,7 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     const what = work.kept.map((f) => (f === 'work.patch' ? 'the unpushed work (work.patch)' : 'the handoff card')).join(' and ');
     print(`kept ${what} in ${sayScrub(work.keptDir)}`);
   }
+  if (!superseded) postCard({ github, slug, number, itemDir, work, print, sayScrub });
   try { workspace.remove(itemDir); } catch (err) {
     print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
   }
