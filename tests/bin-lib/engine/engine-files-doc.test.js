@@ -100,6 +100,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
+  const countedRows = tableRows(text, 'The counted event');
+  assert.deepStrictEqual(countedRows.filter((r) => strip(r[1]) === 'yes').map((r) => strip(r[0])), [...S.EVENT_KIND_REQUIRED.counted], 'required fields of the counted event table');
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes("counted in UTF-16 code units (JavaScript's `note.length`)"), 'the document states how noteMax is counted');
   assert.ok(kindsText.includes('Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note.'), 'the document states the add-only rule');
@@ -226,6 +228,8 @@ test('the event-kind and required-field tables equal the code', () => {
 test('the pin goes red when a kind or field drifts', () => {
   const text = docText();
   const mutations = {
+    'markedAt removed from the counted row': text.split('\n')
+      .map((l) => (l.startsWith('| `markedAt` |') ? l.replace('| yes |', '| no |') : l)).join('\n'),
     'the held row deleted': text.split('\n').filter((l) => !l.startsWith('| `held` |')).join('\n'),
     'reason removed from the waiting row': text.split('\n')
       .map((l) => (l.startsWith('| `waiting` |') ? l.replace('`reason`', '') : l)).join('\n'),

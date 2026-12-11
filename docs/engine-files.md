@@ -56,7 +56,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of fifteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of sixteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -75,6 +75,7 @@ The closed set of fifteen kinds. A line of `events.jsonl` is one JSON object wit
 | `word` | `version`, `knows` |
 | `line` | `orderBy`, `line`, `waiting`, `setAside`, `larger` |
 | `measured` | `reading`, `final`, `merged` |
+| `counted` | `markedAt`, `settingsComment`, `merged`, `questions` |
 
 A `word` event is the engine's own word: it says which engine version runs and what that engine knows, and is not a move.
 
@@ -213,6 +214,21 @@ A reading is identified by the machine whose events file carried the event, toge
 
 Summed fields are counts and spend, which a reader may add across machines; per-machine fields are a ratio, a median, a time or a state, shown beside the machine and never added up.
 
+## The counted event
+
+A `counted` event is the engine's count of the items merged since the maintainer's mark, in one repository, and the questions asked of him in them. It is about a repository, so `repo` is set and `item` is null; a `counted` event with a null `repo` or a non-null `item` fails (#6953).
+
+| Field | Required | Type | Meaning | Across machines |
+|---|---|---|---|---|
+| `markedAt` | yes | string, ISO time | the mark the count starts from | identity |
+| `settingsComment` | yes | integer | the comment of the settings issue that carries the mark | per machine |
+| `merged` | yes | integer, not negative | items merged since the mark | summed |
+| `questions` | yes | object | kind key → count of questions asked in those items | summed per key |
+
+A count is identified by the machine whose events file carried it, with `repo` and `markedAt`; the newest `counted` event by `at` replaces every earlier one of that identity.
+
+The mark in force is the newest item-less `decided` set event for `count-mark`; `value: 'none'` is no mark. An item counts by when it merged. A question is one `held` event. A machine whose `word` lacks `count-mark` writes no `counted` event.
+
 ## The Engine settings issue
 
 Each repository the engine runs in has one open issue labelled `engine-settings` and titled `Engine settings`; the oldest open issue with the label is the one in use. The engine opens it, writes its text and rewrites the text when a newer engine runs there. Its last line is the marker `<!-- engine-settings {version} -->`, `{version}` being `major.minor.patch`, optionally followed by a prerelease suffix. The marker's form is a contract: a later form is added beside this one, and readers keep reading this one. An engine rewrites the text only when the marker's version is lower than its own, and leaves it alone when its own version is unknown.
@@ -344,7 +360,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of fifteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line` or `measured` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
+- The event kinds are a closed set of sixteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line`, `measured` or `counted` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

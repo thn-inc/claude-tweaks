@@ -229,7 +229,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed', 'word', 'line', 'measured',
+  'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -248,6 +248,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   word: Object.freeze(['version', 'knows']),
   line: Object.freeze(['orderBy', 'line', 'waiting', 'setAside', 'larger']),
   measured: Object.freeze(['reading', 'final', 'merged']),
+  counted: Object.freeze(['markedAt', 'settingsComment', 'merged', 'questions']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
@@ -334,6 +335,8 @@ const FIELD_TYPES = Object.freeze({
     questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
     marked: ['object'], answerToEffect: ['object'], waitingForYou: ['integer'], perDay: ['array'], leftOut: ['integer'],
     finalOn: ['string'],
+    // the `counted` event's own field (#6953); `settingsComment`, `merged` and `questions` are reused
+    markedAt: ['string'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -619,6 +622,14 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     for (const field of ['larger', 'moved']) {
       if (isInt(event[field]) && event[field] < 0) errors.push(`${field} must not be negative`);
     }
+  }
+  if (typeof event.markedAt === 'string') errors.push(...timeErrors(event, ['markedAt']));
+  if (event.kind === 'counted') {
+    // A count is about one repository: a repo, no item.
+    if (event.repo === null || (event.item !== undefined && event.item !== null)) {
+      errors.push('counted event requires a non-null repo and a null item');
+    }
+    if (isInt(event.merged) && event.merged < 0) errors.push('merged must not be negative');
   }
   if (event.kind === 'measured') {
     // A reading is about one repository: a repo, no item.
