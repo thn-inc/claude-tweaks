@@ -1682,3 +1682,18 @@ test('#6956 AC14.2: a kill after the drafted question was posted and before its 
   assert.deepStrictEqual(w.cp().deputyDrafted, { ask: w.cp().asked, hold: 'ceiling', answer: 'change' });
   assert.ok(questionOf(w).includes('<!-- engine-deputy-draft widgets#7 q' + w.cp().asked + ' ceiling -->'));
 });
+
+test('#6956 AC14.2 AC13.1: withdrawn and asked again under the next number, the draft note sent back reads as-written', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  const k = killedAt(w, isQuestionPost, { before: false });
+  await goWith(w, launch, { ctx: { github: k.github } });
+  await goWith(w, launch);
+  assert.strictEqual(w.cp().deputyDrafted.ask, w.cp().deputyCall.ask + 1, 'asked again under the next number; deputyCall.ask is as recorded');
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: `/answer change ${DRAFT_NOTE}` });
+  const toBuild = (s, cp) => (checkpoint.phaseOf(cp) === 'implement' && !cp.question ? { end: 'at-build' } : null);
+  assert.strictEqual((await goWith(w, deputyLaunch(w, []), { deps: { beforeStep: toBuild } })).end, 'at-build');
+  const sent = kinds(w, 'decided').filter((e) => e.by === 'maintainer');
+  assert.deepStrictEqual(sent.map((e) => [e.decision, e.draftUse]), [['change', 'as-written']]);
+  assert.strictEqual(w.cp().draftSent, true);
+});

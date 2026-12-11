@@ -738,3 +738,108 @@ test('carry and answerWaits read no answer for a question whose id is null', asy
   assert.deepStrictEqual([replies(w), kinds(w, 'decided'), w.cp().lastAnswer, w.cp().question.id], [[], [], pending.lastAnswer, null]);
   assert.strictEqual(w.pulls.get(50).state, 'open');
 });
+
+// ---- #6956: what the maintainer did with the deputy's draft (draftUse) ----
+
+const DRAFT_NOTE = 'read only the top part of src/a.js; the rest is generated';
+// Held at Build's ceiling with the deputy's draft recorded as Task 5 leaves it: the question posted, deputyCall at drafted.
+async function draftedHeld(t, answer = 'change') {
+  const w = world(t, { ghCap: GH_CAP });
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  assert.deepStrictEqual((await go(w)).reason, 'ceiling');
+  const cp = w.cp();
+  const call = { ask: cp.asked, hold: 'ceiling', step: 'drafted', standIn: 'drafted', cause: 'drafted', answer, ...(answer === 'change' ? { note: DRAFT_NOTE } : {}), quotes: ['STATUS: partial'], points: 0.01, reading: null, failing: [], posted: true };
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: call, deputyDrafted: { ask: cp.asked, hold: 'ceiling', answer } }), w.ctx().now);
+  return w;
+}
+const decidedBy = (w) => kinds(w, 'decided').filter((e) => e.by === 'maintainer');
+
+test('#6956 AC13.1 AC13.2 AC13.4 AC13.5 AC15.3: the draft note sent, with its white space changed, is as-written; another note is edited; both owe an outcome', async (t) => {
+  for (const [note, use] of [[DRAFT_NOTE, 'as-written'], [`  ${DRAFT_NOTE.replace(/ /g, '   ')}\n`, 'as-written'], ['read the whole file', 'edited']]) {
+    const w = await draftedHeld(t);
+    const id = comment(w, `/answer change ${note}`);
+    assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
+    const [d] = decidedBy(w);
+    assert.deepStrictEqual([d.decision, d.draftUse, d.answer, d.by], ['change', use, id, 'maintainer'], use);
+    assert.deepStrictEqual([w.cp().draftSent, w.cp().pickup], [true, null]);
+    assert.ok(!w.comments.filter((c) => c.login === 'boss').some((c) => c.body.includes('<!--')), 'his comment carries no marker');
+  }
+});
+
+test('#6956 AC13.3 AC15.2: any other word is not-used and owes no outcome', async (t) => {
+  const w = await draftedHeld(t);
+  comment(w, '/answer stop');
+  await go(w);
+  assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.draftUse]), [['stop', 'not-used']]);
+  assert.ok(!w.events().some((e) => 'draftOutcome' in e));
+});
+
+test('#6956 AC13.1: run-again is as-written by its word; draftUseOf is the closed rule', () => {
+  const cp = (answer, note) => ({ asked: 3, held: { reason: 'no-ci-run', text: '' }, question: { id: 9, kind: 'no-ci-run', offers: ['run-again', 'change', 'stop'] },
+    deputyDrafted: { ask: 3, hold: 'no-ci-run', answer }, deputyCall: { ask: 3, hold: 'no-ci-run', step: 'drafted', answer, ...(note ? { note } : {}) } });
+  assert.deepStrictEqual(answers.draftUseOf(cp('run-again'), 'run-again', ''), { draftUse: 'as-written' });
+  assert.deepStrictEqual(answers.draftUseOf(cp('run-again'), 'change', 'x'), { draftUse: 'not-used' });
+  assert.deepStrictEqual(answers.draftUseOf(cp('change', 'a  b'), 'change', ' a b '), { draftUse: 'as-written' });
+  assert.deepStrictEqual(answers.draftUseOf(cp('change', 'a b'), 'change', 'a c'), { draftUse: 'edited' });
+});
+
+test('#6956 AC13.2: a note copied from the rendered page, visibly equal but byte-different from the stored draft, is edited; the stored bytes are as-written', () => {
+  const cp = (note) => ({ asked: 3, held: { reason: 'ceiling', text: '' }, question: { id: 9, kind: 'ceiling', offers: ['change', 'stop'] },
+    deputyDrafted: { ask: 3, hold: 'ceiling', answer: 'change' }, deputyCall: { ask: 3, hold: 'ceiling', step: 'drafted', answer: 'change', note } });
+  const stored = 'ask @\u200Bsomeone about &lt;b> first'; // what modelText stored: U+200B after @, &lt; for <
+  assert.deepStrictEqual(answers.draftUseOf(cp(stored), 'change', 'ask @someone about <b> first'), { draftUse: 'edited' }, 'as the page renders it');
+  assert.deepStrictEqual(answers.draftUseOf(cp(stored), 'change', stored), { draftUse: 'as-written' }, 'as the hub sends it back');
+});
+
+test('#6956 AC13.1 AC13.6: the classification matches the draft by step and hold, not by deputyCall.ask', () => {
+  // after a withdrawn post the question is asked again as q4: deputyDrafted.ask follows it, deputyCall.ask stays 3
+  const cp = { asked: 4, held: { reason: 'ceiling', text: '' }, question: { id: 9, kind: 'ceiling', offers: ['change', 'stop'] },
+    deputyDrafted: { ask: 4, hold: 'ceiling', answer: 'change' }, deputyCall: { ask: 3, hold: 'ceiling', step: 'drafted', answer: 'change', note: 'read less' } };
+  assert.deepStrictEqual(answers.draftUseOf(cp, 'change', 'read less'), { draftUse: 'as-written' });
+  assert.deepStrictEqual(answers.draftUseOf({ ...cp, deputyCall: { ...cp.deputyCall, hold: 'no-valid-card' } }, 'change', 'read less'), { draftUse: 'edited' }, 'another hold call is not this draft');
+});
+
+test('#6956 AC13.6 AC13.7: an answer to an earlier question of the item, or to a question with no draft, is never classified', () => {
+  const base = { asked: 4, held: { reason: 'ceiling', text: '' }, question: { id: 9, kind: 'ceiling', offers: ['change', 'stop'] }, deputyCall: { ask: 3, hold: 'ceiling', step: 'drafted', answer: 'change', note: 'n' } };
+  assert.deepStrictEqual(answers.draftUseOf({ ...base, deputyDrafted: { ask: 3, hold: 'ceiling', answer: 'change' } }, 'change', 'n'), {});
+  assert.deepStrictEqual(answers.draftUseOf({ ...base, deputyDrafted: null }, 'change', 'n'), {});
+});
+
+test('#6956 AC24.1: a non-admin /answer change with the draft note is not carried out and not classified', async (t) => {
+  const w = await draftedHeld(t);
+  comment(w, `/answer change ${DRAFT_NOTE}`, 'writer');
+  await go(w);
+  assert.deepStrictEqual([kinds(w, 'decided').length, w.cp().draftSent, Boolean(w.cp().held)], [0, undefined, true]);
+  assert.deepStrictEqual(replies(w), [REFUSED]);
+});
+
+test('#6956 AC15.3 AC15.4: a kill between the trip back and the decided move writes the decided event with draftUse once, and draftSent with it', async (t) => {
+  const w = await draftedHeld(t);
+  const id = comment(w, `/answer change ${DRAFT_NOTE}`);
+  let dead = false;
+  // AC12.3's kill seam: once tripBack's sent-back move is whole, the next read of ctx.now is changeTrip's decided move
+  const now = () => {
+    if (!dead && kinds(w, 'sent-back').length === 1 && kinds(w, 'decided').length === 0 && !w.cp().pending) { dead = true; throw new Error('killed here'); }
+    return new Date(w.now);
+  };
+  await go(w, { ctx: { now }, deps: { beforeStep: toBuild } });
+  assert.ok(dead, 'killed after the trip back');
+  const killed = w.cp();
+  assert.deepStrictEqual([kinds(w, 'decided').length, killed.held, killed.draftSent, killed.pickup.draftUse], [0, null, undefined, 'as-written'], 'the pickup holds the classification; draftSent waits for the decided move');
+  assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
+  const decideds = kinds(w, 'decided');
+  assert.deepStrictEqual(decideds.map((e) => [e.decision, e.by, e.draftUse, e.answer]), [['change', 'maintainer', 'as-written', id]]);
+  assert.deepStrictEqual([w.cp().draftSent, w.cp().pickup, w.cp().question], [true, null, null]);
+  // a later pass writes no second decided event and keeps draftSent
+  assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
+  assert.deepStrictEqual([kinds(w, 'decided').length, w.cp().draftSent], [1, true]);
+});
+
+test('#6956 AC13.3: a hand close of the issue on a drafted question is a stop that did not use the draft', async (t) => {
+  const w = await draftedHeld(t);
+  w.issues.get(7).state = 'CLOSED';
+  w.events_.push({ id: 2, event: 'closed', actor: { login: 'boss', type: 'User' }, created_at: '2026-12-17T09:00:00Z' });
+  await go(w);
+  assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.draftUse]), [['stop', 'not-used']]);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+});

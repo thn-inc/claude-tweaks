@@ -209,6 +209,22 @@ const whereOf = (cp) => {
 const decidedEvent = (where, decision, extra = {}) => ({ kind: 'decided', ...where, decision, by: 'maintainer', ...extra });
 // What a decided event says of the comment it answers: its id, and the time GitHub gave it when it has one (#6806).
 const pickupOf = (c) => ({ answer: c.id, ...(typeof c.createdAt === 'string' ? { answeredAt: c.createdAt } : {}) });
+// What the maintainer did with the deputy's draft (#6956), for the decided event of his answer -> { draftUse } | {}: {} unless
+// the question he answered is the drafted one (checkpoint.draftAsked). Another word than the draft's is not-used; run-again is
+// as-written by its word; a change is as-written when his note equals the draft's after white-space collapse only (no
+// modelText or scrub on his side), else edited. The draft's note is the drafted call's for the same hold, never keyed on
+// deputyCall.ask: a withdrawn question asked again moves only deputyDrafted.ask. No such call: no draft note, so edited.
+function draftUseOf(cp, word, note) {
+  if (!lazy().checkpoint.draftAsked(cp)) return {};
+  const drafted = cp.deputyDrafted;
+  if (word !== drafted.answer) return { draftUse: 'not-used' };
+  if (word !== 'change') return { draftUse: 'as-written' };
+  const call = cp.deputyCall;
+  const draftNote = call && call.step === 'drafted' && call.hold === drafted.hold && typeof call.note === 'string' ? call.note : null;
+  return { draftUse: draftNote !== null && typeof note === 'string' && collapseWs(note) === collapseWs(draftNote) ? 'as-written' : 'edited' };
+}
+// A draft he sent, as written or edited, owes its outcome: the checkpoint's draftSent, written with the decided move.
+const draftSentOf = (pick) => (pick && (pick.draftUse === 'as-written' || pick.draftUse === 'edited') ? { draftSent: true } : {});
 // The `behind` of a change answer's decided event: the item is on its way to a step that runs a worker, and the caller
 // (deps.behind, a key "{owner}/{repo}#{N}") says the answer waited behind a running step. Read from the checkpoint the trip back wrote,
 // with `patch` laid over it when the decided event goes in the same move as the patch (run-again at Test).
@@ -294,7 +310,7 @@ function handAction(s, cp) {
     if (pr.merged && counts(pr.mergedBy)) {
       replyOnce(`merged-pr${cp.pr}`, REPLY.handMerged);
       // merged by hand: no land of the engine's read the guarded files, so none is recorded (Accept says so)
-      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge'));
+      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge', draftUseOf(cp, 'merge', '')));
       s.say(s.scrub(`pull request #${cp.pr} was merged by hand: taken as merge`));
       return { taken: true, out: null };
     }
@@ -303,7 +319,7 @@ function handAction(s, cp) {
       if (closed && counts(closed.actor)) {
         replyOnce(`closed-pr${cp.pr}-e${closed.id}`, REPLY.handClosed);
         s.say(s.scrub(`pull request #${cp.pr} was closed by hand: taken as stop`));
-        return { taken: true, out: stopItem(s, where) };
+        return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', '')) };
       }
     }
   }
@@ -313,7 +329,7 @@ function handAction(s, cp) {
     if (closed && counts(closed.actor)) {
       replyOnce(`closed-issue-e${closed.id}`, REPLY.issueClosed);
       s.say('the issue was closed by hand: taken as stop');
-      return { taken: true, out: stopItem(s, where) };
+      return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', '')) };
     }
   }
   return NONE;
@@ -406,7 +422,7 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event })
     state.mv(s, {
       lastAnswer: id, held: null, question: null, updating: null, pr: null, ciOnMain: null, ciSeen,
       ...(merged ? { commit: r.commit, base: r.base, pushed: true } : {}),
-      last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 },
+      last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 }, ...draftSentOf(pick),
     }, event || decidedEvent(where, 'run-again', pick));
     s.say(s.scrub(`answer carried out: run-again; CI runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
     return null;
@@ -415,7 +431,7 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event })
   replied();
   const patch = {
     lastAnswer: id, held: null, question: null, updating: null, baseRed: null,
-    ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}),
+    ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}), ...draftSentOf(pick),
   };
   state.mv(s, patch, event || decidedEvent(where, 'run-again', { ...pick, ...behindOf(s, patch) }));
   s.say(s.scrub(`answer carried out: run-again; Test runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
@@ -442,7 +458,7 @@ async function changeTrip(s, cp, { id, note, where, tripBack, materialOf, replie
     material: () => ({ ...materialOf(s, cp), note }),
     patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null, ...(pick === undefined ? {} : { pickup: pick }) },
   });
-  state.mv(s, { question: null, pickup: null }, event || decidedEvent(where, 'change', { ...pick, ...behindOf(s) }));
+  state.mv(s, { question: null, pickup: null, ...draftSentOf(pick) }, event || decidedEvent(where, 'change', { ...pick, ...behindOf(s) }));
   return out;
 }
 
@@ -455,7 +471,7 @@ const deputyChange = (cp) => {
 };
 function finishDecided(s, cp) {
   const { state, deputy } = lazy();
-  state.mv(s, { question: null, pickup: null }, deputyChange(cp) ? deputy.eventFor(s, cp) : decidedEvent(whereOf(cp), 'change', cp.pickup || {}));
+  state.mv(s, { question: null, pickup: null, ...draftSentOf(cp.pickup) }, deputyChange(cp) ? deputy.eventFor(s, cp) : decidedEvent(whereOf(cp), 'change', cp.pickup || {}));
 }
 
 // One held item's pass. -> null when an answer or a hand action moved it (the loop goes on), else a result: the held one,
@@ -505,7 +521,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   // An interrupted carry's answer already holds its carried reply under `c{id}`, which would swallow the refusal, so the
   // refusal of its re-run takes its own key and is posted beside it.
   const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
-  const pick = pickupOf(c);
+  const pick = { ...pickupOf(c), ...draftUseOf(cp, parsed.word, parsed.note) };
   const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse, pick };
   if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }, pick); }
   if (parsed.word === 'change') return changeTrip(s, fresh, opts);
@@ -539,4 +555,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, changeTrip, carryRunAgain, whereOf, pickupOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, edited };
+module.exports = { WORDS, NOTE_MAX, runAgainStep, REPLY, answerHead, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, changeTrip, carryRunAgain, whereOf, pickupOf, draftUseOf, draftSentOf, behindOf, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey, edited };
