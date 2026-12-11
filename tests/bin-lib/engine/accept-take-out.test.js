@@ -352,6 +352,20 @@ test('AC3.1: an unclean take-out posts the second question and changes nothing e
   assert.strictEqual(w.cloneCount, clones);
 });
 
+test('AC5.1: the take-out\'s second question writes about with the title and the card, or card: null', async (t) => {
+  for (const noCard of [false, true]) {
+    const { w } = await askedTakeOut(t);
+    trunkMovesOn(w);
+    if (noCard) fs.rmSync(path.join(w.itemDir, 'handoff-card.txt'));
+    answer(w, '/answer take-out it broke the empty list');
+    await runOut(w);
+    const about = helds(w).pop().about;
+    assert.deepStrictEqual(about, noCard
+      ? { title: 'Do a thing', card: null }
+      : { title: 'Do a thing', card: { did: 'a change.', decided: 'the smallest one.', open: 'nothing.', status: 'done' } });
+  }
+});
+
 test('an unclean take-out names a conflicting commit whose subject has no (#N) by its sha7', async (t) => {
   const { w } = await askedTakeOut(t);
   trunkMovesOn(w, 'Tidy the list by hand');

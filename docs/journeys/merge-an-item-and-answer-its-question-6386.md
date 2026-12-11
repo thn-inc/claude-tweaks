@@ -58,7 +58,7 @@ files:
   - A merge of a commit other than the one the facts saw.
 
 ### 3. Answer the question on the issue
-- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold, `Needs reading: yes (…)` with the reason no stand-in may answer it (`a guarded file`, `a screen path`, or `not the acceptance question`), the line `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.`, and the answers it takes.
+- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the worker's own account (`What the worker left (its own words, not checked):` with its Did, Decided, Open and Status lines; see `answer-a-held-question-from-the-workers-account-6954.md`), then the rule for that kind of hold, `Needs reading: yes (…)` with the reason no stand-in may answer it (`a guarded file`, `a screen path`, or `not the acceptance question`), the line `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.`, and the answers it takes.
 - **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`, or `/answer run-again` where the question offers it. The engine reads it the next time it runs on the machine, and every half minute while it stays up, also while a worker builds or tests another item (#6806).
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
@@ -125,4 +125,5 @@ files:
 - Updated during the build of #6808 (run `2026-12-07T153958-spec-6808`): step 3 says a hold's question carries `Needs reading: yes (…)` and the note limit, and its `held` event carries the same as a `question` block.
 - Updated during the build of #6809 (run `2026-12-07T210703-spec-6809`): steps 1 and 3 say a third trip back for red CI and `no-ci-run` offer `/answer run-again`, which runs CI again on a new pull request with no worker and no trip.
 - Updated during the build of #6898 (run `2026-12-09T175429-spec-6898`): step 5 says an end without a merge keeps the item's unpushed work as `work.patch` and its handoff card beside the Build streams in `kept-streams/`, before the streams, and keeps the item's folder when that keep fails.
+- Updated at wrap-up of #6954 (run `2026-12-11T080715-spec-6954`): step 3 says the hold's question carries the worker's own account between what code checked and the rule.
 - Updated during the build of #6955 (run `2026-12-11T081512-spec-6955`): step 5 says an end without a merge posts the worker's card on the issue as one engine comment ending in `<!-- engine-card {repo}#{n} -->`, edited in place on a later stop.

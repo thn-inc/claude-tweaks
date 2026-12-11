@@ -131,7 +131,8 @@ function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
   });
 }
 
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null }) {
+// `passage`: the worker's account (about.passageLines), lines already made safe one each; the deputy's call passes none (#6954 AC9).
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver, cause);
   const effectOf = effectFor(pr, station);
@@ -142,6 +143,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     ...found.map((f) => `  ${f}`),
     `Checked by code: ${checked}`,
     ...(typeof reading === 'string' ? [readingLine(reading)] : []),
+    ...passage,
     `The rule for this kind of hold: ${rule}`,
     ...question.lines(b, { accepting: false }),
     '',
@@ -155,7 +157,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
+  const { reason, where, found, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -164,7 +166,7 @@ function ask(s, cp, desc) {
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
   const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, cause, mark, block }));
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, offers, pr, rule: scrubbedRule, cause, mark, block }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
