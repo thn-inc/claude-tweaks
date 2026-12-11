@@ -707,12 +707,15 @@ function removeCopy(itemDir) {
   takeAway(path.join(assertItemFolder(itemDir, 'removeCopy'), 'work'));
 }
 
+// The tracking ref the base's fetch fills.
+function trackingRef(baseRef) { return `refs/remotes/origin/${baseRef}`; }
+
 // fetchBase: the fetch updateFromBase makes, on its own. It returns the tracking ref, refs/remotes/origin/{baseRef}.
 // WorkspaceError fetch-failed when the fetch fails. holdsBase reads whether `commit` holds that ref, with no fetch.
 function fetchBase({ exec = defaultRun, github, workDir, baseRef }) {
   checkBaseRef(baseRef);
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  const tracking = `refs/remotes/origin/${baseRef}`;
+  const tracking = trackingRef(baseRef);
   const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${baseRef}:${tracking}`], { remote: true, call: 'git fetch' });
   if (f.code !== 0 || f.error) throw new WorkspaceError('fetch-failed', `fetch of ${baseRef} failed: ${failText(github, f)}`);
   return tracking;
@@ -723,7 +726,7 @@ function holdsBase({ exec = defaultRun, github, workDir, baseRef, commit }) {
   checkBaseRef(baseRef);
   checkHex('commit', commit);
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  const r = g.call(['merge-base', '--is-ancestor', `refs/remotes/origin/${baseRef}`, commit]);
+  const r = g.call(['merge-base', '--is-ancestor', trackingRef(baseRef), commit]);
   if (r.code === 0) return true;
   if (r.code === 1) return false;
   throw new WorkspaceError('git-failed', `git merge-base failed: ${failText(github, r)}`);
@@ -744,7 +747,7 @@ function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, i
   checkBaseRef(baseRef);
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
   if (g.out(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}`) throw new WorkspaceError('git-failed', `the working copy is not on ${branch}`);
-  const tracking = fetched ? `refs/remotes/origin/${baseRef}` : fetchBase({ exec, github, workDir, baseRef });
+  const tracking = fetched ? trackingRef(baseRef) : fetchBase({ exec, github, workDir, baseRef });
   const contained = g.call(['merge-base', '--is-ancestor', tracking, 'HEAD']);
   if (contained.code === null || contained.code === undefined) throw new WorkspaceError('git-failed', 'git merge-base did not run');
   if (contained.code === 0) return { state: 'current', commit: g.out(['rev-parse', '--verify', 'HEAD']) };
