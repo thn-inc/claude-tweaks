@@ -28,7 +28,7 @@ guards · read these with the bar; none of them is in the median
   old merge check on the merged diffs         not run yet: it is run once, when the period ends
 
   visits that started behind main: 3 of 3
-  brought up to date before 1 visits · left as it was, a conflict: 1 · not updated: 0
+  brought up to date before 1 visit · left as it was, a conflict: 1 · not updated: 0
 
 answered for you · last 7 days
   "Clean accepts": none

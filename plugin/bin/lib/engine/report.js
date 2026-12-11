@@ -694,7 +694,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   const br = fig.branches;
   out.push(`  visits that started behind main: ${br.behind} of ${br.visits}`);
   if (br.updated + br.conflict + br.failed > 0) {
-    out.push(`  brought up to date before ${br.updated} visits · left as it was, a conflict: ${br.conflict} · not updated: ${br.failed}`);
+    out.push(`  brought up to date before ${plural(br.updated, 'visit', 'visits')} · left as it was, a conflict: ${br.conflict} · not updated: ${br.failed}`);
   }
   out.push('');
 

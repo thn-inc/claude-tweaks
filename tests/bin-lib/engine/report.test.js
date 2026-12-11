@@ -1317,8 +1317,15 @@ test('AC16.1: the report prints visits that started behind main', () => {
 
 test('AC16.2: when the setting acted, the act line', () => {
   const { out } = branchLines([branchOf('started', 'brought-up-to-date', 1), branchOf('started', 'conflict', 2, { conflictFiles: 2 }), branchOf('started', 'update-failed', 3, { cause: 'moved' })]);
-  assert.match(out, /^ {2}brought up to date before 1 visits · left as it was, a conflict: 1 · not updated: 1$/m);
+  assert.match(out, /^ {2}brought up to date before 1 visit · left as it was, a conflict: 1 · not updated: 1$/m);
   assert.match(out, /visits that started behind main: 3 of 3/);
+});
+
+test('AC16.2: the act line says 1 visit and 2 visits', () => {
+  const one = branchLines([branchOf('started', 'brought-up-to-date', 1)]).out;
+  assert.match(one, /^ {2}brought up to date before 1 visit · left as it was, a conflict: 0 · not updated: 0$/m);
+  const two = branchLines([branchOf('started', 'brought-up-to-date', 1), branchOf('finished', 'brought-up-to-date', 2)]).out;
+  assert.match(two, /^ {2}brought up to date before 2 visits · left as it was, a conflict: 0 · not updated: 0$/m);
 });
 
 test('D1: no Test failed right after an update line', () => {
