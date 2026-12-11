@@ -27,6 +27,7 @@ files:
   - Before 10 items merged after the switch-on, the block reads `no reading yet: {n} of 10 merged items since it was switched on` and still prints the 30 items before.
   - The switch-on time is the first `/set clean-accepts on rule {n}` this machine took, whatever the rule; a later off or rule change does not restart the count.
   - Two repositories with the same name under different owners print their full `owner/name`.
+  - A repository with a count mark in force also prints `since your mark (…): {q} questions · {m} merged items` (and `by kind:`) in its block, even outside the period or with Clean accepts never switched on (journey `count-your-questions-from-a-mark-6953`).
 - **Red flags:**
   - A block that starts again after an off-and-on.
   - The block moving the period lines above it (the period day, the time split, the 7-day "answered for you" window).
@@ -84,3 +85,4 @@ files:
 ## Origin
 - Created during the build of #6814 (run `2026-12-08T124653-spec-6814`): the stand-ins measure block in `engine report`, `measure.js`, and the `measured` event the loop publishes.
 - Updated during the build of #6815 (run `2026-12-08T154436-spec-6815`): step 3 adds the deputy to the answers by who, step 4 adds its two spend causes (see `let-the-deputy-steer-a-held-item-6815`).
+- Updated during the build of #6953 (run `2026-12-11T081515-spec-6953`): step 1 notes the count-from-your-mark lines a marked repository's block carries.

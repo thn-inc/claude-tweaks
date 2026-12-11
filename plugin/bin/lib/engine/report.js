@@ -58,8 +58,8 @@ function itemFacts(events, { since = null } = {}) {
   const items = new Map();
   let now = null;
   for (const e of events) {
-    // a `measured` event is the engine's own publication, written after the fact: it never moves the period's now
-    if (e.kind !== 'measured' && (now === null || Date.parse(e.at) > Date.parse(now))) now = e.at;
+    // a `measured` or `counted` event is the engine's own publication, written after the fact: it never moves the period's now
+    if (e.kind !== 'measured' && e.kind !== 'counted' && (now === null || Date.parse(e.at) > Date.parse(now))) now = e.at;
     if (e.item === null || e.item === undefined) continue;
     const key = `${e.repo}#${e.item}`;
     if (!items.has(key)) {
@@ -215,7 +215,8 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && x.kind !== 'measured' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
+      // the wait ends at its scope's next event of work: not another wait, a line, a setting, or the engine's own measured or counted publication
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && x.kind !== 'measured' && x.kind !== 'counted' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);
@@ -478,12 +479,16 @@ function laneFigures({ facts, period, inWindow, totalOf }) {
 
 // -> [{ repo, switchOn, result }], one per slug of `repos`, sorted by slug; `switchOn` and `result` are null when the
 // repository's Clean accepts was never switched on. The readings are measure.js's; this only hands it the report's own
-// weighing, `isLand`, `isCall` (the deputy's, #6815) and `timeSplit`.
-function standsFigures({ facts, weighed, now, repos }) {
+// weighing, `isLand`, `isCall` (the deputy's, #6815) and `timeSplit`. `withCount` adds each repository's count from its mark
+// (#6953) for the report; the `measured` read leaves it out, so a fault in the count never stops the readings.
+function standsFigures({ facts, weighed, now, repos, withCount = false }) {
   return [...repos].sort().map((repo) => {
     const switchOn = measureLib.switchOnOf(facts.events, repo);
     const result = switchOn ? measureLib.readings({ facts, weighed, repo, switchOn, now, isLand, isCall: deputyDay.isCall, timeSplit }) : null;
-    return { repo, switchOn, result };
+    const mark = withCount ? measureLib.markOf(facts.events, repo) : null;
+    // worked out now from the events, never read from a `counted` event (#6953)
+    const count = mark ? { mark, count: measureLib.countSince({ facts, repo, mark, isLand }) } : null;
+    return { repo, switchOn, result, count };
   });
 }
 
@@ -561,9 +566,12 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   const { measure, verdictOf } = measureFigures(input);
   const guards = { ...guardFigures(input, proc, verdictOf), ...verdictFigures(facts, verdicts, comparison) };
   // one measure block per repository the period's events name; with no period yet, none
-  const repos = input.period ? [...new Set(facts.events.filter((e) => e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
+  // a `counted` event is the engine's own publication: it names no repository the period worked in
+  const repos = input.period ? [...new Set(facts.events.filter((e) => e.kind !== 'counted' && e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
     .map((e) => e.repo))] : [];
-  const stands = standsFigures({ facts, weighed, now, repos });
+  // plus every repository with a count mark in force, in the period or not (#6953)
+  const marked = measureLib.markedReposOf(facts.events);
+  const stands = standsFigures({ facts, weighed, now, repos: [...new Set([...repos, ...marked])], withCount: true });
   return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
 }
 
@@ -802,10 +810,19 @@ function deputyLines({ deputy, out, value, safe, tokens }) {
 // One repository's stand-ins measure block (#6814), its lines pushed on `out`, then a blank line. Every text read from
 // an event goes through `safe`; numbers go through the render's own `count` (questions) and `value` (spend).
 function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
-  const { repo, switchOn, result } = stand;
+  const { repo, switchOn, result, count: counted } = stand;
+  const countLines = () => {
+    if (!counted) return;
+    const { mark, count: c } = counted;
+    const total = Object.values(c.questions).reduce((s, n) => s + n, 0);
+    out.push(`  since your mark (${safe(mark.markedAt, 40)}): ${total} questions · ${c.merged} merged items`);
+    const kinds = measureLib.kindsLargestFirst(c.questions);
+    if (kinds.length) out.push(`  by kind: ${kinds.map((k) => `${measureLib.KIND_LABEL[k]}: ${c.questions[k]}`).join(' · ')}`);
+  };
   const name = safe(full ? String(repo) : String(repo).split('/').pop(), 60);
   if (!switchOn) {
     out.push(`stand-ins measure · ${name}: Clean accepts was never switched on here`);
+    countLines();
     out.push('');
     return;
   }
@@ -857,6 +874,7 @@ function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
   if (result.leftOut >= 1) {
     out.push(`  left out: ${result.leftOut} items this machine took with an engine that does not read stand-ins ${machine ? `(machine ${safe(machine.slice(0, 4), 8)}…)` : '(machine id not recorded)'}`);
   }
+  countLines();
   out.push('');
 }
 
@@ -970,4 +988,18 @@ function measuredEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+// The `counted` bodies (#6953): one per repository with a mark in force, sorted by slug, read like measuredEventsOf.
+// Independent of Clean accepts: the mark alone decides. `now` is accepted for the caller's symmetry; the count reads none.
+function countedEventsOf(dir, { now } = {}) {
+  const inputs = readInputs(dir);
+  const read = readEvents(inputs.eventsText, { process: shapes.loadProcess() });
+  const facts = itemFacts(read.events);
+  const bodies = [];
+  for (const repo of measureLib.markedReposOf(read.events)) {
+    const mark = measureLib.markOf(read.events, repo);
+    bodies.push(measureLib.countedEvent(repo, mark, measureLib.countSince({ facts, repo, mark, isLand })));
+  }
+  return bodies;
+}
+
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

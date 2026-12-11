@@ -57,6 +57,7 @@ const LINES = [
   ['/set deputy points 0.10', 'deputy-points', 0.1, '0.10'],
   ['/set priority-first on', 'priority-first', true, 'on'],
   ['/set priority-first off', 'priority-first', false, 'off'],
+  ['/set count-mark here', 'count-mark', { at: null }, 'here'],
 ];
 LINES.forEach(([line, setting, value, text], i) => {
   test(`AC1.${i + 1}: ${line} reads, in LF, CRLF and with a byte-order mark`, () => {
@@ -96,6 +97,13 @@ test('AC2.2: a /set line that cannot be read is unusable, with a reason', () => 
   assert.strictEqual(parseSetLine('/set deputy on rule 999').value.rule, 999);
 });
 
+test('AC1.2: count-mark takes only here, and an unknown setting is refused without a count', () => {
+  for (const body of ['/set count-mark', '/set count-mark now', '/set count-mark here again']) {
+    assert.deepStrictEqual(parseSetLine(body), { kind: 'unusable', why: 'count-mark takes here' }, body);
+  }
+  assert.deepStrictEqual(parseSetLine('/set sleep on'), { kind: 'unusable', why: 'the setting name is not one the engine knows' });
+});
+
 // ---- reading ----
 
 test('AC3.1: no settings issue gives exactly the defaults', () => {
@@ -103,7 +111,7 @@ test('AC3.1: no settings issue gives exactly the defaults', () => {
   const r = readSettings(w, SLUG);
   assert.deepStrictEqual(r, { ok: true, issue: null, values: DEFAULTS, from: Object.fromEntries(shapes.SETTING_NAMES.map((n) => [n, null])), judged: [] });
   assert.deepStrictEqual(DEFAULTS, {
-    'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null, level: 'off' }, 'deputy-points': 0.1, 'priority-first': false, 'branches-up-to-date': { on: false, rule: null },
+    'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null, level: 'off' }, 'deputy-points': 0.1, 'priority-first': false, 'count-mark': { at: null }, 'branches-up-to-date': { on: false, rule: null },
   });
   assert.ok(Object.isFrozen(DEFAULTS));
 });
@@ -132,7 +140,7 @@ test('AC4.2: a line for one setting leaves every other as it was', () => {
   const r = readSettings(world({ comments: [c(1, '/set clean-accepts on rule 1'), c(2, '/set deputy points 0.5')] }), SLUG);
   assert.deepStrictEqual(r.values['clean-accepts'], { on: true, rule: 1 });
   assert.strictEqual(r.values['deputy-points'], 0.5);
-  assert.deepStrictEqual(r.from, { 'clean-accepts': 1, 'clean-accepts-limit': null, deputy: null, 'deputy-points': 2, 'priority-first': null, 'branches-up-to-date': null });
+  assert.deepStrictEqual(r.from, { 'clean-accepts': 1, 'clean-accepts-limit': null, deputy: null, 'deputy-points': 2, 'priority-first': null, 'count-mark': null, 'branches-up-to-date': null });
 });
 
 test('AC5.1: lines from the engine, a Bot, a non-User and a non-admin change nothing; the older line stays in force', () => {
@@ -293,6 +301,8 @@ test('AC7.3: renderText ends in the marker, lists every line, adds one paragraph
   assert.ok(plain.split('\n')[0].includes(SLUG) && plain.split('\n')[0].includes('6.192.0'));
   const lineCount = plain.split('\n').filter((l) => l.startsWith('- `/set ')).length;
   assert.strictEqual(lineCount, settings.LINES.length);
+  assert.ok(plain.includes("- `/set count-mark here`: the engine counts your questions and the merged items from this comment's time; a new mark restarts the count"));
+  assert.ok(plain.includes('priority-first off, count-mark none, branches-up-to-date off.'));
   assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }, { standIn: 'deputy', number: 1, text: deputy.ruleText() }, { standIn: 'branches-up-to-date', number: 1, text: branchesRule.RULE.text }]);
   assert.ok(!renderText({ slug: SLUG, version: '6.192.0', rules: [] }).includes('\nRule '));
   const rules = [{ standIn: 'clean-accepts', number: 4, text: 'Accept an item whose checks are green.' }, { standIn: 'deputy', number: 2, text: 'Answer a merge question.' }];
@@ -317,7 +327,7 @@ test('AC15.1: the shipped RULE_TEXTS print Rule 1 of "Clean accepts" with the ru
 });
 
 test('defaultWords gives each default in the words of a line, the same words a parsed line carries', () => {
-  assert.deepStrictEqual(shapes.SETTING_NAMES.map(defaultWords), ['off', '20', 'off', '0.10', 'off', 'off']);
+  assert.deepStrictEqual(shapes.SETTING_NAMES.map(defaultWords), ['off', '20', 'off', '0.10', 'off', 'none', 'off']);
   assert.strictEqual(defaultWords('deputy-points'), parseSetLine('/set deputy points 0.10').text);
   assert.strictEqual(defaultWords('clean-accepts-limit'), parseSetLine('/set clean-accepts limit 20').text);
   assert.strictEqual(defaultWords('deputy'), parseSetLine('/set deputy off').text);
@@ -581,7 +591,7 @@ test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its 
   const replies = repliesOf(w);
   assert.deepStrictEqual(replies.map((x) => x.body.split('\n').pop()), [replyMark(7, 1), replyMark(7, 2), replyMark(7, 3, 'edited')]);
   assert.ok(replies[0].body.includes('the rule is a whole number from 1 to 999') && replies[0].body.includes('/set priority-first off'), replies[0].body);
-  for (const line of ['/set clean-accepts on rule {n}', '/set clean-accepts off', '/set clean-accepts limit {n}', '/set deputy on rule {n}', '/set deputy drafts rule {n}', '/set deputy off', '/set deputy points {x}', '/set priority-first on', '/set priority-first off']) {
+  for (const line of ['/set clean-accepts on rule {n}', '/set clean-accepts off', '/set clean-accepts limit {n}', '/set deputy on rule {n}', '/set deputy drafts rule {n}', '/set deputy off', '/set deputy points {x}', '/set priority-first on', '/set priority-first off', '/set count-mark here']) {
     assert.ok(replies[0].body.includes(line), line);
   }
   assert.ok(replies[1].body.includes('Only an admin of this repository can change a setting'), replies[1].body);
@@ -672,6 +682,68 @@ test('AC11.5: a published line that is then edited writes one event with the def
   assert.deepStrictEqual([got[2].setting, got[2].value, got[2].settingsComment], ['deputy-points', '0.10', 1]);
   s.run();
   assert.strictEqual(s.decided().length, 3);
+});
+
+const MARK_AT = '2026-12-10T09:00:00Z';
+const strip = ({ v, key, at, order, account, ...rest }) => rest;
+
+test('AC2.1-2.3: an admin\'s count-mark line publishes one event carrying the comment\'s time, none on a second upkeep, a newer mark a second', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set count-mark here', { createdAt: MARK_AT, updatedAt: MARK_AT })]);
+  const s = setup(t, w);
+  assert.strictEqual(s.run().published, 1);
+  assert.deepStrictEqual(s.decided().map(strip), [{ kind: 'decided', repo: SLUG, item: null, decision: 'set', by: 'maintainer', setting: 'count-mark', value: 'here', markedAt: MARK_AT, settingsIssue: 7, settingsComment: 1 }]);
+  assert.strictEqual(s.run().published, 0);
+  const later = '2026-12-11T08:00:00Z';
+  w.comments[7].push(comment(2, '/set count-mark here', { createdAt: later, updatedAt: later }));
+  assert.strictEqual(s.run().published, 1);
+  const got = s.decided();
+  assert.strictEqual(got.length, 2);
+  assert.strictEqual(got[1].markedAt, later);
+  assert.deepStrictEqual(readSettings(w, SLUG).values['count-mark'], { at: later });
+  for (const e of got) assert.strictEqual(shapes.validateEvent(e).ok, true);
+});
+
+test('AC3: a count-mark line from a commenter who is not an admin changes nothing and is answered once', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set count-mark here', { login: 'writer', createdAt: MARK_AT, updatedAt: MARK_AT })]);
+  const s = setup(t, w);
+  s.run();
+  assert.deepStrictEqual(s.decided(), []);
+  assert.deepStrictEqual(readSettings(w, SLUG).values['count-mark'], { at: null });
+  assert.strictEqual(repliesOf(w).length, 1);
+  assert.ok(repliesOf(w)[0].body.startsWith('Only an admin of this repository can change a setting'));
+});
+
+test('plan review: a count-mark comment with a null createdAt (answers.edited fails closed on it) publishes one event without markedAt, never throws, and publishes nothing again', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set count-mark here', { createdAt: null, updatedAt: null })]);
+  const s = setup(t, w);
+  assert.strictEqual(s.run().published, 1);
+  const [e] = s.decided();
+  assert.strictEqual(e.value, 'none');
+  assert.ok(!('markedAt' in e));
+  assert.strictEqual(shapes.validateEvent(e).ok, true);
+  assert.strictEqual(s.run().published, 0);
+});
+
+test('an unedited count-mark comment whose createdAt is not an ISO time publishes value here without markedAt, and never throws', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set count-mark here', { createdAt: 'yesterday', updatedAt: 'yesterday' })]);
+  const s = setup(t, w);
+  assert.strictEqual(s.run().published, 1);
+  const [e] = s.decided();
+  assert.strictEqual(e.value, 'here');
+  assert.ok(!('markedAt' in e));
+  assert.strictEqual(shapes.validateEvent(e).ok, true);
+});
+
+test('AC4.1: an edited count-mark line voids the mark: none in force, an event with value none and no markedAt, one reply', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set count-mark here', { createdAt: MARK_AT, updatedAt: '2026-12-10T10:00:00Z' })]);
+  const s = setup(t, w);
+  assert.deepStrictEqual(readSettings(w, SLUG).values['count-mark'], { at: null });
+  s.run();
+  const [e] = s.decided();
+  assert.strictEqual(e.value, 'none');
+  assert.ok(!('markedAt' in e));
+  assert.strictEqual(repliesOf(w).length, 1);
+  assert.ok(repliesOf(w)[0].body.includes('This line was edited, so the setting it named (count-mark) is back to its default'));
 });
 
 test('AC11.3: a kill after the pending write and before the append, then a repeat, appends once', (t) => {
@@ -881,8 +953,7 @@ test("AC1.3: the stand-ins' reasons refuse on, on rule, on rule 0, on rule 1 now
   assert.strictEqual(why('/set branches-up-to-date on rule 0'), 'the rule is a whole number from 1 to 999');
   assert.strictEqual(why('/set branches-up-to-date on rule 1 now'), 'nothing may follow the rule number');
   assert.strictEqual(why('/set branches-up-to-date sometimes'), 'branches-up-to-date takes on rule {n} or off');
-  const COUNT_WORDS = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
-  assert.strictEqual(why('/set nonsense on'), `the setting name is not one of the ${COUNT_WORDS[shapes.SETTING_NAMES.length]} settings`);
+  assert.strictEqual(why('/set nonsense on'), 'the setting name is not one the engine knows');
 });
 
 test("AC1.4: the default is off and its set events are the stand-ins' shape", (t) => {

@@ -12,7 +12,7 @@ const events = require('./events');
 const files = require('./files');
 const period = require('./period');
 const { GithubError } = require('./claim');
-const { SETTING_NAMES, parseEventLines } = require('./shapes');
+const { SETTING_NAMES, parseEventLines, isIsoTime } = require('./shapes');
 const holds = require('./holds');
 const { LABELS } = require('../issues/record-vocabulary');
 const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
@@ -28,6 +28,7 @@ const DEFAULTS = Object.freeze({
   deputy: Object.freeze({ on: false, rule: null, level: 'off' }),
   'deputy-points': 0.10,
   'priority-first': false,
+  'count-mark': Object.freeze({ at: null }),
   'branches-up-to-date': Object.freeze({ on: false, rule: null }),
 });
 
@@ -39,8 +40,6 @@ const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', depu
 
 // ---- the grammar ----
 
-// The number word of a count of settings, for the unknown-name reason (one to twelve).
-const COUNT_WORDS = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
 const WHOLE = /^\d+$/;
 const DECIMAL = /^\d+(\.\d{1,3})?$/;
 const unusable = (why) => ({ kind: 'unusable', why });
@@ -97,11 +96,15 @@ function parseSetLine(body) {
     if (rest.length === 1 && (rest[0] === 'on' || rest[0] === 'off')) return set('priority-first', rest[0] === 'on', rest[0]);
     return unusable('priority-first takes on or off');
   }
-  return unusable(`the setting name is not one of the ${COUNT_WORDS[SETTING_NAMES.length]} settings`);
+  if (name === 'count-mark') {
+    if (rest.length === 1 && rest[0] === 'here') return set('count-mark', { at: null }, 'here'); // the mark's time is the comment's own, which fold sets
+    return unusable('count-mark takes here');
+  }
+  return unusable('the setting name is not one the engine knows');
 }
 
 // A setting's default in the words of a line after the setting name, as a decided event publishes it for a voided setting.
-const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off', 'branches-up-to-date': 'off' });
+const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off', 'count-mark': 'none', 'branches-up-to-date': 'off' });
 const defaultWords = (setting) => DEFAULT_WORDS[setting];
 
 // ---- the marker ----
@@ -160,7 +163,7 @@ function fold(judged) {
   const voided = Object.fromEntries(SETTING_NAMES.map((n) => [n, false]));
   const text = {};
   for (const { comment, verdict, parsed } of judged) { // pulls.comments gives them in id order, so the later one is the newer
-    if (verdict === 'taken') values[parsed.setting] = parsed.value;
+    if (verdict === 'taken') values[parsed.setting] = parsed.setting === 'count-mark' ? { at: comment.createdAt } : parsed.value;
     else if (verdict === 'edited') values[parsed.setting] = DEFAULTS[parsed.setting];
     else continue;
     from[parsed.setting] = comment.id;
@@ -207,6 +210,7 @@ const LINES = Object.freeze([
   ['/set deputy points {x}', 'deputy-points', 'at most {x} points of drafts and answers a day for each machine (0 to 10, three decimals)'],
   ['/set priority-first on', 'priority-first', 'the engine takes the highest priority first'],
   ['/set priority-first off', 'priority-first', 'the engine takes items in the order they come'],
+  ['/set count-mark here', 'count-mark', "the engine counts your questions and the merged items from this comment's time; a new mark restarts the count"],
   ['/set branches-up-to-date on rule {n}', 'branches-up-to-date', "the engine brings an item's branch up to date with main before a worker's visit, by rule {n}"],
   ['/set branches-up-to-date off', 'branches-up-to-date', 'the engine leaves every branch as it is'],
 ].map((row) => Object.freeze(row)));
@@ -228,7 +232,7 @@ function renderText({ slug, version, rules = RULE_TEXTS }) {
     '',
     ...lines,
     '',
-    'Defaults, when no line counts: clean-accepts off, clean-accepts limit 20, deputy off, deputy points 0.10, priority-first off, branches-up-to-date off.',
+    'Defaults, when no line counts: clean-accepts off, clean-accepts limit 20, deputy off, deputy points 0.10, priority-first off, count-mark none, branches-up-to-date off.',
     ...(paragraphs.length ? ['', ...paragraphs.flatMap((p, i) => (i ? ['', p] : [p]))] : []),
     '',
     `<!-- engine-settings ${version} -->`,
@@ -338,7 +342,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {}, numb
     if (judged.some((j) => j.verdict === 'unreadable')) return stop('read a permission', 'the permission of a commenter cannot be read');
 
     const present = judged.map((j) => j.comment);
-    const { from, voided, text } = fold(judged);
+    const { values, from, voided, text } = fold(judged);
     for (const j of judged) {
       if (!['not-user', 'not-admin', 'edited', 'unusable'].includes(j.verdict)) continue;
       if (j.verdict === 'unusable' && !readsAll) continue;
@@ -356,7 +360,8 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {}, numb
     mine.pending = fresh.map((setting) => ({
       key: eventKey(slug, used, setting, from[setting], voided[setting], countOf(setting) + 1),
       taken: { setting, comment: from[setting], voided: voided[setting], n: countOf(setting) + 1 },
-      event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], settingsIssue: used, settingsComment: from[setting] },
+      // a mark's time is its comment's createdAt; one pulls.comments gave as null publishes no markedAt (an invalid event would jam pending)
+      event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], ...(setting === 'count-mark' && !voided[setting] && isIsoTime(values[setting].at) ? { markedAt: values[setting].at } : {}), settingsIssue: used, settingsComment: from[setting] },
     }));
     save(); // the pending events, with their keys, before any is appended
     appendPending();

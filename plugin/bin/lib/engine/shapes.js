@@ -229,7 +229,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed', 'word', 'line', 'measured',
+  'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -248,6 +248,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   word: Object.freeze(['version', 'knows']),
   line: Object.freeze(['orderBy', 'line', 'waiting', 'setAside', 'larger']),
   measured: Object.freeze(['reading', 'final', 'merged']),
+  counted: Object.freeze(['markedAt', 'settingsComment', 'merged', 'questions']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
@@ -285,7 +286,7 @@ const QUESTION_REQUIRED = Object.freeze([
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
-const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'branches-up-to-date']);
+const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
 // What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
 // branch against main (#6957), and the cause words that belong to a state (a state not listed takes none). BEHIND_STATES
 // are the states a visit started behind main with.
@@ -348,6 +349,8 @@ const FIELD_TYPES = Object.freeze({
     questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
     marked: ['object'], answerToEffect: ['object'], waitingForYou: ['integer'], perDay: ['array'], leftOut: ['integer'],
     finalOn: ['string'],
+    // the `counted` event's own field (#6953); `settingsComment`, `merged` and `questions` are reused
+    markedAt: ['string'],
     // the branch-state fields (#6957): on a visit event (a `started` event at build, a passing Test run's `finished` one), and
     // `behindVisits` on a `held` one
     branchState: ['string'], conflictFiles: ['integer'], behindVisits: ['integer'],
@@ -699,6 +702,19 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
     for (const field of ['larger', 'moved']) {
       if (isInt(event[field]) && event[field] < 0) errors.push(`${field} must not be negative`);
+    }
+  }
+  if (typeof event.markedAt === 'string') errors.push(...timeErrors(event, ['markedAt']));
+  if (event.kind === 'counted') {
+    // A count is about one repository: a repo, no item.
+    if (event.repo === null || (event.item !== undefined && event.item !== null)) {
+      errors.push('counted event requires a non-null repo and a null item');
+    }
+    if (isInt(event.merged) && event.merged < 0) errors.push('merged must not be negative');
+    if (event.questions && typeof event.questions === 'object' && !Array.isArray(event.questions)) {
+      for (const [k, n] of Object.entries(event.questions)) {
+        if (!isInt(n) || n < 0) errors.push(`questions.${k} must be a non-negative integer`);
+      }
     }
   }
   if (event.kind === 'measured') {

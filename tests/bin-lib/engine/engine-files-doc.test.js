@@ -122,6 +122,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
+  const countedRows = tableRows(text, 'The counted event');
+  assert.deepStrictEqual(countedRows.filter((r) => strip(r[1]) === 'yes').map((r) => strip(r[0])), [...S.EVENT_KIND_REQUIRED.counted], 'required fields of the counted event table');
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes("counted in UTF-16 code units (JavaScript's `note.length`)"), 'the document states how noteMax is counted');
   assert.ok(kindsText.includes('Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note.'), 'the document states the add-only rule');
@@ -245,6 +247,33 @@ test('the event-kind and required-field tables equal the code', () => {
   assertDocMatchesCode(docText());
 });
 
+// The counted table restates the spec's Data / API Surface rows (#6953), cell for cell.
+const COUNTED_TABLE = [
+  "| Field | Required | Type | Meaning | Across machines |",
+  "|---|---|---|---|---|",
+  "| `markedAt` | yes | string, ISO time | the time of the mark this count runs from | identity |",
+  "| `settingsComment` | yes | integer | the id of the mark's comment, copied from the mark's `set` event | identity |",
+  "| `merged` | yes | integer, 0 or more | loop items merged at or after the mark | summed |",
+  "| `questions` | yes | object | kind key to count, keys as in the `measured` event's `questions` | summed per key |"
+].map((r) => unescapedCells(r).map(strip));
+const countedCells = (text) => section(text, 'The counted event').filter((l) => l.trim().startsWith('|')).map((r) => unescapedCells(r).map(strip));
+
+test('the counted event table carries the spec\'s Field, Required, Type, Meaning and Across machines cells', () => {
+  assert.deepStrictEqual(countedCells(docText()), COUNTED_TABLE);
+});
+
+test('the counted table pin goes red when a cell drifts', () => {
+  const text = docText();
+  const mutations = {
+    'settingsComment per machine': text.replace('| the id of the mark\'s comment, copied from the mark\'s `set` event | identity |', '| the id of the mark\'s comment, copied from the mark\'s `set` event | per machine |'),
+    'merged meaning loosened': text.replace('loop items merged at or after the mark', 'items merged since the mark'),
+  };
+  for (const [name, m] of Object.entries(mutations)) {
+    assert.notStrictEqual(m, text, name + ' did not change the text');
+    assert.notDeepStrictEqual(countedCells(m), COUNTED_TABLE, name);
+  }
+});
+
 test('the document names every KNOWS entry and every about key', () => {
   assertKnowsAndAbout(docText());
 });
@@ -252,6 +281,8 @@ test('the document names every KNOWS entry and every about key', () => {
 test('the pin goes red when a kind or field drifts', () => {
   const text = docText();
   const mutations = {
+    'markedAt removed from the counted row': text.split('\n')
+      .map((l) => (l.startsWith('| `markedAt` |') ? l.replace('| yes |', '| no |') : l)).join('\n'),
     'the held row deleted': text.split('\n').filter((l) => !l.startsWith('| `held` |')).join('\n'),
     'reason removed from the waiting row': text.split('\n')
       .map((l) => (l.startsWith('| `waiting` |') ? l.replace('`reason`', '') : l)).join('\n'),
