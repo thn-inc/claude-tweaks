@@ -1516,6 +1516,29 @@ test('#6956 AC6.1 AC6.2: the posted question holds the draft lines before the ru
   assert.ok(!w.lines.some((l) => l.includes('engine-deputy-draft')), 'the marker is not printed');
 });
 
+// #6954's line bound, as the parent order's promise F1 has it: the draft rides inside the `deputy` object of the event postHold hands
+// to about.withAbout, so the bound counts it. withAbout is wrapped to fill the held event's about until the line, without the draft,
+// sits exactly at the bound: only the draft's own bytes put it past, so a draft set on the event after withAbout would keep about.
+const aboutMod = require(path.join(LIB, 'engine', 'about'));
+test('#6956 F1: a drafted held event past the 60,000-byte line bound is written with about dropped and the draft intact', async (t) => {
+  drafts(t);
+  const real = aboutMod.withAbout;
+  t.mock.method(aboutMod, 'withAbout', (event, told) => {
+    if (event.kind !== 'held' || !told || told.unreadable) return real(event, told);
+    const bare = event.deputy && event.deputy.draft ? { ...event, deputy: (({ draft, ...rest }) => rest)(event.deputy) } : event;
+    const base = { ...told, reviewerNote: '' };
+    const fill = aboutMod.LINE_MAX - aboutMod.ENVELOPE_ROOM - Buffer.byteLength(JSON.stringify({ ...bare, about: base }));
+    return real(event, { ...base, reviewerNote: 'x'.repeat(fill) });
+  });
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  await goWith(w, launch);
+  const held = kinds(w, 'held')[0];
+  assert.ok(!('about' in held), 'about is dropped');
+  assert.deepStrictEqual(held.deputy.draft, { answer: 'change', note: DRAFT_NOTE, quotes: [CARD_LINE] });
+  assert.ok(Buffer.byteLength(JSON.stringify(held)) < aboutMod.LINE_MAX);
+  assert.ok(aboutMod.withAbout.mock.calls.some((c) => c.arguments[0].kind === 'held' && c.arguments[0].deputy && c.arguments[0].deputy.draft), 'withAbout measured the draft');
+});
+
 test('#6956 AC7.1 AC7.2 AC7.3: the note is one neutralized text on the event, in the question and on the checkpoint; empty or over the limit after it is a pass', async (t) => {
   drafts(t);
   const box = { dir: '' };
