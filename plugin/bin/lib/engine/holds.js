@@ -89,7 +89,9 @@ function newestAllowed(comments, isMine, re) {
 // The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
 // comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
 // `asked`, so a new grant never earns a second deputy answer.
-const deputyAnswered = (comments, isMine, repoName, number) => newestAllowed(comments, isMine, deputyRule.markerPattern(repoName, number));
+function deputyAnswered(comments, isMine, repoName, number) {
+  return newestAllowed(comments, isMine, deputyRule.markerPattern(repoName, number));
+}
 // The deputy's draft an earlier question of this issue carries (#6956): the newest `engine-deputy-draft` marker of the engine's own
 // comments -> { ask, hold, answer } (the answer rule 1 allows that hold), or null.
 function deputyDrafted(comments, isMine, repoName, number) {

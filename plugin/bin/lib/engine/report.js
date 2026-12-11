@@ -497,6 +497,10 @@ const dateOf = (t) => new Date(t).toISOString().slice(0, 10);
 // -> [{ repo, drafts, asWritten, edited, notUsed, waiting, merged, heldAgain, stopped, open }] sorted by repo, only the
 // repositories with a draft (#6956). Counts every event of the file, not the report's period; the facts are read from the
 // events (the land event and a hand-merge decided event both carry `draftOutcome`), never only from isLand.
+function byRepo(a, b) {
+  if (a.repo < b.repo) return -1;
+  return a.repo > b.repo ? 1 : 0;
+}
 function draftTally(events) {
   const by = new Map();
   for (const e of events) {
@@ -511,7 +515,7 @@ function draftTally(events) {
     else if (e.draftOutcome === 'held-again') t.heldAgain += 1;
     else if (e.draftOutcome === 'stopped') t.stopped += 1;
   }
-  return [...by.values()].filter((t) => t.drafts > 0).sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0)).map((t) => ({
+  return [...by.values()].filter((t) => t.drafts > 0).sort(byRepo).map((t) => ({
     ...t,
     waiting: Math.max(0, t.drafts - (t.asWritten + t.edited + t.notUsed)),
     open: Math.max(0, (t.asWritten + t.edited) - (t.merged + t.heldAgain + t.stopped)),
