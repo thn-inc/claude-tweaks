@@ -283,8 +283,9 @@ const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'branches-up-to-date']);
-// What a `started` event's `branchState` says of the item's branch against main (#6957), and the cause words that
-// belong to a state (a state not listed takes none). BEHIND_STATES are the states a visit started behind main with.
+// What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
+// branch against main (#6957), and the cause words that belong to a state (a state not listed takes none). BEHIND_STATES
+// are the states a visit started behind main with.
 const BRANCH_STATES = Object.freeze(['current', 'behind', 'brought-up-to-date', 'conflict', 'update-failed', 'unread']);
 const BRANCH_CAUSES = Object.freeze({
   'update-failed': Object.freeze(['moved', 'push-refused', 'pull-request-open', 'error']),
