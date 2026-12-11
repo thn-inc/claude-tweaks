@@ -605,4 +605,11 @@ test('#6956 AC15.1 AC15.3 AC15.4 AC15.5: the next hold after a sent draft is hel
   const helds = w.events().filter((e) => e.kind === 'held');
   assert.deepStrictEqual(helds.map((e) => e.draftOutcome), ['held-again']);
   assert.strictEqual(w.cp().draftSent, null);
+  // a second, later hold: the outcome was written once and is not owed again
+  const writeCp = require(path.join(LIB, 'engine', 'checkpoint'));
+  writeCp.writeCheckpoint(w.itemDir, writeCp.bump(w.cp(), { held: null, question: null }), w.ctx().now);
+  await hold(s, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  const both = w.events().filter((e) => e.kind === 'held');
+  assert.strictEqual(both.length, 2, 'the second hold wrote its own held event');
+  assert.deepStrictEqual(both.map((e) => e.draftOutcome), ['held-again', undefined]);
 });

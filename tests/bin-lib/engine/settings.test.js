@@ -539,6 +539,12 @@ test('#6956 AC2.1 AC2.2: the set event carries drafts rule 1; a repository on ru
   assert.strictEqual(u.run().published, 1);
   assert.strictEqual(readSettings(on, SLUG).values.deputy.level, 'answers');
   assert.strictEqual(u.run().published, 0, 'a second upkeep, as after the upgrade, publishes nothing');
+  // the state an older engine left over the same line: its taken file, written from a value with no level
+  const old = GOOD_ISSUE([comment(22, '/set deputy on rule 1')]);
+  const left = setup(t, old);
+  fs.writeFileSync(path.join(left.dir, 'settings-taken.json'), JSON.stringify({ v: 1, repos: { [SLUG]: { issue: 7, taken: { deputy: { comment: 22, voided: false, n: 1 } }, pending: [] } } }));
+  assert.strictEqual(left.run().published, 0, 'the first upkeep of the new code over that state publishes nothing');
+  assert.deepStrictEqual(left.decided(), []);
 });
 
 test('#6956 AC3.1 AC3.2: a drafts line from a commenter who is not an admin changes nothing and is replied to once', (t) => {

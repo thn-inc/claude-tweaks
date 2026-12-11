@@ -851,6 +851,32 @@ test('#6956 AC13.3: a hand close of the issue on a drafted question is a stop th
   assert.strictEqual(kinds(w, 'stopped').length, 1);
 });
 
+// The drafted question's item with a pull request recorded and the account of the hand action an admin.
+async function draftedWithPull(t, pull) {
+  const w = await draftedHeld(t);
+  w.permissions.boss = 'admin';
+  w.pulls.set(50, { number: 50, ...pull });
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { pr: 50 }), w.ctx().now);
+  return w;
+}
+
+test('#6956 AC13.3 AC15.2: a hand merge of the pull request on a drafted, unsent question is a merge that did not use the draft, with no outcome owed', async (t) => {
+  const w = await draftedWithPull(t, { state: 'closed', merged: true, mergedBy: { login: 'boss', type: 'User' }, mergeCommit: 'd'.repeat(40) });
+  await go(w);
+  assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.draftUse]), [['merge', 'not-used']]);
+  assert.ok(!w.events().some((e) => 'draftOutcome' in e), 'no outcome is owed for a draft that was not sent');
+  assert.deepStrictEqual([w.cp().mergeCommit, w.cp().draftSent ?? null], ['d'.repeat(40), null]);
+});
+
+test('#6956 AC13.3 AC15.2: a hand close of the pull request on a drafted question is a stop that did not use the draft', async (t) => {
+  const w = await draftedWithPull(t, { state: 'closed', merged: false });
+  w.prEvents.set(50, [{ id: 2, event: 'closed', actor: { login: 'boss', type: 'User' }, created_at: '2026-12-17T09:00:00Z' }]);
+  await go(w);
+  assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.draftUse]), [['stop', 'not-used']]);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+  assert.ok(!w.events().some((e) => 'draftOutcome' in e), 'no outcome is owed');
+});
+
 // A drafted run-again recorded as Task 5 leaves it on the item's current hold: deputyCall at drafted, deputyDrafted at the question's ask.
 const draftRunAgain = (w, hold) => {
   const cp = w.cp();

@@ -528,7 +528,7 @@ test('#6956 AC12.1: a hold the day was read for carries day: the UTC date, the p
   await goWith(over.w, over.launch);
   const o = kinds(over.w, 'held')[0].deputy;
   assert.deepStrictEqual([o.cause, o.day.limit], ['over-limit', 0.1]);
-  assert.ok(o.day.used >= o.day.limit);
+  assert.ok(Math.abs(o.day.used - 0.10) < 1e-9, String(o.day.used));
 });
 
 test('#6956 AC12.2: a hold the day was not read for carries no day: off, settings unread, no weights, not the deputy kind', async (t) => {
@@ -760,15 +760,14 @@ test('AC7.1: today at the 0.10 default with events of today summing to 0.10 call
 });
 
 test('#6956 AC8.2 AC22.1 AC22.4: a hold of an item seeded with deputyDrafted calls zero times with already-answered, at either level', async (t) => {
-  for (const level of ['drafts', 'answers']) {
+  for (const level of ['drafts', 'answers']) await t.test(level, async (t) => {
     const box = useDeputy(t, { level });
     const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
     const seeded = (s, cp) => { if (!cp.deputyDrafted && !cp.held) checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyDrafted: { ask: 1, hold: 'ceiling', answer: 'change' } }), w.ctx().now); return null; };
     await goWith(w, launch, { deps: { beforeStep: seeded } });
     const held = kinds(w, 'held')[0];
     assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn, box.reads], [0, 'already-answered', 'not-handed-over', 0], level);
-    t.mock.restoreAll();
-  }
+  });
 });
 
 test('AC7.2: a Build trip the deputy started earlier that day still launches its next worker', async (t) => {
@@ -829,6 +828,8 @@ test('nothing-to-quote: a hold whose shown source is empty calls zero times with
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], JSON.stringify(r));
   const held = kinds(w, 'held')[0];
   assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'nothing-to-quote', 'error']);
+  // #6956 AC12.1: the day was read before the call was refused, so the hold carries it
+  assert.deepStrictEqual([held.deputy.day.date, held.deputy.day.limit], [new Date(w.now).toISOString().slice(0, 10), 0.1]);
 });
 
 test('AC10.1: a hold after deputyAnswered calls zero times with cause already-answered', async (t) => {
@@ -860,6 +861,8 @@ test('AC11.1: a pass, a died call and a no-account pick leave deputyAnswered uns
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
   const held = kinds(w, 'held')[0];
   assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn, w.cp().deputyAnswered], [0, 'no-account', 'error', null]);
+  // #6956 AC12.1: the day was read before the pick failed, so the hold carries it
+  assert.deepStrictEqual([held.deputy.day.date, held.deputy.day.limit], [new Date(w.now).toISOString().slice(0, 10), 0.1]);
   assert.strictEqual(waitsBefore(), 0, 'no waiting event');
   assert.deepStrictEqual(events.readWaiting(w.dir), {}, 'nothing open in waiting.json');
 });
@@ -1551,7 +1554,9 @@ test('#6956 AC4.1: drafts rule 2 on an engine that runs rule 1 is older-rule wit
   const { w, launch, held } = await ceilingHeld(t, undefined, { deputyOn: { level: 'drafts', rule: 2 } });
   assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'older-rule', 'older-rule']);
   assert.strictEqual(w.comments.filter((c) => c.number === 11 && c.body.split('\n').includes('<!-- engine-notice deputy rule 2 to 1 -->')).length, 1);
-  assert.deepStrictEqual(held.notice, { standIn: 'deputy', handed: 2, runs: 1, comment: held.notice.comment });
+  const { comment, ...notice } = held.notice;
+  assert.deepStrictEqual(notice, { standIn: 'deputy', handed: 2, runs: 1 });
+  assert.ok(Number.isInteger(comment) && comment >= 1, String(comment));
 });
 
 test('#6956 AC8.1 AC8.2 AC8.4: a draft uses the item one answer; a later hold of the same admission is already-answered; a pass does not', async (t) => {
@@ -1665,6 +1670,7 @@ test('#6956 AC23.1: a kill after the drafted put and before the question post po
   assert.strictEqual(launch.calls.length, 1, 'called once');
   assert.deepStrictEqual(kinds(w, 'held')[0].deputy, kinds(want, 'held')[0].deputy);
   const pts = (x) => require(path.join(LIB, 'engine', 'deputy-day')).pointsToday({ events: x.events(), weights: JSON.parse(WEIGHTS_TEXT), today: new Date(x.now).toISOString().slice(0, 10) }).own;
+  assert.ok(pts(want) > 0, 'the draft call is counted in the day');
   assert.strictEqual(pts(w), pts(want));
 });
 

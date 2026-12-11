@@ -1229,18 +1229,24 @@ test('#6956 AC17.1: validateEvent accepts a drafted deputy object, a day, draftU
   const noDraft = { ...DRAFTED };
   delete noDraft.draft;
   const refused = [
-    ['draft not an object', { ...DRAFTED, draft: 'x' }],
-    ['answer outside change and run-again', { ...DRAFTED, draft: { ...DRAFT, answer: 'merge' } }],
-    ['change with no note', { ...DRAFTED, draft: { answer: 'change', quotes: ['STATUS: partial'] } }],
-    ['quotes empty', { ...DRAFTED, draft: { ...DRAFT, quotes: [] } }],
-    ['quotes not strings', { ...DRAFTED, draft: { ...DRAFT, quotes: [3] } }],
-    ['draft beside passed', { ...DEPUTY_OBJ, draft: DRAFT }],
-    ['drafted without draft', noDraft],
-    ['day date not YYYY-MM-DD', { ...DEPUTY_OBJ, day: { ...DAY, date: '2026-12-1' } }],
-    ['day used negative', { ...DEPUTY_OBJ, day: { ...DAY, used: -0.1 } }],
-    ['day limit not finite', { ...DEPUTY_OBJ, day: { ...DAY, limit: Infinity } }],
+    ['draft not an object', { ...DRAFTED, draft: 'x' }, /deputy\.draft must be an object/],
+    ['answer outside change and run-again', { ...DRAFTED, draft: { ...DRAFT, answer: 'merge' } }, /deputy\.draft\.answer/],
+    ['change with no note', { ...DRAFTED, draft: { answer: 'change', quotes: ['STATUS: partial'] } }, /deputy\.draft\.note/],
+    ['run-again carrying a note', { ...DRAFTED, draft: { answer: 'run-again', note: 'x', quotes: ['FAIL tests/a.test.js'] } }, /deputy\.draft\.note must be absent/],
+    ['quotes empty', { ...DRAFTED, draft: { ...DRAFT, quotes: [] } }, /deputy\.draft\.quotes/],
+    ['quotes not strings', { ...DRAFTED, draft: { ...DRAFT, quotes: [3] } }, /deputy\.draft\.quotes/],
+    ['draft beside passed', { ...DEPUTY_OBJ, draft: DRAFT }, /deputy\.draft must be present exactly when/],
+    ['drafted without draft', noDraft, /deputy\.draft must be present exactly when/],
+    ['day not an object', { ...DEPUTY_OBJ, day: 'x' }, /deputy\.day must be an object/],
+    ['day date not YYYY-MM-DD', { ...DEPUTY_OBJ, day: { ...DAY, date: '2026-12-1' } }, /deputy\.day\.date/],
+    ['day used negative', { ...DEPUTY_OBJ, day: { ...DAY, used: -0.1 } }, /deputy\.day\.used/],
+    ['day limit not finite', { ...DEPUTY_OBJ, day: { ...DAY, limit: Infinity } }, /deputy\.day\.limit/],
   ];
-  for (const [name, d] of refused) assert.strictEqual(held(d).ok, false, name);
+  for (const [name, d, field] of refused) {
+    const r = held(d);
+    assert.strictEqual(r.ok, false, name);
+    assert.ok(r.errors.some((e) => field.test(e)), `${name}: ${r.errors.join('; ')}`);
+  }
   assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, draftUse: 'kept' }).ok, false);
   assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, kind: 'stopped', draftOutcome: 'landed' }).ok, false);
 });
