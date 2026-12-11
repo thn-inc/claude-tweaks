@@ -342,7 +342,8 @@ const FIELD_TYPES = Object.freeze({
     questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
     marked: ['object'], answerToEffect: ['object'], waitingForYou: ['integer'], perDay: ['array'], leftOut: ['integer'],
     finalOn: ['string'],
-    // the branch-state fields (#6957): on a `started` event at build, and `behindVisits` on a `held` one
+    // the branch-state fields (#6957): on a visit event (a `started` event at build, a passing Test run's `finished` one), and
+    // `behindVisits` on a `held` one
     branchState: ['string'], conflictFiles: ['integer'], behindVisits: ['integer'],
   }),
   checkpoint: Object.freeze({

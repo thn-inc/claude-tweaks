@@ -379,7 +379,7 @@ function settingsNotice(s, issue, { standIn, text, handed, runs }) {
 }
 
 // Whether "Branches up to date" is on, for the rule number this engine runs. Never throws: a settings issue that cannot be read counts as
-// off. A rule number handed over that this engine does not run leaves it off and posts the one notice (settingsNotice).
+// off, and is said. A rule number handed over that this engine does not run leaves it off and posts the one notice (settingsNotice).
 // `s` is the engine's run state (github, slug, dir, say, scrub). -> { on: boolean }
 function branchesSetting(s) {
   let read;
@@ -387,7 +387,10 @@ function branchesSetting(s) {
     s.say(s.scrub(`the branches-up-to-date setting could not be read: ${e && e.message ? e.message : String(e)}`));
     return { on: false };
   }
-  if (!read || read.ok !== true) return { on: false };
+  if (!read || read.ok !== true) {
+    s.say(s.scrub(`the branches-up-to-date setting could not be read: ${read && read.why ? read.why : 'no answer'}`));
+    return { on: false };
+  }
   const v = read.values['branches-up-to-date'];
   if (!v || v.on !== true) return { on: false };
   if (v.rule === branches.RULE.number) return { on: true };

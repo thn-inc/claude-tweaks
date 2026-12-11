@@ -384,7 +384,7 @@ async function implementPhase(s, cp) {
     const visit = cp.visit || 1;
     if (cp.branchVisit && cp.branchVisit.visit === visit) fields = cp.branchVisit.fields;
     else {
-      fields = branchBeforeVisit(s, cp, { on: settings.branchesSetting(s).on, where: IMPLEMENT });
+      fields = branchBeforeVisit(s, cp, { on: () => settings.branchesSetting(s).on, where: IMPLEMENT });
       cp = checkpoint.readCheckpoint(s.itemDir);
       visitPatch = { ...visitCount(cp, fields), branchVisit: { visit, fields } };
     }
@@ -635,12 +635,13 @@ function takeUpdate(s, cp, commit, base) {
 
 // After a red base the item waited on setup. The next pass brings the branch up to date with the default branch first, so a fix
 // that landed there reaches the item before it is tested again (#6572), by the protocol the merge answer shares (#6614).
-// -> null: go on testing (read the checkpoint again); { end }: the pass ends with `end` as its answer (a wait, a fault or a
+// -> { fetched }: go on testing (read the checkpoint again); `fetched` is true when the update fetched the default branch on
+// this pass, which the run's branch read then uses. { end }: the pass ends with `end` as its answer (a wait, a fault or a
 // conflict's trip back).
 async function updateFromMain(s, cp) {
   const r = bringUpToDate(s, cp);
   if (r.state === 'moved') return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
-  if (r.state === 'current') return null;
+  if (r.state === 'current') return { fetched: r.fetched === true };
   if (r.state === 'conflict') {
     put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
     return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
@@ -648,24 +649,26 @@ async function updateFromMain(s, cp) {
   // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
   if (r.state === 'push-refused') return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
   takeUpdate(s, cp, r.commit, r.base);
-  return null;
+  return { fetched: r.fetched === true };
 }
 
 async function testPhase(s, cp) {
   const admitted = checkpoint.readAdmit(s.itemDir);
   const held = await accountFor(s, cp, AFFECTED);
   if (held) return held;
+  let fetched = false;
   if (cp.baseRed) {
     // a pause or a restart asked while the item waited on a red base: no fetch, merge or push
     if (await stopped(s.signal)) return interruptedEnd(s);
     const up = await updateFromMain(s, cp);
-    if (up) return up.end;
+    if ('end' in up) return up.end;
+    fetched = up.fetched;
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
   // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (D1); a stop asked
   // before it fetches, merges and pushes nothing
   if (await stopped(s.signal)) return interruptedEnd(s);
-  const fields = branchBeforeVisit(s, cp, { on: settings.branchesSetting(s).on, where: AFFECTED });
+  const fields = branchBeforeVisit(s, cp, { on: () => settings.branchesSetting(s).on, where: AFFECTED, fetched });
   cp = checkpoint.readCheckpoint(s.itemDir);
   ensureCopy(s, cp);
   const tree = workspace.headTree(at(s));

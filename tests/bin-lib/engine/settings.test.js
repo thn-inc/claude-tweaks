@@ -886,10 +886,14 @@ test('branchesSetting is on for rule 1 and off for off', (t) => {
   assert.deepStrictEqual(settings.branchesSetting(runState(t, GOOD_ISSUE([comment(1, '/set branches-up-to-date off')]))), { on: false });
 });
 
-test('a settings issue that cannot be read counts as off', (t) => {
+test('a settings issue that cannot be read counts as off and is said once, scrubbed', (t) => {
   const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 1')]);
   w.fail.read = 500;
-  assert.deepStrictEqual(settings.branchesSetting(runState(t, w)), { on: false });
+  const s = runState(t, w);
+  s.scrub = (x) => `scrubbed: ${x}`;
+  assert.deepStrictEqual(settings.branchesSetting(s), { on: false });
+  assert.strictEqual(s.said.length, 1, JSON.stringify(s.said));
+  assert.match(s.said[0], /^scrubbed: the branches-up-to-date setting could not be read: \S/);
 });
 
 test('AC14.1: the text lists the two lines, the default and the rule paragraph', () => {

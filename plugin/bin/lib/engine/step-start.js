@@ -100,6 +100,8 @@ function establish(s, cp) {
 //    | { state: 'push-refused', detail }. `beforeMerge` runs once the head is known to be ours, before any merge; `beforePush` runs
 //    just before a merge of main is pushed, so an update that conflicts, or finds the branch current, never reaches it.
 //    `fetched: true`: the caller has just fetched the default branch (workspace.fetchBase), and the update uses that fetch.
+//    A `current` or `merged` result that went through workspace.updateFromBase carries `fetched: true`: the default branch's
+//    tracking ref is this pass's (a merge settled from `updating` fetches nothing and carries none).
 function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {}) {
   const head = pulls.branchHead(s.github, s.slug, cp.branch);
   if (head !== cp.commit && !(typeof cp.updating === 'string' && head === cp.updating)) return { state: 'moved' };
@@ -121,15 +123,17 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
   // a base run a kill cut off leaves the copy detached at the base, and a kill after the merge an unpushed merge at HEAD
   ensureCopy(s, cp);
   const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), fetched, beforePush: (c) => { if (beforePush) beforePush(); put(s, { updating: c }); } });
-  if (r.state === 'current') { put(s, { updating: null }); return { state: 'current', commit: r.commit }; }
+  if (r.state === 'current') { put(s, { updating: null }); return { state: 'current', commit: r.commit, fetched: true }; }
   if (r.state === 'conflict') return { state: 'conflict', files: r.files };
   if (r.pushed !== true) return { state: 'push-refused', detail: r.detail || null };
-  return merged(r.commit);
+  return { ...merged(r.commit), fetched: true };
 }
 
 // Whether the item's branch holds main before a worker's visit (#6957), and, with the setting on (`on`), the update that brings it
 // up to date. The read is one fetch of the default branch and whether the checkpoint's commit holds it; the act is bringUpToDate,
-// fed that fetch. `where` ({ station, step }, cp.last when absent) is the visited step its lines name.
+// fed that fetch. `where` ({ station, step }, cp.last when absent) is the visited step its lines name. `on` is a boolean or a
+// function that reads it, called only once the read finds the branch behind, so a current branch reads no setting.
+// `fetched: true`: the caller fetched the default branch on this pass (a red base's update), and the read uses that fetch.
 // -> { branchState, conflictFiles?, cause? }, the visit event's fields. A failure of the read or the act is a
 // state, never a throw, a wait or an event: the visit goes on. A failed fetch is always `unread`, never `update-failed`.
 // A merge that went out is remembered on the checkpoint (`branchUpdate`) until a visit event carries it, so a visit whose read
@@ -139,7 +143,13 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
 // A merge an earlier pass pushed and a kill kept from its record (`cp.updating` is the branch's head on GitHub) was authorized and
 // is out: it is settled first, setting on or off, through bringUpToDate's own path for it (no new merge, no push), and the visit
 // reads `brought-up-to-date`. The read checks the checkpoint's commit, which that merge has already replaced.
-function branchBeforeVisit(s, cp, { on, where } = {}) {
+// Whose `updating` that is: never the red-base Test's, whose updateFromMain runs first in testPhase and settles its own (its
+// push refused, it waits and this path is not reached). It is this path's own, or a merge or run-again answer's whose push went
+// out and whose carry a kill cut off before its move, when a newer answer was then carried out instead (a change: the trip back
+// leaves `updating` as it was). An answer carried out again settles its own through bringUpToDate before the held move lets Build
+// or Test run. In every case the head on GitHub is a merge of main the engine pushed, under an answer or the setting, so the
+// visit starts from it and reads `brought-up-to-date`, which is what happened to the branch.
+function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   ensureCopy(s, cp); // outside the try: a working copy that cannot be put back is today's fault
   const failed = (cause) => ({ branchState: 'update-failed', cause });
   let r = null;
@@ -154,13 +164,13 @@ function branchBeforeVisit(s, cp, { on, where } = {}) {
     let holds;
     try {
       const baseRef = s.github.defaultBranch(s.slug);
-      workspace.fetchBase({ ...at(s), baseRef });
+      if (!fetched) workspace.fetchBase({ ...at(s), baseRef });
       holds = workspace.holdsBase({ ...at(s), baseRef, commit: cp.commit });
     } catch (err) {
       return { branchState: 'unread', cause: err && err.code === 'fetch-failed' ? 'fetch-failed' : 'error' };
     }
     if (holds) return { branchState: cp.branchUpdate ? 'brought-up-to-date' : 'current' };
-    if (!on) return { branchState: 'behind' };
+    if (!(typeof on === 'function' ? on() : on)) return { branchState: 'behind' };
     try {
       if (cp.startTree !== workspace.headTree(at(s))) return failed('error');
       if (cp.pr && pulls.pull(s.github, s.slug, cp.pr).state === 'open') return failed('pull-request-open');

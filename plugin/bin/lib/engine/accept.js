@@ -108,9 +108,10 @@ function cardFields(text) {
 // The question, pure: every input is already scrubbed and, where a model wrote it, neutralized by the caller.
 // card: { did, changed, decided } | null; notes: the texts left as is; filed: the outside defects' issue numbers;
 // guarded: { touched: [paths], allowed } | { why }; block: the event's `question` block (its lines go after the guarded line).
-// The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files), shared with the
-// stand-in's comment: `head` goes before the lines about the merge, `tail` after them.
-function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
+// The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files, the item's branch),
+// shared with the stand-in's comment: `head` goes before the lines about the merge, `tail` after them. `branch`: holds.branchLines
+// of the checkpoint's branchVisits (#6957), which the question's held move resets.
+function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded, branch = [] }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -130,7 +131,7 @@ function factLines({ routeLine: route, findingsUnread = false, yes = [], reading
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   return {
     head: [...yesLines, ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : [])],
-    tail: [route ?? 'The route could not be read.', ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine],
+    tail: [route ?? 'The route could not be read.', ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
   };
 }
 
@@ -234,7 +235,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, guarded, mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, guarded, branch: holds.branchLines(checkpoint.branchVisitsOf(cp)), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 

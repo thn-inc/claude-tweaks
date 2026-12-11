@@ -1024,3 +1024,13 @@ test('AC10.7: take-out\'s held event carries behindVisits and resets the count',
   assert.deepStrictEqual(cp.branchVisits, zero);
   assert.strictEqual(cp.branchVisit, null);
 });
+
+test('the take-out\'s second question says the branch was brought up to date when a visit since the last question did', async (t) => {
+  const { w } = await askedTakeOut(t);
+  trunkMovesOn(w);
+  writeCp(w, { branchVisits: { behind: 1, updated: true, conflictFiles: null } });
+  answer(w, '/answer take-out it broke the empty list');
+  await runOut(w);
+  const body = againQuestions(w).pop().body;
+  assert.ok(body.split('\n').includes('its branch was brought up to date with main before this visit'), body);
+});

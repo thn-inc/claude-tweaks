@@ -15,9 +15,10 @@ const accept = require(path.join(LIB, 'engine', 'accept'));
 const settings = require(path.join(LIB, 'engine', 'settings'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { runWith, cardText } = require('./engine-world');
+const { runWith, cardText, goodIssue } = require('./engine-world');
+const { failedOut, trunkCommit } = require('./run-item-harness');
 
-const { questions, ACCEPTED_END, AFTER, sentBacks, killedAfter, isReplyPost, accepted, untilOf, watchCp, turned, PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked, LIMIT_NOTES, NOTE_REFUSAL } = require('./accept-fixture');
+const { edit: workerEdit, questions, ACCEPTED_END, AFTER, sentBacks, killedAfter, isReplyPost, accepted, untilOf, watchCp, turned, PR, MARK, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, toBuild, runOut, isMergeCall, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, toAccept, asked, LIMIT_NOTES, NOTE_REFUSAL } = require('./accept-fixture');
 
 const ANSWER_BLOCK = [
   'Your verdict, as the first line of a comment on this issue:',
@@ -1522,4 +1523,45 @@ test('AC10.6: the acceptance question\'s held event carries behindVisits and res
   const cp = w.cp();
   assert.deepStrictEqual(cp.branchVisits, zero);
   assert.strictEqual(cp.branchVisit, null);
+});
+
+
+// #6957 final review: the acceptance question is the next question after an update the setting pushed, so it says so.
+const SETTINGS_ISSUE = 11;
+// A first Build visit whose tests fail and whose base passes (a trip back), main moved, and "Branches up to date" on rule 1:
+// the second visit's branch is brought up to date before it starts.
+async function updatedAtSecondVisit(w) {
+  w.issues.set(SETTINGS_ISSUE, goodIssue({ number: SETTINGS_ISSUE, title: 'Engine settings', body: 'text', labels: ['engine-settings'] }));
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: SETTINGS_ISSUE, id: ++w.commentIds, login: 'boss', type: 'User', body: '/set branches-up-to-date on rule 1' });
+  w.queue.push(workerEdit());
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  const r = await runWith(w, runItem, { deps: { beforeStep: (s, cp) => (checkpoint.phaseOf(cp) === 'implement' && (cp.visit || 1) === 2 ? { end: 'at-second-visit' } : null) } });
+  assert.strictEqual(r.end, 'at-second-visit', JSON.stringify(r));
+  trunkCommit(w, 't.txt', 'from main\n');
+}
+
+test('the acceptance question says the branch was brought up to date before a later visit, and the held move resets it', async (t) => {
+  const { w } = await toAccept(t, { prelude: updatedAtSecondVisit });
+  const starts = w.events().filter((e) => e.kind === 'started' && e.station === 'build' && e.step === 'implement');
+  assert.strictEqual(starts.pop().branchState, 'brought-up-to-date', 'the setting acted before the second visit');
+  assert.strictEqual(w.cp().branchVisits.updated, true);
+  await run(w);
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes('its branch was brought up to date with main before this visit'), lines.join('\n'));
+  assert.strictEqual(helds(w).pop().text, questions(w)[0].body);
+  assert.deepStrictEqual(w.cp().branchVisits, { behind: 0, updated: false, conflictFiles: null });
+});
+
+test('the acceptance question names a conflict its last visit found, and says nothing of the branch when no visit did', async (t) => {
+  const { w } = await toAccept(t);
+  writeCp(w, { branchVisits: { behind: 1, updated: false, conflictFiles: 2 } });
+  await run(w);
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes('its branch conflicts with main in 2 files'), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.includes('brought up to date')), lines.join('\n'));
+  const { w: plain } = await toAccept(t);
+  await run(plain);
+  assert.ok(!questions(plain)[0].body.includes('its branch'), questions(plain)[0].body);
 });

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const settings = require(path.join(LIB, 'engine', 'settings'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { world, cardText, goodIssue } = require('./engine-world');
 const { go, edit, seq, kinds, secondEngine, SETUP_SCOPE, failedOut, waitingEvents, trunkCommit, goTest, redBaseWait } = require('./run-item-harness');
@@ -800,3 +801,38 @@ async function stopBeforeRead(t, phase, visit) {
 test('a stop signalled before a Build visit, setting on and the branch behind, fetches, merges and pushes nothing', (t) => stopBeforeRead(t, 'implement', 2));
 
 test('a stop signalled before a Test run, setting on and the branch behind, fetches, merges and pushes nothing', (t) => stopBeforeRead(t, 'test', 1));
+
+// #6957 final review: the setting is read only when the branch is behind, and a red base's update shares its fetch with the read.
+async function countingSettings(fn) {
+  const real = settings.branchesSetting;
+  let reads = 0;
+  settings.branchesSetting = (s) => { reads++; return real(s); };
+  try { await fn(); } finally { settings.branchesSetting = real; }
+  return reads;
+}
+
+test('a Test run on a branch that holds main reads no setting; one behind main reads it once', async (t) => {
+  const w = await atFirstTest(t, { on: true });
+  const current = await countingSettings(async () => {
+    const r = await goTest(w);
+    assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  });
+  assert.deepStrictEqual(testFinished(w).map(fieldsOf), [{ branchState: 'current' }]);
+  assert.strictEqual(current, 0, 'a current branch makes no settings read');
+  const behind = await atFirstTest(t, { on: true });
+  trunkCommit(behind, 't.txt', 'from main\n');
+  const reads = await countingSettings(async () => { await goTest(behind); });
+  assert.deepStrictEqual(testFinished(behind).map(fieldsOf), [{ branchState: 'brought-up-to-date' }]);
+  assert.strictEqual(reads, 1);
+});
+
+test('a red base\'s update and the run\'s branch read share one fetch of main', async (t) => {
+  const w = await redBaseWait(t);
+  trunkCommit(w, 't.txt', 'from main\n');
+  let fetches = 0;
+  const exec = (file, args, o) => { if (file === 'git' && args.includes('fetch')) fetches++; return w.exec(file, args, o); };
+  const r = await goTest(w, { deps: { exec } });
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.strictEqual(passedTest(w).branchState, 'current');
+  assert.strictEqual(fetches, 1, 'one fetch of main on the pass');
+});
