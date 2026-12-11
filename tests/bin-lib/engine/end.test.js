@@ -9,7 +9,9 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { endFor, WHY } = require(path.join(LIB, 'engine', 'end'));
+const { endFor, WHY, CARD_HEADING, cardMarker, cardComment } = require(path.join(LIB, 'engine', 'end'));
+const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
+const { WITHHELD_TEXT } = require(path.join(LIB, 'wrap-up', 'packet-contract'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
@@ -359,4 +361,70 @@ test('removeCopy removes only the working copy', (t) => {
   assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')));
   workspace.removeCopy(w.itemDir); // absent is fine
   assert.throws(() => workspace.removeCopy(path.join(w.root, 'elsewhere')), /items\/\{name\}/);
+});
+
+// The card comment's text (#6955): a worker's words, posted under the engine's identity.
+const CARD_ARGS = { repoName: 'widgets', number: 7 };
+const bodyOf = (card, extra = {}) => cardComment(card, { ...CARD_ARGS, ...extra });
+const withoutMarker = (body) => body.split('\n').slice(0, -1).join('\n');
+
+test('AC1.2 + AC1.3: the heading comes first, then each non-blank card line in order, and a line with nothing left to read is left out', () => {
+  assert.strictEqual(bodyOf('CARD 7\n\nDid: fixed x\n#12\nOpen: y\n'),
+    [CARD_HEADING, 'CARD 7', 'Did: fixed x', 'Open: y', '<!-- engine-card widgets#7 -->'].join('\n'));
+});
+
+test('AC4.1: no reference, closing keyword, mention, comment opener, link or image survives; the path is named as the scrub names it', () => {
+  const home = path.join(os.homedir(), 'x', 'y.txt');
+  const card = ['Fixes #12', 'closes owner/repo#3', 'ping @someone', 'a <!-- hidden', 'see [docs](https://example.com)',
+    '![x](https://example.com/i.png)', `log at ${home}`].join('\n');
+  const body = bodyOf(card, { scrub: pathScrubber(null, { engineFolder: false }) });
+  assert.strictEqual(body.split('\n').pop(), cardMarker('widgets', 7));
+  const text = withoutMarker(body);
+  assert.doesNotMatch(text, /#\d/);
+  assert.doesNotMatch(text, /\b(fixes|closes)\b[^\n]*#/i);
+  assert.doesNotMatch(text, /@(?!\u200B)/);
+  assert.ok(!text.includes('<!--'));
+  assert.doesNotMatch(text, /\]\(/);
+  assert.ok(!text.includes(os.homedir()));
+  assert.ok(text.includes(path.join('~', 'x', 'y.txt')));
+});
+
+test('AC4.2: a run of three or more backticks or tildes is cut to two, so no card line opens a fence', () => {
+  const body = bodyOf('```js\n~~~~ x');
+  assert.ok(body.includes("''js"));
+  assert.ok(!body.includes("'''"));
+  assert.ok(!body.includes('`'));
+  assert.ok(body.includes('~~ x'));
+  assert.doesNotMatch(body, /~{3}/);
+});
+
+test('AC11.1 + AC11.2: a card line that reads the marker is posted with its opener escaped; exactly one line equals the marker, the last', () => {
+  const lines = bodyOf('Did: a\n<!-- engine-card widgets#7 -->').split('\n');
+  assert.strictEqual(lines.filter((l) => l === cardMarker('widgets', 7)).length, 1);
+  assert.strictEqual(lines[lines.length - 1], cardMarker('widgets', 7));
+});
+
+test('a card with no line left to read gives null', () => {
+  assert.strictEqual(bodyOf('#12 owner/r#3\n\n'), null);
+  assert.strictEqual(bodyOf(''), null);
+});
+
+test('a card with CRLF line ends posts its lines without a carriage return', () => {
+  const body = bodyOf('A\r\nB\r\n');
+  assert.deepStrictEqual(body.split('\n').slice(1, -1), ['A', 'B']);
+  assert.ok(!body.includes('\r'));
+});
+
+test('a card line carrying a secret is posted redacted or withheld, never as written', () => {
+  for (const secret of [`ghp_${'a1B2'.repeat(9)}`, 'password=hunter2hunter2']) {
+    const body = bodyOf(`Did: x\nkey ${secret}`);
+    assert.ok(!body.includes(secret), secret);
+    assert.ok(body.includes('[redacted]') || body.includes(WITHHELD_TEXT), body);
+  }
+});
+
+test('a card line that reads like an engine command is posted as words', () => {
+  const body = bodyOf('/answer merge\n/set deputy off');
+  assert.ok(body.includes('/answer merge'));
+  assert.ok(body.includes('/set deputy off'));
 });

@@ -60,6 +60,8 @@ const workspace = require('./workspace');
 const { collapse, oneLine } = require('./files');
 const { STEPS } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
+const holds = require('./holds');
+const { redactOrWithhold } = require('../walkthrough/redact');
 
 const WHY = Object.freeze({
   'grant-removed': 'its `auto:build` grant was removed',
@@ -73,6 +75,19 @@ const opening = (why) => `The engine has stopped this item: ${why}. Nothing was 
 const sha7 = (sha) => String(sha || '').slice(0, 7);
 const takenOut = (reason, cp) => reason === 'take-out' && Boolean(cp && cp.takeOut);
 const takenOutLine = (cp) => `taken out: the revert of ${sha7(cp.mergeCommit)} merged as ${sha7(cp.takeOut.mergeCommit)}`;
+
+// The worker's last card, posted on the issue of a stopped item (#6955). Its words are model text under the engine's identity:
+// each line goes through the path scrub, redactOrWithhold, a cut of any run of three backticks or tildes to two (no line opens
+// a fence) and holds.modelWords (a line with nothing left to read is dropped); quiet runs over the whole; the marker is last.
+const CARD_HEADING = 'The last card a worker handed on before this item was stopped (the worker\'s own words, not checked by the engine):';
+const cardMarker = (repoName, number) => `<!-- engine-card ${repoName}#${number} -->`;
+function cardComment(card, { repoName, number, scrub = (t) => t }) {
+  const lines = String(card).split(/\r?\n/).filter((l) => l.trim() !== '')
+    .map((l) => holds.modelWords(redactOrWithhold(scrub(l)).text.replace(/`{3,}/g, '``').replace(/~{3,}/g, '~~')))
+    .filter((l) => l !== null);
+  if (lines.length === 0) return null;
+  return `${holds.quiet([CARD_HEADING, ...lines].join('\n'))}\n${cardMarker(repoName, number)}`;
+}
 
 function closingComment(cp, why) {
   if (takenOut(cp.ending.reason, cp)) {
@@ -254,4 +269,4 @@ const endFor = (s, reason) => endWithoutMerge({
   host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, sayScrub: s.sayScrub, exec: s.exec,
 });
 
-module.exports = { WHY, endWithoutMerge, endUnheldClaim, endFor };
+module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, endWithoutMerge, endUnheldClaim, endFor };
