@@ -138,7 +138,7 @@ Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-li
 
 Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
 
-Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`
+Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`, `branches-up-to-date`
 
 Mark reasons: `review-note`, `sensitive`, `not-read`, `guarded-file`, `guarded-not-recorded`, `screen-path`, `screen-not-recorded`, `changed-after-merge`, `history-unread`, `deputy-answered`, `not-the-acceptance`
 

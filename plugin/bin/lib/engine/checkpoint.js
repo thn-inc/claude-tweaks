@@ -31,7 +31,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, BRANCH_STATES, BEHIND_STATES } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -108,8 +108,28 @@ const ADDITIVE = Object.freeze({
   standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, markText?, comment?} with rule, count and comment of 1 or more and markText a string, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
   deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?, desc?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings, posted true and desc {where, found, checked, cause?, pr?}'],
   deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
+  branchVisits: [(v) => isObject(v) && isCount(v.behind) && typeof v.updated === 'boolean' && (v.conflictFiles === null || (Number.isInteger(v.conflictFiles) && v.conflictFiles >= 1)), '{behind, updated, conflictFiles} with a non-negative integer behind, a boolean updated and a conflictFiles of null or an integer of 1 or more'],
+  branchUpdate: [orNull((v) => isObject(v) && isStr(v.commit)), 'null or {commit} with a string commit'],
+  branchVisit: [orNull((v) => isObject(v) && isCount(v.visit) && isObject(v.fields) && BRANCH_STATES.includes(v.fields.branchState)
+    && (v.fields.conflictFiles === undefined || (Number.isInteger(v.fields.conflictFiles) && v.fields.conflictFiles >= 1)) && (v.fields.cause === undefined || isStr(v.fields.cause))),
+  'null or {visit, fields} with a non-negative integer visit and fields {branchState, conflictFiles?, cause?} with a branchState from the branch states'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
+
+// What an item's visits have found about its branch against main (#6957): how many started behind, whether the engine
+// updated it, and the newest visit's conflict size. A checkpoint without the key reads as the zero value.
+const BRANCH_VISITS_ZERO = Object.freeze({ behind: 0, updated: false, conflictFiles: null });
+const branchVisitsOf = (cp) => (cp && isObject(cp.branchVisits) ? { ...cp.branchVisits } : { ...BRANCH_VISITS_ZERO });
+// Fold one visit's `{ branchState, conflictFiles?, cause? }` into the count; `remembered` is an update an earlier path pushed that no visit event has named yet.
+function foldBranchVisit(prev, fields, { remembered = false } = {}) {
+  const { behind, updated } = prev || BRANCH_VISITS_ZERO;
+  const state = fields.branchState;
+  return {
+    behind: behind + (BEHIND_STATES.includes(state) ? 1 : 0),
+    updated: updated || state === 'brought-up-to-date' || remembered,
+    conflictFiles: state === 'conflict' ? fields.conflictFiles : null,
+  };
+}
 
 function checkpointErrors(checkpoint) {
   const errors = [...validateCheckpoint(checkpoint).errors];
@@ -311,4 +331,5 @@ function assertItemFolder(item, what = 'the call') {
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
+  BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };
