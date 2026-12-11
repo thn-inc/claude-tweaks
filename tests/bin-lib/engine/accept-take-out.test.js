@@ -72,8 +72,10 @@ test('AC2.1: take-out lands a revert, reopens the issue, removes ready and repli
   assert.ok(w.writes.findIndex(isReadyOff) < reopenAt, 'ready off before the reopen');
   const pendingOff = w.writes.findIndex((x) => x.method === 'DELETE' && x.path.endsWith(`/labels/${encodeURIComponent(LABELS.ACCEPT_PENDING)}`));
   assert.ok(pendingOff >= 0 && pendingOff < reopenAt, 'accept:pending off before the reopen');
-  // the answer's one reply is the closing comment
-  const said = w.comments.slice(comments).filter((x) => x.login === 'engine-bot');
+  // the answer's one reply is the closing comment; beside it the end posts the worker's card (#6955), once
+  const isCard = (x) => x.body.split('\n').pop() === '<!-- engine-card widgets#7 -->';
+  assert.strictEqual(w.comments.slice(comments).filter((x) => x.login === 'engine-bot' && isCard(x)).length, 1);
+  const said = w.comments.slice(comments).filter((x) => x.login === 'engine-bot' && !isCard(x));
   assert.deepStrictEqual(said.map((x) => x.body), [[
     `${TAKEN_OUT} pull request #${revertPr.number} reverted ${sha7} and was merged as ${revertPr.mergeCommit.slice(0, 7)}.`,
     '`ready` is removed: the item returns to Shape.',

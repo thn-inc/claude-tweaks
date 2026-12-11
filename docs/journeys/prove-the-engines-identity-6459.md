@@ -33,7 +33,7 @@ files:
 - **URL:** `node tools/engine-identity-proof.js {owner/name}` and its stdout
 - **Action:** start it and wait. The CI groups wait for the scratch workflow, for up to 15 minutes. The proof reads the token file as the engine does, then works through ten groups, one line each:
   - read the card, an issue and its history;
-  - label, comment and ask a question;
+  - label, comment (and edit that comment) and ask a question;
   - write and release a claim;
   - clone, push a branch and open a pull request;
   - find its CI run, then read a named job and a failing job's output;
@@ -81,3 +81,4 @@ files:
 ## Origin
 - Created during the build of #6459 (run `2026-12-03T081827-spec-6459`). That build added `CALL_PERMISSIONS`, the named client calls, `isEngine`, the 403 defect line and the identity proof. Its fake-world runs ended `identity proof: green`; the first live run with a hub-minted token is the maintainer's step after merge.
 - Updated during the build of #6619 (run `2026-12-05T053448-spec-6619`): the plan's 403 on a private repository's rules reads is counted apart as `answered 403`, like a 404 that proves nothing.
+- Updated during the build of #6955 (run `2026-12-11T081512-spec-6955`): the label group also edits the proof's own comment, so `edit a comment` (`pulls.editComment`, `issues: write`) is proved under the app's token before the first second stop of an item edits its card comment.

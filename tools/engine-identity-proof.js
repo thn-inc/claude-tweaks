@@ -279,6 +279,7 @@ const GROUPS = [
         if (c.v.comment !== null && !list.some((x) => x.id === c.v.comment)) throw new claim.GithubError('comments', 'the comment just posted was not read back');
         return list;
       });
+      await c.step('edit a comment', () => gotOrThrow('comment', pulls.editComment(github, slug, c.need('the proof\'s comment', c.v.comment), `Engine identity proof ${c.stamp}: can the engine edit its own comment?`)));
       // The repository's `engine-settings` label is left in place: no call deletes a label, and creating it twice is the proof (the second answer is GitHub's 422 `already_exists`).
       for (let k = 0; k < 2; k++) await c.step('create a label', () => gotOrThrow('label', issues.createLabel(github, slug, 'engine-settings')));
       await c.step('edit the body of an issue', () => gotOrThrow('body', issues.editIssueBody(github, slug, n, `${issueBody(c)}\nEdited by the proof.`)));
