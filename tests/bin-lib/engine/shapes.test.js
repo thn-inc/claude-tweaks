@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 25);
+  assert.strictEqual(parsed.length, 26);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -136,15 +136,21 @@ const setLine = () => ({
 });
 
 test('AC15.1: validateEvent accepts the set decided event', () => {
-  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
-  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on']]) {
+  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark']);
+  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on'], ['count-mark', 'here']]) {
     assert.deepStrictEqual(validateEvent({ ...setLine(), setting, value }), { ok: true, errors: [] }, setting);
   }
   assert.strictEqual(validateEvent(setLine()).ok, true);
   assert.strictEqual(validateEvent(EVENTS.find((e) => e.decision === 'set')).ok, true, 'the example set event');
 });
 
-test('AC15.2: refuses a setting outside the five names', () => {
+test('AC7.3: a count-mark set event validates with markedAt and without it', () => {
+  const mark = { ...setLine(), setting: 'count-mark', value: 'here' };
+  assert.deepStrictEqual(validateEvent({ ...mark, markedAt: '2026-12-10T09:00:00Z' }), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent(mark), { ok: true, errors: [] });
+});
+
+test('AC15.2: refuses a setting outside the six names', () => {
   assert.deepStrictEqual(validateEvent({ ...setLine(), setting: 'sleep' }).errors, [notOneOf('setting', 'sleep', SETTING_NAMES)]);
 });
 

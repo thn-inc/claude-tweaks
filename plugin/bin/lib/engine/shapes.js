@@ -282,8 +282,8 @@ const QUESTION_REQUIRED = Object.freeze([
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
-// The five settings the engine's settings issue carries; a `decided` set event names one.
-const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
+// The six settings the engine's settings issue carries; a `decided` set event names one.
+const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark']);
 // The two orders a `line` event's `orderBy` names (#6816).
 const LINE_ORDER_BY = Object.freeze(['grant', 'priority']);
 // The spend units a `measured` event's `unit` names (#6814).

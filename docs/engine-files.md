@@ -139,7 +139,7 @@ Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-li
 
 Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
 
-Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`
+Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`, `count-mark`
 
 Mark reasons: `review-note`, `sensitive`, `not-read`, `guarded-file`, `guarded-not-recorded`, `screen-path`, `screen-not-recorded`, `changed-after-merge`, `history-unread`, `deputy-answered`, `not-the-acceptance`
 
@@ -245,8 +245,11 @@ The maintainer changes a setting by typing one line as the first line of a comme
 | `/set deputy points {x}` | `deputy-points` | `x`, a number 0 to 10 with at most three decimals, points a day for each machine |
 | `/set priority-first on` | `priority-first` | on |
 | `/set priority-first off` | `priority-first` | off |
+| `/set count-mark here` | `count-mark` | the mark: the engine counts questions and merged items from this comment's time; a new mark restarts the count |
 
-Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off. A default is published only when an edit voids a line; otherwise no event carries it.
+Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off, `count-mark` none. A default is published only when an edit voids a line; otherwise no event carries it.
+
+The value of `count-mark` is the time of its comment (its creation time, not the edit time), and its `decided` set event carries that time as `markedAt`, an ISO time; an edited `count-mark` line voids the mark (value `none`, no `markedAt`).
 
 Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue` and `settingsComment` reach it only once its Stand-ins page adds them there.
 
