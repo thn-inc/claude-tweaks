@@ -103,7 +103,7 @@ test('AC8.1: a line with an unparseable at is skipped as if absent', () => {
 test('KNOWS holds set-aside and priority-first (Deliverable 7)', () => {
   const names = KNOWS.map((e) => e.name);
   assert.ok(names.includes('set-aside') && names.includes('priority-first'));
-  assert.strictEqual(names.indexOf('priority-first'), names.indexOf('set-aside') + 1, 'appended after main\'s entries, in this order');
+  assert.strictEqual(names.indexOf('priority-first'), names.indexOf('set-aside') + 1, 'set-aside then priority-first, adjacent');
 });
 
 test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is pinned', () => {
@@ -111,7 +111,7 @@ test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is p
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first', 'questions-carry-card']);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first', 'questions-carry-card', 'deputy-drafts']);
 });
 
 test('AC12.1: KNOWS lists questions-carry-card with no rule', () => {
@@ -129,6 +129,13 @@ test('KNOWS holds deputy with the rule number, and a word event carrying it pass
   assert.deepStrictEqual(KNOWS.find((e) => e.name === 'deputy'), { name: 'deputy', rule: deputy.RULE });
   assert.strictEqual(KNOWS.find((e) => e.name === 'deputy').rule, 1);
   const event = { v: 2, key: 'a'.repeat(16), at: new Date(T0).toISOString(), order: null, account: 'x', kind: 'word', repo: null, item: null, version: '6.192.0', knows: [...KNOWS] };
+  assert.deepStrictEqual(shapes.validateEvent(event), { ok: true, errors: [] });
+});
+
+test('#6956 AC18.1: KNOWS lists deputy-drafts with no rule and keeps deputy with rule 1; a word carrying it validates', () => {
+  assert.deepStrictEqual(KNOWS.find((e) => e.name === 'deputy-drafts'), { name: 'deputy-drafts' });
+  assert.deepStrictEqual(KNOWS.find((e) => e.name === 'deputy'), { name: 'deputy', rule: 1 });
+  const event = { v: 2, key: 'a'.repeat(16), at: new Date(T0).toISOString(), order: null, account: 'x', kind: 'word', repo: null, item: null, version: '6.195.0', knows: [...KNOWS] };
   assert.deepStrictEqual(shapes.validateEvent(event), { ok: true, errors: [] });
 });
 

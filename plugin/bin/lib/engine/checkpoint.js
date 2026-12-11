@@ -18,6 +18,7 @@
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
+// deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
 // standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
 // and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
@@ -31,7 +32,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, DRAFT_USES, DRAFT_OUTCOMES } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -54,17 +55,19 @@ const isStandIn = (v) => isObject(v) && v.by === 'clean-accepts' && optional(atL
     && optional(atLeast(1), v.handed) && optional(atLeast(1), v.runs) && optional(atLeast(0), v.limit)
     && (v.limit === undefined || v.why === 'over-limit')
     && ((v.handed === undefined && v.runs === undefined) || v.why === 'older-rule'));
-const STEPS_DEPUTY = ['calling', 'passed', 'failed', 'decided', 'commented', 'refused'];
+const STEPS_DEPUTY = ['calling', 'passed', 'failed', 'decided', 'commented', 'refused', 'drafted'];
 const isHeld = (v) => HELD_REASONS.includes(v);
 // The hold's question as the deputy keeps it from `decided` on, so a refused run-again posts it after a restart.
 const isCallDesc = (v) => isObject(v) && isObject(v.where) && isStr(v.where.station) && isStr(v.where.step) && Array.isArray(v.found) && v.found.every(isStr)
   && isStr(v.checked) && optional(isStr, v.cause) && optional(isObject, v.pr);
+// The day's spend the call read (#6956): { date, used, limit }.
+const isDay = (d) => isObject(d) && /^\d{4}-\d\d-\d\d$/.test(d.date) && [d.used, d.limit].every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0);
 const isDeputyCall = (v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && STEPS_DEPUTY.includes(v.step)
   && (v.standIn === null || STAND_IN_REASONS.includes(v.standIn))
   && optional(isStr, v.cause) && optional((a) => a === 'run-again' || a === 'change', v.answer) && optional(isStr, v.note) && optional(isStr, v.why)
   && optional((q) => Array.isArray(q) && q.every(isStr), v.quotes) && optional((p) => typeof p === 'number' && Number.isFinite(p), v.points)
   && optional(orNull(isStr), v.reading) && optional(isStr, v.tally) && optional((f) => Array.isArray(f) && f.length <= 3 && f.every(isStr), v.failing)
-  && optional(isStr, v.text) && optional((p) => p === true, v.posted) && optional(isCallDesc, v.desc);
+  && optional(isStr, v.text) && optional((p) => p === true, v.posted) && optional(isCallDesc, v.desc) && optional(isDay, v.day);
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -96,7 +99,7 @@ const ADDITIVE = Object.freeze({
   takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
     && (v.note === undefined || isStr(v.note)) && (v.pr === undefined || Number.isInteger(v.pr)) && (v.mergeCommit === undefined || isStr(v.mergeCommit)) && (v.probed === undefined || isStr(v.probed)) && (v.answeredAt === undefined || isStr(v.answeredAt))),
   'null or {step, branch, commit, answer, answeredAt?, note?, pr?, mergeCommit?, probed?} with a string answeredAt, a step from the take-out steps, string branch, commit, note, mergeCommit and probed, an integer answer of 1 or more and an integer pr'],
-  pickup: [orNull((v) => isObject(v) && Number.isInteger(v.answer) && v.answer >= 1 && (v.answeredAt === undefined || isStr(v.answeredAt))), 'null or {answer, answeredAt?} with an integer answer of 1 or more and a string answeredAt'],
+  pickup: [orNull((v) => isObject(v) && Number.isInteger(v.answer) && v.answer >= 1 && (v.answeredAt === undefined || isStr(v.answeredAt)) && (v.draftUse === undefined || DRAFT_USES.includes(v.draftUse))), 'null or {answer, answeredAt?, draftUse?} with an integer answer of 1 or more, a string answeredAt and a draftUse from as-written, edited, not-used'],
   verdict: [orNull((v) => v === 'accept' || v === 'changes-requested'), 'null, accept or changes-requested'],
   guardedTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
   screenTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
@@ -106,10 +109,23 @@ const ADDITIVE = Object.freeze({
   changedAfterMerge: [isCount, 'a non-negative integer'],
   afterAccept: [orNull(isWindow), 'null or {until, offers} with a string until that Date.parse reads to a time and a non-empty offers of change or take-out with no repeat'],
   standIn: [orNull(isStandIn), 'null or the stand-in\'s decision: {by: clean-accepts, answer: true, rule, day, count, markText?, comment?} with rule, count and comment of 1 or more and markText a string, or {by: clean-accepts, answer: false, why, handed?, runs?, limit?} with a why from the stand-in reasons, handed and runs (only with older-rule) of 1 or more, and limit (only with over-limit) of 0 or more'],
-  deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?, desc?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings, posted true and desc {where, found, checked, cause?, pr?}'],
+  deputyCall: [orNull(isDeputyCall), 'null or {ask, hold, step, standIn, cause?, answer?, note?, why?, quotes?, points?, reading?, tally?, failing?, text?, posted?, desc?, day?} with an ask of 1 or more, a held reason as hold, a step from calling, passed, failed, decided, commented, refused, drafted, a standIn that is null or one of the stand-in reasons, an answer of run-again or change, at most 3 failing strings, posted true, desc {where, found, checked, cause?, pr?} and day {date, used, limit} with a YYYY-MM-DD date and used and limit of 0 or more'],
   deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
+  deputyDrafted: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.answer === 'run-again' || v.answer === 'change')), 'null or {ask, hold, answer} with an ask of 1 or more, a held reason as hold and an answer of run-again or change'],
+  draftSent: [orNull((v) => v === true), 'null or true'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
+
+// True while the pending question is the one the deputy drafted (#6956).
+const draftAsked = (cp) => Boolean(cp && cp.deputyDrafted && cp.question && cp.held && cp.deputyDrafted.ask === cp.asked && cp.held.reason === cp.deputyDrafted.hold);
+
+// A draft the maintainer sent (draftSent, #6956) is owed its outcome once: the move that settles it (the land, the next hold, the
+// end without a merge, a merge by hand) writes `draftOutcome` on its event and clears draftSent in the same move.
+// -> { patch, event }, each {} when nothing is owed. `outcome` is one of shapes' DRAFT_OUTCOMES.
+function draftOwed(cp, outcome) {
+  if (!DRAFT_OUTCOMES.includes(outcome)) throw new Error(`${outcome} is not a draft outcome`);
+  return cp && cp.draftSent === true ? { patch: { draftSent: null }, event: { draftOutcome: outcome } } : { patch: {}, event: {} };
+}
 
 function checkpointErrors(checkpoint) {
   const errors = [...validateCheckpoint(checkpoint).errors];
@@ -309,6 +325,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

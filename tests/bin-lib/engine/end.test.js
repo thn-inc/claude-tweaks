@@ -369,6 +369,28 @@ test('removeCopy removes only the working copy', (t) => {
   assert.throws(() => workspace.removeCopy(path.join(w.root, 'elsewhere')), /items\/\{name\}/);
 });
 
+const DRAFTED_Q = { asked: 2, held: { reason: 'ceiling', text: '' }, question: { id: 3, kind: 'ceiling', offers: ['change', 'stop'], where: WHERE }, deputyDrafted: { ask: 2, hold: 'ceiling', answer: 'change' } };
+
+test('#6956 AC14.1: a drafted question whose grant is removed before he answers writes draftUse not-used on the stopped event', (t) => {
+  const { w, s } = seeded(t, { extra: DRAFTED_Q });
+  endFor(s, 'grant-removed');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.draftUse, 'draftOutcome' in e]), [['grant-removed', 'not-used', false]]);
+});
+
+test('#6956 AC15.1 AC15.5: a sent draft owed its outcome is stopped on the stopped event, once', (t) => {
+  const { w, s } = seeded(t, { extra: { draftSent: true } });
+  endFor(s, 'grant-removed');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.draftOutcome, 'draftUse' in e]), [['stopped', false]]);
+});
+
+test('#6956 AC15.2: an end with no draft, or after his stop answered the drafted question, carries neither field', (t) => {
+  const plain = seeded(t);
+  endFor(plain.s, 'stop');
+  const answered = seeded(t, { extra: { ...DRAFTED_Q, held: null, ending: { reason: 'stop', commented: false, eventDue: true } } });
+  endFor(answered.s, 'stop');
+  for (const w of [plain.w, answered.w]) assert.ok(stoppedEvents(w).every((e) => !('draftUse' in e) && !('draftOutcome' in e)));
+});
+
 // The card comment's text (#6955): a worker's words, posted under the engine's identity.
 const CARD_ARGS = { repoName: 'widgets', number: 7 };
 const bodyOf = (card, extra = {}) => cardComment(card, { ...CARD_ARGS, ...extra });

@@ -26,6 +26,7 @@ const STAND_IN_TEXT = Object.freeze({
   'older-rule': 'you handed over rule {handed} of "Clean accepts"; this engine runs rule {runs}',
   'over-limit': '"Clean accepts" used its {limit} answers for today on this machine',
   'not-sure': 'the stand-in was not sure',
+  drafted: 'the deputy drafted an answer; sending it is yours',
 });
 
 const INPUTS = Object.freeze(['accepting', 'heldReasons', 'notes', 'readings', 'guardedTouched', 'screenTouched',

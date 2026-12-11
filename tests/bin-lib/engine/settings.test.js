@@ -51,8 +51,8 @@ const LINES = [
   ['/set clean-accepts on rule 1', 'clean-accepts', { on: true, rule: 1 }, 'on rule 1'],
   ['/set clean-accepts off', 'clean-accepts', { on: false, rule: null }, 'off'],
   ['/set clean-accepts limit 20', 'clean-accepts-limit', 20, '20'],
-  ['/set deputy on rule 1', 'deputy', { on: true, rule: 1 }, 'on rule 1'],
-  ['/set deputy off', 'deputy', { on: false, rule: null }, 'off'],
+  ['/set deputy on rule 1', 'deputy', { on: true, rule: 1, level: 'answers' }, 'on rule 1'],
+  ['/set deputy off', 'deputy', { on: false, rule: null, level: 'off' }, 'off'],
   ['/set deputy points 0.10', 'deputy-points', 0.1, '0.10'],
   ['/set priority-first on', 'priority-first', true, 'on'],
   ['/set priority-first off', 'priority-first', false, 'off'],
@@ -102,7 +102,7 @@ test('AC3.1: no settings issue gives exactly the defaults', () => {
   const r = readSettings(w, SLUG);
   assert.deepStrictEqual(r, { ok: true, issue: null, values: DEFAULTS, from: Object.fromEntries(shapes.SETTING_NAMES.map((n) => [n, null])), judged: [] });
   assert.deepStrictEqual(DEFAULTS, {
-    'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null }, 'deputy-points': 0.1, 'priority-first': false,
+    'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null, level: 'off' }, 'deputy-points': 0.1, 'priority-first': false,
   });
   assert.ok(Object.isFrozen(DEFAULTS));
 });
@@ -240,7 +240,7 @@ test('AC21.5: an edited admin line that does not parse is judged unusable, voids
 
 test('AC21.1: an edited admin line that is the newest for its setting gives the default, not the older line', () => {
   const r = readSettings(world({ comments: [c(1, '/set deputy on rule 1'), c(2, '/set deputy off', { edited: true })] }), SLUG);
-  assert.deepStrictEqual(r.values.deputy, { on: false, rule: null });
+  assert.deepStrictEqual(r.values.deputy, { on: false, rule: null, level: 'off' });
   assert.strictEqual(r.from.deputy, 2, 'the edited comment is the one in force');
   const p = readSettings(world({ comments: [c(1, '/set deputy points 5'), c(2, '/set deputy points 6', { edited: true })] }), SLUG);
   assert.strictEqual(p.values['deputy-points'], 0.1);
@@ -257,13 +257,13 @@ test('AC21.1: an edit by someone who is not an admin voids nothing', () => {
 
 test('AC21.2: an edited line that does not parse voids nothing', () => {
   const r = readSettings(world({ comments: [c(1, '/set deputy on rule 2'), c(2, '/set deputy on rule 0', { edited: true })] }), SLUG);
-  assert.deepStrictEqual(r.values.deputy, { on: true, rule: 2 });
+  assert.deepStrictEqual(r.values.deputy, { on: true, rule: 2, level: 'answers' });
   assert.strictEqual(r.from.deputy, 1);
 });
 
 test('AC21.3: a newer unedited admin line is in force again after a voiding edit', () => {
   const r = readSettings(world({ comments: [c(1, '/set deputy on rule 1'), c(2, '/set deputy off', { edited: true }), c(3, '/set deputy on rule 2')] }), SLUG);
-  assert.deepStrictEqual(r.values.deputy, { on: true, rule: 2 });
+  assert.deepStrictEqual(r.values.deputy, { on: true, rule: 2, level: 'answers' });
   assert.strictEqual(r.from.deputy, 3);
 });
 
@@ -286,12 +286,12 @@ test('AC9.1: versionOf reads the last line, a prerelease suffix ignored, and not
 
 // ---- the text ----
 
-test('AC7.3: renderText ends in the marker, lists the eight lines, adds one paragraph per rule text and shows its number', () => {
+test('AC7.3: renderText ends in the marker, lists every line, adds one paragraph per rule text and shows its number', () => {
   const plain = renderText({ slug: SLUG, version: '6.192.0' });
   assert.ok(plain.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.ok(plain.split('\n')[0].includes(SLUG) && plain.split('\n')[0].includes('6.192.0'));
   const lineCount = plain.split('\n').filter((l) => l.startsWith('- `/set ')).length;
-  assert.strictEqual(lineCount, 8);
+  assert.strictEqual(lineCount, settings.LINES.length);
   assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }, { standIn: 'deputy', number: 1, text: deputy.ruleText() }]);
   assert.ok(!renderText({ slug: SLUG, version: '6.192.0', rules: [] }).includes('\nRule '));
   const rules = [{ standIn: 'clean-accepts', number: 4, text: 'Accept an item whose checks are green.' }, { standIn: 'deputy', number: 2, text: 'Answer a merge question.' }];
@@ -300,7 +300,7 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
   assert.ok(text.includes('/set deputy on rule 2'));
   assert.ok(!text.includes('/set clean-accepts on rule {n}'));
   assert.ok(text.includes('Accept an item whose checks are green.') && text.includes('Answer a merge question.'));
-  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
+  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, settings.LINES.length);
   assert.ok(text.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.deepStrictEqual(versionOf(text), { major: 6, minor: 192, patch: 0 });
 });
@@ -323,10 +323,10 @@ test('defaultWords gives each default in the words of a line, the same words a p
   assert.strictEqual(defaultWords('priority-first'), parseSetLine('/set priority-first off').text);
 });
 
-test('the body always lists the eight lines; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
+test('the body always lists every line; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
   const rules = [{ standIn: 'deputy', number: 2, text: 'First rule.' }, { standIn: 'deputy', number: 3, text: 'Second rule.' }];
   const text = renderText({ slug: SLUG, version: '6.192.0', rules });
-  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
+  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, settings.LINES.length);
   assert.ok(text.includes('/set deputy on rule 3') && !text.includes('/set deputy on rule 2'));
   assert.ok(text.includes('/set clean-accepts on rule {n}'));
   assert.ok(text.includes('First rule.') && text.includes('Second rule.'));
@@ -513,6 +513,60 @@ test('AC9.5: an equal or higher marker leaves the body, a prerelease suffix igno
 const GOOD_ISSUE = (comments) => repoWorld({ issues: [setIssue(7)], comments: { 7: comments }, permissions: { boss: 'admin', writer: 'write' } });
 const repliesOf = (w) => (w.comments[7] || []).filter((x) => x.login === 'engine-bot');
 
+test('#6956 AC1.1 AC1.2 AC1.3: drafts rule {n} sets the level; its broken forms name the form; on, off and points parse as today', () => {
+  assert.deepStrictEqual(parseSetLine('/set deputy drafts rule 1'), { kind: 'set', setting: 'deputy', value: { on: false, rule: 1, level: 'drafts' }, text: 'drafts rule 1' });
+  for (const body of ['/set deputy drafts', '/set deputy drafts rule', '/set deputy drafts rule 0', '/set deputy drafts rule 1 now']) {
+    const r = parseSetLine(body);
+    assert.strictEqual(r.kind, 'unusable', body);
+    assert.ok(r.why.includes('drafts rule {n}'), r.why);
+  }
+  assert.deepStrictEqual(parseSetLine('/set deputy on rule 1'), { kind: 'set', setting: 'deputy', value: { on: true, rule: 1, level: 'answers' }, text: 'on rule 1' });
+  assert.deepStrictEqual(parseSetLine('/set deputy off'), { kind: 'set', setting: 'deputy', value: { on: false, rule: null, level: 'off' }, text: 'off' });
+  assert.deepStrictEqual(parseSetLine('/set deputy points 0.10'), { kind: 'set', setting: 'deputy-points', value: 0.1, text: '0.10' });
+  assert.deepStrictEqual(parseSetLine('/set clean-accepts on rule 1').value, { on: true, rule: 1 }, 'Clean accepts has no level');
+  assert.strictEqual(parseSetLine('/set clean-accepts drafts rule 1').kind, 'unusable');
+  const levels = [DEFAULTS.deputy, { on: true, rule: 1 }, { on: false, rule: 1, level: 'drafts' }, { on: true, rule: 1, level: 'answers' }, undefined].map(settings.deputyLevel);
+  assert.deepStrictEqual(levels, ['off', 'answers', 'drafts', 'answers', 'off']);
+});
+
+test('#6956 AC2.1 AC2.2: the set event carries drafts rule 1; a repository on rule 1 reads answers and publishes nothing new', (t) => {
+  const w = GOOD_ISSUE([comment(21, '/set deputy drafts rule 1')]);
+  const s = setup(t, w);
+  s.run();
+  assert.deepStrictEqual(s.decided().map((e) => [e.setting, e.value]), [['deputy', 'drafts rule 1']]);
+  const on = GOOD_ISSUE([comment(22, '/set deputy on rule 1')]);
+  const u = setup(t, on);
+  assert.strictEqual(u.run().published, 1);
+  assert.strictEqual(readSettings(on, SLUG).values.deputy.level, 'answers');
+  assert.strictEqual(u.run().published, 0, 'a second upkeep, as after the upgrade, publishes nothing');
+  // the state an older engine left over the same line: its taken file, written from a value with no level
+  const old = GOOD_ISSUE([comment(22, '/set deputy on rule 1')]);
+  const left = setup(t, old);
+  fs.writeFileSync(path.join(left.dir, 'settings-taken.json'), JSON.stringify({ v: 1, repos: { [SLUG]: { issue: 7, taken: { deputy: { comment: 22, voided: false, n: 1 } }, pending: [] } } }));
+  assert.strictEqual(left.run().published, 0, 'the first upkeep of the new code over that state publishes nothing');
+  assert.deepStrictEqual(left.decided(), []);
+});
+
+test('#6956 AC3.1 AC3.2: a drafts line from a commenter who is not an admin changes nothing and is replied to once', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set deputy on rule 1'), comment(2, '/set deputy drafts rule 1', { login: 'writer' })]);
+  assert.deepStrictEqual(readSettings(w, SLUG).values.deputy, { on: true, rule: 1, level: 'answers' });
+  const s = setup(t, w);
+  assert.strictEqual(s.run().replied, 1);
+  assert.strictEqual(s.run().replied, 0);
+  const replies = repliesOf(w);
+  assert.strictEqual(replies.length, 1);
+  assert.ok(replies[0].body.startsWith('Only an admin of this repository can change a setting, so this line changed nothing.'), replies[0].body);
+});
+
+test('#6956 AC19.1: the settings text lists the drafts line, its older-engine sentence, the on line as today and the points line', () => {
+  const lines = renderText({ slug: SLUG, version: '6.195.0' }).split('\n');
+  const at = lines.indexOf('- `/set deputy drafts rule 1`: the engine writes its answer into the question; you send it');
+  assert.ok(at > 0, lines.join('\n'));
+  assert.strictEqual(lines[at + 1], '  To move from answers to drafts while an older engine still runs here, post /set deputy off first.');
+  assert.ok(lines.includes('- `/set deputy on rule 1`: the engine answers a question for you, by rule 1'));
+  assert.ok(lines.includes('- `/set deputy points {x}`: at most {x} points of drafts and answers a day for each machine (0 to 10, three decimals)'));
+});
+
 test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its marker, the three texts as the contract says', (t) => {
   const w = GOOD_ISSUE([
     comment(1, '/set deputy on rule 0'),
@@ -526,7 +580,7 @@ test('AC10.1 and AC10.4: one reply per untaken /set comment, each ending in its 
   const replies = repliesOf(w);
   assert.deepStrictEqual(replies.map((x) => x.body.split('\n').pop()), [replyMark(7, 1), replyMark(7, 2), replyMark(7, 3, 'edited')]);
   assert.ok(replies[0].body.includes('the rule is a whole number from 1 to 999') && replies[0].body.includes('/set priority-first off'), replies[0].body);
-  for (const line of ['/set clean-accepts on rule {n}', '/set clean-accepts off', '/set clean-accepts limit {n}', '/set deputy on rule {n}', '/set deputy off', '/set deputy points {x}', '/set priority-first on', '/set priority-first off']) {
+  for (const line of ['/set clean-accepts on rule {n}', '/set clean-accepts off', '/set clean-accepts limit {n}', '/set deputy on rule {n}', '/set deputy drafts rule {n}', '/set deputy off', '/set deputy points {x}', '/set priority-first on', '/set priority-first off']) {
     assert.ok(replies[0].body.includes(line), line);
   }
   assert.ok(replies[1].body.includes('Only an admin of this repository can change a setting'), replies[1].body);
