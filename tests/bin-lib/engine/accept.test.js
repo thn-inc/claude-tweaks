@@ -1524,7 +1524,7 @@ test('#6956 AC9.1 AC22.3 AC22.4: an item with a draft, sent or seeded, is not ma
   t.mock.method(question, 'markOf', (inputs) => { seen.push(inputs.deputyAnswered); return real(inputs); });
   const s = stateOf(w);
   const typed = accept.gather(s, { ...w.cp(), deputyDrafted: null }, 1).mark;
-  const drafted = accept.gather(s, { ...w.cp(), draftSent: null }, 1).mark;
+  const drafted = accept.gather(s, { ...w.cp(), draftSent: true }, 1).mark;
   assert.deepStrictEqual(drafted, typed);
   assert.ok(seen.length >= 2 && seen.every((v) => v === false), JSON.stringify(seen));
   assert.ok(!drafted.why.includes('deputy-answered'));
