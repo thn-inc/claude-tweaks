@@ -635,6 +635,20 @@ test('AC8.3b: a refused edit is said in one line, and a refused post then names 
   assert.ok(line.includes('edit comment:') && line.includes('comment: HTTP 502'), line);
 });
 
+test('AC8.3c: the edit-refused line ends whole under the 300 cut for a four-digit item number', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w);
+  const mark = '<!-- engine-card widgets#1007 -->';
+  t.mock.method(pulls, 'comments', () => [{ id: 5, login: 'engine-bot', type: 'Bot', body: `old\n${mark}` }]);
+  t.mock.method(pulls, 'editComment', () => ({ ok: false, detail: 'edit comment: ' + 'x'.repeat(400) }));
+  const lines = [];
+  const print = (text) => lines.push(`#1007  ${text}`.slice(0, 300));
+  endFor({ ...s, number: 1007, say: print }, 'stop');
+  const line = lines.find((l) => l.includes('could not be edited in place'));
+  assert.ok(line, lines.join('\n'));
+  assert.ok(line.endsWith('a new comment is posted instead'), line);
+});
+
 test('AC8.4: a card failure never keeps the claim or the folder', (t) => {
   const outcome = (fail) => {
     const { w, s } = seeded(t);

@@ -97,6 +97,10 @@ function cardComment(card, { repoName, number, scrub = (t) => t }) {
   return `${holds.quiet([CARD_HEADING, ...lines].join('\n'))}\n${cardMarker(repoName, number)}`;
 }
 
+// The room a detail has on a printed line: the item's say cuts a line at 300 after its "#N  " prefix, so what is fixed
+// around the detail (its lead and tail) is taken off, with a floor of 50.
+const detailRoom = (number, fixed) => Math.max(300 - `#${number}  `.length - fixed.length, 50);
+
 // Step 5's card: posted on the issue, or the engine's own card comment there (found by its marker as the last line, highest id)
 // edited in place, so a repeat after a kill posts no second one. A failure is said and never stops the end; a NoCredentialError
 // goes on up.
@@ -116,7 +120,9 @@ function postCard({ github, slug, number, itemDir, work, print, sayScrub }) {
       const edited = pulls.editComment(github, slug, last.id, body);
       if (edited.ok) return;
       editDetail = edited.detail;
-      print(`the worker's card could not be edited in place on the issue (${sayScrub(collapse(editDetail, 200))}); a new comment is posted instead`);
+      const editLead = "the worker's card could not be edited in place on the issue (";
+      const editTail = '); a new comment is posted instead';
+      print(`${editLead}${collapse(sayScrub(collapse(editDetail, 200)), detailRoom(number, editLead + editTail))}${editTail}`);
     }
     const posted = pulls.postComment(github, slug, number, body);
     if (posted.ok) return;
@@ -129,7 +135,7 @@ function postCard({ github, slug, number, itemDir, work, print, sayScrub }) {
   // The printed line is cut at 300 (the item's say), so the detail is sized to leave the kept clause whole.
   const said = sayScrub(collapse(editDetail === null ? detail : `${editDetail}; ${detail}`, 400));
   const lead = "the worker's card could not be posted on the issue (";
-  const room = Math.max(300 - `#${number} `.length - lead.length - `); ${kept}`.length, 50);
+  const room = detailRoom(number, lead + `); ${kept}`);
   print(`${lead}${collapse(said, room)}); ${kept}`);
 }
 
