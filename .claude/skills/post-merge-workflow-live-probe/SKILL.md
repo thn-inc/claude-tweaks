@@ -59,6 +59,10 @@ Once the workflow is on the default branch and declares `workflow_dispatch`, no 
 
 Give each outcome the workflow can report its own dispatch: a known-red sha for `failure` (run 44468325760), a malformed input for the validation stop (run 44468329814, which wrote no status). Wait on all the run ids from one background poll, as above.
 
+### A changed workflow already on the default branch: dispatch the branch with `--ref`
+
+The dispatch limit applies to a workflow file the default branch does not have yet. When the workflow is already on the default branch with `workflow_dispatch`, `gh workflow run <file> --ref <branch>` runs the branch's version of the file, so a reshape of an existing post-merge workflow needs no `ci-probe/` refs. #5685 reshaped `windows-regression.yml` from one windows job and a file job into a base job, a 12-shard matrix and the file job, and proved it on its branch with runs 48654698366, 48657593190 and 48662179539; main's file has no base job and no matrix, so those runs show the branch's file ran. The run is a `workflow_dispatch` event on a non-default ref, so check which base the workflow resolves for that event and what its consumer does off the default branch (the Windows filer files nothing there). For a matrix workflow, `gh run download <id> -p '<artifact-prefix>-*'` gives one directory per shard; re-probe the consumer on that whole directory (`file-issue.js --shards-dir <dir> --expect <shards>`), not on one shard's artifact.
+
 ### Forge semantics: a throwaway PR and issue, one body edit per variant
 
 The same rule covers GitHub's own behavior when a contract rests on it. #4199's record assumed GitHub keeps the closing link a PR makes when it is opened with `Fixes #N`. A probe disproved that before any code was written, and the plan was rebuilt on the observed table (probe PR #4234 against issue #4233).

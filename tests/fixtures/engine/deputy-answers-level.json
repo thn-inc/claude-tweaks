@@ -402,7 +402,7 @@
         "station": "build",
         "step": "implement",
         "reason": "ceiling",
-        "text": "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->",
+        "text": "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nWhat the worker left (its own words, not checked):\n  Did: a change.\n  Decided: the smallest one.\n  Open: nothing.\n  Status: partial\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->",
         "question": {
           "rule": "stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.",
           "answers": [
@@ -456,12 +456,21 @@
               "cacheRead": 0
             }
           }
+        },
+        "about": {
+          "title": "Do a thing",
+          "card": {
+            "did": "a change.",
+            "decided": "the smallest one.",
+            "open": "nothing.",
+            "status": "partial"
+          }
         }
       }
     ],
     "comments": [
       "<!-- agent-claim: {\"runId\":\"2026-11-30T100000-engine-7\",\"claimedAt\":\"2026-11-30T10:00:00.000Z\",\"ttlHours\":8760,\"host\":\"machine-a\",\"machine\":\"11111111-2222-4333-8444-555555555555\"} -->\nClaimed by claude-tweaks run 2026-11-30T100000-engine-7 at 2026-11-30T10:00:00.000Z (TTL 8760h).",
-      "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->"
+      "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nWhat the worker left (its own words, not checked):\n  Did: a change.\n  Decided: the smallest one.\n  Open: nothing.\n  Status: partial\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->"
     ]
   }
 }

@@ -111,7 +111,11 @@ test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is p
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first', 'deputy-drafts']);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first', 'questions-carry-card', 'deputy-drafts']);
+});
+
+test('AC12.1: KNOWS lists questions-carry-card with no rule', () => {
+  assert.deepStrictEqual(KNOWS.find((e) => e.name === 'questions-carry-card'), { name: 'questions-carry-card' });
 });
 
 test('AC15.1: KNOWS holds clean-accepts with the rule number, and a word event carrying it passes validateEvent', () => {

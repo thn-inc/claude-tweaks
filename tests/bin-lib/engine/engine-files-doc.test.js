@@ -74,6 +74,26 @@ const COUNT_WORDS = {
   17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty',
 };
 
+// Every KNOWS name is a backticked bullet of the "Names a part adds to `knows`" list; every about key and card key is a backticked
+// bullet of the `about` list (the lines after the paragraph that starts "A `held` event may carry `about`", up to the next blank line
+// that follows the list).
+function assertKnowsAndAbout(text) {
+  const { KNOWS } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'word'));
+  const lines = section(text, 'Event kinds');
+  const bulletsOf = (ls) => ls.filter((l) => l.startsWith('- `')).map((l) => ticked(l.split(/[:,]? [—:]|: /)[0]));
+  const knows = bulletsOf(lines);
+  for (const e of KNOWS) assert.ok(knows.some((b) => b[0] === e.name), `the knows list names ${e.name}`);
+  const start = lines.findIndex((l) => l.startsWith('A `held` event may carry `about`'));
+  assert.ok(start >= 0, 'the document has the about paragraph');
+  const first = lines.findIndex((l, i) => i > start && l.startsWith('- `'));
+  assert.ok(first >= 0, 'the about paragraph has its list');
+  let end = lines.findIndex((l, i) => i > first && !l.startsWith('- `'));
+  if (end < 0) end = lines.length;
+  const about = bulletsOf(lines.slice(first, end));
+  for (const k of S.ABOUT_KEYS) assert.ok(about.some((b) => b.includes(k)), `the about list has a bullet for ${k}`);
+  for (const k of S.ABOUT_CARD_KEYS) assert.ok(about.some((b) => b.includes(`card.${k}`)), `the about list has a bullet for card.${k}`);
+}
+
 function assertDocMatchesCode(text) {
   const kindRows = tableRows(text, 'Event kinds');
   const kinds = kindRows.map((r) => strip(r[0]));
@@ -225,6 +245,10 @@ test('the event-kind and required-field tables equal the code', () => {
   assertDocMatchesCode(docText());
 });
 
+test('the document names every KNOWS entry and every about key', () => {
+  assertKnowsAndAbout(docText());
+});
+
 test('the pin goes red when a kind or field drifts', () => {
   const text = docText();
   const mutations = {
@@ -273,11 +297,12 @@ test('the pin goes red when a kind or field drifts', () => {
     'the filed state removed': text.replace(', `filed #N`', ''),
     'the optional-conventions sentence removed': text.replace('conventions list is optional', 'conventions list is required'),
     'tests.install made required': text.replace('`tests.install` is optional', '`tests.install` is required'),
+    'the about paragraph\'s reading key removed': text.split('\n').filter((l) => !l.startsWith('- `reading`:')).join('\n'),
     'the install moved after the test command': text.replace('runs it before `tests.affected`', 'runs it after `tests.affected`'),
   };
   for (const [name, mutated] of Object.entries(mutations)) {
     assert.notStrictEqual(mutated, text, `${name}: the mutation changed the text`);
-    assert.throws(() => assertDocMatchesCode(mutated), assert.AssertionError, `${name} must fail the pin`);
+    assert.throws(() => { assertDocMatchesCode(mutated); assertKnowsAndAbout(mutated); }, assert.AssertionError, `${name} must fail the pin`);
   }
 });
 

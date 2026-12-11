@@ -92,6 +92,7 @@ Names a part adds to `knows`, fixed so the hub can draw them:
 - `deputy` with `rule`, added by The deputy (#6815); the hub draws the deputy and its rule number
 - `set-aside`, added by The engine's line: set aside and priority first (#6816); the hub draws "knows set aside"
 - `priority-first`, added by The engine's line: set aside and priority first (#6816); the hub draws the order switch
+- `questions-carry-card`, added by Held questions carry the worker's card and the item's title (#6954); the hub draws the worker's account on the answer card; absent, today's card
 - `deputy-drafts`, added by The deputy's drafts level (#6956); the hub offers the level `drafts` only where every running engine names it
 
 What the hub can rely on:
@@ -150,6 +151,20 @@ Draft uses: `as-written`, `edited`, `not-used`
 Draft outcomes: `merged`, `held-again`, `stopped`
 
 A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before. A `held` event may carry a `question` block, optional, holding only the engine's own words: `rule` is the rule text the hold was raised with; `answers` lists the answers the question takes, in the engine's order, each as `word`, `usage` and `effect`, equal to the comment's `/answer` lines (an `effect` printed over two lines is one line here, the newline made a space); `usual` is `null` or `accept`, `accept` only on an `accept` hold that needs no reading, and `usualWhy` is then `null` and otherwise `null` or the engine's words for there being no usual answer; `needsReading` says whether the change needs a reading, and `why` lists its Mark reasons, empty exactly when `needsReading` is `false`; `markText` is the engine's one line for the mark; `standIn` is one of Stand-in reasons, why no stand-in answered, and `standInText` the engine's words for it, which a reader that meets a `standIn` code it does not know draws instead; `noteMax` is the longest note an answer may carry, counted in UTF-16 code units (JavaScript's `note.length`), so a reader counts a note the same way before it sends one. Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note. A `waiting` event may carry `cause`, one of Waiting causes, and `agent`, one of Waiting agent; `agent` is allowed only beside `cause`, and a `waiting` event with neither validates as before.
+
+A `held` event may carry `about`, optional, an object holding the worker's and the reviewer's own words and the item's title, written by an engine that names `questions-carry-card` in `knows`:
+
+Its keys, each with when it is present, its type and its meaning:
+
+- `title`: always; a string of at most 256 characters; the issue's title as read at admission, one line
+- `card`: always; null, or an object; null means the item's folder holds no card, or, on a Build hold with reason `no-valid-card`, none that its tries left: the card in the folder is the one the tries started from
+- `card.did`, `card.decided`, `card.open`: when the card has the label; a string; the card's text under `Did:`, `Decided:`, `Open:`
+- `card.status`: when the card has the label; `done`, `partial` or `gap`; the card's `STATUS:`
+- `reading`: a gap hold whose worker gave one; a string of at most 2,000 characters; the worker's own suggested reading
+- `reviewerNote`: an acceptance with an open review note; a string of at most 2,000 characters; the open notes, one per line
+- `openNotes`: with `reviewerNote`; an integer of 1 or more; how many notes are open, more than the lines of `reviewerNote` when it was cut
+
+The four card texts together are at most the card's own limit (the process's `handoffCard`, 4,000 characters). The texts are the worker's and the reviewer's words, path-scrubbed and otherwise as written, so a reader draws them as text and derives nothing from them. The event's line stays under 60,000 bytes (UTF-8, after JSON escaping), because the hub stores no line over 65,536 bytes; when the line with `about` would pass that, `about` is left out whole. So an event with no `about` is from an engine that does not know this part, one whose line would have passed the bound, or one whose card could not be read, and a reader treats the worker's account as unknown in all three; `card: null` is the known fact that the worker left no card. Every key is optional for a reader and a key it does not know is ignored. `about` is on no wire allow-list, so it stays on the node.
 
 A `decided` event with `decision` `set` says the engine took a line of the Engine settings issue. It is about a repository (`item` is null) and `by` is `maintainer`. It carries four optional fields: `setting`, one of Setting names; `value`, a string holding the line's words after the setting name (`on rule 1`, `off`, `20`, `0.10`; for a setting an edit voided, the words of its default); `settingsIssue`, the issue's number; and `settingsComment`, an integer, the id of the comment in force. A decided event without these fields validates as before.
 

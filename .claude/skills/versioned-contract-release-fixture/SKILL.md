@@ -50,7 +50,9 @@ These pins check one direction: today's validators accept every frozen release's
 
 - Every validator accepts unknown extra fields (`shapes.js` header), which is what makes adding a field safe for a copied older validator.
 - `tests/bin-lib/engine/engine-files-doc.test.js` pins `docs/engine-files.md`'s tables and lines to the same exports, so a shape change updates the doc in the same commit.
+- Its `tableRows` reads every `|` line under `## Event kinds` as a kind row, not only the first table's, so a new field's or object's keys there go in a bullet list, never a table (the held event's `about` keys, #6954).
 - The test keeps a go-red case for each helper: a gained field, a changed type, a removed shape or set, each spliced into a copy of the exports.
+- A line added to `plugin/engine/examples/events.jsonl` moves two counts beside the shape pins: `shapes.test.js` AC1.1's parsed-line count and the `events read N` line of `tests/bin-lib/engine/fixtures/report-expected.txt`, which `report.test.js` compares byte for byte. Update both in the commit that adds the line (#6953's example line left them behind and `report.test.js` went red a task later).
 
 ## Common Operations
 
