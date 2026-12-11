@@ -780,6 +780,21 @@ test('Review Focus 4: after an update, a guarded file changed only on main does 
   assert.deepStrictEqual([w.cp().base, w.sh(w.workDir, 'rev-parse', 'refs/engine/base')], [trunk, trunk]);
 });
 
+test('a third-trip hold after a failed Test that pushed an update says the branch was brought up to date', async (t) => {
+  // a failed Test run is no visit, so its pushed update lives only in cp.branchUpdate when the question is asked
+  const w = await atFirstTest(t, { on: true });
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { roundTrips: 2 }), w.ctx().now);
+  trunkCommit(w, 't.txt', 'from main\n');
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  const asked = questions(w).pop();
+  assert.ok(asked.body.includes('its branch was brought up to date with main before this visit'), asked.body);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.branchUpdate, { commit: w.remoteBranch(cp.branch) }, 'the update still reaches the next visit event');
+});
+
 async function stopBeforeRead(t, phase, visit) {
   const w = phase === 'implement' ? await atSecondVisit(t, { on: true }) : await atFirstTest(t, { on: true });
   const { branch, commit } = w.cp();

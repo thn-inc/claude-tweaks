@@ -164,11 +164,18 @@ function branchLines({ updated, conflictFiles }) {
   ];
 }
 
+// The branch lines of the question `cp`'s item is asked now: an update a failed Test pushed (`cp.branchUpdate`, remembered until a
+// visit event carries it, and never cleared here) is an update too, since no visit folded it into branchVisits.
+function branchLinesOf(cp) {
+  const visits = branchVisitsOf(cp);
+  return branchLines({ ...visits, updated: visits.updated || Boolean(cp && cp.branchUpdate) });
+}
+
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
   const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
-  const found = [...desc.found, ...branchLines(branchVisitsOf(cp))];
+  const found = [...desc.found, ...branchLinesOf(cp)];
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -202,4 +209,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, withdraw, highestAsk, deputyAnswered, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, withdrawnLine };

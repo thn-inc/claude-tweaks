@@ -112,8 +112,8 @@ function cardFields(text) {
 // card: { did, changed, decided } | null; notes: the texts left as is; filed: the outside defects' issue numbers;
 // guarded: { touched: [paths], allowed } | { why }; block: the event's `question` block (its lines go after the guarded line).
 // The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files, the item's branch),
-// shared with the stand-in's comment: `head` goes before the lines about the merge, `tail` after them. `branch`: holds.branchLines
-// of the checkpoint's branchVisits (#6957), which the question's held move resets.
+// shared with the stand-in's comment: `head` goes before the lines about the merge, `tail` after them. `branch`: holds.branchLinesOf
+// the checkpoint (#6957): its branchVisits, which the question's held move resets, and a remembered update.
 function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded, branch = [] }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
@@ -250,7 +250,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, noteTexts, guarded, branch: holds.branchLines(checkpoint.branchVisitsOf(cp)), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 

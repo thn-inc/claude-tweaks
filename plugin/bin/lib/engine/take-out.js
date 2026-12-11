@@ -45,7 +45,7 @@ function sayColumns(s, line) {
 // | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (no record that the engine made the merge
 // as one squash commit: by hand, or found merged after a kill) | { kind: 'refused', pr, detail } (GitHub answered the merge call and did not merge) | { kind: 'closed', pr }
 // (the revert pull request closed without a merge, by someone) | { kind: 'empty' } (main no longer carries the change: a revert
-// would change nothing). Every input is already scrubbed. `branch`: holds.branchLines of the checkpoint's branchVisits (#6957),
+// would change nothing). Every input is already scrubbed. `branch`: holds.branchLinesOf the checkpoint (#6957),
 // the lines the acceptance question has about the item's branch.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
 const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
@@ -115,7 +115,7 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
     noteMax: NOTE_MAX, markText: question.markText(mark),
   });
   // the branch lines (#6957) as the acceptance question has them, before the held move below resets the count they read
-  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why, block, branch: holds.branchLines(checkpoint.branchVisitsOf(cp)) }));
+  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why, block, branch: holds.branchLinesOf(cp) }));
   const marker = markerLine(repoName, s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
