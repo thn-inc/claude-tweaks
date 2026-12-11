@@ -157,7 +157,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
 // are the checkpoint's branchVisits, which the held move resets.
 function branchLines({ updated, conflictFiles }) {
   return [
-    ...(conflictFiles === null || conflictFiles === undefined ? [] : [`its branch conflicts with main in ${conflictFiles === 1 ? '1 file' : `${conflictFiles} files`}`]),
+    ...(conflictFiles === null ? [] : [`its branch conflicts with main in ${conflictFiles === 1 ? '1 file' : `${conflictFiles} files`}`]),
     ...(updated ? ['its branch was brought up to date with main before this visit'] : []),
   ];
 }

@@ -1014,7 +1014,7 @@ test('AC11.3: a change note over the limit on the question asked again is refuse
 
 test('AC10.7: take-out\'s held event carries behindVisits and resets the count', async (t) => {
   const { w } = await askedTakeOut(t);
-  trunkMovesOn(w);
+  trunkMovesOn(w); // main changes the merged lines, so the take-out is unclean and asks again (the held move under test)
   const zero = { behind: 0, updated: false, conflictFiles: null };
   writeCp(w, { branchVisits: { ...zero, behind: 3 }, branchVisit: { visit: 2, fields: { branchState: 'behind' } } });
   answer(w, '/answer take-out it broke the empty list');
