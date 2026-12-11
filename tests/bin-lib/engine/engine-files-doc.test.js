@@ -310,3 +310,11 @@ test('AC18.2 and AC19.4: the doc names deputy in Decided by, not-sure in Stand-i
   for (const w of ['`deputyCall`', '`deputyAnswered`', 'engine-deputy']) assert.ok(checkpoint.includes(w), w);
   assert.ok(text.includes('plugin/engine/deputy.md'));
 });
+
+test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six states', () => {
+  const doc = docText();
+  for (const name of ['branchState', 'conflictFiles', 'behindVisits']) assert.ok(doc.includes(name), name);
+  for (const state of S.BRANCH_STATES) assert.ok(doc.includes('`' + state + '`'), 'state ' + state);
+  const causes = new Set(Object.values(S.BRANCH_CAUSES).flat());
+  for (const cause of causes) assert.ok(doc.includes('`' + cause + '`'), 'cause ' + cause);
+});
