@@ -401,7 +401,7 @@ test('AC13.1/AC13.2/AC13.5: the count prints inside the repository block, kinds 
   const r = await runOnce(writtenFolder(markedList));
   const block = blockOf(r.lines, 'r');
   assert.deepStrictEqual(block, ['stand-ins measure · r: Clean accepts was never switched on here', COUNT_LINE, '  by kind: merges with no or an old grant: 1'], r.text);
-  const two = await runOnce(writtenFolder([...markedList, planned(2, 21), hold(2, 22), land(2, 23), planned(3, 24), hold(3, 25), land(3, 26)].map((e) => e)));
+  const two = await runOnce(writtenFolder([...markedList, planned(2, 21), hold(2, 22), land(2, 23), planned(3, 24), hold(3, 25), land(3, 26)]));
   assert.ok(blockOf(two.lines, 'r').includes('  by kind: merges with no or an old grant: 3'), two.text);
   const none = await runOnce(writtenFolder([countMark(10)]));
   assert.deepStrictEqual(blockOf(none.lines, 'r'), ['stand-ins measure · r: Clean accepts was never switched on here', `  since your mark (${iso(T0 + 10 * MIN)}): 0 questions · 0 merged items`], none.text);

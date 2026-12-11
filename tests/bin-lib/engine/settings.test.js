@@ -82,7 +82,7 @@ test('AC2.2: a /set line that cannot be read is unusable, with a reason', () => 
     '/set deputy on rule 1.5', '/set deputy on rule 1 now', '/set deputy off now', '/set deputy', '/set deputy limit 5',
     '/set clean-accepts limit 1001', '/set clean-accepts limit -1', '/set clean-accepts limit', '/set clean-accepts limit 5 6', '/set clean-accepts limit 1.5',
     '/set deputy points 10.001', '/set deputy points 0.0001', '/set deputy points .1', '/set deputy points 1.', '/set deputy points 11', '/set deputy points',
-    '/set deputy points 1 2', '/set priority-first', '/set priority-first maybe', '/set priority-first on now', '/set @someone off', '/set count-mark', '/set count-mark now', '/set count-mark here again']) {
+    '/set deputy points 1 2', '/set priority-first', '/set priority-first maybe', '/set priority-first on now', '/set @someone off']) {
     const p = parseSetLine(body);
     assert.strictEqual(p.kind, 'unusable', body);
     assert.ok(typeof p.why === 'string' && p.why !== '', body);

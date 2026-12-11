@@ -541,15 +541,14 @@ test('a worker event after a later maintainer decided is not the deputy trip; a 
 const MARK = '2026-12-10T12:00:00.000Z';
 const TM = Date.parse(MARK);
 const H = 3600000;
-const atMs = (t) => iso(t);
 const mark = (t, fields = {}) => ev('decided', {
   item: null, at: iso(t), decision: 'set', setting: 'count-mark', value: 'here', by: 'maintainer', markedAt: iso(t),
   settingsIssue: 1, settingsComment: 7, ...fields,
 });
 const countFacts = (list) => report.itemFacts(list);
-const loopPlanned = (item, t, repo = 'o/r', mode = 'loop') => ev('planned', { item, repo, at: atMs(t), mode });
-const landAt = (item, t, repo = 'o/r') => ev('finished', { item, repo, at: atMs(t) });
-const heldAt = (item, t, fields = {}) => ev('held', { item, at: atMs(t), reason: 'gap', ...fields });
+const loopPlanned = (item, t, repo = 'o/r', mode = 'loop') => ev('planned', { item, repo, at: iso(t), mode });
+const landAt = (item, t, repo = 'o/r') => ev('finished', { item, repo, at: iso(t) });
+const heldAt = (item, t, fields = {}) => ev('held', { item, at: iso(t), reason: 'gap', ...fields });
 const countOf = (list, repo = 'o/r', m = { markedAt: MARK, settingsComment: 7 }) => measure.countSince({ facts: countFacts(list), repo, mark: m, isLand: report.isLand });
 const fiveItems = () => [
   // A: merged an hour before the mark, two holds
@@ -560,7 +559,7 @@ const fiveItems = () => [
   // C: held after the mark, not merged
   loopPlanned(3, TM + H), heldAt(3, TM + 2 * H),
   // D: stopped after the mark
-  loopPlanned(4, TM + H), ev('stopped', { item: 4, at: atMs(TM + 2 * H) }),
+  loopPlanned(4, TM + H), ev('stopped', { item: 4, at: iso(TM + 2 * H) }),
   // E: an engine-once item merged after the mark
   loopPlanned(5, TM + H, 'o/r', 'named'), heldAt(5, TM + 2 * H), landAt(5, TM + 3 * H),
 ];
