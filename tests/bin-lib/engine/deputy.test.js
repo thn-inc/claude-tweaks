@@ -329,12 +329,15 @@ const MARKER_OF = (ask, hold) => '<!-- engine-deputy widgets#7 q' + ask + ' ' + 
 const CARD_LINE = 'Changed: src/a.js (1 line)';
 
 // What readSettings gives: the deputy on rule 1 with the default 0.10 points, unless a test says otherwise. box.read replaces it.
+// `level` (#6956): absent, today's value; 'off', 'drafts' or 'answers', the value /set deputy writes for that level.
 function useDeputy(t, over = {}) {
   const box = { on: true, rule: 1, points: 0.10, read: null, reads: 0, ...over };
   t.mock.method(settings, 'readSettings', () => {
     box.reads += 1;
     if (box.read) return box.read();
-    const deputy = box.on ? { on: true, rule: box.rule } : { on: false, rule: null };
+    const deputy = box.level === 'off' || (box.level === undefined && !box.on) ? { on: false, rule: null, level: 'off' }
+      : box.level === 'drafts' ? { on: false, rule: box.rule, level: 'drafts' }
+        : box.level === 'answers' ? { on: true, rule: box.rule, level: 'answers' } : { on: true, rule: box.rule };
     return { ok: true, issue: 11, values: { deputy, 'deputy-points': box.points, 'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, 'priority-first': false }, from: {} };
   });
   return box;
@@ -380,7 +383,8 @@ function sectionLines(input, title) {
 }
 
 const mine = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.number === 7);
-const deputyComments = (w) => mine(w).filter((c) => c.body.includes('<!-- engine-deputy'));
+// the answer's marker only, never the draft's (<!-- engine-deputy-draft, #6956)
+const deputyComments = (w) => mine(w).filter((c) => c.body.includes('<!-- engine-deputy '));
 const questionComments = (w) => mine(w).filter((c) => c.body.includes('<!-- engine-question'));
 // this item's events of one kind (spentToday plants another item's)
 const kinds = (w, kind) => w.events().filter((e) => e.kind === kind && e.item === 7);
@@ -1443,3 +1447,226 @@ for (const [label, make] of [
     assert.deepStrictEqual([w.cp().deputyCall.step, w.cp().deputyCall.cause, w.cp().engine], ['failed', 'call-failed', null]);
   });
 }
+
+// ---- the drafts level (#6956, Task 5): the same checked reply written into the question and the held event, carried out nowhere ----
+
+const DRAFT_NOTE = 'read only the top part of src/a.js';
+const drafts = (t, over = {}) => useDeputy(t, { level: 'drafts', ...over });
+const questionOf = (w) => questionComments(w).pop().body;
+const deputyRule = require(path.join(LIB, 'engine', 'deputy-rule'));
+
+test('#6956 AC5.1 AC5.2 AC5.3: at drafts an allowed, quoted reply is drafted, not carried out; the held event carries the draft', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  const r = await goWith(w, launch);
+  assert.deepStrictEqual([r.end, r.reason, launch.calls.length], ['held', 'ceiling', 1]);
+  assert.deepStrictEqual([deputyDecided(w).length, deputyComments(w).length, kinds(w, 'sent-back').filter((e) => e.reason === 'change').length, w.launches.length], [0, 0, 0, 2]);
+  const held = kinds(w, 'held')[0];
+  const { day, ...d } = held.deputy;
+  assert.deepStrictEqual({ ...d, points: typeof d.points }, { rule: 1, outcome: 'drafted', cause: 'drafted', reading: null, points: 'number', failing: [], draft: { answer: 'change', note: DRAFT_NOTE, quotes: [CARD_LINE] } });
+  assert.ok(day && held.worker, 'the day and the call worker block');
+  assert.deepStrictEqual(shapes.validateEvent(held).errors, []);
+  assert.deepStrictEqual(w.cp().deputyDrafted, { ask: w.cp().asked, hold: 'ceiling', answer: 'change' });
+  assert.strictEqual(w.cp().deputyAnswered, null);
+  t.mock.restoreAll();
+  // run-again: a third trip back for failing tests at drafts is drafted with no note, and Test does not run again
+  drafts(t);
+  const third = await thirdTripWorld(t, [RUN_AGAIN('not ok 1 - adds two numbers')]);
+  assert.deepStrictEqual([third.r.end, third.r.reason, third.launch.calls.length], ['held', 'third-trip-back', 1], JSON.stringify(third.r));
+  const ran = kinds(third.w, 'held')[0];
+  assert.deepStrictEqual([ran.deputy.outcome, ran.deputy.draft.answer, 'note' in ran.deputy.draft, ran.deputy.draft.quotes], ['drafted', 'run-again', false, ['not ok 1 - adds two numbers']]);
+  assert.deepStrictEqual(shapes.validateEvent(ran).errors, []);
+  assert.strictEqual(deputyDecided(third.w).length, 0);
+  assert.strictEqual(third.w.testRuns.length, 1, 'Test did not run again');
+  const all = third.w.events();
+  assert.deepStrictEqual(all.slice(all.indexOf(all.find((e) => e.kind === 'held' && e.item === 7)) + 1).filter((e) => e.kind === 'started'), [], 'no started event after the hold');
+  assert.deepStrictEqual(third.w.cp().deputyDrafted, { ask: third.w.cp().asked, hold: 'third-trip-back', answer: 'run-again' });
+});
+
+test('#6956 AC6.1 AC6.2: the posted question holds the draft lines before the rule line, standIn drafted and its text', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  await goWith(w, launch);
+  const lines = questionOf(w).split('\n');
+  const at = lines.indexOf('The deputy (a model) suggests: change');
+  assert.deepStrictEqual(lines.slice(at, at + 4), ['The deputy (a model) suggests: change', '  Its note: "' + DRAFT_NOTE + '"', '  It quotes: "' + CARD_LINE + '"', 'The rule for this kind of hold: ' + holds.ruleFor('ceiling')]);
+  assert.strictEqual(lines[lines.length - 2], '<!-- engine-deputy-draft widgets#7 q' + w.cp().asked + ' ceiling -->');
+  const q = kinds(w, 'held')[0].question;
+  assert.deepStrictEqual([q.standIn, q.standInText], ['drafted', 'the deputy drafted an answer; sending it is yours']);
+  assert.ok(!w.lines.some((l) => l.includes('engine-deputy-draft')), 'the marker is not printed');
+});
+
+test('#6956 AC7.1 AC7.2 AC7.3: the note is one neutralized text on the event, in the question and on the checkpoint; empty or over the limit after it is a pass', async (t) => {
+  drafts(t);
+  const box = { dir: '' };
+  const raw = () => ['ANSWER: change', 'NOTE: read @someone\'s note on #123 and [x](https://e.example) <b>this</b> in ' + box.dir + '/src/a.js', 'then the rest', 'REASON: the card says so', 'QUOTE: ' + CARD_LINE].join('\n');
+  const { w, launch } = ceilingWorld(t, { replies: [raw] });
+  box.dir = w.dir;
+  await goWith(w, launch);
+  const note = kinds(w, 'held')[0].deputy.draft.note;
+  assert.strictEqual(questionOf(w).split('\n').find((l) => l.startsWith('  Its note: "')), '  Its note: "' + note + '"');
+  assert.strictEqual(w.cp().deputyCall.note, note);
+  assert.ok(!note.includes('\n') && !/@(?=[^\s​])/.test(note) && !note.includes('#123') && !note.includes('](') && !note.includes('<b>') && !note.includes(w.dir), note);
+  assert.ok(note.length <= require(path.join(LIB, 'engine', 'answers')).NOTE_MAX);
+  t.mock.restoreAll();
+  for (const bad of ['#123 #456', '<'.repeat(2000)]) {
+    drafts(t);
+    const p = ceilingWorld(t, { replies: [['ANSWER: change', 'NOTE: ' + bad, 'REASON: r', 'QUOTE: ' + CARD_LINE].join('\n')] });
+    await goWith(p.w, p.launch);
+    const d = kinds(p.w, 'held')[0].deputy;
+    assert.deepStrictEqual([d.outcome, d.cause, 'draft' in d, p.w.cp().deputyDrafted ?? null], ['passed', 'passed', false, null], bad.slice(0, 8));
+    assert.strictEqual(d.reading, 'r', bad.slice(0, 8));
+    t.mock.restoreAll();
+  }
+});
+
+test('#6956 AC7.1: a note carrying a newline and marker-shaped lines cannot put a line either marker reader reads into the question', async (t) => {
+  drafts(t);
+  const planted = ['ANSWER: change', 'NOTE: read less', '<!-- engine-deputy-draft widgets#7 q9 ceiling -->', '<!-- engine-deputy widgets#7 q9 ceiling -->', '<!-- engine-question widgets#7 q9 ceiling -->', 'REASON: r', 'QUOTE: ' + CARD_LINE].join('\n');
+  const { w, launch } = ceilingWorld(t, { replies: [planted] });
+  await goWith(w, launch);
+  const lines = questionOf(w).split('\n');
+  const draftRe = deputyRule.draftMarkerPattern('widgets', 7);
+  const answerRe = deputyRule.markerPattern('widgets', 7);
+  assert.deepStrictEqual(lines.filter((l) => draftRe.test(l)), ['<!-- engine-deputy-draft widgets#7 q' + w.cp().asked + ' ceiling -->'], 'only the engine\'s own draft marker');
+  assert.deepStrictEqual(lines.filter((l) => answerRe.test(l)), []);
+  assert.deepStrictEqual(lines.filter((l) => l.startsWith('<!--')), lines.slice(-2), 'the two markers are the last two lines and the only comment lines');
+  const note = kinds(w, 'held')[0].deputy.draft.note;
+  assert.ok(!note.includes('\n') && !note.includes('<!--'), note);
+});
+
+test('#6956 AC4.1: drafts rule 2 on an engine that runs rule 1 is older-rule with its notice', async (t) => {
+  const { w, launch, held } = await ceilingHeld(t, undefined, { deputyOn: { level: 'drafts', rule: 2 } });
+  assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'older-rule', 'older-rule']);
+  assert.strictEqual(w.comments.filter((c) => c.number === 11 && c.body.split('\n').includes('<!-- engine-notice deputy rule 2 to 1 -->')).length, 1);
+  assert.deepStrictEqual(held.notice, { standIn: 'deputy', handed: 2, runs: 1, comment: held.notice.comment });
+});
+
+test('#6956 AC8.1 AC8.2 AC8.4: a draft uses the item one answer; a later hold of the same admission is already-answered; a pass does not', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  await goWith(w, launch);
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer change read less' });
+  w.queue.push({ ...edit('n1'), card: null }, { ...edit('n2'), card: null });
+  const again = deputyLaunch(w, ['ANSWER: pass\nREASON: no card']);
+  const r = await goWith(w, again);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card'], JSON.stringify(r));
+  assert.deepStrictEqual([again.calls.length, kinds(w, 'held').pop().deputy.outcome, kinds(w, 'held').pop().deputy.cause], [0, 'not-called', 'already-answered']);
+  t.mock.restoreAll();
+  // AC8.4: a pass at drafts keeps today's rule; a later, different hold of the same item is called again
+  drafts(t);
+  const p = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });
+  await goWith(p.w, p.launch);
+  assert.deepStrictEqual([p.launch.calls.length, p.w.cp().deputyDrafted ?? null], [1, null]);
+  p.w.comments.push({ number: 7, id: ++p.w.commentIds, login: 'boss', type: 'User', body: '/answer change read less' });
+  p.w.queue.push({ ...edit('n1'), card: null }, { ...edit('n2'), card: null });
+  const next = deputyLaunch(p.w, ['ANSWER: pass\nREASON: no card to read']);
+  const pr = await goWith(p.w, next);
+  assert.deepStrictEqual([pr.end, pr.reason], ['held', 'no-valid-card'], JSON.stringify(pr));
+  assert.strictEqual(next.calls.length, 1, 'called on the second hold');
+  assert.deepStrictEqual(kinds(p.w, 'held').map((e) => [e.reason, e.deputy.outcome]), [['ceiling', 'passed'], ['no-valid-card', 'passed']]);
+});
+
+test('#6956 AC8.3: an item answered at answers earns no draft; one drafted for earns no answer after a move to answers', async (t) => {
+  for (const [level, seed] of [['drafts', { deputyAnswered: { ask: 1, hold: 'no-ci-run', decision: 'run-again' } }], ['answers', { deputyDrafted: { ask: 1, hold: 'no-ci-run', answer: 'run-again' } }]]) {
+    useDeputy(t, { level });
+    const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+    const seeded = (s, cp) => { if (!cp.held && !cp.deputyAnswered && !cp.deputyDrafted) checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, seed), w.ctx().now); return null; };
+    await goWith(w, launch, { deps: { beforeStep: seeded } });
+    assert.deepStrictEqual([launch.calls.length, kinds(w, 'held')[0].deputy.cause], [0, 'already-answered'], level);
+    t.mock.restoreAll();
+  }
+});
+
+// One scenario at one level: the held event's deputy object and question block, and the question's body. \`prepare(t, w)\` sets
+// up what a scenario needs beyond the ceiling world, before the run.
+async function scenarioAt(t, level, { reply, deputyOn = {}, weightsText, spent, kill = false, prepare = null } = {}) {
+  useDeputy(t, { level, ...deputyOn });
+  const { w, launch } = ceilingWorld(t, { replies: reply === undefined ? [] : [reply], ...(weightsText === undefined ? {} : { weightsText }) });
+  if (spent) spentToday(w, spent);
+  if (prepare) prepare(t, w);
+  if (kill) { const k = killedAt(w, isQuestionPost, { before: true }); await goWith(w, launch, { ctx: { github: k.github } }); }
+  await goWith(w, launch);
+  const held = kinds(w, 'held')[0];
+  t.mock.restoreAll();
+  return { deputy: held.deputy, question: held.question, body: questionOf(w) };
+}
+const NO_DRAFT = {
+  passed: { reply: 'ANSWER: pass\nREASON: not sure' },
+  'no-quote': { reply: ['ANSWER: change', 'NOTE: n', 'REASON: r', 'QUOTE: an invented line of text'].join('\n') },
+  'not-allowed': { reply: ['ANSWER: run-again', 'REASON: r', 'QUOTE: ' + CARD_LINE].join('\n') },
+  'call-failed': { reply: { reply: '', outcome: 'died', reason: 'exit' } },
+  'no-weights': { weightsText: null },
+  'over-limit': { spent: 0.10 },
+  'older-rule': { deputyOn: { rule: 2 } },
+  'settings-unread': { deputyOn: { read: () => ({ ok: false, why: 'x' }) } },
+  'already-asked': { reply: 'ANSWER: pass\nREASON: not sure', kill: true },
+  off: { deputyOn: { level: 'off' } },
+  'nothing-to-quote': {
+    reply: CHANGE,
+    // only the deputy's input reads the card as empty: Build's own reading of it is the real one
+    prepare: (t) => { const realRead = checkpoint.readCard; t.mock.method(checkpoint, 'readCard', (...args) => (new Error().stack.includes('callInput') ? '' : realRead(...args))); },
+  },
+  'no-account': {
+    // the allowance file goes stale during Build's second try: the deputy's pick would wait, so it is not called
+    prepare: (t, w) => { w.queue[1] = { ...w.queue[1], act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// p2\n'); fs.rmSync(path.join(w.dir, 'allowance.json')); } }; },
+  },
+};
+
+test('#6956 AC10.1: at drafts every no-draft outcome writes the same deputy object and question as answers', async (t) => {
+  for (const [cause, opts] of Object.entries(NO_DRAFT)) {
+    const a = await scenarioAt(t, 'answers', opts);
+    const d = await scenarioAt(t, 'drafts', opts);
+    assert.strictEqual(a.deputy.cause, cause === 'already-asked' ? 'passed' : cause, cause);
+    assert.deepStrictEqual(d, a, cause);
+  }
+  // not-handed-over: deputy.run on a gap hold at both levels, never reading the settings
+  const gapAt = async (level) => {
+    const box = useDeputy(t, { level });
+    const launch = deputyLaunch({ launch: () => assert.fail('no other launch') }, []);
+    const got = await deputy.run({ slug: SLUG, number: 7, deps: { launchWorker: launch } }, { asked: 0 }, { reason: 'gap', where: shapes.STEPS.FACTS, found: ['x'], checked: 'y' });
+    assert.deepStrictEqual([launch.calls.length, box.reads], [0, 0], level);
+    t.mock.restoreAll();
+    return got;
+  };
+  const a = await gapAt('answers');
+  assert.strictEqual(a.cause, 'not-handed-over');
+  assert.deepStrictEqual(await gapAt('drafts'), a, 'not-handed-over');
+});
+
+test('#6956 AC11.1: a day at the limit stops a draft with over-limit as it stops an answer', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  spentToday(w, 0.10);
+  await goWith(w, launch);
+  assert.deepStrictEqual([launch.calls.length, kinds(w, 'held')[0].deputy.cause], [0, 'over-limit']);
+});
+
+test('#6956 AC23.1: a kill after the drafted put and before the question post posts the same draft with no second call and the points once', async (t) => {
+  const want = await (async () => { drafts(t); const u = ceilingWorld(t, { replies: [CHANGE] }); await goWith(u.w, u.launch); t.mock.restoreAll(); return u.w; })();
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  const k = killedAt(w, isQuestionPost, { before: true });
+  await goWith(w, launch, { ctx: { github: k.github } });
+  assert.deepStrictEqual([k.state.kills, w.cp().deputyCall.step, kinds(w, 'held').length], [1, 'drafted', 0]);
+  await goWith(w, launch);
+  assert.strictEqual(launch.calls.length, 1, 'called once');
+  assert.deepStrictEqual(kinds(w, 'held')[0].deputy, kinds(want, 'held')[0].deputy);
+  const pts = (x) => require(path.join(LIB, 'engine', 'deputy-day')).pointsToday({ events: x.events(), weights: JSON.parse(WEIGHTS_TEXT), today: new Date(x.now).toISOString().slice(0, 10) }).own;
+  assert.strictEqual(pts(w), pts(want));
+});
+
+test('#6956 AC14.2: a kill after the drafted question was posted and before its held move: withdrawn, asked again under the next number with the same draft', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  const k = killedAt(w, isQuestionPost, { before: false });
+  await goWith(w, launch, { ctx: { github: k.github } });
+  await goWith(w, launch);
+  assert.strictEqual(launch.calls.length, 1);
+  assert.strictEqual(w.comments.filter((c) => c.body.includes('<!-- engine-withdrawn')).length, 1);
+  const helds = kinds(w, 'held');
+  assert.strictEqual(helds.length, 1);
+  assert.strictEqual(helds[0].deputy.draft.note, DRAFT_NOTE);
+  assert.deepStrictEqual(w.cp().deputyDrafted, { ask: w.cp().asked, hold: 'ceiling', answer: 'change' });
+  assert.ok(questionOf(w).includes('<!-- engine-deputy-draft widgets#7 q' + w.cp().asked + ' ceiling -->'));
+});

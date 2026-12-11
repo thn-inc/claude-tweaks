@@ -8,8 +8,9 @@
 //                                              whether it quoted what it was shown
 //   standInFor, standInText, STAND_IN_TEXT, ERROR_WORDS
 //                                              why no answer was given, in the codes and the words of the question
-//   answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions
-//                                              the event, the comment and its marker, the notice, the rule's text and the instructions
+//   answerEvent, eventFor, commentText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, noticeText, noticeMarker, ruleText, instructions
+//                                              the event, the comment and its marker, the draft's marker (#6956), the notice, the rule's text
+//                                              and the instructions
 //   consider, run, resume, unfinished          whether a hold is called on, the call and its fixed order, and the order resumed after a kill
 //   cutOff                                     a call a throw cut off, ended in this process as a restart would end it
 // Load order: run-item.js is the one module that requires this one at load time; settings.js, word.js and holds.js read the
@@ -26,7 +27,7 @@ const baseTest = require('./base-test');
 const pulls = require('./pulls');
 const { dayOf } = require('./stand-in');
 const workerMaterial = require('./worker-material');
-const { RULE, ALLOWED, ruleText, markerLine, markerPattern, noticeMarker } = require('./deputy-rule');
+const { RULE, ALLOWED, ruleText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, noticeMarker } = require('./deputy-rule');
 const settings = require('./settings');
 const deputyDay = require('./deputy-day');
 const stepStart = require('./step-start');
@@ -149,7 +150,7 @@ function checkQuotes(quotes, shown, need) {
 const STAND_IN_FOR = Object.freeze({
   'not-handed-over': 'not-handed-over', 'already-answered': 'not-handed-over', off: 'off', 'older-rule': 'older-rule', 'over-limit': 'over-limit',
   'settings-unread': 'error', 'no-weights': 'error', 'nothing-to-quote': 'error', 'no-account': 'error', 'call-failed': 'error', 'carry-refused': 'error',
-  passed: 'not-sure', 'no-quote': 'not-sure', 'not-allowed': 'not-sure',
+  passed: 'not-sure', 'no-quote': 'not-sure', 'not-allowed': 'not-sure', drafted: 'drafted',
 });
 // deputy.cause -> the code of shapes.STAND_IN_REASONS the question carries; a cause this table does not know is an error.
 const standInFor = (cause) => (Object.hasOwn(STAND_IN_FOR, cause) ? STAND_IN_FOR[cause] : 'error');
@@ -245,7 +246,7 @@ function eventFor(s, cp) {
 const CALL = Object.freeze({ station: 'deputy', step: 'call' });
 const repoOf = (s) => s.slug.split('/')[1];
 const no = (cause, extra = {}) => ({ call: false, cause, ...extra });
-const DONE_STEPS = ['passed', 'failed', 'refused'];
+const DONE_STEPS = ['passed', 'failed', 'refused', 'drafted'];
 
 // The call on this hold was made already: the call's ask and hold are this hold's, or its question's post was withdrawn after a kill
 // that took the held move (the same hold, back with the next number). A later hold after a posted question is called again.
@@ -282,17 +283,21 @@ function noticeFor(s, issue, handed) {
 }
 
 // Whether the deputy is called on this hold, checked in this order. -> { call: true, kind, allowed, shown, text, weights,
-// pick, model, failing } | { call: false, cause, handed?, runs?, notice?, limit? }. Nothing here starts a wait or a call.
+// pick, model, failing, day, level } | { call: false, cause, handed?, runs?, notice?, limit? }. Nothing here starts a wait or a call.
+// A draft (#6956) recorded for this very hold and not yet followed by its held move is repeated before the item's one answer is
+// read as used: a draft uses it as an answer does.
 async function consider(s, cp, desc) {
   const kind = kindOf(desc);
   if (kind === null) return no('not-handed-over');
-  if (cp.deputyAnswered) return no('already-answered');
+  if (cp.deputyCall && cp.deputyCall.step === 'drafted' && alreadyAsked(cp, desc.reason)) return no('already-asked');
+  if (cp.deputyAnswered || cp.deputyDrafted) return no('already-answered');
   if (alreadyAsked(cp, desc.reason)) return no('already-asked');
   let read = null;
   try { read = settings.readSettings(s.github, s.slug); } catch { read = null; }
   if (!read || read.ok !== true) return no('settings-unread');
   const on = read.values.deputy;
-  if (!on || on.on !== true) return no('off');
+  const level = settings.deputyLevel(on);
+  if (level === 'off') return no('off');
   if (on.rule !== RULE) return no('older-rule', { handed: on.rule, runs: RULE, notice: noticeFor(s, read.issue, on.rule) });
   let weights = null;
   try { weights = deputyDay.readWeights(s.dir).ok || null; } catch { weights = null; }
@@ -315,25 +320,26 @@ async function consider(s, cp, desc) {
   if (!picked.ok) return no('no-account', { day });
   // they go on the call's events, which leave this machine: a failing line can name a path of it
   const failing = kind === 'third-trip-back' ? baseTest.failingLines(desc.failingOutput || '', 3, s.scrub) : [];
-  return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing, day };
+  return { call: true, kind, allowed: ALLOWED[kind], shown: made.shown, text: made.text, weights, pick: picked.pick, model: { model, effort }, failing, day, level };
 }
 
 // A model's reading as the event and the checkpoint keep it: one line without a reference, this machine's paths named.
 const readingOf = (s, text) => (typeof text === 'string' ? s.scrub(files.collapse(holds.modelText(text), 400)) : null);
 
-function noAnswer(s, { outcome, cause, block = null, reading = null, points = null, failing = [], handed, runs, limit, notice, day }) {
+function noAnswer(s, { outcome, cause, block = null, reading = null, points = null, failing = [], handed, runs, limit, notice, day, draft }) {
   const standIn = standInFor(cause);
   return {
     answered: false, outcome, cause, standIn, standInText: standInText(standIn, { repoName: repoOf(s), handed, runs, limit, cause }),
-    block, reading, points, failing, ...(notice ? { notice } : {}), ...(day ? { day } : {}),
+    block, reading, points, failing, ...(notice ? { notice } : {}), ...(day ? { day } : {}), ...(draft ? { draft } : {}),
   };
 }
 
 // The call this hold already had, as it was recorded: its tokens from the closed tally, once (a call a restart cut off has no
-// tally here: its tokens are on its `interrupted` event).
+// tally here: its tokens are on its `interrupted` event). A draft is repeated with the draft it recorded.
 function repeated(s, call) {
   const block = typeof call.tally === 'string' ? s.trips.tallyBlock(call.tally) : null;
-  return noAnswer(s, { outcome: call.step, cause: call.cause, block, reading: call.reading === undefined ? null : call.reading, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [], day: call.day });
+  const draft = call.step === 'drafted' ? { answer: call.answer, ...(call.answer === 'change' ? { note: call.note } : {}), quotes: call.quotes } : null;
+  return noAnswer(s, { outcome: call.step, cause: call.cause, block, reading: call.reading === undefined ? null : call.reading, points: typeof call.points === 'number' ? call.points : 0, failing: call.failing || [], day: call.day, draft });
 }
 
 // The launch: tools none, the model and effort of cp.models.read, the picked account, nothing to read. -> the launcher's result,
@@ -360,7 +366,7 @@ async function launch(s, cp, c, name) {
 // The deputy on one hold, in a fixed order, each step recorded before the next starts. -> { answered: true, result } (the
 // carry's result; null: the phase goes on) | { ended: true, result } (a stop of the engine, or the sweep before the launch
 // held: what the phase returns, no question posted) | { answered: false, outcome, cause, standIn, standInText, block, reading, points,
-// failing, notice? } (the question is posted as usual, with these).
+// failing, notice?, day?, draft? } (the question is posted as usual, with these; at drafts an allowed, quoted reply is that draft).
 async function run(s, cp, desc) {
   const c = await consider(s, cp, desc);
   if (!c.call) return c.cause === 'already-asked' ? repeated(s, cp.deputyCall) : noAnswer(s, { outcome: 'not-called', ...c });
@@ -398,6 +404,13 @@ async function run(s, cp, desc) {
     else if (!checkQuotes(reply.quotes, c.shown, SHOWN[c.kind]).ok) verdict = { cause: 'no-quote', reading: reply.why };
     else verdict = { reply };
   }
+  // at drafts (#6956) the note is one text from here on: one line, neutralized and scrubbed once, and what the event, the question
+  // and the checkpoint carry; one that is empty or over the limit after that is a pass, as an over-long note is
+  let note;
+  if (verdict.reply && c.level === 'drafts' && verdict.reply.answer === 'change') {
+    note = s.scrub(holds.modelText(verdict.reply.note)).trim();
+    if (note === '' || note.length > answers.NOTE_MAX) verdict = { cause: 'passed', reading: verdict.reply.why };
+  }
   if (!verdict.reply) {
     // a failed call records 0 points (its tokens are on the event's worker block); a pass the points of its call
     const failed = verdict.cause === 'call-failed';
@@ -409,6 +422,17 @@ async function run(s, cp, desc) {
   }
   const { reply } = verdict;
   const points = block ? deputyDay.blockPoints(block, c.weights) : 0;
+  if (c.level === 'drafts') {
+    // written down, carried out nowhere: no decided event, no answer comment, no trip; the hold's question is posted with it
+    const quotes = reply.quotes.map((q) => s.scrub(q));
+    const draft = { answer: reply.answer, ...(note !== undefined ? { note } : {}), quotes };
+    state.put(s, {
+      deputyCall: { ...base, step: 'drafted', standIn: 'drafted', cause: 'drafted', answer: reply.answer, ...(note !== undefined ? { note } : {}), quotes, points, reading: null },
+      deputyDrafted: { ask, hold: reason, answer: reply.answer },
+      worker: null, engine: null,
+    });
+    return noAnswer(s, { outcome: 'drafted', cause: 'drafted', block, reading: null, points, failing: c.failing, day: c.day, draft });
+  }
   const lines = commentText({ repoName: repoOf(s), number: s.number, station: where.station, title: holds.HOLDS[reason].title, answer: reply.answer, note: reply.note, why: reply.why });
   const comment = `${s.scrub(holds.quiet(lines))}\n${markerLine(repoOf(s), s.number, ask, reason)}`;
   const kept = { where: { station: where.station, step: where.step }, found: Array.isArray(desc.found) ? desc.found : [], checked: desc.checked, ...(desc.cause ? { cause: desc.cause } : {}), ...(desc.pr ? { pr: desc.pr } : {}) };
@@ -540,6 +564,6 @@ const instructions = () => files.readText(INSTRUCTIONS);
 
 module.exports = {
   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, STAND_IN_TEXT, ERROR_WORDS, NOTE_HEADING,
-  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, noticeText, noticeMarker, ruleText, instructions,
+  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, noticeText, noticeMarker, ruleText, instructions,
   consider, run, resume, unfinished, cutOff,
 };

@@ -295,14 +295,15 @@ async function hold(s, desc) {
   }
   if (got.answered || got.ended) return got.result;
   const called = got.outcome !== 'not-called';
-  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText }, {
-    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing, ...(got.day ? { day: got.day } : {}) },
+  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText, draft: got.draft }, {
+    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing, ...(got.day ? { day: got.day } : {}), ...(got.draft ? { draft: got.draft } : {}) },
     worker: got.block, notice: got.notice || null, posted: called,
   });
 }
 
 // The question posted and the hold's move. `deputy`, `worker` and `notice` go on the held event; `posted` marks the deputy's
-// call as followed by its question (deputyCall.posted), so a later hold calls again.
+// call as followed by its question (deputyCall.posted), so a later hold calls again. A question with the deputy's draft (desc.draft,
+// #6956) records it as deputyDrafted under the number the question was posted under.
 function postHold(s, desc, { deputy = null, worker = null, notice = null, posted = false } = {}) {
   const { reason, where, found, extra = {} } = desc;
   const cp = checkpoint.readCheckpoint(s.itemDir);
@@ -319,13 +320,14 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   const one = Array.isArray(found) && typeof found[0] === 'string' ? collapse(s.scrub(found[0]), 400) : '';
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   const call = posted && cp.deputyCall ? { deputyCall: { ...cp.deputyCall, posted: true } } : {};
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call },
+  const drafted = desc.draft ? { deputyDrafted: { ask: asked.ask, hold: reason, answer: desc.draft.answer } } : {};
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted },
     { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}) });
   s.say(`${stepColumn(where)}held (${reason}):`);
-  // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
+  // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');
   for (const line of lines.slice(0, -1)) {
-    if (line.trim() !== '') printLine(s, `#${s.number}  ${line}`);
+    if (line.trim() !== '' && !line.startsWith('<!-- engine-deputy-draft ')) printLine(s, `#${s.number}  ${line}`);
   }
   return { end: 'held', reason, text: one };
 }
