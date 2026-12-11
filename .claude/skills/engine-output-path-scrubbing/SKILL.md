@@ -58,7 +58,7 @@ Take each regime boundary from the product's own comparison, not from the messag
 
 ### Model-written text that leaves the machine
 
-A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at 300 characters, the room `waitFor` gives a text with no suffix). Keep only the fields the shape names; drop any other key the model sent.
+A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at 300 characters, the room `waitFor` gives a text with no suffix). Keep only the fields the shape names; drop any other key the model sent. An issue's own title is outside words too and takes the same three steps; a field outside `text` takes its own shape's cap in the cut: the held event's `about` (`aboutOf` in `plugin/bin/lib/engine/about.js`, #6954) cuts the title to one line of 256, the card texts at the card limit, a reading and the reviewer notes at 2,000, and leaves `about` off whole when the event line would pass 60,000 bytes.
 
 Two follow-ons from #6385:
 
