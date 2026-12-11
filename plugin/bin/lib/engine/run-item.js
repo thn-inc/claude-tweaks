@@ -72,7 +72,8 @@ const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages } = require('./step-start');
+const settings = require('./settings');
 const { modelWords, highestAsk, deputyAnswered, deputyDrafted } = require('./holds');
 const pulls = require('./pulls');
 const { launchEnvFor } = require('./account-pick');
@@ -130,6 +131,11 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
   }
   const visit = (cp.visit || 1) + 1;
   const trips = resetTrips ? 0 : cp.roundTrips + 1;
+  // a trip to a fresh branch cut from main (a conflict, a change after the merge) leaves what was found about the old branch:
+  // its update and conflict are not the new branch's; its behind visits happened and still count toward the next question (#6957)
+  const freshBranch = patch.branch !== undefined && patch.branch !== cp.branch
+    ? { branchVisits: { ...checkpoint.branchVisitsOf(cp), updated: false, conflictFiles: null }, branchUpdate: null, branchVisit: null }
+    : {};
   let startCard;
   try {
     checkpoint.writeMaterial(s.itemDir, { ...material(), forVisit: visit, added });
@@ -138,7 +144,7 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
@@ -296,7 +302,8 @@ function gapFound(end) {
 // its tally name the account; the folder goes to the launch alone (a null `configDir`, the primary account, runs the
 // worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). The launch env is built before the
 // started move, so a launchEnvFor throw starts nothing. Without it the engine's own account, as before.
-function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
+// `fields`: the visit's branch fields (#6957), carried by the started event.
+function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null, fields = {} }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
   const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
@@ -305,7 +312,7 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const due = startedAt + step.due * 1000;
   const picked = pick ? { account: pick.account } : {};
   const launchEnv = pick ? launchEnvFor(s.deps.env || process.env, pick) : s.deps.env; // before the started move: a throw here must start nothing
-  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
+  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked, ...fields });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
@@ -340,6 +347,13 @@ async function buildInstall(s, pick, tryNo) {
   return waitSetup(s, st.detail || 'the install command could not be run', IMPLEMENT, pick ? { account: pick.account } : {});
 }
 
+// The checkpoint keys a visit event's move writes (#6957): the visit folded into the count, and the remembered update, which
+// this event now carries, forgotten.
+const visitCount = (cp, fields) => ({
+  branchVisits: checkpoint.foldBranchVisit(checkpoint.branchVisitsOf(cp), fields, { remembered: Boolean(cp.branchUpdate) }),
+  branchUpdate: null,
+});
+
 async function implementPhase(s, cp) {
   const { step } = s;
   const again = await processChanged(s, cp, IMPLEMENT);
@@ -366,12 +380,28 @@ async function implementPhase(s, cp) {
   if (!limits.ok) return waitSetup(s, `${limits.over.map((o) => `${o.kind} is ${o.size} characters; the limit is ${o.limit}`).join('; ')}`, IMPLEMENT, pick ? { account: pick.account } : {});
   const held = await accountFor(s, cp, IMPLEMENT);
   if (held) return held;
+  // an item that has a branch (#6957): every started event of a visit carries branchState. The visit's first reads it against
+  // main, and the later ones of the visit (a second try, a launch repeated after a restart) repeat what that read found, with no
+  // read and no count
+  // a stop asked at the visit's start: no fetch, merge or push
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  let fields = {};
+  let visitPatch = {};
+  if (cp.pushed === true) {
+    const visit = cp.visit || 1;
+    if (cp.branchVisit && cp.branchVisit.visit === visit) fields = cp.branchVisit.fields;
+    else {
+      fields = branchBeforeVisit(s, cp, { on: () => settings.branchesSetting(s).on, where: IMPLEMENT });
+      cp = checkpoint.readCheckpoint(s.itemDir);
+      visitPatch = { ...visitCount(cp, fields), branchVisit: { visit, fields } };
+    }
+  }
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
   const installed = await buildInstall(s, pick, tryNo);
   if (installed !== undefined) return installed;
 
-  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick });
+  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick, extra: visitPatch, fields });
   let r;
   try {
     r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages }, try: tryNo, material, signal: s.signal });
@@ -612,12 +642,13 @@ function takeUpdate(s, cp, commit, base) {
 
 // After a red base the item waited on setup. The next pass brings the branch up to date with the default branch first, so a fix
 // that landed there reaches the item before it is tested again (#6572), by the protocol the merge answer shares (#6614).
-// -> null: go on testing (read the checkpoint again); { end }: the pass ends with `end` as its answer (a wait, a fault or a
+// -> { fetched }: go on testing (read the checkpoint again); `fetched` is true when the update fetched the default branch on
+// this pass, which the run's branch read then uses. { end }: the pass ends with `end` as its answer (a wait, a fault or a
 // conflict's trip back).
 async function updateFromMain(s, cp) {
   const r = bringUpToDate(s, cp);
   if (r.state === 'moved') return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
-  if (r.state === 'current') return null;
+  if (r.state === 'current') return { fetched: r.fetched === true };
   if (r.state === 'conflict') {
     put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
     return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
@@ -625,20 +656,27 @@ async function updateFromMain(s, cp) {
   // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
   if (r.state === 'push-refused') return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
   takeUpdate(s, cp, r.commit, r.base);
-  return null;
+  return { fetched: r.fetched === true };
 }
 
 async function testPhase(s, cp) {
   const admitted = checkpoint.readAdmit(s.itemDir);
   const held = await accountFor(s, cp, AFFECTED);
   if (held) return held;
+  let fetched = false;
   if (cp.baseRed) {
     // a pause or a restart asked while the item waited on a red base: no fetch, merge or push
     if (await stopped(s.signal)) return interruptedEnd(s);
     const up = await updateFromMain(s, cp);
-    if (up) return up.end;
+    if ('end' in up) return up.end;
+    fetched = up.fetched;
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
+  // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (a failed run is no
+  // visit: an update it pushed rides the item's next visit event); a stop asked before it fetches, merges and pushes nothing
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  const fields = branchBeforeVisit(s, cp, { on: () => settings.branchesSetting(s).on, where: AFFECTED, fetched });
+  cp = checkpoint.readCheckpoint(s.itemDir);
   ensureCopy(s, cp);
   const tree = workspace.headTree(at(s));
   if (await stopped(s.signal)) return interruptedEnd(s);
@@ -697,7 +735,7 @@ async function testPhase(s, cp) {
       : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
     return waitSetup(s, text, AFFECTED, { suffix, replace: true });
   }
-  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });
+  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
   s.say(`test · affected      passed · ${minutes(ms)}`);
   return null;
 }

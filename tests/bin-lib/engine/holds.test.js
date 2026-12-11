@@ -614,6 +614,92 @@ test('#6956 AC15.1 AC15.3 AC15.4 AC15.5: the next hold after a sent draft is hel
   assert.deepStrictEqual(both.map((e) => e.draftOutcome), ['held-again', undefined]);
 });
 
+// ---- the count of visits that started behind main, and the lines a question carries (#6957) ----
+const BV = (patch) => ({ branchVisits: { behind: 0, updated: false, conflictFiles: null, ...patch } });
+const CONFLICT_PREFIX = 'its branch conflicts with main in ';
+const UPDATED = 'its branch was brought up to date with main before this visit';
+
+test('AC10.2: every held event carries behindVisits, 0 when none', async (t) => {
+  const { w, s } = seeded(t, BV({}));
+  await hold(s, desc());
+  assert.strictEqual(heldOf(w).behindVisits, 0);
+  assert.strictEqual(shapes.validateEvent(heldOf(w)).ok, true);
+});
+
+test('AC10.3: behindVisits counts the visits since the previous held event and the move resets the count', async (t) => {
+  const { w, s } = seeded(t, { ...BV({ behind: 2 }), branchVisit: { visit: 2, fields: { branchState: 'behind' } } });
+  await hold(s, desc());
+  assert.strictEqual(heldOf(w).behindVisits, 2);
+  const after = checkpoint.readCheckpoint(w.itemDir);
+  assert.deepStrictEqual(after.branchVisits, { behind: 0, updated: false, conflictFiles: null });
+  // a hold inside a visit keeps cp.visit: the remembered fields must not repeat on its next started event
+  assert.strictEqual(after.branchVisit, null);
+});
+
+test('AC10.3: a hold leaves a remembered update alone: a hold is no visit', async (t) => {
+  const { w, s } = seeded(t, { ...BV({ behind: 1 }), branchUpdate: { commit: 'a'.repeat(40) } });
+  const before = checkpoint.readCheckpoint(w.itemDir).branchUpdate;
+  await hold(s, desc());
+  assert.deepStrictEqual(checkpoint.readCheckpoint(w.itemDir).branchUpdate, before);
+});
+
+test('AC10.4: a checkpoint without branchVisits gives behindVisits 0', async (t) => {
+  const { w, s } = seeded(t);
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  assert.strictEqual(cp.branchVisits, undefined);
+  await hold(s, desc());
+  assert.strictEqual(heldOf(w).behindVisits, 0);
+});
+
+test('AC11.1: a question after an update holds the brought-up-to-date line, whatever later visits found', async (t) => {
+  const { w, s } = seeded(t, BV({ behind: 3, updated: true }));
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes(`  ${UPDATED}`), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.includes('conflicts with main')));
+});
+
+test('AC11.2: a question after a conflict holds the conflict line', async (t) => {
+  for (const [n, text] of [[3, '3 files'], [1, '1 file']]) {
+    const { w, s } = seeded(t, BV({ conflictFiles: n }));
+    await hold(s, desc());
+    const lines = questions(w)[0].body.split('\n');
+    assert.ok(lines.includes(`  ${CONFLICT_PREFIX}${text}`), lines.join('\n'));
+    assert.ok(!lines.some((l) => l.includes('brought up to date')));
+  }
+});
+
+test('AC11.2: the conflict line comes before the brought-up-to-date line, after the hold\'s own found lines', async (t) => {
+  const { w, s } = seeded(t, BV({ conflictFiles: 2, updated: true }));
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  const at = (x) => lines.indexOf(`  ${x}`);
+  assert.ok(at(desc().found[0]) >= 0 && at(desc().found[0]) < at('its branch conflicts with main in 2 files'));
+  assert.strictEqual(at(UPDATED), at('its branch conflicts with main in 2 files') + 1);
+});
+
+test('AC11.3: a question with neither has neither line', async (t) => {
+  const { w, s } = seeded(t, BV({ behind: 2 }));
+  await hold(s, desc());
+  const body = questions(w)[0].body;
+  assert.ok(!body.includes('conflicts with main') && !body.includes('brought up to date'), body);
+});
+
+test('a third-trip hold from Review after a Test conflict keeps the conflict line', async (t) => {
+  const { w, s } = seeded(t, BV({ behind: 1, conflictFiles: 2 }));
+  await hold(s, desc({ reason: 'third-trip-back', where: { station: 'review', step: 'review' } }));
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes('  its branch conflicts with main in 2 files'), lines.join('\n'));
+  assert.strictEqual(heldOf(w).behindVisits, 1);
+  assert.deepStrictEqual(checkpoint.readCheckpoint(w.itemDir).branchVisits, { behind: 0, updated: false, conflictFiles: null });
+});
+
+test('branchLines: conflict first, then updated; none when neither', () => {
+  const { branchLines } = require(path.join(LIB, 'engine', 'holds'));
+  assert.deepStrictEqual(branchLines({ updated: true, conflictFiles: 1 }), ['its branch conflicts with main in 1 file', UPDATED]);
+  assert.deepStrictEqual(branchLines({ updated: false, conflictFiles: null }), []);
+});
+
 // ---- #6954: the worker's passage ----
 
 const PASSAGE_HEAD = 'What the worker left (its own words, not checked):';

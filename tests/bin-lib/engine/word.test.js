@@ -104,6 +104,7 @@ test('KNOWS holds set-aside and priority-first (Deliverable 7)', () => {
   const names = KNOWS.map((e) => e.name);
   assert.ok(names.includes('set-aside') && names.includes('priority-first'));
   assert.strictEqual(names.indexOf('priority-first'), names.indexOf('set-aside') + 1, 'set-aside then priority-first, adjacent');
+  assert.strictEqual(names[names.length - 1], 'branches-up-to-date', 'appended after main\'s entries');
 });
 
 test('AC11.1: KNOWS holds count-mark with no rule', () => {
@@ -115,11 +116,15 @@ test('AC13.1: KNOWS is frozen, its names are valid and unique, and the list is p
   const names = KNOWS.map((e) => e.name);
   for (const e of KNOWS) { assert.ok(Object.isFrozen(e)); assert.match(e.name, /^[a-z][a-z0-9-]*$/); }
   assert.strictEqual(new Set(names).size, names.length);
-  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first', 'questions-carry-card', 'deputy-drafts', 'count-mark']);
+  assert.deepStrictEqual(names, ['questions-carry-answers', 'answers-while-working', 'run-again', 'settings-issue', 'clean-accepts', 'deputy', 'set-aside', 'priority-first', 'questions-carry-card', 'deputy-drafts', 'count-mark', 'branches-up-to-date']);
 });
 
 test('AC12.1: KNOWS lists questions-carry-card with no rule', () => {
   assert.deepStrictEqual(KNOWS.find((e) => e.name === 'questions-carry-card'), { name: 'questions-carry-card' });
+});
+
+test('AC13.1: the word lists branches-up-to-date with rule 1', () => {
+  assert.deepStrictEqual(KNOWS.find((e) => e.name === 'branches-up-to-date'), { name: 'branches-up-to-date', rule: 1 });
 });
 
 test('AC15.1: KNOWS holds clean-accepts with the rule number, and a word event carrying it passes validateEvent', () => {

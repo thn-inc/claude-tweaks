@@ -32,7 +32,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, DRAFT_USES, DRAFT_OUTCOMES } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, DRAFT_USES, DRAFT_OUTCOMES, BEHIND_STATES, branchFieldErrors } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -113,6 +113,13 @@ const ADDITIVE = Object.freeze({
   deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
   deputyDrafted: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.answer === 'run-again' || v.answer === 'change')), 'null or {ask, hold, answer} with an ask of 1 or more, a held reason as hold and an answer of run-again or change'],
   draftSent: [orNull((v) => v === true), 'null or true'],
+  branchVisits: [(v) => isObject(v) && isCount(v.behind) && typeof v.updated === 'boolean' && (v.conflictFiles === null || (Number.isInteger(v.conflictFiles) && v.conflictFiles >= 1)), '{behind, updated, conflictFiles} with a non-negative integer behind, a boolean updated and a conflictFiles of null or an integer of 1 or more'],
+  branchUpdate: [orNull((v) => isObject(v) && isStr(v.commit)), 'null or {commit} with a string commit'],
+  // fields must be ones a `started` event validates with (shapes.js branchFieldErrors), so a stored visit cannot yield a refused event.
+  branchVisit: [orNull((v) => isObject(v) && Number.isInteger(v.visit) && v.visit >= 1 && isObject(v.fields) && isStr(v.fields.branchState)
+    && (v.fields.conflictFiles === undefined || Number.isInteger(v.fields.conflictFiles)) && (v.fields.cause === undefined || isStr(v.fields.cause))
+    && branchFieldErrors(v.fields).length === 0),
+  'null or {visit, fields} with an integer visit of 1 or more and fields {branchState, conflictFiles?, cause?} that follow the event rule for the branch fields'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
@@ -125,6 +132,21 @@ const draftAsked = (cp) => Boolean(cp && cp.deputyDrafted && cp.question && cp.h
 function draftOwed(cp, outcome) {
   if (!DRAFT_OUTCOMES.includes(outcome)) throw new Error(`${outcome} is not a draft outcome`);
   return cp && cp.draftSent === true ? { patch: { draftSent: null }, event: { draftOutcome: outcome } } : { patch: {}, event: {} };
+}
+
+// What an item's visits have found about its branch against main (#6957): how many started behind, whether the engine
+// updated it, and the newest visit's conflict size. A checkpoint without the key reads as the zero value.
+const BRANCH_VISITS_ZERO = Object.freeze({ behind: 0, updated: false, conflictFiles: null });
+const branchVisitsOf = (cp) => (cp && isObject(cp.branchVisits) ? { ...cp.branchVisits } : { ...BRANCH_VISITS_ZERO });
+// Fold one visit's `{ branchState, conflictFiles?, cause? }` into the count; `remembered` is an update an earlier path pushed that no visit event has named yet.
+function foldBranchVisit(prev, fields, { remembered = false } = {}) {
+  const { behind, updated } = prev || BRANCH_VISITS_ZERO;
+  const state = fields.branchState;
+  return {
+    behind: behind + (BEHIND_STATES.includes(state) ? 1 : 0),
+    updated: updated || state === 'brought-up-to-date' || remembered,
+    conflictFiles: state === 'conflict' ? (fields.conflictFiles ?? null) : null,
+  };
 }
 
 function checkpointErrors(checkpoint) {
@@ -327,4 +349,5 @@ function assertItemFolder(item, what = 'the call') {
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
+  BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };

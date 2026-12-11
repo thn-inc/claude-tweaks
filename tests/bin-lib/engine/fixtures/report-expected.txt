@@ -15,7 +15,7 @@ guards · read these with the bar; none of them is in the median
   total spend ÷ merged items                  —        every worker and try, held and stopped items included
   questions asked of you per merged item      —        every hold and every acceptance question
   refused at admit                            2 of 3 small, ready, granted: not small 1 · set aside 1
-  the loop's time                             working 2% · waiting for you 0% · waiting for tokens 50% · paused 0% · nothing to take 48%
+  the loop's time                             working 24% · waiting for you 0% · waiting for tokens 49% · paused 0% · nothing to take 27%
   dearest item · dearest single step          0.052 (#7001, 1 trip back) · 0.033
   worker starts per merged item               —
   trips back, by reason                       tests failed 1
@@ -26,6 +26,9 @@ guards · read these with the bar; none of them is in the median
   accepted without a change                   1 of 1 answered · 0 waiting
   held for a gap                              0 of 1
   old merge check on the merged diffs         not run yet: it is run once, when the period ends
+
+  visits that started behind main: 3 of 3
+  brought up to date before 1 visit · left as it was, a conflict: 1 · not updated: 0
 
 answered for you · last 7 days
   "Clean accepts": none
@@ -49,5 +52,5 @@ small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
 credential waits: not measured, the loop took no item under the hub's identity
 
-events read 30 · malformed 0 · of an unknown kind 0
+events read 33 · malformed 0 · of an unknown kind 0
 points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub

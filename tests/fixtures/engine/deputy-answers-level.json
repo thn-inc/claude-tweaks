@@ -221,7 +221,8 @@
         "step": "affected",
         "try": 1,
         "outcome": "passed",
-        "ms": 0
+        "ms": 0,
+        "branchState": "current"
       },
       {
         "repo": "acme/widgets",
@@ -402,6 +403,7 @@
         "station": "build",
         "step": "implement",
         "reason": "ceiling",
+        "behindVisits": 0,
         "text": "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nWhat the worker left (its own words, not checked):\n  Did: a change.\n  Decided: the smallest one.\n  Open: nothing.\n  Status: partial\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->",
         "question": {
           "rule": "stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.",

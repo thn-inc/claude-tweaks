@@ -285,8 +285,17 @@ const QUESTION_REQUIRED = Object.freeze([
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
-// The six settings the engine's settings issue carries; a `decided` set event names one.
-const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark']);
+// The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
+const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
+// What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
+// branch against main (#6957), and the cause words that belong to a state (a state not listed takes none). BEHIND_STATES
+// are the states a visit started behind main with.
+const BRANCH_STATES = Object.freeze(['current', 'behind', 'brought-up-to-date', 'conflict', 'update-failed', 'unread']);
+const BRANCH_CAUSES = Object.freeze({
+  'update-failed': Object.freeze(['moved', 'push-refused', 'pull-request-open', 'error']),
+  unread: Object.freeze(['fetch-failed', 'error']),
+});
+const BEHIND_STATES = Object.freeze(['behind', 'brought-up-to-date', 'conflict', 'update-failed']);
 // The two orders a `line` event's `orderBy` names (#6816).
 const LINE_ORDER_BY = Object.freeze(['grant', 'priority']);
 // The spend units a `measured` event's `unit` names (#6814).
@@ -342,6 +351,9 @@ const FIELD_TYPES = Object.freeze({
     finalOn: ['string'],
     // the `counted` event's own field (#6953); `settingsComment`, `merged` and `questions` are reused
     markedAt: ['string'],
+    // the branch-state fields (#6957): on a visit event (a `started` event at build, a passing Test run's `finished` one), and
+    // `behindVisits` on a `held` one
+    branchState: ['string'], conflictFiles: ['integer'], behindVisits: ['integer'],
     // the worker's account on a `held` event (#6954); on no hub wire allow-list, so it stays on the node
     about: ['object'],
   }),
@@ -593,6 +605,28 @@ function deputyErrors(d) {
   return errors;
 }
 
+// The branch-state fields (#6957). `cause` outside a branchState keeps the rules it already had.
+function branchFieldErrors(event) {
+  const errors = [];
+  const state = event.branchState;
+  if (typeof state === 'string') {
+    if (!BRANCH_STATES.includes(state)) errors.push(`branchState ${JSON.stringify(state)} is not one of ${BRANCH_STATES.join(', ')}`);
+    else {
+      const causes = BRANCH_CAUSES[state];
+      if (causes && !('cause' in event)) errors.push(`branchState ${state} requires cause`);
+      else if (causes && typeof event.cause === 'string' && !causes.includes(event.cause)) errors.push(`cause ${JSON.stringify(event.cause)} is not one of ${causes.join(', ')} for branchState ${state}`);
+      else if (!causes && 'cause' in event) errors.push(`branchState ${state} takes no cause`);
+      if (state === 'conflict' && !('conflictFiles' in event)) errors.push('branchState conflict requires conflictFiles');
+    }
+  }
+  if ('conflictFiles' in event) {
+    if (event.branchState !== 'conflict') errors.push('conflictFiles is allowed only with branchState conflict');
+    if (isInt(event.conflictFiles) && event.conflictFiles < 1) errors.push('conflictFiles must be an integer of at least 1');
+  }
+  if (isInt(event.behindVisits) && event.behindVisits < 0) errors.push('behindVisits must not be negative');
+  return errors;
+}
+
 // The `about` object on a `held` event (#6954): the item's title, the worker's card and its own reading, the reviewer's open note.
 // Only these checks; a key it does not know passes.
 const ABOUT_KEYS = Object.freeze(['title', 'card', 'reading', 'reviewerNote', 'openNotes']);
@@ -700,6 +734,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
+  errors.push(...branchFieldErrors(event));
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
@@ -1191,7 +1226,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,

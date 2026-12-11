@@ -383,3 +383,13 @@ test('#6956 AC18.1: the doc names deputy-drafts, the draft, day, draftUse, draft
   assert.ok(/`deputyCall` is `null` or[^]*?, day\?\}/.test(checkpoint), 'deputyCall shape lists day?');
   assert.ok(checkpoint.includes('`deputyCall.day`, when present, is the `{date, used, limit}`'), 'deputyCall.day sentence');
 });
+
+test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six states', () => {
+  const doc = docText();
+  for (const name of ['branchState', 'conflictFiles', 'behindVisits']) assert.ok(doc.includes(name), name);
+  for (const state of S.BRANCH_STATES) assert.ok(doc.includes('`' + state + '`'), 'state ' + state);
+  const causes = new Set(Object.values(S.BRANCH_CAUSES).flat());
+  for (const cause of causes) assert.ok(doc.includes('`' + cause + '`'), 'cause ' + cause);
+  assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
+  assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
+});

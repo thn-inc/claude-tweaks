@@ -339,8 +339,8 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   // words, which the hub reads as trusted labels and answers), never in it, and never on the hub's wire allow-list
   // (ENGINE_WIRE_STRINGS in thn-inc/dispatch), which would send it to a hub-role instance. Left out when the card cannot be read.
   const drafted = desc.draft ? { deputyDrafted: { ask: asked.ask, hold: reason, answer: desc.draft.answer } } : {};
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted, ...owed.patch },
-    about.withAbout({ kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...owed.event }, told));
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, ...call, ...drafted, ...owed.patch },
+    about.withAbout({ kind: 'held', ...where, reason, behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...owed.event }, told));
   s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');

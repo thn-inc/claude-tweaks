@@ -1,5 +1,5 @@
 'use strict';
-// The Engine settings issue: the maintainer's typed /set lines, read into the six settings (#6811).
+// The Engine settings issue: the maintainer's typed /set lines, read into the settings (#6811).
 // Only the reader, the text and the stand-ins' notice on the issue (settingsNotice) live here; the grammar, the defaults and the judging order are the contract in
 // docs/engine-files.md ("The Engine settings issue"). Reading follows answers.js: the first line only, an admin's word only,
 // an edited comment counts for nothing as a value (it voids its setting instead), the engine's own comments never read.
@@ -17,6 +17,7 @@ const holds = require('./holds');
 const { LABELS } = require('../issues/record-vocabulary');
 const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
 const deputy = require('./deputy-rule');
+const branches = require('./branches-rule');
 
 const SETTINGS_LABEL = LABELS.ENGINE_SETTINGS;
 const SETTINGS_TITLE = 'Engine settings';
@@ -28,13 +29,14 @@ const DEFAULTS = Object.freeze({
   'deputy-points': 0.10,
   'priority-first': false,
   'count-mark': Object.freeze({ at: null }),
+  'branches-up-to-date': Object.freeze({ on: false, rule: null }),
 });
 
-// [{ standIn: 'clean-accepts' | 'deputy', number, text }], one entry per stand-in rule, each added by the part that builds the stand-in.
-const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }, { standIn: 'deputy', number: deputy.RULE, text: deputy.ruleText() }];
+// [{ standIn: 'clean-accepts' | 'deputy' | 'branches-up-to-date', number, text }], one entry per rule-numbered setting, each added by the part that builds it.
+const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }, { standIn: 'deputy', number: deputy.RULE, text: deputy.ruleText() }, { standIn: branches.RULE.name, number: branches.RULE.number, text: branches.RULE.text }];
 
 // How a rule's paragraph names its stand-in: Rule 1 of "Clean accepts": …, Rule 1 of the deputy: …
-const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', deputy: 'the deputy' });
+const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', deputy: 'the deputy', 'branches-up-to-date': '"Branches up to date"' });
 
 // ---- the grammar ----
 
@@ -81,7 +83,7 @@ function parseSetLine(body) {
     if (rest.length > 2) return unusable('nothing may follow the limit');
     return set('clean-accepts-limit', Number(rest[1]), rest[1]);
   }
-  if (name === 'clean-accepts' || name === 'deputy') {
+  if (name === 'clean-accepts' || name === 'deputy' || name === 'branches-up-to-date') {
     if (name === 'deputy' && rest[0] === 'points') {
       if (rest.length === 1) return unusable('points needs a number from 0 to 10');
       if (!DECIMAL.test(rest[1]) || Number(rest[1]) > 10) return unusable('points is a number from 0 to 10 with at most three decimals');
@@ -102,7 +104,7 @@ function parseSetLine(body) {
 }
 
 // A setting's default in the words of a line after the setting name, as a decided event publishes it for a voided setting.
-const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off', 'count-mark': 'none' });
+const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off', 'count-mark': 'none', 'branches-up-to-date': 'off' });
 const defaultWords = (setting) => DEFAULT_WORDS[setting];
 
 // ---- the marker ----
@@ -209,6 +211,8 @@ const LINES = Object.freeze([
   ['/set priority-first on', 'priority-first', 'the engine takes the highest priority first'],
   ['/set priority-first off', 'priority-first', 'the engine takes items in the order they come'],
   ['/set count-mark here', 'count-mark', "the engine counts your questions and the merged items from this comment's time; a new mark restarts the count"],
+  ['/set branches-up-to-date on rule {n}', 'branches-up-to-date', "the engine brings an item's branch up to date with main before a worker's visit, by rule {n}"],
+  ['/set branches-up-to-date off', 'branches-up-to-date', 'the engine leaves every branch as it is'],
 ].map((row) => Object.freeze(row)));
 
 function renderText({ slug, version, rules = RULE_TEXTS }) {
@@ -228,7 +232,7 @@ function renderText({ slug, version, rules = RULE_TEXTS }) {
     '',
     ...lines,
     '',
-    'Defaults, when no line counts: clean-accepts off, clean-accepts limit 20, deputy off, deputy points 0.10, priority-first off, count-mark none.',
+    'Defaults, when no line counts: clean-accepts off, clean-accepts limit 20, deputy off, deputy points 0.10, priority-first off, count-mark none, branches-up-to-date off.',
     ...(paragraphs.length ? ['', ...paragraphs.flatMap((p, i) => (i ? ['', p] : [p]))] : []),
     '',
     `<!-- engine-settings ${version} -->`,
@@ -395,7 +399,32 @@ function settingsNotice(s, issue, { standIn, text, handed, runs }) {
   return { standIn, handed, runs, comment: posted.id };
 }
 
+// Whether "Branches up to date" is on, for the rule number this engine runs. Never throws: a settings issue that cannot be read counts as
+// off, and is said. A rule number handed over that this engine does not run leaves it off and posts the one notice (settingsNotice).
+// `s` is the engine's run state (github, slug, dir, say, scrub). -> { on: boolean }
+function branchesSetting(s) {
+  let read;
+  try { read = readSettings(s.github, s.slug); } catch (e) {
+    s.say(s.scrub(`the branches-up-to-date setting could not be read: ${e && e.message ? e.message : String(e)}`));
+    return { on: false };
+  }
+  if (!read || read.ok !== true) {
+    s.say(s.scrub(`the branches-up-to-date setting could not be read: ${read && read.why ? read.why : 'no answer'}`));
+    return { on: false };
+  }
+  const v = read.values['branches-up-to-date'];
+  if (!v || v.on !== true) return { on: false };
+  if (v.rule === branches.RULE.number) return { on: true };
+  const repoName = String(s.slug).split('/')[1];
+  try {
+    settingsNotice(s, read.issue, { standIn: branches.RULE.name, text: branches.noticeText({ repoName, handed: v.rule, runs: branches.RULE.number }), handed: v.rule, runs: branches.RULE.number });
+  } catch (e) { // a notice that cannot be made never changes the answer
+    s.say(s.scrub(`the notice on the settings issue could not be made: ${e && e.message ? e.message : String(e)}`));
+  }
+  return { on: false };
+}
+
 module.exports = {
   SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS, LINES, deputyLevel,
-  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep, settingsNotice,
+  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep, settingsNotice, branchesSetting,
 };

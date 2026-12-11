@@ -13,7 +13,7 @@ const {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
-  validateGithubTokenReport, SETTING_NAMES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
+  validateGithubTokenReport, SETTING_NAMES, BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 30);
+  assert.strictEqual(parsed.length, 33);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -136,7 +136,7 @@ const setLine = () => ({
 });
 
 test('AC15.1: validateEvent accepts the set decided event', () => {
-  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark']);
+  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
   for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on'], ['count-mark', 'here']]) {
     assert.deepStrictEqual(validateEvent({ ...setLine(), setting, value }), { ok: true, errors: [] }, setting);
   }
@@ -150,7 +150,7 @@ test('AC7.3: a count-mark set event validates with markedAt and without it', () 
   assert.deepStrictEqual(validateEvent(mark), { ok: true, errors: [] });
 });
 
-test('AC15.2: refuses a setting outside the six names', () => {
+test('AC15.2: refuses a setting outside SETTING_NAMES', () => {
   assert.deepStrictEqual(validateEvent({ ...setLine(), setting: 'sleep' }).errors, [notOneOf('setting', 'sleep', SETTING_NAMES)]);
 });
 
@@ -1303,6 +1303,95 @@ test('AC18.1: validateEvent accepts the two new example lines', () => {
   // neither is a loop item's, and the pass is closed by a later decided of its item: no report guard moves for them
   for (const e of [answer, pass]) assert.ok(!EVENTS.some((p) => p.kind === 'planned' && p.item === e.item), String(e.item));
   assert.ok(EVENTS.some((d) => d.kind === 'decided' && d.item === pass.item && Date.parse(d.at) > Date.parse(pass.at)));
+});
+
+// The branch-state fields (#6957 Task 1).
+const STARTED = EVENTS.find((e) => e.kind === 'started');
+const started = (extra) => ({ ...copy(STARTED), ...extra });
+const heldFromStarted = (extra) => ({ ...copy(STARTED), kind: 'held', text: 'a question', ...extra });
+const heldEvent = (extra) => { const e = heldFromStarted(extra); for (const k of ['try', 'due', 'station', 'step']) delete e[k]; return e; };
+const okOf = (e) => validateEvent(e).ok;
+
+test('AC12.1: validateEvent accepts branchState, conflictFiles, cause and behindVisits', () => {
+  assert.deepStrictEqual([...BRANCH_STATES], ['current', 'behind', 'brought-up-to-date', 'conflict', 'update-failed', 'unread']);
+  for (const branchState of BRANCH_STATES) {
+    const extra = { branchState };
+    if (BRANCH_CAUSES[branchState]) extra.cause = BRANCH_CAUSES[branchState][0];
+    if (branchState === 'conflict') extra.conflictFiles = 2;
+    assert.strictEqual(okOf(started(extra)), true, branchState);
+  }
+  for (const cause of BRANCH_CAUSES['update-failed']) assert.strictEqual(okOf(started({ branchState: 'update-failed', cause })), true, cause);
+  for (const cause of BRANCH_CAUSES.unread) assert.strictEqual(okOf(started({ branchState: 'unread', cause })), true, cause);
+  assert.strictEqual(okOf(heldEvent({ behindVisits: 0 })), true);
+  assert.deepStrictEqual([...BEHIND_STATES], ['behind', 'brought-up-to-date', 'conflict', 'update-failed']);
+});
+
+test('AC12.2: validateEvent refuses a branch field outside its rule', () => {
+  assert.strictEqual(okOf(started({ branchState: 'stale' })), false);
+  for (const conflictFiles of [0, 1.5, '2']) assert.strictEqual(okOf(started({ branchState: 'conflict', conflictFiles })), false, String(conflictFiles));
+  assert.strictEqual(okOf(started({ branchState: 'conflict' })), false, 'conflict needs conflictFiles');
+  assert.strictEqual(okOf(started({ branchState: 'behind', conflictFiles: 1 })), false);
+  assert.strictEqual(okOf(started({ conflictFiles: 1 })), false, 'conflictFiles without branchState');
+  for (const behindVisits of [-1, 2.5]) assert.strictEqual(okOf(heldEvent({ behindVisits })), false, String(behindVisits));
+  assert.strictEqual(okOf(started({ branchState: 'update-failed', cause: 'fetch-failed' })), false);
+  assert.strictEqual(okOf(started({ branchState: 'unread', cause: 'moved' })), false);
+  assert.strictEqual(okOf(started({ branchState: 'update-failed' })), false, 'update-failed needs a cause');
+  assert.strictEqual(okOf(started({ branchState: 'current', cause: 'moved' })), false);
+});
+
+test('AC12.3: cause on an event without branchState keeps the existing rules', () => {
+  const waiting = { ...copy(STARTED), kind: 'waiting', reason: 'setup', cause: 'credential' };
+  delete waiting.station; delete waiting.step; delete waiting.try; delete waiting.due;
+  const w = validateEvent(waiting);
+  assert.strictEqual(w.ok, true, w.errors && w.errors.join('; '));
+  const h = validateEvent(heldEvent({ reason: 'gap', cause: 'tests-failed' }));
+  assert.strictEqual(h.ok, true, h.errors && h.errors.join('; '));
+});
+
+test('SETTING_NAMES ends with branches-up-to-date and a decided set event naming it validates', () => {
+  assert.strictEqual(SETTING_NAMES[SETTING_NAMES.length - 1], 'branches-up-to-date');
+  const base = EVENTS.find((e) => e.decision === 'set');
+  const e = { ...copy(base), setting: 'branches-up-to-date', value: 'on rule 1', item: null };
+  const r = validateEvent(e);
+  assert.strictEqual(r.ok, true, r.errors && r.errors.join('; '));
+});
+
+const CHECKPOINTS = require(path.join(LIB, 'engine', 'checkpoint'));
+test('AC10.5: a checkpoint without branchVisits reads as the zero value', () => {
+  assert.deepStrictEqual(CHECKPOINTS.branchVisitsOf({}), { behind: 0, updated: false, conflictFiles: null });
+  assert.deepStrictEqual(CHECKPOINTS.BRANCH_VISITS_ZERO, { behind: 0, updated: false, conflictFiles: null });
+  assert.ok(Object.isFrozen(CHECKPOINTS.BRANCH_VISITS_ZERO));
+  const withVisits = { branchVisits: { behind: 3, updated: true, conflictFiles: 2 } };
+  assert.deepStrictEqual(CHECKPOINTS.branchVisitsOf(withVisits), withVisits.branchVisits);
+});
+
+test('foldBranchVisit counts behind visits, remembers an update and keeps the newest conflict', () => {
+  const { foldBranchVisit, BRANCH_VISITS_ZERO } = CHECKPOINTS;
+  let v = foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'behind' });
+  v = foldBranchVisit(v, { branchState: 'brought-up-to-date' });
+  v = foldBranchVisit(v, { branchState: 'current' });
+  assert.deepStrictEqual(v, { behind: 2, updated: true, conflictFiles: null });
+  v = foldBranchVisit(v, { branchState: 'conflict', conflictFiles: 3 });
+  assert.deepStrictEqual(v, { behind: 3, updated: true, conflictFiles: 3 });
+  v = foldBranchVisit(v, { branchState: 'unread', cause: 'error' });
+  assert.deepStrictEqual(v, { behind: 3, updated: true, conflictFiles: null });
+  assert.deepStrictEqual(foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'behind' }, { remembered: true }), { behind: 1, updated: true, conflictFiles: null });
+  assert.deepStrictEqual(foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'conflict' }), { behind: 1, updated: false, conflictFiles: null }, 'a conflict without a size folds to null');
+  assert.deepStrictEqual(BRANCH_VISITS_ZERO, { behind: 0, updated: false, conflictFiles: null }, 'the zero value is not mutated');
+});
+
+test('checkpointErrors refuses malformed branchVisits, branchUpdate and branchVisit and accepts well-formed ones', () => {
+  const errs = (extra) => CHECKPOINTS.checkpointErrors({ ...copy(CHECKPOINT), ...extra });
+  assert.deepStrictEqual(errs({}), []);
+  assert.deepStrictEqual(errs({ branchVisits: { behind: 1, updated: true, conflictFiles: 2 }, branchUpdate: { commit: 'abc' }, branchVisit: { visit: 1, fields: { branchState: 'conflict', conflictFiles: 2 } } }), []);
+  assert.deepStrictEqual(errs({ branchUpdate: null, branchVisit: null }), []);
+  assert.ok(errs({ branchVisits: { behind: -1, updated: false, conflictFiles: null } }).some((m) => m.startsWith('branchVisits')));
+  assert.ok(errs({ branchVisits: { behind: 0, updated: false, conflictFiles: 0 } }).some((m) => m.startsWith('branchVisits')));
+  assert.ok(errs({ branchUpdate: { commit: 3 } }).some((m) => m.startsWith('branchUpdate')));
+  assert.ok(errs({ branchVisit: { visit: 1, fields: {} } }).some((m) => m.startsWith('branchVisit')));
+  assert.ok(errs({ branchVisit: { visit: 1, fields: { branchState: 'behind', cause: 'moved' } } }).some((m) => m.startsWith('branchVisit')), 'a cause no state takes');
+  assert.ok(errs({ branchVisit: { visit: 0, fields: { branchState: 'behind' } } }).some((m) => m.startsWith('branchVisit')), 'visit 0');
+  assert.ok(errs({ branchVisit: { visit: 1, fields: { branchState: 'conflict' } } }).some((m) => m.startsWith('branchVisit')), 'conflict without conflictFiles');
 });
 
 test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without about and refuses each bad about', () => {
