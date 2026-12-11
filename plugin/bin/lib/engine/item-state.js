@@ -308,7 +308,9 @@ async function hold(s, desc) {
 function postHold(s, desc, { deputy = null, worker = null, notice = null, posted = false } = {}) {
   const { reason, where, found, extra = {} } = desc;
   const cp = checkpoint.readCheckpoint(s.itemDir);
-  const owed = cp.draftSent === true && reason !== 'accept'; // a sent draft's outcome: the next hold writes it once
+  // a sent draft's outcome: the next hold writes it once. Never the acceptance question: it comes after the land event, which
+  // already wrote the sent draft's outcome ('merged') and cleared draftSent
+  const owed = reason === 'accept' ? { patch: {}, event: {} } : checkpoint.draftOwed(cp, 'held-again');
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
   // the worker's account (#6954), read again from the item's folder on every pass, so a pass after a kill writes the same one
   let asked;
@@ -336,8 +338,8 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   // words, which the hub reads as trusted labels and answers), never in it, and never on the hub's wire allow-list
   // (ENGINE_WIRE_STRINGS in thn-inc/dispatch), which would send it to a hub-role instance. Left out when the card cannot be read.
   const drafted = desc.draft ? { deputyDrafted: { ask: asked.ask, hold: reason, answer: desc.draft.answer } } : {};
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted, ...(owed ? { draftSent: null } : {}) },
-    about.withAbout({ kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...(owed ? { draftOutcome: 'held-again' } : {}) }, told));
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted, ...owed.patch },
+    about.withAbout({ kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...owed.event }, told));
   s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');

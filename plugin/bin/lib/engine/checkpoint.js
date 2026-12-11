@@ -32,7 +32,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, DRAFT_USES } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, DRAFT_USES, DRAFT_OUTCOMES } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -118,6 +118,14 @@ const ADDITIVE = Object.freeze({
 
 // True while the pending question is the one the deputy drafted (#6956).
 const draftAsked = (cp) => Boolean(cp && cp.deputyDrafted && cp.question && cp.held && cp.deputyDrafted.ask === cp.asked && cp.held.reason === cp.deputyDrafted.hold);
+
+// A draft the maintainer sent (draftSent, #6956) is owed its outcome once: the move that settles it (the land, the next hold, the
+// end without a merge, a merge by hand) writes `draftOutcome` on its event and clears draftSent in the same move.
+// -> { patch, event }, each {} when nothing is owed. `outcome` is one of shapes' DRAFT_OUTCOMES.
+function draftOwed(cp, outcome) {
+  if (!DRAFT_OUTCOMES.includes(outcome)) throw new Error(`${outcome} is not a draft outcome`);
+  return cp && cp.draftSent === true ? { patch: { draftSent: null }, event: { draftOutcome: outcome } } : { patch: {}, event: {} };
+}
 
 function checkpointErrors(checkpoint) {
   const errors = [...validateCheckpoint(checkpoint).errors];
@@ -317,6 +325,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

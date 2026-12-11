@@ -511,3 +511,11 @@ test('#6956 AC14.1: draftAsked is true only while the drafted question is the pe
     assert.strictEqual(cp.draftAsked({ ...base, ...bad }), false, JSON.stringify(bad));
   }
 });
+
+test('#6956: draftOwed gives the patch and the event part of a sent draft\'s outcome, both empty when none is owed', () => {
+  for (const outcome of ['merged', 'held-again', 'stopped']) {
+    assert.deepStrictEqual(cp.draftOwed({ draftSent: true }, outcome), { patch: { draftSent: null }, event: { draftOutcome: outcome } }, outcome);
+  }
+  for (const none of [{ draftSent: null }, {}, null]) assert.deepStrictEqual(cp.draftOwed(none, 'merged'), { patch: {}, event: {} }, JSON.stringify(none));
+  assert.throws(() => cp.draftOwed({ draftSent: true }, 'kept'), /kept is not a draft outcome/);
+});

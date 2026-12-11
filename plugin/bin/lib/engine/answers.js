@@ -300,7 +300,7 @@ const NONE = Object.freeze({ taken: false });
 // land: a merge recorded is not read again. -> { taken: false } | { taken: true, out: null (go on) | a result }.
 function handAction(s, cp) {
   if (s.ctx.paused === true || cp.mergeCommit) return NONE; // paused: no answer is carried out (a caller's seam; see the header)
-  const { state, shapes } = lazy();
+  const { state, shapes, checkpoint } = lazy();
   const mine = engineOf(s.github, s.slug);
   const where = whereOf(cp);
   const counts = (who) => Boolean(who && who.login && !mine(who.login) && whoseWord(s.github, s.slug, who) === 'admin');
@@ -310,7 +310,8 @@ function handAction(s, cp) {
     if (pr.merged && counts(pr.mergedBy)) {
       replyOnce(`merged-pr${cp.pr}`, REPLY.handMerged);
       // merged by hand: no land of the engine's read the guarded files, so none is recorded (Accept says so)
-      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 }, ...(cp.draftSent === true ? { draftSent: null } : {}) }, decidedEvent(where, 'merge', { ...draftUseOf(cp, 'merge', ''), ...(cp.draftSent === true ? { draftOutcome: 'merged' } : {}) }));
+      const owed = checkpoint.draftOwed(cp, 'merged');
+      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 }, ...owed.patch }, decidedEvent(where, 'merge', { ...draftUseOf(cp, 'merge', ''), ...owed.event }));
       s.say(s.scrub(`pull request #${cp.pr} was merged by hand: taken as merge`));
       return { taken: true, out: null };
     }

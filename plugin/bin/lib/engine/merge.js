@@ -370,8 +370,8 @@ async function landStep(s, cp) {
     mergeCommit = r.sha;
     squashedByEngine = true;
   }
-  const owed = cp.draftSent === true; // a sent draft's outcome: written once, on the land event
-  mv(s, { mergeCommit, guardedTouched, screenTouched, squashedByEngine, last: { ...LAND, try: 1 }, ...(owed ? { draftSent: null } : {}) }, { ...finished(s, LAND, began), ...(owed ? { draftOutcome: 'merged' } : {}) });
+  const owed = checkpoint.draftOwed(cp, 'merged'); // a sent draft's outcome: written once, on the land event
+  mv(s, { mergeCommit, guardedTouched, screenTouched, squashedByEngine, last: { ...LAND, try: 1 }, ...owed.patch }, { ...finished(s, LAND, began), ...owed.event });
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
   return null;
 }
