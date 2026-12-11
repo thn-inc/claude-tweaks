@@ -73,11 +73,9 @@ function highestAsk(comments, isMine, repoName, number) {
   }
   return highest;
 }
-// The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
-// comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
-// `asked`, so a new grant never earns a second deputy answer.
-function deputyAnswered(comments, isMine, repoName, number) {
-  const re = deputyRule.markerPattern(repoName, number);
+// The newest marker of the engine's own comments that `re` (a deputy-rule marker pattern) reads and whose hold ALLOWED answers
+// -> { ask, hold, decision: ALLOWED[hold] }, or null. A hold ALLOWED lacks is skipped.
+function newestAllowed(comments, isMine, re) {
   let found = null;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
@@ -88,19 +86,15 @@ function deputyAnswered(comments, isMine, repoName, number) {
   }
   return found;
 }
+// The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
+// comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
+// `asked`, so a new grant never earns a second deputy answer.
+const deputyAnswered = (comments, isMine, repoName, number) => newestAllowed(comments, isMine, deputyRule.markerPattern(repoName, number));
 // The deputy's draft an earlier question of this issue carries (#6956): the newest `engine-deputy-draft` marker of the engine's own
-// comments -> { ask, hold, answer } (the answer rule 1 allows that hold), or null. A hold ALLOWED lacks is skipped.
+// comments -> { ask, hold, answer } (the answer rule 1 allows that hold), or null.
 function deputyDrafted(comments, isMine, repoName, number) {
-  const re = deputyRule.draftMarkerPattern(repoName, number);
-  let found = null;
-  for (const c of comments) {
-    if (!isMine(c.login)) continue;
-    for (const line of String(c.body).split(/\r?\n/)) {
-      const m = re.exec(line);
-      if (m && Object.hasOwn(deputyRule.ALLOWED, m[2])) found = { ask: Number(m[1]), hold: m[2], answer: deputyRule.ALLOWED[m[2]] };
-    }
-  }
-  return found;
+  const found = newestAllowed(comments, isMine, deputyRule.draftMarkerPattern(repoName, number));
+  return found && { ask: found.ask, hold: found.hold, answer: found.decision };
 }
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;

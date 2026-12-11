@@ -322,5 +322,8 @@ test('#6956 AC18.1: the doc names deputy-drafts, the draft, day, draftUse, draft
   for (const w of ['`drafted`', '`draft`', '`day`', '`draftUse`', '`draftOutcome`', 'engine-deputy-draft']) assert.ok(deputy.includes(w), w);
   assert.ok(text.includes('| `/set deputy drafts rule {n}` | `deputy` |'));
   const checkpoint = section(text, 'Required fields').join('\n').split(/\n\n/).find((x) => x.includes('`deputyCall` is'));
-  for (const w of ['`deputyDrafted`', '`draftSent`', '`drafted`', 'day?']) assert.ok(checkpoint.includes(w), w);
+  for (const w of ['`deputyDrafted`', '`draftSent`', '`drafted`']) assert.ok(checkpoint.includes(w), w);
+  // `day` is deputyCall's: its shape lists `day?`, and the sentence about it names `deputyCall.day`.
+  assert.ok(/`deputyCall` is `null` or[^]*?, day\?\}/.test(checkpoint), 'deputyCall shape lists day?');
+  assert.ok(checkpoint.includes('`deputyCall.day`, when present, is the `{date, used, limit}`'), 'deputyCall.day sentence');
 });
