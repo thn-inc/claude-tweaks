@@ -1543,7 +1543,7 @@ test('AC10.6: the acceptance question\'s held event carries behindVisits and res
   assert.strictEqual(cp.branchVisit, null);
 });
 
-// #6957 final review: the acceptance question is the next question after an update the setting pushed, so it says so.
+// #6957: the acceptance question is the next question after an update the setting pushed, so it says so.
 const SETTINGS_ISSUE = 11;
 // A first Build visit whose tests fail and whose base passes (a trip back), main moved, and "Branches up to date" on rule 1:
 // the second visit's branch is brought up to date before it starts.

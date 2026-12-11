@@ -932,7 +932,7 @@ test('AC19.1: an open pull request -> update-failed pull-request-open, nothing p
   assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
 });
 
-test('Review Focus 2 (A3): an uncommitted start tree -> update-failed error, nothing merged', async (t) => {
+test('an uncommitted start tree -> update-failed error, nothing merged', async (t) => {
   const w = await pushedItem(t);
   onMain(w);
   setCp(w, (cp) => { cp.startTree = w.sh(w.workDir, 'rev-parse', cp.base + '^{tree}'); });
@@ -944,7 +944,7 @@ test('Review Focus 2 (A3): an uncommitted start tree -> update-failed error, not
   assert.strictEqual(w.pushes.length, pushes);
 });
 
-test("A5: a remembered update and a branch behind again -> this visit's own state", async (t) => {
+test("a remembered update and a branch behind again -> this visit's own state", async (t) => {
   const w = await pushedItem(t);
   onMain(w, { 'b.txt': 'b\n' });
   assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });

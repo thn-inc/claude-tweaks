@@ -749,7 +749,7 @@ test('AC18.1 AC18.2: a passing Test run\'s finished event carries its branchStat
   assert.ok(h.events().filter((e) => e.kind === 'held').every((e) => !('branchState' in e)));
 });
 
-test('Review Focus 1: a restarted launch and a second try in a Build visit repeat the remembered branchState and count behind once', async (t) => {
+test('a restarted launch and a second try in a Build visit repeat the remembered branchState and count behind once', async (t) => {
   const w = await atSecondVisit(t);
   trunkCommit(w);
   // try 1 of visit 2 is killed in its worker; a second engine repeats it, and it ends at a ceiling, so try 2 follows
@@ -764,7 +764,7 @@ test('Review Focus 1: a restarted launch and a second try in a Build visit repea
   assert.deepStrictEqual(box.cp.branchVisit, { visit: 2, fields: { branchState: 'behind' } });
 });
 
-test('A5: a remembered update then a later visit behind again keeps the question\'s brought-up-to-date line', async (t) => {
+test('a remembered update then a later visit behind again keeps the question\'s brought-up-to-date line', async (t) => {
   // the update a failed Test pushed is remembered; the next visit finds a conflict with main: its own state, and the count
   // still says the branch was brought up to date (branchVisits.updated, the source of the question's line)
   const w = await atFirstTest(t, { on: true });
@@ -781,7 +781,7 @@ test('A5: a remembered update then a later visit behind again keeps the question
   assert.strictEqual(w.cp().branchUpdate, null);
 });
 
-test('Review Focus 4: after an update, a guarded file changed only on main does not hold the item', async (t) => {
+test('after an update, a guarded file changed only on main does not hold the item', async (t) => {
   // the file is under the engine's own guarded globs and, on the card, a screen path: the check after Build judges the change
   // against the item's base, which the update moved to main's tip
   const w = await atSecondVisit(t, { on: true });
@@ -833,7 +833,7 @@ test('a stop signalled before a Build visit, setting on and the branch behind, f
 
 test('a stop signalled before a Test run, setting on and the branch behind, fetches, merges and pushes nothing', (t) => stopBeforeRead(t, 'test', 1));
 
-// #6957 final review: the setting is read only when the branch is behind, and a red base's update shares its fetch with the read.
+// #6957: the setting is read only when the branch is behind, and a red base's update shares its fetch with the read.
 async function countingSettings(fn) {
   const real = settings.branchesSetting;
   let reads = 0;

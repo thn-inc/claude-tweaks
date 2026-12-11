@@ -593,7 +593,7 @@ test('AC11.3: a question with neither has neither line', async (t) => {
   assert.ok(!body.includes('conflicts with main') && !body.includes('brought up to date'), body);
 });
 
-test('plan-review row 3: a third-trip hold from Review after a Test conflict keeps the conflict line', async (t) => {
+test('a third-trip hold from Review after a Test conflict keeps the conflict line', async (t) => {
   const { w, s } = seeded(t, BV({ behind: 1, conflictFiles: 2 }));
   await hold(s, desc({ reason: 'third-trip-back', where: { station: 'review', step: 'review' } }));
   const lines = questions(w)[0].body.split('\n');
