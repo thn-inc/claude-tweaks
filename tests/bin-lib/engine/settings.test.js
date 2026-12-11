@@ -286,7 +286,7 @@ test('AC9.1: versionOf reads the last line, a prerelease suffix ignored, and not
 
 // ---- the text ----
 
-test('AC7.3: renderText ends in the marker, lists the eight lines, adds one paragraph per rule text and shows its number', () => {
+test('AC7.3: renderText ends in the marker, lists every line, adds one paragraph per rule text and shows its number', () => {
   const plain = renderText({ slug: SLUG, version: '6.192.0' });
   assert.ok(plain.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.ok(plain.split('\n')[0].includes(SLUG) && plain.split('\n')[0].includes('6.192.0'));
@@ -323,7 +323,7 @@ test('defaultWords gives each default in the words of a line, the same words a p
   assert.strictEqual(defaultWords('priority-first'), parseSetLine('/set priority-first off').text);
 });
 
-test('the body always lists the eight lines; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
+test('the body always lists every line; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
   const rules = [{ standIn: 'deputy', number: 2, text: 'First rule.' }, { standIn: 'deputy', number: 3, text: 'Second rule.' }];
   const text = renderText({ slug: SLUG, version: '6.192.0', rules });
   assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, settings.LINES.length);

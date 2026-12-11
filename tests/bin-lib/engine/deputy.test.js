@@ -508,7 +508,7 @@ const levelOf = (w) => ({
   comments: mine(w).map((c) => c.body),
 });
 
-test('#6956 AC16.1: at answers a fixture hold and reply write the events and post the comments pinned before this change, deputy.day aside', async (t) => {
+test('#6956 AC16.1: at answers a fixture hold and reply write the events and post the comments the pinned fixture holds, deputy.day aside', async (t) => {
   const answered = levelOf((await answeredCeiling(t)).w);
   t.mock.restoreAll();
   const passed = levelOf((await ceilingHeld(t, 'ANSWER: pass\nREASON: not sure')).w);
