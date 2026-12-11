@@ -167,16 +167,17 @@ test('an unknown event kind fails', () => {
   assert.strictEqual(EVENT_KINDS.length, 16);
 });
 
+const countedEvent = () => ({ v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
+    markedAt: '2026-12-10T09:00:00.000Z', settingsComment: 55, merged: 2, questions: { hold: 1 } });
+
 test('AC7.1: validateEvent accepts a counted event', () => {
-  const ok = { v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
-    markedAt: '2026-12-10T09:00:00.000Z', settingsComment: 55, merged: 2, questions: { hold: 1 } };
+  const ok = countedEvent();
   assert.deepStrictEqual(validateEvent(ok), { ok: true, errors: [] });
   assert.deepStrictEqual(validateEvent({ ...ok, merged: 0, questions: {} }), { ok: true, errors: [] });
 });
 
 test('AC7.2: validateEvent refuses a malformed counted event', () => {
-  const ok = { v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
-    markedAt: '2026-12-10T09:00:00.000Z', settingsComment: 55, merged: 2, questions: { hold: 1 } };
+  const ok = countedEvent();
   const without = (f) => { const e = { ...ok }; delete e[f]; return e; };
   const both = 'counted event requires a non-null repo and a null item';
   const cases = [
