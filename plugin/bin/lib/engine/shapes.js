@@ -334,6 +334,8 @@ const FIELD_TYPES = Object.freeze({
     questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
     marked: ['object'], answerToEffect: ['object'], waitingForYou: ['integer'], perDay: ['array'], leftOut: ['integer'],
     finalOn: ['string'],
+    // the worker's account on a `held` event (#6954); on no hub wire allow-list, so it stays on the node
+    about: ['object'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -563,6 +565,26 @@ function deputyErrors(d) {
   return errors;
 }
 
+// The `about` object on a `held` event (#6954): the item's title, the worker's card and its own reading, the reviewer's open note.
+// Only these checks; a key it does not know passes.
+const ABOUT_KEYS = Object.freeze(['title', 'card', 'reading', 'reviewerNote', 'openNotes']);
+const ABOUT_CARD_KEYS = Object.freeze(['did', 'decided', 'open', 'status']);
+function aboutErrors(about) {
+  if (!isObject(about)) return ['about must be an object'];
+  const errors = [];
+  if ('title' in about && typeof about.title !== 'string') errors.push('about.title must be a string');
+  if ('card' in about && about.card !== null) {
+    if (!isObject(about.card)) errors.push('about.card must be null or an object');
+    else {
+      for (const k of ['did', 'decided', 'open']) if (k in about.card && typeof about.card[k] !== 'string') errors.push(`about.card.${k} must be a string`);
+      if ('status' in about.card && !CARD_STATUSES.includes(about.card.status)) errors.push(`about.card.status ${JSON.stringify(about.card.status)} is not one of ${CARD_STATUSES.join(', ')}`);
+    }
+  }
+  for (const k of ['reading', 'reviewerNote']) if (k in about && typeof about[k] !== 'string') errors.push(`about.${k} must be a string`);
+  if ('openNotes' in about && !(isInt(about.openNotes) && about.openNotes >= 1)) errors.push('about.openNotes must be an integer of at least 1');
+  return errors;
+}
+
 function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (!isObject(event)) return result(['event must be an object']);
   const errors = [];
@@ -658,6 +680,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (typeof event.hold === 'string' && !HELD_REASONS.includes(event.hold)) errors.push(`hold ${JSON.stringify(event.hold)} is not one of ${HELD_REASONS.join(', ')}`);
   if (Array.isArray(event.failing)) errors.push(...failingErrors(event.failing, 'failing'));
   if (isObject(event.deputy)) errors.push(...deputyErrors(event.deputy));
+  if (isObject(event.about)) errors.push(...aboutErrors(event.about));
   if (event.kind === 'held' && 'question' in event) errors.push(...validateQuestion(event.question, event.reason));
   return result(errors);
 }
@@ -1116,6 +1139,7 @@ module.exports = {
   MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
+  ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,

@@ -13,7 +13,7 @@ const {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
-  validateGithubTokenReport, SETTING_NAMES,
+  validateGithubTokenReport, SETTING_NAMES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 24);
+  assert.strictEqual(parsed.length, 25);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -1225,4 +1225,25 @@ test('AC18.1: validateEvent accepts the two new example lines', () => {
   // neither is a loop item's, and the pass is closed by a later decided of its item: no report guard moves for them
   for (const e of [answer, pass]) assert.ok(!EVENTS.some((p) => p.kind === 'planned' && p.item === e.item), String(e.item));
   assert.ok(EVENTS.some((d) => d.kind === 'decided' && d.item === pass.item && Date.parse(d.at) > Date.parse(pass.at)));
+});
+
+test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without about and refuses each bad about', () => {
+  const base = copy(EVENTS.find((e) => e.kind === 'held' && !('about' in e)));
+  assert.deepStrictEqual(validateEvent(base), { ok: true, errors: [] }, 'no about: an older engine\'s event');
+  const full = { title: 'T', card: { did: 'd', decided: 'x', open: 'o', status: 'gap' }, reading: 'r', reviewerNote: 'n', openNotes: 2 };
+  const accepted = { 'all keys': full, 'an unknown key': { ...full, extra: 1 }, 'card null': { ...full, card: null } };
+  for (const [name, about] of Object.entries(accepted)) assert.deepStrictEqual(validateEvent({ ...base, about }), { ok: true, errors: [] }, name);
+  const refused = [
+    ['about', 'x'], ['title', { ...full, title: 3 }], ['card', { ...full, card: 'x' }], ['card.did', { ...full, card: { did: 4 } }],
+    ['card.status', { ...full, card: { status: 'done-ish' } }], ['reading', { ...full, reading: 1 }],
+    ['reviewerNote', { ...full, reviewerNote: null }], ['openNotes', { ...full, openNotes: 0 }], ['openNotes', { ...full, openNotes: 1.5 }],
+  ];
+  for (const [field, about] of refused) {
+    const out = validateEvent({ ...base, about });
+    assert.strictEqual(out.ok, false, field + ' ' + JSON.stringify(about));
+    assert.ok(out.errors.some((e) => e.includes(field)), field + ' named in ' + JSON.stringify(out.errors));
+  }
+  assert.deepStrictEqual(ABOUT_KEYS, ['title', 'card', 'reading', 'reviewerNote', 'openNotes']);
+  assert.deepStrictEqual(ABOUT_CARD_KEYS, ['did', 'decided', 'open', 'status']);
+  assert.deepStrictEqual(aboutErrors(full), []);
 });
