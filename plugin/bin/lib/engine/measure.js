@@ -72,7 +72,7 @@ const isCountMark = (e, repo) => e.kind === 'decided' && (e.item === null || e.i
   && e.decision === 'set' && e.setting === 'count-mark';
 
 // The mark in force (#6953): the newest count-mark set event of the repository, ties by array order as switchOnOf sorts;
-// null when there is none, it is not `here`, or its time is not an ISO time.
+// null when there is none, it is not `here`, its time is not an ISO time, or it names no settings comment.
 function markOf(events, repo) {
   const sets = events.map((e, i) => ({ e, i })).filter(({ e }) => isCountMark(e, repo))
     .sort((a, b) => (ms(a.e) - ms(b.e)) || (a.i - b.i));
@@ -80,6 +80,12 @@ function markOf(events, repo) {
   if (!newest || newest.value !== 'here' || !shapes.isIsoTime(newest.markedAt)
     || !Number.isInteger(newest.settingsComment)) return null;
   return { markedAt: newest.markedAt, settingsComment: newest.settingsComment };
+}
+
+// The repositories with a count mark in force (#6953), sorted by slug.
+function markedReposOf(events) {
+  const repos = new Set(events.filter((e) => typeof e.repo === 'string' && isCountMark(e, e.repo)).map((e) => e.repo));
+  return [...repos].sort().filter((repo) => markOf(events, repo));
 }
 
 // The earliest `on rule {n}` set event of the repository, and every later change of the setting.
@@ -322,6 +328,7 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, isCall = () => 
 function countSince({ facts, repo, mark, isLand }) {
   const from = Date.parse(mark.markedAt);
   const kept = [...facts.items.values()].filter((f) => f.mode === 'loop' && f.takenAt !== null && f.repo === repo)
+    // a count reads no deputy call and no spend, so recordOf's isCall and valueOf answer nothing
     .map((f) => recordOf(f, { isLand, isCall: () => false, valueOf: () => null }))
     .filter((r) => r.land !== null && r.land >= from);
   return { merged: kept.length, questions: questionsOf(kept) };
@@ -354,5 +361,5 @@ function measuredEvent(repo, result, reading, switchOn) {
 
 module.exports = {
   READING_SIZES, KIND_OF, KIND_ORDER, KIND_LABEL, CAUSE_LABEL, CAUSES, ANSWER_BY, kindsLargestFirst, switchOnOf, readings, measuredEvent,
-  markOf, countSince, countedEvent,
+  markOf, markedReposOf, countSince, countedEvent,
 };

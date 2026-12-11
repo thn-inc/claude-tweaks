@@ -262,6 +262,19 @@ test('AC8.1/AC8.2: one counted event on the first pass, none inside ten minutes,
   assert.strictEqual(got[1].merged, got[0].merged + 1);
 });
 
+test('AC8.1: a count that changes inside ten minutes waits for the ten minutes', () => {
+  const dir = seed(markedScenario());
+  const h = rig(dir);
+  assert.strictEqual(h.pass().appended, 1);
+  addMerged(dir, 3, h.t + 5 * MIN);
+  h.t += 6 * MIN;
+  assert.strictEqual(h.pass().appended, 0);
+  assert.strictEqual(countedIn(dir).length, 1);
+  h.t += 4 * MIN;
+  assert.strictEqual(h.pass().appended, 1);
+  assert.strictEqual(countedIn(dir).length, 2);
+});
+
 test('AC8.3: a fresh state appends the unchanged count once more', () => {
   const dir = seed(markedScenario());
   rig(dir).pass();
