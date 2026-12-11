@@ -31,7 +31,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, BRANCH_STATES, BEHIND_STATES } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, BEHIND_STATES, branchFieldErrors } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -110,9 +110,11 @@ const ADDITIVE = Object.freeze({
   deputyAnswered: [orNull((v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) && (v.decision === 'run-again' || v.decision === 'change')), 'null or {ask, hold, decision} with an ask of 1 or more, a held reason as hold and a decision of run-again or change'],
   branchVisits: [(v) => isObject(v) && isCount(v.behind) && typeof v.updated === 'boolean' && (v.conflictFiles === null || (Number.isInteger(v.conflictFiles) && v.conflictFiles >= 1)), '{behind, updated, conflictFiles} with a non-negative integer behind, a boolean updated and a conflictFiles of null or an integer of 1 or more'],
   branchUpdate: [orNull((v) => isObject(v) && isStr(v.commit)), 'null or {commit} with a string commit'],
-  branchVisit: [orNull((v) => isObject(v) && isCount(v.visit) && isObject(v.fields) && BRANCH_STATES.includes(v.fields.branchState)
-    && (v.fields.conflictFiles === undefined || (Number.isInteger(v.fields.conflictFiles) && v.fields.conflictFiles >= 1)) && (v.fields.cause === undefined || isStr(v.fields.cause))),
-  'null or {visit, fields} with a non-negative integer visit and fields {branchState, conflictFiles?, cause?} with a branchState from the branch states'],
+  // fields must be ones a `started` event validates with (shapes.js branchFieldErrors), so a stored visit cannot yield a refused event.
+  branchVisit: [orNull((v) => isObject(v) && Number.isInteger(v.visit) && v.visit >= 1 && isObject(v.fields) && isStr(v.fields.branchState)
+    && (v.fields.conflictFiles === undefined || Number.isInteger(v.fields.conflictFiles)) && (v.fields.cause === undefined || isStr(v.fields.cause))
+    && branchFieldErrors(v.fields).length === 0),
+  'null or {visit, fields} with an integer visit of 1 or more and fields {branchState, conflictFiles?, cause?} that follow the event rule for the branch fields'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
@@ -127,7 +129,7 @@ function foldBranchVisit(prev, fields, { remembered = false } = {}) {
   return {
     behind: behind + (BEHIND_STATES.includes(state) ? 1 : 0),
     updated: updated || state === 'brought-up-to-date' || remembered,
-    conflictFiles: state === 'conflict' ? fields.conflictFiles : null,
+    conflictFiles: state === 'conflict' ? (fields.conflictFiles ?? null) : null,
   };
 }
 

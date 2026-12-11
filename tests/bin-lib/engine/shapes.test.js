@@ -136,7 +136,7 @@ const setLine = () => ({
 });
 
 test('AC15.1: validateEvent accepts the set decided event', () => {
-  assert.deepStrictEqual(SETTING_NAMES.slice(0, 5), ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
+  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'branches-up-to-date']);
   for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on']]) {
     assert.deepStrictEqual(validateEvent({ ...setLine(), setting, value }), { ok: true, errors: [] }, setting);
   }
@@ -144,7 +144,7 @@ test('AC15.1: validateEvent accepts the set decided event', () => {
   assert.strictEqual(validateEvent(EVENTS.find((e) => e.decision === 'set')).ok, true, 'the example set event');
 });
 
-test('AC15.2: refuses a setting outside the five names', () => {
+test('AC15.2: refuses a setting outside SETTING_NAMES', () => {
   assert.deepStrictEqual(validateEvent({ ...setLine(), setting: 'sleep' }).errors, [notOneOf('setting', 'sleep', SETTING_NAMES)]);
 });
 
@@ -1272,7 +1272,7 @@ test('AC12.3: cause on an event without branchState keeps the existing rules', (
 
 test('SETTING_NAMES ends with branches-up-to-date and a decided set event naming it validates', () => {
   assert.strictEqual(SETTING_NAMES[SETTING_NAMES.length - 1], 'branches-up-to-date');
-  const base = EVENTS.find((e) => e.kind === 'decided' && e.setting) || { ...copy(STARTED), kind: 'decided', decision: 'set', by: 'maintainer', repo: 'thn-inc/claude-tweaks', item: null };
+  const base = EVENTS.find((e) => e.decision === 'set');
   const e = { ...copy(base), setting: 'branches-up-to-date', value: 'on rule 1', item: null };
   const r = validateEvent(e);
   assert.strictEqual(r.ok, true, r.errors && r.errors.join('; '));
@@ -1298,6 +1298,7 @@ test('foldBranchVisit counts behind visits, remembers an update and keeps the ne
   v = foldBranchVisit(v, { branchState: 'unread', cause: 'error' });
   assert.deepStrictEqual(v, { behind: 3, updated: true, conflictFiles: null });
   assert.deepStrictEqual(foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'behind' }, { remembered: true }), { behind: 1, updated: true, conflictFiles: null });
+  assert.deepStrictEqual(foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'conflict' }), { behind: 1, updated: false, conflictFiles: null }, 'a conflict without a size folds to null');
   assert.deepStrictEqual(BRANCH_VISITS_ZERO, { behind: 0, updated: false, conflictFiles: null }, 'the zero value is not mutated');
 });
 
@@ -1310,4 +1311,7 @@ test('checkpointErrors refuses malformed branchVisits, branchUpdate and branchVi
   assert.ok(errs({ branchVisits: { behind: 0, updated: false, conflictFiles: 0 } }).some((m) => m.startsWith('branchVisits')));
   assert.ok(errs({ branchUpdate: { commit: 3 } }).some((m) => m.startsWith('branchUpdate')));
   assert.ok(errs({ branchVisit: { visit: 1, fields: {} } }).some((m) => m.startsWith('branchVisit')));
+  assert.ok(errs({ branchVisit: { visit: 1, fields: { branchState: 'behind', cause: 'moved' } } }).some((m) => m.startsWith('branchVisit')), 'a cause no state takes');
+  assert.ok(errs({ branchVisit: { visit: 0, fields: { branchState: 'behind' } } }).some((m) => m.startsWith('branchVisit')), 'visit 0');
+  assert.ok(errs({ branchVisit: { visit: 1, fields: { branchState: 'conflict' } } }).some((m) => m.startsWith('branchVisit')), 'conflict without conflictFiles');
 });
