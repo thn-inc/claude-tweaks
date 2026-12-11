@@ -22,18 +22,28 @@ function writeClaudeTweaksFile(repo, name, contents) {
   fs.writeFileSync(path.join(repo, '.claude-tweaks', name), contents);
 }
 
-// A slot dir, a lane in `mode` whose entry holds this test process's call, and the child env for both.
+// A slot dir, a lane in `mode`, and the child env for both. Its `run` spawns the gate and holds the lane under the
+// child's own pid (runHeld) — no `ps` needed to find the call, which the engine sandbox refuses.
 function laneHeld(mode = 'holding') {
   const dir = tmpDir();
   const lane = laneFixture({ mode });
-  lane.holdCall({ shellPid: process.pid });
-  return { dir, lane, env: laneChildEnv(slotEnv(dir, lane.env)) };
+  const env = laneChildEnv(slotEnv(dir, lane.env));
+  const run = (args, cwd) => lane.runHeld(process.execPath, [CLI, ...args], { cwd, env, timeout: 60000 });
+  return { dir, lane, env, run };
+}
+
+// The same lane with this test process's call held, for the tests that run the gate through runCli.
+function laneHeldOwn(mode = 'holding') {
+  // In every caller the gate runs with a set limit or inherited HELD=1, so laneHoldsCall returns before it looks and the process.pid hold is never looked up (it only seeds the live ['call'] entry those tests assert).
+  const held = laneHeld(mode);
+  held.lane.holdCall({ shellPid: process.pid });
+  return held;
 }
 
 test('AC9.1: no limit, holding, lane-held: the checks take no slot — report.json has no slot and waits/ gains no line', POSIX, async () => {
   const r = tmpGitRepo();
-  const { dir, env } = laneHeld();
-  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
+  const { dir, run: runGate } = laneHeld();
+  const run = await runGate(['--cmd', `tests=${nodeCmd('0')}`], r.repo);
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.ok(!('slot' in reportAt(r)), JSON.stringify(reportAt(r).slot));
   assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false);
@@ -41,8 +51,8 @@ test('AC9.1: no limit, holding, lane-held: the checks take no slot — report.js
 
 test('AC9.3: verify-suite-slots unset and --default-suite-slots 1 count as no limit: no slot under a lane-held call', POSIX, async () => {
   const r = tmpGitRepo();
-  const { dir, env } = laneHeld();
-  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`, '--default-suite-slots', '1'], { cwd: r.repo, env, ...BOUND });
+  const { dir, run: runGate } = laneHeld();
+  const run = await runGate(['--cmd', `tests=${nodeCmd('0')}`, '--default-suite-slots', '1'], r.repo);
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.ok(!('slot' in reportAt(r)), JSON.stringify(reportAt(r).slot));
   assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false);
@@ -51,8 +61,8 @@ test('AC9.3: verify-suite-slots unset and --default-suite-slots 1 count as no li
 test('AC9.3: verify-suite-slots: 1 in policy.yml with --default-suite-slots 1 takes the slot as today', POSIX, async () => {
   const r = tmpGitRepo();
   writeClaudeTweaksFile(r.repo, 'policy.yml', 'verify-suite-slots: 1\n');
-  const { env } = laneHeld();
-  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`, '--default-suite-slots', '1'], { cwd: r.repo, env, ...BOUND });
+  const { run: runGate } = laneHeld();
+  const run = await runGate(['--cmd', `tests=${nodeCmd('0')}`, '--default-suite-slots', '1'], r.repo);
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.deepStrictEqual(withoutWait(reportAt(r).slot), { lane: 'full', index: 0, slots: 1, source: 'flag' });
 });
@@ -60,8 +70,8 @@ test('AC9.3: verify-suite-slots: 1 in policy.yml with --default-suite-slots 1 ta
 test('AC9.3: concurrency.suiteSlots: 1 in verify-scope.json takes the slot under a lane-held call', POSIX, async () => {
   const r = tmpGitRepo();
   writeClaudeTweaksFile(r.repo, 'verify-scope.json', JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
-  const { env } = laneHeld();
-  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
+  const { run: runGate } = laneHeld();
+  const run = await runGate(['--cmd', `tests=${nodeCmd('0')}`], r.repo);
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.doesNotMatch(run.stderr, /concurrency ignored/);
   const { slot } = reportAt(r);
@@ -74,8 +84,8 @@ test('AC9.3: concurrency.suiteSlots: 1 in verify-scope.json takes the slot under
 test('AC9.3: a verify-scope.json that does not parse counts as a set limit: the slot is taken under a lane-held call', POSIX, async () => {
   const r = tmpGitRepo();
   writeClaudeTweaksFile(r.repo, 'verify-scope.json', '{ "checks": { "tests": { "unit": "placeholder" } }, "rules": [], "concurrency": { "suiteSlots": 1');
-  const { env } = laneHeld();
-  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
+  const { run: runGate } = laneHeld();
+  const run = await runGate(['--cmd', `tests=${nodeCmd('0')}`], r.repo);
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.match(run.stderr, /concurrency ignored/);
   const { slot } = reportAt(r);
@@ -85,8 +95,8 @@ test('AC9.3: a verify-scope.json that does not parse counts as a set limit: the 
 
 test('AC9.1: mode off takes the slot as today', POSIX, async () => {
   const r = tmpGitRepo();
-  const { env } = laneHeld('off');
-  const run = await runCli(['--cmd', `tests=${nodeCmd('0')}`], { cwd: r.repo, env, ...BOUND });
+  const { run: runGate } = laneHeld('off');
+  const run = await runGate(['--cmd', `tests=${nodeCmd('0')}`], r.repo);
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.deepStrictEqual(withoutWait(reportAt(r).slot), { lane: 'full', index: 0, slots: 1, source: 'default' });
 });
@@ -95,10 +105,11 @@ test('AC9.1: mode off takes the slot as today', POSIX, async () => {
 // cleanup itself: the checks stay tracked and a signal stops their trees before verify.js exits with 128 + n.
 test('AC9.1: a SIGTERM mid-check under a lane-held call still kills the check\'s process tree and exits 143', POSIX, async () => {
   const r = tmpGitRepo();
-  const { dir, env } = laneHeld();
+  const { dir, lane, env } = laneHeld();
   const out = path.join(tmpDir(), 'pid.txt');
   const cmd = nodeCmd("require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000)", out);
   const child = spawn(process.execPath, [CLI, '--cmd', `tests=${cmd}`], { cwd: r.repo, env, stdio: 'ignore', ...BOUND });
+  lane.holdCall({ shellPid: child.pid });
   const exited = new Promise((resolve) => { child.on('exit', (c, s) => resolve([c, s])); });
   const fixturePid = Number(await waitForText(out, /^\d+$/));
   child.kill('SIGTERM');
@@ -206,18 +217,18 @@ async function assertOneSelfRunLine({ r, args, dir, lane, env }) {
 test('AC9.2 AC9.4: with concurrency.suiteSlots: 1 the slot is in report.json and a kind self lane run line follows it', POSIX, async () => {
   const r = tmpGitRepo();
   writeClaudeTweaksFile(r.repo, 'verify-scope.json', JSON.stringify({ checks: { tests: { unit: 'placeholder' } }, rules: [], concurrency: { suiteSlots: 1 } }));
-  const held = laneHeld();
+  const held = laneHeldOwn();
   await assertOneSelfRunLine({ r, args: ['--cmd', 'types=' + BUSY, '--cmd', 'tests=' + nodeCmd('0')], ...held });
 
   const p = tmpGitRepo();
   policyLimit(p.repo);
-  await assertOneSelfRunLine({ r: p, args: ['--cmd', 'tests=' + nodeCmd('0'), '--default-suite-slots', '1'], ...laneHeld() });
+  await assertOneSelfRunLine({ r: p, args: ['--cmd', 'tests=' + nodeCmd('0'), '--default-suite-slots', '1'], ...laneHeldOwn() });
 });
 
 test('AC9.2: in a limit repository the lane run line carries the weight of the gate\'s existing row, not the worker cap', POSIX, async () => {
   const r = tmpGitRepo();
   policyLimit(r.repo);
-  const held = laneHeld();
+  const held = laneHeldOwn();
   const args = ['--cmd', 'tests=' + nodeCmd('0'), '--default-suite-slots', '1'];
   const key = repositoryOf(r.repo).key;
   const name = gateNameOf(r.repo, args);
@@ -234,7 +245,7 @@ test('AC9.2: in a limit repository the lane run line carries the weight of the g
 
 test('AC9.4: a failing local retry or a --baseline run in a limit repository adds no second lane run line', POSIX, async () => {
   const f = flakyRepo({ extraDecl: { concurrency: { suiteSlots: 1 } } });
-  const fh = laneHeld();
+  const fh = laneHeldOwn();
   const report = await assertOneSelfRunLine({ r: f, args: f.args, ...fh });
   assert.ok(fs.existsSync(f.marker), 'the retry ran');
   assert.ok(report.checks.tests.retryDecision.retry);
@@ -242,7 +253,7 @@ test('AC9.4: a failing local retry or a --baseline run in a limit repository add
   const b = baselineRepo();
   headCommit(b);
   policyLimit(b.repo);
-  const bh = laneHeld();
+  const bh = laneHeldOwn();
   const t = tmpDir();
   const env = { ...bh.env, TMPDIR: t, TMP: t, TEMP: t };
   const args = ['--cmd', SUITE, '--baseline', b.baseSha, '--baseline-cmd', PER_FILE];
@@ -383,7 +394,7 @@ test('AC13.1: a failing gate check leaves its non-zero exitCode on its cost line
 test('AC16.1: a nested gate (HELD=1) in a limit repository on a holding machine takes no slot, writes no waits line, no lane entry, no run line and no row', POSIX, async () => {
   const r = tmpGitRepo();
   policyLimit(r.repo);
-  const { dir, lane, env } = laneHeld();
+  const { dir, lane, env } = laneHeldOwn();
   const run = await runCli(['--cmd', 'tests=' + nodeCmd('process.exit(1)')], { cwd: r.repo, env: { ...env, CT_TEST_SUITE_SLOT_HELD: '1' }, ...BOUND });
   assert.strictEqual(run.code, 1, run.stdout + run.stderr);
   assert.ok(!('slot' in reportAt(r)));

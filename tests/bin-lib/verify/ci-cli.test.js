@@ -335,8 +335,7 @@ test('AC9.1: under a lane-held call a CI-answered suite\'s retry takes no slot â
   const { env } = fakeGhEnv('red', ciLogOf(r, ['tests/env.test.js', 'tests/ok.test.js']));
   const dir = path.join(tmpDir(), 'slots');
   const lane = laneFixture();
-  lane.holdCall({ shellPid: process.pid });
-  const res = await runCli(['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], {
+  const res = await lane.runHeld(process.execPath, [CLI, '--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], {
     cwd: r.repo, env: laneChildEnv(slotEnv(dir, lane.env, env)), timeout: 60000, killSignal: 'SIGKILL',
   });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
