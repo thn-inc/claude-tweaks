@@ -374,8 +374,9 @@ async function implementPhase(s, cp) {
   if (!limits.ok) return waitSetup(s, `${limits.over.map((o) => `${o.kind} is ${o.size} characters; the limit is ${o.limit}`).join('; ')}`, IMPLEMENT, pick ? { account: pick.account } : {});
   const held = await accountFor(s, cp, IMPLEMENT);
   if (held) return held;
-  // an item that has a branch (#6957): the visit's first started event reads it against main, and the later ones of the visit
-  // (a second try, a launch repeated after a restart) carry what that read found, with no read and no count (D2)
+  // an item that has a branch (#6957): every started event of a visit carries branchState. The visit's first reads it against
+  // main, and the later ones of the visit (a second try, a launch repeated after a restart) repeat what that read found, with no
+  // read and no count
   // a stop asked at the visit's start: no fetch, merge or push
   if (await stopped(s.signal)) return interruptedEnd(s);
   let fields = {};
@@ -665,8 +666,8 @@ async function testPhase(s, cp) {
     fetched = up.fetched;
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
-  // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (D1); a stop asked
-  // before it fetches, merges and pushes nothing
+  // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (a failed run is no
+  // visit: an update it pushed rides the item's next visit event); a stop asked before it fetches, merges and pushes nothing
   if (await stopped(s.signal)) return interruptedEnd(s);
   const fields = branchBeforeVisit(s, cp, { on: () => settings.branchesSetting(s).on, where: AFFECTED, fetched });
   cp = checkpoint.readCheckpoint(s.itemDir);

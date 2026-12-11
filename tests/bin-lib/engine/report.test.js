@@ -1328,7 +1328,7 @@ test('AC16.2: the act line says 1 visit and 2 visits', () => {
   assert.match(two, /^ {2}brought up to date before 2 visits · left as it was, a conflict: 0 · not updated: 0$/m);
 });
 
-test('D1: no Test failed right after an update line', () => {
+test('no Test failed right after an update line: only a passing Test run carries branchState', () => {
   const { out } = branchLines([branchOf('finished', 'brought-up-to-date', 1)]);
   assert.doesNotMatch(out, /Test failed right after an update/);
 });
