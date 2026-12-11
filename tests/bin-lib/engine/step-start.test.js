@@ -752,3 +752,217 @@ test('a long title is cut in the commit\'s subject, never the issue number', asy
   assert.ok(subject.endsWith(' (#7)'), subject);
   assert.ok(subject.length <= 120 && subject.length > 110, String(subject.length));
 });
+
+// ---- the read and the act before a visit (#6957) ----
+
+const stepStart = require(path.join(LIB, 'engine', 'step-start'));
+const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+const events = require(path.join(LIB, 'engine', 'events'));
+const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+
+// An item whose branch is pushed (Build, the checks and Review passed). 'files' are the files its worker changes.
+async function pushedItem(t, files = ['src/a.js']) {
+  const w = world(t);
+  w.queue.push({ act: ({ workDir }) => { for (const f of files) fs.appendFileSync(path.join(workDir, f), '// the item\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  return w;
+}
+// A commit on main (trunk) on GitHub, writing 'files' when given; -> its sha.
+function onMain(w, files = {}) {
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(w.seed, f), text);
+  w.sh(w.seed, 'add', '-A');
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  return w.sh(w.seed, 'rev-parse', 'HEAD');
+}
+const stateOf = (w, { ctx, deps } = {}) => makeState({ ctx: w.ctx(ctx), deps: w.deps(deps) });
+const visit = (w, on, extra) => stepStart.branchBeforeVisit(stateOf(w, extra), w.cp(), { on });
+// What a visit leaves as it was when it does not act: the branch on GitHub, the working copy and the checkpoint.
+const snapshot = (w) => ({
+  remote: w.remoteBranch(w.cp().branch), head: w.sh(w.workDir, 'rev-parse', 'HEAD'), status: w.sh(w.workDir, 'status', '--porcelain'),
+  cp: readText(path.join(w.itemDir, 'checkpoint.json')),
+});
+const waits = (w) => ({ events: w.events().filter((e) => e.kind === 'waiting').length, open: events.readWaiting(w.dir) });
+const fetches = (w) => w.calls.filter((c) => c.file === 'git' && c.args.includes('fetch')).length;
+const writesOfPulls = (w) => w.writes.filter((x) => /\/pulls(\/\d+)?$/.test(x.path));
+// a printed line's spacing is collapsed to one space (item-state's say)
+const column = (cp) => cp.last.station + ' · ' + cp.last.step + ' ';
+
+test('AC4.2: off and behind -> behind, nothing merged, pushed or changed', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  const before = snapshot(w);
+  const pushes = w.pushes.length;
+  assert.deepStrictEqual(visit(w, false), { branchState: 'behind' });
+  assert.deepStrictEqual(snapshot(w), before);
+  assert.strictEqual(w.pushes.length, pushes);
+});
+
+test('AC4.4: holding main -> current', async (t) => {
+  const w = await pushedItem(t);
+  const before = snapshot(w);
+  for (const on of [false, true]) assert.deepStrictEqual(visit(w, on), { branchState: 'current' });
+  assert.deepStrictEqual(snapshot(w), before);
+});
+
+test('AC5.2: on and behind without conflict -> brought-up-to-date, pushed, start taken from the merge', async (t) => {
+  const w = await pushedItem(t);
+  const main = onMain(w, { 'b.txt': 'b\n' });
+  const { roundTrips, visit: visits, branch } = w.cp();
+  const waitsBefore = waits(w);
+  assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
+  const head = w.remoteBranch(branch);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', head + '^2'), main, "the merge's second parent is main's tip");
+  const cp = w.cp();
+  assert.deepStrictEqual(
+    [cp.commit, cp.base, cp.startTree, cp.branchUpdate, cp.updating, cp.pushed, cp.roundTrips, cp.visit],
+    [head, main, w.sh(w.bare, 'rev-parse', head + '^{tree}'), { commit: head }, null, true, roundTrips, visits],
+  );
+  assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'HEAD'), head);
+  assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'refs/engine/base'), main);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('brought up to date')), [
+    '#7 ' + column(cp) + branch + ' brought up to date with main at ' + main.slice(0, 7) + '; no visit added',
+  ]);
+  assert.deepStrictEqual(waits(w), waitsBefore);
+});
+
+test('AC6.1: on and a conflict -> conflict with conflictFiles, branch and working copy as before', async (t) => {
+  const w = await pushedItem(t, ['src/a.js', 'a.txt']);
+  onMain(w, { 'src/a.js': 'module.exports = 2;\n', 'a.txt': 'b\n' });
+  const before = snapshot(w);
+  const pushes = w.pushes.length;
+  assert.deepStrictEqual(visit(w, true), { branchState: 'conflict', conflictFiles: 2 });
+  assert.deepStrictEqual(snapshot(w), before);
+  assert.strictEqual(w.pushes.length, pushes);
+  assert.deepStrictEqual(w.lines.filter((l) => l.includes('conflicts with main')), [
+    '#7 ' + column(w.cp()) + w.cp().branch + ' conflicts with main in 2 file(s); left as it was',
+  ]);
+});
+
+test('AC7.1/AC7.4: moved -> update-failed moved, the branch left as it was, no wait started', async (t) => {
+  const w = await pushedItem(t);
+  const main = onMain(w);
+  w.sh(w.bare, 'update-ref', 'refs/heads/' + w.cp().branch, main); // another hand moved the branch
+  const before = snapshot(w);
+  const waitsBefore = waits(w);
+  assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'moved' });
+  assert.deepStrictEqual(snapshot(w), before);
+  assert.deepStrictEqual(waits(w), waitsBefore);
+});
+
+test('AC7.2/AC7.4: push refused -> update-failed push-refused, no wait started', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w, { 'b.txt': 'b\n' });
+  const hooks = path.join(w.bare, 'hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const remote = w.remoteBranch(w.cp().branch);
+  const waitsBefore = waits(w);
+  assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'push-refused' });
+  assert.strictEqual(w.remoteBranch(w.cp().branch), remote);
+  assert.deepStrictEqual(waits(w), waitsBefore);
+  assert.strictEqual(w.cp().branchUpdate == null, true, 'no update is remembered');
+});
+
+test('AC7.3/AC7.4: an unknown result -> update-failed error (the branch head cannot be read), no wait started', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  w.sh(w.bare, 'update-ref', '-d', 'refs/heads/' + w.cp().branch); // the head read fails with a GithubError
+  const waitsBefore = waits(w);
+  const pushes = w.pushes.length;
+  assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'error' });
+  assert.strictEqual(w.pushes.length, pushes);
+  assert.deepStrictEqual(waits(w), waitsBefore);
+});
+
+test('AC8.2: the fetch fails -> unread fetch-failed, on or off', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  const exec = (file, args, o) => (file === 'git' && args.includes('fetch') ? { code: 1, signal: null, stdout: '', stderr: 'fatal: unable to access', error: 'exited with 1' } : w.exec(file, args, o));
+  const before = snapshot(w);
+  for (const on of [false, true]) assert.deepStrictEqual(visit(w, on, { deps: { exec } }), { branchState: 'unread', cause: 'fetch-failed' });
+  assert.deepStrictEqual(snapshot(w), before);
+});
+
+test('AC8.3: another read failure -> unread error (holdsBase on a commit the copy lacks; a missing credential)', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  // git merge-base answers as it does for a commit the copy lacks
+  const exec = (file, args, o) => (file === 'git' && args.includes('merge-base') ? { code: 128, signal: null, stdout: '', stderr: 'fatal: Not a valid commit name', error: 'exited with 128' } : w.exec(file, args, o));
+  for (const on of [false, true]) assert.deepStrictEqual(visit(w, on, { deps: { exec } }), { branchState: 'unread', cause: 'error' });
+  // a credential gone for the fetch: only the remote call asks for it
+  const real = w.github.gitEnv.bind(w.github);
+  const github = { ...w.github, gitEnv: (o = {}) => { if (o.remote) throw new NoCredentialError('none in the keychain'); return real(o); } };
+  for (const on of [false, true]) assert.deepStrictEqual(visit(w, on, { ctx: { github } }), { branchState: 'unread', cause: 'error' });
+});
+
+test('AC17.1: a recorded update reads as brought-up-to-date once the branch is current, nothing pushed', async (t) => {
+  const w = await pushedItem(t);
+  setCp(w, (cp) => { cp.branchUpdate = { commit: cp.commit }; });
+  const before = snapshot(w);
+  const pushes = w.pushes.length;
+  for (const on of [false, true]) assert.deepStrictEqual(visit(w, on), { branchState: 'brought-up-to-date' });
+  assert.deepStrictEqual(snapshot(w), before);
+  assert.strictEqual(w.pushes.length, pushes);
+});
+
+test('AC19.1: an open pull request -> update-failed pull-request-open, nothing pushed, the pull request neither closed nor opened', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w, { 'b.txt': 'b\n' });
+  w.pulls.set(60, { number: 60, state: 'open', head: w.cp().branch });
+  setCp(w, (cp) => { cp.pr = 60; });
+  const before = snapshot(w);
+  const pushes = w.pushes.length;
+  const pullWrites = writesOfPulls(w).length;
+  assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'pull-request-open' });
+  assert.deepStrictEqual(snapshot(w), before);
+  assert.strictEqual(w.pushes.length, pushes);
+  assert.strictEqual(writesOfPulls(w).length, pullWrites);
+  assert.strictEqual(w.pulls.get(60).state, 'open');
+  // a failed read of the pull request is update-failed error, nothing pushed
+  setCp(w, (cp) => { cp.pr = 99; });
+  assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'error' });
+  assert.strictEqual(w.pushes.length, pushes);
+  // a closed one is no bar
+  w.pulls.get(60).state = 'closed';
+  setCp(w, (cp) => { cp.pr = 60; });
+  assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
+});
+
+test('Review Focus 2 (A3): an uncommitted start tree -> update-failed error, nothing merged', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  setCp(w, (cp) => { cp.startTree = w.sh(w.workDir, 'rev-parse', cp.base + '^{tree}'); });
+  const before = snapshot(w);
+  const pushes = w.pushes.length;
+  assert.deepStrictEqual(visit(w, false), { branchState: 'behind' }, 'the read still runs');
+  assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'error' });
+  assert.deepStrictEqual(snapshot(w), before);
+  assert.strictEqual(w.pushes.length, pushes);
+});
+
+test("A5: a remembered update and a branch behind again -> this visit's own state", async (t) => {
+  const w = await pushedItem(t);
+  onMain(w, { 'b.txt': 'b\n' });
+  assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
+  const first = w.cp().branchUpdate.commit;
+  onMain(w, { 'c.txt': 'c\n' });
+  assert.deepStrictEqual(visit(w, false), { branchState: 'behind' });
+  assert.deepStrictEqual(w.cp().branchUpdate, { commit: first }, 'the read alone keeps the remembered update');
+  assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
+  const second = w.remoteBranch(w.cp().branch);
+  assert.notStrictEqual(second, first);
+  assert.deepStrictEqual(w.cp().branchUpdate, { commit: second });
+});
+
+test("the three callers' bringUpToDate without fetched fetch as before; the visit's read and act share one fetch", async (t) => {
+  const w = await pushedItem(t);
+  onMain(w, { 'b.txt': 'b\n' });
+  let n = fetches(w);
+  assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
+  assert.strictEqual(fetches(w) - n, 1, 'one fetch for the read and the act');
+  onMain(w, { 'c.txt': 'c\n' });
+  n = fetches(w);
+  assert.strictEqual(stepStart.bringUpToDate(stateOf(w), w.cp()).state, 'merged');
+  assert.strictEqual(fetches(w) - n, 1, 'bringUpToDate with no fetched option fetches once');
+});
