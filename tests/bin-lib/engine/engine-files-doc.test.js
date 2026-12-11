@@ -317,4 +317,6 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
   for (const state of S.BRANCH_STATES) assert.ok(doc.includes('`' + state + '`'), 'state ' + state);
   const causes = new Set(Object.values(S.BRANCH_CAUSES).flat());
   for (const cause of causes) assert.ok(doc.includes('`' + cause + '`'), 'cause ' + cause);
+  assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
+  assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });
