@@ -494,6 +494,30 @@ function standsFigures({ facts, weighed, now, repos }) {
 // and stays so, since its tests pin real dates against an absent `now`. One limit row per repository the 7 days name, or that has a `deputy-points` setting: the newest of its events.
 const DEPUTY_DAYS = 7;
 const dateOf = (t) => new Date(t).toISOString().slice(0, 10);
+// -> [{ repo, drafts, asWritten, edited, notUsed, waiting, merged, heldAgain, stopped, open }] sorted by repo, only the
+// repositories with a draft (#6956). Counts every event of the file, not the report's period; the facts are read from the
+// events (the land event and a hand-merge decided event both carry `draftOutcome`), never only from isLand.
+function draftTally(events) {
+  const by = new Map();
+  for (const e of events) {
+    if (typeof e.repo !== 'string') continue;
+    const t = by.get(e.repo) || { repo: e.repo, drafts: 0, asWritten: 0, edited: 0, notUsed: 0, merged: 0, heldAgain: 0, stopped: 0 };
+    by.set(e.repo, t);
+    if (e.kind === 'held' && e.deputy && e.deputy.outcome === 'drafted') t.drafts += 1;
+    if (e.draftUse === 'as-written') t.asWritten += 1;
+    else if (e.draftUse === 'edited') t.edited += 1;
+    else if (e.draftUse === 'not-used') t.notUsed += 1;
+    if (e.draftOutcome === 'merged') t.merged += 1;
+    else if (e.draftOutcome === 'held-again') t.heldAgain += 1;
+    else if (e.draftOutcome === 'stopped') t.stopped += 1;
+  }
+  return [...by.values()].filter((t) => t.drafts > 0).sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0)).map((t) => ({
+    ...t,
+    waiting: Math.max(0, t.drafts - (t.asWritten + t.edited + t.notUsed)),
+    open: Math.max(0, (t.asWritten + t.edited) - (t.merged + t.heldAgain + t.stopped)),
+  }));
+}
+
 function deputyFigures({ facts, w, now }) {
   const nowMs = files.msOf(now);
   const today = dateOf(nowMs);
@@ -508,7 +532,7 @@ function deputyFigures({ facts, w, now }) {
     const sets = facts.events.filter((e) => isLimit(e) && e.repo === repo);
     return { repo, limit: sets.length ? sets[sets.length - 1].value : null };
   });
-  return { byKind, passedByKind, byFailing, warnings, day, limits };
+  return { byKind, passedByKind, byFailing, warnings, day, limits, drafts: draftTally(facts.events) };
 }
 
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
@@ -738,6 +762,12 @@ function deputyLines({ deputy, out, value, safe, tokens }) {
     const full = deputy.limits.some((o) => o !== l && short(o) === short(l));
     out.push(row(`    limit in ${safe(full ? String(l.repo) : short(l), 60)}`, l.limit === null ? `${require('./settings').defaultWords('deputy-points')} (default)` : safe(l.limit, 20)));
   }
+  for (const t of deputy.drafts || []) {
+    const full = deputy.drafts.some((o) => o !== t && short(o) === short(t));
+    out.push(`  drafts in ${safe(full ? String(t.repo) : short(t), 60)}`);
+    out.push(`    drafts: ${t.drafts} · sent as written ${t.asWritten} · edited ${t.edited} · not used ${t.notUsed} · waiting ${t.waiting}`);
+    out.push(`    of the ${t.asWritten + t.edited} sent: ${t.merged} merged · ${t.heldAgain} held again · ${t.stopped} stopped · ${t.open} open`);
+  }
   if (tokens) out.push('  tokens only: no weights file');
   for (const warning of deputy.warnings) out.push(`  ${warning}`);
   out.push('');
@@ -914,4 +944,4 @@ function measuredEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
