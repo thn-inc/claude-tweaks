@@ -2,7 +2,7 @@
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
-| 1 | build | SDD ruling — an empty card object prints a fixed line under the passage heading: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
+| 1 | build | SDD ruling — an empty card object prints a fixed line under the passage heading: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | deferred | staged/sdd-ruling-1.md — the ruling (an empty card object prints a fixed line under the passage heading) is ratified or reversed at the Review Console |
 | 2 | build/skill | engine-output-path-scrubbing: extends — an event field built from a worker's or an issue's words (about.title included) takes scrub then redactOrWithhold then a surrogate-safe cut, and modelText escapes the scrub label's < so a posted path reads &lt;engine folder> | observation | skill enrichment candidate for /wrap-up |
 | 3 | build/skill | versioned-contract-release-fixture: extends — a new object's keys in docs/engine-files.md's Event kinds go in a bullet list, since engine-files-doc.test.js reads every table row there as an event kind | observation | skill enrichment candidate for /wrap-up |
 | 4 | review | Test Quality plugin/bin/lib/engine/about.js:36 — ENVELOPE_ROOM was checked against a hand-built envelope, not completeEvent's real fields | fixed | fixed in 0fdbead91b (auto-applied, review-auto-apply-ceiling=medium) |
@@ -19,3 +19,6 @@
 | 15 | review | Test Quality tests/bin-lib/engine/run-item.test.js:2242 — low: the AC1.1 check pins about's key position after question | accepted | accepted, no change: withAbout sets that order deterministically and removing the assertion would be a test removal (tiebreak: drop) |
 | 16 | review | Gap-sweep plugin/bin/lib/engine/item-state.js:315 (ceiling sub-case) — a Build ceiling hold whose last try saved no card can still post an earlier card; needs a checkpoint field for the card each visit began with | accepted | Defer-reason: genuinely-larger — digested (rule no-evidence) at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7619935257 |
 | 17 | review/hindsight | [skill: engine-output-path-scrubbing] extends — an extracting helper returns event text uncut; the caller scrubs, redacts, then cuts (about.cardReading, #6954) | deferred | staged/reflect-1.md (Review Console, Skill updates) |
+| 18 | wrap-up | reflect (Approach): lens agents reported bundle-relative Path:Line on 2 of 14 replies; categorise-reproduction does not range-check lines | accepted | Defer-reason: tangential — digested (rule policy-reason) at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7620023194 |
+| 19 | wrap-up | pr — PR #6960 — this run's own pr-first PR; disposition is Phase 4's merge decision | observation | Phase 4 merge decision |
+| 20 | wrap-up | suite — unknown: residue probe skipped via --no-suite (fact pack never re-runs the suite) | observation | suite state comes from the verify pass stamp and PR CI (whole suite green at 3de2be38; fix-wave head re-checked by PR CI before merge) |
