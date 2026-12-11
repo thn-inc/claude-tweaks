@@ -388,6 +388,72 @@ test('AC3: Bash `git worktree remove --force <abs-path>` on an active run\'s wor
   assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'deny');
 });
 
+// --- #4451: git's bare-name worktree lookup ---------------------------------
+
+function addNamedWorktree(root, name) {
+  const wt = path.join(scratchDir('ct-tdg-wt-'), name);
+  sh(root, 'worktree', 'add', '-q', wt, '-b', `wt-branch-${wtSeq++}`);
+  return fs.realpathSync(wt);
+}
+
+async function decide(cwd, command) {
+  const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd, session_id: 's1' });
+  const r = await runHook(['pre-tool-use'], { input: payload, cwd });
+  return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+}
+
+function namedFixture() {
+  const root = fixtureRoot();
+  const own = addNamedWorktree(root, 'own-wt');
+  const other = addNamedWorktree(root, 'other-wt');
+  makeRun(root, JSON.stringify({ status: 'active', worktree: own, sessionId: 's1' }));
+  return { root, own, other };
+}
+
+test('#4451: `git worktree remove|move|lock <own-basename>` from the main checkout is denied', async () => {
+  const { root, own } = namedFixture();
+  for (const command of [
+    'git worktree remove own-wt',
+    'git worktree remove --force own-wt',
+    'git worktree move own-wt elsewhere',
+    'git worktree lock own-wt',
+    'git worktree lock --reason busy own-wt',
+  ]) {
+    const out = await decide(root, command);
+    assert.strictEqual(out && out.permissionDecision, 'deny', command);
+    assert.ok(out.permissionDecisionReason.includes(own), command);
+  }
+});
+
+test('#4451: the same commands naming a different worktree are allowed', async () => {
+  const { root } = namedFixture();
+  for (const command of ['git worktree remove other-wt', 'git worktree move other-wt elsewhere', 'git worktree lock other-wt']) {
+    assert.strictEqual(await decide(root, command), null, command);
+  }
+});
+
+test('#4451: a bare name for the worktree containing the cwd is denied by the own-cwd guard', async () => {
+  const root = fixtureRoot();
+  const own = addNamedWorktree(root, 'own-wt');
+  const out = await decide(own, 'git worktree remove own-wt');
+  assert.strictEqual(out && out.permissionDecision, 'deny');
+  assert.match(out.permissionDecisionReason, /own working directory/);
+});
+
+test('#4451: a name two worktrees share is allowed (git refuses it)', async () => {
+  const { root } = namedFixture();
+  addNamedWorktree(root, 'own-wt');
+  assert.strictEqual(await decide(root, 'git worktree remove own-wt'), null);
+});
+
+test('#4451: real git removes a worktree by its bare name from the main checkout', () => {
+  const root = fixtureRoot();
+  const wt = addNamedWorktree(root, 'own-wt');
+  assert.strictEqual(fs.existsSync(path.join(root, 'own-wt')), false);
+  sh(root, 'worktree', 'remove', 'own-wt');
+  assert.strictEqual(fs.existsSync(wt), false);
+});
+
 test('AC3: `git worktree list` is allowed', async () => {
   const root = fixtureRoot();
   const wt = addWorktree(root);
