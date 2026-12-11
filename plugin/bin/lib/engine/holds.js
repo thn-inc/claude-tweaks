@@ -88,6 +88,20 @@ function deputyAnswered(comments, isMine, repoName, number) {
   }
   return found;
 }
+// The deputy's draft an earlier question of this issue carries (#6956): the newest `engine-deputy-draft` marker of the engine's own
+// comments -> { ask, hold, answer } (the answer rule 1 allows that hold), or null. A hold ALLOWED lacks is skipped.
+function deputyDrafted(comments, isMine, repoName, number) {
+  const re = deputyRule.draftMarkerPattern(repoName, number);
+  let found = null;
+  for (const c of comments) {
+    if (!isMine(c.login)) continue;
+    for (const line of String(c.body).split(/\r?\n/)) {
+      const m = re.exec(line);
+      if (m && Object.hasOwn(deputyRule.ALLOWED, m[2])) found = { ask: Number(m[1]), hold: m[2], answer: deputyRule.ALLOWED[m[2]] };
+    }
+  }
+  return found;
+}
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
 
@@ -131,7 +145,7 @@ function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
   });
 }
 
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver, cause);
   const effectOf = effectFor(pr, station);
@@ -142,6 +156,11 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     ...found.map((f) => `  ${f}`),
     `Checked by code: ${checked}`,
     ...(typeof reading === 'string' ? [readingLine(reading)] : []),
+    ...(draft ? [
+      `The deputy (a model) suggests: ${draft.answer}`,
+      ...(draft.answer === 'change' ? [`  Its note: "${draft.note}"`] : []),
+      ...draft.quotes.map((q) => `  It quotes: "${modelText(q)}"`),
+    ] : []),
     `The rule for this kind of hold: ${rule}`,
     ...question.lines(b, { accepting: false }),
     '',
@@ -149,13 +168,13 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     ...answerLines,
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
   ].join('\n');
-  return `${quiet(body)}\n${markerLine(repoName, number, ask, reason)}`;
+  return `${quiet(body)}\n${draft ? `${deputyRule.draftMarkerLine(repoName, number, ask, reason)}\n` : ''}${markerLine(repoName, number, ask, reason)}`;
 }
 
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
+  const { reason, where, found, checked, reading = null, atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null } = desc;
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -164,7 +183,7 @@ function ask(s, cp, desc) {
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
   const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, cause, mark, block }));
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr, rule: scrubbedRule, cause, mark, block, draft }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -189,4 +208,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, deputyAnswered, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };

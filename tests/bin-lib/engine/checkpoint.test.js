@@ -488,3 +488,26 @@ test('deputyCall and deputyAnswered validate, including step refused and posted 
   assert.throws(() => cp.writeCheckpoint(item().i, cp.bump(EXAMPLE, { question: q, deputyCall: { ...call, step: 'commented' } }), NOW), /question.id/);
   assert.throws(() => cp.writeCheckpoint(item().i, cp.bump(EXAMPLE, { question: { ...q, id: 0 }, deputyCall: { ...call, step: 'decided' } }), NOW), /question must be/);
 });
+
+test('#6956 AC21.4: deputyDrafted, draftSent, a drafted deputyCall with day, and pickup.draftUse validate; wrong shapes fail', () => {
+  const call = { ask: 2, hold: 'ceiling', step: 'drafted', standIn: 'drafted', cause: 'drafted', answer: 'change', note: 'n', quotes: ['q'], day: { date: '2026-12-11', used: 0, limit: 0.1 } };
+  const round = (extra) => { const { i } = item(); cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW); return cp.readCheckpoint(i); };
+  const drafted = { ask: 2, hold: 'ceiling', answer: 'change' };
+  const got = round({ deputyDrafted: drafted, draftSent: true, deputyCall: call, pickup: { answer: 5, draftUse: 'edited' } });
+  assert.deepStrictEqual([got.deputyDrafted, got.draftSent, got.deputyCall, got.pickup], [drafted, true, call, { answer: 5, draftUse: 'edited' }]);
+  round({ deputyDrafted: null, draftSent: null });
+  for (const draftUse of ['as-written', 'not-used']) round({ pickup: { answer: 5, draftUse } });
+  assert.deepStrictEqual(round({ deputyDrafted: { ...drafted, answer: 'run-again', hold: 'no-ci-run' } }).deputyDrafted, { ask: 2, hold: 'no-ci-run', answer: 'run-again' });
+  for (const bad of [{ ...drafted, ask: 0 }, { ...drafted, answer: 'merge' }, { ...drafted, hold: 'nope' }, 'x']) refuses('deputyDrafted', bad);
+  refuses('draftSent', false);
+  refuses('pickup', { answer: 5, draftUse: 'kept' });
+  for (const day of [{ ...call.day, used: -1 }, { ...call.day, limit: -0.1 }, { ...call.day, date: '12/11/2026' }, { date: '2026-12-11', used: 0 }, 'x']) refuses('deputyCall', { ...call, day });
+});
+
+test('#6956 AC14.1: draftAsked is true only while the drafted question is the pending one', () => {
+  const base = { asked: 2, held: { reason: 'ceiling', text: '' }, question: { id: 9, kind: 'ceiling', offers: ['change', 'stop'] }, deputyDrafted: { ask: 2, hold: 'ceiling', answer: 'change' } };
+  assert.strictEqual(cp.draftAsked(base), true);
+  for (const bad of [{ asked: 3 }, { held: null }, { question: null }, { held: { reason: 'gap', text: '' } }, { deputyDrafted: undefined }, { deputyDrafted: null }]) {
+    assert.strictEqual(cp.draftAsked({ ...base, ...bad }), false, JSON.stringify(bad));
+  }
+});
