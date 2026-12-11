@@ -378,6 +378,8 @@ async function implementPhase(s, cp) {
   // (a second try, a launch repeated after a restart) carry what that read found, with no read and no count (D2)
   let fields = {};
   let visitPatch = {};
+  // a stop asked at the visit's start: no fetch, merge or push
+  if (await stopped(s.signal)) return interruptedEnd(s);
   if (cp.pushed === true) {
     const visit = cp.visit || 1;
     if (cp.branchVisit && cp.branchVisit.visit === visit) fields = cp.branchVisit.fields;
@@ -660,7 +662,9 @@ async function testPhase(s, cp) {
     if (up) return up.end;
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
-  // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (D1)
+  // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (D1); a stop asked
+  // before it fetches, merges and pushes nothing
+  if (await stopped(s.signal)) return interruptedEnd(s);
   const fields = branchBeforeVisit(s, cp, { on: settings.branchesSetting(s).on, where: AFFECTED });
   cp = checkpoint.readCheckpoint(s.itemDir);
   ensureCopy(s, cp);

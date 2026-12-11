@@ -778,3 +778,23 @@ test('Review Focus 4: after an update, a guarded file changed only on main does 
   assert.strictEqual(fieldsOf(buildStarts(w).pop()).branchState, 'brought-up-to-date');
   assert.deepStrictEqual([w.cp().base, w.sh(w.workDir, 'rev-parse', 'refs/engine/base')], [trunk, trunk]);
 });
+
+test('a stop signalled before a Build visit or a Test run, setting on and the branch behind, fetches, merges and pushes nothing', async (t) => {
+  for (const [phase, visit] of [['implement', 2], ['test', 1]]) {
+    const w = phase === 'implement' ? await atSecondVisit(t, { on: true }) : await atFirstTest(t, { on: true });
+    const { branch, commit } = w.cp();
+    trunkCommit(w, 't.txt', 'from main\n');
+    const started = buildStarts(w).length;
+    const pushes = w.pushes.length;
+    const gitCalls = [];
+    const exec = (file, args, o) => { if (file === 'git') gitCalls.push(args); return w.exec(file, args, o); };
+    const ctl = new AbortController();
+    const r = await go(w, { signal: ctl.signal, deps: { exec, beforeStep: (s, cp) => { if (checkpoint.phaseOf(cp) === phase && (cp.visit || 1) === visit) ctl.abort('pause'); return null; } } });
+    assert.deepStrictEqual([r.end, r.reason], ['interrupted', 'pause'], `${phase}: ${JSON.stringify(r)}`);
+    assert.ok(!gitCalls.some((a) => a.includes('fetch') || a.includes('merge') || a.includes('push')), `${phase}: ${JSON.stringify(gitCalls)}`);
+    assert.strictEqual(w.pushes.length, pushes, phase);
+    assert.deepStrictEqual([w.remoteBranch(branch), w.cp().commit, w.cp().branchUpdate ?? null], [commit, commit, null], phase);
+    assert.strictEqual(buildStarts(w).length, started, `${phase}: no started event`);
+    assert.strictEqual(testFinished(w).length, 0, phase);
+  }
+});
