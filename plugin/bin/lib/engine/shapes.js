@@ -272,11 +272,14 @@ const MARK_REASONS = Object.freeze([
   'review-note', 'sensitive', 'not-read', 'guarded-file', 'guarded-not-recorded', 'screen-path', 'screen-not-recorded',
   'changed-after-merge', 'history-unread', 'deputy-answered', 'not-the-acceptance',
 ]);
-const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
+const STAND_IN_REASONS = Object.freeze(['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure', 'drafted']);
 // Who a `decided` event is by: the maintainer, or a stand-in, "Clean accepts" (#6813) or the deputy (#6815). Add-only.
 const DECIDED_BY = Object.freeze(['maintainer', 'clean-accepts', 'deputy']);
 // How the deputy's call on a hold went (#6815): the `deputy` object on a `held` event names one. Add-only.
-const DEPUTY_OUTCOMES = Object.freeze(['not-called', 'passed', 'failed', 'refused']);
+const DEPUTY_OUTCOMES = Object.freeze(['not-called', 'passed', 'failed', 'refused', 'drafted']);
+// What the maintainer did with a deputy draft (#6956), and how the held item then went. Both lists are add-only, as above.
+const DRAFT_USES = Object.freeze(['as-written', 'edited', 'not-used']);
+const DRAFT_OUTCOMES = Object.freeze(['merged', 'held-again', 'stopped']);
 const QUESTION_REQUIRED = Object.freeze([
   'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
 ]);
@@ -330,6 +333,8 @@ const FIELD_TYPES = Object.freeze({
     wouldBe: ['array'], moved: ['integer'], note: ['string'], capped: ['boolean'], unread: ['array'],
     // the deputy's own fields (#6815); `note` above is reused
     hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
+    // #6956: what the maintainer did with a deputy draft, and how the item then went
+    draftUse: ['string'], draftOutcome: ['string'],
     // the `measured` event's own fields (#6814)
     reading: ['integer'], final: ['boolean'], merged: ['integer'], switchedOn: ['string'], unit: ['string'],
     questions: ['object'], answers: ['object'], overruled: ['integer'], spend: ['object'], before: ['object'],
@@ -337,6 +342,8 @@ const FIELD_TYPES = Object.freeze({
     finalOn: ['string'],
     // the `counted` event's own field (#6953); `settingsComment`, `merged` and `questions` are reused
     markedAt: ['string'],
+    // the worker's account on a `held` event (#6954); on no hub wire allow-list, so it stays on the node
+    about: ['object'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -563,6 +570,46 @@ function deputyErrors(d) {
   else if ((d.points === null) !== (d.outcome === 'not-called')) errors.push('deputy.points must be null exactly when outcome is not-called');
   if (!Array.isArray(d.failing)) errors.push('deputy.failing must be an array');
   else errors.push(...failingErrors(d.failing, 'deputy.failing'));
+  const drafted = d.outcome === 'drafted';
+  if (drafted !== ('draft' in d)) errors.push('deputy.draft must be present exactly when outcome is drafted');
+  else if (drafted) {
+    const x = d.draft;
+    if (!isObject(x)) errors.push('deputy.draft must be an object');
+    else {
+      if (x.answer !== 'change' && x.answer !== 'run-again') errors.push('deputy.draft.answer must be change or run-again');
+      if (x.answer === 'change' && !(typeof x.note === 'string' && x.note.length > 0)) errors.push('deputy.draft.note must be a non-empty string when answer is change');
+      if (x.answer === 'run-again' && 'note' in x) errors.push('deputy.draft.note must be absent when answer is run-again');
+      if (!(Array.isArray(x.quotes) && x.quotes.length > 0 && x.quotes.every((q) => typeof q === 'string'))) errors.push('deputy.draft.quotes must be a non-empty array of strings');
+    }
+  }
+  if ('day' in d) {
+    const y = d.day;
+    if (!isObject(y)) errors.push('deputy.day must be an object');
+    else {
+      if (!(typeof y.date === 'string' && /^\d{4}-\d\d-\d\d$/.test(y.date))) errors.push('deputy.day.date must be YYYY-MM-DD');
+      for (const k of ['used', 'limit']) if (!(typeof y[k] === 'number' && Number.isFinite(y[k]) && y[k] >= 0)) errors.push(`deputy.day.${k} must be a finite number of 0 or more`);
+    }
+  }
+  return errors;
+}
+
+// The `about` object on a `held` event (#6954): the item's title, the worker's card and its own reading, the reviewer's open note.
+// Only these checks; a key it does not know passes.
+const ABOUT_KEYS = Object.freeze(['title', 'card', 'reading', 'reviewerNote', 'openNotes']);
+const ABOUT_CARD_KEYS = Object.freeze(['did', 'decided', 'open', 'status']);
+function aboutErrors(about) {
+  if (!isObject(about)) return ['about must be an object'];
+  const errors = [];
+  if ('title' in about && typeof about.title !== 'string') errors.push('about.title must be a string');
+  if ('card' in about && about.card !== null) {
+    if (!isObject(about.card)) errors.push('about.card must be null or an object');
+    else {
+      for (const k of ['did', 'decided', 'open']) if (k in about.card && typeof about.card[k] !== 'string') errors.push(`about.card.${k} must be a string`);
+      if ('status' in about.card && !CARD_STATUSES.includes(about.card.status)) errors.push(`about.card.status ${JSON.stringify(about.card.status)} is not one of ${CARD_STATUSES.join(', ')}`);
+    }
+  }
+  for (const k of ['reading', 'reviewerNote']) if (k in about && typeof about[k] !== 'string') errors.push(`about.${k} must be a string`);
+  if ('openNotes' in about && !(isInt(about.openNotes) && about.openNotes >= 1)) errors.push('about.openNotes must be an integer of at least 1');
   return errors;
 }
 
@@ -672,8 +719,11 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   }
   if ('readings' in event) errors.push(...validateReadings(event.readings));
   if (typeof event.hold === 'string' && !HELD_REASONS.includes(event.hold)) errors.push(`hold ${JSON.stringify(event.hold)} is not one of ${HELD_REASONS.join(', ')}`);
+  if (typeof event.draftUse === 'string' && !DRAFT_USES.includes(event.draftUse)) errors.push(`draftUse ${JSON.stringify(event.draftUse)} is not one of ${DRAFT_USES.join(', ')}`);
+  if (typeof event.draftOutcome === 'string' && !DRAFT_OUTCOMES.includes(event.draftOutcome)) errors.push(`draftOutcome ${JSON.stringify(event.draftOutcome)} is not one of ${DRAFT_OUTCOMES.join(', ')}`);
   if (Array.isArray(event.failing)) errors.push(...failingErrors(event.failing, 'failing'));
   if (isObject(event.deputy)) errors.push(...deputyErrors(event.deputy));
+  if (isObject(event.about)) errors.push(...aboutErrors(event.about));
   if (event.kind === 'held' && 'question' in event) errors.push(...validateQuestion(event.question, event.reason));
   return result(errors);
 }
@@ -742,6 +792,18 @@ function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } 
   }
   if (norm.length > limit) errors.push(`card is ${norm.length} characters; the limit is ${limit}`);
   return result(errors);
+}
+
+// The Open: section of a card's lines (split on \n, \r\n already normalised), pure: [the Open: line's rest, ...the lines after it
+// up to the first STATUS: line after it], and `at`, the index in it of the Reading: line, or -1. null when there is no Open: line.
+// build.js (the gap question and the reading cut short) and about.js (the reading whole) both read the card through it.
+function cardOpenReading(lines) {
+  const open = lines.findIndex((l) => l.startsWith('Open:'));
+  if (open < 0) return null;
+  let end = lines.findIndex((l, i) => i > open && l.startsWith('STATUS:'));
+  if (end < 0) end = lines.length;
+  const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
+  return { section, at: section.findIndex((l) => /^\s*Reading:/i.test(l)) };
 }
 
 // ---- findings, weights and allowance ----
@@ -1130,10 +1192,11 @@ module.exports = {
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
-  MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
+  MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
+  ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
-  CARD_LABELS, CARD_STATUSES, validateHandoffCard,
+  CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,

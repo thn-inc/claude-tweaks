@@ -13,7 +13,7 @@ const {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
-  validateGithubTokenReport, SETTING_NAMES,
+  validateGithubTokenReport, SETTING_NAMES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 26);
+  assert.strictEqual(parsed.length, 30);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -1013,7 +1013,7 @@ test('AC12.2: a missing QUESTION_REQUIRED field is rejected', () => {
 });
 
 test('AC12.3: standIn outside STAND_IN_REASONS is rejected', () => {
-  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
+  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure', 'drafted']);
   for (const v of Q.STAND_IN_REASONS) {
     const e = withQuestion((q) => { q.standIn = v; });
     assert.strictEqual(Q.validateEvent(e).ok, true, v);
@@ -1245,7 +1245,51 @@ test('the deputy event fields validate and wrong types fail', () => {
 
 test('AC19.4: STAND_IN_REASONS includes not-sure', () => {
   assert.ok(Q.STAND_IN_REASONS.includes('not-sure'));
-  assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused']);
+  assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused', 'drafted']);
+});
+
+const HELD_BASE = (() => { const b = { ...DEPUTY_BASE, kind: 'held', text: 't' }; delete b.decision; delete b.by; return b; })();
+const DRAFT = { answer: 'change', note: 'read only the top part of src/a.js', quotes: ['STATUS: partial'] };
+const DRAFTED = { rule: 1, outcome: 'drafted', cause: 'drafted', reading: null, points: 0.02, failing: [], draft: DRAFT };
+const DAY = { date: '2026-12-11', used: 0.04, limit: 0.1 };
+const held = (deputy, extra = {}) => Q.validateEvent({ ...HELD_BASE, deputy, ...extra });
+
+test('#6956 AC17.1: validateEvent accepts a drafted deputy object, a day, draftUse and draftOutcome, and refuses each bad shape', () => {
+  assert.deepStrictEqual(held(DRAFTED).errors, []);
+  assert.deepStrictEqual(held({ ...DRAFTED, draft: { answer: 'run-again', quotes: ['FAIL tests/a.test.js'] } }).errors, []);
+  assert.deepStrictEqual(held({ ...DEPUTY_OBJ, day: DAY }).errors, []);
+  for (const w of Q.DRAFT_USES) assert.deepStrictEqual(Q.validateEvent({ ...DEPUTY_BASE, by: 'maintainer', draftUse: w }).errors, []);
+  for (const o of Q.DRAFT_OUTCOMES) assert.deepStrictEqual(Q.validateEvent({ ...DEPUTY_BASE, kind: 'stopped', draftOutcome: o }).errors, []);
+  const noDraft = { ...DRAFTED };
+  delete noDraft.draft;
+  const refused = [
+    ['draft not an object', { ...DRAFTED, draft: 'x' }, /deputy\.draft must be an object/],
+    ['answer outside change and run-again', { ...DRAFTED, draft: { ...DRAFT, answer: 'merge' } }, /deputy\.draft\.answer/],
+    ['change with no note', { ...DRAFTED, draft: { answer: 'change', quotes: ['STATUS: partial'] } }, /deputy\.draft\.note/],
+    ['run-again carrying a note', { ...DRAFTED, draft: { answer: 'run-again', note: 'x', quotes: ['FAIL tests/a.test.js'] } }, /deputy\.draft\.note must be absent/],
+    ['quotes empty', { ...DRAFTED, draft: { ...DRAFT, quotes: [] } }, /deputy\.draft\.quotes/],
+    ['quotes not strings', { ...DRAFTED, draft: { ...DRAFT, quotes: [3] } }, /deputy\.draft\.quotes/],
+    ['draft beside passed', { ...DEPUTY_OBJ, draft: DRAFT }, /deputy\.draft must be present exactly when/],
+    ['drafted without draft', noDraft, /deputy\.draft must be present exactly when/],
+    ['day not an object', { ...DEPUTY_OBJ, day: 'x' }, /deputy\.day must be an object/],
+    ['day date not YYYY-MM-DD', { ...DEPUTY_OBJ, day: { ...DAY, date: '2026-12-1' } }, /deputy\.day\.date/],
+    ['day used negative', { ...DEPUTY_OBJ, day: { ...DAY, used: -0.1 } }, /deputy\.day\.used/],
+    ['day limit not finite', { ...DEPUTY_OBJ, day: { ...DAY, limit: Infinity } }, /deputy\.day\.limit/],
+  ];
+  for (const [name, d, field] of refused) {
+    const r = held(d);
+    assert.strictEqual(r.ok, false, name);
+    assert.ok(r.errors.some((e) => field.test(e)), `${name}: ${r.errors.join('; ')}`);
+  }
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, draftUse: 'kept' }).ok, false);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, kind: 'stopped', draftOutcome: 'landed' }).ok, false);
+});
+
+test('#6956 AC6.2: the drafted stand-in code and its text', () => {
+  assert.deepStrictEqual(Q.DRAFT_USES, ['as-written', 'edited', 'not-used']);
+  assert.deepStrictEqual(Q.DRAFT_OUTCOMES, ['merged', 'held-again', 'stopped']);
+  assert.ok(Q.STAND_IN_REASONS.includes('drafted') && Q.DEPUTY_OUTCOMES.includes('drafted'));
+  assert.strictEqual(require(path.join(LIB, 'engine', 'question')).STAND_IN_TEXT.drafted, 'the deputy drafted an answer; sending it is yours');
 });
 
 test('AC18.1: validateEvent accepts the two new example lines', () => {
@@ -1259,4 +1303,25 @@ test('AC18.1: validateEvent accepts the two new example lines', () => {
   // neither is a loop item's, and the pass is closed by a later decided of its item: no report guard moves for them
   for (const e of [answer, pass]) assert.ok(!EVENTS.some((p) => p.kind === 'planned' && p.item === e.item), String(e.item));
   assert.ok(EVENTS.some((d) => d.kind === 'decided' && d.item === pass.item && Date.parse(d.at) > Date.parse(pass.at)));
+});
+
+test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without about and refuses each bad about', () => {
+  const base = copy(EVENTS.find((e) => e.kind === 'held' && !('about' in e)));
+  assert.deepStrictEqual(validateEvent(base), { ok: true, errors: [] }, 'no about: an older engine\'s event');
+  const full = { title: 'T', card: { did: 'd', decided: 'x', open: 'o', status: 'gap' }, reading: 'r', reviewerNote: 'n', openNotes: 2 };
+  const accepted = { 'all keys': full, 'an unknown key': { ...full, extra: 1 }, 'card null': { ...full, card: null } };
+  for (const [name, about] of Object.entries(accepted)) assert.deepStrictEqual(validateEvent({ ...base, about }), { ok: true, errors: [] }, name);
+  const refused = [
+    ['about', 'x'], ['title', { ...full, title: 3 }], ['card', { ...full, card: 'x' }], ['card.did', { ...full, card: { did: 4 } }],
+    ['card.status', { ...full, card: { status: 'done-ish' } }], ['reading', { ...full, reading: 1 }],
+    ['reviewerNote', { ...full, reviewerNote: null }], ['openNotes', { ...full, openNotes: 0 }], ['openNotes', { ...full, openNotes: 1.5 }],
+  ];
+  for (const [field, about] of refused) {
+    const out = validateEvent({ ...base, about });
+    assert.strictEqual(out.ok, false, field + ' ' + JSON.stringify(about));
+    assert.ok(out.errors.some((e) => e.includes(field)), field + ' named in ' + JSON.stringify(out.errors));
+  }
+  assert.deepStrictEqual(ABOUT_KEYS, ['title', 'card', 'reading', 'reviewerNote', 'openNotes']);
+  assert.deepStrictEqual(ABOUT_CARD_KEYS, ['did', 'decided', 'open', 'status']);
+  assert.deepStrictEqual(aboutErrors(full), []);
 });

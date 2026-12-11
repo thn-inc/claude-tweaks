@@ -105,10 +105,28 @@ test('the route, changes, decisions, review notes, filed defects and guarded fil
   // the route from this item's own events: the world's planned stations less accept, one Build and one Review worker
   assert.strictEqual(lines[2], 'Small route · 5 stations, no trip back, no restart · 2 workers');
   assert.strictEqual(lines[3], 'What changed: a change. (src/a.js (1 line))');
-  assert.strictEqual(lines[4], 'Decided along the way: the smallest one.');
+  assert.strictEqual(lines[4], 'Left open, in the worker\'s words: "nothing."');
+  assert.strictEqual(lines[5], 'The worker\'s status: done');
+  assert.strictEqual(lines[6], 'Decided along the way: the smallest one.');
   // `#12` is no reference and `@someone` no mention: the driver's neutralize, then quiet over the whole question
-  assert.strictEqual(lines[5], 'Review: 1 note left as is: the name could say more, as asks; ask @​someone. 1 defect found outside this item, filed as #44.');
+  assert.strictEqual(lines[7], 'Review: 1 note left as is: the name could say more, as asks; ask @​someone. 1 defect found outside this item, filed as #44.');
   assert.ok(lines.includes('Guarded files: `.github/workflows/test.yml`, allowed by your answer at Merge.'), lines.join('\n'));
+});
+
+test('about is left off whole when the held event line would pass 60,000 bytes (#6954)', async (t) => {
+  const { w } = await toAccept(t);
+  // a control character is six bytes in a JSON line, and each card text is cut at the card limit on its own: the three texts
+  // and the open notes alone pass the bound
+  const big = '\u0001'.repeat(4000);
+  checkpoint.writeCard(w.itemDir, ['CARD 1', 'Item: acme/widgets#7', `Did: ${big}`, 'Changed: src/a.js (1 line)', `Decided: ${big}`, 'For the next step: nothing.', `Open: ${big}`, 'STATUS: done', ''].join('\n'));
+  const readings = { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'what the item asked for' };
+  const notes = [1, 2].map((n) => ({ id: `f${n}`, inside: true, ship: true, where: 'src/a.js:1', text: `${n}${'\u0001'.repeat(1000)}`, state: 'listed' }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings, findings: notes }));
+  await run(w);
+  assert.strictEqual(helds(w).length, 1);
+  const line = fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').find((l) => l.includes('"kind":"held"'));
+  assert.ok(!('about' in JSON.parse(line)), 'about is left off');
+  assert.ok(Buffer.byteLength(line) < 60000, String(Buffer.byteLength(line)));
 });
 
 test('questionText: guarded files, review counts and a missing card', () => {
@@ -1511,4 +1529,106 @@ test('AC10.3: the Accept question of an item seeded with deputyAnswered needs re
   assert.strictEqual(q.needsReading, true);
   assert.deepStrictEqual(q.why, ['deputy-answered']);
   assert.ok(questions(w)[0].body.includes('Needs reading: yes'), questions(w)[0].body);
+});
+
+test('#6956 AC9.1 AC22.3 AC22.4: an item with a draft, sent or seeded, is not marked deputy-answered: the mark input is false and the mark is as if typed', async (t) => {
+  const question = require(path.join(LIB, 'engine', 'question'));
+  const holdsMod = require(path.join(LIB, 'engine', 'holds'));
+  const body = holdsMod.questionText({ reason: 'ceiling', station: 'build', repoName: 'widgets', number: 7, ask: 1, found: ['x'], checked: 'y', offers: ['change', 'stop'], draft: { answer: 'change', note: 'read the top part', quotes: ['STATUS: partial'] } });
+  const { w } = await toAccept(t, { comments: [{ number: 7, id: 10, login: 'engine-bot', type: 'Bot', body }] });
+  assert.deepStrictEqual(w.cp().deputyDrafted, { ask: 1, hold: 'ceiling', answer: 'change' });
+  const seen = [];
+  const real = question.markOf;
+  t.mock.method(question, 'markOf', (inputs) => { seen.push(inputs.deputyAnswered); return real(inputs); });
+  const s = stateOf(w);
+  const typed = accept.gather(s, { ...w.cp(), deputyDrafted: null }, 1).mark;
+  const drafted = accept.gather(s, { ...w.cp(), draftSent: true }, 1).mark;
+  assert.deepStrictEqual(drafted, typed);
+  assert.ok(seen.length >= 2 && seen.every((v) => v === false), JSON.stringify(seen));
+  assert.ok(!drafted.why.includes('deputy-answered'));
+});
+
+// ---- the worker's account on the acceptance question (#6954) ----
+
+const CARD_BASE = {
+  repoName: 'widgets', number: 7, ask: 1, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Small route · 5 stations, no trip back, no restart · 2 workers',
+  yes: [], readings: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
+};
+const cardLines = (card) => accept.questionText({ ...CARD_BASE, card }).split('\n');
+
+test('AC13.1 AC13.2 AC13.3: the acceptance question gains the Open and Status lines after What changed', () => {
+  const card = { did: 'a change.', changed: 'src/a.js', decided: 'the smallest one.', open: 'the pager is untested. #12 stays open.', status: 'partial' };
+  const withCard = cardLines(card);
+  const at = withCard.findIndex((l) => l.startsWith('What changed:'));
+  assert.deepStrictEqual(withCard.slice(at, at + 4), [
+    'What changed: a change. (src/a.js)',
+    'Left open, in the worker\'s words: "the pager is untested. #12 stays open."',
+    'The worker\'s status: partial',
+    'Decided along the way: the smallest one.',
+  ]);
+  // every line of today's question for the same facts is still there, in order
+  const today = cardLines({ ...card, open: null, status: null });
+  assert.deepStrictEqual(withCard.filter((l) => !l.startsWith('Left open, in the worker') && !l.startsWith('The worker\'s status:')), today);
+  assert.deepStrictEqual(cardLines({ ...card, open: null }).filter((l) => l.startsWith('Left open')), []);
+  assert.strictEqual(cardLines({ ...card, open: null }).filter((l) => l.startsWith('The worker\'s status:')).length, 1);
+  assert.deepStrictEqual(cardLines(null).filter((l) => /^(Left open|The worker's status)/.test(l)), []);
+});
+
+test('AC13.3: an {open} naming #12 is neutralized like Did, through the real question', async (t) => {
+  const { w } = await toAccept(t);
+  const planted = 'Fixes #12 @someone.';
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('done', { open: planted }));
+  await run(w);
+  const line = questions(w)[0].body.split('\n').find((l) => l.startsWith('Left open, in the worker'));
+  assert.ok(line && !/#12/.test(line) && !/@someone/.test(line) && !/fixes/i.test(line), line);
+  // the Open text is what the Did text becomes for the same words
+  fs.rmSync(path.join(w.itemDir, 'handoff-card.txt'));
+  const same = await toAccept(t);
+  fs.writeFileSync(path.join(same.w.itemDir, 'handoff-card.txt'), cardText('done').replace('Did: a change.', `Did: ${planted}`));
+  await run(same.w);
+  const did = questions(same.w)[0].body.split('\n').find((l) => l.startsWith('What changed: '));
+  assert.strictEqual(line, `Left open, in the worker's words: "${did.slice('What changed: '.length).replace(/ \(src\/a\.js \(1 line\)\)$/, '')}"`);
+});
+
+test('the stand-in\'s comment is unchanged by the card\'s Open and Status', async (t) => {
+  const { w } = await toAccept(t);
+  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
+  const facts = accept.gather(s, w.cp(), 1);
+  assert.ok(facts.card.open && facts.card.status, JSON.stringify(facts.card));
+  const bare = { ...facts, card: { ...facts.card, open: null, status: null } };
+  assert.strictEqual(accept.standInComment(s, facts, 1, 'x'), accept.standInComment(s, bare, 1, 'x'));
+});
+
+test('AC1.1: the acceptance held event carries about with the title and the card', async (t) => {
+  const { w } = await toAccept(t);
+  await run(w);
+  const [ev] = helds(w);
+  assert.deepStrictEqual(ev.about, { title: 'Do a thing', card: { did: 'a change.', decided: 'the smallest one.', open: 'nothing.', status: 'done' } });
+});
+
+test('AC4.1 AC4.2: an acceptance with open notes writes reviewerNote and openNotes; with none, neither key', async (t) => {
+  const { w } = await toAccept(t);
+  putFindings(w, [listedNote('a'), listedNote('b'), { ...listedNote('fixed since.'), state: 'fixed' }]);
+  await run(w);
+  const [ev] = helds(w);
+  assert.strictEqual(ev.about.reviewerNote, 'a\nb');
+  assert.strictEqual(ev.about.openNotes, 2);
+  const none = await toAccept(t);
+  putFindings(none.w, []);
+  await run(none.w);
+  const about = helds(none.w)[0].about;
+  assert.ok(!('reviewerNote' in about) && !('openNotes' in about), JSON.stringify(about));
+});
+
+test('AC15.1: a question found posted after a kill writes about built again from the folder, as without the kill', async (t) => {
+  const clean = await toAccept(t);
+  await run(clean.w);
+  const { w } = await toAccept(t);
+  const k = killedAfter(w, (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path));
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1, 'the kill happened');
+  assert.strictEqual(helds(w).length, 0, 'killed before the move');
+  await run(w);
+  assert.strictEqual(questions(w).length, 1, 'found by its marker, not posted again');
+  assert.deepStrictEqual(helds(w)[0].about, helds(clean.w)[0].about);
 });

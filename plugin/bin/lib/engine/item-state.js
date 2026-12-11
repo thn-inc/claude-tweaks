@@ -16,6 +16,8 @@ const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
 const holds = require('./holds');
+const about = require('./about');
+const deputyRule = require('./deputy-rule');
 const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
 const { askPicker } = require('./account-pick');
@@ -295,20 +297,34 @@ async function hold(s, desc) {
   }
   if (got.answered || got.ended) return got.result;
   const called = got.outcome !== 'not-called';
-  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText }, {
-    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing },
+  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText, draft: got.draft }, {
+    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing, ...(got.day ? { day: got.day } : {}), ...(got.draft ? { draft: got.draft } : {}) },
     worker: got.block, notice: got.notice || null, posted: called,
   });
 }
 
 // The question posted and the hold's move. `deputy`, `worker` and `notice` go on the held event; `posted` marks the deputy's
-// call as followed by its question (deputyCall.posted), so a later hold calls again.
+// call as followed by its question (deputyCall.posted), so a later hold calls again. A question with the deputy's draft (desc.draft,
+// #6956) records it as deputyDrafted under the number the question was posted under.
 function postHold(s, desc, { deputy = null, worker = null, notice = null, posted = false } = {}) {
   const { reason, where, found, extra = {} } = desc;
   const cp = checkpoint.readCheckpoint(s.itemDir);
+  // a sent draft's outcome: the next hold writes it once. Never the acceptance question: it comes after the land event, which
+  // already wrote the sent draft's outcome ('merged') and cleared draftSent
+  const owed = reason === 'accept' ? { patch: {}, event: {} } : checkpoint.draftOwed(cp, 'held-again');
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
+  // the worker's account (#6954), read again from the item's folder on every pass, so a pass after a kill writes the same one
   let asked;
-  try { asked = holds.ask(s, cp, desc); } catch (err) {
+  let told;
+  try {
+    // Build's implement tries start from the checkpoint's startCard, written back into the card file before every try; on a
+    // no-valid-card hold neither try left a valid card, so the card there is that earlier one, not what the worker left. A ceiling
+    // hold is left out: a partial try's card becomes the next try's startCard, so equality cannot tell its own card from an earlier
+    // one. The review read's card is the build's, and shows.
+    const fromStart = where.station === IMPLEMENT.station && where.step === IMPLEMENT.step && reason === 'no-valid-card';
+    told = about.aboutOf(s, { gap: reason === 'gap', ...(fromStart ? { startCard: cp.startCard } : {}) });
+    asked = holds.ask(s, cp, { ...desc, passage: about.passageLines(told) });
+  } catch (err) {
     try { put(s, { engine: null }); } catch { /* the put failure must not mask the error that matters */ }
     throw err;
   }
@@ -319,13 +335,17 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   const one = Array.isArray(found) && typeof found[0] === 'string' ? collapse(s.scrub(found[0]), 400) : '';
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   const call = posted && cp.deputyCall ? { deputyCall: { ...cp.deputyCall, posted: true } } : {};
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call },
-    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}) });
+  // `about` is a worker's words and the issue's title, untrusted display text: beside the question block (the engine's own
+  // words, which the hub reads as trusted labels and answers), never in it, and never on the hub's wire allow-list
+  // (ENGINE_WIRE_STRINGS in thn-inc/dispatch), which would send it to a hub-role instance. Left out when the card cannot be read.
+  const drafted = desc.draft ? { deputyDrafted: { ask: asked.ask, hold: reason, answer: desc.draft.answer } } : {};
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted, ...owed.patch },
+    about.withAbout({ kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...owed.event }, told));
   s.say(`${stepColumn(where)}held (${reason}):`);
-  // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
+  // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');
   for (const line of lines.slice(0, -1)) {
-    if (line.trim() !== '') printLine(s, `#${s.number}  ${line}`);
+    if (line.trim() !== '' && !deputyRule.isDraftMarker(line)) printLine(s, `#${s.number}  ${line}`);
   }
   return { end: 'held', reason, text: one };
 }

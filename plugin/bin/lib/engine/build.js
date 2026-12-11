@@ -41,7 +41,7 @@ const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const paths = require('./paths');
 const { launchWorker } = require('./worker');
-const { workerSteps, validateHandoffCard, BRIEFS_DIR } = require('./shapes');
+const { workerSteps, validateHandoffCard, cardOpenReading, BRIEFS_DIR } = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -169,10 +169,7 @@ function cardResult(read, limit) {
   const status = lines.filter((l) => l.startsWith('STATUS:')).pop().slice('STATUS:'.length).trim();
   const out = { status, text: read.text };
   if (status === 'gap') {
-    const open = lines.findIndex((l) => l.startsWith('Open:'));
-    const end = lines.findIndex((l) => l.startsWith('STATUS:'));
-    const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
-    const at = section.findIndex((l) => /^\s*Reading:/i.test(l));
+    const { section, at } = cardOpenReading(lines);
     // the question is what comes before the Reading line; the reading is that line and the lines that wrap after it
     out.question = collapse((at < 0 ? section : section.slice(0, at)).join(' '), 400);
     if (out.question === '') return { status: 'invalid', text: null, why: 'a gap card needs its question in Open:' };

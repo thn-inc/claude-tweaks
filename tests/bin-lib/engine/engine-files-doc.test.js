@@ -74,6 +74,26 @@ const COUNT_WORDS = {
   17: 'seventeen', 18: 'eighteen', 19: 'nineteen', 20: 'twenty',
 };
 
+// Every KNOWS name is a backticked bullet of the "Names a part adds to `knows`" list; every about key and card key is a backticked
+// bullet of the `about` list (the lines after the paragraph that starts "A `held` event may carry `about`", up to the next blank line
+// that follows the list).
+function assertKnowsAndAbout(text) {
+  const { KNOWS } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'word'));
+  const lines = section(text, 'Event kinds');
+  const bulletsOf = (ls) => ls.filter((l) => l.startsWith('- `')).map((l) => ticked(l.split(/[:,]? [—:]|: /)[0]));
+  const knows = bulletsOf(lines);
+  for (const e of KNOWS) assert.ok(knows.some((b) => b[0] === e.name), `the knows list names ${e.name}`);
+  const start = lines.findIndex((l) => l.startsWith('A `held` event may carry `about`'));
+  assert.ok(start >= 0, 'the document has the about paragraph');
+  const first = lines.findIndex((l, i) => i > start && l.startsWith('- `'));
+  assert.ok(first >= 0, 'the about paragraph has its list');
+  let end = lines.findIndex((l, i) => i > first && !l.startsWith('- `'));
+  if (end < 0) end = lines.length;
+  const about = bulletsOf(lines.slice(first, end));
+  for (const k of S.ABOUT_KEYS) assert.ok(about.some((b) => b.includes(k)), `the about list has a bullet for ${k}`);
+  for (const k of S.ABOUT_CARD_KEYS) assert.ok(about.some((b) => b.includes(`card.${k}`)), `the about list has a bullet for card.${k}`);
+}
+
 function assertDocMatchesCode(text) {
   const kindRows = tableRows(text, 'Event kinds');
   const kinds = kindRows.map((r) => strip(r[0]));
@@ -97,6 +117,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Setting names:'), [...S.SETTING_NAMES], 'setting names');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Draft uses:'), [...S.DRAFT_USES], 'draft uses');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Draft outcomes:'), [...S.DRAFT_OUTCOMES], 'draft outcomes');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
@@ -252,6 +274,10 @@ test('the counted table pin goes red when a cell drifts', () => {
   }
 });
 
+test('the document names every KNOWS entry and every about key', () => {
+  assertKnowsAndAbout(docText());
+});
+
 test('the pin goes red when a kind or field drifts', () => {
   const text = docText();
   const mutations = {
@@ -275,6 +301,8 @@ test('the pin goes red when a kind or field drifts', () => {
     'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
     'a decided-by value removed': text.replace('Decided by: `maintainer`, `clean-accepts`', 'Decided by: `maintainer`'),
     'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'a draft use dropped': text.replace(', `not-used`', ''),
+    'a draft outcome added': text.replace('Draft outcomes: `merged`', 'Draft outcomes: `merged`, `landed`'),
     'a measure unit dropped': text.replace('Measure units: `points`, `tokens`', 'Measure units: `points`'),
     'a question kind dropped': text.replace(', `hold`, `unknown`.', ', `hold`.'),
     'a spend cause added': text.replace('Spend causes: `change-at-hold`', 'Spend causes: `change-at-hold`, `idle`'),
@@ -300,11 +328,12 @@ test('the pin goes red when a kind or field drifts', () => {
     'the filed state removed': text.replace(', `filed #N`', ''),
     'the optional-conventions sentence removed': text.replace('conventions list is optional', 'conventions list is required'),
     'tests.install made required': text.replace('`tests.install` is optional', '`tests.install` is required'),
+    'the about paragraph\'s reading key removed': text.split('\n').filter((l) => !l.startsWith('- `reading`:')).join('\n'),
     'the install moved after the test command': text.replace('runs it before `tests.affected`', 'runs it after `tests.affected`'),
   };
   for (const [name, mutated] of Object.entries(mutations)) {
     assert.notStrictEqual(mutated, text, `${name}: the mutation changed the text`);
-    assert.throws(() => assertDocMatchesCode(mutated), assert.AssertionError, `${name} must fail the pin`);
+    assert.throws(() => { assertDocMatchesCode(mutated); assertKnowsAndAbout(mutated); }, assert.AssertionError, `${name} must fail the pin`);
   }
 });
 
@@ -340,4 +369,17 @@ test('AC18.2 and AC19.4: the doc names deputy in Decided by, not-sure in Stand-i
   const checkpoint = paragraph('Required fields', '`deputyCall` is');
   for (const w of ['`deputyCall`', '`deputyAnswered`', 'engine-deputy']) assert.ok(checkpoint.includes(w), w);
   assert.ok(text.includes('plugin/engine/deputy.md'));
+});
+
+test('#6956 AC18.1: the doc names deputy-drafts, the draft, day, draftUse, draftOutcome, the draft marker, the level line and the new checkpoint keys', () => {
+  const text = docText();
+  assert.ok(section(text, 'Event kinds').join('\n').includes('- `deputy-drafts`, added by'));
+  const deputy = section(text, 'Event kinds').join('\n').split(/\n\n/).find((x) => x.includes('A `decided` event by the deputy'));
+  for (const w of ['`drafted`', '`draft`', '`day`', '`draftUse`', '`draftOutcome`', 'engine-deputy-draft']) assert.ok(deputy.includes(w), w);
+  assert.ok(text.includes('| `/set deputy drafts rule {n}` | `deputy` |'));
+  const checkpoint = section(text, 'Required fields').join('\n').split(/\n\n/).find((x) => x.includes('`deputyCall` is'));
+  for (const w of ['`deputyDrafted`', '`draftSent`', '`drafted`']) assert.ok(checkpoint.includes(w), w);
+  // `day` is deputyCall's: its shape lists `day?`, and the sentence about it names `deputyCall.day`.
+  assert.ok(/`deputyCall` is `null` or[^]*?, day\?\}/.test(checkpoint), 'deputyCall shape lists day?');
+  assert.ok(checkpoint.includes('`deputyCall.day`, when present, is the `{date, used, limit}`'), 'deputyCall.day sentence');
 });

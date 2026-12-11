@@ -4,6 +4,8 @@
 //   RULE, ALLOWED                            the rule's number and the answer each kind of hold takes: a change to either is a new number
 //   ruleText                                 the rule's paragraph
 //   markerLine, markerPattern, noticeMarker  the answer's marker and its reader, and the settings notice's marker
+//   draftMarkerLine, draftMarkerPattern      the draft's marker (#6956) and its reader: its own prefix, so markerPattern never reads it
+//   isDraftMarker                            whether a line starts as the draft's marker: what the hold leaves out of its printed lines
 // It requires question.js alone, which requires no engine module but shapes.js, so nothing here reaches deputy.js.
 const question = require('./question');
 
@@ -18,6 +20,11 @@ const ruleText = () => 'where Test or CI failed three times or no CI run started
 const markerLine = (repoName, number, ask, hold) => `<!-- engine-deputy ${repoName}#${number} q${ask} ${hold} -->`;
 // markerLine's reader, for one issue: a whole line -> [, ask, hold]. The repository name is matched literally.
 const markerPattern = (repoName, number) => new RegExp(`^<!-- engine-deputy ${String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}#${number} q(\\d+) ([a-z-]+) -->$`);
+// The draft's marker: sits directly before the question's own marker. A whole line -> [, ask, hold]; the repository name is matched literally.
+const DRAFT_PREFIX = '<!-- engine-deputy-draft ';
+const draftMarkerLine = (repoName, number, ask, hold) => `${DRAFT_PREFIX}${repoName}#${number} q${ask} ${hold} -->`;
+const draftMarkerPattern = (repoName, number) => new RegExp(`^${DRAFT_PREFIX}${String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}#${number} q(\\d+) ([a-z-]+) -->$`);
+const isDraftMarker = (line) => line.startsWith(DRAFT_PREFIX);
 const noticeMarker = (handed, runs) => question.noticeMarker('deputy', handed, runs);
 
-module.exports = { RULE, ALLOWED, ruleText, markerLine, markerPattern, noticeMarker };
+module.exports = { RULE, ALLOWED, ruleText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, isDraftMarker, noticeMarker };

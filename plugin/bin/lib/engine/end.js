@@ -7,7 +7,7 @@
 // things: its `stopped` event is at `accept · ask`, the item's own pull request (merged) is not closed, and its closing
 // comment and result name the revert pull request and its merge (the checkpoint's `takeOut`). Keep the API small:
 //
-//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub?, exec? })
+//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, scrub?, sayScrub?, exec? })
 //     -> { end: 'stopped', reason, text }
 //   An item with a checkpoint (a call that finds none touches no claim, pull request or label). `reason` is the stopped
 //   event's reason, `why` the clause the comment gives (WHY[reason]), `host`/`machine` this machine's name and id
@@ -39,8 +39,15 @@
 //        the next run's step 2 retries from.
 //     5. the item's waits are ended, its Build streams copied to `kept-streams/` (a failed copy is said, never stops the end), the
 //        unpushed work and the handoff card kept beside them (workspace.keepEndedWork, #6898: a failure is said and the folder is
-//        kept, so the next run repeats this step), and the folder removed (workspace.remove); a throw is said, and the next run
-//        finishes.
+//        kept, so the next run repeats this step), then the card posted on the issue as the engine's own comment ending in
+//        `<!-- engine-card {repo}#{n} -->` (#6955): the one such comment is replaced in place (found by that last line among the
+//        engine's own comments, highest id; an edit refused posts a new one), and none on a superseded end. A failure is said
+//        naming the kept folder and never keeps the claim or the folder. Then the folder is removed (workspace.remove); a throw
+//        is said, and the next run finishes.
+//
+//   cardComment(card, { repoName, number, scrub? }) -> string | null; cardMarker(repoName, number) -> string
+//   The card comment's text (CARD_HEADING, the card's lines as model words, the marker last; null when no line is left to read
+//   or there is no card), and its marker line.
 //
 //   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
 //     -> { end: 'stopped', reason: 'grant-removed', text }
@@ -60,6 +67,8 @@ const workspace = require('./workspace');
 const { collapse, oneLine } = require('./files');
 const { STEPS } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
+const holds = require('./holds');
+const { redactOrWithhold } = require('../walkthrough/redact');
 
 const WHY = Object.freeze({
   'grant-removed': 'its `auto:build` grant was removed',
@@ -73,6 +82,75 @@ const opening = (why) => `The engine has stopped this item: ${why}. Nothing was 
 const sha7 = (sha) => String(sha || '').slice(0, 7);
 const takenOut = (reason, cp) => reason === 'take-out' && Boolean(cp && cp.takeOut);
 const takenOutLine = (cp) => `taken out: the revert of ${sha7(cp.mergeCommit)} merged as ${sha7(cp.takeOut.mergeCommit)}`;
+
+// The worker's last card, posted on the issue of a stopped item (#6955). Its words are model text under the engine's identity:
+// each line goes through the path scrub, redactOrWithhold, a cut of any run of three backticks or tildes to two, holds.modelWords
+// (a line with nothing left to read is dropped), the cut again (a removed reference can splice a run together) and a break of
+// a link reference definition's `]:` (no line opens a fence or defines a link); quiet runs over the whole; the marker is last.
+const CARD_HEADING = 'The last card a worker handed on before this item was stopped (the worker\'s own words, not checked by the engine):';
+const cardMarker = (repoName, number) => `<!-- engine-card ${repoName}#${number} -->`;
+const cutFences = (t) => t.replace(/`{3,}/g, '``').replace(/~{3,}/g, '~~');
+// a line that opens as a link reference definition or footnote definition (after quote and list markers): its `]:` is escaped
+const DEFINITION = /^((?:\s*(?:>|[-*+]|\d+[.)]))*\s*)(!?\[[^\]]*\]):/;
+function cardComment(card, { repoName, number, scrub = (t) => t }) {
+  if (card === null || card === undefined) return null;
+  const lines = String(card).split(/\r?\n/).filter((l) => l.trim() !== '')
+    .map((l) => holds.modelWords(cutFences(redactOrWithhold(scrub(l)).text)))
+    .filter((l) => l !== null)
+    .map((l) => cutFences(l).replace(DEFINITION, '$1$2\\:'));
+  if (lines.length === 0) return null;
+  return `${holds.quiet([CARD_HEADING, ...lines].join('\n'))}\n${cardMarker(repoName, number)}`;
+}
+
+// The room a detail has on a printed line: the item's say cuts a line at 300 after its "#N " prefix (collapse folds the
+// double space; counting "#N  " is a deliberate one-character slack), so what is fixed around the detail (its lead and
+// tail) is taken off, with a floor of 50.
+const detailRoom = (number, fixed) => Math.max(300 - `#${number}  `.length - fixed.length, 50);
+
+// The integration 403 claim.js throws as a NoCredentialError (a 401 goes on up).
+const integrationRefusal = (err) => Boolean(err && err.name === 'NoCredentialError' && err.status === 403);
+
+// Step 5's card: posted on the issue, or the engine's own card comment there (found by its marker as the last line, highest id)
+// edited in place, so a repeat after a kill posts no second one. A failure is said and never stops the end; a NoCredentialError
+// goes on up.
+function postCard({ github, slug, number, itemDir, work, print, scrub, sayScrub }) {
+  const repoName = slug.split('/')[1];
+  let detail;
+  let editDetail = null;
+  try {
+    const body = cardComment(checkpoint.readCard(itemDir), { repoName, number, scrub });
+    if (body === null) return;
+    const marker = cardMarker(repoName, number);
+    const all = pulls.comments(github, slug, number);
+    const isMine = pulls.engineMatcher(github, slug);
+    const own = all.filter((c) => isMine(c.login) && String(c.body).trimEnd().split(/\r?\n/).pop() === marker);
+    const last = own.reduce((a, c) => (a === null || c.id > a.id ? c : a), null);
+    if (last !== null) {
+      let edited;
+      try { edited = pulls.editComment(github, slug, last.id, body); } catch (err) {
+        if (!integrationRefusal(err)) throw err;
+        edited = { ok: false, detail: oneLine(err.message) }; // an installation token refused its own comment's edit: a refused edit
+      }
+      if (edited.ok) return;
+      editDetail = edited.detail;
+      const editLead = "the worker's card could not be edited in place on the issue (";
+      const editTail = '); a new comment is posted instead';
+      print(`${editLead}${collapse(sayScrub(collapse(editDetail, 200)), detailRoom(number, editLead + editTail))}${editTail}`);
+    }
+    const posted = pulls.postComment(github, slug, number, body);
+    if (posted.ok) return;
+    detail = posted.detail;
+  } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
+    detail = err && err.message ? err.message : String(err);
+  }
+  const kept = work.kept.includes('handoff-card.txt') ? `it is kept in ${sayScrub(work.keptDir)}` : 'it was not kept';
+  // The printed line is cut at 300 (the item's say), so the detail is sized to leave the kept clause whole.
+  const said = sayScrub(collapse(editDetail === null ? detail : `${editDetail}; ${detail}`, 400));
+  const lead = "the worker's card could not be posted on the issue (";
+  const room = detailRoom(number, lead + `); ${kept}`);
+  print(`${lead}${collapse(said, room)}); ${kept}`);
+}
 
 function closingComment(cp, why) {
   if (takenOut(cp.ending.reason, cp)) {
@@ -124,17 +202,19 @@ function endWaits({ dir, slug, number, now, account }) {
   for (const scope of [`item:${slug}#${number}`, `setup:${slug}#${number}`]) events.endWait({ dir, scope, now, account });
 }
 
-function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub = (t) => t, exec }) {
+function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, scrub = (t) => t, sayScrub = (t) => t, exec }) {
   let cp = checkpoint.readCheckpoint(itemDir);
   const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(why);
   const retry = Boolean(cp && cp.ending);
   if (cp && (!cp.ending || cp.ending.eventDue === true)) {
     const begun = cp.ending ? Object.fromEntries(Object.entries(cp.ending).filter(([k]) => k !== 'eventDue')) : { reason, commented: false };
     const at = reason === 'take-out' ? STEPS.ASK : cp.question && cp.question.where ? cp.question.where : cp.last;
+    const owed = checkpoint.draftOwed(cp, 'stopped');
+    const draft = 'draftOutcome' in owed.event ? owed.event : checkpoint.draftAsked(cp) ? { draftUse: 'not-used' } : {};
     cp = checkpoint.move({
       dir, itemDir, checkpoint: cp,
-      patch: { ending: begun, ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null },
-      event: { kind: 'stopped', repo: slug, item: number, station: at.station, step: at.step, reason }, now, account,
+      patch: { ending: begun, ...owed.patch, ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null },
+      event: { kind: 'stopped', repo: slug, item: number, station: at.station, step: at.step, reason, ...draft }, now, account,
     }).checkpoint;
   }
   let postFailed = false; // the checkpoint is what the next run retries the post from: it is kept
@@ -221,6 +301,7 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     const what = work.kept.map((f) => (f === 'work.patch' ? 'the unpushed work (work.patch)' : 'the handoff card')).join(' and ');
     print(`kept ${what} in ${sayScrub(work.keptDir)}`);
   }
+  if (!superseded) postCard({ github, slug, number, itemDir, work, print, scrub, sayScrub });
   try { workspace.remove(itemDir); } catch (err) {
     print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
   }
@@ -251,7 +332,7 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
 // answers.js make, with `why` from WHY.
 const endFor = (s, reason) => endWithoutMerge({
   github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
-  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, sayScrub: s.sayScrub, exec: s.exec,
+  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
 });
 
-module.exports = { WHY, endWithoutMerge, endUnheldClaim, endFor };
+module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, endWithoutMerge, endUnheldClaim, endFor };
