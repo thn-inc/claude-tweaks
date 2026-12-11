@@ -24,7 +24,7 @@ const SETTINGS_TITLE = 'Engine settings';
 const DEFAULTS = Object.freeze({
   'clean-accepts': Object.freeze({ on: false, rule: null }),
   'clean-accepts-limit': 20,
-  deputy: Object.freeze({ on: false, rule: null }),
+  deputy: Object.freeze({ on: false, rule: null, level: 'off' }),
   'deputy-points': 0.10,
   'priority-first': false,
 });
@@ -44,17 +44,27 @@ const set = (setting, value, text) => ({ kind: 'set', setting, value, text });
 // A rule: a whole number 1 to 999. A reason never repeats the comment's own words (an @word would notify an account).
 const ruleOf = (word) => (WHOLE.test(word || '') && Number(word) >= 1 && Number(word) <= 999 ? Number(word) : null);
 
+// The deputy's value carries its level beside on and rule; Clean accepts' does not.
 function standIn(setting, rest) {
-  if (rest.length === 1 && rest[0] === 'off') return set(setting, { on: false, rule: null }, 'off');
+  const deputyValue = (on, rule, level) => (setting === 'deputy' ? { on, rule, level } : { on, rule });
+  if (rest.length === 1 && rest[0] === 'off') return set(setting, deputyValue(false, null, 'off'), 'off');
+  if (setting === 'deputy' && rest[0] === 'drafts') {
+    if (rest.length === 1 || rest[1] !== 'rule') return unusable('drafts needs a rule: drafts rule {n}');
+    if (rest.length === 2) return unusable('drafts rule needs a rule number from 1 to 999: drafts rule {n}');
+    const rule = ruleOf(rest[2]);
+    if (rule === null) return unusable('the rule is a whole number from 1 to 999: drafts rule {n}');
+    if (rest.length > 3) return unusable('nothing may follow the rule number: drafts rule {n}');
+    return set(setting, deputyValue(false, rule, 'drafts'), `drafts rule ${rest[2]}`);
+  }
   if (rest[0] === 'on') {
     if (rest.length === 1 || rest[1] !== 'rule') return unusable('on needs a rule: on rule {n}');
     if (rest.length === 2) return unusable('on rule needs a rule number from 1 to 999');
     const rule = ruleOf(rest[2]);
     if (rule === null) return unusable('the rule is a whole number from 1 to 999');
     if (rest.length > 3) return unusable('nothing may follow the rule number');
-    return set(setting, { on: true, rule }, `on rule ${rest[2]}`);
+    return set(setting, deputyValue(true, rule, 'answers'), `on rule ${rest[2]}`);
   }
-  return unusable(`${setting} takes on rule {n} or off`);
+  return unusable(setting === 'deputy' ? 'deputy takes on rule {n}, drafts rule {n} or off' : `${setting} takes on rule {n} or off`);
 }
 
 // body -> { kind: 'none' } | { kind: 'unusable', why } | { kind: 'set', setting, value, text }
@@ -178,24 +188,29 @@ function readSettings(github, slug, { numbers } = {}) {
 
 // ---- the text ----
 
-const LINES = [
+const LEVELS = ['off', 'drafts', 'answers'];
+// 'off' | 'drafts' | 'answers'; a value built without level (a mock, an older writer) reads by its on flag.
+const deputyLevel = (value) => (value && LEVELS.includes(value.level) ? value.level : value && value.on === true ? 'answers' : 'off');
+
+const LINES = Object.freeze([
   ['/set clean-accepts on rule {n}', 'clean-accepts', 'the engine accepts a clean item itself, by rule {n}'],
   ['/set clean-accepts off', 'clean-accepts', 'the engine leaves every accept to you'],
   ['/set clean-accepts limit {n}', 'clean-accepts-limit', 'at most {n} clean accepts a day for each machine (0 to 1000)'],
   ['/set deputy on rule {n}', 'deputy', 'the engine answers a question for you, by rule {n}'],
+  ['/set deputy drafts rule {n}', 'deputy', 'the engine writes its answer into the question; you send it', 'To move from answers to drafts while an older engine still runs here, post /set deputy off first.'],
   ['/set deputy off', 'deputy', 'the engine leaves every question to you'],
-  ['/set deputy points {x}', 'deputy-points', 'at most {x} points of answers a day for each machine (0 to 10, three decimals)'],
+  ['/set deputy points {x}', 'deputy-points', 'at most {x} points of drafts and answers a day for each machine (0 to 10, three decimals)'],
   ['/set priority-first on', 'priority-first', 'the engine takes the highest priority first'],
   ['/set priority-first off', 'priority-first', 'the engine takes items in the order they come'],
-];
+].map((row) => Object.freeze(row)));
 
 function renderText({ slug, version, rules = RULE_TEXTS }) {
-  // Always the eight lines; an on-rule line shows the rule number of its stand-in's newest entry, {n} when it has none.
+  // Always every row of LINES; a rule line shows the rule number of its stand-in's newest entry, {n} when it has none.
   const newest = (name) => rules.filter((r) => r.standIn === name).pop();
-  const lines = LINES.map(([line, setting, effect]) => {
-    const r = line.includes('on rule') ? newest(setting) : undefined;
+  const lines = LINES.flatMap(([line, setting, effect, note]) => {
+    const r = / rule \{n\}/.test(line) ? newest(setting) : undefined;
     const n = r ? String(r.number) : '{n}';
-    return `- \`${line.replace('{n}', n)}\`: ${effect.replace('{n}', n)}`;
+    return [`- \`${line.replace('{n}', n)}\`: ${effect.replace('{n}', n)}`, ...(note ? [`  ${note}`] : [])];
   });
   const paragraphs = rules.map((r) => `Rule ${r.number} of ${STAND_IN_TITLES[r.standIn] || r.standIn}: ${r.text}`);
   return [
@@ -373,6 +388,6 @@ function settingsNotice(s, issue, { standIn, text, handed, runs }) {
 }
 
 module.exports = {
-  SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS,
+  SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS, LINES, deputyLevel,
   parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep, settingsNotice,
 };
