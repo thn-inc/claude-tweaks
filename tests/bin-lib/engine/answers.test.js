@@ -833,6 +833,13 @@ test('#6956 AC15.3 AC15.4: a kill between the trip back and the decided move wri
   // a later pass writes no second decided event and keeps draftSent
   assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
   assert.deepStrictEqual([kinds(w, 'decided').length, w.cp().draftSent], [1, true]);
+  // while its outcome is owed, an interrupted Build and the resumed pass after it keep draftSent
+  const ctl = new AbortController();
+  w.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => ctl.abort('engine-restart') });
+  assert.strictEqual((await go(w, { signal: ctl.signal })).end, 'interrupted');
+  assert.deepStrictEqual([kinds(w, 'interrupted').length, w.cp().draftSent], [1, true], 'interrupted');
+  assert.strictEqual((await go(w, { deps: { beforeStep: toBuild } })).end, 'at-build');
+  assert.deepStrictEqual([kinds(w, 'decided').length, w.cp().draftSent], [1, true], 'resumed');
 });
 
 test('#6956 AC13.3: a hand close of the issue on a drafted question is a stop that did not use the draft', async (t) => {
@@ -842,4 +849,39 @@ test('#6956 AC13.3: a hand close of the issue on a drafted question is a stop th
   await go(w);
   assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.draftUse]), [['stop', 'not-used']]);
   assert.strictEqual(kinds(w, 'stopped').length, 1);
+});
+
+// A drafted run-again recorded as Task 5 leaves it on the item's current hold: deputyCall at drafted, deputyDrafted at the question's ask.
+const draftRunAgain = (w, hold) => {
+  const cp = w.cp();
+  const call = { ask: cp.asked, hold, step: 'drafted', standIn: 'drafted', cause: 'drafted', answer: 'run-again', quotes: ['q'], points: 0.01, reading: null, failing: [], posted: true };
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyCall: call, deputyDrafted: { ask: cp.asked, hold, answer: 'run-again' } }), w.ctx().now);
+};
+const carried = (s, cp) => (!cp.held && !cp.question ? { end: 'carried' } : null);
+
+test('#6956 AC13.1 AC15.3: a drafted run-again sent back at Test is as-written, and its move writes draftSent', async (t) => {
+  const w = world(t, { ghCap: GH_CAP });
+  w.queue.push(edit());
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 1 - adds\n' } });
+  // two trips already made: Test's failure is the third trip back, held with run-again offered
+  const twoTrips = (s, cp) => { if (cp.roundTrips !== 2 && !cp.held) checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { roundTrips: 2 }), w.ctx().now); return null; };
+  const r = await go(w, { deps: { beforeStep: twoTrips } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  draftRunAgain(w, 'third-trip-back');
+  const id = comment(w, '/answer run-again');
+  assert.strictEqual((await go(w, { deps: { beforeStep: carried } })).end, 'carried');
+  assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.station, e.draftUse, e.answer]), [['run-again', 'test', 'as-written', id]]);
+  assert.deepStrictEqual([w.cp().held, w.cp().question, w.cp().draftSent], [null, null, true]);
+});
+
+test('#6956 AC13.1 AC15.3: a drafted run-again sent back on a no-ci-run hold is as-written, and its move writes draftSent', async (t) => {
+  const w = await held(t);
+  const cp = w.cp();
+  const where = { station: 'merge', step: 'ci' };
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { last: { station: 'merge', step: 'ci', try: 1 }, held: { reason: 'no-ci-run', text: 'no CI run started' }, question: { ...cp.question, kind: 'no-ci-run', offers: RAN, where } }), w.ctx().now);
+  draftRunAgain(w, 'no-ci-run');
+  const id = comment(w, '/answer run-again');
+  assert.strictEqual((await go(w, { deps: { beforeStep: carried } })).end, 'carried');
+  assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.station, e.draftUse, e.answer]), [['run-again', 'merge', 'as-written', id]]);
+  assert.deepStrictEqual([w.cp().held, w.cp().pr, w.cp().draftSent], [null, null, true]);
 });
