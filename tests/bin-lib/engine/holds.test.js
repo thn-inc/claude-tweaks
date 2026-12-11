@@ -595,3 +595,14 @@ test('#6956 AC21.4: deputyDrafted reads the newest draft marker of the engine ow
   const two = [cmt(drafted('ceiling', 2)), cmt(drafted('no-ci-run', 4, { answer: 'run-again', quotes: ['q'] }))];
   assert.deepStrictEqual(deputyDrafted(two, mineLogin, 'widgets', 7), { ask: 4, hold: 'no-ci-run', answer: 'run-again' });
 });
+
+test('#6956 AC15.1 AC15.3 AC15.4 AC15.5: the next hold after a sent draft is held-again, once; a wait before it keeps the owed outcome', async (t) => {
+  const { w, s } = seeded(t, { draftSent: true, held: null, question: null, last: { station: 'build', step: 'implement', try: 1 } });
+  const state = require(path.join(LIB, 'engine', 'item-state'));
+  state.waitFor(s, 'tokens', 'no room', { scope: 'item', where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(w.cp().draftSent, true, 'a wait keeps it');
+  await hold(s, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  const helds = w.events().filter((e) => e.kind === 'held');
+  assert.deepStrictEqual(helds.map((e) => e.draftOutcome), ['held-again']);
+  assert.strictEqual(w.cp().draftSent, null);
+});

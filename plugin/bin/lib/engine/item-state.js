@@ -307,6 +307,7 @@ async function hold(s, desc) {
 function postHold(s, desc, { deputy = null, worker = null, notice = null, posted = false } = {}) {
   const { reason, where, found, extra = {} } = desc;
   const cp = checkpoint.readCheckpoint(s.itemDir);
+  const owed = cp.draftSent === true && reason !== 'accept'; // a sent draft's outcome: the next hold writes it once
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
   let asked;
   try { asked = holds.ask(s, cp, desc); } catch (err) {
@@ -321,8 +322,8 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   const call = posted && cp.deputyCall ? { deputyCall: { ...cp.deputyCall, posted: true } } : {};
   const drafted = desc.draft ? { deputyDrafted: { ask: asked.ask, hold: reason, answer: desc.draft.answer } } : {};
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted },
-    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}) });
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, ...call, ...drafted, ...(owed ? { draftSent: null } : {}) },
+    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...(owed ? { draftOutcome: 'held-again' } : {}) });
   s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');

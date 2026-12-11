@@ -310,7 +310,7 @@ function handAction(s, cp) {
     if (pr.merged && counts(pr.mergedBy)) {
       replyOnce(`merged-pr${cp.pr}`, REPLY.handMerged);
       // merged by hand: no land of the engine's read the guarded files, so none is recorded (Accept says so)
-      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge', draftUseOf(cp, 'merge', '')));
+      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 }, ...(cp.draftSent === true ? { draftSent: null } : {}) }, decidedEvent(where, 'merge', { ...draftUseOf(cp, 'merge', ''), ...(cp.draftSent === true ? { draftOutcome: 'merged' } : {}) }));
       s.say(s.scrub(`pull request #${cp.pr} was merged by hand: taken as merge`));
       return { taken: true, out: null };
     }

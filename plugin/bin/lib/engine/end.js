@@ -131,10 +131,11 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   if (cp && (!cp.ending || cp.ending.eventDue === true)) {
     const begun = cp.ending ? Object.fromEntries(Object.entries(cp.ending).filter(([k]) => k !== 'eventDue')) : { reason, commented: false };
     const at = reason === 'take-out' ? STEPS.ASK : cp.question && cp.question.where ? cp.question.where : cp.last;
+    const draft = cp.draftSent === true ? { draftOutcome: 'stopped' } : checkpoint.draftAsked(cp) ? { draftUse: 'not-used' } : {};
     cp = checkpoint.move({
       dir, itemDir, checkpoint: cp,
-      patch: { ending: begun, ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null },
-      event: { kind: 'stopped', repo: slug, item: number, station: at.station, step: at.step, reason }, now, account,
+      patch: { ending: begun, ...(cp.draftSent === true ? { draftSent: null } : {}), ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null },
+      event: { kind: 'stopped', repo: slug, item: number, station: at.station, step: at.step, reason, ...draft }, now, account,
     }).checkpoint;
   }
   let postFailed = false; // the checkpoint is what the next run retries the post from: it is kept
