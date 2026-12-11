@@ -38,7 +38,7 @@ files:
 - **Action:** find the item-less `decided` event with `setting: 'count-mark'`, `value: 'here'` and `markedAt`.
 - **Should feel:** certain. One event per mark, its `markedAt` equal to the comment's time.
 - **Should understand:**
-  - Each repository has its own mark; the two repositories of the order are added by hand in the look back.
+  - Each repository has its own mark and its own count; a look back across several repositories adds their counts by hand.
   - The mark in force is the newest such event in this machine's `events.jsonl` — never read from the issue.
   - The engine's `word` names `count-mark`: a machine whose word lacks it counts nothing, which is not the same as a zero count.
 - **Red flags:**
