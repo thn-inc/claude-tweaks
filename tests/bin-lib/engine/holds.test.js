@@ -714,3 +714,24 @@ test('a hold whose card cannot be read posts The worker\'s card could not be rea
   assert.ok(!('about' in heldOf(w)));
   assert.strictEqual(shapes.validateEvent(heldOf(w)).ok, true);
 });
+
+test('#6956 AC6.1: the draft lines follow the worker\'s account and precede the rule line', async (t) => {
+  const { w, s } = seeded(t);
+  withCard(w, { reading: 'the first one' });
+  t.mock.method(deputyMod, 'run', async () => ({ answered: false, ended: false, outcome: 'drafted', cause: 'drafted', reading: null, points: 0, failing: [], draft: DRAFT, standIn: 'drafted', standInText: 'the deputy drafted an answer; sending it is yours', block: null, notice: null }));
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  const at = (p) => lines.findIndex((l) => l.startsWith(p));
+  const order = [at(PASSAGE_HEAD), at("  The worker's reading: "), at('The deputy (a model) suggests: '), at('  Its note: '), at('  It quotes: '), at(RULE_PREFIX)];
+  assert.ok(order.every((i) => i >= 0), lines.join('\n'));
+  assert.deepStrictEqual([...order].sort((a, b) => a - b), order, lines.join('\n'));
+  assert.deepStrictEqual(lines.slice(order[1], order[5] + 1), [
+    "  The worker's reading: the first one",
+    'The deputy (a model) suggests: change',
+    '  Its note: "' + DRAFT.note + '"',
+    ...DRAFT.quotes.map((q) => '  It quotes: "' + q + '"'),
+    RULE_PREFIX + ruleFor('gap'),
+  ]);
+  assert.strictEqual(lines[lines.length - 2], deputyRule.draftMarkerLine('widgets', 7, 1, 'gap'));
+  assert.strictEqual(lines[lines.length - 1], '<!-- engine-question widgets#7 q1 gap -->');
+});
