@@ -159,7 +159,7 @@ Expected: PASS.
   - Review Focus 3: two repos, each with its own mark and one merged item → each count is `merged: 1`.
   In `report-measure.test.js`:
   - `AC10.1`: on a seeded folder with a Clean accepts switch-on and ten accepted items (reuse its scenario helper), `report.measuredEventsOf(dir, { now })` is deep-equal to the same call after appending a mark set event's `counted` events at later times (Review Focus 1); `report.figures`' `stands` repo list is unchanged by a `counted` event for another repo.
-  - `AC14.4`: `countedEventsOf` and `figures(...).counts` (Task 5) both take the mark from `markOf` over the read events, like `switchOnOf`. `AC14.5`: an admin mark comment with no published `set` event yet (folder holds none) → `countedEventsOf` returns `[]`.
+  - `AC14.4`: `countedEventsOf` and `figures(...).stands[].count` (Task 5) both take the mark from `markOf` over the read events, like `switchOnOf`. `AC14.5`: an admin mark comment with no published `set` event yet (folder holds none) → `countedEventsOf` returns `[]`.
   - `AC8.4` (report half): `countedEventsOf` returns one body for a repo with a mark and no Clean accepts set event; `AC8.5`: `[]` with no mark.
 
 - [ ] **Step 2: Run the tests to verify they fail**
