@@ -489,31 +489,35 @@ function installedVersionOf(deps) {
 // is said once and tried again at the next ten-minute check; a reading that cannot be written is not remembered, so the next
 // pass tries it again. -> { worked, appended }
 const MEASURE_EVERY_MS = 10 * 60 * 1000;
-function publishMeasures({ dir, now, account, state, say, scrub = pathScrubber(dir, { engineFolder: false }), read = report.measuredEventsOf, append = events.appendEvent }) {
+function publishMeasures({ dir, now, account, state, say, scrub = pathScrubber(dir, { engineFolder: false }), read = report.measuredEventsOf, readCounted = report.countedEventsOf, append = events.appendEvent }) {
   const t = msOf(now);
   if (t < state.next) return { worked: false, appended: 0 };
   state.next = t + MEASURE_EVERY_MS;
   const text = (err) => collapse(scrub(String(err && err.message || err)), 200);
-  let bodies;
-  try { bodies = read(dir, { now: t }); } catch (err) { say(`the stand-ins measure could not be worked out: ${text(err)}`); return { worked: true, appended: 0 }; }
+  // The two reads are separate fault lines: a failed one skips only its own bodies, the other still runs in the pass.
+  const parts = [];
+  try { parts.push({ bodies: read(dir, { now: t }), key: (body) => `${body.repo} ${body.reading}`, name: 'stand-ins reading', cannotWrite: 'a stand-ins reading could not be written', cannotPublish: 'the stand-ins readings could not be published' }); } catch (err) { say(`the stand-ins measure could not be worked out: ${text(err)}`); }
+  try { parts.push({ bodies: readCounted(dir, { now: t }), key: (body) => `counted ${body.repo} ${body.markedAt}`, cannotWrite: 'a count from your mark could not be written', cannotPublish: 'the counts from your mark could not be published' }); } catch (err) { say(`the count from your mark could not be worked out: ${text(err)}`); }
   let appended = 0;
-  try {
-    for (const body of bodies) {
-      const key = `${body.repo} ${body.reading}`;
-      const seen = JSON.stringify(body);
-      if (state.last.get(key) === seen) continue;
-      try {
-        append({ dir, event: body, now, account });
-      } catch (err) {
-        // an event the writer refused or an fs fault (EACCES, ENOSPC); a Node ERR_ code is a programming fault and stops the pass
-        if (!(err && (err.code === 'EVENT_INVALID' || (typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code))))) throw err;
-        say(`a stand-ins reading could not be written: ${text(err)}`);
-        continue;
+  for (const part of parts) {
+    try {
+      for (const body of part.bodies) {
+        const key = part.key(body);
+        const seen = JSON.stringify(body);
+        if (state.last.get(key) === seen) continue;
+        try {
+          append({ dir, event: body, now, account });
+        } catch (err) {
+          // an event the writer refused or an fs fault (EACCES, ENOSPC); a Node ERR_ code is a programming fault and stops the pass
+          if (!(err && (err.code === 'EVENT_INVALID' || (typeof err.code === 'string' && /^E[A-Z]+$/.test(err.code))))) throw err;
+          say(`${part.cannotWrite}: ${text(err)}`);
+          continue;
+        }
+        state.last.set(key, seen);
+        appended += 1;
       }
-      state.last.set(key, seen);
-      appended += 1;
-    }
-  } catch (err) { say(`the stand-ins readings could not be published: ${text(err)}`); }
+    } catch (err) { say(`${part.cannotPublish}: ${text(err)}`); }
+  }
   return { worked: true, appended };
 }
 
@@ -745,7 +749,7 @@ async function runLoop(args, deps, engine) {
       }
 
       publishMeasures({
-        dir, now: deps.now, account, state: measuredState, read: deps.measuredEventsOf || report.measuredEventsOf, scrub: sayScrub,
+        dir, now: deps.now, account, state: measuredState, read: deps.measuredEventsOf || report.measuredEventsOf, readCounted: deps.countedEventsOf || report.countedEventsOf, scrub: sayScrub,
         say: (l) => { if (measuredSaid !== l) { measuredSaid = l; out(l); } },
       });
 

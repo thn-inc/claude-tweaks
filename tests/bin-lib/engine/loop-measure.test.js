@@ -233,3 +233,97 @@ test('a TypeError from the append side prints one line, appends nothing and stor
   assert.strictEqual(h.state.last.size, 0);
   assert.strictEqual(measuredIn(dir).length, 0);
 });
+
+// ---- the count from the mark, published with the readings (#6953) ----
+const markEvent = (minutes, comment = 5) => E('decided', {
+  item: null, minutes, station: 'accept', decision: 'set', setting: 'count-mark', value: 'here', by: 'maintainer',
+  markedAt: new Date(T0 + minutes * MIN).toISOString(), settingsIssue: 1, settingsComment: comment,
+});
+const markedScenario = (minutes = 1) => [markEvent(minutes), ...counted(1), ...counted(2)];
+const countedIn = (dir) => (fs.existsSync(path.join(dir, 'events.jsonl'))
+  ? shapes.parseEventLines(readText(path.join(dir, 'events.jsonl'))).map((l) => l.event).filter((e) => e.kind === 'counted') : []);
+const addMerged = (dir, k, at) => { for (const { minutes, ...event } of counted(k)) events.appendEvent({ dir, event, now: () => new Date(at + minutes * 0), account: 'a1' }); };
+
+test('AC8.1/AC8.2: one counted event on the first pass, none inside ten minutes, none unchanged, one after a new merged item', () => {
+  const dir = seed(markedScenario());
+  const h = rig(dir);
+  assert.strictEqual(h.pass().appended, 1);
+  assert.strictEqual(countedIn(dir).length, 1);
+  h.t += 9 * MIN;
+  assert.strictEqual(h.pass().appended, 0);
+  h.t += MIN;
+  assert.strictEqual(h.pass().appended, 0);
+  assert.strictEqual(countedIn(dir).length, 1);
+  addMerged(dir, 3, h.t - MIN);
+  h.t += 10 * MIN;
+  assert.strictEqual(h.pass().appended, 1);
+  const got = countedIn(dir);
+  assert.strictEqual(got.length, 2);
+  assert.strictEqual(got[1].merged, got[0].merged + 1);
+});
+
+test('AC8.3: a fresh state appends the unchanged count once more', () => {
+  const dir = seed(markedScenario());
+  rig(dir).pass();
+  const second = rig(dir);
+  second.t += 11 * MIN;
+  assert.strictEqual(second.pass().appended, 1);
+  assert.strictEqual(countedIn(dir).length, 2);
+});
+
+test('AC8.4: a repo with a mark and no Clean accepts switch-on gets its counted event', () => {
+  const dir = seed(markedScenario());
+  assert.ok(!markedScenario().some((e) => e.setting === 'clean-accepts'));
+  assert.strictEqual(rig(dir).pass().appended, 1);
+  assert.strictEqual(measuredIn(dir).length, 0);
+  assert.strictEqual(countedIn(dir)[0].repo, 'o/r');
+});
+
+test('AC8.5: no mark, no counted event', () => {
+  const dir = seed(scenario());
+  rig(dir).pass();
+  assert.strictEqual(countedIn(dir).length, 0);
+});
+
+test('AC9.2: after a second mark the next pass counts from the second markedAt', () => {
+  const dir = seed(markedScenario());
+  const h = rig(dir);
+  h.pass();
+  const first = countedIn(dir)[0].markedAt;
+  events.appendEvent({ dir, event: (({ minutes, ...e }) => e)(markEvent(40, 6)), now: () => new Date(T0 + 40 * MIN), account: 'a1' });
+  h.t += 11 * MIN;
+  assert.strictEqual(h.pass().appended, 1);
+  const got = countedIn(dir);
+  assert.strictEqual(got[1].markedAt, new Date(T0 + 40 * MIN).toISOString());
+  assert.notStrictEqual(got[1].markedAt, first);
+  h.t += 11 * MIN;
+  assert.strictEqual(h.pass().appended, 0);
+  assert.strictEqual(countedIn(dir).filter((e) => e.markedAt === first).length, 1);
+});
+
+test('a failing counted read says one scrubbed line and the measured reading still appends', () => {
+  const dir = seed([...scenario(), markEvent(1)]);
+  const home = os.homedir();
+  const h = rig(dir, { readCounted: () => { throw Object.assign(new Error(`EACCES: denied ${home}/x`), { code: 'EACCES' }); } });
+  assert.strictEqual(h.pass().appended, 1);
+  assert.strictEqual(measuredIn(dir).length, 1);
+  assert.strictEqual(h.said.length, 1);
+  assert.ok(h.said[0].startsWith('the count from your mark could not be worked out: ') && h.said[0].includes('~/x') && !h.said[0].includes(home), h.said[0]);
+});
+
+test('a failing measured read says its line and the count still appends', () => {
+  const dir = seed(markedScenario());
+  const h = rig(dir, { read: () => { throw new Error('measured boom'); } });
+  assert.strictEqual(h.pass().appended, 1);
+  assert.strictEqual(countedIn(dir).length, 1);
+  assert.strictEqual(h.said.length, 1);
+  assert.ok(h.said[0].startsWith('the stand-ins measure could not be worked out: '), h.said[0]);
+});
+
+test('a count the writer refuses is said once and not remembered', () => {
+  const dir = seed(markedScenario());
+  const h = rig(dir, { append: () => { throw Object.assign(new Error('EACCES: nope'), { code: 'EACCES' }); } });
+  assert.strictEqual(h.pass().appended, 0);
+  assert.ok(h.said.some((l) => l.startsWith('a count from your mark could not be written: ')), h.said.join('|'));
+  assert.ok(![...h.state.last.keys()].some((k) => k.startsWith('counted ')));
+});
