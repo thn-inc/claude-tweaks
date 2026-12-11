@@ -11,7 +11,7 @@ files:
 
 # Keep the Engine's Branches Up to Date With Main
 
-**Persona:** the maintainer of a repository the engine works in, whose items sit long enough between visits that main moves under them. A sibling item merges, and a held item's branch is now behind. He wants the engine to merge main in before the next worker starts, not to find a stale branch at Test or at merge.
+**Persona:** the maintainer of a repository the engine works in, whose items sit long enough between visits that main moves under them. A sibling item merges, and a held item's branch is now behind. They want the engine to merge main in before the next worker starts, not to find a stale branch at Test or at merge.
 **Goal:** switch "Branches up to date" on, then see, on the questions and in the report, whether branches were behind, brought up to date, or left with a conflict.
 **Entry point:** the repository's Engine settings issue (label `engine-settings`, journey `change-an-engine-setting-with-a-set-line-6811`).
 **Success state:** the setting reads on under rule 1. Before every Build visit of an item with a pushed branch, and before every Test run, the engine reads the branch against main and, when it is behind and does not conflict, merges main in and pushes. A conflict shows on the item's next question. `engine report` counts the visits that started behind main.
