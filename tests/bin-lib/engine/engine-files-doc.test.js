@@ -97,6 +97,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Setting names:'), [...S.SETTING_NAMES], 'setting names');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Draft uses:'), [...S.DRAFT_USES], 'draft uses');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Draft outcomes:'), [...S.DRAFT_OUTCOMES], 'draft outcomes');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
@@ -244,6 +246,8 @@ test('the pin goes red when a kind or field drifts', () => {
     'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
     'a decided-by value removed': text.replace('Decided by: `maintainer`, `clean-accepts`', 'Decided by: `maintainer`'),
     'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'a draft use dropped': text.replace(', `not-used`', ''),
+    'a draft outcome added': text.replace('Draft outcomes: `merged`', 'Draft outcomes: `merged`, `landed`'),
     'a measure unit dropped': text.replace('Measure units: `points`, `tokens`', 'Measure units: `points`'),
     'a question kind dropped': text.replace(', `hold`, `unknown`.', ', `hold`.'),
     'a spend cause added': text.replace('Spend causes: `change-at-hold`', 'Spend causes: `change-at-hold`, `idle`'),
@@ -309,4 +313,14 @@ test('AC18.2 and AC19.4: the doc names deputy in Decided by, not-sure in Stand-i
   const checkpoint = paragraph('Required fields', '`deputyCall` is');
   for (const w of ['`deputyCall`', '`deputyAnswered`', 'engine-deputy']) assert.ok(checkpoint.includes(w), w);
   assert.ok(text.includes('plugin/engine/deputy.md'));
+});
+
+test('#6956 AC18.1: the doc names deputy-drafts, the draft, day, draftUse, draftOutcome, the draft marker, the level line and the new checkpoint keys', () => {
+  const text = docText();
+  assert.ok(section(text, 'Event kinds').join('\n').includes('- `deputy-drafts`, added by'));
+  const deputy = section(text, 'Event kinds').join('\n').split(/\n\n/).find((x) => x.includes('A `decided` event by the deputy'));
+  for (const w of ['`drafted`', '`draft`', '`day`', '`draftUse`', '`draftOutcome`', 'engine-deputy-draft']) assert.ok(deputy.includes(w), w);
+  assert.ok(text.includes('| `/set deputy drafts rule {n}` | `deputy` |'));
+  const checkpoint = section(text, 'Required fields').join('\n').split(/\n\n/).find((x) => x.includes('`deputyCall` is'));
+  for (const w of ['`deputyDrafted`', '`draftSent`', '`drafted`', 'day?']) assert.ok(checkpoint.includes(w), w);
 });
