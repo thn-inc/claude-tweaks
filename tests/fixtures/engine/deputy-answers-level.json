@@ -1,0 +1,478 @@
+{
+  "answered": {
+    "events": [
+      {
+        "kind": "planned",
+        "repo": "acme/widgets",
+        "item": 7,
+        "station": "schedule",
+        "step": "admit",
+        "process": "build-an-item@1",
+        "route": "small",
+        "stations": [
+          "schedule",
+          "build",
+          "test",
+          "review",
+          "merge",
+          "accept"
+        ],
+        "card": "3fa9c02",
+        "models": {
+          "implement": "sonnet/high",
+          "read": "opus/high"
+        },
+        "mode": "named"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "schedule",
+        "step": "workspace",
+        "try": 1,
+        "outcome": "passed",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "started",
+        "station": "build",
+        "step": "implement",
+        "try": 1,
+        "due": "2026-11-30T10:20:00.000Z"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "build",
+        "step": "implement",
+        "try": 1,
+        "worker": {
+          "model": "sonnet",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 106,
+          "rewritten": 0,
+          "tokens": {
+            "input": 100,
+            "output": 10,
+            "cacheWrite": 5,
+            "cacheRead": 1
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 100,
+              "output": 10,
+              "cacheWrite": 5,
+              "cacheRead": 1
+            }
+          }
+        },
+        "outcome": "ended",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "started",
+        "station": "build",
+        "step": "implement",
+        "try": 2,
+        "due": "2026-11-30T10:20:00.000Z"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "build",
+        "step": "implement",
+        "try": 2,
+        "worker": {
+          "model": "sonnet",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 106,
+          "rewritten": 0,
+          "tokens": {
+            "input": 100,
+            "output": 10,
+            "cacheWrite": 5,
+            "cacheRead": 1
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 100,
+              "output": 10,
+              "cacheWrite": 5,
+              "cacheRead": 1
+            }
+          }
+        },
+        "outcome": "ended",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "sent-back",
+        "station": "build",
+        "step": "implement",
+        "try": 2,
+        "to": "build",
+        "reason": "change"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "decided",
+        "station": "build",
+        "step": "implement",
+        "decision": "change",
+        "by": "deputy",
+        "hold": "ceiling",
+        "rule": 1,
+        "comment": 1002,
+        "text": "Answered for you · widgets #7 · by the deputy (a model)\n  Held at Build: two tries ended at a ceiling or with a partial card\n  Answer: change. Its note: \"read only the top part of src/a.js\"\n  Its reason: \"the card says the change filled the context\"\nIts acceptance comes to you.\nTo stop the item, take its build grant off this issue.\n<!-- engine-deputy widgets#7 q1 ceiling -->",
+        "note": "read only the top part of src/a.js",
+        "why": "the card says the change filled the context",
+        "quoted": 1,
+        "points": 0.00064,
+        "failing": [],
+        "worker": {
+          "model": "opus",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 3000,
+          "rewritten": 0,
+          "tokens": {
+            "input": 3000,
+            "output": 200,
+            "cacheWrite": 0,
+            "cacheRead": 0
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 3000,
+              "output": 200,
+              "cacheWrite": 0,
+              "cacheRead": 0
+            }
+          }
+        }
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "started",
+        "station": "build",
+        "step": "implement",
+        "try": 1,
+        "due": "2026-11-30T10:20:00.000Z"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "build",
+        "step": "implement",
+        "try": 1,
+        "worker": {
+          "model": "sonnet",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 106,
+          "rewritten": 0,
+          "tokens": {
+            "input": 100,
+            "output": 10,
+            "cacheWrite": 5,
+            "cacheRead": 1
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 100,
+              "output": 10,
+              "cacheWrite": 5,
+              "cacheRead": 1
+            }
+          }
+        },
+        "outcome": "ended",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "build",
+        "step": "commit",
+        "try": 1,
+        "outcome": "passed",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "test",
+        "step": "affected",
+        "try": 1,
+        "outcome": "passed",
+        "ms": 0,
+        "branchState": "current"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "started",
+        "station": "review",
+        "step": "read",
+        "try": 1,
+        "due": "2026-11-30T10:15:00.000Z"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "review",
+        "step": "read",
+        "try": 1,
+        "worker": {
+          "model": "opus",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 106,
+          "rewritten": 0,
+          "tokens": {
+            "input": 100,
+            "output": 10,
+            "cacheWrite": 5,
+            "cacheRead": 1
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 100,
+              "output": 10,
+              "cacheWrite": 5,
+              "cacheRead": 1
+            }
+          }
+        },
+        "outcome": "ended",
+        "ms": 0,
+        "readings": {
+          "instruction": {
+            "yes": false,
+            "why": "none seen"
+          },
+          "sensitive": {
+            "yes": false,
+            "why": "none seen"
+          },
+          "asked": "what the item asked for"
+        }
+      }
+    ],
+    "comments": [
+      "<!-- agent-claim: {\"runId\":\"2026-11-30T100000-engine-7\",\"claimedAt\":\"2026-11-30T10:00:00.000Z\",\"ttlHours\":8760,\"host\":\"machine-a\",\"machine\":\"11111111-2222-4333-8444-555555555555\"} -->\nClaimed by claude-tweaks run 2026-11-30T100000-engine-7 at 2026-11-30T10:00:00.000Z (TTL 8760h).",
+      "Answered for you · widgets #7 · by the deputy (a model)\n  Held at Build: two tries ended at a ceiling or with a partial card\n  Answer: change. Its note: \"read only the top part of src/a.js\"\n  Its reason: \"the card says the change filled the context\"\nIts acceptance comes to you.\nTo stop the item, take its build grant off this issue.\n<!-- engine-deputy widgets#7 q1 ceiling -->"
+    ]
+  },
+  "passed": {
+    "events": [
+      {
+        "kind": "planned",
+        "repo": "acme/widgets",
+        "item": 7,
+        "station": "schedule",
+        "step": "admit",
+        "process": "build-an-item@1",
+        "route": "small",
+        "stations": [
+          "schedule",
+          "build",
+          "test",
+          "review",
+          "merge",
+          "accept"
+        ],
+        "card": "3fa9c02",
+        "models": {
+          "implement": "sonnet/high",
+          "read": "opus/high"
+        },
+        "mode": "named"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "schedule",
+        "step": "workspace",
+        "try": 1,
+        "outcome": "passed",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "started",
+        "station": "build",
+        "step": "implement",
+        "try": 1,
+        "due": "2026-11-30T10:20:00.000Z"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "build",
+        "step": "implement",
+        "try": 1,
+        "worker": {
+          "model": "sonnet",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 106,
+          "rewritten": 0,
+          "tokens": {
+            "input": 100,
+            "output": 10,
+            "cacheWrite": 5,
+            "cacheRead": 1
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 100,
+              "output": 10,
+              "cacheWrite": 5,
+              "cacheRead": 1
+            }
+          }
+        },
+        "outcome": "ended",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "started",
+        "station": "build",
+        "step": "implement",
+        "try": 2,
+        "due": "2026-11-30T10:20:00.000Z"
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "finished",
+        "station": "build",
+        "step": "implement",
+        "try": 2,
+        "worker": {
+          "model": "sonnet",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 106,
+          "rewritten": 0,
+          "tokens": {
+            "input": 100,
+            "output": 10,
+            "cacheWrite": 5,
+            "cacheRead": 1
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 100,
+              "output": 10,
+              "cacheWrite": 5,
+              "cacheRead": 1
+            }
+          }
+        },
+        "outcome": "ended",
+        "ms": 0
+      },
+      {
+        "repo": "acme/widgets",
+        "item": 7,
+        "kind": "held",
+        "station": "build",
+        "step": "implement",
+        "reason": "ceiling",
+        "behindVisits": 0,
+        "text": "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nWhat the worker left (its own words, not checked):\n  Did: a change.\n  Decided: the smallest one.\n  Open: nothing.\n  Status: partial\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->",
+        "question": {
+          "rule": "stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.",
+          "answers": [
+            {
+              "word": "change",
+              "usage": "/answer change <note>",
+              "effect": "back to Build with your note, then Test, Review and Merge again"
+            },
+            {
+              "word": "stop",
+              "usage": "/answer stop",
+              "effect": "remove `ready`: the item returns to Shape. A branch the engine pushed is kept."
+            }
+          ],
+          "usual": null,
+          "usualWhy": null,
+          "needsReading": true,
+          "why": [
+            "not-the-acceptance"
+          ],
+          "markText": "not the acceptance question",
+          "standIn": "not-sure",
+          "standInText": "the deputy passed this on to you",
+          "noteMax": 2000
+        },
+        "deputy": {
+          "rule": 1,
+          "outcome": "passed",
+          "cause": "passed",
+          "reading": "not sure",
+          "points": 0.00064,
+          "failing": []
+        },
+        "worker": {
+          "model": "opus",
+          "effort": "high",
+          "turns": 1,
+          "firstTurn": 3000,
+          "rewritten": 0,
+          "tokens": {
+            "input": 3000,
+            "output": 200,
+            "cacheWrite": 0,
+            "cacheRead": 0
+          },
+          "byModel": {
+            "claude-sonnet-x": {
+              "input": 3000,
+              "output": 200,
+              "cacheWrite": 0,
+              "cacheRead": 0
+            }
+          }
+        },
+        "about": {
+          "title": "Do a thing",
+          "card": {
+            "did": "a change.",
+            "decided": "the smallest one.",
+            "open": "nothing.",
+            "status": "partial"
+          }
+        }
+      }
+    ],
+    "comments": [
+      "<!-- agent-claim: {\"runId\":\"2026-11-30T100000-engine-7\",\"claimedAt\":\"2026-11-30T10:00:00.000Z\",\"ttlHours\":8760,\"host\":\"machine-a\",\"machine\":\"11111111-2222-4333-8444-555555555555\"} -->\nClaimed by claude-tweaks run 2026-11-30T100000-engine-7 at 2026-11-30T10:00:00.000Z (TTL 8760h).",
+      "Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n  build · implement used both tries, each ending at a ceiling or with a partial card\nChecked by code: both tries of build · implement ended\nWhat the worker left (its own words, not checked):\n  Did: a change.\n  Decided: the smallest one.\n  Open: nothing.\n  Status: partial\nThe rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\nNeeds reading: yes (not the acceptance question)\nA note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n\nAnswer as the first line of a comment on this issue:\n  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\nYour answer is carried out when the engine next runs on the machine. It replies here when it has.\n<!-- engine-question widgets#7 q1 ceiling -->"
+    ]
+  }
+}

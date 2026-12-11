@@ -361,6 +361,13 @@ function postComment(github, slug, n, body) {
   return { ok: true, id };
 }
 
+function editComment(github, slug, id, body) {
+  checkSlug(slug);
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/comments/${num(id)}`, '-f', `body=${body}`], 'edit a comment');
+  if (failed(r)) return { ok: false, detail: `edit comment: ${why(r)}` };
+  return { ok: true };
+}
+
 function removeLabel(github, slug, n, label) {
   checkSlug(slug);
   const bad = badName(label, { whole: true });
@@ -476,5 +483,5 @@ function engineMatcher(github, slug) {
 module.exports = {
   isEngine, engineMatcher, visibleRepositories, branchRules, planAllowsNoRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
-  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
+  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, editComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

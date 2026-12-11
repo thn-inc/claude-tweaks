@@ -68,6 +68,26 @@ function kindsLargestFirst(questions) {
 const isSetting = (e, repo) => e.kind === 'decided' && (e.item === null || e.item === undefined) && e.repo === repo
   && e.decision === 'set' && e.setting === 'clean-accepts' && typeof e.value === 'string';
 
+const isCountMark = (e, repo) => e.kind === 'decided' && (e.item === null || e.item === undefined) && e.repo === repo
+  && e.decision === 'set' && e.setting === 'count-mark';
+
+// The mark in force (#6953): the newest count-mark set event of the repository, ties by array order as switchOnOf sorts;
+// null when there is none, it is not `here`, its time is not an ISO time, or it names no settings comment.
+function markOf(events, repo) {
+  const sets = events.map((e, i) => ({ e, i })).filter(({ e }) => isCountMark(e, repo))
+    .sort((a, b) => (ms(a.e) - ms(b.e)) || (a.i - b.i));
+  const newest = sets.length === 0 ? null : sets[sets.length - 1].e;
+  if (!newest || newest.value !== 'here' || !shapes.isIsoTime(newest.markedAt)
+    || !Number.isInteger(newest.settingsComment)) return null;
+  return { markedAt: newest.markedAt, settingsComment: newest.settingsComment };
+}
+
+// The repositories with a count mark in force (#6953), sorted by slug.
+function markedReposOf(events) {
+  const repos = new Set(events.filter((e) => typeof e.repo === 'string' && isCountMark(e, e.repo)).map((e) => e.repo));
+  return [...repos].sort().filter((repo) => markOf(events, repo));
+}
+
 // The earliest `on rule {n}` set event of the repository, and every later change of the setting.
 function switchOnOf(events, repo) {
   const sets = events.map((e, i) => ({ e, i })).filter(({ e }) => isSetting(e, repo))
@@ -282,8 +302,8 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, isCall = () => 
     });
   }
 
-  // `measured` events are the engine's own publication and never move the 7 dates, as they never move the period's now
-  const newest = facts.events.reduce((m, e) => (e.kind === 'measured' ? m : Math.max(m, ms(e))), -Infinity);
+  // `measured` and `counted` events are the engine's own publication and never move the 7 dates, as they never move the period's now
+  const newest = facts.events.reduce((m, e) => (e.kind === 'measured' || e.kind === 'counted' ? m : Math.max(m, ms(e))), -Infinity);
   const perDay = [];
   if (Number.isFinite(newest)) {
     for (let i = 6; i >= 0; i--) {
@@ -301,6 +321,23 @@ function readings({ facts, weighed, repo, switchOn, now, isLand, isCall = () => 
   return {
     unit, merged: counted.length, pending, before, readings: readingList, leftOut, perDay,
     marked: markedOf(counted), answerToEffect: answerToEffectOf(facts.events, repo, switchOn, new Set(items.map((f) => f.number))),
+  };
+}
+
+// The loop items of the repository merged at or after the mark, and every question they were asked, whenever asked.
+function countSince({ facts, repo, mark, isLand }) {
+  const from = Date.parse(mark.markedAt);
+  const kept = [...facts.items.values()].filter((f) => f.mode === 'loop' && f.takenAt !== null && f.repo === repo)
+    // a count reads no deputy call and no spend, so recordOf's isCall and valueOf answer nothing
+    .map((f) => recordOf(f, { isLand, isCall: () => false, valueOf: () => null }))
+    .filter((r) => r.land !== null && r.land >= from);
+  return { merged: kept.length, questions: questionsOf(kept) };
+}
+
+function countedEvent(repo, mark, count) {
+  return {
+    kind: 'counted', repo, item: null, markedAt: mark.markedAt, settingsComment: mark.settingsComment,
+    merged: count.merged, questions: count.questions,
   };
 }
 
@@ -324,4 +361,5 @@ function measuredEvent(repo, result, reading, switchOn) {
 
 module.exports = {
   READING_SIZES, KIND_OF, KIND_ORDER, KIND_LABEL, CAUSE_LABEL, CAUSES, ANSWER_BY, kindsLargestFirst, switchOnOf, readings, measuredEvent,
+  markOf, markedReposOf, countSince, countedEvent,
 };

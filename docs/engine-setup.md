@@ -114,7 +114,7 @@ An item held by an engine that is gone (a machine taken off the hub, a machine t
 
 ## The weights file
 
-The engine counts a worker's tokens by model and turns them into points with `weights.json`. The maintainer writes it into the engine's folder (`$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`) from the token measurement in `docs/engine-setup-measurements.md`, in the shape of `plugin/engine/examples/weights.json`. Re-measure and rewrite it after a Claude Code upgrade changes the fixed load. The deputy (#6815) reads the same file for its day's points: it is off by default, the maintainer switches it on in a repository with `/set deputy on rule 1` on the Engine settings issue, and without a readable `weights.json` it does not answer and the hold is asked as usual. A rewrite gives the file a new `measured` date, and the engine's report reads the bar only against a baseline weighed with the same date: after a rewrite, run the baseline again (below), or the report shows `the baseline was weighed with other weights` and no verdict.
+The engine counts a worker's tokens by model and turns them into points with `weights.json`. The maintainer writes it into the engine's folder (`$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`) from the token measurement in `docs/engine-setup-measurements.md`, in the shape of `plugin/engine/examples/weights.json`. Re-measure and rewrite it after a Claude Code upgrade changes the fixed load. The deputy (#6815) reads the same file for its day's points. It is off by default; the maintainer switches it on in a repository with `/set deputy on rule 1` on the Engine settings issue, or with `/set deputy drafts rule 1` (#6956) for the middle level, where it writes its answer into the question and carries nothing out, and the engine's report tallies what he did with the drafts. Without a readable `weights.json` it neither answers nor drafts, and the hold is asked as usual. A rewrite gives the file a new `measured` date, and the engine's report reads the bar only against a baseline weighed with the same date: after a rewrite, run the baseline again (below), or the report shows `the baseline was weighed with other weights` and no verdict.
 
 A model the file has no entry for is listed as `unweighted` in the baseline, with its tokens and no points. The baseline keys a Claude model by its family word (`opus`, `sonnet`, `haiku`, `fable`) and any other model by its full model id. If a key shows up as `unweighted`, add an entry under that key to `weights.json`, shaped like the `opus` one: a non-negative number for each of `input`, `output`, `cacheWrite` and `cacheRead` (for example `"haiku": {"input": …, "output": …, "cacheWrite": …, "cacheRead": …}`). Then run the baseline again. An entry missing one of the four, or holding anything but a non-negative number, is ignored and the key stays `unweighted`.
 
@@ -289,7 +289,7 @@ Run it from a checkout on a machine where the hub is the chosen identity, with t
 node tools/engine-identity-proof.js {owner}/{scratch-repo} [--person {login}]
 ```
 
-The label group also creates the `engine-settings` label twice (the second answer is GitHub's 422 naming `already_exists`, read as ok) and edits the proof's issue body, so `create a label` and `edit the body of an issue` are proved under the app's token. The `engine-settings` label stays on the scratch repository: no call deletes a label, and creating it is idempotent.
+The label group also creates the `engine-settings` label twice (the second answer is GitHub's 422 naming `already_exists`, read as ok), edits the proof's issue body and edits the proof's comment, so `create a label`, `edit the body of an issue` and `edit a comment` are proved under the app's token. The `engine-settings` label stays on the scratch repository: no call deletes a label, and creating it is idempotent.
 
 `--person` names the account whose permission the proof reads beside the bot's, as a person's `/answer` is judged; it defaults to the repository's owner. The proof checks before it writes anything. If a check fails it prints one line, `identity proof: cannot start: {reason}`, writes nothing and exits 2. Among the reasons: `github-identity.json` cannot be read or does not validate (both print as `does not validate`, with the cause); the hub is not the chosen identity; `repositories.json` cannot be read, or the repository is not on it; the token file cannot be read, or holds no token; `.engine-scratch` cannot be read on the default branch, or is not there; the project card cannot be read, does not parse, or does not say `engine: off`. A bad command line prints the usage line on its own and also exits 2.
 
@@ -298,7 +298,7 @@ It then prints the token's source and one line per group of calls, and ends (the
 ```
 github: example-app[bot] · token from the hub · good for 60 min
   read the card, an issue and its history     6/6 ok
-  label, comment and ask a question           7/7 ok
+  label, comment and ask a question           8/8 ok
   write and release a claim                   3/3 ok
   clone, push a branch and open a pull request  6/6 ok
   find its CI run, read a named job and a failing job's output  4/4 ok
@@ -308,7 +308,7 @@ github: example-app[bot] · token from the hub · good for 60 min
   squash merge one and close its issue        4/4 ok
   the remaining calls of the client           20/20 ok
   the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)
-  every call of the client                    50/50 made
+  every call of the client                    51/51 made
 identity proof: green
 ```
 

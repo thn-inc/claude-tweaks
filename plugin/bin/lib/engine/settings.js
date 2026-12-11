@@ -1,5 +1,5 @@
 'use strict';
-// The Engine settings issue: the maintainer's typed /set lines, read into the five settings (#6811).
+// The Engine settings issue: the maintainer's typed /set lines, read into the settings (#6811).
 // Only the reader, the text and the stand-ins' notice on the issue (settingsNotice) live here; the grammar, the defaults and the judging order are the contract in
 // docs/engine-files.md ("The Engine settings issue"). Reading follows answers.js: the first line only, an admin's word only,
 // an edited comment counts for nothing as a value (it voids its setting instead), the engine's own comments never read.
@@ -12,11 +12,12 @@ const events = require('./events');
 const files = require('./files');
 const period = require('./period');
 const { GithubError } = require('./claim');
-const { SETTING_NAMES, parseEventLines } = require('./shapes');
+const { SETTING_NAMES, parseEventLines, isIsoTime } = require('./shapes');
 const holds = require('./holds');
 const { LABELS } = require('../issues/record-vocabulary');
 const { RULE: CLEAN_ACCEPTS_RULE } = require('./stand-in');
 const deputy = require('./deputy-rule');
+const branches = require('./branches-rule');
 
 const SETTINGS_LABEL = LABELS.ENGINE_SETTINGS;
 const SETTINGS_TITLE = 'Engine settings';
@@ -24,16 +25,18 @@ const SETTINGS_TITLE = 'Engine settings';
 const DEFAULTS = Object.freeze({
   'clean-accepts': Object.freeze({ on: false, rule: null }),
   'clean-accepts-limit': 20,
-  deputy: Object.freeze({ on: false, rule: null }),
+  deputy: Object.freeze({ on: false, rule: null, level: 'off' }),
   'deputy-points': 0.10,
   'priority-first': false,
+  'count-mark': Object.freeze({ at: null }),
+  'branches-up-to-date': Object.freeze({ on: false, rule: null }),
 });
 
-// [{ standIn: 'clean-accepts' | 'deputy', number, text }], one entry per stand-in rule, each added by the part that builds the stand-in.
-const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }, { standIn: 'deputy', number: deputy.RULE, text: deputy.ruleText() }];
+// [{ standIn: 'clean-accepts' | 'deputy' | 'branches-up-to-date', number, text }], one entry per rule-numbered setting, each added by the part that builds it.
+const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }, { standIn: 'deputy', number: deputy.RULE, text: deputy.ruleText() }, { standIn: branches.RULE.name, number: branches.RULE.number, text: branches.RULE.text }];
 
 // How a rule's paragraph names its stand-in: Rule 1 of "Clean accepts": …, Rule 1 of the deputy: …
-const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', deputy: 'the deputy' });
+const STAND_IN_TITLES = Object.freeze({ 'clean-accepts': '"Clean accepts"', deputy: 'the deputy', 'branches-up-to-date': '"Branches up to date"' });
 
 // ---- the grammar ----
 
@@ -44,17 +47,27 @@ const set = (setting, value, text) => ({ kind: 'set', setting, value, text });
 // A rule: a whole number 1 to 999. A reason never repeats the comment's own words (an @word would notify an account).
 const ruleOf = (word) => (WHOLE.test(word || '') && Number(word) >= 1 && Number(word) <= 999 ? Number(word) : null);
 
+// The deputy's value carries its level beside on and rule; Clean accepts' does not.
 function standIn(setting, rest) {
-  if (rest.length === 1 && rest[0] === 'off') return set(setting, { on: false, rule: null }, 'off');
+  const deputyValue = (on, rule, level) => (setting === 'deputy' ? { on, rule, level } : { on, rule });
+  if (rest.length === 1 && rest[0] === 'off') return set(setting, deputyValue(false, null, 'off'), 'off');
+  if (setting === 'deputy' && rest[0] === 'drafts') {
+    if (rest.length === 1 || rest[1] !== 'rule') return unusable('drafts needs a rule: drafts rule {n}');
+    if (rest.length === 2) return unusable('drafts rule needs a rule number from 1 to 999: drafts rule {n}');
+    const rule = ruleOf(rest[2]);
+    if (rule === null) return unusable('the rule is a whole number from 1 to 999: drafts rule {n}');
+    if (rest.length > 3) return unusable('nothing may follow the rule number: drafts rule {n}');
+    return set(setting, deputyValue(false, rule, 'drafts'), `drafts rule ${rest[2]}`);
+  }
   if (rest[0] === 'on') {
     if (rest.length === 1 || rest[1] !== 'rule') return unusable('on needs a rule: on rule {n}');
     if (rest.length === 2) return unusable('on rule needs a rule number from 1 to 999');
     const rule = ruleOf(rest[2]);
     if (rule === null) return unusable('the rule is a whole number from 1 to 999');
     if (rest.length > 3) return unusable('nothing may follow the rule number');
-    return set(setting, { on: true, rule }, `on rule ${rest[2]}`);
+    return set(setting, deputyValue(true, rule, 'answers'), `on rule ${rest[2]}`);
   }
-  return unusable(`${setting} takes on rule {n} or off`);
+  return unusable(setting === 'deputy' ? 'deputy takes on rule {n}, drafts rule {n} or off' : `${setting} takes on rule {n} or off`);
 }
 
 // body -> { kind: 'none' } | { kind: 'unusable', why } | { kind: 'set', setting, value, text }
@@ -70,7 +83,7 @@ function parseSetLine(body) {
     if (rest.length > 2) return unusable('nothing may follow the limit');
     return set('clean-accepts-limit', Number(rest[1]), rest[1]);
   }
-  if (name === 'clean-accepts' || name === 'deputy') {
+  if (name === 'clean-accepts' || name === 'deputy' || name === 'branches-up-to-date') {
     if (name === 'deputy' && rest[0] === 'points') {
       if (rest.length === 1) return unusable('points needs a number from 0 to 10');
       if (!DECIMAL.test(rest[1]) || Number(rest[1]) > 10) return unusable('points is a number from 0 to 10 with at most three decimals');
@@ -83,11 +96,15 @@ function parseSetLine(body) {
     if (rest.length === 1 && (rest[0] === 'on' || rest[0] === 'off')) return set('priority-first', rest[0] === 'on', rest[0]);
     return unusable('priority-first takes on or off');
   }
-  return unusable('the setting name is not one of the five settings');
+  if (name === 'count-mark') {
+    if (rest.length === 1 && rest[0] === 'here') return set('count-mark', { at: null }, 'here'); // the mark's time is the comment's own, which fold sets
+    return unusable('count-mark takes here');
+  }
+  return unusable('the setting name is not one the engine knows');
 }
 
 // A setting's default in the words of a line after the setting name, as a decided event publishes it for a voided setting.
-const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off' });
+const DEFAULT_WORDS = Object.freeze({ 'clean-accepts': 'off', 'clean-accepts-limit': '20', deputy: 'off', 'deputy-points': '0.10', 'priority-first': 'off', 'count-mark': 'none', 'branches-up-to-date': 'off' });
 const defaultWords = (setting) => DEFAULT_WORDS[setting];
 
 // ---- the marker ----
@@ -146,7 +163,7 @@ function fold(judged) {
   const voided = Object.fromEntries(SETTING_NAMES.map((n) => [n, false]));
   const text = {};
   for (const { comment, verdict, parsed } of judged) { // pulls.comments gives them in id order, so the later one is the newer
-    if (verdict === 'taken') values[parsed.setting] = parsed.value;
+    if (verdict === 'taken') values[parsed.setting] = parsed.setting === 'count-mark' ? { at: comment.createdAt } : parsed.value;
     else if (verdict === 'edited') values[parsed.setting] = DEFAULTS[parsed.setting];
     else continue;
     from[parsed.setting] = comment.id;
@@ -178,24 +195,33 @@ function readSettings(github, slug, { numbers } = {}) {
 
 // ---- the text ----
 
-const LINES = [
+const LEVELS = ['off', 'drafts', 'answers'];
+// 'off' | 'drafts' | 'answers'; the no-level branch serves test mocks and a value built by hand without level (a value parsed from
+// the settings issue and DEFAULTS always set it); they read by their on flag.
+const deputyLevel = (value) => (value && LEVELS.includes(value.level) ? value.level : value && value.on === true ? 'answers' : 'off');
+
+const LINES = Object.freeze([
   ['/set clean-accepts on rule {n}', 'clean-accepts', 'the engine accepts a clean item itself, by rule {n}'],
   ['/set clean-accepts off', 'clean-accepts', 'the engine leaves every accept to you'],
   ['/set clean-accepts limit {n}', 'clean-accepts-limit', 'at most {n} clean accepts a day for each machine (0 to 1000)'],
   ['/set deputy on rule {n}', 'deputy', 'the engine answers a question for you, by rule {n}'],
+  ['/set deputy drafts rule {n}', 'deputy', 'the engine writes its answer into the question; you send it', 'To move from answers to drafts while an older engine still runs here, post /set deputy off first.'],
   ['/set deputy off', 'deputy', 'the engine leaves every question to you'],
-  ['/set deputy points {x}', 'deputy-points', 'at most {x} points of answers a day for each machine (0 to 10, three decimals)'],
+  ['/set deputy points {x}', 'deputy-points', 'at most {x} points of drafts and answers a day for each machine (0 to 10, three decimals)'],
   ['/set priority-first on', 'priority-first', 'the engine takes the highest priority first'],
   ['/set priority-first off', 'priority-first', 'the engine takes items in the order they come'],
-];
+  ['/set count-mark here', 'count-mark', "the engine counts your questions and the merged items from this comment's time; a new mark restarts the count"],
+  ['/set branches-up-to-date on rule {n}', 'branches-up-to-date', "the engine brings an item's branch up to date with main before a worker's visit, by rule {n}"],
+  ['/set branches-up-to-date off', 'branches-up-to-date', 'the engine leaves every branch as it is'],
+].map((row) => Object.freeze(row)));
 
 function renderText({ slug, version, rules = RULE_TEXTS }) {
-  // Always the eight lines; an on-rule line shows the rule number of its stand-in's newest entry, {n} when it has none.
+  // Always every row of LINES; a rule line shows the rule number of its stand-in's newest entry, {n} when it has none.
   const newest = (name) => rules.filter((r) => r.standIn === name).pop();
-  const lines = LINES.map(([line, setting, effect]) => {
-    const r = line.includes('on rule') ? newest(setting) : undefined;
+  const lines = LINES.flatMap(([line, setting, effect, note]) => {
+    const r = / rule \{n\}/.test(line) ? newest(setting) : undefined;
     const n = r ? String(r.number) : '{n}';
-    return `- \`${line.replace('{n}', n)}\`: ${effect.replace('{n}', n)}`;
+    return [`- \`${line.replace('{n}', n)}\`: ${effect.replace('{n}', n)}`, ...(note ? [`  ${note}`] : [])];
   });
   const paragraphs = rules.map((r) => `Rule ${r.number} of ${STAND_IN_TITLES[r.standIn] || r.standIn}: ${r.text}`);
   return [
@@ -206,7 +232,7 @@ function renderText({ slug, version, rules = RULE_TEXTS }) {
     '',
     ...lines,
     '',
-    'Defaults, when no line counts: clean-accepts off, clean-accepts limit 20, deputy off, deputy points 0.10, priority-first off.',
+    'Defaults, when no line counts: clean-accepts off, clean-accepts limit 20, deputy off, deputy points 0.10, priority-first off, count-mark none, branches-up-to-date off.',
     ...(paragraphs.length ? ['', ...paragraphs.flatMap((p, i) => (i ? ['', p] : [p]))] : []),
     '',
     `<!-- engine-settings ${version} -->`,
@@ -316,7 +342,7 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {}, numb
     if (judged.some((j) => j.verdict === 'unreadable')) return stop('read a permission', 'the permission of a commenter cannot be read');
 
     const present = judged.map((j) => j.comment);
-    const { from, voided, text } = fold(judged);
+    const { values, from, voided, text } = fold(judged);
     for (const j of judged) {
       if (!['not-user', 'not-admin', 'edited', 'unusable'].includes(j.verdict)) continue;
       if (j.verdict === 'unusable' && !readsAll) continue;
@@ -334,7 +360,8 @@ function upkeep({ github, slug, dir, now, account, version, say = () => {}, numb
     mine.pending = fresh.map((setting) => ({
       key: eventKey(slug, used, setting, from[setting], voided[setting], countOf(setting) + 1),
       taken: { setting, comment: from[setting], voided: voided[setting], n: countOf(setting) + 1 },
-      event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], settingsIssue: used, settingsComment: from[setting] },
+      // a mark's time is its comment's createdAt; one pulls.comments gave as null publishes no markedAt (an invalid event would jam pending)
+      event: { kind: 'decided', repo: slug, item: null, decision: 'set', by: 'maintainer', setting, value: text[setting], ...(setting === 'count-mark' && !voided[setting] && isIsoTime(values[setting].at) ? { markedAt: values[setting].at } : {}), settingsIssue: used, settingsComment: from[setting] },
     }));
     save(); // the pending events, with their keys, before any is appended
     appendPending();
@@ -372,7 +399,32 @@ function settingsNotice(s, issue, { standIn, text, handed, runs }) {
   return { standIn, handed, runs, comment: posted.id };
 }
 
+// Whether "Branches up to date" is on, for the rule number this engine runs. Never throws: a settings issue that cannot be read counts as
+// off, and is said. A rule number handed over that this engine does not run leaves it off and posts the one notice (settingsNotice).
+// `s` is the engine's run state (github, slug, dir, say, scrub). -> { on: boolean }
+function branchesSetting(s) {
+  let read;
+  try { read = readSettings(s.github, s.slug); } catch (e) {
+    s.say(s.scrub(`the branches-up-to-date setting could not be read: ${e && e.message ? e.message : String(e)}`));
+    return { on: false };
+  }
+  if (!read || read.ok !== true) {
+    s.say(s.scrub(`the branches-up-to-date setting could not be read: ${read && read.why ? read.why : 'no answer'}`));
+    return { on: false };
+  }
+  const v = read.values['branches-up-to-date'];
+  if (!v || v.on !== true) return { on: false };
+  if (v.rule === branches.RULE.number) return { on: true };
+  const repoName = String(s.slug).split('/')[1];
+  try {
+    settingsNotice(s, read.issue, { standIn: branches.RULE.name, text: branches.noticeText({ repoName, handed: v.rule, runs: branches.RULE.number }), handed: v.rule, runs: branches.RULE.number });
+  } catch (e) { // a notice that cannot be made never changes the answer
+    s.say(s.scrub(`the notice on the settings issue could not be made: ${e && e.message ? e.message : String(e)}`));
+  }
+  return { on: false };
+}
+
 module.exports = {
-  SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS,
-  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep, settingsNotice,
+  SETTINGS_LABEL, SETTINGS_TITLE, SETTING_NAMES, DEFAULTS, RULE_TEXTS, LINES, deputyLevel,
+  parseSetLine, defaultWords, settingsIssues, findSettingsIssue, readSettings, renderText, versionOf, judge, upkeep, settingsNotice, branchesSetting,
 };
