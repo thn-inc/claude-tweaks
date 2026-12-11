@@ -8,6 +8,7 @@ const settings = require(path.join(LIB, 'engine', 'settings'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const standInRule = require(path.join(LIB, 'engine', 'stand-in'));
 const deputy = require(path.join(LIB, 'engine', 'deputy'));
+const branchesRule = require(path.join(LIB, 'engine', 'branches-rule'));
 
 const { parseSetLine, defaultWords, readSettings, renderText, versionOf, judge, DEFAULTS } = settings;
 const SLUG = 'acme/widgets';
@@ -102,7 +103,7 @@ test('AC3.1: no settings issue gives exactly the defaults', () => {
   const r = readSettings(w, SLUG);
   assert.deepStrictEqual(r, { ok: true, issue: null, values: DEFAULTS, from: Object.fromEntries(shapes.SETTING_NAMES.map((n) => [n, null])), judged: [] });
   assert.deepStrictEqual(DEFAULTS, {
-    'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null }, 'deputy-points': 0.1, 'priority-first': false,
+    'clean-accepts': { on: false, rule: null }, 'clean-accepts-limit': 20, deputy: { on: false, rule: null }, 'deputy-points': 0.1, 'priority-first': false, 'branches-up-to-date': { on: false, rule: null },
   });
   assert.ok(Object.isFrozen(DEFAULTS));
 });
@@ -131,7 +132,7 @@ test('AC4.2: a line for one setting leaves every other as it was', () => {
   const r = readSettings(world({ comments: [c(1, '/set clean-accepts on rule 1'), c(2, '/set deputy points 0.5')] }), SLUG);
   assert.deepStrictEqual(r.values['clean-accepts'], { on: true, rule: 1 });
   assert.strictEqual(r.values['deputy-points'], 0.5);
-  assert.deepStrictEqual(r.from, { 'clean-accepts': 1, 'clean-accepts-limit': null, deputy: null, 'deputy-points': 2, 'priority-first': null });
+  assert.deepStrictEqual(r.from, { 'clean-accepts': 1, 'clean-accepts-limit': null, deputy: null, 'deputy-points': 2, 'priority-first': null, 'branches-up-to-date': null });
 });
 
 test('AC5.1: lines from the engine, a Bot, a non-User and a non-admin change nothing; the older line stays in force', () => {
@@ -286,13 +287,13 @@ test('AC9.1: versionOf reads the last line, a prerelease suffix ignored, and not
 
 // ---- the text ----
 
-test('AC7.3: renderText ends in the marker, lists the eight lines, adds one paragraph per rule text and shows its number', () => {
+test('AC7.3: renderText ends in the marker, lists every line, adds one paragraph per rule text and shows its number', () => {
   const plain = renderText({ slug: SLUG, version: '6.192.0' });
   assert.ok(plain.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.ok(plain.split('\n')[0].includes(SLUG) && plain.split('\n')[0].includes('6.192.0'));
   const lineCount = plain.split('\n').filter((l) => l.startsWith('- `/set ')).length;
-  assert.strictEqual(lineCount, 8);
-  assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }, { standIn: 'deputy', number: 1, text: deputy.ruleText() }]);
+  assert.strictEqual(lineCount, 10);
+  assert.deepStrictEqual(settings.RULE_TEXTS, [{ standIn: 'clean-accepts', number: 1, text: standInRule.RULE.text }, { standIn: 'deputy', number: 1, text: deputy.ruleText() }, { standIn: 'branches-up-to-date', number: 1, text: branchesRule.RULE.text }]);
   assert.ok(!renderText({ slug: SLUG, version: '6.192.0', rules: [] }).includes('\nRule '));
   const rules = [{ standIn: 'clean-accepts', number: 4, text: 'Accept an item whose checks are green.' }, { standIn: 'deputy', number: 2, text: 'Answer a merge question.' }];
   const text = renderText({ slug: SLUG, version: '6.192.0', rules });
@@ -300,7 +301,7 @@ test('AC7.3: renderText ends in the marker, lists the eight lines, adds one para
   assert.ok(text.includes('/set deputy on rule 2'));
   assert.ok(!text.includes('/set clean-accepts on rule {n}'));
   assert.ok(text.includes('Accept an item whose checks are green.') && text.includes('Answer a merge question.'));
-  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
+  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 10);
   assert.ok(text.endsWith('\n<!-- engine-settings 6.192.0 -->'));
   assert.deepStrictEqual(versionOf(text), { major: 6, minor: 192, patch: 0 });
 });
@@ -316,24 +317,24 @@ test('AC15.1: the shipped RULE_TEXTS print Rule 1 of "Clean accepts" with the ru
 });
 
 test('defaultWords gives each default in the words of a line, the same words a parsed line carries', () => {
-  assert.deepStrictEqual(shapes.SETTING_NAMES.map(defaultWords), ['off', '20', 'off', '0.10', 'off']);
+  assert.deepStrictEqual(shapes.SETTING_NAMES.map(defaultWords), ['off', '20', 'off', '0.10', 'off', 'off']);
   assert.strictEqual(defaultWords('deputy-points'), parseSetLine('/set deputy points 0.10').text);
   assert.strictEqual(defaultWords('clean-accepts-limit'), parseSetLine('/set clean-accepts limit 20').text);
   assert.strictEqual(defaultWords('deputy'), parseSetLine('/set deputy off').text);
   assert.strictEqual(defaultWords('priority-first'), parseSetLine('/set priority-first off').text);
 });
 
-test('the body always lists the eight lines; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
+test('the body always lists every line; rule texts add paragraphs, and the newest entry of a stand-in names its number', () => {
   const rules = [{ standIn: 'deputy', number: 2, text: 'First rule.' }, { standIn: 'deputy', number: 3, text: 'Second rule.' }];
   const text = renderText({ slug: SLUG, version: '6.192.0', rules });
-  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 8);
+  assert.strictEqual(text.split('\n').filter((l) => l.startsWith('- `/set ')).length, 10);
   assert.ok(text.includes('/set deputy on rule 3') && !text.includes('/set deputy on rule 2'));
   assert.ok(text.includes('/set clean-accepts on rule {n}'));
   assert.ok(text.includes('First rule.') && text.includes('Second rule.'));
   assert.strictEqual(text.split('\n').filter((l) => l.startsWith('Rule ')).length, 2);
 });
 
-test('the module names the five settings and the label', () => {
+test('the module names the settings and the label', () => {
   assert.deepStrictEqual(settings.SETTING_NAMES, shapes.SETTING_NAMES);
   assert.strictEqual(settings.SETTINGS_LABEL, 'engine-settings');
   assert.strictEqual(settings.SETTINGS_TITLE, 'Engine settings');
@@ -807,4 +808,94 @@ test('crash recovery records what the recovered pending events took, so a later 
   w.fail.read = false;
   s.run();
   assert.strictEqual(s.decided().length, 1);
+});
+
+// ---- Branches up to date (#6957) ----
+
+const BRANCH_LINES = [
+  ['AC1.1: on rule 1 sets branches-up-to-date', '/set branches-up-to-date on rule 1', { on: true, rule: 1 }, 'on rule 1'],
+  ['AC1.2: off sets it off', '/set branches-up-to-date off', { on: false, rule: null }, 'off'],
+];
+for (const [name, line, value, text] of BRANCH_LINES) {
+  test(name, () => assert.deepStrictEqual(parseSetLine(line), { kind: 'set', setting: 'branches-up-to-date', value, text }));
+}
+
+test("AC1.3: the stand-ins' reasons refuse on, on rule, on rule 0, on rule 1 now and sometimes", () => {
+  const why = (body) => { const p = parseSetLine(body); assert.strictEqual(p.kind, 'unusable', body); return p.why; };
+  assert.strictEqual(why('/set branches-up-to-date on'), 'on needs a rule: on rule {n}');
+  assert.strictEqual(why('/set branches-up-to-date on rule'), 'on rule needs a rule number from 1 to 999');
+  assert.strictEqual(why('/set branches-up-to-date on rule 0'), 'the rule is a whole number from 1 to 999');
+  assert.strictEqual(why('/set branches-up-to-date on rule 1 now'), 'nothing may follow the rule number');
+  assert.strictEqual(why('/set branches-up-to-date sometimes'), 'branches-up-to-date takes on rule {n} or off');
+  const COUNT_WORDS = ['none', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  assert.strictEqual(why('/set nonsense on'), `the setting name is not one of the ${COUNT_WORDS[shapes.SETTING_NAMES.length]} settings`);
+});
+
+test("AC1.4: the default is off and its set events are the stand-ins' shape", (t) => {
+  assert.deepStrictEqual(DEFAULTS['branches-up-to-date'], { on: false, rule: null });
+  for (const [line, value] of [['/set branches-up-to-date on rule 1', 'on rule 1'], ['/set branches-up-to-date off', 'off']]) {
+    const w = GOOD_ISSUE([comment(1, line)]);
+    const s = setup(t, w);
+    s.run();
+    const got = s.decided().filter((e) => e.setting === 'branches-up-to-date');
+    assert.strictEqual(got.length, 1, line);
+    assert.strictEqual(got[0].value, value);
+    assert.strictEqual(shapes.validateEvent(got[0]).ok, true, JSON.stringify(shapes.validateEvent(got[0])));
+  }
+});
+
+test("AC2.1 AC2.2: a non-admin's line changes nothing and draws one reply", (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 1', { login: 'writer' })]);
+  const s = setup(t, w);
+  s.run();
+  s.run();
+  assert.deepStrictEqual(readSettings(w, SLUG).values['branches-up-to-date'], { on: false, rule: null });
+  const replies = repliesOf(w);
+  assert.strictEqual(replies.length, 1);
+  assert.ok(replies[0].body.includes('Only an admin of this repository can change a setting'));
+  assert.ok(replies[0].body.endsWith(replyMark(7, 1, 'not-admin')));
+});
+
+// A run state as settingsNotice and branchesSetting read it.
+function runState(t, w) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-branches-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const said = [];
+  return { github: w, slug: SLUG, dir, say: (x) => said.push(x), scrub: (x) => x, said };
+}
+
+test('AC3.1: on rule 2 leaves the setting off', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 2')]);
+  assert.deepStrictEqual(settings.branchesSetting(runState(t, w)), { on: false });
+});
+
+test('AC3.2: one notice, found by its marker on later passes', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 2')]);
+  const s = runState(t, w);
+  settings.branchesSetting(s);
+  settings.branchesSetting(s);
+  const notices = repliesOf(w);
+  assert.strictEqual(notices.length, 1);
+  const lines = notices[0].body.split('\n');
+  assert.strictEqual(lines[0], '"Branches up to date" is off in widgets: you handed over rule 2; this engine runs rule 1.');
+  assert.strictEqual(lines.at(-1), '<!-- engine-notice branches-up-to-date rule 2 to 1 -->');
+});
+
+test('branchesSetting is on for rule 1 and off for off', (t) => {
+  assert.deepStrictEqual(settings.branchesSetting(runState(t, GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 1')]))), { on: true });
+  assert.deepStrictEqual(settings.branchesSetting(runState(t, GOOD_ISSUE([comment(1, '/set branches-up-to-date off')]))), { on: false });
+});
+
+test('a settings issue that cannot be read counts as off', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 1')]);
+  w.fail.read = 500;
+  assert.deepStrictEqual(settings.branchesSetting(runState(t, w)), { on: false });
+});
+
+test('AC14.1: the text lists the two lines, the default and the rule paragraph', () => {
+  const lines = renderText({ slug: SLUG, version: '6.192.0' }).split('\n');
+  assert.ok(lines.includes("- `/set branches-up-to-date on rule 1`: the engine brings an item's branch up to date with main before a worker's visit, by rule 1"));
+  assert.ok(lines.includes('- `/set branches-up-to-date off`: the engine leaves every branch as it is'));
+  assert.ok(lines.some((l) => l.startsWith('Defaults, when no line counts:') && l.includes('branches-up-to-date off')));
+  assert.ok(lines.includes('Rule 1 of "Branches up to date": before a worker\'s visit, the engine brings the item\'s branch up to date with main when it is behind and does not conflict. It adds no visit. A branch that conflicts is left as it is, and its next question says so.'));
 });
