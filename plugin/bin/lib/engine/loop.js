@@ -484,10 +484,11 @@ function installedVersionOf(deps) {
 }
 
 // The stand-ins measure's readings (#6814) and the count from the maintainer's mark (#6953), published as `measured` and
-// `counted` events at most once every ten minutes. `state` is { next, last }: the earliest time of the next pass and the text
-// of each body last written (key: `repo reading`, or `counted repo markedAt`), both in memory, so a new engine start writes
-// every body once more. A fault in the measure never stops the loop: a failed read is said once and tried again at the next ten-minute check; a reading that cannot be written is not remembered, so the next
-// pass tries it again. -> { worked, appended }
+// `counted` events at most once every ten minutes. `state` is { next, last }: the earliest time of the next pass and the
+// text of each body last written (key: `repo reading`, or `counted repo markedAt`), both in memory, so a new engine start
+// writes every body once more. A fault in the measure never stops the loop: a failed read is said once and tried again at
+// the next ten-minute check; a body that cannot be written is not remembered, so the next pass tries it again.
+// -> { worked, appended }
 const MEASURE_EVERY_MS = 10 * 60 * 1000;
 function publishMeasures({ dir, now, account, state, say, scrub = pathScrubber(dir, { engineFolder: false }), read = report.measuredEventsOf, readCounted = report.countedEventsOf, append = events.appendEvent }) {
   const t = msOf(now);
