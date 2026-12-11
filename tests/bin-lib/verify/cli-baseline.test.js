@@ -8,7 +8,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 const { slotEnv } = require('../../helpers/suite-slot-env');
 const { laneFixture, laneChildEnv } = require('../../helpers/lane-fixture');
-const { CLI, tmpDir, runCli, tmpGitRepo, passStampFiles, commitFile, baselineRepo, SUITE, PER_FILE, nestedRunEnv, headCommit } = require('./cli-helpers');
+const { CLI, tmpDir, runCli, tmpGitRepo, passStampFiles, commitFile, baselineRepo, SUITE, PER_FILE, nestedRunEnv, headCommit, nodeCmd } = require('./cli-helpers');
 const { initRepo } = require('../../helpers/git-fixtures');
 const { warmCallStartsNoGit } = require('../../helpers/git-trace');
 
@@ -86,6 +86,19 @@ test('--baseline: a file that passes at base but fails at HEAD exits 1 naming it
   assert.strictEqual(code, 1);
   assert.match(stdout, /ATTRIBUTABLE: tests\/ok\.test\.js/);
   assert.ok(!fs.existsSync(path.join(r.gitDir, 'claude-tweaks-verify-pass.json')));
+});
+
+// #5685: --baseline-timeout bounds each per-file base run, so verify.js must hand adjudicate() its
+// fileTimeoutOf. The retry template hangs only inside the base scratch checkout (ct-verify-base-*).
+test('#5685: --baseline-timeout bounds a per-file base run that hangs, well inside the check\'s --cmd-timeout', async () => {
+  const r = baselineRepo();
+  headCommit(r);
+  const hangAtBase = 'tests=' + nodeCmd("if (process.cwd().includes('ct-verify-base')) setInterval(() => {}, 1000); else process.exit(1)") + ' "{file}"';
+  // --cmd-timeout is far above the runCli kill: were the base run bounded by it rather than by
+  // --baseline-timeout, runCli would kill verify.js and the exit code below would not be 1.
+  const { code, stdout } = await runCli(['--cmd', SUITE, '--cmd-timeout', 'tests=3600000', '--baseline', r.baseSha, '--baseline-cmd', hangAtBase, '--baseline-timeout', 'tests=2000', '--no-stamp'], { ...r.opts, timeout: 90000 });
+  assert.strictEqual(code, 1, stdout);
+  assert.ok(adjudicationReport(r).timedOut.includes('tests/env.test.js'), JSON.stringify(adjudicationReport(r)));
 });
 
 test('--baseline: an unresolvable ref exits 2 before any check runs (#3043)', async () => {

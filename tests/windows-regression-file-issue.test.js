@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { run, findMergedPr, classify, headFailingSet, closeSkipReason, listedFiles, trackedFilesOf, flakyPassedOf, recordShaOf, FILES_PASS_MARKER } = require('../tools/windows-regression/file-issue');
+const { run, findMergedPr, classify, combineShards, headFailingSet, closeSkipReason, listedFiles, trackedFilesOf, flakyPassedOf, recordShaOf, FILES_PASS_MARKER } = require('../tools/windows-regression/file-issue');
 const { readText } = require('./helpers/read-skill');
 
 const SHA = 'abcdef1234567';
@@ -650,6 +650,33 @@ test('F3: an adjudicated run does not comment on an unrelated "(not adjudicated)
   assert.ok(created(deps));
 });
 
+test('--report mode: a not-adjudicated report naming attributable files files its own issue, never the generic (not adjudicated) one', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const deps = fakeDeps({ pass: false, baselineAdjudicated: { eligible: false, reason: 'x', attributable: ['tests/a.test.js'] } },
+    { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') });
+  assert.equal(run(argv(), deps), 1);
+  assert.equal(commented(deps), undefined);
+  assert.ok(created(deps));
+  assert.equal(deps.calls.gh.filter((c) => c.args[1] === 'list').length, 1, 'only the sha search runs');
+});
+
+test('no report at all: the no-report issue falls back to an open (not adjudicated) issue from another commit', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const deps = fakeDeps(undefined, { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') });
+  assert.equal(run(argv(), deps), 1);
+  assert.equal(created(deps), undefined);
+  assert.equal(commented(deps).args[2], '8');
+});
+
+test('the not-adjudicated fallback never matches another commit\'s issue that does not end in "(not adjudicated)"', () => {
+  const list = issueList(8, 'Windows regression: 1 test file(s) newly failing after 111111111');
+  const deps = fakeDeps({ pass: false, baselineAdjudicated: { eligible: false, reason: 'x' } },
+    { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') });
+  assert.equal(run(argv(), deps), 1);
+  assert.equal(commented(deps), undefined);
+  assert.ok(created(deps));
+});
+
 test('F3: a failing or unparseable issue list falls through to create', () => {
   for (const gh of [{ 'issue list': new Error('HTTP 502') }, { 'issue list': 'not json' }, { 'issue list': '{"a":1}' }]) {
     const deps = fakeDeps(adjudicated('tests/a.test.js'), gh);
@@ -922,13 +949,13 @@ test('L10: stepContaining finds a step at any indentation and is not cut by a de
   assert.equal(stepContaining(block, 'id: target'), ['    - name: one', '      with:', '        paths:', '          - a', '          - b', '      id: target'].join('\n'));
 });
 
-test('F4: the filer runs in a separate ubuntu job after windows, if: always() on the job', () => {
+test('F4: the filer runs in a separate ubuntu job after base and windows, if: always() on the job', () => {
   const windows = jobBlock('windows');
   const file = jobBlock('file');
   assert.ok(!windows.includes('file-issue.js'), 'windows job does not run the filer');
   assert.ok(file.includes('file-issue.js'), 'file job runs the filer');
   assert.match(file, /runs-on:\s*ubuntu-latest/);
-  assert.match(file, /needs:\s*windows/);
+  assert.match(file, /needs:\s*\[base, windows\]/);
   assert.match(file, /^    if:\s*always\(\)\s*$/m, 'if: always() on the job itself');
   assert.match(windows, /runs-on:\s*windows-latest/);
   assert.match(stepContaining(windows, 'id: verify'), /continue-on-error:\s*true/);
@@ -946,18 +973,22 @@ test('F4: issues: write is granted only to the file job; the windows job is cont
   assert.equal(WORKFLOW.match(/issues: write/g).length, 1);
 });
 
-test('F4: the windows job uploads verify-report and the file job downloads it, tolerating a miss', () => {
+test('AC3.1: each shard uploads verify-report-<shard> with if: always(); the file job downloads pattern verify-report-* (no merge-multiple) and runs file-issue.js --shards-dir, tolerating a miss', () => {
   const windows = jobBlock('windows');
   const file = jobBlock('file');
-  assert.match(stepContaining(windows, 'upload-artifact@v7'), /name: verify-report/);
+  const upload = stepContaining(windows, 'upload-artifact@v7');
+  assert.match(upload, /^\s*if:\s*always\(\)\s*$/m);
+  assert.match(upload, /name: verify-report-\$\{\{\s*matrix\.shard\s*\}\}/);
+  assert.match(upload, /verify-report\.json/);
+  assert.match(upload, /verify-logs/);
   const dlAt = file.indexOf('download-artifact@v8');
   const download = file.slice(dlAt, file.indexOf(stepAnchor(file), dlAt));
-  assert.ok(dlAt !== -1 && /name: verify-report/.test(download) && /continue-on-error:\s*true/.test(download), 'download step tolerates a missing artifact');
-  assert.match(file, /--report "\$RUNNER_TEMP\/verify\/verify-report\.json"/);
-  assert.match(file, /--log "\$RUNNER_TEMP\/verify\/verify-logs\/tests\.log"/);
-  assert.match(file, /BASE_SHA:\s*\$\{\{\s*needs\.windows\.outputs\.base\s*\}\}/);
+  assert.ok(dlAt !== -1 && /pattern: verify-report-\*/.test(download) && !/merge-multiple/.test(download) && /continue-on-error:\s*true/.test(download), 'download step tolerates a missing artifact');
+  assert.match(file, /--shards-dir "\$RUNNER_TEMP\/verify"/);
+  assert.doesNotMatch(file, /--report|--log /);
+  assert.match(file, /BASE_SHA:\s*\$\{\{\s*needs\.base\.outputs\.base\s*\}\}/);
   assert.match(file, /--base "\$BASE_SHA"/);
-  assert.match(windows, /outputs:\s*\n      base:\s*\$\{\{\s*steps\.base\.outputs\.base\s*\}\}/);
+  assert.match(jobBlock('base'), /outputs:\s*\n      base:\s*\$\{\{\s*steps\.base\.outputs\.base\s*\}\}/);
 });
 
 test('F2b: verify opts out of the base full run — nothing here reads `fixed`, so another suite run would only spend job budget (#3313)', () => {
@@ -965,17 +996,27 @@ test('F2b: verify opts out of the base full run — nothing here reads `fixed`, 
   assert.match(windows, /--baseline-cmd tests="node --test \{file\}"\s+--no-baseline-fixed/);
 });
 
-test('#5370: the windows job passes --local, so the declaration\'s localRuns never refuses its unscoped run', () => {
-  assert.match(stepContaining(jobBlock('windows'), 'id: verify'), /--cmd tests="npm test -- --full"\s+--local\s/);
+test('AC1.1: each windows shard verifies its slice against the push base — npm test -- --full --shard ${{ matrix.shard }}/${{ strategy.job-total }}, --baseline "$BASE", --local (#5370)', () => {
+  const windows = jobBlock('windows');
+  const verify = stepContaining(windows, 'id: verify');
+  assert.match(verify, /--cmd tests="npm test -- --full --shard \$SHARD\/\$SHARDS"\s+--local\s/);
+  assert.match(verify, /^\s*SHARD:\s*\$\{\{\s*matrix\.shard\s*\}\}\s*$/m);
+  assert.match(verify, /^\s*SHARDS:\s*\$\{\{\s*strategy\.job-total\s*\}\}\s*$/m);
+  assert.match(verify, /--baseline "\$BASE"/);
+  assert.match(windows, /needs:\s*base\s*\n/);
+  assert.match(windows, /BASE:\s*\$\{\{\s*needs\.base\.outputs\.base\s*\}\}/);
 });
 
-test('F2: verify compares against "$BASE"; the base step reads PUSH_BEFORE and falls back to HEAD^1', () => {
+test('AC2.1: base resolution runs once, in the base job, keeping the workflow_dispatch merge-base branch and the HEAD^1 fallback; windows compares against "$BASE"', () => {
   const windows = jobBlock('windows');
+  const base = jobBlock('base');
   assert.match(windows, /--baseline "\$BASE"/);
   assert.doesNotMatch(windows, /--baseline HEAD\^1/);
-  const stepAt = windows.indexOf('id: base');
-  assert.ok(stepAt !== -1 && stepAt < windows.indexOf('id: verify'), 'base step precedes verify');
-  const step = windows.slice(stepAt, windows.indexOf('id: verify'));
+  assert.doesNotMatch(windows, /id: base|git merge-base|PUSH_BEFORE/);
+  assert.match(base, /runs-on:\s*ubuntu-latest/);
+  assert.match(base, /fetch-depth:\s*0/);
+  assert.equal(WORKFLOW.match(/id: base/g).length, 1);
+  const step = stepContaining(base, 'id: base');
   assert.match(step, /PUSH_BEFORE:\s*\$\{\{\s*github\.event\.before\s*\}\}/);
   assert.match(step, /EVENT_NAME:\s*\$\{\{\s*github\.event_name\s*\}\}/);
   assert.match(step, /INTEGRATION_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
@@ -983,7 +1024,6 @@ test('F2: verify compares against "$BASE"; the base step reads PUSH_BEFORE and f
   assert.match(step, /git merge-base HEAD/);
   assert.match(step, /git rev-parse HEAD\^1/);
   assert.match(step, /git cat-file -e/);
-  assert.match(step, /GITHUB_ENV/);
   assert.match(step, /GITHUB_OUTPUT/);
 });
 
@@ -1005,19 +1045,17 @@ function fixtureRepo() {
 // Runs the literal `id: base` run body (dedented) in a fixture repo, the way the
 // runner does (bash --noprofile --norc -eo pipefail), and reads back `base=`.
 function runBaseStep({ repo, env }) {
-  const body = runScripts(stepContaining(jobBlock('windows'), 'id: base'))[0].split('\n').slice(1);
+  const body = runScripts(stepContaining(jobBlock('base'), 'id: base'))[0].split('\n').slice(1);
   const indent = Math.min(...body.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
   const script = body.map((l) => l.slice(indent)).join('\n');
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-wr-base-out-'));
   try {
-    const githubEnv = path.join(out, 'github_env.txt');
     const githubOutput = path.join(out, 'github_output.txt');
-    fs.writeFileSync(githubEnv, '');
     fs.writeFileSync(githubOutput, '');
     const stdout = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...process.env, GITHUB_ENV: githubEnv, GITHUB_OUTPUT: githubOutput, ...env },
+      env: { ...process.env, GITHUB_OUTPUT: githubOutput, ...env },
     });
     const base = fs.readFileSync(githubOutput, 'utf8').match(/^base=(.*)$/m);
     return { base: base ? base[1].trim() : '', stdout };
@@ -1078,11 +1116,35 @@ test('no ${{ }} is interpolated into any run: script body — inline or block sc
   for (const body of scripts) assert.ok(!body.includes('${{'), `interpolation in a run script: ${body}`);
 });
 
-test('R7: verify bounds each tests run with a 40-minute --cmd-timeout inside the 300-minute job limit — two hung files under serial reruns (#5150, #5490)', () => {
+test('AC4.1/R7: the suite bound is --cmd-timeout tests=1200000, the per-file bound --baseline-timeout tests=600000, inside timeout-minutes: 90 — two hung files run serially, 20 + 2 x 3 x 10 = 80 min (#5150, #5189, #5685)', () => {
   const windows = jobBlock('windows');
-  assert.match(windows, /--cmd-timeout tests=2400000/);
-  assert.doesNotMatch(windows, /2700000/);
-  assert.match(windows, /^    timeout-minutes:\s*300\s*$/m);
+  assert.match(windows, /--cmd-timeout tests=1200000/);
+  assert.match(windows, /--baseline-timeout tests=600000/);
+  assert.doesNotMatch(windows, /2400000|2700000/);
+  assert.match(windows, /^    timeout-minutes:\s*90\s*$/m);
+  assert.doesNotMatch(WORKFLOW, /timeout-minutes:\s*300/);
+  assert.match(windows, /20 \+ 2 x 3 x 10 = 80 min/, 'the budget comment states the serial worst-case arithmetic');
+  assert.match(windows, /concurrency\.reruns/, 'the budget comment names the rerun concurrency');
+});
+
+test('fail-fast: false, so one shard\'s failure never cancels the others', () => {
+  const lines = jobBlock('windows').split('\n');
+  const at = lines.findIndex((l) => /^\s*strategy:\s*$/.test(l));
+  assert.ok(at !== -1, 'strategy: present');
+  const indent = lines[at].search(/\S/);
+  let end = lines.findIndex((l, i) => i > at && l.trim() !== '' && l.search(/\S/) <= indent);
+  if (end === -1) end = lines.length;
+  assert.match(lines.slice(at, end).join('\n'), /^\s*fail-fast:\s*false\s*$/m);
+});
+
+test('the shard count is written once in the matrix and once in --expect, and they agree; shards are numbered 1..n', () => {
+  const matrix = jobBlock('windows').match(/matrix:\s*\n\s*shard:\s*\[([^\]]*)\]/);
+  assert.ok(matrix, 'matrix shard list present');
+  const shards = matrix[1].split(',').map((x) => Number(x.trim()));
+  assert.deepEqual(shards, shards.map((_, i) => i + 1));
+  const expect = jobBlock('file').match(/--expect (\d+)/);
+  assert.ok(expect, '--expect present');
+  assert.equal(Number(expect[1]), shards.length);
 });
 
 test('the workflow no longer claims linear history', () => {
@@ -1202,7 +1264,7 @@ test('AC1.5: a (not adjudicated) record is never closed', () => {
   const { deps } = closeRun(PASS_FULL, [rec]);
   assert.deepEqual(closedNums(deps), []);
   assert.equal(deps.calls.stderr.length, 1);
-  assert.match(deps.calls.stderr[0], /#6 left open — no parseable file list/);
+  assert.match(deps.calls.stderr[0], /#6 left open — not-adjudicated record/);
 });
 
 test('AC1.6: a bot:in-progress record is commented on, not closed', () => {
@@ -1299,4 +1361,194 @@ test('#6222: files named in the workflow\'s own re-comments count as tracked by 
   assert.deepEqual(closedNums(still.deps), []);
   const gone = closeRun(PASS_FULL, [rec]);
   assert.deepEqual(closedNums(gone.deps), ['4']);
+});
+
+// --shards-dir (#5685): every windows shard job's report, read as one verdict.
+const SHARDS_DIR = path.join('tmp', 'verify');
+const shardPath = (k, ...rest) => path.join(SHARDS_DIR, `verify-report-${k}`, ...rest);
+// reports[k-1] is shard k's report (null: none; a string: its raw text); logs[k] its tests.log.
+const shardFiles = (reports, logs = {}) => Object.fromEntries(reports.flatMap((r, i) => [
+  ...(r === null ? [] : [[shardPath(i + 1, 'verify-report.json'), typeof r === 'string' ? r : JSON.stringify(r)]]),
+  ...(i + 1 in logs ? [[shardPath(i + 1, 'verify-logs', 'tests.log'), logs[i + 1]]] : []),
+]));
+const shardArgv = (n, over = {}) => argv({ '--report': null, '--shards-dir': SHARDS_DIR, '--expect': String(n), ...over });
+const shardRun = (reports, { gh = {}, logs, over } = {}) => {
+  const deps = fakeDeps(undefined, gh, shardFiles(reports, logs));
+  return { deps, code: run(shardArgv(reports.length, over), deps) };
+};
+const shardFail = (file) => ({ pass: false, checks: { tests: { ...FULL, exitCode: 1, failingRegion: `not ok 1 - ${file} region` } },
+  baselineAdjudicated: { eligible: true, verdict: 'fail', attributable: [file], failingFiles: [file] } });
+const SHARD_HUNG = { pass: false, checks: { tests: { ...FULL, exitCode: null, failingRegion: 'hung shard output' } },
+  baselineAdjudicated: { eligible: false, reason: 'tests exited without a numeric code' } };
+const creates = (deps) => deps.calls.gh.filter((c) => c.args[0] === 'issue' && c.args[1] === 'create');
+
+test('AC1.1/AC3.1: three shards, shard 2 has no report, shard 3 newly fails tests/a.test.js — exit 1, one issue naming "shard 2/3: no verify report" and listing tests/a.test.js', () => {
+  const log = "not ok 1 - from the shard log\n  location: 'tests/a.test.js:3:1'";
+  const { deps, code } = shardRun([PASS_FULL, null, shardFail('tests/a.test.js')], { logs: { 3: log } });
+  assert.equal(code, 1);
+  assert.equal(creates(deps).length, 1);
+  const call = created(deps);
+  assert.equal(flag(call, '--title'), 'Windows regression: tests failing after abcdef123 (not adjudicated)');
+  assert.match(call.input, /### Shards without a verdict\n- shard 2\/3: no verify report \(cannot read report [^\n]*verify-report-2[^\n]*: ENOENT\)/);
+  assert.match(call.input, /### Newly failing test files\n- `tests\/a\.test\.js`/);
+  assert.ok(call.input.includes('from the shard log'), 'the excerpt is read from the shard logs');
+  assert.ok(!deps.calls.read.some((p) => p.includes('verify-report-1') && p.endsWith('tests.log')), 'a passing shard\'s log is not read');
+});
+
+test('AC3.2: a shard whose suite timed out (not adjudicated: "tests exited without a numeric code") is named under Shards without a verdict, the other shards\' files are still listed', () => {
+  const { deps, code } = shardRun([shardFail('tests/a.test.js'), SHARD_HUNG, shardFail('tests/b.test.js')]);
+  assert.equal(code, 1);
+  const body = created(deps).input;
+  assert.match(flag(created(deps), '--title'), /\(not adjudicated\)$/);
+  assert.ok(body.includes('- shard 2/3: not adjudicated — tests exited without a numeric code'));
+  assert.match(body, /### Newly failing test files\n- `tests\/a\.test\.js`\n- `tests\/b\.test\.js`/);
+  assert.match(body, /# shard 2\nhung shard output/, 'the unadjudicated shard\'s raw output is quoted');
+  assert.match(body, /### Failing output \(1 of 3 shard\(s\) without a verdict\)\n/, 'shards mode has its own cause — adjudication ran on the other shards');
+  assert.match(body, /# shard 2\nhung shard output\n# shard 1\nnot ok 1 - tests\/a\.test\.js region\n# shard 3\nnot ok 1 - tests\/b\.test\.js region/, 'the unadjudicated output first, the adjudicated regions after it');
+});
+
+test('a shards-mode run with a hung shard and attributable files from the others files its own issue, never commenting on another commit\'s (not adjudicated) issue', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const { deps, code } = shardRun([shardFail('tests/a.test.js'), SHARD_HUNG], { gh: { 'issue list': list } });
+  assert.equal(code, 1);
+  assert.equal(commented(deps), undefined);
+  assert.equal(creates(deps).length, 1);
+  assert.deepEqual(deps.calls.gh.filter((c) => c.args[1] === 'list').length, 1, 'only the sha search runs');
+});
+
+test('a shards-mode run with no attributable file still falls back to an open (not adjudicated) issue', () => {
+  const list = issueList(8, 'Windows regression: tests failing after 111111111 (not adjudicated)');
+  const { deps } = shardRun([PASS_FULL, SHARD_HUNG], { gh: { 'issue list': (args) => (flag({ args }, '--search') === NOT_ADJUDICATED_SEARCH ? list : '[]') } });
+  assert.equal(commented(deps).args[2], '8');
+  assert.equal(creates(deps).length, 0);
+});
+
+test('AC3.3: every present shard passes but one is missing — exit 1, the issue is titled "(not adjudicated)" and names the missing shard', () => {
+  const { deps, code } = shardRun([PASS_FULL, PASS_FULL, null]);
+  assert.equal(code, 1);
+  assert.equal(flag(created(deps), '--title'), 'Windows regression: tests failing after abcdef123 (not adjudicated)');
+  assert.match(created(deps).input, /- shard 3\/3: no verify report \(/);
+  assert.doesNotMatch(created(deps).input, /### Newly failing test files/);
+  assert.doesNotMatch(created(deps).input, /### Failing output/, 'no shard failed, so there is no failing output to quote');
+});
+
+test('AC5.1: three shards each newly failing a different file — exactly one gh issue create, listing all three files; with an open issue for this sha, exactly one gh issue comment and no create', () => {
+  const reports = ['tests/a.test.js', 'tests/b.test.js', 'tests/c.test.js'].map(shardFail);
+  const fresh = shardRun(reports);
+  assert.equal(fresh.code, 1);
+  assert.equal(creates(fresh.deps).length, 1);
+  assert.equal(flag(created(fresh.deps), '--title'), 'Windows regression: 3 test file(s) newly failing after abcdef123');
+  assert.match(created(fresh.deps).input, /### Newly failing test files\n- `tests\/a\.test\.js`\n- `tests\/b\.test\.js`\n- `tests\/c\.test\.js`\n/);
+  assert.doesNotMatch(created(fresh.deps).input, /Shards without a verdict/);
+  assert.ok(fresh.deps.calls.stderr.some((l) => /shard 1\/3: cannot read log [^\n]*verify-report-1/.test(l)), 'a failing shard\'s unreadable log is a stderr note');
+  const existing = shardRun(reports, { gh: { 'issue list': (args) => (flag({ args }, '--search') === SHA_SEARCH
+    ? issueList(12, 'Windows regression: 3 test file(s) newly failing after abcdef123') : '[]') } });
+  assert.equal(existing.code, 1);
+  assert.equal(creates(existing.deps).length, 0);
+  assert.deepEqual(existing.deps.calls.gh.filter((c) => c.args[1] === 'comment').map((c) => c.args[2]), ['12']);
+});
+
+test('AC2.1: all shards pass — exit 0, nothing filed, on a non-main ref too', () => {
+  for (const ref of ['refs/heads/main', 'refs/heads/feature']) {
+    const { deps, code } = shardRun([PASS_FULL, PASS_FULL, PASS_FULL], { over: { '--ref': ref } });
+    assert.equal(code, 0, ref);
+    assert.equal(creates(deps).length, 0, ref);
+    assert.match(deps.calls.stdout.join(''), /pass — nothing to file/, ref);
+    assert.ok(!deps.calls.stderr.some((l) => l.includes('cannot read log')), 'a passing shard\'s log is never read');
+    assert.ok(!deps.calls.read.some((p) => p.endsWith('tests.log')), ref);
+  }
+});
+
+test('a non-main ref with a failing shard — exit 1, nothing filed', () => {
+  const { deps, code } = shardRun([PASS_FULL, shardFail('tests/a.test.js')], { over: { '--ref': 'refs/heads/feature' } });
+  assert.equal(code, 1);
+  assert.equal(deps.calls.gh.length, 0);
+  assert.match(deps.calls.stdout.join(''), /not filing \(main only\)/);
+});
+
+test('no shard report at all on main — the "no verify report" issue, listing each shard\'s problem', () => {
+  const { deps, code } = shardRun([null, '[1]']);
+  assert.equal(code, 1);
+  const call = created(deps);
+  assert.equal(flag(call, '--title'), 'Windows regression: no verify report for abcdef123 (not adjudicated)');
+  assert.match(call.input, /shard 1\/2: cannot read report [^\n]*verify-report-1[^\n]*: ENOENT/);
+  assert.match(call.input, /shard 2\/2: report [^\n]*verify-report-2[^\n]* is not a JSON object/);
+});
+
+test('closing fixed records reads the union of the shards\' failing sets; one missing shard closes nothing (stderr says the failing set is unknown)', () => {
+  const records = [record(4, ['tests/a.test.js']), record(5, ['tests/b.test.js']), record(6, ['tests/c.test.js'])];
+  const gh = { 'issue list': closeList(...records), api: compareAs('ahead') };
+  const all = shardRun([adjudicatedPass(['tests/b.test.js']), PASS_FULL, adjudicatedPass(['tests/c.test.js'])], { gh });
+  assert.equal(all.code, 0);
+  assert.deepEqual(closedNums(all.deps), ['4']);
+  const missing = shardRun([adjudicatedPass(['tests/b.test.js']), null], { gh });
+  assert.equal(missing.code, 1);
+  assert.deepEqual(closedNums(missing.deps), []);
+  assert.equal(closeListed(missing.deps), false);
+  assert.ok(missing.deps.calls.stderr.some((l) => /not closing fixed records — head failing set unknown \(shard 2\/2 has no verify report\)/.test(l)));
+});
+
+test('--shards-dir with --report, --expect without --shards-dir, --expect 0 — usage errors, exit 2', () => {
+  for (const [args, why] of [
+    [argv({ '--shards-dir': SHARDS_DIR, '--expect': '2' }), /exactly one of --report or --shards-dir/],
+    [argv({ '--expect': '2' }), /--expect requires --shards-dir/],
+    [shardArgv(0), /--expect must be a positive integer/],
+    [shardArgv(2, { '--expect': '1.5' }), /--expect must be a positive integer/],
+    [argv({ '--report': null, '--shards-dir': SHARDS_DIR }), /--shards-dir requires --expect/],
+    [argv({ '--report': null }), /exactly one of --report or --shards-dir/],
+    [shardArgv(2, { '--log': 'tests.log' }), /--log requires --report/],
+  ]) {
+    const deps = fakeDeps(undefined);
+    assert.equal(run(args, deps), 2, args.join(' '));
+    assert.match(deps.calls.stderr[0], why, args.join(' '));
+    assert.equal(deps.calls.gh.length, 0);
+  }
+});
+
+test('a (not adjudicated) record whose listed files all pass is left open — in both modes', () => {
+  const rec = { ...record(8, ['tests/a.test.js']), title: 'Windows regression: tests failing after 111111111 (not adjudicated)' };
+  const gh = { 'issue list': closeList(rec), api: compareAs('ahead') };
+  const single = closeRun(PASS_FULL, [rec]);
+  const shards = shardRun([PASS_FULL, PASS_FULL], { gh });
+  for (const { deps, code } of [single, shards]) {
+    assert.equal(code, 0);
+    assert.deepEqual(closedNums(deps), []);
+    assert.equal(commented(deps), undefined);
+    assert.deepEqual(deps.calls.stderr, ['windows-regression: #8 left open — not-adjudicated record\n']);
+  }
+});
+
+test('a present shard whose failing set is unknown is named in a note and closing is skipped', () => {
+  const gh = { 'issue list': closeList(record(4, ['tests/a.test.js'])), api: compareAs('ahead') };
+  const { deps, code } = shardRun([PASS_FULL, SHARD_HUNG, PASS_FULL], { gh });
+  assert.equal(code, 1);
+  assert.match(created(deps).input, /- shard 2\/3: not adjudicated — tests exited without a numeric code/);
+  assert.deepEqual(closedNums(deps), []);
+  assert.equal(closeListed(deps), false);
+  assert.ok(deps.calls.stderr.includes('windows-regression: not closing fixed records — head failing set unknown (shard 2/3: baseline adjudication did not run and the tests check did not pass)\n'));
+});
+
+test('combineShards — one verdict, notes in shard order, the union of the evidence', () => {
+  const report = (r) => ({ ...r, checks: { tests: { ...r.checks.tests } } });
+  const a = { ...shardFail('tests/a.test.js'), baselineAdjudicated: { ...shardFail('tests/a.test.js').baselineAdjudicated, failingFiles: ['tests/a.test.js', 'tests/old.test.js'], flakyPassed: ['tests/f.test.js'] } };
+  const all = combineShards({ shards: [{ id: 1, report: report(a) }, { id: 2, report: PASS_FULL }, { id: 3, report: shardFail('tests/b.test.js') }], missing: [] });
+  assert.deepEqual(all.verdict, { outcome: 'fail', adjudicated: true, attributable: ['tests/a.test.js', 'tests/b.test.js'], reason: null });
+  assert.deepEqual(all.notes, []);
+  assert.deepEqual(all.evidence, { set: { files: ['tests/a.test.js', 'tests/old.test.js', 'tests/b.test.js'] }, skip: null, flaky: ['tests/f.test.js'] });
+  assert.equal(all.report.checks.tests.failingRegion, '# shard 1\nnot ok 1 - tests/a.test.js region\n# shard 3\nnot ok 1 - tests/b.test.js region');
+  const pass = combineShards({ shards: [{ id: 1, report: PASS_FULL }, { id: 2, report: PASS_FULL }], missing: [] });
+  assert.equal(pass.verdict.outcome, 'pass');
+  assert.deepEqual(pass.evidence.set, { files: [] });
+  const gaps = combineShards({ shards: [{ id: 1, report: SHARD_HUNG }, { id: 3, report: shardFail('tests/c.test.js') }], missing: [{ id: 2, problem: 'gone' }] });
+  assert.deepEqual(gaps.verdict, { outcome: 'fail', adjudicated: false, attributable: ['tests/c.test.js'], reason: '2 of 3 shard(s) without a verdict' });
+  assert.deepEqual(gaps.notes, ['shard 1/3: not adjudicated — tests exited without a numeric code', 'shard 2/3: no verify report (gone)']);
+  assert.deepEqual(gaps.evidence.set, { unknown: 'shard 2/3 has no verify report' });
+});
+
+test('a regular record with no "Newly failing test files" section stays open — no parseable file list', () => {
+  const rec = { number: 9, title: 'Windows regression: 1 test file(s) newly failing after 111111111', body: 'lead\n\n### Something else\n- `tests/a.test.js`', labels: [], comments: [] };
+  const { deps, code } = closeRun(PASS_FULL, [rec]);
+  assert.equal(code, 0);
+  assert.deepEqual(closedNums(deps), []);
+  assert.deepEqual(deps.calls.stderr, ['windows-regression: #9 left open — no parseable file list\n']);
 });

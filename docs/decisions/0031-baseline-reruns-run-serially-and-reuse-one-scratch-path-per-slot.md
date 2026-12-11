@@ -1,6 +1,6 @@
 # 0031. Baseline reruns run serially, and an adjudication reuses one scratch path per suite slot
 
-- **Status:** accepted
+- **Status:** accepted; amended 2026-12-10 (below)
 - **Date:** 2026-11-11
 - **Context:** #5150 (serial reruns and the per-slot scratch path, decided at its plan review); builds on #3043 (`--baseline` adjudication), #3064 (scratch cleanup on a catchable exit) and #5119 (the machine-wide suite slot)
 
@@ -85,3 +85,7 @@ matched no live worktree.
 - Version floor: the release carrying #5150. A project on an older build still gets four concurrent
   reruns and a fresh path per run.
 - Revisit if a project needs per-checkout resources reset between base commits.
+
+## Amendment (2026-12-10, #5189): this repo's declaration adopts `reruns: 4`
+
+This repo's `.claude-tweaks/verify-scope.json` now declares `concurrency.reruns: 4`, which Decision 1 already allowed. The post-merge Windows job's per-file reruns were serial and made its slowest shard take 16.2 min (run 48650841223); four at a time shortens them. A rerun that times out still backs off to one at a time. Builds before 6.165 ignore the `concurrency` block and 6.165 and later accept `reruns`, so every installed build reads the file. This replaces the Consequences bullet above that says the declaration does not adopt `reruns`.
