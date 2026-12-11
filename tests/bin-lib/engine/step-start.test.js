@@ -760,6 +760,8 @@ const { STEPS } = require(path.join(LIB, 'engine', 'shapes'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const workspace = require(path.join(LIB, 'engine', 'workspace'));
 
 // An item whose branch is pushed (Build, the checks and Review passed). 'files' are the files its worker changes.
 async function pushedItem(t, files = ['src/a.js']) {
@@ -966,4 +968,49 @@ test("the three callers' bringUpToDate without fetched fetch as before; the visi
   n = fetches(w);
   assert.strictEqual(stepStart.bringUpToDate(stateOf(w), w.cp()).state, 'merged');
   assert.strictEqual(fetches(w) - n, 1, 'bringUpToDate with no fetched option fetches once');
+});
+
+test('a failed checkpoint write after the push throws; the next pass, with the setting off, settles the pushed merge through cp.updating', async (t) => {
+  const w = await pushedItem(t);
+  const main = onMain(w, { 'b.txt': 'b\n' });
+  const real = checkpoint.writeCheckpoint;
+  checkpoint.writeCheckpoint = (dir, c, ...rest) => { if (c.branchUpdate && c.updating === null) throw new Error('disk full'); return real(dir, c, ...rest); };
+  try {
+    assert.throws(() => visit(w, true), /disk full/);
+  } finally { checkpoint.writeCheckpoint = real; }
+  const head = w.remoteBranch(w.cp().branch);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', head + '^2'), main, 'the merge went out');
+  assert.strictEqual(w.cp().updating, head, 'recorded before the push');
+  assert.notStrictEqual(w.cp().commit, head);
+  const pushes = w.pushes.length;
+  assert.deepStrictEqual(visit(w, false), { branchState: 'brought-up-to-date' });
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.commit, cp.base, cp.updating, cp.branchUpdate, cp.pushed], [head, main, null, { commit: head }, true]);
+  assert.strictEqual(w.pushes.length, pushes, 'nothing merged or pushed again');
+  assert.strictEqual(w.remoteBranch(cp.branch), head);
+});
+
+test('a leftover cp.updating whose push never went out is no settled merge: with the setting off the read says behind and nothing is pushed', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  setCp(w, (cp) => { cp.updating = 'f'.repeat(40); });
+  const pushes = w.pushes.length;
+  assert.deepStrictEqual(visit(w, false), { branchState: 'behind' });
+  assert.strictEqual(w.pushes.length, pushes);
+});
+
+test('a conflict result with no files -> update-failed error', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  const real = workspace.updateFromBase;
+  workspace.updateFromBase = () => ({ state: 'conflict', files: [] });
+  try {
+    assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'error' });
+  } finally { workspace.updateFromBase = real; }
+});
+
+test('branchBeforeVisit with no options reads with the setting off', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w);
+  assert.deepStrictEqual(stepStart.branchBeforeVisit(stateOf(w), w.cp()), { branchState: 'behind' });
 });

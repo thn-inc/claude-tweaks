@@ -136,31 +136,45 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
 // finds the branch current after it reads `brought-up-to-date`; a read that finds the branch behind again is this visit's own.
 // The act is not tried when the recorded start is not the tree of the checkpoint's commit (it holds edits the commit does not,
 // which a start taken from the merge would drop), nor while the checkpoint's pull request is open (the merge of main is Merge's).
-function branchBeforeVisit(s, cp, { on, where }) {
+// A merge an earlier pass pushed and a kill kept from its record (`cp.updating` is the branch's head on GitHub) was authorized and
+// is out: it is settled first, setting on or off, through bringUpToDate's own path for it (no new merge, no push), and the visit
+// reads `brought-up-to-date`. The read checks the checkpoint's commit, which that merge has already replaced.
+function branchBeforeVisit(s, cp, { on, where } = {}) {
   ensureCopy(s, cp); // outside the try: a working copy that cannot be put back is today's fault
-  let holds;
-  try {
-    const baseRef = s.github.defaultBranch(s.slug);
-    workspace.fetchBase({ ...at(s), baseRef });
-    holds = workspace.holdsBase({ ...at(s), baseRef, commit: cp.commit });
-  } catch (err) {
-    return { branchState: 'unread', cause: err && err.code === 'fetch-failed' ? 'fetch-failed' : 'error' };
-  }
-  if (holds) return { branchState: cp.branchUpdate ? 'brought-up-to-date' : 'current' };
-  if (!on) return { branchState: 'behind' };
   const failed = (cause) => ({ branchState: 'update-failed', cause });
-  let r;
-  try {
-    if (cp.startTree !== workspace.headTree(at(s))) return failed('error');
-    if (cp.pr && pulls.pull(s.github, s.slug, cp.pr).state === 'open') return failed('pull-request-open');
-    r = bringUpToDate(s, cp, { fetched: true });
-    if (r.state === 'merged') put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit } });
-  } catch {
-    return failed('error');
+  let r = null;
+  if (typeof cp.updating === 'string') {
+    let head = null;
+    try { head = pulls.branchHead(s.github, s.slug, cp.branch); } catch { /* the read and the act below meet it */ }
+    if (head === cp.updating) {
+      try { r = bringUpToDate(s, cp); } catch { return failed('error'); }
+    }
+  }
+  if (r === null) {
+    let holds;
+    try {
+      const baseRef = s.github.defaultBranch(s.slug);
+      workspace.fetchBase({ ...at(s), baseRef });
+      holds = workspace.holdsBase({ ...at(s), baseRef, commit: cp.commit });
+    } catch (err) {
+      return { branchState: 'unread', cause: err && err.code === 'fetch-failed' ? 'fetch-failed' : 'error' };
+    }
+    if (holds) return { branchState: cp.branchUpdate ? 'brought-up-to-date' : 'current' };
+    if (!on) return { branchState: 'behind' };
+    try {
+      if (cp.startTree !== workspace.headTree(at(s))) return failed('error');
+      if (cp.pr && pulls.pull(s.github, s.slug, cp.pr).state === 'open') return failed('pull-request-open');
+      r = bringUpToDate(s, cp, { fetched: true });
+    } catch {
+      return failed('error');
+    }
   }
   const column = stepColumn(where || cp.last);
   if (r.state === 'current') return { branchState: 'current' };
   if (r.state === 'merged') {
+    // Outside the act's try, after the push: a failed checkpoint write is a fault that throws, not a failure of the act (the merge
+    // went out). `cp.updating`, recorded before the push, lets the next pass settle it above.
+    put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit } });
     s.say(`${column}${cp.branch} brought up to date with main at ${r.commit.slice(0, 7)}; no visit added`);
     return { branchState: 'brought-up-to-date' };
   }
