@@ -56,7 +56,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of fifteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of sixteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -75,6 +75,7 @@ The closed set of fifteen kinds. A line of `events.jsonl` is one JSON object wit
 | `word` | `version`, `knows` |
 | `line` | `orderBy`, `line`, `waiting`, `setAside`, `larger` |
 | `measured` | `reading`, `final`, `merged` |
+| `counted` | `markedAt`, `settingsComment`, `merged`, `questions` |
 
 A `word` event is the engine's own word: it says which engine version runs and what that engine knows, and is not a move.
 
@@ -94,6 +95,7 @@ Names a part adds to `knows`, fixed so the hub can draw them:
 - `priority-first`, added by The engine's line: set aside and priority first (#6816); the hub draws the order switch
 - `questions-carry-card`, added by Held questions carry the worker's card and the item's title (#6954); the hub draws the worker's account on the answer card; absent, today's card
 - `deputy-drafts`, added by The deputy's drafts level (#6956); the hub offers the level `drafts` only where every running engine names it
+- `count-mark`, added by The count's mark in the engine (#6953); the hub draws the Count from now control
 
 What the hub can rely on:
 
@@ -140,7 +142,7 @@ Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-li
 
 Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
 
-Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`
+Setting names: `clean-accepts`, `clean-accepts-limit`, `deputy`, `deputy-points`, `priority-first`, `count-mark`
 
 Mark reasons: `review-note`, `sensitive`, `not-read`, `guarded-file`, `guarded-not-recorded`, `screen-path`, `screen-not-recorded`, `changed-after-merge`, `history-unread`, `deputy-answered`, `not-the-acceptance`
 
@@ -166,7 +168,7 @@ Its keys, each with when it is present, its type and its meaning:
 
 The four card texts together are at most the card's own limit (the process's `handoffCard`, 4,000 characters). The texts are the worker's and the reviewer's words, path-scrubbed and otherwise as written, so a reader draws them as text and derives nothing from them. The event's line stays under 60,000 bytes (UTF-8, after JSON escaping), because the hub stores no line over 65,536 bytes; when the line with `about` would pass that, `about` is left out whole. So an event with no `about` is from an engine that does not know this part, one whose line would have passed the bound, or one whose card could not be read, and a reader treats the worker's account as unknown in all three; `card: null` is the known fact that the worker left no card. Every key is optional for a reader and a key it does not know is ignored. `about` is on no wire allow-list, so it stays on the node.
 
-A `decided` event with `decision` `set` says the engine took a line of the Engine settings issue. It is about a repository (`item` is null) and `by` is `maintainer`. It carries four optional fields: `setting`, one of Setting names; `value`, a string holding the line's words after the setting name (`on rule 1`, `off`, `20`, `0.10`; for a setting an edit voided, the words of its default); `settingsIssue`, the issue's number; and `settingsComment`, an integer, the id of the comment in force. A decided event without these fields validates as before.
+A `decided` event with `decision` `set` says the engine took a line of the Engine settings issue. It is about a repository (`item` is null) and `by` is `maintainer`. It carries five optional fields: `setting`, one of Setting names; `value`, a string holding the line's words after the setting name (`on rule 1`, `off`, `20`, `0.10`; for a setting an edit voided, the words of its default); `settingsIssue`, the issue's number; `settingsComment`, an integer, the id of the comment in force; and `markedAt`, an ISO time, only on a `count-mark` set event whose line is not voided. A decided event without these fields validates as before.
 
 ## The line event
 
@@ -233,6 +235,21 @@ A reading is identified by the machine whose events file carried the event, toge
 
 Summed fields are counts and spend, which a reader may add across machines; per-machine fields are a ratio, a median, a time or a state, shown beside the machine and never added up.
 
+## The counted event
+
+A `counted` event is the engine's count of the items merged since the maintainer's mark, in one repository, and the questions asked of him in them. It is about a repository, so `repo` is set and `item` is null; a `counted` event with a null `repo` or a non-null `item` fails (#6953).
+
+| Field | Required | Type | Meaning | Across machines |
+|---|---|---|---|---|
+| `markedAt` | yes | string, ISO time | the time of the mark this count runs from | identity |
+| `settingsComment` | yes | integer | the id of the mark's comment, copied from the mark's `set` event | identity |
+| `merged` | yes | integer, 0 or more | loop items merged at or after the mark | summed |
+| `questions` | yes | object | kind key to count, keys as in the `measured` event's `questions` | summed per key |
+
+A count is identified by the machine whose events file carried it, with `repo` and `markedAt`; the newest `counted` event by `at` replaces every earlier one of that identity.
+
+The mark in force is the newest item-less `decided` set event for `count-mark`; `value: 'none'` is no mark. An item counts by when it merged. A question is one `held` event. A machine whose `word` lacks `count-mark` writes no `counted` event.
+
 ## The Engine settings issue
 
 Each repository the engine runs in has one open issue labelled `engine-settings` and titled `Engine settings`; the oldest open issue with the label is the one in use. The engine opens it, writes its text and rewrites the text when a newer engine runs there. Its last line is the marker `<!-- engine-settings {version} -->`, `{version}` being `major.minor.patch`, optionally followed by a prerelease suffix. The marker's form is a contract: a later form is added beside this one, and readers keep reading this one. An engine rewrites the text only when the marker's version is lower than its own, and leaves it alone when its own version is unknown.
@@ -250,12 +267,15 @@ The maintainer changes a setting by typing one line as the first line of a comme
 | `/set deputy points {x}` | `deputy-points` | `x`, a number 0 to 10 with at most three decimals, points a day for each machine |
 | `/set priority-first on` | `priority-first` | on |
 | `/set priority-first off` | `priority-first` | off |
+| `/set count-mark here` | `count-mark` | the mark: the engine counts questions and merged items from this comment's time; a new mark restarts the count |
 
 The `set` event's `value` is the line's words after the name (`drafts rule 1`); `values.deputy` carries `level` (`off`, `drafts`, `answers`) beside `on` and `rule`, `on` being `true` only at `answers`. An engine older than the drafts level reads `/set deputy drafts rule {n}` as a line it cannot read, so an earlier `on rule {n}` line stays in force there. To move from answers to drafts while an older engine still runs here, post /set deputy off first.
 
-Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off. A default is published only when an edit voids a line; otherwise no event carries it.
+Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limit` 20, `deputy` off, `deputy-points` 0.10, `priority-first` off, `count-mark` none. A default is published only when an edit voids a line; otherwise no event carries it.
 
-Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue` and `settingsComment` reach it only once its Stand-ins page adds them there.
+The mark's time is the time of its comment (its creation time, not the edit time): the `count-mark` `decided` set event carries `value` `here` and that time as `markedAt`, an ISO time, never the time in `value`; an edited `count-mark` line voids the mark (value `none`, no `markedAt`).
+
+Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue`, `settingsComment` and `markedAt` reach it only once its Stand-ins page adds them there.
 
 ## Required fields
 
@@ -367,7 +387,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of fifteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line` or `measured` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
+- The event kinds are a closed set of sixteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line`, `measured` or `counted` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

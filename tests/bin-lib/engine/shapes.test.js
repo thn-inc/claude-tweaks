@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 28);
+  assert.strictEqual(parsed.length, 30);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -136,15 +136,21 @@ const setLine = () => ({
 });
 
 test('AC15.1: validateEvent accepts the set decided event', () => {
-  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
-  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on']]) {
+  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark']);
+  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on'], ['count-mark', 'here']]) {
     assert.deepStrictEqual(validateEvent({ ...setLine(), setting, value }), { ok: true, errors: [] }, setting);
   }
   assert.strictEqual(validateEvent(setLine()).ok, true);
   assert.strictEqual(validateEvent(EVENTS.find((e) => e.decision === 'set')).ok, true, 'the example set event');
 });
 
-test('AC15.2: refuses a setting outside the five names', () => {
+test('AC7.3: a count-mark set event validates with markedAt and without it', () => {
+  const mark = { ...setLine(), setting: 'count-mark', value: 'here' };
+  assert.deepStrictEqual(validateEvent({ ...mark, markedAt: '2026-12-10T09:00:00Z' }), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent(mark), { ok: true, errors: [] });
+});
+
+test('AC15.2: refuses a setting outside the six names', () => {
   assert.deepStrictEqual(validateEvent({ ...setLine(), setting: 'sleep' }).errors, [notOneOf('setting', 'sleep', SETTING_NAMES)]);
 });
 
@@ -158,7 +164,35 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 15);
+  assert.strictEqual(EVENT_KINDS.length, 16);
+});
+
+const countedEvent = () => ({ v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
+    markedAt: '2026-12-10T09:00:00.000Z', settingsComment: 55, merged: 2, questions: { hold: 1 } });
+
+test('AC7.1: validateEvent accepts a counted event', () => {
+  const ok = countedEvent();
+  assert.deepStrictEqual(validateEvent(ok), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent({ ...ok, merged: 0, questions: {} }), { ok: true, errors: [] });
+});
+
+test('AC7.2: validateEvent refuses a malformed counted event', () => {
+  const ok = countedEvent();
+  const without = (f) => { const e = { ...ok }; delete e[f]; return e; };
+  const both = 'counted event requires a non-null repo and a null item';
+  const cases = [
+    [{ ...ok, repo: null }, both], [{ ...ok, item: 7 }, both],
+    [without('markedAt'), 'counted event requires markedAt'], [without('settingsComment'), 'counted event requires settingsComment'],
+    [without('merged'), 'counted event requires merged'], [without('questions'), 'counted event requires questions'],
+    [{ ...ok, questions: { hold: -1 } }, 'questions.hold must be a non-negative integer'],
+    [{ ...ok, questions: { hold: 'x' } }, 'questions.hold must be a non-negative integer'],
+    [{ ...ok, markedAt: 'yesterday' }, 'markedAt'], [{ ...ok, merged: -1 }, 'merged must not be negative'],
+  ];
+  for (const [event, message] of cases) {
+    const r = validateEvent(event);
+    assert.strictEqual(r.ok, false, message);
+    assert.ok(r.errors.some((m) => m.includes(message)), message + ' in ' + JSON.stringify(r.errors));
+  }
 });
 
 const refusedLine = () => EVENTS.find((e) => e.kind === 'refused');
@@ -1034,10 +1068,10 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
-    'paused', 'resumed', 'word', 'line', 'measured',
+    'paused', 'resumed', 'word', 'line', 'measured', 'counted',
   ]);
 });
 
@@ -1085,7 +1119,7 @@ test('AC2.1: the knows list is open', () => {
 test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line, measured from #6814', () => {
   assert.deepStrictEqual([...EVENT_KINDS].sort(), [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-    'refused', 'paused', 'resumed', 'word', 'line', 'measured',
+    'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted',
   ].sort());
 });
 
