@@ -2206,6 +2206,28 @@ test('AC10.2: after a stop and a new admission the checkpoint holds deputyAnswer
   assert.deepStrictEqual([first.deputyAnswered, first.asked], [SEEDED, 2]);
 });
 
+test('#6956 AC21.4 AC22.1 AC22.2 AC22.4: an admission after an earlier admission drafted holds deputyDrafted from the draft marker, the same asked, and deputyAnswered null', async (t) => {
+  const holdsMod = require(path.join(LIB, 'engine', 'holds'));
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  // the drafted question an earlier admission posted: the real questionText with a draft, so both markers are real
+  const body = holdsMod.questionText({ reason: 'ceiling', station: 'build', repoName: 'widgets', number: 7, ask: 1, found: ['x'], checked: 'y', offers: ['change', 'stop'], draft: { answer: 'change', note: 'read the top part', quotes: ['STATUS: partial'] } });
+  w.comments.push({ number: 7, id: 10, login: 'engine-bot', type: 'Bot', body });
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.deepStrictEqual([first.deputyDrafted, first.deputyAnswered, first.asked], [{ ask: 1, hold: 'ceiling', answer: 'change' }, null, 1]);
+});
+
+test('#6956 AC21.4: an admission with no draft marker of the engine seeds deputyDrafted null', async (t) => {
+  const w = world(t);
+  w.comments.push({ number: 7, id: 10, login: 'someone', type: 'User', body: '<!-- engine-deputy-draft widgets#7 q1 ceiling -->' });
+  let first;
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
+  assert.deepStrictEqual([first.deputyDrafted, first.asked], [null, 0]);
+});
+
 test('an admission after an end that kept work on this machine takes the next run, never the kept one (#6898)', async (t) => {
   const w = world(t);
   fs.mkdirSync(path.join(w.dir, 'kept-streams', 'widgets-7-1'), { recursive: true });

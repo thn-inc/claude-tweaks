@@ -17,6 +17,7 @@ const events = require('./events');
 const shapes = require('./shapes');
 const holds = require('./holds');
 const about = require('./about');
+const deputyRule = require('./deputy-rule');
 const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
 const { askPicker } = require('./account-pick');
@@ -296,17 +297,21 @@ async function hold(s, desc) {
   }
   if (got.answered || got.ended) return got.result;
   const called = got.outcome !== 'not-called';
-  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText }, {
-    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing },
+  return postHold(s, { ...desc, where, standIn: got.standIn, standInText: got.standInText, draft: got.draft }, {
+    deputy: { rule: deputy.RULE, outcome: got.outcome, cause: got.cause, reading: got.reading, points: got.points, failing: got.failing, ...(got.day ? { day: got.day } : {}), ...(got.draft ? { draft: got.draft } : {}) },
     worker: got.block, notice: got.notice || null, posted: called,
   });
 }
 
 // The question posted and the hold's move. `deputy`, `worker` and `notice` go on the held event; `posted` marks the deputy's
-// call as followed by its question (deputyCall.posted), so a later hold calls again.
+// call as followed by its question (deputyCall.posted), so a later hold calls again. A question with the deputy's draft (desc.draft,
+// #6956) records it as deputyDrafted under the number the question was posted under.
 function postHold(s, desc, { deputy = null, worker = null, notice = null, posted = false } = {}) {
   const { reason, where, found, extra = {} } = desc;
   const cp = checkpoint.readCheckpoint(s.itemDir);
+  // a sent draft's outcome: the next hold writes it once. Never the acceptance question: it comes after the land event, which
+  // already wrote the sent draft's outcome ('merged') and cleared draftSent
+  const owed = reason === 'accept' ? { patch: {}, event: {} } : checkpoint.draftOwed(cp, 'held-again');
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
   // the worker's account (#6954), read again from the item's folder on every pass, so a pass after a kill writes the same one
   let asked;
@@ -333,13 +338,14 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   // `about` is a worker's words and the issue's title, untrusted display text: beside the question block (the engine's own
   // words, which the hub reads as trusted labels and answers), never in it, and never on the hub's wire allow-list
   // (ENGINE_WIRE_STRINGS in thn-inc/dispatch), which would send it to a hub-role instance. Left out when the card cannot be read.
-  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, ...call },
-    about.withAbout({ kind: 'held', ...where, reason, behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}) }, told));
+  const drafted = desc.draft ? { deputyDrafted: { ask: asked.ask, hold: reason, answer: desc.draft.answer } } : {};
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, ...call, ...drafted, ...owed.patch },
+    about.withAbout({ kind: 'held', ...where, reason, behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked.text, HELD_EVENT_MAX), question: asked.question, ...(deputy ? { deputy } : {}), ...(worker ? { worker } : {}), ...(notice ? { notice } : {}), ...owed.event }, told));
   s.say(`${stepColumn(where)}held (${reason}):`);
-  // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
+  // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');
   for (const line of lines.slice(0, -1)) {
-    if (line.trim() !== '') printLine(s, `#${s.number}  ${line}`);
+    if (line.trim() !== '' && !deputyRule.isDraftMarker(line)) printLine(s, `#${s.number}  ${line}`);
   }
   return { end: 'held', reason, text: one };
 }

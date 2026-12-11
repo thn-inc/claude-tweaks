@@ -74,11 +74,9 @@ function highestAsk(comments, isMine, repoName, number) {
   }
   return highest;
 }
-// The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
-// comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
-// `asked`, so a new grant never earns a second deputy answer.
-function deputyAnswered(comments, isMine, repoName, number) {
-  const re = deputyRule.markerPattern(repoName, number);
+// The newest marker of the engine's own comments that `re` (a deputy-rule marker pattern) reads and whose hold ALLOWED answers
+// -> { ask, hold, decision: ALLOWED[hold] }, or null. A hold ALLOWED lacks is skipped.
+function newestAllowed(comments, isMine, re) {
   let found = null;
   for (const c of comments) {
     if (!isMine(c.login)) continue;
@@ -88,6 +86,18 @@ function deputyAnswered(comments, isMine, repoName, number) {
     }
   }
   return found;
+}
+// The deputy's answer an earlier admission of this issue left (#6815): the newest `engine-deputy` marker of the engine's own
+// comments -> { ask, hold, decision } (the answer rule 1 allows that hold), or null when there is none. Seeded at admission beside
+// `asked`, so a new grant never earns a second deputy answer.
+function deputyAnswered(comments, isMine, repoName, number) {
+  return newestAllowed(comments, isMine, deputyRule.markerPattern(repoName, number));
+}
+// The deputy's draft an earlier question of this issue carries (#6956): the newest `engine-deputy-draft` marker of the engine's own
+// comments -> { ask, hold, answer } (the answer rule 1 allows that hold), or null.
+function deputyDrafted(comments, isMine, repoName, number) {
+  const found = newestAllowed(comments, isMine, deputyRule.draftMarkerPattern(repoName, number));
+  return found && { ask: found.ask, hold: found.hold, answer: found.decision };
 }
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
@@ -133,7 +143,7 @@ function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
 }
 
 // `passage`: the worker's account (about.passageLines), lines already made safe one each; the deputy's call passes none (#6954 AC9).
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver, cause);
   const effectOf = effectFor(pr, station);
@@ -145,6 +155,11 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     `Checked by code: ${checked}`,
     ...(typeof reading === 'string' ? [readingLine(reading)] : []),
     ...passage,
+    ...(draft ? [
+      `The deputy (a model) suggests: ${draft.answer}`,
+      ...(draft.answer === 'change' ? [`  Its note: "${draft.note}"`] : []),
+      ...draft.quotes.map((q) => `  It quotes: "${modelText(q)}"`),
+    ] : []),
     `The rule for this kind of hold: ${rule}`,
     ...question.lines(b, { accepting: false }),
     '',
@@ -152,7 +167,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     ...answerLines,
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
   ].join('\n');
-  return `${quiet(body)}\n${markerLine(repoName, number, ask, reason)}`;
+  return `${quiet(body)}\n${draft ? `${deputyRule.draftMarkerLine(repoName, number, ask, reason)}\n` : ''}${markerLine(repoName, number, ask, reason)}`;
 }
 
 // The lines a question holds about the item's branch (#6957): a conflict first, then an update. `conflictFiles` and `updated`
@@ -174,7 +189,7 @@ function branchLinesOf(cp) {
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText } = desc;
+  const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null } = desc;
   const found = [...desc.found, ...branchLinesOf(cp)];
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
@@ -184,7 +199,7 @@ function ask(s, cp, desc) {
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
   const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, offers, pr, rule: scrubbedRule, cause, mark, block }));
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, offers, pr, rule: scrubbedRule, cause, mark, block, draft }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -209,4 +224,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };

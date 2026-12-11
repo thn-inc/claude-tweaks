@@ -74,7 +74,7 @@ const {
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages } = require('./step-start');
 const settings = require('./settings');
-const { modelWords, highestAsk, deputyAnswered } = require('./holds');
+const { modelWords, highestAsk, deputyAnswered, deputyDrafted } = require('./holds');
 const pulls = require('./pulls');
 const { launchEnvFor } = require('./account-pick');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
@@ -207,13 +207,14 @@ async function admitPath(s) {
     const scope = a.waiting === 'no-allowance' ? MACHINE : a.waiting === 'tokens' ? 'item' : 'repo';
     return waitFor(s, a.waiting, a.text, { scope, taken: false, ...(a.waiting === 'tokens' ? { where: IMPLEMENT } : {}) });
   }
-  // The question count, and the deputy's one answer (#6815), continue from this issue's earlier admissions: read before anything
+  // The question count, and the deputy's one answer or draft (#6815, #6956), continue from this issue's earlier admissions: read before anything
   // is written, so a failed read leaves nothing behind.
   const comments = pulls.comments(s.github, s.slug, s.number);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const repoName = s.slug.split('/')[1];
   const asked = highestAsk(comments, isMine, repoName, s.number);
   const answeredBefore = deputyAnswered(comments, isMine, repoName, s.number);
+  const draftedBefore = deputyDrafted(comments, isMine, repoName, s.number);
   endWaits(s, 'repo', MACHINE, 'item');
   const { plan } = a;
   // a run that kept work on this machine but never reached GitHub keeps its number (#6898)
@@ -232,7 +233,7 @@ async function admitPath(s) {
   const first = {
     v: 1, item: s.where, process: plan.process, route: plan.route, card: plan.card, branch, models: plan.models, commit: '', pushed: false,
     last: { ...CLAIM, try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null, at: new Date(s.now()).toISOString(),
-    starts: 0, ends: [], engine: null, asked, deputyAnswered: answeredBefore,
+    starts: 0, ends: [], engine: null, asked, deputyAnswered: answeredBefore, deputyDrafted: draftedBefore,
   };
   checkpoint.move({ dir: s.dir, itemDir: s.itemDir, checkpoint: first, event: admitMod.plannedEvent({ plan, slug: s.slug, number: s.number }), now: ctx.now, account: s.account });
   if (s.deps.onTaken) s.deps.onTaken();

@@ -1729,3 +1729,59 @@ test('AC17.4: ciSeen for a different commit leaves nothing out: the red run take
   await go(w);
   assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['ci-red']);
 });
+
+test('#6956 AC15.1 AC15.3 AC20.4: a sent draft owed its outcome lands with draftOutcome merged on the land event; the Accept question carries none', async (t) => {
+  const w = await opened(t);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { draftSent: true }), new Date(w.now));
+  ciRun(w);
+  assert.strictEqual((await go(w)).end, 'merged');
+  const marked = w.events().filter((e) => 'draftOutcome' in e);
+  assert.deepStrictEqual(marked.map((e) => [e.kind, e.station, e.step, e.outcome, e.draftOutcome]), [['finished', 'merge', 'land', 'passed', 'merged']]);
+  assert.strictEqual(w.cp().draftSent, null);
+});
+
+test('#6956 AC15.1 AC15.3: a kill between the land move event and the clear of its pending leaves draftOutcome merged written once and draftSent cleared after the restart', async (t) => {
+  const w = await opened(t);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { draftSent: true }), new Date(w.now));
+  ciRun(w);
+  const outcomes = () => w.events().filter((e) => e.draftOutcome === 'merged');
+  const landPending = () => { const p = w.cp().pending; return Boolean(p && p.step === 'land' && p.draftOutcome === 'merged'); };
+  // the clear of pending is the write that follows the event's append: the checkpoint's clock is read just before it
+  let dead = false;
+  const now = () => { if (!dead && landPending() && outcomes().length === 1) { dead = true; throw new Error('killed here'); } return new Date(w.now); };
+  const killed = await go(w, { ctx: { now } });
+  assert.notStrictEqual(killed.end, 'merged', 'the kill stopped the pass');
+  assert.ok(landPending(), 'the land move is left pending');
+  assert.deepStrictEqual([outcomes().length, w.cp().draftSent], [1, null], 'the event is written and the move already cleared draftSent');
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(outcomes().map((e) => [e.kind, e.station, e.step]), [['finished', 'merge', 'land']], 'written once');
+  assert.deepStrictEqual([w.cp().draftSent, w.cp().pending ?? null], [null, null]);
+  assert.strictEqual(merges(w).length, 1, 'one merge call');
+});
+
+test('#6956 AC15.2: a land with no draft owed carries no draftOutcome', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  await go(w);
+  assert.ok(!w.events().some((e) => 'draftOutcome' in e));
+});
+
+test('#6956 AC15.1: a hand merge after a sent draft carries draftOutcome merged on its decided event, and no land event carries a second one', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { draftSent: true }), new Date(w.now));
+  Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
+  assert.strictEqual((await go(w)).end, 'merged');
+  await go(w); // a later pass: clean-up and Accept write no second outcome
+  const marked = w.events().filter((e) => 'draftOutcome' in e);
+  assert.deepStrictEqual(marked.map((e) => [e.kind, e.decision, e.by, e.draftOutcome]), [['decided', 'merge', 'maintainer', 'merged']]);
+  assert.strictEqual(w.cp().draftSent, null);
+});
+
+test('#6956 AC15.2: a hand merge with no draft owed writes no draftOutcome', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
+  await go(w);
+  assert.ok(!w.events().some((e) => 'draftOutcome' in e));
+});

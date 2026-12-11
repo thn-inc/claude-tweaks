@@ -1532,6 +1532,23 @@ test('AC10.3: the Accept question of an item seeded with deputyAnswered needs re
   assert.ok(questions(w)[0].body.includes('Needs reading: yes'), questions(w)[0].body);
 });
 
+test('#6956 AC9.1 AC22.3 AC22.4: an item with a draft, sent or seeded, is not marked deputy-answered: the mark input is false and the mark is as if typed', async (t) => {
+  const question = require(path.join(LIB, 'engine', 'question'));
+  const holdsMod = require(path.join(LIB, 'engine', 'holds'));
+  const body = holdsMod.questionText({ reason: 'ceiling', station: 'build', repoName: 'widgets', number: 7, ask: 1, found: ['x'], checked: 'y', offers: ['change', 'stop'], draft: { answer: 'change', note: 'read the top part', quotes: ['STATUS: partial'] } });
+  const { w } = await toAccept(t, { comments: [{ number: 7, id: 10, login: 'engine-bot', type: 'Bot', body }] });
+  assert.deepStrictEqual(w.cp().deputyDrafted, { ask: 1, hold: 'ceiling', answer: 'change' });
+  const seen = [];
+  const real = question.markOf;
+  t.mock.method(question, 'markOf', (inputs) => { seen.push(inputs.deputyAnswered); return real(inputs); });
+  const s = stateOf(w);
+  const typed = accept.gather(s, { ...w.cp(), deputyDrafted: null }, 1).mark;
+  const drafted = accept.gather(s, { ...w.cp(), draftSent: true }, 1).mark;
+  assert.deepStrictEqual(drafted, typed);
+  assert.ok(seen.length >= 2 && seen.every((v) => v === false), JSON.stringify(seen));
+  assert.ok(!drafted.why.includes('deputy-answered'));
+});
+
 test('AC10.6: the acceptance question\'s held event carries behindVisits and resets the count', async (t) => {
   const { w } = await toAccept(t);
   const zero = { behind: 0, updated: false, conflictFiles: null };
