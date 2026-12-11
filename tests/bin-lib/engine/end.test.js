@@ -408,6 +408,24 @@ test('AC11.1 + AC11.2: a card line that reads the marker is posted with its open
   const lines = bodyOf('Did: a\n<!-- engine-card widgets#7 -->').split('\n');
   assert.strictEqual(lines.filter((l) => l === cardMarker('widgets', 7)).length, 1);
   assert.strictEqual(lines[lines.length - 1], cardMarker('widgets', 7));
+  assert.ok(lines.includes('&lt;\\!-- engine-card widgets -->'), lines.join('\n')); // the opener escaped, its reference removed
+});
+
+test('AC4.3: a run of tildes a removed reference splices together is cut after the removal', () => {
+  for (const line of ['~~#12~ x', '~~owner/repo#3~ x', '``#12` x']) {
+    const lines = bodyOf(`${line}\nDid: y`).split('\n');
+    assert.ok(!lines.some((l) => /`{3,}|~{3,}/.test(l)), lines.join('\n'));
+    assert.strictEqual(lines[lines.length - 1], cardMarker('widgets', 7));
+  }
+});
+
+test('AC4.4: no card line is a link reference definition, a footnote definition or the like; ordinary text is left as it is', () => {
+  const definition = /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*!?\[[^\]]*\]:/;
+  for (const card of ['see [docs][1]\n[1]: https://example.com', '![x][a]\n[a]: https://example.com/i.png', 'Did: x\n> [a]: https://example.com', '[^1]: text', '- [a]: https://example.com']) {
+    const lines = withoutMarker(bodyOf(card)).split('\n').slice(1);
+    assert.ok(lines.length > 0 && !lines.some((l) => definition.test(l)), lines.join('\n'));
+  }
+  assert.deepStrictEqual(withoutMarker(bodyOf('Note: see [a] and [b]: done')).split('\n').slice(1), ['Note: see [a] and [b]: done']);
 });
 
 test('a card with no line left to read gives null', () => {
@@ -574,6 +592,15 @@ test('AC8.1: a comment read that fails is said in one line naming the kept folde
   assert.strictEqual(closing(w).length, 1);
 });
 
+test('AC1.4: the card comment on the issue is scrubbed as published text: the engine folder is named, not shown', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w, `CARD 1\nlog at ${path.join(w.dir, 'work', 'x.txt')}\n`);
+  endFor(s, 'stop');
+  assert.strictEqual(cards(w).length, 1);
+  assert.ok(!cards(w)[0].body.includes(w.dir), cards(w)[0].body);
+  assert.ok(cards(w)[0].body.includes('engine folder'), cards(w)[0].body);
+});
+
 test('AC8.2: a post GitHub refuses is said the same way', (t) => {
   const { w, s } = seeded(t);
   withCard(w);
@@ -605,6 +632,29 @@ test('AC8.3: an edit refused falls back to a new card comment; refused too, it i
   endFor(other.s, 'stop');
   assert.deepStrictEqual(cardFailures(other.w), [cardLine('edit comment: exited with 1 gh: Server Error (HTTP 502); comment: HTTP 502', keptClause(other.w))], other.w.lines.join('\n'));
   assert.strictEqual(fs.existsSync(other.w.itemDir), false);
+});
+
+test('AC8.3d: an integration 403 on the edit is a refused edit: a new card comment is posted and the end finishes', (t) => {
+  const { w, s } = seeded(t);
+  const earlier = plant(w, `old\n${MARK}`);
+  withCard(w);
+  w.refuse = { call: { test: (p, req) => req.method === 'PATCH' && /issues\/comments\/\d+$/.test(p) }, needs: null };
+  assert.strictEqual(endFor(s, 'stop').end, 'stopped');
+  assert.deepStrictEqual(cards(w).map((c) => c.id).slice(0, 1), [earlier.id]);
+  assert.strictEqual(cards(w).length, 2, 'a new card comment was posted');
+  assert.strictEqual(cards(w)[0].body, earlier.body);
+  assert.strictEqual(w.lines.filter((l) => l.startsWith("#7 the worker's card could not be edited in place")).length, 1, w.lines.join('\n'));
+  assert.deepStrictEqual(cardFailures(w), []);
+  assert.strictEqual(released(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('AC8.3e: a 401 on the edit goes on up', (t) => {
+  const { w, s } = seeded(t);
+  plant(w, `old\n${MARK}`);
+  withCard(w);
+  t.mock.method(pulls, 'editComment', () => { throw new claim.NoCredentialError(null, { text: 'GitHub refused the token for acme/widgets at 10:00 (401).', refused: true }); });
+  assert.throws(() => endFor(s, 'stop'), { name: 'NoCredentialError' });
 });
 
 test('AC8.2b: a long refusal detail never pushes the kept folder past the printed cut', (t) => {

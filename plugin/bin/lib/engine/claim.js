@@ -61,9 +61,10 @@ const cloudHost = (h) => h.toLowerCase() === 'github.com' || h.toLowerCase().end
 
 // `text` replaces the whole message (the hub credential's lines name no keychain); `cause` says which credential failed,
 // `agent` and `failedExpiresAt` are set only when given, `noItem` marks a keychain with no item, and `refused` marks GitHub
-// refusing a token the engine read (a 401 or the integration 403), not a token that could not be read.
+// refusing a token the engine read (a 401 or the integration 403), not a token that could not be read; `status` is that
+// refusal's HTTP status (401 or 403), null otherwise.
 class NoCredentialError extends Error {
-  constructor(detail, { text = null, cause = 'credential', agent, failedExpiresAt, noItem = false, refused = false } = {}) {
+  constructor(detail, { text = null, cause = 'credential', agent, failedExpiresAt, noItem = false, refused = false, status = null } = {}) {
     super(text !== null ? text : `no GitHub credential: ${detail}; keychain service ${KEYCHAIN_SERVICE}`);
     this.name = 'NoCredentialError';
     this.cause = cause;
@@ -71,6 +72,7 @@ class NoCredentialError extends Error {
     if (failedExpiresAt !== undefined) this.failedExpiresAt = failedExpiresAt;
     this.noItem = noItem;
     this.refused = refused;
+    this.status = status;
   }
 }
 
@@ -302,7 +304,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   function credentialRefusal({ status, picked, what, args }) {
     const at = hhmm(isoOf(now()));
     if (picked.source !== 'hub') {
-      return new NoCredentialError(null, { text: `GitHub refused the keychain's fixed token (${KEYCHAIN_SERVICE}) at ${at} (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.`, refused: true });
+      return new NoCredentialError(null, { text: `GitHub refused the keychain's fixed token (${KEYCHAIN_SERVICE}) at ${at} (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.`, refused: true, status });
     }
     let text;
     let defect = null;
@@ -320,7 +322,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       defect = { call: oneLine(what), needs };
       text = `GitHub refused a call the six permissions do not cover (403, ${oneLine(what)}${needs === null ? '' : `; GitHub says it needs ${oneLine(needs)}`}). This is a defect of the engine: report it. The item waits at its checkpoint.`;
     }
-    const error = new NoCredentialError(null, { text, agent: identity.agentWord(dir, slug, { now: now() }), failedExpiresAt: picked.expiresAt, refused: true });
+    const error = new NoCredentialError(null, { text, agent: identity.agentWord(dir, slug, { now: now() }), failedExpiresAt: picked.expiresAt, refused: true, status });
     if (defect !== null) Object.assign(error, defect);
     return error;
   }
