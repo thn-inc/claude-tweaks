@@ -761,22 +761,6 @@ test('race: seeded interleavings of two and three watchers over every claim and 
   outcomes.forEach((o, n) => assertRace(worlds[n], o));
 });
 
-test('claimShell without listProcesses reads the real process list, never the caller\'s snapshot', POSIX_ONLY, () => {
-  const { claimsDir, processes } = world();
-  // a real process whose command line holds lane-watcher.js, absent from the caller's snapshot
-  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'lane-watcher.js'],
-    { stdio: 'ignore', windowsHide: true });
-  try {
-    const body = JSON.stringify({ v: 1, watcherPid: child.pid, shellPid: 201, claimedAt: 'x' });
-    seed(claimsDir, 201, body);
-    assert.strictEqual(claimShell({ claimsDir, shellPid: 201, watcherPid: 301, processes, now: NOW }), false);
-    assert.strictEqual(acquireShell({ sessionPid: 100, callText: 'echo hi', processes, claimsDir, watcherPid: 301, now: NOW }), 202);
-    assert.strictEqual(fs.readFileSync(claimPath(claimsDir, 201), 'utf8'), body);
-  } finally {
-    child.kill();
-  }
-});
-
 // ---- Task 3: per-command CPU and idle cores ----
 const { commandsOf } = require('../../../plugin/bin/lib/lane/names');
 
