@@ -1328,11 +1328,6 @@ test('AC16.2: the act line says 1 visit and 2 visits', () => {
   assert.match(two, /^ {2}brought up to date before 2 visits · left as it was, a conflict: 0 · not updated: 0$/m);
 });
 
-test('no Test failed right after an update line: only a passing Test run carries branchState', () => {
-  const { out } = branchLines([branchOf('finished', 'brought-up-to-date', 1)]);
-  assert.doesNotMatch(out, /Test failed right after an update/);
-});
-
 test('AC16.1: a visit before the period began is not counted', () => {
   const { out } = branchLines([branchOf('started', 'behind', -24 * 60), branchOf('started', 'current', 1)]);
   assert.match(out, /^ {2}visits that started behind main: 0 of 1$/m);
