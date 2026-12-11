@@ -1389,3 +1389,72 @@ for (const [label, make] of [
     assert.deepStrictEqual([w.cp().deputyCall.step, w.cp().deputyCall.cause, w.cp().engine], ['failed', 'call-failed', null]);
   });
 }
+
+// AC9 (#6954): the deputy is shown today's question, without the worker's passage the posted question now carries. The hashes
+// were taken on the engine before #6954, with the world's folder and the home replaced by fixed tokens.
+const crypto = require('node:crypto');
+const os = require('node:os');
+const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
+const fixedRoots = (w, text) => text.split(w.dir).join('<DIR>').split(os.homedir()).join('<HOME>');
+// the call's input after the instructions, which are deputy.md's and not this record's to pin
+const afterInstructions = (w, input) => { const head = deputy.instructions().trimEnd(); assert.ok(input.startsWith(head)); return fixedRoots(w, input.slice(head.length)); };
+const PASS = 'ANSWER: pass\nREASON: not sure';
+const DEPUTY_INPUTS = {
+  ceiling: '020931eaa1915e521a4726649d75e0cf47c5f8a77f8c081cce55dd9b1c05e8cb',
+  'third-trip-back': '0f4b5284c45c8f9cf6c6ba128970a1b820497393e52b0664ba2e34bd145561f4',
+  'no-ci-run': '8f4a5d2670210859fed7498c60e5d51bdf43a940c9bfbca13705e2602e7e68d0',
+  'no-valid-card': '91aa164ee0906e623dc9c1eb2b6c8b10bef89e0098acb75e98668b60528408e2',
+  'held question block': 'd64d065cc338ee9530af0be0f56d3e8badaaf7c102134e16a7d910a206dc8814',
+};
+async function deputyInputs(t) {
+  const got = {};
+  const ceiling = await ceilingHeld(t, PASS);
+  got.ceiling = afterInstructions(ceiling.w, ceiling.launch.calls[0].input);
+  got['held question block'] = fixedRoots(ceiling.w, JSON.stringify(ceiling.held.question));
+  t.mock.restoreAll();
+  useDeputy(t);
+  const trip = await thirdTripWorld(t, [PASS]);
+  assert.deepStrictEqual([trip.r.end, trip.r.reason], ['held', 'third-trip-back'], JSON.stringify(trip.r));
+  assert.strictEqual(kinds(trip.w, 'held')[0].question.rule, holds.RAN_RULE, 'a third trip caused by a run (tests-failed)');
+  got['third-trip-back'] = afterInstructions(trip.w, trip.launch.calls[0].input);
+  t.mock.restoreAll();
+  // as AC11.2: the ceiling hold's saved card is what the deputy is shown on the later no-valid-card hold
+  const nv = (await ceilingHeld(t, PASS)).w;
+  nv.comments.push({ number: 7, id: ++nv.commentIds, login: 'boss', type: 'User', body: '/answer change read less' });
+  nv.queue.push({ ...edit('n1'), card: null }, { ...edit('n2'), card: null });
+  const nvLaunch = deputyLaunch(nv, [PASS]);
+  const nvr = await goWith(nv, nvLaunch);
+  assert.deepStrictEqual([nvr.end, nvr.reason], ['held', 'no-valid-card'], JSON.stringify(nvr));
+  got['no-valid-card'] = afterInstructions(nv, nvLaunch.calls[0].input);
+  t.mock.restoreAll();
+  const mh = require('./merge-harness');
+  const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  useDeputy(t);
+  const w = mh.bounded(t);
+  weights(w);
+  w.queue.push(mh.edit());
+  assert.strictEqual((await mh.go(w)).end, 'tested');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify(mh.FINDINGS));
+  w.issues.get(7).labels.push(LABELS.AUTO_MERGE);
+  w.permissions.boss = 'admin';
+  assert.strictEqual((await mh.go(w)).end, 'waiting');
+  w.tick(11 * 60 * 1000);
+  w.allowance();
+  const ciLaunch = deputyLaunch(w, [PASS]);
+  const cir = await mh.go(w, { deps: { launchWorker: ciLaunch } });
+  assert.deepStrictEqual([cir.end, cir.reason], ['held', 'no-ci-run'], JSON.stringify(cir));
+  got['no-ci-run'] = afterInstructions(w, ciLaunch.calls[0].input);
+  t.mock.restoreAll();
+  return got;
+}
+
+test('AC9.1 AC9.2: the deputy is shown the question without the worker\'s passage, byte-equal for each kind', async (t) => {
+  const got = await deputyInputs(t);
+  const hashes = Object.fromEntries(Object.entries(got).map(([k, v]) => [k, sha(v)]));
+  assert.deepStrictEqual(hashes, DEPUTY_INPUTS);
+  for (const kind of ['ceiling', 'third-trip-back', 'no-ci-run', 'no-valid-card']) {
+    assert.ok(!got[kind].includes('What the worker left'), kind);
+    assert.ok(!got[kind].includes('The worker left no card.'), kind);
+  }
+});

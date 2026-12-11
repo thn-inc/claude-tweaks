@@ -124,6 +124,8 @@ function passageLines(about) {
   for (const [key, label] of [['did', 'Did'], ['decided', 'Decided'], ['open', 'Open'], ['status', 'Status']]) {
     if (key in about.card) lines.push(`  ${label}: ${holds.modelText(about.card[key])}`);
   }
+  // a card whose labels all read empty, or whose STATUS is none of the three: the heading alone would read as a cut passage
+  if (lines.length === 1) lines.push('  (the card holds none of Did, Decided, Open or Status)');
   if ('reading' in about) lines.push(`  The worker's reading: ${holds.modelText(about.reading)}`);
   return lines;
 }

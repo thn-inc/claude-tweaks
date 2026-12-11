@@ -112,6 +112,13 @@ test('AC6.1 AC6.2 AC6.3: passageLines orders the lines, drops a missing one, say
   assert.deepStrictEqual(passageLines({ unreadable: true }), ["The worker's card could not be read."]);
 });
 
+test('a card with no readable label says so under the heading', (t) => {
+  const { s } = fixture(t, { card: 'CARD 1\nItem: r/x#7\nChanged: src/a.js\nSTATUS: unsure\n' });
+  const a = aboutOf(s);
+  assert.deepStrictEqual(a.card, {});
+  assert.deepStrictEqual(passageLines(a), ['What the worker left (its own words, not checked):', '  (the card holds none of Did, Decided, Open or Status)']);
+});
+
 test('a repeated label line ends the section there', () => {
   const s = cardSections('CARD 1\nOpen: a\nb\nOpen: c\nSTATUS: done\n');
   assert.strictEqual(s.open, 'a\nb');

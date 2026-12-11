@@ -2224,3 +2224,83 @@ test('AC10.2: an admission with no engine-deputy marker seeds deputyAnswered nul
   await go(w, { deps: { onTaken: () => { first = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))); } } });
   assert.deepStrictEqual([first.deputyAnswered, first.asked], [null, 0]);
 });
+
+// ---- #6954: a hold carries the worker's account ----
+
+const heldEvent = (w) => w.events().find((e) => e.kind === 'held');
+const questionBody = (w) => w.comments.find((c) => c.number === 7 && c.body.includes('<!-- engine-question')).body;
+const PASSAGE = 'What the worker left (its own words, not checked):';
+
+test('AC1.1: a hold after a Build visit that saved a valid card carries about with the title and the four texts', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('p1', cardText('partial')), edit('p2', cardText('partial')));
+  assert.deepStrictEqual([(await go(w)).reason], ['ceiling']);
+  const title = checkpointMod.readAdmit(w.itemDir).issue.title;
+  assert.strictEqual(title, 'Do a thing');
+  const held = heldEvent(w);
+  assert.deepStrictEqual(held.about, { title, card: { did: 'a change.', decided: 'the smallest one.', open: 'nothing.', status: 'partial' } });
+  assert.ok(Object.keys(held).indexOf('about') > Object.keys(held).indexOf('question'), 'about comes after the question block');
+  assert.strictEqual(shapes.validateEvent(held).ok, true);
+  const lines = questionBody(w).split('\n');
+  const at = lines.indexOf(PASSAGE);
+  assert.deepStrictEqual(lines.slice(at, at + 6), [PASSAGE, '  Did: a change.', '  Decided: the smallest one.', '  Open: nothing.', '  Status: partial', `The rule for this kind of hold: ${HOLDS.ceiling.rule}`]);
+});
+
+test('AC2.1: a hold with no card carries card: null and the comment says The worker left no card.', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit('n1'), card: null }, { ...edit('n2'), card: null });
+  assert.deepStrictEqual([(await go(w)).reason], ['no-valid-card']);
+  assert.deepStrictEqual(heldEvent(w).about, { title: 'Do a thing', card: null });
+  const lines = questionBody(w).split('\n');
+  assert.strictEqual(lines[lines.indexOf('The worker left no card.') + 1], `The rule for this kind of hold: ${HOLDS['no-valid-card'].rule}`);
+});
+
+const LONG_READING = 'take the first of the two readings, '.repeat(8).trim();
+test('AC3.1: a gap hold carries the whole reading on about and The worker\'s reading at the passage\'s end', async (t) => {
+  assert.ok(LONG_READING.length > 200);
+  const w = world(t);
+  w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which of the two readings?', reading: LONG_READING }) });
+  assert.deepStrictEqual([(await go(w)).reason], ['gap']);
+  const held = heldEvent(w);
+  assert.strictEqual(held.about.reading, LONG_READING);
+  const found = held.text.split('\n').find((l) => l.startsWith("  the worker's own suggested reading: "));
+  assert.ok(found && found.length < held.about.reading.length, found);
+  const lines = questionBody(w).split('\n');
+  const rule = lines.findIndex((l) => l.startsWith('The rule for this kind of hold: '));
+  assert.strictEqual(lines[rule - 1], `  The worker's reading: ${LONG_READING}`);
+  assert.ok(lines.indexOf(PASSAGE) > 0 && lines.indexOf(PASSAGE) < rule);
+  assert.strictEqual(shapes.validateEvent(held).ok, true);
+});
+
+test('AC8.1: about keeps #12 and @someone', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit(), card: cardText('gap', { open: 'which?', reading: 'the first' }).replace('Did: a change.', 'Did: Fixes #12 for @someone.') });
+  assert.deepStrictEqual([(await go(w)).reason], ['gap']);
+  assert.strictEqual(heldEvent(w).about.card.did, 'Fixes #12 for @someone.');
+  const did = questionBody(w).split('\n').find((l) => l.startsWith('  Did: '));
+  assert.ok(!did.includes('#12') && !did.includes('@someone'), did);
+});
+
+test('AC15.1: a kill after the post and before the move writes the same about on the next pass', async (t) => {
+  const gapWorld = () => { const w = world(t); w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which of the two readings?', reading: LONG_READING }) }); return w; };
+  const unkilled = gapWorld();
+  await go(unkilled);
+  const want = heldEvent(unkilled).about;
+  assert.ok(want && want.reading === LONG_READING);
+  const w = gapWorld();
+  const realMove = checkpointMod.move;
+  let killed = 0;
+  t.mock.method(checkpointMod, 'move', (o) => {
+    if (killed === 0 && o.event && o.event.kind === 'held') { killed += 1; throw new Error('killed before the move'); }
+    return realMove(o);
+  });
+  await go(w).catch(() => null);
+  assert.strictEqual(killed, 1);
+  assert.strictEqual(w.comments.filter((c) => c.body.includes('<!-- engine-question')).length, 1, 'the question was posted');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0, 'killed before the move');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'gap'], JSON.stringify(r));
+  const helds = w.events().filter((e) => e.kind === 'held');
+  assert.strictEqual(helds.length, 1);
+  assert.deepStrictEqual(helds[0].about, want);
+});
