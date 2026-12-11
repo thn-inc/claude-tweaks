@@ -189,7 +189,8 @@ function readSettings(github, slug, { numbers } = {}) {
 // ---- the text ----
 
 const LEVELS = ['off', 'drafts', 'answers'];
-// 'off' | 'drafts' | 'answers'; the no-level branch serves test mocks and values written before the level existed in a checkpoint; they read by their on flag.
+// 'off' | 'drafts' | 'answers'; the no-level branch serves test mocks and a value built by hand without level (a value parsed from
+// the settings issue and DEFAULTS always set it); they read by their on flag.
 const deputyLevel = (value) => (value && LEVELS.includes(value.level) ? value.level : value && value.on === true ? 'answers' : 'off');
 
 const LINES = Object.freeze([

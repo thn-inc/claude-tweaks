@@ -494,13 +494,14 @@ function standsFigures({ facts, weighed, now, repos }) {
 // and stays so, since its tests pin real dates against an absent `now`. One limit row per repository the 7 days name, or that has a `deputy-points` setting: the newest of its events.
 const DEPUTY_DAYS = 7;
 const dateOf = (t) => new Date(t).toISOString().slice(0, 10);
-// -> [{ repo, drafts, asWritten, edited, notUsed, waiting, merged, heldAgain, stopped, open }] sorted by repo, only the
-// repositories with a draft (#6956). Counts every event of the file, not the report's period; the facts are read from the
-// events (the land event and a hand-merge decided event both carry `draftOutcome`), never only from isLand.
+// draftTally's order: by repository name.
 function byRepo(a, b) {
   if (a.repo < b.repo) return -1;
   return a.repo > b.repo ? 1 : 0;
 }
+// -> [{ repo, drafts, asWritten, edited, notUsed, waiting, merged, heldAgain, stopped, open }] sorted by repo, only the
+// repositories with a draft (#6956). Counts every event of the file, not the report's period; the facts are read from the
+// events (the land event and a hand-merge decided event both carry `draftOutcome`), never only from isLand.
 function draftTally(events) {
   const by = new Map();
   for (const e of events) {

@@ -8,7 +8,7 @@
 //                                              whether it quoted what it was shown
 //   standInFor, standInText, STAND_IN_TEXT, ERROR_WORDS
 //                                              why no answer was given, in the codes and the words of the question
-//   answerEvent, eventFor, commentText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, noticeText, noticeMarker, ruleText, instructions
+//   answerEvent, eventFor, commentText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, isDraftMarker, noticeText, noticeMarker, ruleText, instructions
 //                                              the event, the comment and its marker, the draft's marker (#6956), the notice, the rule's text
 //                                              and the instructions
 //   consider, run, resume, unfinished          whether a hold is called on, the call and its fixed order, and the order resumed after a kill
@@ -27,7 +27,7 @@ const baseTest = require('./base-test');
 const pulls = require('./pulls');
 const { dayOf } = require('./stand-in');
 const workerMaterial = require('./worker-material');
-const { RULE, ALLOWED, ruleText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, noticeMarker } = require('./deputy-rule');
+const { RULE, ALLOWED, ruleText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, isDraftMarker, noticeMarker } = require('./deputy-rule');
 const settings = require('./settings');
 const deputyDay = require('./deputy-day');
 const stepStart = require('./step-start');
@@ -565,6 +565,6 @@ const instructions = () => files.readText(INSTRUCTIONS);
 
 module.exports = {
   RULE, ALLOWED, RAN_CAUSES, SHOWN, STEP, INPUT_LIMITS, STAND_IN_TEXT, ERROR_WORDS, NOTE_HEADING,
-  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, noticeText, noticeMarker, ruleText, instructions,
+  kindOf, input, parseReply, decide, checkQuotes, standInFor, standInText, answerEvent, eventFor, commentText, markerLine, markerPattern, draftMarkerLine, draftMarkerPattern, isDraftMarker, noticeText, noticeMarker, ruleText, instructions,
   consider, run, resume, unfinished, cutOff,
 };

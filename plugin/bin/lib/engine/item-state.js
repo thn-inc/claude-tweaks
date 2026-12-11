@@ -17,6 +17,7 @@ const events = require('./events');
 const shapes = require('./shapes');
 const holds = require('./holds');
 const about = require('./about');
+const deputyRule = require('./deputy-rule');
 const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
 const { askPicker } = require('./account-pick');
@@ -344,7 +345,7 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   // the question's own lines keep their columns (s.say would collapse them); the marker lines are the comment's alone
   const lines = asked.text.split('\n');
   for (const line of lines.slice(0, -1)) {
-    if (line.trim() !== '' && !line.startsWith('<!-- engine-deputy-draft ')) printLine(s, `#${s.number}  ${line}`);
+    if (line.trim() !== '' && !deputyRule.isDraftMarker(line)) printLine(s, `#${s.number}  ${line}`);
   }
   return { end: 'held', reason, text: one };
 }
