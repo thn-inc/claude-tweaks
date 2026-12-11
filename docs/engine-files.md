@@ -93,6 +93,7 @@ Names a part adds to `knows`, fixed so the hub can draw them:
 - `deputy` with `rule`, added by The deputy (#6815); the hub draws the deputy and its rule number
 - `set-aside`, added by The engine's line: set aside and priority first (#6816); the hub draws "knows set aside"
 - `priority-first`, added by The engine's line: set aside and priority first (#6816); the hub draws the order switch
+- `count-mark`, added by The count's mark in the engine (#6953); the hub draws the Count from now control
 
 What the hub can rely on:
 
