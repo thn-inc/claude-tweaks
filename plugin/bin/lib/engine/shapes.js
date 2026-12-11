@@ -630,6 +630,11 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
       errors.push('counted event requires a non-null repo and a null item');
     }
     if (isInt(event.merged) && event.merged < 0) errors.push('merged must not be negative');
+    if (event.questions && typeof event.questions === 'object' && !Array.isArray(event.questions)) {
+      for (const [k, n] of Object.entries(event.questions)) {
+        if (!isInt(n) || n < 0) errors.push(`questions.${k} must be a non-negative integer`);
+      }
+    }
   }
   if (event.kind === 'measured') {
     // A reading is about one repository: a repo, no item.

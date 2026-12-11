@@ -177,6 +177,8 @@ test('AC7.2: validateEvent refuses a malformed counted event', () => {
     [{ ...ok, repo: null }, both], [{ ...ok, item: 7 }, both],
     [without('markedAt'), 'counted event requires markedAt'], [without('settingsComment'), 'counted event requires settingsComment'],
     [without('merged'), 'counted event requires merged'], [without('questions'), 'counted event requires questions'],
+    [{ ...ok, questions: { hold: -1 } }, 'questions.hold must be a non-negative integer'],
+    [{ ...ok, questions: { hold: 'x' } }, 'questions.hold must be a non-negative integer'],
     [{ ...ok, markedAt: 'yesterday' }, 'markedAt'], [{ ...ok, merged: -1 }, 'merged must not be negative'],
   ];
   for (const [event, message] of cases) {
@@ -1059,7 +1061,7 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
     'paused', 'resumed', 'word', 'line', 'measured', 'counted',
