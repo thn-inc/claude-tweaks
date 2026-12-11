@@ -128,6 +128,7 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
   if (typeof others === 'function') others();
   // standIn: null, the re-ask decides afresh; the day's count is rebuilt from events, not from this checkpoint
   mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut, verdict: null, afterAccept: null, standIn: null },
+    // no reviewer notes on purpose: they belonged to the question the take-out answered; this one carries the title and the card
     about.withAbout({ kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: block }, about.aboutOf(s)));
   sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'held', reason: 'accept', text: WAITING };

@@ -152,7 +152,7 @@ A `held` event may carry `about`, optional, an object holding the worker's and t
 Its keys, each with when it is present, its type and its meaning:
 
 - `title`: always; a string of at most 256 characters; the issue's title as read at admission, one line
-- `card`: always; null, or an object; null means the item's folder holds no card
+- `card`: always; null, or an object; null means the item's folder holds no card, or, on a Build hold with reason `no-valid-card`, none that its tries left: the card in the folder is the one the tries started from
 - `card.did`, `card.decided`, `card.open`: when the card has the label; a string; the card's text under `Did:`, `Decided:`, `Open:`
 - `card.status`: when the card has the label; `done`, `partial` or `gap`; the card's `STATUS:`
 - `reading`: a gap hold whose worker gave one; a string of at most 2,000 characters; the worker's own suggested reading

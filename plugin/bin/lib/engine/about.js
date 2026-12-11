@@ -13,12 +13,14 @@
 // (accept.js) deliberately leaves out the worker's Open and Status lines; only the posted question carries them.
 
 const checkpoint = require('./checkpoint');
-const { CARD_LABELS, CARD_STATUSES } = require('./shapes');
+const { CARD_LABELS, CARD_STATUSES, cardOpenReading } = require('./shapes');
 const holds = require('./holds');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
 const TITLE_MAX = 256;
 const TEXT_MAX = 2000;
+// The hub stores no engine event line over 65,536 bytes (ENGINE_EVENT_LINE_MAX_BYTES in thn-inc/dispatch); withAbout leaves
+// `about` off whole when the line would pass LINE_MAX.
 const LINE_MAX = 60000;
 const CARD_LIMIT_FALLBACK = 4000;
 
@@ -63,17 +65,12 @@ function cardSections(text) {
 }
 
 // The worker's suggested reading: after `Reading:` inside Open: and the lines that wrap after it up to STATUS:, as cardResult
-// finds it, but whole (cardResult cuts to 200) and cut at TEXT_MAX.
+// finds it (shapes.cardOpenReading), but whole: aboutOf scrubs and redacts it, then cuts it at TEXT_MAX.
 function cardReading(text) {
-  const lines = linesOf(text);
-  const open = lines.findIndex((l) => l.startsWith('Open:'));
-  if (open < 0) return null;
-  let end = lines.findIndex((l, i) => i > open && l.startsWith('STATUS:'));
-  if (end < 0) end = lines.length;
-  const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
-  const at = section.findIndex((l) => /^\s*Reading:/i.test(l));
-  if (at < 0) return null;
-  const joined = cut([section[at].replace(/^\s*Reading:\s*/i, ''), ...section.slice(at + 1)].join(' ').replace(/\s+/g, ' ').trim(), TEXT_MAX);
+  const open = cardOpenReading(linesOf(text));
+  if (open === null || open.at < 0) return null;
+  const { section, at } = open;
+  const joined = [section[at].replace(/^\s*Reading:\s*/i, ''), ...section.slice(at + 1)].join(' ').replace(/\s+/g, ' ').trim();
   return joined === '' ? null : joined;
 }
 
@@ -87,8 +84,9 @@ const cut = (t, n) => {
 };
 
 // -> { title, card, reading?, reviewerNote?, openNotes? }, or { unreadable: true } when the saved card cannot be read (a marker,
-// never written to an event).
-function aboutOf(s, { gap = false, notes = null } = {}) {
+// never written to an event). `startCard` is the card the Build try started from (step-start writes it back before every try):
+// a saved card equal to it is not what the worker left, so card is null.
+function aboutOf(s, { gap = false, notes = null, startCard = null } = {}) {
   let cardText;
   try { cardText = checkpoint.readCard(s.itemDir); } catch { return { unreadable: true }; }
   let admit = null;
@@ -97,7 +95,7 @@ function aboutOf(s, { gap = false, notes = null } = {}) {
   const ev = (t) => cut(redactOrWithhold(s.scrub(String(t))).text, limit);
   const rawTitle = admit && admit.issue && typeof admit.issue.title === 'string' ? admit.issue.title : '';
   const about = { title: cut(oneLine(redactOrWithhold(s.scrub(rawTitle)).text), TITLE_MAX), card: null };
-  if (cardText !== null) {
+  if (cardText !== null && !(typeof startCard === 'string' && cardText === startCard)) {
     const sections = cardSections(cardText);
     const card = {};
     for (const key of ['did', 'decided', 'open']) {

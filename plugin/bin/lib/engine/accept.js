@@ -100,6 +100,8 @@ function routeLine(events, route) {
 }
 
 // The handoff card's Did, Changed and Decided lines: the text after each label, or null. Lines split on \r?\n.
+// Its own one-line read, not about.cardSections: the question's What changed line and the stand-in's comment read each label's first
+// line and must stay byte-equal (#6954 Gotchas). Open and Status come from about.cardSections.
 function cardFields(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   const field = (label) => { const l = lines.find((x) => x.startsWith(label)); return l === undefined ? null : l.slice(label.length).trim(); };
@@ -140,6 +142,7 @@ function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, offe
   // the worker's open note and status, after the What changed line (the stand-in's comment shares factLines and has neither)
   const card = rest.card || {};
   const workerLines = [...(card.open ? [`Left open, in the worker's words: "${card.open}"`] : []), ...(card.status ? [`The worker's status: ${card.status}`] : [])];
+  // factLines always emits a What changed: line, on both card branches
   tail.splice(tail.findIndex((l) => l.startsWith('What changed:')) + 1, 0, ...workerLines);
   const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
   const answerWords = block === null ? offers : block.answers.map((r) => r.word);

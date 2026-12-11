@@ -113,6 +113,22 @@ test('the route, changes, decisions, review notes, filed defects and guarded fil
   assert.ok(lines.includes('Guarded files: `.github/workflows/test.yml`, allowed by your answer at Merge.'), lines.join('\n'));
 });
 
+test('about is left off whole when the held event line would pass 60,000 bytes (#6954)', async (t) => {
+  const { w } = await toAccept(t);
+  // a control character is six bytes in a JSON line, and each card text is cut at the card limit on its own: the three texts
+  // and the open notes alone pass the bound
+  const big = '\u0001'.repeat(4000);
+  checkpoint.writeCard(w.itemDir, ['CARD 1', 'Item: acme/widgets#7', `Did: ${big}`, 'Changed: src/a.js (1 line)', `Decided: ${big}`, 'For the next step: nothing.', `Open: ${big}`, 'STATUS: done', ''].join('\n'));
+  const readings = { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'what the item asked for' };
+  const notes = [1, 2].map((n) => ({ id: `f${n}`, inside: true, ship: true, where: 'src/a.js:1', text: `${n}${'\u0001'.repeat(1000)}`, state: 'listed' }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings, findings: notes }));
+  await run(w);
+  assert.strictEqual(helds(w).length, 1);
+  const line = fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').find((l) => l.includes('"kind":"held"'));
+  assert.ok(!('about' in JSON.parse(line)), 'about is left off');
+  assert.ok(Buffer.byteLength(line) < 60000, String(Buffer.byteLength(line)));
+});
+
 test('questionText: guarded files, review counts and a missing card', () => {
   const base = {
     repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Small route · 5 stations, no trip back, no restart · 2 workers',

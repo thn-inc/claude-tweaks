@@ -8,6 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const checkpoint = require(path.join(LIB, 'checkpoint'));
 const about = require(path.join(LIB, 'about'));
+const { completeEvent } = require(path.join(LIB, 'events'));
 const { cardSections, cardReading, aboutOf, passageLines, withAbout, ENVELOPE_ROOM, LINE_MAX } = about;
 
 const SCRUB_TO = '<here>';
@@ -62,6 +63,17 @@ test('AC3.1 AC3.2 AC3.3: a gap reading is read whole from the saved card, one li
   assert.strictEqual(cardReading(CARD({ reading: 'a\n  b' })), 'a b');
 });
 
+test('a path the scrubber rewrites across character 2,000 of a gap reading leaves no raw prefix', (t) => {
+  const f = fixture(t);
+  const reading = `${'word '.repeat(396)}${path.join(f.dir, 'f'.repeat(30))} after`;
+  assert.ok(reading.indexOf(f.dir) < 2000 && reading.indexOf(f.dir) + f.dir.length > 2000);
+  checkpoint.writeCard(f.itemDir, CARD({ reading, status: 'gap' }));
+  const a = aboutOf(f.s, { gap: true });
+  assert.ok(a.reading.includes(SCRUB_TO), a.reading);
+  assert.ok(!a.reading.includes(f.dir.slice(0, 15)), a.reading);
+  assert.ok(a.reading.length <= 2000);
+});
+
 test('AC4.1 AC4.2 AC4.3 AC4.4: notes fit whole, openNotes counts every note, a first note over 2,000 is cut alone, no notes no keys', (t) => {
   const { s } = fixture(t);
   assert.deepStrictEqual(aboutOf(s, { notes: ['one\nline', 'two'] }), { title: 'Do a thing', card: null, reviewerNote: 'one line\ntwo', openNotes: 2 });
@@ -114,10 +126,17 @@ test('AC3: a cut never ends on half an astral character', (t) => {
   assert.strictEqual(n.reviewerNote, 'n'.repeat(1999));
 });
 
-test('envelope: the largest envelope the bounds allow stays under ENVELOPE_ROOM', () => {
-  const big = { v: 9999, key: 'f'.repeat(16), at: '2026-12-11T08:20:45.168Z', repo: `${'o'.repeat(69)}/${'n'.repeat(70)}`, item: 9999999999999999, order: -9999999999999999, account: 'a'.repeat(255) };
-  const bare = JSON.stringify(big);
-  assert.ok(Buffer.byteLength(bare) < ENVELOPE_ROOM, String(Buffer.byteLength(bare)));
+test('envelope: what the write path adds to an event, filled with the longest values, stays under ENVELOPE_ROOM', () => {
+  const bare = { kind: 'held', station: 'build', step: 'implement', reason: 'gap' };
+  // item-state's ev adds repo and item; events.completeEvent adds v, key, at, order and account (the config folder's name, up to 255 bytes)
+  const filled = completeEvent({
+    event: { repo: `${'o'.repeat(69)}/${'n'.repeat(70)}`, item: 9999999999999999, ...bare, v: 9999, key: 'f'.repeat(16), at: '2026-12-11T08:20:45.168Z', order: -9999999999999999 },
+    now: Date.now(),
+    account: 'a'.repeat(255),
+  });
+  assert.deepStrictEqual(Object.keys(filled).filter((k) => !(k in bare)).sort(), ['account', 'at', 'item', 'key', 'order', 'repo', 'v']);
+  const added = Buffer.byteLength(JSON.stringify(filled)) - Buffer.byteLength(JSON.stringify(bare));
+  assert.ok(added < ENVELOPE_ROOM, String(added));
 });
 
 test('AC6.1 AC6.2 AC6.3: passageLines orders the lines, drops a missing one, says no card, ends with the reading', () => {

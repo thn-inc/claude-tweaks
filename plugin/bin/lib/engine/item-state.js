@@ -312,7 +312,12 @@ function postHold(s, desc, { deputy = null, worker = null, notice = null, posted
   let asked;
   let told;
   try {
-    told = about.aboutOf(s, { gap: reason === 'gap' });
+    // Build's implement tries start from the checkpoint's startCard, written back into the card file before every try; on a
+    // no-valid-card hold neither try left a valid card, so the card there is that earlier one, not what the worker left. A ceiling
+    // hold is left out: a partial try's card becomes the next try's startCard, so equality cannot tell its own card from an earlier
+    // one. The review read's card is the build's, and shows.
+    const fromStart = where.station === IMPLEMENT.station && where.step === IMPLEMENT.step && reason === 'no-valid-card';
+    told = about.aboutOf(s, { gap: reason === 'gap', ...(fromStart ? { startCard: cp.startCard } : {}) });
     asked = holds.ask(s, cp, { ...desc, passage: about.passageLines(told) });
   } catch (err) {
     try { put(s, { engine: null }); } catch { /* the put failure must not mask the error that matters */ }

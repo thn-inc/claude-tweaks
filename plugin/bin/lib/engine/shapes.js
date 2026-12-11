@@ -751,6 +751,18 @@ function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } 
   return result(errors);
 }
 
+// The Open: section of a card's lines (split on \n, \r\n already normalised), pure: [the Open: line's rest, ...the lines after it
+// up to the first STATUS: line after it], and `at`, the index in it of the Reading: line, or -1. null when there is no Open: line.
+// build.js (the gap question and the reading cut short) and about.js (the reading whole) both read the card through it.
+function cardOpenReading(lines) {
+  const open = lines.findIndex((l) => l.startsWith('Open:'));
+  if (open < 0) return null;
+  let end = lines.findIndex((l, i) => i > open && l.startsWith('STATUS:'));
+  if (end < 0) end = lines.length;
+  const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
+  return { section, at: section.findIndex((l) => /^\s*Reading:/i.test(l)) };
+}
+
 // ---- findings, weights and allowance ----
 
 const FINDING_STATES = Object.freeze(['listed', 'open', 'fixed', 'filing']);
@@ -1141,7 +1153,7 @@ module.exports = {
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
-  CARD_LABELS, CARD_STATUSES, validateHandoffCard,
+  CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,

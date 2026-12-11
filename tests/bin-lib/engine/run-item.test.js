@@ -2304,3 +2304,36 @@ test('AC15.1: a kill after the post and before the move writes the same about on
   assert.strictEqual(helds.length, 1);
   assert.deepStrictEqual(helds[0].about, want);
 });
+
+test('a Build hold whose tries left no new card does not post the card the tries started from', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('first'), { card: null }, { card: null });
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 1\n' } });
+  assert.deepStrictEqual([(await go(w)).reason], ['no-valid-card']);
+  assert.strictEqual(typeof w.cp().startCard, 'string', 'the trip back carried the first visit\'s card as the start card');
+  assert.deepStrictEqual(heldEvent(w).about, { title: 'Do a thing', card: null });
+  const lines = questionBody(w).split('\n');
+  assert.ok(lines.includes('The worker left no card.'));
+  assert.ok(!lines.includes(PASSAGE));
+});
+
+test('a Build ceiling hold whose last try saved a new valid card still carries that card', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('first'), edit('p1', cardText('partial')), edit('p2', cardText('partial')));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 1\n' } });
+  assert.deepStrictEqual([(await go(w)).reason], ['ceiling']);
+  assert.strictEqual(heldEvent(w).about.card.status, 'partial');
+  assert.ok(questionBody(w).split('\n').includes(PASSAGE));
+});
+
+test('the review read\'s no-valid-card hold still carries the saved card, though it equals the checkpoint\'s start card', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('x'));
+  w.reviewQueue.push({ reply: 'I looked and it is fine.' }, { reply: null });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
+  assert.strictEqual(heldEvent(w).station, 'review');
+  assert.strictEqual(heldEvent(w).about.card.status, 'done');
+  assert.strictEqual(w.cp().startCard, cardText('done'));
+  assert.ok(questionBody(w).split('\n').includes(PASSAGE));
+});
