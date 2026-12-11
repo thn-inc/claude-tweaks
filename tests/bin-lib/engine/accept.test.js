@@ -1543,10 +1543,27 @@ test('AC13.1 AC13.2 AC13.3: the acceptance question gains the Open and Status li
 
 test('AC13.3: an {open} naming #12 is neutralized like Did, through the real question', async (t) => {
   const { w } = await toAccept(t);
-  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('done', { open: 'see #12 and @someone.' }));
+  const planted = 'Fixes #12 @someone.';
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('done', { open: planted }));
   await run(w);
   const line = questions(w)[0].body.split('\n').find((l) => l.startsWith('Left open, in the worker'));
-  assert.ok(line && !/#12/.test(line) && !/@someone/.test(line), line);
+  assert.ok(line && !/#12/.test(line) && !/@someone/.test(line) && !/fixes/i.test(line.replace(/^Left open, in the worker's words: /, '').replace(/^"Fixes\b/, '"')), line);
+  // the Open text is what the Did text becomes for the same words
+  fs.rmSync(path.join(w.itemDir, 'handoff-card.txt'));
+  const same = await toAccept(t);
+  fs.writeFileSync(path.join(same.w.itemDir, 'handoff-card.txt'), cardText('done').replace('Did: a change.', `Did: ${planted}`));
+  await run(same.w);
+  const did = questions(same.w)[0].body.split('\n').find((l) => l.startsWith('What changed: '));
+  assert.strictEqual(line, `Left open, in the worker's words: "${did.slice('What changed: '.length).replace(/ \(src\/a\.js \(1 line\)\)$/, '')}"`);
+});
+
+test('the stand-in\'s comment is unchanged by the card\'s Open and Status', async (t) => {
+  const { w } = await toAccept(t);
+  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
+  const facts = accept.gather(s, w.cp(), 1);
+  assert.ok(facts.card.open && facts.card.status, JSON.stringify(facts.card));
+  const bare = { ...facts, card: { ...facts.card, open: null, status: null } };
+  assert.strictEqual(accept.standInComment(s, facts, 1, 'x'), accept.standInComment(s, bare, 1, 'x'));
 });
 
 test('AC1.1: the acceptance held event carries about with the title and the card', async (t) => {

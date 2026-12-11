@@ -201,9 +201,10 @@ function gather(s, cp, ask) {
   const doc = readOr(() => findings.readFindings(s.itemDir), null, 'findings');
   const all = (doc && doc.findings) || [];
   // every listed inside finding is a note, one whose text cannot be shown included: the mark fails closed on the count
-  const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text) ?? NO_TEXT);
+  const listedNotes = all.filter((f) => f.inside && f.state === 'listed');
+  const notes = listedNotes.map((f) => modelLine(s, f.text) ?? NO_TEXT);
   // the same notes as the event's about reads them: raw, for about.js to scrub and redact
-  const noteTexts = all.filter((f) => f.inside && f.state === 'listed').map((f) => (typeof f.text === 'string' ? f.text : NO_TEXT));
+  const noteTexts = listedNotes.map((f) => (typeof f.text === 'string' ? f.text : NO_TEXT));
   const filed = [...new Set(all.filter((f) => !f.inside && findings.isFiled(f.state)).map((f) => Number(f.state.slice('filed #'.length))))];
   const touched = cp.guardedTouched;
   const repoName = s.slug.split('/')[1];
@@ -748,5 +749,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };
