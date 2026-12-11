@@ -152,12 +152,18 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
 function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   ensureCopy(s, cp); // outside the try: a working copy that cannot be put back is today's fault
   const failed = (cause) => ({ branchState: 'update-failed', cause });
+  const column = stepColumn(where || cp.last);
+  // a throw of the act is a real git or GitHub fault: said with its message, so it leaves a trace, and the visit goes on
+  const faulted = (err) => {
+    s.say(s.sayScrub(`${column}${cp.branch} could not be brought up to date with main (${messageOf(err)}); left as it was`));
+    return failed('error');
+  };
   let r = null;
   if (typeof cp.updating === 'string') {
     let head = null;
     try { head = pulls.branchHead(s.github, s.slug, cp.branch); } catch { /* the read and the act below meet it */ }
     if (head === cp.updating) {
-      try { r = bringUpToDate(s, cp); } catch { return failed('error'); }
+      try { r = bringUpToDate(s, cp); } catch (err) { return faulted(err); }
     }
   }
   if (r === null) {
@@ -175,11 +181,10 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
       if (cp.startTree !== workspace.headTree(at(s))) return failed('error');
       if (cp.pr && pulls.pull(s.github, s.slug, cp.pr).state === 'open') return failed('pull-request-open');
       r = bringUpToDate(s, cp, { fetched: true });
-    } catch {
-      return failed('error');
+    } catch (err) {
+      return faulted(err);
     }
   }
-  const column = stepColumn(where || cp.last);
   if (r.state === 'current') return { branchState: 'current' };
   if (r.state === 'merged') {
     // Outside the act's try, after the push: a failed checkpoint write is a fault that throws, not a failure of the act (the merge

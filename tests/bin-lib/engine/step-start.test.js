@@ -999,6 +999,29 @@ test('a leftover cp.updating whose push never went out is no settled merge: with
   assert.strictEqual(w.pushes.length, pushes);
 });
 
+test('a fault of the act or of settling a recorded merge is said with its message before update-failed error', async (t) => {
+  const w = await pushedItem(t);
+  onMain(w, { 'b.txt': 'b\n' });
+  const said = () => w.lines.filter((l) => l.includes('could not be brought up to date'));
+  const real = workspace.updateFromBase;
+  workspace.updateFromBase = () => { throw new Error('the act broke'); };
+  try {
+    assert.deepStrictEqual(visit(w, true), { branchState: 'update-failed', cause: 'error' });
+  } finally { workspace.updateFromBase = real; }
+  assert.deepStrictEqual(said(), ['#7 ' + column(STEPS.IMPLEMENT) + w.cp().branch + ' could not be brought up to date with main (the act broke); left as it was']);
+  // a merge an earlier pass pushed (cp.updating is the head on GitHub) whose settling throws
+  const main = onMain(w);
+  w.sh(w.bare, 'update-ref', 'refs/heads/' + w.cp().branch, main);
+  setCp(w, (cp) => { cp.updating = main; });
+  const second = workspace.secondParent;
+  workspace.secondParent = () => { throw new Error('the settling broke'); };
+  try {
+    assert.deepStrictEqual(visit(w, false), { branchState: 'update-failed', cause: 'error' });
+  } finally { workspace.secondParent = second; }
+  assert.strictEqual(said().length, 2);
+  assert.match(said()[1], /could not be brought up to date with main \(the settling broke\); left as it was$/);
+});
+
 test('a conflict result with no files -> update-failed error', async (t) => {
   const w = await pushedItem(t);
   onMain(w);
