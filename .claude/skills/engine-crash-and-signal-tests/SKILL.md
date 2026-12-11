@@ -96,6 +96,8 @@ When a new field joins the checkpoint, write its lifetime in its comment: which 
 
 Then set another pid (`secondEngine`) and run again in the same world. Keep one real SIGKILL of a real child (`tests/bin-lib/engine/engine-signal.test.js`): only it shows the lock and the claim a dead process leaves.
 
+A `now` that throws reaches only two of `checkpoint.move`'s windows. The move reads the clock when it completes the event and again in each `writeCheckpoint` (`files.isoOf`), but `appendEvent` does not, since the completed event already carries `at`. So a throwing clock kills before the write of `pending` (no move at all) or after the append and before `pending` is cleared, never between the write of `pending` and the append. Reach that window with a one-shot `fs.appendFileSync` mock that throws on the move's own line of `events.jsonl`. Pins: `tests/bin-lib/engine/merge.test.js` ("#6956 AC15.1 AC15.3: a kill between the land move event and the clear of its pending ...", the clock), `tests/bin-lib/engine/accept-stand-in.test.js` ("AC4.4: a kill inside the move, after the checkpoint with pending is written ...", the append mock).
+
 ### A stop is not seen inside a synchronous phase
 
 Every engine phase but the worker, the test command and the minute's wait is synchronous. An `await` that resolves at once runs microtasks only, so no signal handler runs and `signal.aborted` stays false. Ask `await stopped(signal)` (`plugin/bin/lib/engine/item-state.js`), which takes two whole event loop turns (`setImmediate`) first: before each phase, before each launch, and before anything is called a fault of the setup. A terminal's Ctrl-C also reaches the `git` or `gh` child, and its death must not be read as a setup fault.
