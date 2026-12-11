@@ -483,9 +483,9 @@ function installedVersionOf(deps) {
   return () => readInstalledVersion({ env: deps.env, homedir: os.homedir, readFile: (p) => fs.readFileSync(p, 'utf8'), realpath, cwd: deps.cwd });
 }
 
-// The stand-ins measure's readings (#6814), published as `measured` events at most once every ten minutes. `state` is
-// { next, last }: the earliest time of the next pass and the text of each reading last written (key: `repo reading`), both
-// in memory, so a new engine start writes every reading once more. A fault in the measure never stops the loop: a failed read
+// The stand-ins measure's readings (#6814) and the count from the maintainer's mark (#6953), published as `measured` and
+// `counted` events at most once every ten minutes. `state` is { next, last }: the earliest time of the next pass and the text
+// of each body last written (key: `repo reading`, or `counted repo markedAt`), both in memory, so a new engine start writes every reading once more. A fault in the measure never stops the loop: a failed read
 // is said once and tried again at the next ten-minute check; a reading that cannot be written is not remembered, so the next
 // pass tries it again. -> { worked, appended }
 const MEASURE_EVERY_MS = 10 * 60 * 1000;
@@ -496,7 +496,7 @@ function publishMeasures({ dir, now, account, state, say, scrub = pathScrubber(d
   const text = (err) => collapse(scrub(String(err && err.message || err)), 200);
   // The two reads are separate fault lines: a failed one skips only its own bodies, the other still runs in the pass.
   const parts = [];
-  try { parts.push({ bodies: read(dir, { now: t }), key: (body) => `${body.repo} ${body.reading}`, name: 'stand-ins reading', cannotWrite: 'a stand-ins reading could not be written', cannotPublish: 'the stand-ins readings could not be published' }); } catch (err) { say(`the stand-ins measure could not be worked out: ${text(err)}`); }
+  try { parts.push({ bodies: read(dir, { now: t }), key: (body) => `${body.repo} ${body.reading}`, cannotWrite: 'a stand-ins reading could not be written', cannotPublish: 'the stand-ins readings could not be published' }); } catch (err) { say(`the stand-ins measure could not be worked out: ${text(err)}`); }
   try { parts.push({ bodies: readCounted(dir, { now: t }), key: (body) => `counted ${body.repo} ${body.markedAt}`, cannotWrite: 'a count from your mark could not be written', cannotPublish: 'the counts from your mark could not be published' }); } catch (err) { say(`the count from your mark could not be worked out: ${text(err)}`); }
   let appended = 0;
   for (const part of parts) {
@@ -586,7 +586,7 @@ async function runLoop(args, deps, engine) {
     const cappedSaid = new Set(); // repositories whose cap line was printed and have had no uncapped read since
     const eventScrub = pathScrubber(dir); // a line event leaves the machine
     const measuredState = { next: 0, last: new Map() }; // publishMeasures' memory, empty at every start
-    let measuredSaid = null; // the last measure fault line printed
+    const measuredSaid = new Set(); // the measure fault lines printed since a worked pass last said none
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
@@ -748,10 +748,12 @@ async function runLoop(args, deps, engine) {
         }
       }
 
-      publishMeasures({
+      let measureFaulted = false;
+      const measured = publishMeasures({
         dir, now: deps.now, account, state: measuredState, read: deps.measuredEventsOf || report.measuredEventsOf, readCounted: deps.countedEventsOf || report.countedEventsOf, scrub: sayScrub,
-        say: (l) => { if (measuredSaid !== l) { measuredSaid = l; out(l); } },
+        say: (l) => { measureFaulted = true; if (!measuredSaid.has(l)) { measuredSaid.add(l); out(l); } },
       });
+      if (measured.worked && !measureFaulted) measuredSaid.clear(); // a clean pass: the next fault is news again
 
       const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);

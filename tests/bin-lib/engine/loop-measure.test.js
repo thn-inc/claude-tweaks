@@ -242,7 +242,7 @@ const markEvent = (minutes, comment = 5) => E('decided', {
 const markedScenario = (minutes = 1) => [markEvent(minutes), ...counted(1), ...counted(2)];
 const countedIn = (dir) => (fs.existsSync(path.join(dir, 'events.jsonl'))
   ? shapes.parseEventLines(readText(path.join(dir, 'events.jsonl'))).map((l) => l.event).filter((e) => e.kind === 'counted') : []);
-const addMerged = (dir, k, at) => { for (const { minutes, ...event } of counted(k)) events.appendEvent({ dir, event, now: () => new Date(at + minutes * 0), account: 'a1' }); };
+const addMerged = (dir, k, at) => { for (const { minutes: _m, ...event } of counted(k)) events.appendEvent({ dir, event, now: () => new Date(at), account: 'a1' }); };
 
 test('AC8.1/AC8.2: one counted event on the first pass, none inside ten minutes, none unchanged, one after a new merged item', () => {
   const dir = seed(markedScenario());
