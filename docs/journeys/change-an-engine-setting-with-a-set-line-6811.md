@@ -42,6 +42,7 @@ files:
   - The newest line for a setting wins. A line for one setting leaves the others as they were.
   - `/set deputy points {x}` takes 0 to 10 with up to three decimals: the points the deputy may start calls for in a day, for each engine machine.
   - Only an admin's line counts. A line from someone else or from a bot changes nothing, either way.
+  - `/set count-mark here` marks the moment from which the engine counts your questions per merged item; its value is the comment's own time (journey `count-your-questions-from-a-mark-6953`).
   - `/set priority-first on` changes the order the loop takes a repository's items in: `priority:high` before medium (and no priority) before `priority:low`, then today's order. `off` puts today's order back. The next `line` event in `events.jsonl` says `orderBy: priority` (or `grant`), and `engine report` names the day; see `set-an-item-aside-and-take-priority-first-6816.md`.
 - **Red flags:**
   - A setting taken from a non-admin's or a bot's line.
@@ -80,3 +81,4 @@ files:
 - Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says each rule a stand-in runs is printed as `Rule {n} of {stand-in}: …`.
 - Updated during the build of #6816 (run `2026-12-08T064654-spec-6816`): step 2 says `priority-first` now changes the order the loop takes items in, and where to see it. `files:` adds `plugin/bin/lib/engine/report.js`.
 - Updated during the build of #6815 (run `2026-12-08T154436-spec-6815`): step 1 shows the deputy's rule paragraph, step 2 the `/set deputy` lines.
+- Updated during the build of #6953 (run `2026-12-11T081515-spec-6953`): step 1 lists nine lines and six settings with `count-mark` none, step 2 the `/set count-mark here` line; a mark's set event also carries `markedAt`.
