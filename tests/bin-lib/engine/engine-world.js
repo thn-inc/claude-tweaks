@@ -99,7 +99,7 @@ function world(t, opts = {}) {
   sh(seed, 'push', 'origin', 'trunk');
 
   const w = {
-    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [], baseRuns: [],
+    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], commentEdits: [], launches: [], testRuns: [], baseRuns: [],
     created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], baseQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
     commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
@@ -257,6 +257,17 @@ function world(t, opts = {}) {
         if (i && fields.body !== undefined) i.body = fields.body; // editIssueBody
         if (w.botSpellings && fields.state) w.events_.push({ id: ++w.eventIds, event: fields.state === 'closed' ? 'closed' : 'reopened', actor: { login: fields.state === 'closed' ? SPELL.close : SPELL.rest, type: 'Bot' }, created_at: new Date(w.now).toISOString(), number: Number(m[1]) });
         return ok('{}');
+      }
+      // PATCH of a comment (pulls.editComment): `commentEditsDown` is a 502; an unknown id is a 404; another account's comment is a 403
+      m = /^repos\/[^/]+\/[^/]+\/issues\/comments\/(\d+)$/.exec(p);
+      if (m && method === 'PATCH') {
+        if (w.commentEditsDown) return bad('gh: Server Error (HTTP 502)');
+        const c = w.comments.find((x) => x.id === Number(m[1]));
+        if (!c) return bad('gh: Not Found (HTTP 404)');
+        if (c.login !== who()) return bad('gh: Forbidden (HTTP 403)');
+        c.body = fields.body;
+        w.commentEdits.push({ id: c.id, body: c.body });
+        return ok(JSON.stringify({ id: c.id }));
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m && method === 'GET') {

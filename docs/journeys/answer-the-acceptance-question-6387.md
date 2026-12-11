@@ -30,7 +30,7 @@ files:
 ## Steps
 
 ### 1. Read the acceptance question
-- **URL:** the closed issue. The engine's comment starts `Built by the engine and already on main: pull request #{n}, merged as {sha7}` with the diff link, then the route line, what changed, what was decided, the review's notes and outside defects, the guarded files touched, then four lines — `Needs reading: yes (…)` or `Needs reading: no (…)`, `The usual answer: accept.` or `No usual answer: {why}.`, `It came to you because {reason}.`, and `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.` — and the three answers.
+- **URL:** the closed issue. The engine's comment starts `Built by the engine and already on main: pull request #{n}, merged as {sha7}` with the diff link, then the route line, what changed, the worker's own open note and status (`Left open, in the worker's words: "…"` and `The worker's status: …`, each only when its card has that text), what was decided, the review's notes and outside defects, the guarded files touched, then four lines — `Needs reading: yes (…)` or `Needs reading: no (…)`, `The usual answer: accept.` or `No usual answer: {why}.`, `It came to you because {reason}.`, and `A note is at most 2,000 characters; a longer one is not carried out and the question stays open.` — and the three answers.
 - **Action:** read it. When the reviewer read either of its first two readings as yes, that reading is the first line, marked `That is a model's reading and not a check.`
 - **Should feel:** like a closing summary you can judge in a minute — the pull request, the merge commit and the diff are one click away, and nothing needs to be done today.
 - **Should understand:**
@@ -89,6 +89,7 @@ files:
   - A pull request merged by hand as more than one commit is never partly reverted: the engine says it has no record of making the merge as one squash commit and asks again.
   - A revert pull request merged by hand — while the engine waits for its CI run, or after a red run left the second question — is read back, and the take-out goes on from the merge; an answer then waiting is not carried out. One merged at another commit than the engine's revert is a fault of the setup, never recorded as the take-out.
   - As at Accept, the item's Build streams are copied to `kept-streams/{repository name}-{issue number}-{run}/` before its folder is removed (#6544). Before the streams, the end keeps the item's handoff card there as `handoff-card.txt` and prints `kept the handoff card in …`; a take-out keeps no `work.patch`, since its working copy holds the revert, not the item's work. A keep that fails prints `the unpushed work could not be kept (…); the item's folder is kept, and the next run finishes the end`, and the folder stays until a later run keeps the card (#6898).
+  - After those keeps, the take-out's end posts the worker's last card on the issue as the engine's own comment ending in `<!-- engine-card {repository name}#{number} -->`, neutralized as at a `stop`, and edits that comment in place when the issue already holds one (#6955). `pick-up-a-stopped-item-from-its-issue-6955.md` follows the next owner reading it.
 - **Red flags:**
   - A revert merged before its own CI run is green.
   - `ready` still on the reopened issue.
@@ -132,3 +133,5 @@ files:
 - Updated at wrap-up of #6806 (run `2026-12-07T150639-spec-6806`): step 1 says an answer is read every half minute while the engine is up, also while a worker runs.
 - Updated during the build of #6813 (run `2026-12-08T064704-spec-6813`): step 1 says the stand-in may accept a question that needs no reading, and lists the reasons no stand-in answered.
 - Updated at wrap-up of #6898 (run `2026-12-09T175429-spec-6898`): step 4 says a take-out's end keeps the item's handoff card beside its Build streams in `kept-streams/`, keeps no `work.patch`, and keeps the item's folder when that keep fails.
+- Updated at wrap-up of #6954 (run `2026-12-11T080715-spec-6954`): step 1 lists the worker's open note and status lines after what changed; see `answer-a-held-question-from-the-workers-account-6954.md`.
+- Updated at wrap-up of #6955 (run `2026-12-11T081512-spec-6955`): step 4 says a take-out's end posts the worker's card on the issue as the engine's one card comment, edited in place on a later end.

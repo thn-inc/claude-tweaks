@@ -72,8 +72,10 @@ test('AC2.1: take-out lands a revert, reopens the issue, removes ready and repli
   assert.ok(w.writes.findIndex(isReadyOff) < reopenAt, 'ready off before the reopen');
   const pendingOff = w.writes.findIndex((x) => x.method === 'DELETE' && x.path.endsWith(`/labels/${encodeURIComponent(LABELS.ACCEPT_PENDING)}`));
   assert.ok(pendingOff >= 0 && pendingOff < reopenAt, 'accept:pending off before the reopen');
-  // the answer's one reply is the closing comment
-  const said = w.comments.slice(comments).filter((x) => x.login === 'engine-bot');
+  // the answer's one reply is the closing comment; beside it the end posts the worker's card (#6955), once
+  const isCard = (x) => x.body.split('\n').pop() === '<!-- engine-card widgets#7 -->';
+  assert.strictEqual(w.comments.slice(comments).filter((x) => x.login === 'engine-bot' && isCard(x)).length, 1);
+  const said = w.comments.slice(comments).filter((x) => x.login === 'engine-bot' && !isCard(x));
   assert.deepStrictEqual(said.map((x) => x.body), [[
     `${TAKEN_OUT} pull request #${revertPr.number} reverted ${sha7} and was merged as ${revertPr.mergeCommit.slice(0, 7)}.`,
     '`ready` is removed: the item returns to Shape.',
@@ -348,6 +350,20 @@ test('AC3.1: an unclean take-out posts the second question and changes nothing e
   assert.strictEqual((await runOut(w)).end, 'held');
   assert.strictEqual(againQuestions(w).length, 1);
   assert.strictEqual(w.cloneCount, clones);
+});
+
+test('AC5.1: the take-out\'s second question writes about with the title and the card, or card: null', async (t) => {
+  for (const noCard of [false, true]) {
+    const { w } = await askedTakeOut(t);
+    trunkMovesOn(w);
+    if (noCard) fs.rmSync(path.join(w.itemDir, 'handoff-card.txt'));
+    answer(w, '/answer take-out it broke the empty list');
+    await runOut(w);
+    const about = helds(w).pop().about;
+    assert.deepStrictEqual(about, noCard
+      ? { title: 'Do a thing', card: null }
+      : { title: 'Do a thing', card: { did: 'a change.', decided: 'the smallest one.', open: 'nothing.', status: 'done' } });
+  }
 });
 
 test('an unclean take-out names a conflicting commit whose subject has no (#N) by its sha7', async (t) => {

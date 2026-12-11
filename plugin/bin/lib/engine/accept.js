@@ -36,6 +36,7 @@ const issues = require('./issues');
 const files = require('./files');
 const findings = require('./findings');
 const holds = require('./holds');
+const about = require('./about');
 const question = require('./question');
 const workspace = require('./workspace');
 const claim = require('./claim');
@@ -99,6 +100,8 @@ function routeLine(events, route) {
 }
 
 // The handoff card's Did, Changed and Decided lines: the text after each label, or null. Lines split on \r?\n.
+// Its own one-line read, not about.cardSections: the question's What changed line and the stand-in's comment read each label's first
+// line and must stay byte-equal (#6954 Gotchas). Open and Status come from about.cardSections.
 function cardFields(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   const field = (label) => { const l = lines.find((x) => x.startsWith(label)); return l === undefined ? null : l.slice(label.length).trim(); };
@@ -137,6 +140,11 @@ function factLines({ routeLine: route, findingsUnread = false, yes = [], reading
 
 function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, offers = ACCEPT_OFFERS, changedOnce = false, block = null, ...rest }) {
   const { head, tail } = factLines(rest);
+  // the worker's open note and status, after the What changed line (the stand-in's comment shares factLines and has neither)
+  const card = rest.card || {};
+  const workerLines = [...(card.open ? [`Left open, in the worker's words: "${card.open}"`] : []), ...(card.status ? [`The worker's status: ${card.status}`] : [])];
+  // factLines always emits a What changed: line, on both card branches
+  tail.splice(tail.findIndex((l) => l.startsWith('What changed:')) + 1, 0, ...workerLines);
   const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
   const answerWords = block === null ? offers : block.answers.map((r) => r.word);
   const answerLines = answerWords.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
@@ -188,12 +196,19 @@ function gather(s, cp, ask) {
   let card = null;
   if (cardText !== null) {
     const f = cardFields(cardText);
-    card = { did: modelLine(s, f.did), changed: modelLine(s, f.changed), decided: modelLine(s, f.decided) };
+    const sections = about.cardSections(cardText);
+    card = {
+      did: modelLine(s, f.did), changed: modelLine(s, f.changed), decided: modelLine(s, f.decided), open: modelLine(s, sections.open),
+      status: shapes.CARD_STATUSES.includes(sections.status) ? sections.status : null,
+    };
   }
   const doc = readOr(() => findings.readFindings(s.itemDir), null, 'findings');
   const all = (doc && doc.findings) || [];
   // every listed inside finding is a note, one whose text cannot be shown included: the mark fails closed on the count
-  const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text) ?? NO_TEXT);
+  const listedNotes = all.filter((f) => f.inside && f.state === 'listed');
+  const notes = listedNotes.map((f) => modelLine(s, f.text) ?? NO_TEXT);
+  // the same notes as the event's about reads them: raw, for about.js to scrub and redact
+  const noteTexts = listedNotes.map((f) => (typeof f.text === 'string' ? f.text : NO_TEXT));
   const filed = [...new Set(all.filter((f) => !f.inside && findings.isFiled(f.state)).map((f) => Number(f.state.slice('filed #'.length))))];
   const touched = cp.guardedTouched;
   const repoName = s.slug.split('/')[1];
@@ -235,7 +250,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, guarded, branch: holds.branchLines(checkpoint.branchVisitsOf(cp)), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, noteTexts, guarded, branch: holds.branchLines(checkpoint.branchVisitsOf(cp)), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 
@@ -373,7 +388,8 @@ function askAccept(s, cp) {
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
   mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null },
-    { kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) });
+    about.withAbout({ kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) },
+      about.aboutOf(s, { notes: facts.noteTexts })));
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }
@@ -737,5 +753,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };
