@@ -161,9 +161,11 @@ test('AC15.6: report-expected.txt is updated with the new block', () => {
   assert.ok(i > 0);
   assert.strictEqual(lines[i - 2], '  "Clean accepts": none');
   assert.strictEqual(lines[i - 1], '');
-  assert.strictEqual(lines[i + 1], '');
-  assert.strictEqual(lines[i + 2], 'deputy · last 7 days');
-  assert.ok(lines[lines.indexOf('', i + 2) + 1].startsWith('small items merged in the period, by lane'));
+  // the example events carry a count mark (#6953), so its count line sits in the block
+  assert.strictEqual(lines[i + 1], '  since your mark (2026-12-09T09:00:00.000Z): 0 questions · 0 merged items');
+  assert.strictEqual(lines[i + 2], '');
+  assert.strictEqual(lines[i + 3], 'deputy · last 7 days');
+  assert.ok(lines[lines.indexOf('', i + 3) + 1].startsWith('small items merged in the period, by lane'));
 });
 
 test('AC9.2: a reading above the bound renders over the bound and one line per cause', async () => {
@@ -389,4 +391,43 @@ test('AC14.4/AC14.5/AC8.4/AC8.5: countedEventsOf takes the mark from the read ev
   // no published set event (an admin comment not yet read): nothing; a mark taken back: nothing
   assert.deepStrictEqual(report.countedEventsOf(writtenFolder(scenario()), { now }), []);
   assert.deepStrictEqual(report.countedEventsOf(writtenFolder([countMark(10), countMark(20, 'none')]), { now }), []);
+});
+
+// ---- the count in engine report (#6953) ----
+const COUNT_LINE = `  since your mark (${iso(T0 + 10 * MIN)}): 1 questions · 1 merged items`;
+const markedList = [countMark(10), planned(1, 15), hold(1, 18), land(1, 20)];
+
+test('AC13.1/AC13.2/AC13.5: the count prints inside the repository block, kinds largest first, no kinds line at zero', async () => {
+  const r = await runOnce(writtenFolder(markedList));
+  const block = blockOf(r.lines, 'r');
+  assert.deepStrictEqual(block, ['stand-ins measure · r: Clean accepts was never switched on here', COUNT_LINE, '  by kind: merges with no or an old grant: 1'], r.text);
+  const two = await runOnce(writtenFolder([...markedList, planned(2, 21), hold(2, 22), land(2, 23), planned(3, 24), hold(3, 25), land(3, 26)].map((e) => e)));
+  assert.ok(blockOf(two.lines, 'r').includes('  by kind: merges with no or an old grant: 3'), two.text);
+  const none = await runOnce(writtenFolder([countMark(10)]));
+  assert.deepStrictEqual(blockOf(none.lines, 'r'), ['stand-ins measure · r: Clean accepts was never switched on here', `  since your mark (${iso(T0 + 10 * MIN)}): 0 questions · 0 merged items`], none.text);
+});
+
+test('AC13.1: with Clean accepts on, the count lines close the full block', async () => {
+  const r = await runOnce(writtenFolder(scenario({ extra: [countMark(15)] })));
+  const block = blockOf(r.lines, 'r ·');
+  assert.ok(block[0].startsWith('stand-ins measure · r · Clean accepts on'), r.text);
+  assert.ok(block[block.length - 2].startsWith('  since your mark (' + iso(T0 + 15 * MIN) + '): '), r.text);
+  assert.ok(block[block.length - 1].startsWith('  by kind: '), r.text);
+});
+
+test('AC13.3: no mark prints neither line', async () => {
+  const r = await runOnce(writtenFolder(scenario()));
+  assert.ok(!r.text.includes('since your mark') && !r.text.includes('  by kind:'), r.text);
+});
+
+test('AC13.4: a stale counted event changes no printed number', async () => {
+  const stale = { ...countedBody(30, 'o/r'), markedAt: iso(T0 + 10 * MIN), merged: 99, questions: { hold: 99 } };
+  const r = await runOnce(writtenFolder([...markedList, stale]));
+  assert.ok(r.text.includes(COUNT_LINE) && !r.text.includes('99'), r.text);
+});
+
+test('a marked repository outside the period still gets its block', async () => {
+  const r = await runOnce(writtenFolder([...markedList, planned(1, 15, 'o/other'), land(1, 20, 'o/other')]), T0 + 40 * DAY);
+  assert.ok(blockOf(r.lines, 'r'), r.text);
+  assert.ok(r.text.includes(COUNT_LINE), r.text);
 });

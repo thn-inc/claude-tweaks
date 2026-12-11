@@ -483,7 +483,10 @@ function standsFigures({ facts, weighed, now, repos }) {
   return [...repos].sort().map((repo) => {
     const switchOn = measureLib.switchOnOf(facts.events, repo);
     const result = switchOn ? measureLib.readings({ facts, weighed, repo, switchOn, now, isLand, isCall: deputyDay.isCall, timeSplit }) : null;
-    return { repo, switchOn, result };
+    const mark = measureLib.markOf(facts.events, repo);
+    // worked out now from the events, never read from a `counted` event (#6953)
+    const count = mark ? { mark, count: measureLib.countSince({ facts, repo, mark, isLand }) } : null;
+    return { repo, switchOn, result, count };
   });
 }
 
@@ -520,7 +523,10 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   // one measure block per repository the period's events name; with no period yet, none
   const repos = input.period ? [...new Set(facts.events.filter((e) => e.kind !== 'counted' && e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
     .map((e) => e.repo))] : [];
-  const stands = standsFigures({ facts, weighed, now, repos });
+  // plus every repository with a count mark in force, in the period or not (#6953)
+  const marked = [...new Set(facts.events.filter((e) => e.kind === 'decided' && e.setting === 'count-mark' && typeof e.repo === 'string').map((e) => e.repo))]
+    .filter((repo) => measureLib.markOf(facts.events, repo));
+  const stands = standsFigures({ facts, weighed, now, repos: [...new Set([...repos, ...marked])] });
   return { header: headerFigures(input), measure, guards, stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
 }
 
@@ -746,10 +752,19 @@ function deputyLines({ deputy, out, value, safe, tokens }) {
 // One repository's stand-ins measure block (#6814), its lines pushed on `out`, then a blank line. Every text read from
 // an event goes through `safe`; numbers go through the render's own `count` (questions) and `value` (spend).
 function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
-  const { repo, switchOn, result } = stand;
+  const { repo, switchOn, result, count: counted } = stand;
+  const countLines = () => {
+    if (!counted) return;
+    const { mark, count: c } = counted;
+    const total = Object.values(c.questions).reduce((s, n) => s + n, 0);
+    out.push(`  since your mark (${safe(mark.markedAt, 40)}): ${total} questions · ${c.merged} merged items`);
+    const kinds = measureLib.kindsLargestFirst(c.questions);
+    if (kinds.length) out.push(`  by kind: ${kinds.map((k) => `${measureLib.KIND_LABEL[k]}: ${c.questions[k]}`).join(' · ')}`);
+  };
   const name = safe(full ? String(repo) : String(repo).split('/').pop(), 60);
   if (!switchOn) {
     out.push(`stand-ins measure · ${name}: Clean accepts was never switched on here`);
+    countLines();
     out.push('');
     return;
   }
@@ -801,6 +816,7 @@ function standLines({ stand, out, value, count, safe, machine, tokens, full }) {
   if (result.leftOut >= 1) {
     out.push(`  left out: ${result.leftOut} items this machine took with an engine that does not read stand-ins ${machine ? `(machine ${safe(machine.slice(0, 4), 8)}…)` : '(machine id not recorded)'}`);
   }
+  countLines();
   out.push('');
 }
 
