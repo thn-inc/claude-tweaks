@@ -106,7 +106,7 @@ function segmentSpansWith(str, spans) {
     if (lead !== -1) {
       if (parens === null) {
         parensFrom = i;
-        parens = parenMatches(str.slice(i));
+        parens = parenMatches(str.slice(i), spans);
         opens = new Uint32Array(str.length - i + 1);
         for (let k = i; k < str.length; k += 1) {
           const c = str[k];
@@ -2661,7 +2661,7 @@ function groupEventsWith(seg, g, spans, undo) {
       // redirect scan reads its body as a comparison (compoundBodyEnd, #4015), not as a group's
       // commands. Any other `((` is two subshells (`((cd x && ls) | cat)`).
       if (atCmd && seg[i + 1] === '(') {
-        if (parens === null) parens = parenMatches(seg);
+        if (parens === null) parens = parenMatches(seg, spans);
         if (closesDoubled(parens, seg, i + 1)) { nest(2, false); i += 2; continue; }
       }
       // A `(` that opens a case pattern list (`case x in (a|x) …`) is read as a nest (#4303), and its
@@ -2772,7 +2772,7 @@ function groupEventsWith(seg, g, spans, undo) {
       if (ch === '$' && seg[i + 1] === '(') {
         subst = 1;
         if (seg[i + 2] === '(') {
-          if (parens === null) parens = parenMatches(seg);
+          if (parens === null) parens = parenMatches(seg, spans);
           if (closesDoubled(parens, seg, i + 2)) subst = 2;
         }
         break;
@@ -2872,13 +2872,21 @@ function groupEventsWith(seg, g, spans, undo) {
 // linear pass. groupEvents reads a `((` at command position as bash does: arithmetic when the paren
 // after its first `(` closes at a `)` directly followed by another `)`. Bash reads that matched pair
 // with quotes, so a `)` in a quoted span or a backtick substitution closes nothing here either.
-function parenMatches(seg) {
+// A double-quoted span and a `${ … }` nest as segmentSpansWith reads them (`spans`, the pass's
+// reader), so the `)` in `"${x:-")"}"` is quoted (#4447).
+function parenMatches(seg, spans) {
   const match = new Map();
   const stack = [];
   for (let i = 0; i < seg.length; i += 1) {
     const c = seg[i];
     if (c === '\\') { i += 1; continue; }
-    if (c === "'" || c === '"' || c === '`') {
+    const nested = c === '"' ? spans.dq(seg, i + 1)
+      : c === '$' && seg[i + 1] === '{' ? spans.param(seg, i + 2) : null;
+    if (nested && (c === '"' || nested.closed)) {
+      i = nested.end - 1;
+      continue;
+    }
+    if (c === "'" || c === '`') {
       let j = i + 1;
       while (j < seg.length && seg[j] !== c) j += c !== "'" && seg[j] === '\\' ? 2 : 1;
       i = j;
@@ -3502,13 +3510,73 @@ function wordBeforeCloser(word, kinds) {
   return word;
 }
 
+// #4447: inside `$(( … ))`, `(( … ))` and `$[ … ]` a `<` or `>` is an arithmetic operator, never a
+// redirection. Returns the words' span kinds with each such bare character marked `e`, so the
+// redirect scan reads it as text. The words are read as one text, since arithmetic spans them
+// (`$(( a > 1 ))`). `$((` and `((` (at a word start) are arithmetic by closesDoubled's test, and
+// `$[` closes at its matching `]`; one that never closes in this piece is left as it is. So is one
+// that holds a command-substitution opener, quoted or not (segmentSpansWith's rule, plus bash
+// 5.3's `${ cmd; }`): bash runs it, and its redirects are real. Only bare brackets count, and
+// none inside a `${ … }`.
+function maskArithmetic(words, spanKinds) {
+  if (!words.some((w) => w.includes('((') || w.includes('$['))) return spanKinds;
+  const text = words.join(' ');
+  const kinds = spanKinds.join(' ');
+  const bare = (i, c) => text[i] === c && kinds[i] === 'b';
+  const match = new Map(); // opening bracket's index -> its closer's
+  const parens = [];
+  const squares = [];
+  let braces = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (kinds[i] !== 'b' && kinds[i] !== 'd') continue;
+    if (text[i] === '$' && text[i + 1] === '{') { braces += 1; i += 1; continue; }
+    if (braces > 0) { if (text[i] === '}') braces -= 1; continue; }
+    if (bare(i, '(')) parens.push(i);
+    else if (bare(i, ')') && parens.length) match.set(parens.pop(), i);
+    else if (bare(i, '[')) squares.push(i);
+    else if (bare(i, ']') && squares.length) match.set(squares.pop(), i);
+  }
+  const doubled = (open) => match.has(open) && bare(match.get(open) + 1, ')');
+  const opens = new Uint32Array(text.length + 1); // opens[i]: substitution openers in text[0, i)
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    const next = text[i + 1];
+    const opener = c === '`'
+      || (c === '$' && next === '(' && !(text[i + 2] === '(' && doubled(i + 2)))
+      || (c === '$' && next === '{' && /[\s|]/.test(text[i + 2] || ''))
+      || ((c === '<' || c === '>') && next === '(');
+    opens[i + 1] = opens[i] + (opener ? 1 : 0);
+  }
+  const out = kinds.split('');
+  let done = 0; // the text before this index is already masked
+  for (let i = 0; i < text.length; i += 1) {
+    let end = -1; // the index of the construct's last character
+    if (bare(i, '$') && bare(i + 1, '(') && bare(i + 2, '(')) {
+      if (doubled(i + 2)) end = match.get(i + 2) + 1;
+    } else if (bare(i, '$') && bare(i + 1, '[')) {
+      if (match.has(i + 1)) end = match.get(i + 1);
+    } else if (bare(i, '(') && bare(i + 1, '(') && (i === 0 || /[\s;&|(]/.test(text[i - 1]))) {
+      if (doubled(i + 1)) end = match.get(i + 1) + 1;
+    }
+    if (end === -1 || opens[end + 1] !== opens[i]) continue;
+    for (let j = Math.max(i, done); j <= end; j += 1) if (bare(j, '<') || bare(j, '>')) out[j] = 'e';
+    done = Math.max(done, end + 1);
+  }
+  let at = 0;
+  return spanKinds.map((k) => {
+    const masked = out.slice(at, at + k.length).join('');
+    at += k.length + 1;
+    return masked;
+  });
+}
+
 // The redirection targets of one segment as values, before any cwd resolves them: the scan
 // above without its last step. bash-prefilter.js's hasFileRedirection reads them (#4281), and
 // fileWriteTargets builds its entries from them (writeTarget), so a word from a lost cwd keeps
 // its text (#4303).
 function redirectRawTargets(t, quoting) {
   const out = [];
-  const kindsOf = quoting && quoting.spanKinds;
+  const kindsOf = quoting && quoting.spanKinds && maskArithmetic(quoting.raw, quoting.spanKinds);
   // The span kinds of token k when they still describe t[k] (no substitution rewrote it), else null.
   const kindsAt = (k) => (kindsOf && t[k] === quoting.raw[k] ? kindsOf[k] : null);
   for (let i = compoundBodyEnd(t, quoting); i < t.length; i += 1) {
