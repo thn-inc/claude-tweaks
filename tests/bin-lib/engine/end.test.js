@@ -604,8 +604,35 @@ test('AC8.3: an edit refused falls back to a new card comment; refused too, it i
   other.w.commentEditsDown = true;
   t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: 'comment: HTTP 502' }));
   endFor(other.s, 'stop');
-  assert.deepStrictEqual(cardFailures(other.w), [cardLine('comment: HTTP 502', keptClause(other.w))], other.w.lines.join('\n'));
+  assert.deepStrictEqual(cardFailures(other.w), [cardLine('edit comment: exited with 1 gh: Server Error (HTTP 502); comment: HTTP 502', keptClause(other.w))], other.w.lines.join('\n'));
   assert.strictEqual(fs.existsSync(other.w.itemDir), false);
+});
+
+test('AC8.2b: a long refusal detail never pushes the kept folder past the printed cut', (t) => {
+  const { w, s } = seeded(t);
+  withCard(w);
+  t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: `comment: HTTP 502 ${'x'.repeat(250)}` }));
+  endFor(s, 'stop');
+  const lines = cardFailures(w);
+  assert.strictEqual(lines.length, 1, w.lines.join('\n'));
+  assert.ok(lines[0].includes(keptClause(w)), lines[0]);
+});
+
+test('AC8.3b: a refused edit is said in one line, and a refused post then names both details', (t) => {
+  const { w, s } = seeded(t);
+  plant(w, `old\n${MARK}`);
+  withCard(w);
+  w.commentEditsDown = true;
+  endFor(s, 'stop');
+  assert.strictEqual(w.lines.filter((l) => l.startsWith("#7 the worker's card could not be edited in place")).length, 1, w.lines.join('\n'));
+  const other = seeded(t);
+  plant(other.w, `old\n${MARK}`);
+  withCard(other.w);
+  other.w.commentEditsDown = true;
+  t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: 'comment: HTTP 502' }));
+  endFor(other.s, 'stop');
+  const line = cardFailures(other.w)[0];
+  assert.ok(line.includes('edit comment:') && line.includes('comment: HTTP 502'), line);
 });
 
 test('AC8.4: a card failure never keeps the claim or the folder', (t) => {

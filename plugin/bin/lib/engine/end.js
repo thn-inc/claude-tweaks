@@ -103,6 +103,7 @@ function cardComment(card, { repoName, number, scrub = (t) => t }) {
 function postCard({ github, slug, number, itemDir, work, print, sayScrub }) {
   const repoName = slug.split('/')[1];
   let detail;
+  let editDetail = null;
   try {
     const body = cardComment(checkpoint.readCard(itemDir), { repoName, number, scrub: sayScrub });
     if (body === null) return;
@@ -111,7 +112,12 @@ function postCard({ github, slug, number, itemDir, work, print, sayScrub }) {
     const isMine = pulls.engineMatcher(github, slug);
     const own = all.filter((c) => isMine(c.login) && String(c.body).trimEnd().split(/\r?\n/).pop() === marker);
     const last = own.reduce((a, c) => (a === null || c.id > a.id ? c : a), null);
-    if (last !== null && pulls.editComment(github, slug, last.id, body).ok) return;
+    if (last !== null) {
+      const edited = pulls.editComment(github, slug, last.id, body);
+      if (edited.ok) return;
+      editDetail = edited.detail;
+      print(`the worker's card could not be edited in place on the issue (${sayScrub(collapse(editDetail, 200))}); a new comment is posted instead`);
+    }
     const posted = pulls.postComment(github, slug, number, body);
     if (posted.ok) return;
     detail = posted.detail;
@@ -120,7 +126,11 @@ function postCard({ github, slug, number, itemDir, work, print, sayScrub }) {
     detail = err && err.message ? err.message : String(err);
   }
   const kept = work.kept.includes('handoff-card.txt') ? `it is kept in ${sayScrub(work.keptDir)}` : 'it was not kept';
-  print(`the worker's card could not be posted on the issue (${sayScrub(collapse(detail, 200))}); ${kept}`);
+  // The printed line is cut at 300 (the item's say), so the detail is sized to leave the kept clause whole.
+  const said = sayScrub(collapse(editDetail === null ? detail : `${editDetail}; ${detail}`, 400));
+  const lead = "the worker's card could not be posted on the issue (";
+  const room = Math.max(300 - `#${number} `.length - lead.length - `); ${kept}`.length, 50);
+  print(`${lead}${collapse(said, room)}); ${kept}`);
 }
 
 function closingComment(cp, why) {
