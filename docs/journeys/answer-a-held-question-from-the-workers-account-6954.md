@@ -28,7 +28,7 @@ files:
 - **Should feel:** enough to decide on. The worker's words sit apart from the engine's own rule and answers, labelled as the worker's and as not checked.
 - **Should understand:**
   - Each line is the worker's text made one line, with every issue reference, closing keyword, mention, comment opener and markdown link neutralized, so the comment links, closes and notifies nothing; a path of this machine reads `<engine folder>/…`.
-  - `The worker left no card.` means the item's folder holds no card; `The worker's card could not be read.` means a card exists but reading it failed. The two are different facts.
+  - `The worker left no card.` means the item's folder holds no card, or, on a Build hold for `no-valid-card`, that the card in the folder is the one the tries started from, not one a try left; `The worker's card could not be read.` means a card exists but reading it failed. The two are different facts.
   - A card line that reads like an instruction (`/answer merge`, a rule line, an engine marker) is only ever text inside its labelled line: the answers and the rule are the engine's own and unchanged.
 - **Red flags:**
   - The question's rule line, answer lines or marker differing from those of the same hold with a plain card.
@@ -48,7 +48,7 @@ files:
 
 ### 3. Read the same account on the event (the hub's side)
 - **URL:** a `held` event in `events.jsonl` from an engine whose newest `word` lists `questions-carry-card`
-- **Action:** read `about`: `title` (the issue's title at admission, one line, at most 256 characters), `card` (`did`, `decided`, `open`, `status` as written, line breaks kept, or `null` when the worker left no card), and when present `reading` (a gap hold's reading, at most 2,000 characters) or `reviewerNote` and `openNotes` (an acceptance's open review notes and their count).
+- **Action:** read `about`: `title` (the issue's title at admission, one line, at most 256 characters), `card` (`did`, `decided`, `open`, `status` as written, line breaks kept, or `null` when the worker left no card, including a `no-valid-card` Build hold whose folder still holds the card the tries started from), and when present `reading` (a gap hold's reading, at most 2,000 characters) or `reviewerNote` and `openNotes` (an acceptance's open review notes and their count).
 - **Should feel:** the same words as the comment, only not neutralized: the hub draws them as text.
 - **Should understand:**
   - `about` is beside the `question` block, never inside it, and on no wire allow-list: it stays on the node.
