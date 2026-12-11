@@ -899,3 +899,19 @@ test('AC14.1: the text lists the two lines, the default and the rule paragraph',
   assert.ok(lines.some((l) => l.startsWith('Defaults, when no line counts:') && l.includes('branches-up-to-date off')));
   assert.ok(lines.includes('Rule 1 of "Branches up to date": before a worker\'s visit, the engine brings the item\'s branch up to date with main when it is behind and does not conflict. It adds no visit. A branch that conflicts is left as it is, and its next question says so.'));
 });
+
+test('branchesSetting: a read that throws a plain Error counts as off and is said once', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 1')]);
+  w.api = () => { throw new Error('boom'); };
+  const s = runState(t, w);
+  assert.deepStrictEqual(settings.branchesSetting(s), { on: false });
+  assert.deepStrictEqual(s.said, ['the branches-up-to-date setting could not be read: boom']);
+});
+
+test('branchesSetting: a notice that throws leaves the setting off and is said', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set branches-up-to-date on rule 2')]);
+  const s = runState(t, w);
+  s.scrub = (x) => { if (x.includes('engine-notice')) throw new Error('scrub failed'); return x; };
+  assert.deepStrictEqual(settings.branchesSetting(s), { on: false });
+  assert.deepStrictEqual(s.said, ['the notice on the settings issue could not be made: scrub failed']);
+});

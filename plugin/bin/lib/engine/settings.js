@@ -31,7 +31,7 @@ const DEFAULTS = Object.freeze({
   'branches-up-to-date': Object.freeze({ on: false, rule: null }),
 });
 
-// [{ standIn: 'clean-accepts' | 'deputy', number, text }], one entry per stand-in rule, each added by the part that builds the stand-in.
+// [{ standIn: 'clean-accepts' | 'deputy' | 'branches-up-to-date', number, text }], one entry per rule-numbered setting, each added by the part that builds it.
 const RULE_TEXTS = [{ standIn: CLEAN_ACCEPTS_RULE.name, number: CLEAN_ACCEPTS_RULE.number, text: CLEAN_ACCEPTS_RULE.text }, { standIn: 'deputy', number: deputy.RULE, text: deputy.ruleText() }, { standIn: branches.RULE.name, number: branches.RULE.number, text: branches.RULE.text }];
 
 // How a rule's paragraph names its stand-in: Rule 1 of "Clean accepts": …, Rule 1 of the deputy: …
@@ -383,7 +383,10 @@ function settingsNotice(s, issue, { standIn, text, handed, runs }) {
 // `s` is the engine's run state (github, slug, dir, say, scrub). -> { on: boolean }
 function branchesSetting(s) {
   let read;
-  try { read = readSettings(s.github, s.slug); } catch { return { on: false }; }
+  try { read = readSettings(s.github, s.slug); } catch (e) {
+    s.say(s.scrub(`the branches-up-to-date setting could not be read: ${e && e.message ? e.message : String(e)}`));
+    return { on: false };
+  }
   if (!read || read.ok !== true) return { on: false };
   const v = read.values['branches-up-to-date'];
   if (!v || v.on !== true) return { on: false };
@@ -391,7 +394,9 @@ function branchesSetting(s) {
   const repoName = String(s.slug).split('/')[1];
   try {
     settingsNotice(s, read.issue, { standIn: branches.RULE.name, text: branches.noticeText({ repoName, handed: v.rule, runs: branches.RULE.number }), handed: v.rule, runs: branches.RULE.number });
-  } catch { /* a notice that cannot be made never changes the answer */ }
+  } catch (e) { // a notice that cannot be made never changes the answer
+    s.say(s.scrub(`the notice on the settings issue could not be made: ${e && e.message ? e.message : String(e)}`));
+  }
   return { on: false };
 }
 

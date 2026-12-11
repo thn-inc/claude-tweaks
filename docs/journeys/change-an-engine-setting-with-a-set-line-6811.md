@@ -25,7 +25,7 @@ files:
 - **Should feel:** self-explanatory. The body lists the lines the engine takes for each setting, with their defaults, and says how a line counts.
 - **Should understand:**
   - Each rule a stand-in runs is printed as a paragraph, for example `Rule 1 of "Clean accepts": it accepts when review left no note, …` or `Rule 1 of the deputy: where Test or CI failed three times or no CI run started it answers "run again"; …`; `/set clean-accepts on rule 1` and `/set deputy on rule 1` hand over exactly that rule (journeys `let-the-stand-in-accept-a-clean-item-6813` and `let-the-deputy-steer-a-held-item-6815`).
-  - Defaults: clean-accepts off, its limit 20 a day, the deputy off, its points 0.10 a day, "Take priority first" off.
+  - Defaults: clean-accepts off, its limit 20 a day, the deputy off, its points 0.10 a day, "Take priority first" off, "Branches up to date" off.
   - The body ends in a marker `<!-- engine-settings {version} -->`. A newer engine rewrites the body. An older engine leaves it alone.
   - When two open issues carry the label, the one with the lower number counts. The loop prints a line naming both numbers.
   - A closed settings issue counts for nothing: the next cycle files a new one, and every setting is back at its default.
