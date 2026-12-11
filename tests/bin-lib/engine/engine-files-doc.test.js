@@ -117,9 +117,13 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Setting names:'), [...S.SETTING_NAMES], 'setting names');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Mark reasons:'), [...S.MARK_REASONS], 'mark reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Stand-in reasons:'), [...S.STAND_IN_REASONS], 'stand-in reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Draft uses:'), [...S.DRAFT_USES], 'draft uses');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Draft outcomes:'), [...S.DRAFT_OUTCOMES], 'draft outcomes');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Measure units:'), [...S.MEASURE_UNITS], 'measure units');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Question kinds:'), [...M.KIND_ORDER], 'question kinds');
   assert.deepStrictEqual(lineNames(text, 'The measured event', 'Spend causes:'), [...M.CAUSES], 'spend causes');
+  const countedRows = tableRows(text, 'The counted event');
+  assert.deepStrictEqual(countedRows.filter((r) => strip(r[1]) === 'yes').map((r) => strip(r[0])), [...S.EVENT_KIND_REQUIRED.counted], 'required fields of the counted event table');
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes("counted in UTF-16 code units (JavaScript's `note.length`)"), 'the document states how noteMax is counted');
   assert.ok(kindsText.includes('Mark reasons and Stand-in reasons are add-only: a new code is a contract change that needs a release note.'), 'the document states the add-only rule');
@@ -243,6 +247,33 @@ test('the event-kind and required-field tables equal the code', () => {
   assertDocMatchesCode(docText());
 });
 
+// The counted table restates the spec's Data / API Surface rows (#6953), cell for cell.
+const COUNTED_TABLE = [
+  "| Field | Required | Type | Meaning | Across machines |",
+  "|---|---|---|---|---|",
+  "| `markedAt` | yes | string, ISO time | the time of the mark this count runs from | identity |",
+  "| `settingsComment` | yes | integer | the id of the mark's comment, copied from the mark's `set` event | identity |",
+  "| `merged` | yes | integer, 0 or more | loop items merged at or after the mark | summed |",
+  "| `questions` | yes | object | kind key to count, keys as in the `measured` event's `questions` | summed per key |"
+].map((r) => unescapedCells(r).map(strip));
+const countedCells = (text) => section(text, 'The counted event').filter((l) => l.trim().startsWith('|')).map((r) => unescapedCells(r).map(strip));
+
+test('the counted event table carries the spec\'s Field, Required, Type, Meaning and Across machines cells', () => {
+  assert.deepStrictEqual(countedCells(docText()), COUNTED_TABLE);
+});
+
+test('the counted table pin goes red when a cell drifts', () => {
+  const text = docText();
+  const mutations = {
+    'settingsComment per machine': text.replace('| the id of the mark\'s comment, copied from the mark\'s `set` event | identity |', '| the id of the mark\'s comment, copied from the mark\'s `set` event | per machine |'),
+    'merged meaning loosened': text.replace('loop items merged at or after the mark', 'items merged since the mark'),
+  };
+  for (const [name, m] of Object.entries(mutations)) {
+    assert.notStrictEqual(m, text, name + ' did not change the text');
+    assert.notDeepStrictEqual(countedCells(m), COUNTED_TABLE, name);
+  }
+});
+
 test('the document names every KNOWS entry and every about key', () => {
   assertKnowsAndAbout(docText());
 });
@@ -250,6 +281,8 @@ test('the document names every KNOWS entry and every about key', () => {
 test('the pin goes red when a kind or field drifts', () => {
   const text = docText();
   const mutations = {
+    'markedAt removed from the counted row': text.split('\n')
+      .map((l) => (l.startsWith('| `markedAt` |') ? l.replace('| yes |', '| no |') : l)).join('\n'),
     'the held row deleted': text.split('\n').filter((l) => !l.startsWith('| `held` |')).join('\n'),
     'reason removed from the waiting row': text.split('\n')
       .map((l) => (l.startsWith('| `waiting` |') ? l.replace('`reason`', '') : l)).join('\n'),
@@ -268,6 +301,8 @@ test('the pin goes red when a kind or field drifts', () => {
     'a mark reason added': text.replace('`deputy-answered`, `not-the-acceptance`', '`deputy-answered`, `sleepy`, `not-the-acceptance`'),
     'a decided-by value removed': text.replace('Decided by: `maintainer`, `clean-accepts`', 'Decided by: `maintainer`'),
     'a stand-in reason added': text.replace('Stand-in reasons: `needs-reading`', 'Stand-in reasons: `quiet`, `needs-reading`'),
+    'a draft use dropped': text.replace(', `not-used`', ''),
+    'a draft outcome added': text.replace('Draft outcomes: `merged`', 'Draft outcomes: `merged`, `landed`'),
     'a measure unit dropped': text.replace('Measure units: `points`, `tokens`', 'Measure units: `points`'),
     'a question kind dropped': text.replace(', `hold`, `unknown`.', ', `hold`.'),
     'a spend cause added': text.replace('Spend causes: `change-at-hold`', 'Spend causes: `change-at-hold`, `idle`'),
@@ -334,4 +369,27 @@ test('AC18.2 and AC19.4: the doc names deputy in Decided by, not-sure in Stand-i
   const checkpoint = paragraph('Required fields', '`deputyCall` is');
   for (const w of ['`deputyCall`', '`deputyAnswered`', 'engine-deputy']) assert.ok(checkpoint.includes(w), w);
   assert.ok(text.includes('plugin/engine/deputy.md'));
+});
+
+test('#6956 AC18.1: the doc names deputy-drafts, the draft, day, draftUse, draftOutcome, the draft marker, the level line and the new checkpoint keys', () => {
+  const text = docText();
+  assert.ok(section(text, 'Event kinds').join('\n').includes('- `deputy-drafts`, added by'));
+  const deputy = section(text, 'Event kinds').join('\n').split(/\n\n/).find((x) => x.includes('A `decided` event by the deputy'));
+  for (const w of ['`drafted`', '`draft`', '`day`', '`draftUse`', '`draftOutcome`', 'engine-deputy-draft']) assert.ok(deputy.includes(w), w);
+  assert.ok(text.includes('| `/set deputy drafts rule {n}` | `deputy` |'));
+  const checkpoint = section(text, 'Required fields').join('\n').split(/\n\n/).find((x) => x.includes('`deputyCall` is'));
+  for (const w of ['`deputyDrafted`', '`draftSent`', '`drafted`']) assert.ok(checkpoint.includes(w), w);
+  // `day` is deputyCall's: its shape lists `day?`, and the sentence about it names `deputyCall.day`.
+  assert.ok(/`deputyCall` is `null` or[^]*?, day\?\}/.test(checkpoint), 'deputyCall shape lists day?');
+  assert.ok(checkpoint.includes('`deputyCall.day`, when present, is the `{date, used, limit}`'), 'deputyCall.day sentence');
+});
+
+test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six states', () => {
+  const doc = docText();
+  for (const name of ['branchState', 'conflictFiles', 'behindVisits']) assert.ok(doc.includes(name), name);
+  for (const state of S.BRANCH_STATES) assert.ok(doc.includes('`' + state + '`'), 'state ' + state);
+  const causes = new Set(Object.values(S.BRANCH_CAUSES).flat());
+  for (const cause of causes) assert.ok(doc.includes('`' + cause + '`'), 'cause ' + cause);
+  assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
+  assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });

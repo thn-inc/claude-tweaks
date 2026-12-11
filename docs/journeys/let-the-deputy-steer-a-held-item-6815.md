@@ -30,6 +30,7 @@ files:
 - **Should understand:**
   - The deputy starts off in every repository. Only an admin's newest, unedited line counts (the settings issue's own rules).
   - The limit is points a day for each engine machine (default 0.10), counted in UTC days. It gates the start of a call: a trip already started runs on, so one day can go a little over.
+  - `/set deputy drafts rule 1` is the level between off and on: the engine writes the deputy's answer into the question and he sends it, under the same rule and the same points limit (journey `preview-the-deputy-with-drafts-6956`).
   - Switching it on answers nothing that already waits: a question already asked stays the maintainer's.
 - **Red flags:**
   - A hold answered before any `on rule` line was taken.
@@ -47,6 +48,7 @@ files:
   - The deputy must quote, line for line, the cause from what the engine showed it, and at least one quote must come from the source its kind names (the worker's card for a change, the failing output or the found lines for a run again). The engine checks every quote in code.
   - The engine records its decision first, then the comment, then carries the answer out, then writes one `decided` event with `by: 'deputy'`, the hold, the rule, the note, the reason, the points and the comment's id. A crash at any point goes on from the step it reached and never answers twice.
   - It answers one hold per item. Every later hold of that item comes to the maintainer, and so does a "run again" the engine could not carry out.
+  - A draft at `drafts` uses that one call: an item the deputy drafted for is not answered after a switch to `on rule 1`.
 - **Red flags:**
   - A second deputy comment after a restart.
   - A question posted as well as the deputy's comment.
@@ -100,6 +102,7 @@ files:
   - `points today`: its own calls, the trips its answers started, and the total, then `limit in {repo}` for each repository (the default is named as such). Without a weights file the block reads `tokens today` and `tokens only: no weights file`.
   - Two warnings may follow. `! the same failing test in 3 or more items: likely a defect in the setup, not in the items` means look at the setup before more answers. `! the same kind of hold in 3 or more items: look for one cause before more are answered` counts answers only, not passes.
   - Each answer is also listed in the `answered for you` block, with its decision and the hold it answered.
+  - With a draft in the file, `drafts in {repo}` follows the limits with two lines that count every draft the file holds, not only the last 7 days (journey `preview-the-deputy-with-drafts-6956`, step 5).
 - **Red flags:**
   - A pass counted toward the same-kind warning.
   - Points of a deputy trip missing from today's total.
@@ -107,3 +110,4 @@ files:
 
 ## Origin
 - Created during the build of #6815 (run `2026-12-08T154436-spec-6815`).
+- Updated at wrap-up of #6956 (run `2026-12-11T081140-spec-6956`): step 1 names the `drafts` level, step 2 says a draft uses the item's one call, step 6 adds the `drafts in {repo}` lines (see `preview-the-deputy-with-drafts-6956`).

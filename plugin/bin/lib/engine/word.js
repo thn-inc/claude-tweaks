@@ -12,9 +12,10 @@ const events = require('./events');
 const files = require('./files');
 const { RULE } = require('./stand-in');
 const deputy = require('./deputy-rule');
+const branches = require('./branches-rule');
 
 // Entries are added by the part that adds the behavior, under the name docs/engine-files.md fixes for it; word.test.js pins the names.
-const KNOWS = Object.freeze([Object.freeze({ name: 'questions-carry-answers' }), Object.freeze({ name: 'answers-while-working' }), Object.freeze({ name: 'run-again' }), Object.freeze({ name: 'settings-issue' }), Object.freeze({ name: 'clean-accepts', rule: RULE.number }), Object.freeze({ name: 'deputy', rule: deputy.RULE }), Object.freeze({ name: 'set-aside' }), Object.freeze({ name: 'priority-first' }), Object.freeze({ name: 'questions-carry-card' })]);
+const KNOWS = Object.freeze([Object.freeze({ name: 'questions-carry-answers' }), Object.freeze({ name: 'answers-while-working' }), Object.freeze({ name: 'run-again' }), Object.freeze({ name: 'settings-issue' }), Object.freeze({ name: 'clean-accepts', rule: RULE.number }), Object.freeze({ name: 'deputy', rule: deputy.RULE }), Object.freeze({ name: 'set-aside' }), Object.freeze({ name: 'priority-first' }), Object.freeze({ name: 'questions-carry-card' }), Object.freeze({ name: 'deputy-drafts' }), Object.freeze({ name: 'count-mark' }), Object.freeze({ name: 'branches-up-to-date', rule: branches.RULE.number })]);
 const WORD_EVERY_MS = 60000;
 
 function sayWord({ dir, now, account, first = false, knows = KNOWS, version = files.engineVersion() }) {

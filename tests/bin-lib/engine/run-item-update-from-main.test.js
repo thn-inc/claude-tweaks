@@ -7,11 +7,15 @@ const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const settings = require(path.join(LIB, 'engine', 'settings'));
+const holds = require(path.join(LIB, 'engine', 'holds'));
 const events = require(path.join(LIB, 'engine', 'events'));
-const { world } = require('./engine-world');
+const { world, cardText, goodIssue } = require('./engine-world');
 const { go, edit, seq, kinds, secondEngine, SETUP_SCOPE, failedOut, waitingEvents, trunkCommit, goTest, redBaseWait } = require('./run-item-harness');
 
 const itemPushes = (w, branch) => w.pushes.filter((p) => p.args.some((a) => typeof a === 'string' && a.includes(`refs/heads/${branch}`)));
+// The passing Test run's finished event, the last one (#6957: it carries the run's branchState).
+const passedTest = (w) => w.events().filter((e) => e.kind === 'finished' && e.station === 'test' && e.outcome === 'passed').pop();
 
 test('AC6: after main moved, the branch is brought up to date and Test runs on the merge', async (t) => {
   const w = await redBaseWait(t);
@@ -36,6 +40,7 @@ test('AC6: after main moved, the branch is brought up to date and Test runs on t
   assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'HEAD'), cp.commit);
   assert.strictEqual(w.sh(w.workDir, 'diff', '--name-only', cp.base, cp.commit), 'src/a.js');
   assert.ok(w.lines.some((l) => l.includes('main moved') && l.includes(cp.commit.slice(0, 7)) && l.includes('no trip counted')), w.lines.join(' | '));
+  assert.strictEqual(passedTest(w).branchState, 'current', 'the update before the run leaves the branch holding main (#6957)');
 });
 
 test('the update clears baseRed and updating before the tested run starts: a kill during that run finds neither', async (t) => {
@@ -75,6 +80,21 @@ test('AC8: an update that conflicts takes the conflict trip', async (t) => {
   assert.strictEqual(cp.baseRed, null);
   assert.strictEqual(cp.roundTrips, 1);
   assert.deepStrictEqual([cp.last.station, cp.last.step], ['build', 'implement']);
+});
+
+test('the conflict trip to a fresh branch from main forgets the old branch\'s update and conflict, and keeps its behind visits', async (t) => {
+  const w = await redBaseWait(t);
+  const old = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(old, {
+    branchVisits: { behind: 2, updated: true, conflictFiles: 3 }, branchUpdate: { commit: old.commit }, branchVisit: { visit: old.visit || 1, fields: { branchState: 'behind' } },
+  }), w.ctx().now);
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('implement') } })).end, 'at-implement');
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:conflict'], seq(w).join('\n'));
+  const cp = w.cp();
+  assert.notStrictEqual(cp.branch, old.branch);
+  assert.deepStrictEqual([cp.branchVisits, cp.branchUpdate, cp.branchVisit], [{ behind: 2, updated: false, conflictFiles: null }, null, null]);
+  assert.deepStrictEqual(holds.branchLinesOf(cp), [], 'a question on the new branch says nothing of the old one');
 });
 
 test('a stop requested while the item waits on a red base starts no fetch, merge or push, and ends interrupted', async (t) => {
@@ -299,6 +319,7 @@ test('a Test pass while baseRed is set and main has not moved clears baseRed', a
   const cp = w.cp();
   assert.deepStrictEqual([cp.commit, cp.base, cp.baseRed], [before.commit, before.base, null]);
   assert.ok(seq(w).includes('finished:test.affected#1=passed'), seq(w).join('\n'));
+  assert.strictEqual(passedTest(w).branchState, 'current');
   assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE], undefined);
 });
 
@@ -358,6 +379,7 @@ test('AC5.1 AC5.2 AC5.3 AC5.4 AC5.5 AC5.6: run-again at Test runs the tests once
   assert.deepStrictEqual([d[0].decision, d[0].by, d[0].station, d[0].step], ['run-again', 'maintainer', 'test', 'affected']);
   assert.deepStrictEqual(replies(w), ['Carried out: /answer run-again.']);
   assert.strictEqual(w.testRuns.length, testRuns + 1);
+  assert.strictEqual(passedTest(w).branchState, 'current');
 });
 
 test('AC6.1 AC6.2: run-again after main moved pushes one merge, records it before Test runs, and a pass goes on to Review', async (t) => {
@@ -381,6 +403,7 @@ test('AC6.1 AC6.2: run-again after main moved pushes one merge, records it befor
   const after = seq(w).slice(seq(w).indexOf('decided:test.affected'));
   assert.ok(after.includes('finished:test.affected#1=passed') && !after.some((e) => e.startsWith('sent-back')), seq(w).join('\n'));
   assert.ok(w.lines.some((l) => l.includes('answer carried out: run-again; Test runs again on') && l.includes(cp.commit.slice(0, 7))), w.lines.join(' | '));
+  assert.strictEqual(passedTest(w).branchState, 'current', 'the answer\'s update is its own, not this path\'s: the run reads the branch current');
 });
 
 test('AC7.1 AC7.2: a run-again whose tests fail again holds the item again with a new question that offers run-again', async (t) => {
@@ -487,4 +510,360 @@ test('the pickup on a run-again at Test: answer and answeredAt from the comment,
   await goTest(behind, { deps: { behind: 'acme/widgets#8' } });
   const [b] = decided(behind);
   assert.deepStrictEqual([b.decision, b.answer, b.answeredAt, b.behind], ['run-again', behindId, WHEN, 'acme/widgets#8']);
+});
+
+// ---- #6957: the branch brought up to date before each Build visit and Test run ----
+
+const SETTINGS_ISSUE = 11;
+const CARD = '.claude-tweaks/project-card.yml';
+// The settings issue holding an admin's `/set branches-up-to-date {value}` line; a later call's line is the newer one.
+function setBranches(w, value) {
+  if (!w.issues.has(SETTINGS_ISSUE)) w.issues.set(SETTINGS_ISSUE, goodIssue({ number: SETTINGS_ISSUE, title: 'Engine settings', body: 'text', labels: ['engine-settings'] }));
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: SETTINGS_ISSUE, id: ++w.commentIds, login: 'boss', type: 'User', body: `/set branches-up-to-date ${value}` });
+}
+// A gate that ends the run before `phase` (of visit `visit`, any visit when absent).
+const atPhase = (phase, visit) => (s, cp) => (checkpoint.phaseOf(cp) === phase && (visit === undefined || (cp.visit || 1) === visit) ? { end: `at-${phase}`, reason: null } : null);
+const buildStarts = (w) => w.events().filter((e) => e.kind === 'started' && e.station === 'build' && e.step === 'implement');
+const testFinished = (w) => w.events().filter((e) => e.kind === 'finished' && e.station === 'test');
+const fieldsOf = (e) => Object.fromEntries(['branchState', 'conflictFiles', 'cause'].filter((k) => k in e).map((k) => [k, e[k]]));
+// A worker that notes the HEAD, the checkpoint and the events it starts with, then edits src/a.js.
+const seeing = (box, text = 'v2') => ({
+  act: ({ workDir, w }) => {
+    Object.assign(box, { head: w.sh(workDir, 'rev-parse', 'HEAD'), cp: w.cp(), events: w.events() });
+    fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`);
+  },
+  card: cardText('done'),
+});
+const merges = (w, branch) => w.sh(w.bare, 'rev-list', '--merges', '--count', w.remoteBranch(branch));
+// The item at the start of its second Build visit (visit 1's tests failed and its base passed: a trip back), main not moved.
+async function atSecondVisit(t, { on = false } = {}) {
+  const w = world(t);
+  if (on) setBranches(w, 'on rule 1');
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  const r = await go(w, { deps: { beforeStep: atPhase('implement', 2) } });
+  assert.deepStrictEqual([r.end, r.reason], ['at-implement', null], JSON.stringify(r));
+  return w;
+}
+// The item with its Build passed and pushed, before its first Test run.
+async function atFirstTest(t, { on = false } = {}) {
+  const w = world(t);
+  if (on) setBranches(w, 'on rule 1');
+  w.queue.push(edit('v1'));
+  const r = await go(w, { deps: { beforeStep: atPhase('test') } });
+  assert.deepStrictEqual([r.end, r.reason], ['at-test', null], JSON.stringify(r));
+  return w;
+}
+
+test('AC4.5: off, a second Build visit behind main carries branchState behind and the remote is unchanged', async (t) => {
+  const w = await atSecondVisit(t);
+  const { branch, commit } = w.cp();
+  const trunk = trunkCommit(w, 't.txt', 'from main\n');
+  const box = {};
+  w.queue.push(seeing(box));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
+  assert.deepStrictEqual(buildStarts(w).map(fieldsOf), [{}, { branchState: 'behind' }]);
+  assert.strictEqual(box.head, commit, 'the visit starts from the branch as it was');
+  assert.strictEqual(w.remoteBranch('trunk'), trunk);
+  assert.strictEqual(merges(w, branch), '0', 'nothing merged');
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${w.remoteBranch(branch)}^`), commit, 'only the visit\'s own commit was pushed on top');
+});
+
+test('AC4.6: off, a Test run behind main carries behind on its finished event', async (t) => {
+  const w = await atFirstTest(t);
+  const { branch, commit } = w.cp();
+  trunkCommit(w, 't.txt', 'from main\n');
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.deepStrictEqual(testFinished(w).map(fieldsOf), [{ branchState: 'behind' }]);
+  assert.deepStrictEqual([w.remoteBranch(branch), w.cp().commit], [commit, commit]);
+});
+
+test('AC5.1 AC5.3 AC5.4: on, behind, no conflict: the visit starts from the merged commit, no sent-back, no try, no trip, the same number of started events as off', async (t) => {
+  const runOf = async (on) => {
+    const w = await atSecondVisit(t, { on });
+    const trunk = trunkCommit(w, 't.txt', 'from main\n');
+    const before = w.cp();
+    const box = {};
+    w.queue.push(seeing(box));
+    const r = await go(w);
+    assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
+    return { w, trunk, before, box };
+  };
+  const off = await runOf(false);
+  const on = await runOf(true);
+  const startedCount = (w) => w.events().filter((e) => e.kind === 'started').length;
+  assert.strictEqual(startedCount(on.w), startedCount(off.w));
+  const { w, trunk, before, box } = on;
+  assert.deepStrictEqual(buildStarts(w).map((e) => [e.try, fieldsOf(e)]), [[1, {}], [1, { branchState: 'brought-up-to-date' }]], 'no try used');
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:tests-failed'], 'only visit 1\'s trip');
+  assert.strictEqual(w.cp().roundTrips, before.roundTrips);
+  // Proof(irreversible-side-effect): main on the origin is never pushed to
+  assert.strictEqual(w.remoteBranch('trunk'), trunk);
+  // the worker's launch saw HEAD at the merge of the branch and main, the merge the visit's commit is pushed on
+  assert.deepStrictEqual([w.sh(w.workDir, 'rev-parse', `${box.head}^1`), w.sh(w.workDir, 'rev-parse', `${box.head}^2`)], [before.commit, trunk]);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${w.remoteBranch(before.branch)}^`), box.head);
+  assert.strictEqual(merges(w, before.branch), '1');
+});
+
+test('AC6.3: on, a conflict: the visit goes on, its started event carries conflict and conflictFiles', async (t) => {
+  const w = await atSecondVisit(t, { on: true });
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  const before = w.cp();
+  const box = {};
+  w.queue.push(seeing(box));
+  const r = await go(w, { deps: { beforeStep: atPhase('checks') } });
+  assert.strictEqual(r.end, 'at-checks', JSON.stringify(r));
+  assert.deepStrictEqual(buildStarts(w).map(fieldsOf), [{}, { branchState: 'conflict', conflictFiles: 1 }]);
+  assert.strictEqual(w.launches.length, 2, 'the worker was launched');
+  assert.deepStrictEqual([box.head, w.remoteBranch(before.branch)], [before.commit, before.commit]);
+  assert.ok(!kinds(w).includes('waiting'), seq(w).join('\n'));
+});
+
+test('AC7.5: on, the branch moved by another hand: update-failed moved and the visit goes on', async (t) => {
+  const w = await atSecondVisit(t, { on: true });
+  const { branch } = w.cp();
+  trunkCommit(w, 't.txt', 'from main\n');
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'by hand');
+  const hand = w.sh(w.seed, 'rev-parse', 'HEAD');
+  w.sh(w.seed, 'push', 'origin', `+HEAD:refs/heads/${branch}`);
+  w.queue.push(edit('v2'));
+  const r = await go(w, { deps: { beforeStep: atPhase('checks') } });
+  assert.strictEqual(r.end, 'at-checks', JSON.stringify(r));
+  assert.deepStrictEqual(buildStarts(w).map(fieldsOf), [{}, { branchState: 'update-failed', cause: 'moved' }]);
+  assert.strictEqual(w.launches.length, 2);
+  assert.ok(!kinds(w).includes('waiting'), seq(w).join('\n'));
+  assert.strictEqual(w.remoteBranch(branch), hand);
+});
+
+test('AC9.1: an item\'s first Build visit carries no branchState', async (t) => {
+  for (const on of [false, true]) {
+    const w = world(t);
+    if (on) setBranches(w, 'on rule 1');
+    w.queue.push(edit());
+    assert.strictEqual((await go(w)).end, 'reviewed');
+    const starts = buildStarts(w);
+    assert.strictEqual(starts.length, 1);
+    assert.ok(!('branchState' in starts[0]), JSON.stringify(starts[0]));
+    assert.deepStrictEqual(testFinished(w).map(fieldsOf), [{ branchState: 'current' }]);
+  }
+});
+
+test('AC10.1: behind grows in the same move as the visit event', async (t) => {
+  const w = await atSecondVisit(t);
+  assert.deepStrictEqual(checkpoint.branchVisitsOf(w.cp()), checkpoint.BRANCH_VISITS_ZERO, 'a failed Test is no visit');
+  trunkCommit(w);
+  const box = {};
+  w.queue.push(seeing(box));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('checks') } })).end, 'at-checks');
+  // read by the worker the started move launched: its event and the count are on disk together
+  assert.strictEqual(buildStarts({ events: () => box.events }).pop().branchState, 'behind');
+  assert.deepStrictEqual(box.cp.branchVisits, { behind: 1, updated: false, conflictFiles: null });
+  assert.strictEqual(box.cp.branchUpdate, null);
+});
+
+test('AC15.1: the red-base Test, setting off, writes its events as before plus branchState on finished', async (t) => {
+  const w = await redBaseWait(t);
+  const before = w.events().length;
+  trunkCommit(w, 't.txt', 'from main\n');
+  assert.strictEqual((await goTest(w)).end, 'tested');
+  const added = w.events().slice(before);
+  assert.deepStrictEqual(added.filter((e) => 'branchState' in e).map((e) => [e.kind, fieldsOf(e)]), [['finished', { branchState: 'current' }]]);
+  assert.ok(w.events().slice(0, before).every((e) => !('branchState' in e)), 'the red base\'s own run writes none');
+});
+
+test('AC17.2: a kill between the update\'s push and the started event starts the visit once, carrying brought-up-to-date', async (t) => {
+  // the two crash points: after beforePush's `updating` put and before the push lands; after the merged put and before the started move.
+  // A kill is sticky: from it on every process start and every clock read (each write reads the clock) throws, so nothing more is done.
+  for (const point of ['before-push', 'after-merged-put']) {
+    const w = await atSecondVisit(t, { on: true });
+    const { branch, commit: old } = w.cp();
+    trunkCommit(w, 't.txt', 'from main\n');
+    let dead = false;
+    const die = () => { dead = true; throw new Error('killed here'); };
+    const exec = (file, args, o) => { if (dead || (point === 'before-push' && file === 'git' && args.includes('push'))) die(); return w.exec(file, args, o); };
+    const now = () => {
+      if (dead) die();
+      if (point === 'after-merged-put' && w.cp().branchUpdate) die();
+      return new Date(w.now);
+    };
+    w.queue.push(edit('v2'));
+    await go(w, { ctx: { now }, deps: { exec } }).catch(() => null);
+    assert.ok(dead, point);
+    assert.strictEqual(buildStarts(w).length, 1, `${point}: visit 2 has not started`);
+    if (point === 'before-push') assert.deepStrictEqual([typeof w.cp().updating, w.remoteBranch(branch)], ['string', old]);
+    else assert.deepStrictEqual(w.cp().branchUpdate, { commit: w.remoteBranch(branch) });
+    secondEngine(w);
+    const r = await go(w);
+    assert.strictEqual(r.end, 'reviewed', `${point}: ${JSON.stringify(r)}`);
+    assert.deepStrictEqual(buildStarts(w).map(fieldsOf), [{}, { branchState: 'brought-up-to-date' }], point);
+    assert.strictEqual(w.launches.length, 2, `${point}: one worker for visit 2`);
+    assert.strictEqual(merges(w, branch), '1', `${point}: one merge commit on the branch`);
+    const cp = w.cp();
+    assert.deepStrictEqual([cp.updating, cp.branchUpdate, cp.branchVisits.behind], [null, null, 1], point);
+  }
+});
+
+test('AC18.3 AC18.4: a Test run that ends in a setup fault or fails its tests writes no visit, and the next visit carries the pushed update', async (t) => {
+  for (const ending of ['setup', 'tests-failed']) {
+    const w = await atFirstTest(t, { on: true });
+    trunkCommit(w, 't.txt', 'from main\n');
+    if (ending === 'setup') w.testQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } });
+    else { w.testQueue.push(failedOut('not ok 1 - x\n')); w.baseQueue.push({}); }
+    const r = ending === 'setup' ? await goTest(w) : await go(w, { deps: { beforeStep: atPhase('implement', 2) } });
+    if (ending === 'setup') assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    else {
+      assert.strictEqual(r.end, 'at-implement', JSON.stringify(r));
+      const [sent] = w.events().filter((e) => e.kind === 'sent-back');
+      assert.strictEqual(sent.reason, 'tests-failed');
+      assert.ok(!('branchState' in sent), JSON.stringify(sent));
+    }
+    let cp = w.cp();
+    assert.deepStrictEqual(cp.branchUpdate, { commit: w.remoteBranch(cp.branch) }, `${ending}: the pushed update is remembered`);
+    assert.deepStrictEqual(checkpoint.branchVisitsOf(cp), checkpoint.BRANCH_VISITS_ZERO, `${ending}: no visit counted`);
+    assert.deepStrictEqual(w.events().filter((e) => 'branchState' in e), [], ending);
+    if (ending === 'setup') assert.deepStrictEqual([(await goTest(w)).end], ['tested']);
+    else { w.queue.push(edit('v2')); assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('checks') } })).end, 'at-checks'); }
+    assert.deepStrictEqual(w.events().filter((e) => 'branchState' in e).map((e) => [e.kind, fieldsOf(e)]), [[ending === 'setup' ? 'finished' : 'started', { branchState: 'brought-up-to-date' }]], ending);
+    cp = w.cp();
+    assert.deepStrictEqual([cp.branchVisits.behind, cp.branchVisits.updated, cp.branchUpdate], [1, true, null], ending);
+  }
+});
+
+test('AC18.1 AC18.2: a passing Test run\'s finished event carries its branchState, a failed run\'s sent-back carries none, and no Test run writes a started event', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'), edit('v2'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('branchState' in sent[0]), JSON.stringify(sent[0]));
+  assert.deepStrictEqual(testFinished(w).map((e) => [e.outcome, fieldsOf(e)]), [['passed', { branchState: 'current' }]]);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'started' && e.station === 'test').length, 0);
+  // a third-trip hold at Test carries none either
+  const h = await heldAtTest(t);
+  assert.ok(h.events().filter((e) => e.kind === 'held').every((e) => !('branchState' in e)));
+});
+
+test('a restarted launch and a second try in a Build visit repeat the remembered branchState and count behind once', async (t) => {
+  const w = await atSecondVisit(t);
+  trunkCommit(w);
+  // try 1 of visit 2 is killed in its worker; a second engine repeats it, and it ends at a ceiling, so try 2 follows
+  await new Promise((resolve) => { w.queue.push({ ...edit('lost'), hang: true, onHang: resolve }); go(w); });
+  secondEngine(w);
+  const box = {};
+  w.queue.push({ outcome: 'ceiling', reason: 'turns', card: null }, seeing(box));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('checks') } })).end, 'at-checks');
+  assert.deepStrictEqual(buildStarts(w).slice(1).map((e) => [e.try, fieldsOf(e)]), [[1, { branchState: 'behind' }], [1, { branchState: 'behind' }], [2, { branchState: 'behind' }]]);
+  assert.ok(kinds(w).includes('interrupted'), 'the launch was repeated after a restart');
+  assert.deepStrictEqual(box.cp.branchVisits, { behind: 1, updated: false, conflictFiles: null });
+  assert.deepStrictEqual(box.cp.branchVisit, { visit: 2, fields: { branchState: 'behind' } });
+});
+
+test('a remembered update then a later visit behind again keeps the question\'s brought-up-to-date line', async (t) => {
+  // the update a failed Test pushed is remembered; the next visit finds a conflict with main: its own state, and the count
+  // still says the branch was brought up to date (branchVisits.updated, the source of the question's line)
+  const w = await atFirstTest(t, { on: true });
+  trunkCommit(w, 't.txt', 'from main\n');
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('implement', 2) } })).end, 'at-implement');
+  assert.ok(w.cp().branchUpdate, 'the update is remembered');
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  w.queue.push(edit('v2'));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('checks') } })).end, 'at-checks');
+  assert.deepStrictEqual(fieldsOf(buildStarts(w).pop()), { branchState: 'conflict', conflictFiles: 1 });
+  assert.deepStrictEqual(w.cp().branchVisits, { behind: 1, updated: true, conflictFiles: 1 });
+  assert.strictEqual(w.cp().branchUpdate, null);
+});
+
+test('after an update, a guarded file changed only on main does not hold the item', async (t) => {
+  // the file is under the engine's own guarded globs and, on the card, a screen path: the check after Build judges the change
+  // against the item's base, which the update moved to main's tip
+  const w = await atSecondVisit(t, { on: true });
+  const card = w.files.get(CARD);
+  w.files.set(CARD, { ...card, text: card.text.replace('screens: []', 'screens:\n  - plugin/engine/**') });
+  const trunk = trunkCommit(w, 'plugin/engine/notes.md', 'from main\n');
+  w.queue.push(edit('v2'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
+  assert.ok(!kinds(w).includes('held'), seq(w).join('\n'));
+  assert.strictEqual(fieldsOf(buildStarts(w).pop()).branchState, 'brought-up-to-date');
+  assert.deepStrictEqual([w.cp().base, w.sh(w.workDir, 'rev-parse', 'refs/engine/base')], [trunk, trunk]);
+});
+
+test('a third-trip hold after a failed Test that pushed an update says the branch was brought up to date', async (t) => {
+  // a failed Test run is no visit, so its pushed update lives only in cp.branchUpdate when the question is asked
+  const w = await atFirstTest(t, { on: true });
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { roundTrips: 2 }), w.ctx().now);
+  trunkCommit(w, 't.txt', 'from main\n');
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({});
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  const asked = questions(w).pop();
+  assert.ok(asked.body.includes('its branch was brought up to date with main before this visit'), asked.body);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.branchUpdate, { commit: w.remoteBranch(cp.branch) }, 'the update still reaches the next visit event');
+});
+
+async function stopBeforeRead(t, phase, visit) {
+  const w = phase === 'implement' ? await atSecondVisit(t, { on: true }) : await atFirstTest(t, { on: true });
+  const { branch, commit } = w.cp();
+  trunkCommit(w, 't.txt', 'from main\n');
+  const started = buildStarts(w).length;
+  const pushes = w.pushes.length;
+  const gitCalls = [];
+  const exec = (file, args, o) => { if (file === 'git') gitCalls.push(args); return w.exec(file, args, o); };
+  const ctl = new AbortController();
+  const r = await go(w, { signal: ctl.signal, deps: { exec, beforeStep: (s, cp) => { if (checkpoint.phaseOf(cp) === phase && (cp.visit || 1) === visit) ctl.abort('pause'); return null; } } });
+  assert.deepStrictEqual([r.end, r.reason], ['interrupted', 'pause'], JSON.stringify(r));
+  assert.ok(!gitCalls.some((a) => a.includes('fetch') || a.includes('merge') || a.includes('push')), JSON.stringify(gitCalls));
+  assert.strictEqual(w.pushes.length, pushes);
+  assert.deepStrictEqual([w.remoteBranch(branch), w.cp().commit, w.cp().branchUpdate ?? null], [commit, commit, null]);
+  assert.strictEqual(buildStarts(w).length, started, 'no started event');
+  assert.strictEqual(testFinished(w).length, 0);
+}
+
+test('a stop signalled before a Build visit, setting on and the branch behind, fetches, merges and pushes nothing', (t) => stopBeforeRead(t, 'implement', 2));
+
+test('a stop signalled before a Test run, setting on and the branch behind, fetches, merges and pushes nothing', (t) => stopBeforeRead(t, 'test', 1));
+
+// #6957: the setting is read only when the branch is behind, and a red base's update shares its fetch with the read.
+async function countingSettings(fn) {
+  const real = settings.branchesSetting;
+  let reads = 0;
+  settings.branchesSetting = (s) => { reads++; return real(s); };
+  try { await fn(); } finally { settings.branchesSetting = real; }
+  return reads;
+}
+
+test('a Test run on a branch that holds main reads no setting; one behind main reads it once', async (t) => {
+  const w = await atFirstTest(t, { on: true });
+  const current = await countingSettings(async () => {
+    const r = await goTest(w);
+    assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  });
+  assert.deepStrictEqual(testFinished(w).map(fieldsOf), [{ branchState: 'current' }]);
+  assert.strictEqual(current, 0, 'a current branch makes no settings read');
+  const behind = await atFirstTest(t, { on: true });
+  trunkCommit(behind, 't.txt', 'from main\n');
+  const reads = await countingSettings(async () => { await goTest(behind); });
+  assert.deepStrictEqual(testFinished(behind).map(fieldsOf), [{ branchState: 'brought-up-to-date' }]);
+  assert.strictEqual(reads, 1);
+});
+
+test('a red base\'s update and the run\'s branch read share one fetch of main', async (t) => {
+  const w = await redBaseWait(t);
+  trunkCommit(w, 't.txt', 'from main\n');
+  let fetches = 0;
+  const exec = (file, args, o) => { if (file === 'git' && args.includes('fetch')) fetches++; return w.exec(file, args, o); };
+  const r = await goTest(w, { deps: { exec } });
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
+  assert.strictEqual(passedTest(w).branchState, 'current');
+  assert.strictEqual(fetches, 1, 'one fetch of main on the pass');
 });

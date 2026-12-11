@@ -120,3 +120,57 @@ test('a deputy decided event with no hold prints without the text undefined', ()
   const lines = block([planned(1), land(1), noHold]);
   assert.strictEqual(lines[2], '    2026-12-08 10:10  claude-tweaks #1  change at a hold');
 });
+
+const DRAFT_OBJ = { rule: 1, outcome: 'drafted', cause: 'drafted', reading: null, points: 0.01, failing: [], draft: { answer: 'change', note: 'n', quotes: ['q'] } };
+const draftedHold = (item, minutes, repo) => ev('held', { item, station: 'build', step: 'implement', reason: 'ceiling', text: 't', deputy: DRAFT_OBJ, at: at(minutes), ...(repo ? { repo } : {}) });
+const used = (item, minutes, draftUse, decision = 'change') => ev('decided', { item, station: 'build', step: 'implement', decision, by: 'maintainer', draftUse, at: at(minutes) });
+const outcome = (e, draftOutcome) => ({ ...e, draftOutcome });
+const deputySection = (list) => {
+  const { read, fig } = figures(list);
+  const lines = report.render({ figures: fig, readResult: read, lanes: { v6: 0 } }).split('\n');
+  const i = lines.indexOf('deputy · last 7 days');
+  return lines.slice(i, lines.indexOf('', i)).map((l) => l.trim());
+};
+
+test('#6956 AC20.1 AC20.3 AC20.4: the drafts tally covers every event of the repository, landed on main counting as merged', () => {
+  const old = (e) => ({ ...e, at: iso(T0 - 30 * DAY) });
+  const lines = deputySection([
+    old(draftedHold(1, 0)), old(used(1, 1, 'as-written')), old(outcome(land(1), 'merged')),
+    draftedHold(2, 0), used(2, 1, 'edited'), outcome(ev('held', { item: 2, station: 'build', step: 'implement', reason: 'ceiling', text: 't', at: at(5) }), 'held-again'),
+    draftedHold(3, 0), used(3, 1, 'as-written'), outcome(ev('stopped', { item: 3, reason: 'grant-removed', at: at(6) }), 'stopped'),
+    draftedHold(4, 0), used(4, 1, 'as-written'),
+    draftedHold(5, 0), used(5, 1, 'not-used', 'stop'),
+    draftedHold(6, 0),
+  ]);
+  assert.ok(lines.includes('drafts in claude-tweaks'), lines.join('\n'));
+  assert.ok(lines.includes('drafts: 6 · sent as written 3 · edited 1 · not used 1 · waiting 1'), lines.join('\n'));
+  assert.ok(lines.includes('of the 4 sent: 1 merged · 1 held again · 1 stopped · 1 open'), lines.join('\n'));
+});
+
+test('#6956 AC20.1 AC20.3: two repositories print in repository order, each its own tally, the full name only where a short name is shared', () => {
+  const inRepo = (repo, e) => ({ ...e, repo });
+  const list = [
+    draftedHold(1, 0, 'p/claude-tweaks'), inRepo('p/claude-tweaks', used(1, 1, 'as-written')),
+    draftedHold(2, 0, 'o/claude-tweaks'), inRepo('o/claude-tweaks', used(2, 1, 'not-used', 'stop')),
+    draftedHold(3, 0, 'a/alpha'), inRepo('a/alpha', used(3, 1, 'edited')), draftedHold(4, 0, 'a/alpha'),
+  ];
+  const lines = deputySection(list);
+  const headings = lines.filter((l) => l.startsWith('drafts in '));
+  assert.deepStrictEqual(headings, ['drafts in alpha', 'drafts in o/claude-tweaks', 'drafts in p/claude-tweaks'], lines.join('\n'));
+  const tallies = lines.filter((l) => l.startsWith('drafts: '));
+  assert.deepStrictEqual(tallies, [
+    'drafts: 2 · sent as written 0 · edited 1 · not used 0 · waiting 1',
+    'drafts: 1 · sent as written 0 · edited 0 · not used 1 · waiting 0',
+    'drafts: 1 · sent as written 1 · edited 0 · not used 0 · waiting 0',
+  ]);
+  assert.deepStrictEqual(lines.filter((l) => l.startsWith('of the ')), [
+    'of the 1 sent: 0 merged · 0 held again · 0 stopped · 1 open',
+    'of the 0 sent: 0 merged · 0 held again · 0 stopped · 0 open',
+    'of the 1 sent: 0 merged · 0 held again · 0 stopped · 1 open',
+  ], lines.join('\n'));
+});
+
+test('#6956 AC20.2: a repository with no draft prints neither line', () => {
+  const lines = deputySection([planned(1), land(1), byMaintainer(1, 4)]);
+  assert.ok(!lines.some((l) => l.startsWith('drafts') || l.startsWith('of the ')), lines.join('\n'));
+});

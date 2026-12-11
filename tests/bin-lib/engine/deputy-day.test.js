@@ -212,3 +212,14 @@ test('report and deputy-day load in either order', () => {
     near(fresh.blockPoints(worker(1), WEIGHTS), 1);
   } finally { clear(); }
 });
+
+const draftedHeld = (item, at, w) => held(item, at, { outcome: 'drafted', cause: 'drafted', reading: null, draft: { answer: 'change', note: 'n', quotes: ['q'] } }, w);
+const sent = (item, at) => check({ ...base(item, at), kind: 'decided', station: 'build', decision: 'change', by: 'maintainer', draftUse: 'as-written' });
+
+test('#6956 AC11.1 AC11.2 AC23.2: a draft call counts in the own calls; the trip a sent draft starts is not the deputy one', () => {
+  const out = pts([draftedHeld(1, D('08', '10'), worker(0.5)), sent(1, D('08', '11')), finished(1, D('08', '12'), 2)]);
+  near(out.own, 0.5);
+  near(out.trips, 0);
+  assert.strictEqual(day.isCall(sent(2, D('08', '11'))), false);
+  assert.strictEqual(day.isCall(draftedHeld(3, D('08', '10'), worker(0.1))), true);
+});

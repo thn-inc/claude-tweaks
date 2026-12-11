@@ -1108,6 +1108,67 @@ test('updateFromBase refuses a working copy that is not on the branch, before an
   assert.deepStrictEqual(w.calls.slice(before).filter((c) => ['fetch', 'merge'].includes(sub(c))), []);
 });
 
+test('AC4.1: holdsBase is false for a branch lacking main\'s commits and changes nothing', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const state = () => [ws.headAt(w.ctx(r.workDir)), w.sh(r.workDir, 'status', '--porcelain'), w.remoteBranch(r.branch)];
+  const before = state();
+  const tracking = ws.fetchBase({ ...w.ctx(r.workDir), baseRef: 'trunk' });
+  assert.strictEqual(tracking, 'refs/remotes/origin/trunk');
+  assert.strictEqual(ws.holdsBase({ ...w.ctx(r.workDir), baseRef: 'trunk', commit: before[0] }), false);
+  assert.deepStrictEqual(state(), before);
+});
+
+test('AC4.3: holdsBase is true when the branch holds all of main', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  ws.fetchBase({ ...w.ctx(r.workDir), baseRef: 'trunk' });
+  assert.strictEqual(ws.holdsBase({ ...w.ctx(r.workDir), baseRef: 'trunk', commit: ws.headAt(w.ctx(r.workDir)) }), true);
+});
+
+test('holdsBase makes no fetch; a commit git cannot resolve is git-failed, not false', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  ws.fetchBase({ ...w.ctx(r.workDir), baseRef: 'trunk' });
+  const before = w.calls.filter((c) => sub(c) === 'fetch').length;
+  ws.holdsBase({ ...w.ctx(r.workDir), baseRef: 'trunk', commit: ws.headAt(w.ctx(r.workDir)) });
+  assert.strictEqual(w.calls.filter((c) => sub(c) === 'fetch').length, before);
+  assert.throws(() => ws.holdsBase({ ...w.ctx(r.workDir), baseRef: 'trunk', commit: 'f'.repeat(40) }), { name: 'WorkspaceError', code: 'git-failed' });
+});
+
+test('AC8.1: a fetch that fails throws fetch-failed', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  w.sh(r.workDir, 'remote', 'set-url', 'origin', `https://${HOST}/acme/missing.git`);
+  assert.throws(() => ws.fetchBase({ ...w.ctx(r.workDir), baseRef: 'trunk' }), (e) => e.name === 'WorkspaceError' && e.code === 'fetch-failed' && /^fetch of trunk failed: /.test(e.message));
+});
+
+test('AC8.4: updateFromBase with fetched: true makes no second fetch, and the merge still lands', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const before = w.calls.filter((c) => sub(c) === 'fetch').length;
+  ws.fetchBase({ ...w.ctx(r.workDir), baseRef: 'trunk' });
+  const res = ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk', fetched: true });
+  assert.deepStrictEqual([res.state, res.pushed], ['merged', true]);
+  assert.strictEqual(w.calls.filter((c) => sub(c) === 'fetch').length - before, 1);
+  assert.strictEqual(w.remoteBranch(r.branch), res.commit);
+});
+
+test('AC6.2: a conflicting update leaves HEAD and the working tree as they were', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'a.txt', 'base\n');
+  const head = ws.headAt(w.ctx(r.workDir));
+  const pushed = w.remoteBranch(r.branch);
+  ws.fetchBase({ ...w.ctx(r.workDir), baseRef: 'trunk' });
+  assert.deepStrictEqual(ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk', fetched: true }), { state: 'conflict', files: ['a.txt'] });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), head);
+  assert.strictEqual(w.sh(r.workDir, 'status', '--porcelain'), '');
+  assert.strictEqual(w.remoteBranch(r.branch), pushed);
+});
+
 // GitHub's 401 on a git call (#6457): git's authentication failure on the hub path is the credential fault.
 const enginePaths = require(path.join(LIB, 'engine', 'paths'));
 const { readText } = require('../../helpers/read-skill');

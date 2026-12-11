@@ -522,6 +522,184 @@ test('deputyAnswered reads the newest engine-deputy marker of the engine own com
   assert.strictEqual(deputyAnswered([cmt(`see ${deputyMod.markerLine('widgets', 7, 1, 'ceiling')} above`)], mineLogin, 'widgets', 7), null);
 });
 
+// #6956 Task 3: the deputy's draft in the question.
+const deputyRule = require(path.join(LIB, 'engine', 'deputy-rule'));
+const DRAFT = { answer: 'change', note: 'read only the top part of src/a.js', quotes: ['STATUS: partial', 'Changed: src/a.js (1 line)'] };
+const drafted = (reason, ask, draft = DRAFT) => questionText({ ...input(reason), ask, draft });
+
+// The question with no draft, derived from the code at the task's base (0bcfc32) and written out, so a change to it goes red here.
+const NO_DRAFT_CEILING_Q2 = 'Held at Build · widgets #7 · two tries ended at a ceiling or with a partial card\n'
+  + '  one thing found\n'
+  + 'Checked by code: a check\n'
+  + 'The rule for this kind of hold: stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.\n'
+  + 'Needs reading: yes (not the acceptance question)\n'
+  + 'A note is at most 2,000 characters; a longer one is not carried out and the question stays open.\n'
+  + '\n'
+  + 'Answer as the first line of a comment on this issue:\n'
+  + '  /answer change <note>    back to Build with your note, then Test, Review and Merge again\n'
+  + '  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.\n'
+  + 'Your answer is carried out when the engine next runs on the machine. It replies here when it has.\n'
+  + '<!-- engine-question widgets#7 q2 ceiling -->';
+
+test('#6956 AC6.1: the draft lines sit after the found, checked and reading lines and before the rule line', () => {
+  const lines = drafted('ceiling', 2).split('\n');
+  const at = lines.indexOf('The deputy (a model) suggests: change');
+  assert.ok(at > 0, lines.join('\n'));
+  assert.deepStrictEqual(lines.slice(at, at + 5), [
+    'The deputy (a model) suggests: change', '  Its note: "read only the top part of src/a.js"',
+    '  It quotes: "STATUS: partial"', '  It quotes: "Changed: src/a.js (1 line)"', `The rule for this kind of hold: ${RULES.ceiling}`,
+  ]);
+  assert.ok(lines.indexOf('Checked by code: a check') < at);
+  const again = drafted('no-ci-run', 2, { answer: 'run-again', quotes: ['no run started for the head commit'] }).split('\n');
+  assert.ok(again.includes('The deputy (a model) suggests: run-again') && !again.some((l) => l.startsWith('  Its note:')));
+  assert.ok(again.includes('  It quotes: "no run started for the head commit"'));
+});
+
+test('#6956 AC6.1: with no draft the question is the one written out above, and draft null is the same', () => {
+  assert.strictEqual(questionText({ ...input('ceiling'), ask: 2 }), NO_DRAFT_CEILING_Q2);
+  assert.strictEqual(questionText({ ...input('ceiling'), ask: 2, draft: null }), NO_DRAFT_CEILING_Q2);
+});
+
+test('#6956 AC6.1: a quote goes through modelText: a reference and a markdown link are made inert', () => {
+  const text = drafted('ceiling', 2, { answer: 'change', note: 'n', quotes: ['see #123 and [x](http://e.example)'] });
+  const line = text.split('\n').find((l) => l.startsWith('  It quotes:'));
+  assert.ok(!line.includes('#123') && line.includes('] ('), line);
+});
+
+test('#6956 AC21.1 AC21.2 AC21.3: the draft marker sits directly before the question marker; only its own reader reads it', () => {
+  const lines = drafted('ceiling', 3).split('\n');
+  assert.strictEqual(lines[lines.length - 1], '<!-- engine-question widgets#7 q3 ceiling -->');
+  assert.strictEqual(lines[lines.length - 2], '<!-- engine-deputy-draft widgets#7 q3 ceiling -->');
+  assert.strictEqual(lines[lines.length - 2], deputyRule.draftMarkerLine('widgets', 7, 3, 'ceiling'));
+  assert.deepStrictEqual(deputyRule.draftMarkerPattern('widgets', 7).exec(lines[lines.length - 2]).slice(1), ['3', 'ceiling']);
+  assert.strictEqual(deputyRule.markerPattern('widgets', 7).exec(lines[lines.length - 2]), null);
+  assert.strictEqual(deputyRule.draftMarkerPattern('widgets', 7).exec(deputyRule.markerLine('widgets', 7, 3, 'ceiling')), null);
+  assert.strictEqual(deputyRule.draftMarkerPattern('my.repo', 7).exec('<!-- engine-deputy-draft myXrepo#7 q3 ceiling -->'), null);
+  assert.ok(!questionText({ ...input('ceiling'), ask: 3 }).includes('engine-deputy-draft'), 'no draft: no draft marker');
+});
+
+test('#6956 AC22.2: highestAsk reads the same number with and without the draft marker', () => {
+  const { highestAsk } = require(path.join(LIB, 'engine', 'holds'));
+  const withDraft = [cmt(qn('gap', 1)), cmt(drafted('ceiling', 2))];
+  const without = [cmt(qn('gap', 1)), cmt(qn('ceiling', 2))];
+  assert.strictEqual(highestAsk(withDraft, mineLogin, 'widgets', 7), highestAsk(without, mineLogin, 'widgets', 7));
+  assert.strictEqual(highestAsk([cmt(deputyRule.draftMarkerLine('widgets', 7, 9, 'ceiling'))], mineLogin, 'widgets', 7), 0);
+});
+
+test('#6956 AC21.4: deputyDrafted reads the newest draft marker of the engine own comments only', () => {
+  const { deputyDrafted } = require(path.join(LIB, 'engine', 'holds'));
+  assert.strictEqual(deputyDrafted([cmt(qn('ceiling', 1))], mineLogin, 'widgets', 7), null);
+  assert.deepStrictEqual(deputyDrafted([cmt(drafted('ceiling', 2))], mineLogin, 'widgets', 7), { ask: 2, hold: 'ceiling', answer: 'change' });
+  assert.strictEqual(deputyDrafted([cmt(drafted('ceiling', 2), 'someone')], mineLogin, 'widgets', 7), null);
+  assert.strictEqual(deputyDrafted([cmt('<!-- engine-deputy-draft widgets#7 q2 gap -->')], mineLogin, 'widgets', 7), null, 'a hold rule 1 does not take');
+  const two = [cmt(drafted('ceiling', 2)), cmt(drafted('no-ci-run', 4, { answer: 'run-again', quotes: ['q'] }))];
+  assert.deepStrictEqual(deputyDrafted(two, mineLogin, 'widgets', 7), { ask: 4, hold: 'no-ci-run', answer: 'run-again' });
+});
+
+test('#6956 AC15.1 AC15.3 AC15.4 AC15.5: the next hold after a sent draft is held-again, once; a wait before it keeps the owed outcome', async (t) => {
+  const { w, s } = seeded(t, { draftSent: true, held: null, question: null, last: { station: 'build', step: 'implement', try: 1 } });
+  const state = require(path.join(LIB, 'engine', 'item-state'));
+  state.waitFor(s, 'tokens', 'no room', { scope: 'item', where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(w.cp().draftSent, true, 'a wait keeps it');
+  await hold(s, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  const helds = w.events().filter((e) => e.kind === 'held');
+  assert.deepStrictEqual(helds.map((e) => e.draftOutcome), ['held-again']);
+  assert.strictEqual(w.cp().draftSent, null);
+  // a second, later hold: the outcome was written once and is not owed again
+  const writeCp = require(path.join(LIB, 'engine', 'checkpoint'));
+  writeCp.writeCheckpoint(w.itemDir, writeCp.bump(w.cp(), { held: null, question: null }), w.ctx().now);
+  await hold(s, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  const both = w.events().filter((e) => e.kind === 'held');
+  assert.strictEqual(both.length, 2, 'the second hold wrote its own held event');
+  assert.deepStrictEqual(both.map((e) => e.draftOutcome), ['held-again', undefined]);
+});
+
+// ---- the count of visits that started behind main, and the lines a question carries (#6957) ----
+const BV = (patch) => ({ branchVisits: { behind: 0, updated: false, conflictFiles: null, ...patch } });
+const CONFLICT_PREFIX = 'its branch conflicts with main in ';
+const UPDATED = 'its branch was brought up to date with main before this visit';
+
+test('AC10.2: every held event carries behindVisits, 0 when none', async (t) => {
+  const { w, s } = seeded(t, BV({}));
+  await hold(s, desc());
+  assert.strictEqual(heldOf(w).behindVisits, 0);
+  assert.strictEqual(shapes.validateEvent(heldOf(w)).ok, true);
+});
+
+test('AC10.3: behindVisits counts the visits since the previous held event and the move resets the count', async (t) => {
+  const { w, s } = seeded(t, { ...BV({ behind: 2 }), branchVisit: { visit: 2, fields: { branchState: 'behind' } } });
+  await hold(s, desc());
+  assert.strictEqual(heldOf(w).behindVisits, 2);
+  const after = checkpoint.readCheckpoint(w.itemDir);
+  assert.deepStrictEqual(after.branchVisits, { behind: 0, updated: false, conflictFiles: null });
+  // a hold inside a visit keeps cp.visit: the remembered fields must not repeat on its next started event
+  assert.strictEqual(after.branchVisit, null);
+});
+
+test('AC10.3: a hold leaves a remembered update alone: a hold is no visit', async (t) => {
+  const { w, s } = seeded(t, { ...BV({ behind: 1 }), branchUpdate: { commit: 'a'.repeat(40) } });
+  const before = checkpoint.readCheckpoint(w.itemDir).branchUpdate;
+  await hold(s, desc());
+  assert.deepStrictEqual(checkpoint.readCheckpoint(w.itemDir).branchUpdate, before);
+});
+
+test('AC10.4: a checkpoint without branchVisits gives behindVisits 0', async (t) => {
+  const { w, s } = seeded(t);
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  assert.strictEqual(cp.branchVisits, undefined);
+  await hold(s, desc());
+  assert.strictEqual(heldOf(w).behindVisits, 0);
+});
+
+test('AC11.1: a question after an update holds the brought-up-to-date line, whatever later visits found', async (t) => {
+  const { w, s } = seeded(t, BV({ behind: 3, updated: true }));
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes(`  ${UPDATED}`), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.includes('conflicts with main')));
+});
+
+test('AC11.2: a question after a conflict holds the conflict line', async (t) => {
+  for (const [n, text] of [[3, '3 files'], [1, '1 file']]) {
+    const { w, s } = seeded(t, BV({ conflictFiles: n }));
+    await hold(s, desc());
+    const lines = questions(w)[0].body.split('\n');
+    assert.ok(lines.includes(`  ${CONFLICT_PREFIX}${text}`), lines.join('\n'));
+    assert.ok(!lines.some((l) => l.includes('brought up to date')));
+  }
+});
+
+test('AC11.2: the conflict line comes before the brought-up-to-date line, after the hold\'s own found lines', async (t) => {
+  const { w, s } = seeded(t, BV({ conflictFiles: 2, updated: true }));
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  const at = (x) => lines.indexOf(`  ${x}`);
+  assert.ok(at(desc().found[0]) >= 0 && at(desc().found[0]) < at('its branch conflicts with main in 2 files'));
+  assert.strictEqual(at(UPDATED), at('its branch conflicts with main in 2 files') + 1);
+});
+
+test('AC11.3: a question with neither has neither line', async (t) => {
+  const { w, s } = seeded(t, BV({ behind: 2 }));
+  await hold(s, desc());
+  const body = questions(w)[0].body;
+  assert.ok(!body.includes('conflicts with main') && !body.includes('brought up to date'), body);
+});
+
+test('a third-trip hold from Review after a Test conflict keeps the conflict line', async (t) => {
+  const { w, s } = seeded(t, BV({ behind: 1, conflictFiles: 2 }));
+  await hold(s, desc({ reason: 'third-trip-back', where: { station: 'review', step: 'review' } }));
+  const lines = questions(w)[0].body.split('\n');
+  assert.ok(lines.includes('  its branch conflicts with main in 2 files'), lines.join('\n'));
+  assert.strictEqual(heldOf(w).behindVisits, 1);
+  assert.deepStrictEqual(checkpoint.readCheckpoint(w.itemDir).branchVisits, { behind: 0, updated: false, conflictFiles: null });
+});
+
+test('branchLines: conflict first, then updated; none when neither', () => {
+  const { branchLines } = require(path.join(LIB, 'engine', 'holds'));
+  assert.deepStrictEqual(branchLines({ updated: true, conflictFiles: 1 }), ['its branch conflicts with main in 1 file', UPDATED]);
+  assert.deepStrictEqual(branchLines({ updated: false, conflictFiles: null }), []);
+});
+
 // ---- #6954: the worker's passage ----
 
 const PASSAGE_HEAD = 'What the worker left (its own words, not checked):';
@@ -621,4 +799,25 @@ test('a hold whose card cannot be read posts The worker\'s card could not be rea
   assert.ok(!lines.includes(PASSAGE_HEAD));
   assert.ok(!('about' in heldOf(w)));
   assert.strictEqual(shapes.validateEvent(heldOf(w)).ok, true);
+});
+
+test('#6956 AC6.1: the draft lines follow the worker\'s account and precede the rule line', async (t) => {
+  const { w, s } = seeded(t);
+  withCard(w, { reading: 'the first one' });
+  t.mock.method(deputyMod, 'run', async () => ({ answered: false, ended: false, outcome: 'drafted', cause: 'drafted', reading: null, points: 0, failing: [], draft: DRAFT, standIn: 'drafted', standInText: 'the deputy drafted an answer; sending it is yours', block: null, notice: null }));
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  const at = (p) => lines.findIndex((l) => l.startsWith(p));
+  const order = [at(PASSAGE_HEAD), at("  The worker's reading: "), at('The deputy (a model) suggests: '), at('  Its note: '), at('  It quotes: '), at(RULE_PREFIX)];
+  assert.ok(order.every((i) => i >= 0), lines.join('\n'));
+  assert.deepStrictEqual([...order].sort((a, b) => a - b), order, lines.join('\n'));
+  assert.deepStrictEqual(lines.slice(order[1], order[5] + 1), [
+    "  The worker's reading: the first one",
+    'The deputy (a model) suggests: change',
+    '  Its note: "' + DRAFT.note + '"',
+    ...DRAFT.quotes.map((q) => '  It quotes: "' + q + '"'),
+    RULE_PREFIX + ruleFor('gap'),
+  ]);
+  assert.strictEqual(lines[lines.length - 2], deputyRule.draftMarkerLine('widgets', 7, 1, 'gap'));
+  assert.strictEqual(lines[lines.length - 1], '<!-- engine-question widgets#7 q1 gap -->');
 });

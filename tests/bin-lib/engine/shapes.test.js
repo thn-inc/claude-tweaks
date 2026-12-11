@@ -13,7 +13,7 @@ const {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
-  validateGithubTokenReport, SETTING_NAMES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
+  validateGithubTokenReport, SETTING_NAMES, BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 26);
+  assert.strictEqual(parsed.length, 33);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -136,15 +136,21 @@ const setLine = () => ({
 });
 
 test('AC15.1: validateEvent accepts the set decided event', () => {
-  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first']);
-  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on']]) {
+  assert.deepStrictEqual(SETTING_NAMES, ['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
+  for (const [setting, value] of [['clean-accepts', 'on rule 1'], ['deputy', 'off'], ['clean-accepts-limit', '20'], ['priority-first', 'on'], ['count-mark', 'here']]) {
     assert.deepStrictEqual(validateEvent({ ...setLine(), setting, value }), { ok: true, errors: [] }, setting);
   }
   assert.strictEqual(validateEvent(setLine()).ok, true);
   assert.strictEqual(validateEvent(EVENTS.find((e) => e.decision === 'set')).ok, true, 'the example set event');
 });
 
-test('AC15.2: refuses a setting outside the five names', () => {
+test('AC7.3: a count-mark set event validates with markedAt and without it', () => {
+  const mark = { ...setLine(), setting: 'count-mark', value: 'here' };
+  assert.deepStrictEqual(validateEvent({ ...mark, markedAt: '2026-12-10T09:00:00Z' }), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent(mark), { ok: true, errors: [] });
+});
+
+test('AC15.2: refuses a setting outside SETTING_NAMES', () => {
   assert.deepStrictEqual(validateEvent({ ...setLine(), setting: 'sleep' }).errors, [notOneOf('setting', 'sleep', SETTING_NAMES)]);
 });
 
@@ -158,7 +164,35 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 15);
+  assert.strictEqual(EVENT_KINDS.length, 16);
+});
+
+const countedEvent = () => ({ v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
+    markedAt: '2026-12-10T09:00:00.000Z', settingsComment: 55, merged: 2, questions: { hold: 1 } });
+
+test('AC7.1: validateEvent accepts a counted event', () => {
+  const ok = countedEvent();
+  assert.deepStrictEqual(validateEvent(ok), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent({ ...ok, merged: 0, questions: {} }), { ok: true, errors: [] });
+});
+
+test('AC7.2: validateEvent refuses a malformed counted event', () => {
+  const ok = countedEvent();
+  const without = (f) => { const e = { ...ok }; delete e[f]; return e; };
+  const both = 'counted event requires a non-null repo and a null item';
+  const cases = [
+    [{ ...ok, repo: null }, both], [{ ...ok, item: 7 }, both],
+    [without('markedAt'), 'counted event requires markedAt'], [without('settingsComment'), 'counted event requires settingsComment'],
+    [without('merged'), 'counted event requires merged'], [without('questions'), 'counted event requires questions'],
+    [{ ...ok, questions: { hold: -1 } }, 'questions.hold must be a non-negative integer'],
+    [{ ...ok, questions: { hold: 'x' } }, 'questions.hold must be a non-negative integer'],
+    [{ ...ok, markedAt: 'yesterday' }, 'markedAt'], [{ ...ok, merged: -1 }, 'merged must not be negative'],
+  ];
+  for (const [event, message] of cases) {
+    const r = validateEvent(event);
+    assert.strictEqual(r.ok, false, message);
+    assert.ok(r.errors.some((m) => m.includes(message)), message + ' in ' + JSON.stringify(r.errors));
+  }
 });
 
 const refusedLine = () => EVENTS.find((e) => e.kind === 'refused');
@@ -979,7 +1013,7 @@ test('AC12.2: a missing QUESTION_REQUIRED field is rejected', () => {
 });
 
 test('AC12.3: standIn outside STAND_IN_REASONS is rejected', () => {
-  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
+  assert.deepStrictEqual(Q.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure', 'drafted']);
   for (const v of Q.STAND_IN_REASONS) {
     const e = withQuestion((q) => { q.standIn = v; });
     assert.strictEqual(Q.validateEvent(e).ok, true, v);
@@ -1034,10 +1068,10 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
-    'paused', 'resumed', 'word', 'line', 'measured',
+    'paused', 'resumed', 'word', 'line', 'measured', 'counted',
   ]);
 });
 
@@ -1085,7 +1119,7 @@ test('AC2.1: the knows list is open', () => {
 test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line, measured from #6814', () => {
   assert.deepStrictEqual([...EVENT_KINDS].sort(), [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-    'refused', 'paused', 'resumed', 'word', 'line', 'measured',
+    'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted',
   ].sort());
 });
 
@@ -1211,7 +1245,51 @@ test('the deputy event fields validate and wrong types fail', () => {
 
 test('AC19.4: STAND_IN_REASONS includes not-sure', () => {
   assert.ok(Q.STAND_IN_REASONS.includes('not-sure'));
-  assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused']);
+  assert.deepStrictEqual(Q.DEPUTY_OUTCOMES, ['not-called', 'passed', 'failed', 'refused', 'drafted']);
+});
+
+const HELD_BASE = (() => { const b = { ...DEPUTY_BASE, kind: 'held', text: 't' }; delete b.decision; delete b.by; return b; })();
+const DRAFT = { answer: 'change', note: 'read only the top part of src/a.js', quotes: ['STATUS: partial'] };
+const DRAFTED = { rule: 1, outcome: 'drafted', cause: 'drafted', reading: null, points: 0.02, failing: [], draft: DRAFT };
+const DAY = { date: '2026-12-11', used: 0.04, limit: 0.1 };
+const held = (deputy, extra = {}) => Q.validateEvent({ ...HELD_BASE, deputy, ...extra });
+
+test('#6956 AC17.1: validateEvent accepts a drafted deputy object, a day, draftUse and draftOutcome, and refuses each bad shape', () => {
+  assert.deepStrictEqual(held(DRAFTED).errors, []);
+  assert.deepStrictEqual(held({ ...DRAFTED, draft: { answer: 'run-again', quotes: ['FAIL tests/a.test.js'] } }).errors, []);
+  assert.deepStrictEqual(held({ ...DEPUTY_OBJ, day: DAY }).errors, []);
+  for (const w of Q.DRAFT_USES) assert.deepStrictEqual(Q.validateEvent({ ...DEPUTY_BASE, by: 'maintainer', draftUse: w }).errors, []);
+  for (const o of Q.DRAFT_OUTCOMES) assert.deepStrictEqual(Q.validateEvent({ ...DEPUTY_BASE, kind: 'stopped', draftOutcome: o }).errors, []);
+  const noDraft = { ...DRAFTED };
+  delete noDraft.draft;
+  const refused = [
+    ['draft not an object', { ...DRAFTED, draft: 'x' }, /deputy\.draft must be an object/],
+    ['answer outside change and run-again', { ...DRAFTED, draft: { ...DRAFT, answer: 'merge' } }, /deputy\.draft\.answer/],
+    ['change with no note', { ...DRAFTED, draft: { answer: 'change', quotes: ['STATUS: partial'] } }, /deputy\.draft\.note/],
+    ['run-again carrying a note', { ...DRAFTED, draft: { answer: 'run-again', note: 'x', quotes: ['FAIL tests/a.test.js'] } }, /deputy\.draft\.note must be absent/],
+    ['quotes empty', { ...DRAFTED, draft: { ...DRAFT, quotes: [] } }, /deputy\.draft\.quotes/],
+    ['quotes not strings', { ...DRAFTED, draft: { ...DRAFT, quotes: [3] } }, /deputy\.draft\.quotes/],
+    ['draft beside passed', { ...DEPUTY_OBJ, draft: DRAFT }, /deputy\.draft must be present exactly when/],
+    ['drafted without draft', noDraft, /deputy\.draft must be present exactly when/],
+    ['day not an object', { ...DEPUTY_OBJ, day: 'x' }, /deputy\.day must be an object/],
+    ['day date not YYYY-MM-DD', { ...DEPUTY_OBJ, day: { ...DAY, date: '2026-12-1' } }, /deputy\.day\.date/],
+    ['day used negative', { ...DEPUTY_OBJ, day: { ...DAY, used: -0.1 } }, /deputy\.day\.used/],
+    ['day limit not finite', { ...DEPUTY_OBJ, day: { ...DAY, limit: Infinity } }, /deputy\.day\.limit/],
+  ];
+  for (const [name, d, field] of refused) {
+    const r = held(d);
+    assert.strictEqual(r.ok, false, name);
+    assert.ok(r.errors.some((e) => field.test(e)), `${name}: ${r.errors.join('; ')}`);
+  }
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, draftUse: 'kept' }).ok, false);
+  assert.strictEqual(Q.validateEvent({ ...DEPUTY_BASE, kind: 'stopped', draftOutcome: 'landed' }).ok, false);
+});
+
+test('#6956 AC6.2: the drafted stand-in code and its text', () => {
+  assert.deepStrictEqual(Q.DRAFT_USES, ['as-written', 'edited', 'not-used']);
+  assert.deepStrictEqual(Q.DRAFT_OUTCOMES, ['merged', 'held-again', 'stopped']);
+  assert.ok(Q.STAND_IN_REASONS.includes('drafted') && Q.DEPUTY_OUTCOMES.includes('drafted'));
+  assert.strictEqual(require(path.join(LIB, 'engine', 'question')).STAND_IN_TEXT.drafted, 'the deputy drafted an answer; sending it is yours');
 });
 
 test('AC18.1: validateEvent accepts the two new example lines', () => {
@@ -1225,6 +1303,95 @@ test('AC18.1: validateEvent accepts the two new example lines', () => {
   // neither is a loop item's, and the pass is closed by a later decided of its item: no report guard moves for them
   for (const e of [answer, pass]) assert.ok(!EVENTS.some((p) => p.kind === 'planned' && p.item === e.item), String(e.item));
   assert.ok(EVENTS.some((d) => d.kind === 'decided' && d.item === pass.item && Date.parse(d.at) > Date.parse(pass.at)));
+});
+
+// The branch-state fields (#6957 Task 1).
+const STARTED = EVENTS.find((e) => e.kind === 'started');
+const started = (extra) => ({ ...copy(STARTED), ...extra });
+const heldFromStarted = (extra) => ({ ...copy(STARTED), kind: 'held', text: 'a question', ...extra });
+const heldEvent = (extra) => { const e = heldFromStarted(extra); for (const k of ['try', 'due', 'station', 'step']) delete e[k]; return e; };
+const okOf = (e) => validateEvent(e).ok;
+
+test('AC12.1: validateEvent accepts branchState, conflictFiles, cause and behindVisits', () => {
+  assert.deepStrictEqual([...BRANCH_STATES], ['current', 'behind', 'brought-up-to-date', 'conflict', 'update-failed', 'unread']);
+  for (const branchState of BRANCH_STATES) {
+    const extra = { branchState };
+    if (BRANCH_CAUSES[branchState]) extra.cause = BRANCH_CAUSES[branchState][0];
+    if (branchState === 'conflict') extra.conflictFiles = 2;
+    assert.strictEqual(okOf(started(extra)), true, branchState);
+  }
+  for (const cause of BRANCH_CAUSES['update-failed']) assert.strictEqual(okOf(started({ branchState: 'update-failed', cause })), true, cause);
+  for (const cause of BRANCH_CAUSES.unread) assert.strictEqual(okOf(started({ branchState: 'unread', cause })), true, cause);
+  assert.strictEqual(okOf(heldEvent({ behindVisits: 0 })), true);
+  assert.deepStrictEqual([...BEHIND_STATES], ['behind', 'brought-up-to-date', 'conflict', 'update-failed']);
+});
+
+test('AC12.2: validateEvent refuses a branch field outside its rule', () => {
+  assert.strictEqual(okOf(started({ branchState: 'stale' })), false);
+  for (const conflictFiles of [0, 1.5, '2']) assert.strictEqual(okOf(started({ branchState: 'conflict', conflictFiles })), false, String(conflictFiles));
+  assert.strictEqual(okOf(started({ branchState: 'conflict' })), false, 'conflict needs conflictFiles');
+  assert.strictEqual(okOf(started({ branchState: 'behind', conflictFiles: 1 })), false);
+  assert.strictEqual(okOf(started({ conflictFiles: 1 })), false, 'conflictFiles without branchState');
+  for (const behindVisits of [-1, 2.5]) assert.strictEqual(okOf(heldEvent({ behindVisits })), false, String(behindVisits));
+  assert.strictEqual(okOf(started({ branchState: 'update-failed', cause: 'fetch-failed' })), false);
+  assert.strictEqual(okOf(started({ branchState: 'unread', cause: 'moved' })), false);
+  assert.strictEqual(okOf(started({ branchState: 'update-failed' })), false, 'update-failed needs a cause');
+  assert.strictEqual(okOf(started({ branchState: 'current', cause: 'moved' })), false);
+});
+
+test('AC12.3: cause on an event without branchState keeps the existing rules', () => {
+  const waiting = { ...copy(STARTED), kind: 'waiting', reason: 'setup', cause: 'credential' };
+  delete waiting.station; delete waiting.step; delete waiting.try; delete waiting.due;
+  const w = validateEvent(waiting);
+  assert.strictEqual(w.ok, true, w.errors && w.errors.join('; '));
+  const h = validateEvent(heldEvent({ reason: 'gap', cause: 'tests-failed' }));
+  assert.strictEqual(h.ok, true, h.errors && h.errors.join('; '));
+});
+
+test('SETTING_NAMES ends with branches-up-to-date and a decided set event naming it validates', () => {
+  assert.strictEqual(SETTING_NAMES[SETTING_NAMES.length - 1], 'branches-up-to-date');
+  const base = EVENTS.find((e) => e.decision === 'set');
+  const e = { ...copy(base), setting: 'branches-up-to-date', value: 'on rule 1', item: null };
+  const r = validateEvent(e);
+  assert.strictEqual(r.ok, true, r.errors && r.errors.join('; '));
+});
+
+const CHECKPOINTS = require(path.join(LIB, 'engine', 'checkpoint'));
+test('AC10.5: a checkpoint without branchVisits reads as the zero value', () => {
+  assert.deepStrictEqual(CHECKPOINTS.branchVisitsOf({}), { behind: 0, updated: false, conflictFiles: null });
+  assert.deepStrictEqual(CHECKPOINTS.BRANCH_VISITS_ZERO, { behind: 0, updated: false, conflictFiles: null });
+  assert.ok(Object.isFrozen(CHECKPOINTS.BRANCH_VISITS_ZERO));
+  const withVisits = { branchVisits: { behind: 3, updated: true, conflictFiles: 2 } };
+  assert.deepStrictEqual(CHECKPOINTS.branchVisitsOf(withVisits), withVisits.branchVisits);
+});
+
+test('foldBranchVisit counts behind visits, remembers an update and keeps the newest conflict', () => {
+  const { foldBranchVisit, BRANCH_VISITS_ZERO } = CHECKPOINTS;
+  let v = foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'behind' });
+  v = foldBranchVisit(v, { branchState: 'brought-up-to-date' });
+  v = foldBranchVisit(v, { branchState: 'current' });
+  assert.deepStrictEqual(v, { behind: 2, updated: true, conflictFiles: null });
+  v = foldBranchVisit(v, { branchState: 'conflict', conflictFiles: 3 });
+  assert.deepStrictEqual(v, { behind: 3, updated: true, conflictFiles: 3 });
+  v = foldBranchVisit(v, { branchState: 'unread', cause: 'error' });
+  assert.deepStrictEqual(v, { behind: 3, updated: true, conflictFiles: null });
+  assert.deepStrictEqual(foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'behind' }, { remembered: true }), { behind: 1, updated: true, conflictFiles: null });
+  assert.deepStrictEqual(foldBranchVisit(BRANCH_VISITS_ZERO, { branchState: 'conflict' }), { behind: 1, updated: false, conflictFiles: null }, 'a conflict without a size folds to null');
+  assert.deepStrictEqual(BRANCH_VISITS_ZERO, { behind: 0, updated: false, conflictFiles: null }, 'the zero value is not mutated');
+});
+
+test('checkpointErrors refuses malformed branchVisits, branchUpdate and branchVisit and accepts well-formed ones', () => {
+  const errs = (extra) => CHECKPOINTS.checkpointErrors({ ...copy(CHECKPOINT), ...extra });
+  assert.deepStrictEqual(errs({}), []);
+  assert.deepStrictEqual(errs({ branchVisits: { behind: 1, updated: true, conflictFiles: 2 }, branchUpdate: { commit: 'abc' }, branchVisit: { visit: 1, fields: { branchState: 'conflict', conflictFiles: 2 } } }), []);
+  assert.deepStrictEqual(errs({ branchUpdate: null, branchVisit: null }), []);
+  assert.ok(errs({ branchVisits: { behind: -1, updated: false, conflictFiles: null } }).some((m) => m.startsWith('branchVisits')));
+  assert.ok(errs({ branchVisits: { behind: 0, updated: false, conflictFiles: 0 } }).some((m) => m.startsWith('branchVisits')));
+  assert.ok(errs({ branchUpdate: { commit: 3 } }).some((m) => m.startsWith('branchUpdate')));
+  assert.ok(errs({ branchVisit: { visit: 1, fields: {} } }).some((m) => m.startsWith('branchVisit')));
+  assert.ok(errs({ branchVisit: { visit: 1, fields: { branchState: 'behind', cause: 'moved' } } }).some((m) => m.startsWith('branchVisit')), 'a cause no state takes');
+  assert.ok(errs({ branchVisit: { visit: 0, fields: { branchState: 'behind' } } }).some((m) => m.startsWith('branchVisit')), 'visit 0');
+  assert.ok(errs({ branchVisit: { visit: 1, fields: { branchState: 'conflict' } } }).some((m) => m.startsWith('branchVisit')), 'conflict without conflictFiles');
 });
 
 test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without about and refuses each bad about', () => {

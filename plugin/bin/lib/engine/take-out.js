@@ -45,10 +45,11 @@ function sayColumns(s, line) {
 // | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (no record that the engine made the merge
 // as one squash commit: by hand, or found merged after a kill) | { kind: 'refused', pr, detail } (GitHub answered the merge call and did not merge) | { kind: 'closed', pr }
 // (the revert pull request closed without a merge, by someone) | { kind: 'empty' } (main no longer carries the change: a revert
-// would change nothing). Every input is already scrubbed.
+// would change nothing). Every input is already scrubbed. `branch`: holds.branchLinesOf the checkpoint (#6957),
+// the lines the acceptance question has about the item's branch.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
 const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
-function againText({ repoName, number, ask, why, block }) {
+function againText({ repoName, number, ask, why, block, branch = [] }) {
   let first;
   if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: the engine has no record of making this merge as one squash commit, so it cannot revert it cleanly.`;
   else if (why.kind === 'empty') first = `The merge of #${number} cannot be taken out: main no longer carries this change, so a revert would change nothing.`;
@@ -59,7 +60,7 @@ function againText({ repoName, number, ask, why, block }) {
   else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
   else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
   const offers = block.answers.map(({ word }) => `  ${WORDS[word].usage.padEnd(USAGE_WIDTH)}${WORDS[word].again}`);
-  return `${holds.quiet([first, ...question.lines(block, { accepting: false }), ...offers].join('\n'))}\n${markerLine(repoName, number, ask)}`;
+  return `${holds.quiet([first, ...branch, ...question.lines(block, { accepting: false }), ...offers].join('\n'))}\n${markerLine(repoName, number, ask)}`;
 }
 
 // The commits on main since the item's merge that touched the conflicting files, as the merges that made them: `(#N)` at the
@@ -113,7 +114,8 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
     rule: AGAIN_RULE, rows: question.answerRows(AGAIN_OFFERS, (w) => WORDS[w].again), mark, ...question.heldVerdict(),
     noteMax: NOTE_MAX, markText: question.markText(mark),
   });
-  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why, block }));
+  // the branch lines (#6957) as the acceptance question has them, before the held move below resets the count they read
+  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why, block, branch: holds.branchLinesOf(cp) }));
   const marker = markerLine(repoName, s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -127,9 +129,9 @@ function askAgain(s, cp, why, { answer, takeOut, others }) {
   }
   if (typeof others === 'function') others();
   // standIn: null, the re-ask decides afresh; the day's count is rebuilt from events, not from this checkpoint
-  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut, verdict: null, afterAccept: null, standIn: null },
+  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut, verdict: null, afterAccept: null, standIn: null, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null },
     // no reviewer notes on purpose: they belonged to the question the take-out answered; this one carries the title and the card
-    about.withAbout({ kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX), question: block }, about.aboutOf(s)));
+    about.withAbout({ kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: block }, about.aboutOf(s)));
   sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'held', reason: 'accept', text: WAITING };
 }

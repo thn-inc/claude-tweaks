@@ -74,6 +74,15 @@ posted in a public comment. `holds.modelText` now adds a space between `]` and `
 `modelWords` when it needs a fallback for text that was only references), not `neutralize` alone. Pin:
 `tests/bin-lib/engine/deputy.test.js`.
 
+A comment that carries a model's words over several lines (#6955's worker card on a stopped item's issue, `cardComment` in
+`plugin/bin/lib/engine/end.js`) neutralizes each line, because `holds.modelText` makes its input one line. Per line, in order: the
+path scrub with `s.scrub`, never `sayScrub`, since the comment leaves the machine; `redactOrWithhold`; `holds.modelWords`; then
+the fence cut (runs of three or more backticks or tildes cut to two). The cut goes last because `modelWords` deletes issue
+references, which can splice a run of three back together (`~~#12~ x` became `~~~ x`). A line that opens as a link reference
+or footnote definition (`[a]: url`, `[^1]: text`, after any quote or list markers) has its `]:` escaped, because a
+definition on one line makes `[x][a]` on another render as a link or image. `holds.quiet` runs over the whole, and the
+marker goes last. Pin: `end.test.js` AC1.4, AC4.3 and AC4.4.
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ### A maintainer tool that runs engine steps scrubs at its own edge
@@ -100,6 +109,7 @@ Not every path the engine holds becomes text. Since #6561 the lock (`acquire` in
 | Publishing a model's text with only the path scrub | A secret or a long text in the model's words reaches a public issue or the events file |
 | Scrubbing text before passing it to `waitFor` or `waitSetup` | The terminal line loses the path the person needs; the event was already scrubbed by `waitFor` |
 | Printing an error message raw in a terminal-only line, because no event carries it | The home directory reaches the terminal unshortened; every printed path goes through `sayScrub` (#6544 review) |
+| Scrubbing a published comment with `sayScrub` because a spec named it | The engine folder's real location reaches a public issue. #6955's spec named `sayScrub`, and review routed the card through `s.scrub` (`endWithoutMerge`'s `scrub` parameter) |
 | Printing `s.sayScrub` text into an event field | The engine folder's real location (and anything outside home, unscrubbed) leaves the machine; events promise `<engine folder>` (`item-state.js` header) |
 | Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
 | Quoting a child's stdout line in a fault text when that line can hold a path (a config folder, a working copy) | `pathScrubber` knows only the engine folder and home, so any other path in the line reaches a `waiting` event. Name what was wrong instead; stderr's first line may still go through `s.scrub` (#6556 review, `account-pick.js`'s `parsePick`) |
