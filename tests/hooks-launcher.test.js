@@ -446,15 +446,20 @@ const HOOKS_JSON_MATCHERS = [
 const SESSION_EVENTS = ['SessionStart', 'SessionEnd', 'PreCompact'];
 const verbOf = (event) => event.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
 
-const expectedHook = (event) => (SESSION_EVENTS.includes(event)
-  ? { type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verbOf(event)}` }
-  : { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', verbOf(event)] });
+// The one registration that carries a timeout: the PreToolUse Bash hook, which the gh read gate and the machine lane may hold (#6859).
+const HOOK_TIMEOUT_S = 360;
+const expectedHook = (event, matcher) => {
+  if (SESSION_EVENTS.includes(event)) return { type: 'command', command: `sh "\${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" ${verbOf(event)}` };
+  const hook = { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/bin/hooks.js', verbOf(event)] };
+  if (event === 'PreToolUse' && matcher === 'Bash') hook.timeout = HOOK_TIMEOUT_S;
+  return hook;
+};
 
 function assertRegistrationForm(json) {
   for (const [event, groups] of Object.entries(json.hooks)) {
     for (const group of groups) {
       assert.equal(group.hooks.length, 1, `${event}/${group.matcher}: one hook per group`);
-      assert.deepEqual(group.hooks[0], expectedHook(event), `${event}/${group.matcher}`);
+      assert.deepEqual(group.hooks[0], expectedHook(event, group.matcher), `${event}/${group.matcher}`);
     }
   }
 }
@@ -469,6 +474,25 @@ test('AC1.1 AC1.2 AC1.3: hooks.json registration form is keyed by event', () => 
   }
   assert.deepEqual(pairs, HOOKS_JSON_MATCHERS);
   assertRegistrationForm(json);
+});
+
+test('AC15.1 AC15.2: the PreToolUse Bash timeout covers the gh read gate hold plus the longest lane wait plus 60 s, and no other registration carries a timeout', () => {
+  const { MAX_HOOK_HOLD_MS } = require('../plugin/bin/lib/hooks/gh-read-gate');
+  const { NO_FIT_WAIT_MS } = require('../plugin/bin/lib/lane/wait-bound');
+  const json = readHooksJson();
+  let seen = 0;
+  for (const [event, groups] of Object.entries(json.hooks)) {
+    for (const group of groups) {
+      const hook = group.hooks[0];
+      if (event === 'PreToolUse' && group.matcher === 'Bash') {
+        seen += 1;
+        assert.ok(hook.timeout * 1000 >= MAX_HOOK_HOLD_MS + NO_FIT_WAIT_MS + 60000, 'timeout covers both holds plus 60 s');
+      } else {
+        assert.equal('timeout' in hook, false, `${event}/${group.matcher}: no timeout key`);
+      }
+    }
+  }
+  assert.equal(seen, 1);
 });
 
 test('AC1.4: turning one per-call registration back to shell form fails the form check', () => {

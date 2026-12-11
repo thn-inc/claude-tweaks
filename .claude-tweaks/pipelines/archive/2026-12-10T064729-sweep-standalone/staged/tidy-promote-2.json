@@ -1,0 +1,1 @@
+[{"tag":"parked","record":6679,"title":"Measure #6656's local-run drop","action":"Wake parked record: date trigger passed","command":"gh issue edit 6679 --remove-label parked"}]

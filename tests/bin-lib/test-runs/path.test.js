@@ -656,20 +656,18 @@ test('slotEnv points CT_LANE_HOME and CT_LANE_TMP under the slot dir and lets ex
   assert.equal(slotEnv('/x/slots', {}, {}).CT_LANE_HOME, path.join('/x/slots', 'lane-home'));
 });
 
-test('AC2.1: no limit, holding, an ancestor entry: runs with no wait line, no queued line, HELD=1 and CT_TEST_WORKERS = BOUND, and no lane entry or run line of its own', POSIX, () => {
+test('AC2.1: no limit, holding, an entry under its own pid: runs with no wait line, no queued line, HELD=1 and CT_TEST_WORKERS = BOUND, and no lane entry or run line of its own', POSIX, async () => {
   const fx = makeFixture();
   const lane = laneFixture({ mode: 'holding' });
   try {
-    lane.holdCall({ shellPid: process.pid });
-    const before = fs.readdirSync(path.join(lane.tmp, 'entries'));
-    const r = enterLane(fx, lane, ['node', 'runner.js', 'tests/a.test.js']);
-    assert.equal(r.status, 0, r.stderr);
+    const r = await lane.runHeld(process.execPath, [TEST_RUN, '--', 'node', 'runner.js', 'tests/a.test.js'], { cwd: fx.root, env: laneChildEnv(envFor(fx, lane.env)), timeout: 20000 });
+    assert.equal(r.code, 0, r.stderr);
     assert.doesNotMatch(r.stderr, WAIT_LINE);
     assert.equal(waitEvents(fx).includes('queued'), false);
     const j = lastJson(r.stdout);
     assert.equal(j.env.CT_TEST_SUITE_SLOT_HELD, '1');
     assert.equal(j.env.CT_TEST_WORKERS, String(BOUND));
-    assert.deepEqual(fs.readdirSync(path.join(lane.tmp, 'entries')), before, 'only the fixture entry');
+    assert.deepEqual(fs.readdirSync(path.join(lane.tmp, 'entries')), [path.basename(r.entry)], 'only the hold entry');
     assert.equal(readLaneLines(lane.home, LANE_DAYS).some((l) => l.event === 'run'), false);
     assert.equal(fs.existsSync(fx.slots), false, 'no slot dir either');
   } finally { cleanup(fx); }
@@ -771,8 +769,8 @@ test('AC4.8: off, recording, CI and a set limit call findHoldingEntry 0 times an
   }
 });
 
-// Two worktrees of the fixture repository, each entered through a /bin/sh call the lane holds (an entry whose
-// shellPid is that call), each running a 1.5 s runner. Returns both runs' stderr, markers and exit promises.
+// Two worktrees of the fixture repository, each entered by a call the lane holds under the child's own pid (an entry
+// whose shellPid is that call), each running a 1.5 s runner. Returns both runs' stderr, markers and exit promises.
 function twoLaneHeldCalls(fx, lane, children) {
   git(fx.root, ['add', '-A']);
   git(fx.root, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
@@ -781,7 +779,7 @@ function twoLaneHeldCalls(fx, lane, children) {
   const call = (cwd, tag) => {
     const marker = path.join(fx.dir, 'marker-' + tag);
     const done = path.join(fx.dir, 'done-' + tag);
-    const child = cp.spawn('/bin/sh', ['-c', '"$0" "$1" -- node runner.js tests/a.test.js; :', process.execPath, TEST_RUN], {
+    const child = cp.spawn(process.execPath, [TEST_RUN, '--', 'node', 'runner.js', 'tests/a.test.js'], {
       cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL',
       env: laneChildEnv(envFor(fx, { ...lane.env, RUNNER_SLEEP_MS: '1500', RUNNER_MARKER: marker, RUNNER_DONE: done })),
     });
