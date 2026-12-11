@@ -86,7 +86,7 @@ test('AC8.1 AC8.2: the event texts are path-scrubbed and otherwise as written', 
 
 const eventAt = (extra = {}) => ({ v: 1, key: 'k', at: 'now', repo: 'o/n', item: 7, order: null, account: 'a', kind: 'held', station: 'build', step: 'work', reason: 'gap', question: { block: 'x' }, ...extra });
 test('AC11.1 AC11.2 AC11.3 AC11.4 AC11.5: withAbout leaves about out when the line would pass 60,000 bytes', (t) => {
-  const mk = (ch) => ({ title: ch.repeat(256), card: { did: ch.repeat(1000), decided: ch.repeat(1000), open: ch.repeat(1000), status: 'done' }, reading: ch.repeat(2000), reviewerNote: ch.repeat(2000), openNotes: 3 });
+  const mk = (ch) => ({ title: ch.repeat(256), card: { did: ch.repeat(1334), decided: ch.repeat(1333), open: ch.repeat(1333), status: 'done' }, reading: ch.repeat(2000), reviewerNote: ch.repeat(2000), openNotes: 3 });
   const heavy = eventAt({ text: '\u0001'.repeat(4000) });
   const out = withAbout(heavy, mk('\u0001'));
   assert.ok(!('about' in out));
@@ -96,6 +96,22 @@ test('AC11.1 AC11.2 AC11.3 AC11.4 AC11.5: withAbout leaves about out when the li
   const { s } = fixture(t, { title: 'T'.repeat(400) });
   assert.strictEqual(aboutOf(s).title.length, 256);
   assert.strictEqual(withAbout(heavy, { unreadable: true }), heavy);
+});
+
+test('a secret-shaped title is redacted like the card texts', (t) => {
+  const secret = 'ghp_' + 'a1B2c3D4e5'.repeat(4);
+  const { s } = fixture(t, { title: `Rotate ${secret} now`, card: CARD() });
+  assert.ok(!aboutOf(s).title.includes(secret), aboutOf(s).title);
+});
+
+test('AC3: a cut never ends on half an astral character', (t) => {
+  const astral = '\u{1F600}';
+  const { s } = fixture(t, { title: `${'t'.repeat(255)}${astral}`, card: CARD({ reading: `${'x'.repeat(1999)}${astral}y`, status: 'gap' }) });
+  const a = aboutOf(s, { gap: true });
+  assert.strictEqual(a.reading, 'x'.repeat(1999));
+  assert.strictEqual(a.title, 't'.repeat(255));
+  const n = aboutOf(s, { notes: [`${'n'.repeat(1999)}${astral}`] });
+  assert.strictEqual(n.reviewerNote, 'n'.repeat(1999));
 });
 
 test('envelope: the largest envelope the bounds allow stays under ENVELOPE_ROOM', () => {

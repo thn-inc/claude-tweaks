@@ -9,7 +9,8 @@
 // labels and answers.
 //
 // On the event the texts are scrubbed of this machine's paths and otherwise as written (line breaks kept); the posted question
-// carries the same words through passageLines, which neutralizes them one line each (holds.modelText).
+// carries the same words through passageLines, which neutralizes them one line each (holds.modelText). The stand-in's comment
+// (accept.js) deliberately leaves out the worker's Open and Status lines; only the posted question carries them.
 
 const checkpoint = require('./checkpoint');
 const { CARD_LABELS, CARD_STATUSES } = require('./shapes');
@@ -72,11 +73,18 @@ function cardReading(text) {
   const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
   const at = section.findIndex((l) => /^\s*Reading:/i.test(l));
   if (at < 0) return null;
-  const joined = [section[at].replace(/^\s*Reading:\s*/i, ''), ...section.slice(at + 1)].join(' ').replace(/\s+/g, ' ').trim().slice(0, TEXT_MAX);
+  const joined = cut([section[at].replace(/^\s*Reading:\s*/i, ''), ...section.slice(at + 1)].join(' ').replace(/\s+/g, ' ').trim(), TEXT_MAX);
   return joined === '' ? null : joined;
 }
 
 const oneLine = (t) => String(t).replace(/\s+/g, ' ').trim();
+
+// The first n code units of t, stepping back one when the cut would end on a high surrogate (never half an astral character).
+const cut = (t, n) => {
+  if (t.length <= n) return t;
+  const end = (t.charCodeAt(n - 1) & 0xFC00) === 0xD800 ? n - 1 : n;
+  return t.slice(0, end);
+};
 
 // -> { title, card, reading?, reviewerNote?, openNotes? }, or { unreadable: true } when the saved card cannot be read (a marker,
 // never written to an event).
@@ -86,9 +94,9 @@ function aboutOf(s, { gap = false, notes = null } = {}) {
   let admit = null;
   try { admit = checkpoint.readAdmit(s.itemDir); } catch { /* no title then */ }
   const limit = (s.proc && s.proc.handoffCard) || CARD_LIMIT_FALLBACK;
-  const ev = (t) => redactOrWithhold(s.scrub(String(t))).text.slice(0, limit);
+  const ev = (t) => cut(redactOrWithhold(s.scrub(String(t))).text, limit);
   const rawTitle = admit && admit.issue && typeof admit.issue.title === 'string' ? admit.issue.title : '';
-  const about = { title: oneLine(s.scrub(rawTitle)).slice(0, TITLE_MAX), card: null };
+  const about = { title: cut(oneLine(redactOrWithhold(s.scrub(rawTitle)).text), TITLE_MAX), card: null };
   if (cardText !== null) {
     const sections = cardSections(cardText);
     const card = {};
@@ -100,12 +108,12 @@ function aboutOf(s, { gap = false, notes = null } = {}) {
     about.card = card;
     if (gap) {
       const reading = cardReading(cardText);
-      const t = reading === null ? '' : ev(reading).slice(0, TEXT_MAX);
+      const t = reading === null ? '' : cut(ev(reading), TEXT_MAX);
       if (t !== '') about.reading = t;
     }
   }
   if (Array.isArray(notes) && notes.length > 0) {
-    const lines = notes.map((n) => oneLine(ev(n)).slice(0, TEXT_MAX)).filter((n) => n !== '');
+    const lines = notes.map((n) => cut(oneLine(ev(n)), TEXT_MAX)).filter((n) => n !== '');
     const kept = [];
     for (const line of lines) {
       if ([...kept, line].join('\n').length > TEXT_MAX) break;

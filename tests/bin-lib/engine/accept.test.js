@@ -1547,7 +1547,7 @@ test('AC13.3: an {open} naming #12 is neutralized like Did, through the real que
   fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('done', { open: planted }));
   await run(w);
   const line = questions(w)[0].body.split('\n').find((l) => l.startsWith('Left open, in the worker'));
-  assert.ok(line && !/#12/.test(line) && !/@someone/.test(line) && !/fixes/i.test(line.replace(/^Left open, in the worker's words: /, '').replace(/^"Fixes\b/, '"')), line);
+  assert.ok(line && !/#12/.test(line) && !/@someone/.test(line) && !/fixes/i.test(line), line);
   // the Open text is what the Did text becomes for the same words
   fs.rmSync(path.join(w.itemDir, 'handoff-card.txt'));
   const same = await toAccept(t);

@@ -1452,7 +1452,8 @@ async function deputyInputs(t) {
 test('AC9.1 AC9.2: the deputy is shown the question without the worker\'s passage, byte-equal for each kind', async (t) => {
   const got = await deputyInputs(t);
   const hashes = Object.fromEntries(Object.entries(got).map(([k, v]) => [k, sha(v)]));
-  assert.deepStrictEqual(hashes, DEPUTY_INPUTS);
+  const differ = Object.keys(DEPUTY_INPUTS).filter((k) => hashes[k] !== DEPUTY_INPUTS[k]);
+  assert.deepStrictEqual(hashes, DEPUTY_INPUTS, `kinds that differ: ${differ.join(', ')}\n${differ.map((k) => `--- ${k}\n${got[k]}`).join('\n')}`);
   for (const kind of ['ceiling', 'third-trip-back', 'no-ci-run', 'no-valid-card']) {
     assert.ok(!got[kind].includes('What the worker left'), kind);
     assert.ok(!got[kind].includes('The worker left no card.'), kind);
