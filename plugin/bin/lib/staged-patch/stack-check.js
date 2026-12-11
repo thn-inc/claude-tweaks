@@ -44,8 +44,10 @@ function gitEnv({ platform = process.platform, devNull = os.devNull, env = proce
 // config (`git -c` / `GIT_CONFIG_*`), and the caller's repo pointers removed: a user `diff.noprefix`
 // or an inherited GIT_DIR would change what the check reads and emits. `binary` returns stdout as a
 // Buffer, for output that carries file bytes.
-function defaultGit(args, { cwd, binary = false }) {
-  const r = spawnSync('git', args, { cwd, encoding: binary ? 'buffer' : 'utf8', env: gitEnv(), windowsHide: true });
+// `lineEndings` is the worktree's resolved `-c core.autocrlf=… -c core.eol=…` pairs, the only config
+// that crosses into the scratch.
+function defaultGit(args, { cwd, binary = false, lineEndings = [] }) {
+  const r = spawnSync('git', [...lineEndings, ...args], { cwd, encoding: binary ? 'buffer' : 'utf8', env: gitEnv(), windowsHide: true });
   return { status: r.status, stdout: r.stdout || (binary ? Buffer.alloc(0) : ''), stderr: r.stderr ? r.stderr.toString() : '' };
 }
 
@@ -90,8 +92,26 @@ function firstLine(stderr, abs) {
 // with `present` copies of the worktree's files; `withTemp` removes its directory however `fn`
 // exits.
 function toolkit(worktree, git) {
+  // The worktree's effective line-ending config (system, global and local), read once. Only these two
+  // named settings cross into the scratch, as `-c` overrides; gitEnv() still drops all other config.
+  // `core.safecrlf` is deliberately not forwarded. A `config --get` miss exits 1: unset.
+  let overrides = null;
+  const lineEndingArgs = () => {
+    if (overrides === null) {
+      overrides = [];
+      for (const key of ['core.autocrlf', 'core.eol']) {
+        const r = spawnSync('git', ['-C', worktree, 'config', '--get', key], {
+          encoding: 'utf8', env: repoPinnedEnv(process.env), windowsHide: true,
+        });
+        const value = r.status === 0 ? String(r.stdout || '').trim() : '';
+        if (value !== '') overrides.push('-c', `${key}=${value}`);
+      }
+    }
+    return overrides;
+  };
+
   const run = (args, cwd, binary = false) => {
-    const r = git(args, { cwd, binary });
+    const r = git(args, { cwd, binary, lineEndings: lineEndingArgs() });
     if (r.status === null) throw new Error(`git ${args.join(' ')} did not complete (cwd ${cwd})`);
     return r;
   };
@@ -110,6 +130,17 @@ function toolkit(worktree, git) {
     for (const rel of present) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       fs.copyFileSync(path.join(worktree, rel), path.join(dir, rel));
+    }
+    // Every .gitattributes in the path set's directories (root and each touched directory) goes along.
+    const attrs = new Set();
+    for (const rel of present) {
+      const parts = rel.split(/[\\/]/).slice(0, -1);
+      for (let i = 0; i <= parts.length; i++) attrs.add(path.join(...parts.slice(0, i), '.gitattributes'));
+    }
+    for (const a of attrs) {
+      if (!isFile(path.join(worktree, a))) continue;
+      fs.mkdirSync(path.dirname(path.join(dir, a)), { recursive: true });
+      fs.copyFileSync(path.join(worktree, a), path.join(dir, a));
     }
     return fn(dir);
   });
