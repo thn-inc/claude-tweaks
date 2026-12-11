@@ -536,3 +536,77 @@ test('a worker event after a later maintainer decided is not the deputy trip; a 
   near(r.spend['deputy-trips'], 0.1 + 0.2); // the item's own worker event at minute 17 follows the deputy's answer too
   near(r.spend['change-at-hold'], 0.4);
 });
+
+// ---- the count from the mark (#6953) ----
+const MARK = '2026-12-10T12:00:00.000Z';
+const TM = Date.parse(MARK);
+const H = 3600000;
+const atMs = (t) => iso(t);
+const mark = (t, fields = {}) => ev('decided', {
+  item: null, at: iso(t), decision: 'set', setting: 'count-mark', value: 'here', by: 'maintainer', markedAt: iso(t),
+  settingsIssue: 1, settingsComment: 7, ...fields,
+});
+const countFacts = (list) => report.itemFacts(list);
+const loopPlanned = (item, t, repo = 'o/r', mode = 'loop') => ev('planned', { item, repo, at: atMs(t), mode });
+const landAt = (item, t, repo = 'o/r') => ev('finished', { item, repo, at: atMs(t) });
+const heldAt = (item, t, fields = {}) => ev('held', { item, at: atMs(t), reason: 'gap', ...fields });
+const countOf = (list, repo = 'o/r', m = { markedAt: MARK, settingsComment: 7 }) => measure.countSince({ facts: countFacts(list), repo, mark: m, isLand: report.isLand });
+const fiveItems = () => [
+  // A: merged an hour before the mark, two holds
+  loopPlanned(1, TM - 3 * H), heldAt(1, TM - 2 * H), heldAt(1, TM - 2 * H + 1), landAt(1, TM - H),
+  // B: a hold before the mark, merged after it, its Accept question after the merge
+  loopPlanned(2, TM - 2 * H), heldAt(2, TM - H), landAt(2, TM + H),
+  heldAt(2, TM + 2 * H, { station: 'accept', reason: 'accept', question: { needsReading: true } }),
+  // C: held after the mark, not merged
+  loopPlanned(3, TM + H), heldAt(3, TM + 2 * H),
+  // D: stopped after the mark
+  loopPlanned(4, TM + H), ev('stopped', { item: 4, at: atMs(TM + 2 * H) }),
+  // E: an engine-once item merged after the mark
+  loopPlanned(5, TM + H, 'o/r', 'named'), heldAt(5, TM + 2 * H), landAt(5, TM + 3 * H),
+];
+
+test('AC5.1-AC5.6: countSince counts loop items merged at or after the mark and all their questions', () => {
+  assert.deepStrictEqual(countOf(fiveItems()), { merged: 1, questions: { 'accept-unmarked': 1, hold: 1 } });
+});
+
+test('AC6.1: countedEvent carries exactly the seven keys', () => {
+  const body = measure.countedEvent('o/r', { markedAt: MARK, settingsComment: 7 }, { merged: 1, questions: { hold: 1 } });
+  assert.deepStrictEqual(body, { kind: 'counted', repo: 'o/r', item: null, markedAt: MARK, settingsComment: 7, merged: 1, questions: { hold: 1 } });
+});
+
+test('AC6.2: a mark after every land counts nothing', () => {
+  assert.deepStrictEqual(countOf(fiveItems(), 'o/r', { markedAt: iso(TM + 10 * H), settingsComment: 7 }), { merged: 0, questions: {} });
+});
+
+test('AC14.1-AC14.3: markOf takes the newest count-mark set event from the events alone', () => {
+  const second = TM + H;
+  assert.deepStrictEqual(measure.markOf([mark(second, { settingsComment: 8 }), mark(TM)], 'o/r'), { markedAt: iso(second), settingsComment: 8 });
+  assert.strictEqual(measure.markOf([mark(TM), mark(second, { value: 'none', markedAt: undefined })], 'o/r'), null);
+  assert.strictEqual(measure.markOf([mark(TM, { repo: 'x/y' })], 'o/r'), null);
+  assert.strictEqual(measure.markOf([mark(TM, { item: 3 })], 'o/r'), null);
+  const { markedAt, ...noTime } = mark(TM);
+  assert.strictEqual(measure.markOf([noTime], 'o/r'), null);
+  assert.strictEqual(measure.markOf([mark(TM, { markedAt: 'soon' })], 'o/r'), null);
+  // ties by array order: the later one wins
+  assert.strictEqual(measure.markOf([mark(TM, { settingsComment: 1 }), mark(TM, { settingsComment: 2 })], 'o/r').settingsComment, 2);
+});
+
+test('AC15.1-AC15.5: a land at the mark to the ms counts, one ms before does not', () => {
+  const list = [loopPlanned(1, TM - H), landAt(1, TM), loopPlanned(2, TM - H), landAt(2, TM - 1)];
+  assert.deepStrictEqual(countOf(list), { merged: 1, questions: {} });
+});
+
+test('AC9.1: a second mark after the land moves the count', () => {
+  const list = [mark(TM), ...fiveItems(), mark(TM + 5 * H, { settingsComment: 9 })];
+  const m = measure.markOf(list, 'o/r');
+  assert.deepStrictEqual(m, { markedAt: iso(TM + 5 * H), settingsComment: 9 });
+  assert.deepStrictEqual(countOf(list, 'o/r', m), { merged: 0, questions: {} });
+});
+
+test('each repository counts from its own mark', () => {
+  const list = [
+    mark(TM), mark(TM + H, { repo: 'x/y' }),
+    loopPlanned(1, TM - H), landAt(1, TM + 2 * H), loopPlanned(1, TM - H, 'x/y'), landAt(1, TM + 2 * H, 'x/y'),
+  ];
+  for (const repo of ['o/r', 'x/y']) assert.strictEqual(countOf(list, repo, measure.markOf(list, repo)).merged, 1);
+});

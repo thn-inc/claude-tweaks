@@ -59,7 +59,7 @@ function itemFacts(events, { since = null } = {}) {
   let now = null;
   for (const e of events) {
     // a `measured` event is the engine's own publication, written after the fact: it never moves the period's now
-    if (e.kind !== 'measured' && (now === null || Date.parse(e.at) > Date.parse(now))) now = e.at;
+    if (e.kind !== 'measured' && e.kind !== 'counted' && (now === null || Date.parse(e.at) > Date.parse(now))) now = e.at;
     if (e.item === null || e.item === undefined) continue;
     const key = `${e.repo}#${e.item}`;
     if (!items.has(key)) {
@@ -215,7 +215,7 @@ function timeSplit(events, start, now) {
     else if (e.kind === 'waiting' && TOKEN_WAITS.has(e.reason)) {
       const inScope = e.repo === null ? () => true
         : e.item === null ? (x) => x.repo === e.repo : (x) => sameItem(x, e);
-      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && x.kind !== 'measured' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
+      spans.waitingForTokens.push([ms(e), nextAfter(i, (x) => x.kind !== 'waiting' && x.kind !== 'line' && x.kind !== 'measured' && x.kind !== 'counted' && !(x.kind === 'decided' && x.decision === 'set') && inScope(x))]);
     }
   });
   const cuts = new Set([start, now]);
@@ -518,7 +518,7 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   const { measure, verdictOf } = measureFigures(input);
   const guards = { ...guardFigures(input, proc, verdictOf), ...verdictFigures(facts, verdicts, comparison) };
   // one measure block per repository the period's events name; with no period yet, none
-  const repos = input.period ? [...new Set(facts.events.filter((e) => e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
+  const repos = input.period ? [...new Set(facts.events.filter((e) => e.kind !== 'counted' && e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
     .map((e) => e.repo))] : [];
   const stands = standsFigures({ facts, weighed, now, repos });
   return { header: headerFigures(input), measure, guards, stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
@@ -914,4 +914,21 @@ function measuredEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+// The `counted` bodies (#6953): one per repository with a mark in force, sorted by slug, read like measuredEventsOf.
+// Independent of Clean accepts: the mark alone decides. `now` is accepted for the caller's symmetry; the count reads none.
+function countedEventsOf(dir, { now } = {}) { // eslint-disable-line no-unused-vars
+  const inputs = readInputs(dir);
+  const read = readEvents(inputs.eventsText, { process: shapes.loadProcess() });
+  const facts = itemFacts(read.events);
+  const repos = [...new Set(read.events.filter((e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'count-mark'
+    && typeof e.repo === 'string').map((e) => e.repo))].sort();
+  const bodies = [];
+  for (const repo of repos) {
+    const mark = measureLib.markOf(read.events, repo);
+    if (!mark) continue;
+    bodies.push(measureLib.countedEvent(repo, mark, measureLib.countSince({ facts, repo, mark, isLand })));
+  }
+  return bodies;
+}
+
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

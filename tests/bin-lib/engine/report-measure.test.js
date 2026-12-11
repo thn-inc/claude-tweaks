@@ -341,3 +341,45 @@ test('measuredEventsOf: one body per reached reading, stable, valid', () => {
   assert.deepStrictEqual(report.measuredEventsOf(never, { now }), []);
   assert.deepStrictEqual(report.measuredEventsOf(writtenFolder(scenario({ items: 9 })), { now }), []);
 });
+
+// ---- the count from the mark (#6953) ----
+const countMark = (minutes, value = 'here', repo = 'o/r') => E('decided', {
+  repo, item: null, minutes, station: 'accept', decision: 'set', setting: 'count-mark', value, by: 'maintainer',
+  ...(value === 'here' ? { markedAt: iso(T0 + minutes * MIN) } : {}), settingsIssue: 1, settingsComment: 5,
+});
+const countedBody = (minutes, repo = 'x/z') => ({ minutes, kind: 'counted', repo, item: null, markedAt: iso(T0), settingsComment: 5, merged: 1, questions: { hold: 1 } });
+
+test('AC10.1: counted events move neither the measured bodies nor the stands repo set', () => {
+  const now = () => new Date(NOW);
+  const plain = report.measuredEventsOf(writtenFolder(scenario()), { now });
+  const withCounted = report.measuredEventsOf(writtenFolder(scenario({ extra: [countedBody(5000, 'o/r'), countedBody(6000, 'o/r')] })), { now });
+  assert.deepStrictEqual(withCounted, plain);
+  const standsOf = (list) => {
+    const read = report.readEvents(list.map((e) => JSON.stringify(e)).join('\n'), { process: shapes.loadProcess() });
+    return report.figures({ facts: report.itemFacts(read.events), weighed: report.weigh(read.events, null), weights: { ok: null }, baseline: { ok: null }, process: shapes.loadProcess(), now: NOW })
+      .stands.map((s) => s.repo);
+  };
+  const dir = writtenFolder(scenario());
+  const dirC = writtenFolder(scenario({ extra: [countedBody(200)] }));
+  const lines = (d) => readText(path.join(d, fs.readdirSync(d).find((f) => f.endsWith('.jsonl')))).trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepStrictEqual(standsOf(lines(dirC)), standsOf(lines(dir)));
+});
+
+test('AC14.4/AC14.5/AC8.4/AC8.5: countedEventsOf takes the mark from the read events', () => {
+  const now = () => new Date(NOW);
+  // a mark and no Clean accepts set event: one body
+  const list = [countMark(10), planned(1, 15), land(1, 20), hold(1, 18)];
+  const dir = writtenFolder(list);
+  const bodies = report.countedEventsOf(dir, { now });
+  assert.deepStrictEqual(bodies, [{ kind: 'counted', repo: 'o/r', item: null, markedAt: iso(T0 + 10 * MIN), settingsComment: 5, merged: 1, questions: { 'merge-no-grant': 1 } }]);
+  for (const body of bodies) {
+    const checked = shapes.validateEvent(events.completeEvent({ event: body, now, account: 'a1' }));
+    assert.ok(checked.ok, (checked.errors || []).join('; '));
+  }
+  // repositories sorted by slug
+  const two = report.countedEventsOf(writtenFolder([countMark(10, 'here', 'z/a'), countMark(10)]), { now });
+  assert.deepStrictEqual(two.map((b) => b.repo), ['o/r', 'z/a']);
+  // no published set event (an admin comment not yet read): nothing; a mark taken back: nothing
+  assert.deepStrictEqual(report.countedEventsOf(writtenFolder(scenario()), { now }), []);
+  assert.deepStrictEqual(report.countedEventsOf(writtenFolder([countMark(10), countMark(20, 'none')]), { now }), []);
+});
