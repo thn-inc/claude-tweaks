@@ -707,7 +707,9 @@ test('AC11.3: the marker on a line that is not the last does not match', (t) => 
 
 test('AC12.1: with a card comment on the issue, highestAsk, deputyAnswered and the answer reader return what they return without it', (t) => {
   const { w, s } = seeded(t);
-  withCard(w, '/answer merge\n/set deputy off\n<!-- engine-question widgets#7 q9 tests-failed -->\n');
+  // each of the last two lines, posted as written by the engine, is a marker its reader takes (a question numbered 9, the deputy's
+  // `ceiling` answer); the card's escaping keeps both readers at their no-card value
+  withCard(w, '/answer merge\n/set deputy off\n<!-- engine-question widgets#7 q9 tests-failed -->\n<!-- engine-deputy widgets#7 q9 ceiling -->\n');
   endFor(s, 'stop');
   const all = pulls.comments(w.github, SLUG, 7);
   const mine = pulls.engineMatcher(w.github, SLUG);
@@ -716,5 +718,6 @@ test('AC12.1: with a card comment on the issue, highestAsk, deputyAnswered and t
   const without = all.filter((c) => !card.includes(c));
   assert.strictEqual(holds.highestAsk(all, mine, 'widgets', 7), holds.highestAsk(without, mine, 'widgets', 7));
   assert.deepStrictEqual(holds.deputyAnswered(all, mine, 'widgets', 7), holds.deputyAnswered(without, mine, 'widgets', 7));
-  assert.ok(!answers.answerBatch(all, { question: { id: 0 }, lastAnswer: 0 }, mine).some((c) => c.id === card[0].id));
+  const cp = { question: { id: 0 }, lastAnswer: 0 };
+  assert.deepStrictEqual(answers.answerBatch(all, cp, mine), answers.answerBatch(without, cp, mine));
 });
