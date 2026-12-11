@@ -124,12 +124,15 @@ function aboutOf(s, { gap = false, notes = null } = {}) {
   return about;
 }
 
+// The passage's labels, in the order the posted question prints them.
+const PASSAGE_LABELS = Object.freeze({ did: 'Did', decided: 'Decided', open: 'Open', status: 'Status' });
+
 // The worker's passage of the posted question, one line each, every text through holds.modelText.
 function passageLines(about) {
   if (about.unreadable) return ["The worker's card could not be read."];
   if (about.card === null) return ['The worker left no card.'];
   const lines = ["What the worker left (its own words, not checked):"];
-  for (const [key, label] of [['did', 'Did'], ['decided', 'Decided'], ['open', 'Open'], ['status', 'Status']]) {
+  for (const [key, label] of Object.entries(PASSAGE_LABELS)) {
     if (key in about.card) lines.push(`  ${label}: ${holds.modelText(about.card[key])}`);
   }
   // a card whose labels all read empty, or whose STATUS is none of the three: the heading alone would read as a cut passage
