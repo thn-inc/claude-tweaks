@@ -759,6 +759,18 @@ test('AC7.1: today at the 0.10 default with events of today summing to 0.10 call
   assert.deepStrictEqual([held.deputy.cause, held.question.standIn, held.question.standInText], ['over-limit', 'over-limit', 'the deputy used its 0.10 points for today on this machine']);
 });
 
+test('#6956 AC8.2 AC22.1 AC22.4: a hold of an item seeded with deputyDrafted calls zero times with already-answered, at either level', async (t) => {
+  for (const level of ['drafts', 'answers']) {
+    const box = useDeputy(t, { level });
+    const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+    const seeded = (s, cp) => { if (!cp.deputyDrafted && !cp.held) checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cp, { deputyDrafted: { ask: 1, hold: 'ceiling', answer: 'change' } }), w.ctx().now); return null; };
+    await goWith(w, launch, { deps: { beforeStep: seeded } });
+    const held = kinds(w, 'held')[0];
+    assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn, box.reads], [0, 'already-answered', 'not-handed-over', 0], level);
+    t.mock.restoreAll();
+  }
+});
+
 test('AC7.2: a Build trip the deputy started earlier that day still launches its next worker', async (t) => {
   // a limit the deputy's own call goes over: the Build visit its answer started still launches
   useDeputy(t, { points: 0.0001 });
@@ -1514,7 +1526,7 @@ test('#6956 AC7.1 AC7.2 AC7.3: the note is one neutralized text on the event, in
     const p = ceilingWorld(t, { replies: [['ANSWER: change', 'NOTE: ' + bad, 'REASON: r', 'QUOTE: ' + CARD_LINE].join('\n')] });
     await goWith(p.w, p.launch);
     const d = kinds(p.w, 'held')[0].deputy;
-    assert.deepStrictEqual([d.outcome, d.cause, 'draft' in d, p.w.cp().deputyDrafted ?? null], ['passed', 'passed', false, null], bad.slice(0, 8));
+    assert.deepStrictEqual([d.outcome, d.cause, 'draft' in d, p.w.cp().deputyDrafted], ['passed', 'passed', false, null], bad.slice(0, 8));
     assert.strictEqual(d.reading, 'r', bad.slice(0, 8));
     t.mock.restoreAll();
   }
@@ -1557,7 +1569,7 @@ test('#6956 AC8.1 AC8.2 AC8.4: a draft uses the item one answer; a later hold of
   drafts(t);
   const p = ceilingWorld(t, { replies: ['ANSWER: pass\nREASON: not sure'] });
   await goWith(p.w, p.launch);
-  assert.deepStrictEqual([p.launch.calls.length, p.w.cp().deputyDrafted ?? null], [1, null]);
+  assert.deepStrictEqual([p.launch.calls.length, p.w.cp().deputyDrafted], [1, null]);
   p.w.comments.push({ number: 7, id: ++p.w.commentIds, login: 'boss', type: 'User', body: '/answer change read less' });
   p.w.queue.push({ ...edit('n1'), card: null }, { ...edit('n2'), card: null });
   const next = deputyLaunch(p.w, ['ANSWER: pass\nREASON: no card to read']);
