@@ -503,6 +503,32 @@ test('#4303: redirectWriteTargets without quoting reads `>& file`, and no `2>&` 
   assert.deepStrictEqual(redirectWriteTargets(['echo', 'x', '>>&/main/f.js'], '/r'), []);
 });
 
+// #4447: a `<` or `>` inside arithmetic is an operator. bash 3.2 and 5 write nothing for
+// `echo $(( a>1 ))` and `x=$(( 3>2 ))`, and reject `(( a>1 || "${x:-")"}" ))` as a syntax error.
+test('#4447: a comparison or shift inside arithmetic is no redirect', () => {
+  const files = (cmd) => fileWriteTargets(cmd, '/r').map((t) => t.file);
+  for (const cmd of [
+    'echo $(( a>1 ))', 'x=$(( 3>2 ))', 'echo $(( a > 1 ))', 'echo $((a > 1))',
+    'echo $(( a>=1 ))', 'echo $(( a >= 1 ))', 'echo $(( a>>1 ))', 'echo $(( a >> 1 ))', 'echo $(( a<1 || b > 2 ))',
+    'echo $(( (a) > 1 ))', 'echo $(( $((a > 1)) > 0 ))', 'echo $(( a\n> 1 ))',
+    '((a > 1))', 'if ((a > 1)); then true; fi', 'for ((i=3; i > 0; i--)); do true; done',
+    'echo $[ a>1 ]', 'echo $[ a > 1 ]', 'echo $[ b[0] > 1 ]',
+    '(( a>1 || "${x:-")"}" ))',
+  ]) assert.deepStrictEqual(files(cmd), [], cmd);
+});
+test('#4447: a redirect outside arithmetic, or in a substitution inside it, still resolves', () => {
+  const files = (cmd) => fileWriteTargets(cmd, '/r').map((t) => t.file);
+  for (const cmd of [
+    'echo $(( 1>0 )) > /main/f.js', 'echo $(( 1>0 ))>/main/f.js', 'echo $[ 1>0 ] > /main/f.js',
+    '((a > 1)) > /main/f.js', '((a > 1)) && echo x > /main/f.js',
+    'echo $(( $(echo 1 > /main/f.js) + 1 ))', 'echo $[ $(echo 1 > /main/f.js) + 1 ]',
+    // Not arithmetic: the inner `(` does not close at `))`, so these are subshells.
+    'echo $((echo x > /main/f.js) )', '((echo x > /main/f.js) )',
+    // Quoted openers start no arithmetic.
+    "echo '$((' > /main/f.js '))'", 'echo "\\$[" > /main/f.js ]',
+  ]) assert.deepStrictEqual(files(cmd), [MAIN_F], cmd);
+});
+
 // #4460: a quoted or escaped `(` is file text: bash 3.2 and 5 write /r/(x for `echo x > '(x'`, `> "(x"`,
 // `> \(x` and the csh forms `>& '(x'` and `>&'(x'`. A `(` that a `$` expansion supplies is text too:
 // `A='(x'; echo x > $A` and `>$A` write /r/(x. Only a bare `(` opens a process substitution, which
@@ -1331,7 +1357,7 @@ for (const command of [
 
 // Named false denies: bash 3.2, bash 5 and zsh write nothing, and the scanner names a fragment. One token
 // cannot see the expansion an earlier token opened. Base reads the plain word the same way
-// (`echo ${M:-a foo>x}` gives /r/x}, `echo $(( a b>1 ))` gives /r/1), and a deny is the safe side of it.
+// (`echo ${M:-a foo>x}` gives /r/x}), and a deny is the safe side of it.
 // A `}` inside a backtick is counted too, so the `${` around it reads as closed. `echo $'\'\ >x'` is the
 // tokenizer's misreading of `$'\'`, not a prefix rule: it ends the ANSI-C string at the escaped quote, so the
 // blank and `>x'` read as bare words (the spaced `echo $'\' >x'` gives `x'` at base too). bash 3.2, bash 5 and
@@ -1339,7 +1365,7 @@ for (const command of [
 test('AC1.1 #4294: an expansion the prefix cannot see open, or a misread ANSI-C string, reads as a false deny, as the plain word does', () => {
   assert.deepStrictEqual(fileWriteTargets("echo $'\\'\\ >x'", '/r'), [{ action: 'write', file: path.resolve('/r', "x'") }]);
   assert.deepStrictEqual(fileWriteTargets('echo ${M:-a $N\\ >x}', '/r'), [{ action: 'write', file: path.resolve('/r', 'x}') }]);
-  assert.deepStrictEqual(fileWriteTargets('echo $(( $M\\ >1 ))', '/r'), [{ action: 'write', file: path.resolve('/r', '1') }]);
+  assert.deepStrictEqual(fileWriteTargets('echo $(( $M\\ >1 ))', '/r'), []); // arithmetic since #4447
   assert.deepStrictEqual(fileWriteTargets('echo ${M:-`d}`\\ >x}', '/r'), [{ action: 'write', file: path.resolve('/r', 'x}') }]);
 });
 
