@@ -221,10 +221,10 @@ A `counted` event is the engine's count of the items merged since the maintainer
 
 | Field | Required | Type | Meaning | Across machines |
 |---|---|---|---|---|
-| `markedAt` | yes | string, ISO time | the mark the count starts from | identity |
-| `settingsComment` | yes | integer | the comment of the settings issue that carries the mark | per machine |
-| `merged` | yes | integer, not negative | items merged since the mark | summed |
-| `questions` | yes | object | kind key → count of questions asked in those items | summed per key |
+| `markedAt` | yes | string, ISO time | the time of the mark this count runs from | identity |
+| `settingsComment` | yes | integer | the id of the mark's comment, copied from the mark's `set` event | identity |
+| `merged` | yes | integer, 0 or more | loop items merged at or after the mark | summed |
+| `questions` | yes | object | kind key to count, keys as in the `measured` event's `questions` | summed per key |
 
 A count is identified by the machine whose events file carried it, with `repo` and `markedAt`; the newest `counted` event by `at` replaces every earlier one of that identity.
 
@@ -252,7 +252,7 @@ Defaults, in force when no line counts: `clean-accepts` off, `clean-accepts-limi
 
 The value of `count-mark` is the time of its comment (its creation time, not the edit time), and its `decided` set event carries that time as `markedAt`, an ISO time; an edited `count-mark` line voids the mark (value `none`, no `markedAt`).
 
-Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue` and `settingsComment` reach it only once its Stand-ins page adds them there.
+Constraint from the hub's side: it draws a machine's line from its newest machine-level event, from a table of kind and reason sentences, and shows a pair the table does not hold as raw text. An item-less `decided` event never reaches an item's card, so before the hub knows this event a machine's line may read "decided" in raw text after the maintainer types a line, until that machine's next machine-level event; no question or item is touched. The hub reads only the event keys on its allow-list, so `setting`, `value`, `settingsIssue`, `settingsComment` and `markedAt` reach it only once its Stand-ins page adds them there.
 
 ## Required fields
 

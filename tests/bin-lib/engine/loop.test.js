@@ -3727,6 +3727,19 @@ test('Reading B (engine run): a throwing measure stops nothing', async (t) => {
   assert.strictEqual(w.events().filter((e) => e.kind === 'measured').length, 0);
 });
 
+test('engine run: a measure fault, a clean pass, then the same fault again prints the fault line twice', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  measureSeed(w);
+  let reads = 0;
+  const c = loopCli(w, {
+    measuredEventsOf: () => { reads += 1; if (reads === 2) return []; throw new TypeError('boomC'); },
+    onSleep: (_c, n) => { if (n > 3) return 'stop'; w.tick(11 * 60000); return null; },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(reads >= 3, 'three passes read');
+  assert.strictEqual(c.out.filter((l) => l === 'the stand-ins measure could not be worked out: boomC\n').length, 2, textOf(c.out));
+});
+
 test('engine run: both reads failing on every pass print each fault line once, and runLoop hands deps.countedEventsOf through', async (t) => {
   const w = loopWorld(t, { granted: false });
   measureSeed(w);

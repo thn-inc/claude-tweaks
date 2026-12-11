@@ -225,6 +225,33 @@ test('the event-kind and required-field tables equal the code', () => {
   assertDocMatchesCode(docText());
 });
 
+// The counted table restates the spec's Data / API Surface rows (#6953), cell for cell.
+const COUNTED_TABLE = [
+  "| Field | Required | Type | Meaning | Across machines |",
+  "|---|---|---|---|---|",
+  "| `markedAt` | yes | string, ISO time | the time of the mark this count runs from | identity |",
+  "| `settingsComment` | yes | integer | the id of the mark's comment, copied from the mark's `set` event | identity |",
+  "| `merged` | yes | integer, 0 or more | loop items merged at or after the mark | summed |",
+  "| `questions` | yes | object | kind key to count, keys as in the `measured` event's `questions` | summed per key |"
+].map((r) => unescapedCells(r).map(strip));
+const countedCells = (text) => section(text, 'The counted event').filter((l) => l.trim().startsWith('|')).map((r) => unescapedCells(r).map(strip));
+
+test('the counted event table carries the spec\'s Field, Required, Type, Meaning and Across machines cells', () => {
+  assert.deepStrictEqual(countedCells(docText()), COUNTED_TABLE);
+});
+
+test('the counted table pin goes red when a cell drifts', () => {
+  const text = docText();
+  const mutations = {
+    'settingsComment per machine': text.replace('| the id of the mark\'s comment, copied from the mark\'s `set` event | identity |', '| the id of the mark\'s comment, copied from the mark\'s `set` event | per machine |'),
+    'merged meaning loosened': text.replace('loop items merged at or after the mark', 'items merged since the mark'),
+  };
+  for (const [name, m] of Object.entries(mutations)) {
+    assert.notStrictEqual(m, text, name + ' did not change the text');
+    assert.notDeepStrictEqual(countedCells(m), COUNTED_TABLE, name);
+  }
+});
+
 test('the pin goes red when a kind or field drifts', () => {
   const text = docText();
   const mutations = {
