@@ -103,6 +103,7 @@ const CALL_PERMISSIONS = Object.freeze({
   'search issues': entry('issues', 'read'),
   'file an issue': entry('issues', 'write'),
   'comment on an issue': entry('issues', 'write'),
+  'edit a comment': entry('issues', 'write'),
   'add a label': entry('issues', 'write'),
   'create a label': entry('issues', 'write'),
   'edit the body of an issue': entry('issues', 'write'),

@@ -298,8 +298,8 @@ test('the comparison scan goes red', () => {
 
 // ---- the settings issue's two calls (#6811) ------------------------------------------------------------------------
 
-test('AC16.1: CALL_PERMISSIONS holds \'create a label\' and \'edit the body of an issue\', each issues: write', () => {
-  for (const name of ['create a label', 'edit the body of an issue']) {
+test('AC16.1: CALL_PERMISSIONS holds \'create a label\', \'edit the body of an issue\' and \'edit a comment\', each issues: write', () => {
+  for (const name of ['create a label', 'edit the body of an issue', 'edit a comment']) {
     assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission: 'issues', level: 'write' }, name);
   }
 });

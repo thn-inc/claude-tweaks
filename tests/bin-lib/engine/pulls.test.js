@@ -251,6 +251,16 @@ test('postComment and removeLabel', () => {
   assert.strictEqual(pulls.removeLabel(fake(http(403)), SLUG, 7, 'x').ok, false);
 });
 
+test('editComment PATCHes the comment by id and a refusal is a value', () => {
+  const seen = [];
+  const gh = { api: (args, call) => { seen.push({ args, call }); return good({ id: 5 }); } };
+  assert.deepStrictEqual(pulls.editComment(gh, SLUG, 5, 'new body'), { ok: true });
+  assert.deepStrictEqual(seen, [{ args: ['--method', 'PATCH', 'repos/acme/widgets/issues/comments/5', '-f', 'body=new body'], call: 'edit a comment' }]);
+  assert.deepStrictEqual(pulls.editComment(fake(http(403)), SLUG, 5, 'x'), { ok: false, detail: 'edit comment: HTTP 403' });
+  assert.throws(() => pulls.editComment(gh, SLUG, 0, 'x'), /not a positive integer/);
+  assert.throws(() => pulls.editComment(gh, 'not-a-slug', 5, 'x'));
+});
+
 test('a failed read throws a GithubError naming what was read', () => {
   for (const [name, call, re] of [
     ['pull', (g) => pulls.pull(g, SLUG, 9), /pull request acme\/widgets#9/],
@@ -633,6 +643,7 @@ test('every pulls call passes its call name', () => {
   eq(() => pulls.issueEvents(gh, SLUG, 3), ['read the history of an issue']);
   eq(() => pulls.comments(gh, SLUG, 3), ['read the comments of an issue']);
   eq(() => pulls.postComment(gh, SLUG, 3, 'b'), ['comment on an issue']);
+  eq(() => pulls.editComment(gh, SLUG, 3, 'b'), ['edit a comment']);
   eq(() => pulls.removeLabel(gh, SLUG, 3, 'l'), ['remove a label']);
   eq(() => pulls.addLabel(gh, SLUG, 3, 'l'), ['add a label']);
   eq(() => pulls.reopenIssue(gh, SLUG, 3), ['reopen an issue']);
