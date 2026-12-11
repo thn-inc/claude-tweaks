@@ -296,6 +296,10 @@ test('markerLine and noticeMarker give the two marker forms', () => {
   assert.strictEqual(text[1], 'Rule 1: ' + deputy.ruleText());
   assert.strictEqual(text[2], 'To switch it on: /set deputy on rule 1');
   assert.strictEqual(text[3], deputy.noticeMarker(2, 1));
+  assert.deepStrictEqual(deputy.noticeText({ repoName: 'repo', handed: 2, runs: 1, level: 'answers' }).split('\n'), text);
+  // #6956: at drafts the line to switch it on keeps the level, so following it never moves him to answers
+  const drafts = deputy.noticeText({ repoName: 'repo', handed: 2, runs: 1, level: 'drafts' }).split('\n');
+  assert.deepStrictEqual(drafts, [...text.slice(0, 2), 'To switch it on: /set deputy drafts rule 1', text[3]]);
 });
 
 test('ruleText is storyboard screen 9\'s paragraph as one line', () => {
@@ -718,6 +722,7 @@ test('AC6.3: that case posts exactly one notice with marker engine-notice deputy
   assert.strictEqual(notices().length, 1);
   assert.deepStrictEqual(held.notice, { standIn: 'deputy', handed: 2, runs: 1, comment: notices()[0].id });
   assert.ok(notices()[0].body.startsWith('The deputy is off in widgets: you handed over rule 2; this engine runs rule 1.'));
+  assert.ok(notices()[0].body.split('\n').includes('To switch it on: /set deputy on rule 1'), 'at answers the line to switch it on is the on line');
   // answered change by the maintainer: Build runs again to the same kind of hold, a second one
   w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer change read less' });
   w.queue.push(edit('p3', cardText('partial')), edit('p4', cardText('partial')));
@@ -1550,10 +1555,12 @@ test('#6956 AC7.1: a note carrying a newline and marker-shaped lines cannot put 
   assert.ok(!note.includes('\n') && !note.includes('<!--'), note);
 });
 
-test('#6956 AC4.1: drafts rule 2 on an engine that runs rule 1 is older-rule with its notice', async (t) => {
+test('#6956 AC4.1: drafts rule 2 on an engine that runs rule 1 is older-rule with its notice, whose line to switch it on keeps drafts', async (t) => {
   const { w, launch, held } = await ceilingHeld(t, undefined, { deputyOn: { level: 'drafts', rule: 2 } });
   assert.deepStrictEqual([launch.calls.length, held.deputy.cause, held.question.standIn], [0, 'older-rule', 'older-rule']);
-  assert.strictEqual(w.comments.filter((c) => c.number === 11 && c.body.split('\n').includes('<!-- engine-notice deputy rule 2 to 1 -->')).length, 1);
+  const posted = w.comments.filter((c) => c.number === 11 && c.body.split('\n').includes('<!-- engine-notice deputy rule 2 to 1 -->'));
+  assert.strictEqual(posted.length, 1);
+  assert.ok(posted[0].body.split('\n').includes('To switch it on: /set deputy drafts rule 1'), posted[0].body);
   const { comment, ...notice } = held.notice;
   assert.deepStrictEqual(notice, { standIn: 'deputy', handed: 2, runs: 1 });
   assert.ok(Number.isInteger(comment) && comment >= 1, String(comment));

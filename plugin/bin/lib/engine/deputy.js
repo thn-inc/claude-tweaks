@@ -202,12 +202,13 @@ function commentText({ repoName, number, station, title, answer, note, why }) {
   ].join('\n');
 }
 
-// The comment on the settings issue when the maintainer handed over a rule number this engine does not run.
-function noticeText({ repoName, handed, runs }) {
+// The comment on the settings issue when the maintainer handed over a rule number this engine does not run. `level` is the
+// level handed over (settings.deputyLevel): at drafts the line to switch it on keeps drafts, at any other level it is the on line.
+function noticeText({ repoName, handed, runs, level }) {
   return [
     `The deputy is off in ${repoName}: you handed over rule ${handed}; this engine runs rule ${runs}.`,
     `Rule ${runs}: ${ruleText()}`,
-    `To switch it on: /set deputy on rule ${runs}`,
+    `To switch it on: /set deputy ${level === 'drafts' ? 'drafts' : 'on'} rule ${runs}`,
     noticeMarker(handed, runs),
   ].join('\n');
 }
@@ -276,9 +277,9 @@ function callInput(s, cp, desc, kind) {
 }
 
 // The notice on the settings issue for a rule number this engine does not run (settings.js' settingsNotice, which says a
-// failure once and returns null).
-function noticeFor(s, issue, handed) {
-  const text = noticeText({ repoName: repoOf(s), handed, runs: RULE });
+// failure once and returns null); `level`, the level handed over, picks its line to switch it on.
+function noticeFor(s, issue, handed, level) {
+  const text = noticeText({ repoName: repoOf(s), handed, runs: RULE, level });
   return settings.settingsNotice(s, issue, { standIn: 'deputy', text, handed, runs: RULE });
 }
 
@@ -298,7 +299,7 @@ async function consider(s, cp, desc) {
   const on = read.values.deputy;
   const level = settings.deputyLevel(on);
   if (level === 'off') return no('off');
-  if (on.rule !== RULE) return no('older-rule', { handed: on.rule, runs: RULE, notice: noticeFor(s, read.issue, on.rule) });
+  if (on.rule !== RULE) return no('older-rule', { handed: on.rule, runs: RULE, notice: noticeFor(s, read.issue, on.rule, level) });
   let weights = null;
   try { weights = deputyDay.readWeights(s.dir).ok || null; } catch { weights = null; }
   if (!weights) return no('no-weights');
