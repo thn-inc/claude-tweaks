@@ -4,7 +4,7 @@
 
 **Goal:** Give the deputy a middle level, `drafts`: the same call on the same four kinds of hold, carried out nowhere, written into the question and onto the `held` event; then record what the maintainer did with each draft (`draftUse`) and what became of a sent one (`draftOutcome`), with the tally in `engine report`.
 
-**Architecture:** The level is a new key `level` beside `on`/`rule` in `values.deputy` (`settings.js`). `deputy.run` (`deputy.js`) shares everything up to the checked reply; at `drafts` it records a `drafted` step on `deputyCall` and `deputyDrafted` on the checkpoint instead of `carryOn`, and `item-state.js`'s `hold`/`postHold` post the question with the draft lines and a draft marker. The classification is made once, in `answers.carry`'s `pick` (and `handAction`), which every word path already spreads into its `decided` event; the outcome is written by the move that settles the item (`merge.js` land, `item-state.js` `postHold`, `end.js` `endWithoutMerge`) and cleared from the checkpoint (`draftSent`) in that same move.
+**Architecture:** The level is a new key `level` beside `on`/`rule` in `values.deputy` (`settings.js`). `deputy.run` (`deputy.js`) shares everything up to the checked reply; at `drafts` it records a `drafted` step on `deputyCall` and `deputyDrafted` on the checkpoint instead of `carryOn`, and `item-state.js`'s `hold`/`postHold` post the question with the draft lines and a draft marker. The classification is made once, in `answers.carry`'s `pick` (and `handAction`), which every word path already spreads into its `decided` event; the outcome is written by the move that settles the item (`merge.js` land, `answers.js` `handAction`'s hand merge, `item-state.js` `postHold`, `end.js` `endWithoutMerge`) and cleared from the checkpoint (`draftSent`) in that same move.
 
 **Tech Stack:** Node 18+ CommonJS, `node --test` (built in, no dependencies).
 
@@ -25,7 +25,7 @@ Where the spec's Current State or Key Files disagree with the code, the code win
 9. **Where the draft's note is kept.** AC21 fixes `deputyDrafted: { ask, hold, answer }`. The note the engine compares with is `cp.deputyCall.note` at step `drafted` (one draft per item, and no later call can replace `deputyCall` once `deputyDrafted` is set). No second copy of the note.
 10. **`checkpoint.js` is not in Key Files but must change**: `STEPS_DEPUTY`, `isDeputyCall`, `pickup` and two new additive keys (`checkpoint.js:57-111`).
 11. **Pins outside Key Files that go red by design**: `stand-in-shapes.test.js:87`, `shapes.test.js:982` and `:1214` (closed lists gain `drafted`), `word.test.js:106` and `:114` (`KNOWS` gains an entry), `settings.test.js:294,303,329` (a literal line count of 8).
-12. **A pull request merged by hand writes no land event.** `handAction`'s merged-by-hand path (`answers.js:294-300`) moves straight to `LAND` with a `decided` event only; `report.isLand` never matches it. Per the spec, `draftOutcome: 'merged'` goes on the land event only, so such an item stays "open" in the tally (Open questions).
+12. **A pull request merged by hand writes no land event; its `decided` event carries the outcome.** `handAction`'s merged-by-hand path (`answers.js:294-300`) moves straight to `LAND` with a `decided` event only, so `report.isLand` never matches it and `landStep` never runs for it. Settled by the spec's Plan Review Clarifications: when a sent draft's outcome is owed (`cp.draftSent === true`), that `decided` event carries `draftOutcome: 'merged'` and its move clears `draftSent`; it is the item's one `draftOutcome` event, and the tally counts it merged (it landed on main). Task 8 owns it.
 
 ## Global Constraints
 
@@ -119,7 +119,7 @@ Skills checked and not applicable: **engine-label-reads** (no new label read; th
 ## Review Focus
 
 1. **A note with `@`, `#123`, a markdown link, `<tag>` or a path of this machine**: the event's `deputy.draft.note`, the question's `Its note:` line and `cp.deputyCall.note` are one string, with no live mention, reference or tag and no machine path (Task 5, `#6956 AC7.1 AC7.2`).
-2. **The maintainer re-types the draft's note with different line breaks or a trailing space**: still `as-written` (whitespace collapsed); a note that differs only by the U+200B `neutralize` put after an `@` reads `edited` (Task 7 asserts both, so the behavior is chosen, not accidental).
+2. **The maintainer re-types the draft's note with different line breaks or a trailing space**: still `as-written` (whitespace collapsed); a note copied from the rendered page whose bytes differ from the stored one (a dropped U+200B after `@`, `<` for `&lt;`) reads `edited`, as the spec's Plan Review Clarifications settle it (Task 7's `#6956 AC13.2: a note copied from the rendered page ...` asserts both directions).
 3. **A kill at every new write** (`drafted` put, the question post, the `held` move, the trip back before a sent draft's `decided` move): one call, one question, one `held` event, one `draftUse`, one `draftOutcome` (Tasks 5, 7).
 4. **An item admitted again after a drafted question was stopped**: no second call at either level, the question numbers continue, and Accept does not mark it `deputy-answered` (Task 6).
 5. **A sibling part's `held` fields or `knows` entry merged beside these**: `draftOutcome` and `deputy.draft` sit beside the question block, never inside it; `KNOWS` appends (Tasks 5, 10).
@@ -312,6 +312,7 @@ git commit -m "Read /set deputy drafts rule {n} into the deputy's level — leve
 ### Task 3: The draft's marker, its lines in the question, and its checkpoint fields
 
 **Role:** integration
+**Review risk:** high (decision logic: the predicate that decides whether an answer is classified)
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/deputy-rule.js:18-23` (`draftMarkerLine`, `draftMarkerPattern`)
@@ -529,7 +530,7 @@ git commit -m "Put the day's use of the points on the deputy object — date, us
 - Produces:
   - `consider(s, cp, desc)`: `'off'` when `deputyLevel(read.values.deputy) === 'off'`; the `older-rule` check applies to `drafts` as to `answers`; a drafted call recorded for this very hold and not yet followed by its `held` move (`cp.deputyCall.step === 'drafted' && alreadyAsked(cp, desc.reason)`) returns `already-asked` before anything else but the kind; then `cp.deputyAnswered || cp.deputyDrafted` returns `already-answered`; the `call: true` result carries `level`.
   - `run(s, cp, desc)` at `drafts`, for a reply that passes `decide` and `checkQuotes`: `{ answered: false, outcome: 'drafted', cause: 'drafted', standIn: 'drafted', standInText: 'the deputy drafted an answer; sending it is yours', block, reading: null, points, failing, day, draft }` with `draft = { answer, note?, quotes }`. Nothing is carried out.
-  - The checkpoint after a draft: `deputyCall = { ...base, step: 'drafted', standIn: 'drafted', cause: 'drafted', answer, note? (the stored note), quotes, points, reading: null }` and `deputyDrafted = { ask, hold, answer }`, written in one `state.put` before the question is posted; `postHold`'s move rewrites `deputyDrafted.ask` to the number the question was posted under.
+  - The checkpoint after a draft: `deputyCall = { ...base, step: 'drafted', standIn: 'drafted', cause: 'drafted', answer, note? (the stored note), quotes, points, reading: null }` and `deputyDrafted = { ask, hold, answer }`, written in one `state.put` before the question is posted; `postHold`'s move rewrites `deputyDrafted.ask` to the number the question was posted under and leaves `deputyCall.ask` as recorded (after a withdrawn post the two differ; readers of the draft match `deputyCall` to `deputyDrafted` by `step === 'drafted'` and `hold`, never by `ask` — Task 7's `draftUseOf`).
   - The stored note: `s.scrub(holds.modelText(reply.note)).trim()` (`modelText`'s `neutralize` already puts U+200B after every `@`, so the question's `quiet` leaves it as it is); a stored note that is empty or longer than `answers.NOTE_MAX` makes the reply a pass (`cause: 'passed'`, `reading` the reply's `why`), as an over-long note is today. The event's `draft.quotes`: `reply.quotes.map((q) => s.scrub(q))`.
 
 Failure paths of the new step:
@@ -729,6 +730,7 @@ git commit -m "Let the deputy draft at the drafts level — the same checked rep
 ### Task 6: The draft is the item's one answer across admissions
 
 **Role:** integration
+**Review risk:** high (decision logic: once-per-item eligibility across admissions)
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/run-item.js:76` (require `deputyDrafted`), `:204-230` (`admitPath`'s seed)
@@ -838,10 +840,11 @@ git commit -m "Seed the deputy's draft at admission beside its answer — a new 
 - Modify: `plugin/bin/lib/engine/answers.js:209-211` (a `draftUseOf` beside `pickupOf`), `:285-320` (`handAction`), `:381-423` (`carryRunAgain`), `:428-447` (`changeTrip`), `:456-459` (`finishDecided`), `:463-519` (`carry`), `:542` (exports)
 - Test: `tests/bin-lib/engine/answers.test.js`
 - Test: `tests/bin-lib/engine/deputy-day.test.js`
+- Test: `tests/bin-lib/engine/deputy.test.js` (the withdraw-and-ask-again seam of Task 5's `#6956 AC14.2` lives there)
 
 **Interfaces:**
-- Consumes: `checkpoint.draftAsked(cp)` (Task 3); `cp.deputyCall.note` at step `drafted` (Task 5).
-- Produces: `answers.draftUseOf(cp, word, note) -> { draftUse } | {}` — `{}` unless `checkpoint.draftAsked(cp)`; `not-used` when `word !== cp.deputyDrafted.answer`; `as-written` for `run-again` by its word; for `change`, `as-written` when `collapseWs(note) === collapseWs(drafted)` (`drafted` = `cp.deputyCall.note` when `cp.deputyCall.step === 'drafted'` and its `ask` is `cp.deputyDrafted.ask`), else `edited`. `draftSentOf(pick) -> { draftSent: true } | {}` for `as-written`/`edited`. The pick carried into every word path is `{ ...pickupOf(c), ...draftUseOf(cp, parsed.word, parsed.note) }`; `cp.pickup` (written by `changeTrip`'s trip back) may hold `draftUse`, so `finishDecided` writes it after a kill.
+- Consumes: `checkpoint.draftAsked(cp)` (Task 3); `cp.deputyCall.note` at step `drafted`, and `deputyDrafted.ask` rewritten by `postHold` while `deputyCall.ask` is not (Task 5).
+- Produces: `answers.draftUseOf(cp, word, note) -> { draftUse } | {}` — `{}` unless `checkpoint.draftAsked(cp)`; `not-used` when `word !== cp.deputyDrafted.answer`; `as-written` for `run-again` by its word; for `change`, `as-written` when `collapseWs(note) === collapseWs(drafted)` (`drafted` = `cp.deputyCall.note` when `cp.deputyCall.step === 'drafted'` and `cp.deputyCall.hold === cp.deputyDrafted.hold`; never keyed on `cp.deputyCall.ask`, which `postHold` does not rewrite when a withdrawn question is asked again under the next number — only `cp.deputyDrafted.ask` follows it, and `checkpoint.draftAsked(cp)` already ties that to `cp.asked`), else `edited`. His note is compared as written, after white-space collapse only: no `holds.modelText`, `neutralize`, `quiet` or `s.scrub` pass runs on his side (spec Plan Review Clarifications), so a note copied from the rendered page whose bytes differ from the stored one (a dropped U+200B after `@`, `<` for the stored `&lt;`, `](` for `] (`) reads `edited`, and the hub's byte-for-byte `draft.note` reads `as-written`. `draftSentOf(pick) -> { draftSent: true } | {}` for `as-written`/`edited`. The pick carried into every word path is `{ ...pickupOf(c), ...draftUseOf(cp, parsed.word, parsed.note) }`; `cp.pickup` (written by `changeTrip`'s trip back) may hold `draftUse`, so `finishDecided` writes it after a kill.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -888,8 +891,22 @@ test('#6956 AC13.1: run-again is as-written by its word; draftUseOf is the close
   assert.deepStrictEqual(answersMod.draftUseOf(cp('run-again'), 'change', 'x'), { draftUse: 'not-used' });
   assert.deepStrictEqual(answersMod.draftUseOf(cp('change', 'a  b'), 'change', ' a b '), { draftUse: 'as-written' });
   assert.deepStrictEqual(answersMod.draftUseOf(cp('change', 'a b'), 'change', 'a c'), { draftUse: 'edited' });
-  // Review Focus 2: the U+200B neutralize put after an @ in the stored note makes a re-typed plain @ an edit
-  assert.deepStrictEqual(answersMod.draftUseOf(cp('change', 'ask @\u200Bsomeone first'), 'change', 'ask @someone first'), { draftUse: 'edited' });
+});
+
+test('#6956 AC13.2: a note copied from the rendered page, visibly equal but byte-different from the stored draft, is edited; the stored bytes are as-written', () => {
+  const cp = (note) => ({ asked: 3, held: { reason: 'ceiling', text: '' }, question: { id: 9, kind: 'ceiling', offers: ['change', 'stop'] },
+    deputyDrafted: { ask: 3, hold: 'ceiling', answer: 'change' }, deputyCall: { ask: 3, hold: 'ceiling', step: 'drafted', answer: 'change', note } });
+  const stored = 'ask @\u200Bsomeone about &lt;b> first'; // what modelText stored: U+200B after @, &lt; for <
+  assert.deepStrictEqual(answersMod.draftUseOf(cp(stored), 'change', 'ask @someone about <b> first'), { draftUse: 'edited' }, 'as the page renders it');
+  assert.deepStrictEqual(answersMod.draftUseOf(cp(stored), 'change', stored), { draftUse: 'as-written' }, 'as the hub sends it back');
+});
+
+test('#6956 AC13.1 AC13.6: the classification matches the draft by step and hold, not by deputyCall.ask', () => {
+  // after a withdrawn post the question is asked again as q4: deputyDrafted.ask follows it, deputyCall.ask stays 3
+  const cp = { asked: 4, held: { reason: 'ceiling', text: '' }, question: { id: 9, kind: 'ceiling', offers: ['change', 'stop'] },
+    deputyDrafted: { ask: 4, hold: 'ceiling', answer: 'change' }, deputyCall: { ask: 3, hold: 'ceiling', step: 'drafted', answer: 'change', note: 'read less' } };
+  assert.deepStrictEqual(answersMod.draftUseOf(cp, 'change', 'read less'), { draftUse: 'as-written' });
+  assert.deepStrictEqual(answersMod.draftUseOf({ ...cp, deputyCall: { ...cp.deputyCall, hold: 'no-valid-card' } }, 'change', 'read less'), { draftUse: 'edited' }, 'another hold call is not this draft');
 });
 
 test('#6956 AC13.6 AC13.7: an answer to an earlier question of the item, or to a question with no draft, is never classified', () => {
@@ -934,14 +951,33 @@ test('#6956 AC11.1 AC11.2 AC23.2: a draft call counts in the own calls; the trip
 });
 ```
 
+`tests/bin-lib/engine/deputy.test.js` (after Task 5's `#6956 AC14.2`, reusing its `drafts`, `ceilingWorld`, `killedAt`, `isQuestionPost`, `DRAFT_NOTE`):
+
+```js
+test('#6956 AC14.2 AC13.1: withdrawn and asked again under the next number, the draft note sent back reads as-written', async (t) => {
+  drafts(t);
+  const { w, launch } = ceilingWorld(t, { replies: [CHANGE] });
+  const k = killedAt(w, isQuestionPost, { before: false });
+  await goWith(w, launch, { ctx: { github: k.github } });
+  await goWith(w, launch);
+  assert.strictEqual(w.cp().deputyDrafted.ask, w.cp().deputyCall.ask + 1, 'asked again under the next number; deputyCall.ask is as recorded');
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: `/answer change ${DRAFT_NOTE}` });
+  const toBuild = (s, cp) => (checkpoint.phaseOf(cp) === 'implement' && !cp.question ? { end: 'at-build' } : null);
+  assert.strictEqual((await goWith(w, deputyLaunch(w, []), { deps: { beforeStep: toBuild } })).end, 'at-build');
+  const sent = kinds(w, 'decided').filter((e) => e.by === 'maintainer');
+  assert.deepStrictEqual(sent.map((e) => [e.decision, e.draftUse]), [['change', 'as-written']]);
+  assert.strictEqual(w.cp().draftSent, true);
+});
+```
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `node --test --test-name-pattern "#6956" tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/deputy-day.test.js`
+Run: `node --test --test-name-pattern "#6956" tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/deputy-day.test.js tests/bin-lib/engine/deputy.test.js`
 Expected: FAIL after Step 1 — `answersMod.draftUseOf` is not a function and no `decided` event carries `draftUse`.
 
 - [ ] **Step 3: Implement**
 
-- `draftUseOf` and `draftSentOf` as in Interfaces, beside `pickupOf`; `collapseWs` (`:54`) is the white-space rule. `checkpoint` comes from `lazy()` (`answers.js` loads before `checkpoint.js` can be required at the top).
+- `draftUseOf` and `draftSentOf` as in Interfaces, beside `pickupOf`; `collapseWs` (`:54`) is the white-space rule and the only change made to his note before the comparison (no `modelText`, `neutralize`, `quiet` or scrub on his side). The draft's note is `cp.deputyCall.note` when `cp.deputyCall.step === 'drafted' && cp.deputyCall.hold === cp.deputyDrafted.hold`; do not compare `cp.deputyCall.ask`. `checkpoint` comes from `lazy()` (`answers.js` loads before `checkpoint.js` can be required at the top).
 - `carry`: `const pick = { ...pickupOf(c), ...draftUseOf(cp, parsed.word, parsed.note) }` (`:508`). Nothing else in `carry` changes: the refused, unusable, edited and non-admin comments never reach `pick`.
 - `changeTrip`: the `decided` move's patch becomes `{ question: null, pickup: null, ...draftSentOf(pick) }`. `finishDecided`: `{ question: null, pickup: null, ...draftSentOf(cp.pickup) }` (its maintainer event already spreads `cp.pickup`). `carryRunAgain`: both moves' patches gain `...draftSentOf(pick)` (at Test, inside `patch` before `behindOf(s, patch)`).
 - `handAction`: the merged-by-hand `decidedEvent(where, 'merge', draftUseOf(cp, 'merge', ''))`; both hand-close `stopItem(s, where, {}, draftUseOf(cp, 'stop', ''))` calls.
@@ -951,24 +987,25 @@ Behavioral claims and their mechanism: "his trip is `change-at-hold`" is `measur
 
 - [ ] **Step 4: Run the tests to verify they pass, and prove they can fail**
 
-Run: `node --test tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/deputy-day.test.js tests/bin-lib/engine/decided-pickup.test.js tests/bin-lib/engine/answer-read-engine.test.js tests/bin-lib/engine/merge-run-again.test.js`
+Run: `node --test tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/deputy-day.test.js tests/bin-lib/engine/deputy.test.js tests/bin-lib/engine/decided-pickup.test.js tests/bin-lib/engine/answer-read-engine.test.js tests/bin-lib/engine/merge-run-again.test.js`
 Expected: PASS.
-Revert-to-red: (a) compare the notes without `collapseWs` → the white-space case of `#6956 AC13.1 AC13.2 AC13.4 AC13.5 AC15.3` goes red; (b) drop the `ask` check from `draftAsked`'s use (classify whenever `deputyDrafted` is set) → `#6956 AC13.6 AC13.7` goes red; (c) drop `draftSentOf(cp.pickup)` from `finishDecided` → `#6956 AC15.3 AC15.4` goes red; (d) make `deputyDay.isCall` true for a `decided` event by `maintainer` that carries `draftUse` → `#6956 AC11.1 AC11.2 AC23.2` goes red (the deputy-day test pins today's `isCall`, which this task must not change). Restore each.
+Revert-to-red: (a) compare the notes without `collapseWs` → the white-space case of `#6956 AC13.1 AC13.2 AC13.4 AC13.5 AC15.3` goes red; (b) drop the `ask` check from `draftAsked`'s use (classify whenever `deputyDrafted` is set) → `#6956 AC13.6 AC13.7` goes red; (c) drop `draftSentOf(cp.pickup)` from `finishDecided` → `#6956 AC15.3 AC15.4` goes red; (d) make `deputyDay.isCall` true for a `decided` event by `maintainer` that carries `draftUse` → `#6956 AC11.1 AC11.2 AC23.2` goes red (the deputy-day test pins today's `isCall`, which this task must not change); (e) require `cp.deputyCall.ask === cp.deputyDrafted.ask` in `draftUseOf` → `#6956 AC13.1 AC13.6` and `#6956 AC14.2 AC13.1` go red (`edited` instead of `as-written`); (f) pass his note through `holds.modelText` before the comparison → `#6956 AC13.2: a note copied from the rendered page ...` goes red. Restore each.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/engine/answers.js tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/deputy-day.test.js
+git add plugin/bin/lib/engine/answers.js tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/deputy-day.test.js tests/bin-lib/engine/deputy.test.js
 git commit -m "Record what the maintainer did with a draft — as-written, edited or not-used on his decided event, and the outcome owed after a sent one"
 ```
 
 ### Task 8: What became of a sent draft (`draftOutcome`), and a drafted question stopped unanswered
 
 **Role:** integration
-**Review risk:** high (three moves gain a field and a checkpoint clear)
+**Review risk:** high (four moves gain a field and a checkpoint clear)
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/merge.js:338-376` (`landStep`'s move)
+- Modify: `plugin/bin/lib/engine/answers.js:292-300` (`handAction`'s merged-by-hand move)
 - Modify: `plugin/bin/lib/engine/item-state.js:306-331` (`postHold`'s move)
 - Modify: `plugin/bin/lib/engine/end.js:127-139` (`endWithoutMerge`'s first move)
 - Test: `tests/bin-lib/engine/end.test.js`
@@ -977,7 +1014,7 @@ git commit -m "Record what the maintainer did with a draft — as-written, edite
 
 **Interfaces:**
 - Consumes: `cp.draftSent` (set by Task 7's moves), `checkpoint.draftAsked(cp)` (Task 3).
-- Produces: the land event (`finished` at `merge · land`, `outcome: 'passed'`, the one `report.isLand` matches) carries `draftOutcome: 'merged'` when `cp.draftSent === true`, and that move writes `draftSent: null`; `postHold`'s `held` event for a reason other than `accept` carries `draftOutcome: 'held-again'` under the same condition, its move writing `draftSent: null`; `endWithoutMerge`'s `stopped` event carries `draftOutcome: 'stopped'` (and clears `draftSent`) when a draft is owed, else `draftUse: 'not-used'` when `checkpoint.draftAsked(cp)` (the drafted question still pending), else neither. Accept's own `held` events (`accept.js:375`, `take-out.js:130`) are not touched.
+- Produces: the land event (`finished` at `merge · land`, `outcome: 'passed'`, the one `report.isLand` matches) carries `draftOutcome: 'merged'` when `cp.draftSent === true`, and that move writes `draftSent: null`; `postHold`'s `held` event for a reason other than `accept` carries `draftOutcome: 'held-again'` under the same condition, its move writing `draftSent: null`; `endWithoutMerge`'s `stopped` event carries `draftOutcome: 'stopped'` (and clears `draftSent`) when a draft is owed, else `draftUse: 'not-used'` when `checkpoint.draftAsked(cp)` (the drafted question still pending), else neither. `handAction`'s merged-by-hand `decided` event (`decision: 'merge'`, `by: 'maintainer'`, its move straight to `LAND`) carries `draftOutcome: 'merged'` when `cp.draftSent === true`, its move writing `draftSent: null`, and nothing new when no outcome is owed; `landStep` then never runs for that item, so it is the one `draftOutcome` event. Accept's own `held` events (`accept.js:375`, `take-out.js:130`) are not touched.
 
 The `drive` predicates (`run-item.js`) read neither new field, so no resume path needs a stand-in; a pass that waits, is interrupted or resumes writes no `draftSent` (AC15.4).
 
@@ -1029,6 +1066,27 @@ test('#6956 AC15.2: a land with no draft owed carries no draftOutcome', async (t
   await go(w);
   assert.ok(!w.events().some((e) => 'draftOutcome' in e));
 });
+
+test('#6956 AC15.1: a hand merge after a sent draft carries draftOutcome merged on its decided event, and no land event carries a second one', async (t) => {
+  const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+  const w = await opened(t);
+  ciRun(w);
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { draftSent: true }), new Date(w.now));
+  Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
+  assert.strictEqual((await go(w)).end, 'merged');
+  await go(w); // a later pass: clean-up and Accept write no second outcome
+  const marked = w.events().filter((e) => 'draftOutcome' in e);
+  assert.deepStrictEqual(marked.map((e) => [e.kind, e.decision, e.by, e.draftOutcome]), [['decided', 'merge', 'maintainer', 'merged']]);
+  assert.strictEqual(w.cp().draftSent, null);
+});
+
+test('#6956 AC15.2: a hand merge with no draft owed writes no draftOutcome', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
+  await go(w);
+  assert.ok(!w.events().some((e) => 'draftOutcome' in e));
+});
 ```
 
 `tests/bin-lib/engine/holds.test.js` (reuse `seeded`, `desc`):
@@ -1046,7 +1104,7 @@ test('#6956 AC15.1 AC15.3 AC15.4 AC15.5: the next hold after a sent draft is hel
 });
 ```
 
-(If `seeded`'s example checkpoint holds a `held` or `question`, clear them in the patch so `hold` asks a fresh question.)
+(If `seeded`'s example checkpoint holds a `held` or `question`, clear them in the patch so `hold` asks a fresh question. The two hand-merge tests use `merge.test.js`'s own hand-merge seam, as "a pull request merged by hand by an admin before facts is taken as merge" (`merge.test.js:1104-1113`) sets it: `opened`, `ciRun`, then the pull request marked merged by `BOSS`.)
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -1056,20 +1114,21 @@ Expected: FAIL after Step 1 — no event carries `draftOutcome` or `draftUse`.
 - [ ] **Step 3: Implement**
 
 - `merge.js` `landStep`: `const owed = cp.draftSent === true;` the move becomes `mv(s, { mergeCommit, guardedTouched, screenTouched, squashedByEngine, last: { ...LAND, try: 1 }, ...(owed ? { draftSent: null } : {}) }, { ...finished(s, LAND, began), ...(owed ? { draftOutcome: 'merged' } : {}) })`. The 409, moved-head and refused-merge returns above it write nothing new.
+- `answers.js` `handAction`: the merged-by-hand move becomes `state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, screenTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 }, ...(cp.draftSent === true ? { draftSent: null } : {}) }, decidedEvent(where, 'merge', { ...draftUseOf(cp, 'merge', ''), ...(cp.draftSent === true ? { draftOutcome: 'merged' } : {}) }))` (`draftUseOf` from Task 7). The hand-close paths owe no `merged`: their `stopItem` leads to `endWithoutMerge`, which writes `stopped` as below.
 - `item-state.js` `postHold`: `const owed = cp.draftSent === true && reason !== 'accept';` the move's patch gains `...(owed ? { draftSent: null } : {})` and its event `...(owed ? { draftOutcome: 'held-again' } : {})` beside `deputy`/`worker`/`notice`.
 - `end.js` `endWithoutMerge`: inside the `if (cp && (!cp.ending || cp.ending.eventDue === true))` block (the one move that writes `stopped`), `const draft = cp.draftSent === true ? { draftOutcome: 'stopped' } : checkpoint.draftAsked(cp) ? { draftUse: 'not-used' } : {};` spread into the event; the patch gains `...(cp.draftSent === true ? { draftSent: null } : {})`. `endUnheldClaim` has no checkpoint and writes neither.
 
 - [ ] **Step 4: Run the tests to verify they pass, and prove they can fail**
 
-Run: `node --test tests/bin-lib/engine/end.test.js tests/bin-lib/engine/merge.test.js tests/bin-lib/engine/holds.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/deputy.test.js`
+Run: `node --test tests/bin-lib/engine/end.test.js tests/bin-lib/engine/merge.test.js tests/bin-lib/engine/holds.test.js tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/deputy.test.js`
 Expected: PASS.
-Revert-to-red: (a) drop `draftSent: null` from `postHold`'s patch, add a second `hold` call to the held-again test locally → two `held-again` events, red; (b) drop the `draftAsked` branch in `end.js` → `#6956 AC14.1` goes red. Restore each.
+Revert-to-red: (a) drop `draftSent: null` from `postHold`'s patch, add a second `hold` call to the held-again test locally → two `held-again` events, red; (b) drop the `draftAsked` branch in `end.js` → `#6956 AC14.1` goes red; (c) drop the `draftOutcome` spread from `handAction`'s merged-by-hand event → `#6956 AC15.1: a hand merge after a sent draft ...` goes red. Restore each.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/engine/merge.js plugin/bin/lib/engine/item-state.js plugin/bin/lib/engine/end.js tests/bin-lib/engine/end.test.js tests/bin-lib/engine/merge.test.js tests/bin-lib/engine/holds.test.js
-git commit -m "Write what became of a sent draft — merged on the land event, held again on the next hold, stopped on the end, each once"
+git add plugin/bin/lib/engine/merge.js plugin/bin/lib/engine/answers.js plugin/bin/lib/engine/item-state.js plugin/bin/lib/engine/end.js tests/bin-lib/engine/end.test.js tests/bin-lib/engine/merge.test.js tests/bin-lib/engine/holds.test.js
+git commit -m "Write what became of a sent draft — merged on the land event or a hand merge, held again on the next hold, stopped on the end, each once"
 ```
 
 ### Task 9: The drafts tally in `engine report`
@@ -1200,7 +1259,7 @@ Expected: FAIL — `deputy-drafts` is not in `KNOWS`; the doc has no `Draft uses
 - `word.js`: append `Object.freeze({ name: 'deputy-drafts' })` to `KNOWS`.
 - `docs/engine-files.md`:
   - `knows` names: `- `deputy-drafts`, added by The deputy's drafts level (#6956); the hub offers the level `drafts` only where every running engine names it`.
-  - The deputy paragraph: at `drafts` a `held` event's `deputy` object has `outcome` and `cause` `drafted`, `reading` `null`, and `draft` (`{answer, note?, quotes}`: `answer` `change` or `run-again`, `note` for `change` one line of at most `noteMax` characters after the engine neutralized and scrubbed it, the same text as in the question; `quotes` the lines it quoted); `draft` is present exactly when `outcome` is `drafted`. `day`, when the day's points were read for the hold, is `{date, used, limit}`: the UTC date, the points used that day on this machine before the call, and `deputy-points` in force. The drafted question carries `<!-- engine-deputy-draft {repo}#{n} q{ask} {hold} -->` directly before its own marker. A `decided` event by `maintainer` answering a drafted question carries `draftUse`; the `stopped` event of a drafted question nobody answered carries `draftUse` `not-used`; after `as-written` or `edited`, exactly one later event of the item carries `draftOutcome`: the land event, the next non-Accept `held` event, or the `stopped` event, whichever comes first.
+  - The deputy paragraph: at `drafts` a `held` event's `deputy` object has `outcome` and `cause` `drafted`, `reading` `null`, and `draft` (`{answer, note?, quotes}`: `answer` `change` or `run-again`, `note` for `change` one line of at most `noteMax` characters after the engine neutralized and scrubbed it, the same text as in the question; `quotes` the lines it quoted); `draft` is present exactly when `outcome` is `drafted`. `day`, when the day's points were read for the hold, is `{date, used, limit}`: the UTC date, the points used that day on this machine before the call, and `deputy-points` in force. The drafted question carries `<!-- engine-deputy-draft {repo}#{n} q{ask} {hold} -->` directly before its own marker. A `decided` event by `maintainer` answering a drafted question carries `draftUse`; the `stopped` event of a drafted question nobody answered carries `draftUse` `not-used`; after `as-written` or `edited`, exactly one later event of the item carries `draftOutcome`: the land event (or, for a pull request merged by hand, the `decided` event of that hand merge), the next non-Accept `held` event, or the `stopped` event, whichever comes first.
   - Lines `Draft uses: `as-written`, `edited`, `not-used`` and `Draft outcomes: `merged`, `held-again`, `stopped`` after `Stand-in reasons:`.
   - Settings table: a row `| `/set deputy drafts rule {n}` | `deputy` | drafts, with rule `n`, a whole number 1 to 999: the deputy writes its answer into the question |`; the `on rule` row's value reads "answers, with rule `n` ..."; a sentence under the table: the `set` event's `value` is the line's words after the name (`drafts rule 1`), `values.deputy` carries `level` (`off`, `drafts`, `answers`) beside `on` and `rule`, `on` being `true` only at `answers`; and the older-engine sentence of the spec's first Gotcha, with `To move from answers to drafts while an older engine still runs here, post /set deputy off first.`
   - Checkpoint paragraph: the key list gains `deputyDrafted` and `draftSent`; `deputyCall`'s steps gain `drafted` and its fields `day?`; `pickup` gains `draftUse?`; `deputyDrafted` is `null` or `{ask, hold, answer}`, the item's one draft, seeded at admission from the engine's own `engine-deputy-draft` markers beside `deputyAnswered` and never read as an answer; `draftSent` is `null` or `true`, set by the move that writes `draftUse` `as-written` or `edited` and cleared by the move that writes `draftOutcome`.
