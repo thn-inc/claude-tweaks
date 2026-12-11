@@ -77,7 +77,8 @@ function markOf(events, repo) {
   const sets = events.map((e, i) => ({ e, i })).filter(({ e }) => isCountMark(e, repo))
     .sort((a, b) => (ms(a.e) - ms(b.e)) || (a.i - b.i));
   const newest = sets.length === 0 ? null : sets[sets.length - 1].e;
-  if (!newest || newest.value !== 'here' || !shapes.isIsoTime(newest.markedAt)) return null;
+  if (!newest || newest.value !== 'here' || !shapes.isIsoTime(newest.markedAt)
+    || !Number.isInteger(newest.settingsComment)) return null;
   return { markedAt: newest.markedAt, settingsComment: newest.settingsComment };
 }
 

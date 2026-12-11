@@ -587,6 +587,8 @@ test('AC14.1-AC14.3: markOf takes the newest count-mark set event from the event
   const { markedAt, ...noTime } = mark(TM);
   assert.strictEqual(measure.markOf([noTime], 'o/r'), null);
   assert.strictEqual(measure.markOf([mark(TM, { markedAt: 'soon' })], 'o/r'), null);
+  assert.strictEqual(measure.markOf([mark(TM, { settingsComment: '7' })], 'o/r'), null);
+  assert.strictEqual(measure.markOf([mark(TM, { settingsComment: undefined })], 'o/r'), null);
   // ties by array order: the later one wins
   assert.strictEqual(measure.markOf([mark(TM, { settingsComment: 1 }), mark(TM, { settingsComment: 2 })], 'o/r').settingsComment, 2);
 });

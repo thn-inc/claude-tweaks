@@ -108,6 +108,13 @@ test('AC19.1: a measured event in a repository with its tokens wait open does no
   }
 });
 
+test('a counted event in a repository with its tokens wait open does not end the wait', () => {
+  const countedAt = (minutes) => ({ kind: 'counted', repo: 'o/r', item: null, at: iso(T0 + minutes * MIN) });
+  for (const scope of [wait('o/r', null, 0), wait(null, null, 0)]) {
+    assert.strictEqual(split([scope, countedAt(10), startedAt(20)]).waitingForTokens, 33, JSON.stringify(scope));
+  }
+});
+
 test('AC19.2: waiting tokens, then measured, then started gives the same waitingForTokens share as without the measured event', () => {
   for (const scope of [wait('o/r', null, 0), wait(null, null, 0)]) {
     assert.deepStrictEqual(split([scope, measuredAt(10), startedAt(20)]), split([scope, startedAt(20)]));
