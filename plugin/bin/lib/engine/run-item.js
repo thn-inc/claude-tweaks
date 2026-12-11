@@ -72,7 +72,8 @@ const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, closeBuildPackages } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages } = require('./step-start');
+const settings = require('./settings');
 const { modelWords, highestAsk, deputyAnswered } = require('./holds');
 const pulls = require('./pulls');
 const { launchEnvFor } = require('./account-pick');
@@ -295,7 +296,8 @@ function gapFound(end) {
 // its tally name the account; the folder goes to the launch alone (a null `configDir`, the primary account, runs the
 // worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). The launch env is built before the
 // started move, so a launchEnvFor throw starts nothing. Without it the engine's own account, as before.
-function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
+// `fields`: the visit's branch fields (#6957), carried by the started event.
+function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null, fields = {} }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
   const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
@@ -304,7 +306,7 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const due = startedAt + step.due * 1000;
   const picked = pick ? { account: pick.account } : {};
   const launchEnv = pick ? launchEnvFor(s.deps.env || process.env, pick) : s.deps.env; // before the started move: a throw here must start nothing
-  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
+  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked, ...fields });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
@@ -339,6 +341,13 @@ async function buildInstall(s, pick, tryNo) {
   return waitSetup(s, st.detail || 'the install command could not be run', IMPLEMENT, pick ? { account: pick.account } : {});
 }
 
+// The checkpoint keys a visit event's move writes (#6957): the visit folded into the count, and the remembered update, which
+// this event now carries, forgotten.
+const visitCount = (cp, fields) => ({
+  branchVisits: checkpoint.foldBranchVisit(checkpoint.branchVisitsOf(cp), fields, { remembered: Boolean(cp.branchUpdate) }),
+  branchUpdate: null,
+});
+
 async function implementPhase(s, cp) {
   const { step } = s;
   const again = await processChanged(s, cp, IMPLEMENT);
@@ -365,12 +374,25 @@ async function implementPhase(s, cp) {
   if (!limits.ok) return waitSetup(s, `${limits.over.map((o) => `${o.kind} is ${o.size} characters; the limit is ${o.limit}`).join('; ')}`, IMPLEMENT, pick ? { account: pick.account } : {});
   const held = await accountFor(s, cp, IMPLEMENT);
   if (held) return held;
+  // an item that has a branch (#6957): the visit's first started event reads it against main, and the later ones of the visit
+  // (a second try, a launch repeated after a restart) carry what that read found, with no read and no count (D2)
+  let fields = {};
+  let visitPatch = {};
+  if (cp.pushed === true) {
+    const visit = cp.visit || 1;
+    if (cp.branchVisit && cp.branchVisit.visit === visit) fields = cp.branchVisit.fields;
+    else {
+      fields = branchBeforeVisit(s, cp, { on: settings.branchesSetting(s).on, where: IMPLEMENT });
+      cp = checkpoint.readCheckpoint(s.itemDir);
+      visitPatch = { ...visitCount(cp, fields), branchVisit: { visit, fields } };
+    }
+  }
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
   const installed = await buildInstall(s, pick, tryNo);
   if (installed !== undefined) return installed;
 
-  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick });
+  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick, extra: visitPatch, fields });
   let r;
   try {
     r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages }, try: tryNo, material, signal: s.signal });
@@ -638,6 +660,9 @@ async function testPhase(s, cp) {
     if (up) return up.end;
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
+  // the run's branch against main (#6957): only a passing run's finished event carries it and counts it (D1)
+  const fields = branchBeforeVisit(s, cp, { on: settings.branchesSetting(s).on, where: AFFECTED });
+  cp = checkpoint.readCheckpoint(s.itemDir);
   ensureCopy(s, cp);
   const tree = workspace.headTree(at(s));
   if (await stopped(s.signal)) return interruptedEnd(s);
@@ -696,7 +721,7 @@ async function testPhase(s, cp) {
       : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
     return waitSetup(s, text, AFFECTED, { suffix, replace: true });
   }
-  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });
+  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
   s.say(`test · affected      passed · ${minutes(ms)}`);
   return null;
 }
