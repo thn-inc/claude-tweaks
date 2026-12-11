@@ -669,6 +669,16 @@ test('plan review: a count-mark comment with a null createdAt (answers.edited fa
   assert.strictEqual(s.run().published, 0);
 });
 
+test('an unedited count-mark comment whose createdAt is not an ISO time publishes value here without markedAt, and never throws', (t) => {
+  const w = GOOD_ISSUE([comment(1, '/set count-mark here', { createdAt: 'yesterday', updatedAt: 'yesterday' })]);
+  const s = setup(t, w);
+  assert.strictEqual(s.run().published, 1);
+  const [e] = s.decided();
+  assert.strictEqual(e.value, 'here');
+  assert.ok(!('markedAt' in e));
+  assert.strictEqual(shapes.validateEvent(e).ok, true);
+});
+
 test('AC4.1: an edited count-mark line voids the mark: none in force, an event with value none and no markedAt, one reply', (t) => {
   const w = GOOD_ISSUE([comment(1, '/set count-mark here', { createdAt: MARK_AT, updatedAt: '2026-12-10T10:00:00Z' })]);
   const s = setup(t, w);

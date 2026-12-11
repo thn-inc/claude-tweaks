@@ -22,7 +22,7 @@ files:
 ### 1. Find the issue
 - **URL:** the repository's issues, label `engine-settings`
 - **Action:** open the Engine settings issue. With none open, the loop creates the label and files the issue on its next cycle.
-- **Should feel:** self-explanatory. The body lists the eight lines the engine takes for the five settings, with their defaults, and says how a line counts.
+- **Should feel:** self-explanatory. The body lists the nine lines the engine takes for the six settings, with their defaults, and says how a line counts.
 - **Should understand:**
   - Each rule a stand-in runs is printed as a paragraph, for example `Rule 1 of "Clean accepts": it accepts when review left no note, …` or `Rule 1 of the deputy: where Test or CI failed three times or no CI run started it answers "run again"; …`; `/set clean-accepts on rule 1` and `/set deputy on rule 1` hand over exactly that rule (journeys `let-the-stand-in-accept-a-clean-item-6813` and `let-the-deputy-steer-a-held-item-6815`).
   - Defaults: clean-accepts off, its limit 20 a day, the deputy off, its points 0.10 a day, "Take priority first" off.
