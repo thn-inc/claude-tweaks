@@ -113,6 +113,7 @@ Expected: PASS.
   - `AC2.1`: an admin's unedited comment (createdAt `'2026-12-10T09:00:00Z'` = updatedAt) → `upkeep` publishes exactly one event deep-equal (minus `v`, `key`, `at`, `order`, `account`) to `{ kind: 'decided', repo, item: null, decision: 'set', by: 'maintainer', setting: 'count-mark', value: 'here', markedAt: '2026-12-10T09:00:00Z', settingsIssue, settingsComment }`; `AC2.2`: a second `upkeep` publishes 0; `AC2.3`: a later admin comment publishes a second event with the later `markedAt` and `readSettings(...).values['count-mark']` is `{ at: <later createdAt> }`.
   Proof(auth): AC3's test in Task 2 posts `/set count-mark here` from a commenter whose permission reads `write` (not admin) and asserts `upkeep` publishes no event, `readSettings` gives `{ at: null }`, and exactly one reply carrying the existing not-an-admin text is posted.
   - `AC3.1`/`AC3.2`/`AC3.3` (the auth proof): non-admin commenter → no event, `values['count-mark']` is `{ at: null }`, one reply whose text starts with `'Only an admin of this repository can change a setting'`.
+  - Plan review: an admin's unedited mark comment whose `createdAt` is `null` → `upkeep` publishes one `value: 'here'` event with no `markedAt` key and does not throw; a second `upkeep` publishes none and does not throw.
   - `AC4.1`: admin mark comment with updatedAt ≠ createdAt → `values['count-mark']` is `{ at: null }`, the published event has `value: 'none'` and no `markedAt` key, one reply with the existing edited-line text.
   - `AC12.1`: `renderText` contains the line ``- `/set count-mark here`: the engine counts your questions and the merged items from this comment's time; a new mark restarts the count`` and the defaults sentence ends `priority-first off, count-mark none.`; update the existing "eight lines" tests to nine, and `SETTING_NAMES.map(defaultWords)` to end with `'none'`.
   - In `shapes.test.js`: the `SETTING_NAMES` literal gains `'count-mark'` last; `AC7.3`: a `decided` `set` event with `setting: 'count-mark'` validates with `markedAt` and without it.
@@ -122,7 +123,7 @@ Expected: PASS.
 Run: `node --test tests/bin-lib/engine/settings.test.js tests/bin-lib/engine/shapes.test.js`
 Expected: FAIL after Step 1 (unusable for count-mark; SETTING_NAMES lacks it).
 
-- [ ] **Step 3: Implement.** `parseSetLine`: `name === 'count-mark'` → `rest.length === 1 && rest[0] === 'here'` ? `set('count-mark', { at: null }, 'here')` : `unusable('count-mark takes here')`. `DEFAULTS['count-mark'] = Object.freeze({ at: null })`, `DEFAULT_WORDS['count-mark'] = 'none'`, the `LINES` row `['/set count-mark here', 'count-mark', "the engine counts your questions and the merged items from this comment's time; a new mark restarts the count"]`, the defaults sentence. `fold`: a `taken` `count-mark` line's value is `{ at: comment.createdAt }` (an edited one gets the default, never the previous mark). `upkeep`'s pending event adds `markedAt: values['count-mark'].at` when `setting === 'count-mark' && !voided[setting]` (take `values` from the same `fold(judged)` call). Keep the key as `eventKey` builds it (per comment) — do not key by setting name alone. Doc: the four `engine-files.md` edits listed under Files.
+- [ ] **Step 3: Implement.** `parseSetLine`: `name === 'count-mark'` → `rest.length === 1 && rest[0] === 'here'` ? `set('count-mark', { at: null }, 'here')` : `unusable('count-mark takes here')`. `DEFAULTS['count-mark'] = Object.freeze({ at: null })`, `DEFAULT_WORDS['count-mark'] = 'none'`, the `LINES` row `['/set count-mark here', 'count-mark', "the engine counts your questions and the merged items from this comment's time; a new mark restarts the count"]`, the defaults sentence. `fold`: a `taken` `count-mark` line's value is `{ at: comment.createdAt }` (an edited one gets the default, never the previous mark). `upkeep`'s pending event adds `markedAt: values['count-mark'].at` when `setting === 'count-mark' && !voided[setting]` and that value passes `shapes.isIsoTime` (a comment whose `createdAt` `pulls.comments` gave as `null` publishes the set event without `markedAt`, which AC7 accepts and `markOf` reads as no mark — never an invalid event that would jam `mine.pending`) (take `values` from the same `fold(judged)` call). Keep the key as `eventKey` builds it (per comment) — do not key by setting name alone. Doc: the four `engine-files.md` edits listed under Files.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -178,6 +179,7 @@ Expected: PASS (`report-expected.txt` unchanged).
 ### Task 4: Publish the count with the readings
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/loop.js` (`publishMeasures` gains `readCounted = report.countedEventsOf`; `runLoop`'s call at line ~747 passes `readCounted: deps.countedEventsOf || report.countedEventsOf`)
@@ -197,7 +199,7 @@ Expected: PASS (`report-expected.txt` unchanged).
 Run: `node --test tests/bin-lib/engine/loop-measure.test.js`
 Expected: FAIL after Step 1 (no counted events written).
 
-- [ ] **Step 3: Implement** a second read in its own `try` (fault line `the count from your mark could not be worked out: ${text(err)}`), appended with the same refused-or-fs-fault handling (line `a count from your mark could not be written: ${text(err)}`) and the same text-changed memory. Keep the measured path's behavior and lines unchanged. #6879 is still open, so the publisher's rule as it stands applies.
+- [ ] **Step 3: Implement** a second read in its own `try` (fault line `the count from your mark could not be worked out: ${text(err)}`), appended with the same refused-or-fs-fault handling (line `a count from your mark could not be written: ${text(err)}`) and the same text-changed memory. A failed measured read now skips only the measured bodies (same fault line, ` the stand-ins measure could not be worked out: …`); the counted read and its appends still run in that pass, and a failed counted read leaves the measured appends untouched. The measured lines and keys are otherwise unchanged. #6879 is still open, so the publisher's rule as it stands applies.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -211,28 +213,27 @@ Expected: PASS.
 **Role:** integration
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/report.js` (`figures` gains `counts`; `render` prints them after the stand-ins blocks, before the deputy's section)
+- Modify: `plugin/bin/lib/engine/report.js` (`figures`' stand-ins repo set also takes every repository with a mark in force, and each `stands` entry gains `count`; `standLines` prints the count inside that repository's block)
 - Test: `tests/bin-lib/engine/report-measure.test.js`
 
 **Interfaces:**
 - Consumes: `measure.markOf`, `measure.countSince`, `measure.kindsLargestFirst`, `measure.KIND_LABEL`.
-- Produces: `figures(...).counts = [{ repo, mark, count }]`, one per repository in `facts.events` with a mark in force (all repositories, not only the period's), sorted by slug — worked out when the report runs, never read from a `counted` event.
+- Produces: each `figures(...).stands` entry gains `count: { mark, count } | null` — `null` with no mark in force; the stand-ins repo set is the period's repositories plus every repository in `facts.events` with a mark in force (sorted by slug, as today). The count is worked out when the report runs, never read from a `counted` event. No new heading words (plan review, decided by the user: Reading A).
 
 - [ ] **Step 1: Write the failing tests** (render through `runReport` as the file already does):
-  - `AC13.1`: with the Task 3 fixture's mark, the output has the block
+  - `AC13.1`: with the Task 3 fixture's mark, the repository's `stand-ins measure · r` block holds, after its own lines and before its blank line, the two lines
     ```
-    count from your mark · r
       since your mark (2026-12-10T12:00:00.000Z): 2 questions · 1 merged items
       by kind: acceptances, needs reading: 1 · holds on the way to Merge: 1
     ```
-    (heading names the repo the way `standLines` does: short name, full slug when two share it; `markedAt` through `safe`). `AC13.2`: kinds largest first, ties in `KIND_ORDER` order. `AC13.3`: no mark → no `count from your mark` line. `AC13.4`: a stale `counted` event in the file with other figures does not change the printed numbers. `AC13.5`: a mark with no item merged since prints `since your mark (…): 0 questions · 0 merged items` and no `by kind:` line.
+    (`markedAt` through `safe`; no other new line). A marked repository where Clean accepts was never switched on prints its existing `stand-ins measure · r: Clean accepts was never switched on here` line followed by the two count lines; a marked repository outside the period gets that block too. `AC13.2`: kinds largest first, ties in `KIND_ORDER` order. `AC13.3`: no mark → neither line, and the report output is byte-identical to today's (`fixtures/report-expected.txt` unchanged). `AC13.4`: a stale `counted` event in the file with other figures does not change the printed numbers. `AC13.5`: a mark with no item merged since prints `since your mark (…): 0 questions · 0 merged items` and no `by kind:` line.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `node --test tests/bin-lib/engine/report-measure.test.js`
 Expected: FAIL after Step 1.
 
-- [ ] **Step 3: Implement** `counts` in `figures` and a `countLines({ counts, out, safe })` helper beside `standLines`, each block followed by a blank line.
+- [ ] **Step 3: Implement** the repo-set union and `count` in `figures`/`standsFigures`, and print the two lines from `standLines` (both its never-switched-on branch and its full branch), before the block's blank line.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
