@@ -164,3 +164,12 @@ test('a title with a line break becomes one line', (t) => {
   const { s } = fixture(t, { title: 'a\n  b' });
   assert.strictEqual(aboutOf(s).title, 'a b');
 });
+
+test('a card text cut at the card limit never ends on half an astral character', (t) => {
+  const { s } = fixture(t, { card: 'CARD 1\nDid: ' + 'x'.repeat(49) + '\u{1F600}tail\nOpen: y\nSTATUS: done\n' });
+  s.proc.handoffCard = 50;
+  const did = aboutOf(s).card.did;
+  assert.strictEqual(did.length, 49);
+  assert.strictEqual(did, 'x'.repeat(49));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(did));
+});
