@@ -29,7 +29,7 @@ Round 4, revised after its notes and after the pre-mortem. Screen sketches in te
 
 The order a hold goes through is today's. Three things are new:
 
-- **The deputy has a middle level.** A hold of its four kinds goes by its level: `off` is a question with no draft, `drafts` a question with a draft, `answers` is answered for him. The deputy's call is as it is today: no tools; four pieces of fixed size, the worker's card among them; one call per item, which a pass uses; and only while the day's points are not used.
+- **The deputy has a middle level.** A hold of its four kinds goes by its level: `off` is a question with no draft, `drafts` a question with a draft, `answers` is answered for him. The deputy's call is as it is today: no tools; four pieces of fixed size, the worker's card among them; one answer or draft per item (a pass does not use it, as the code has it today); and only while the day's points are not used.
 - **Every stop keeps the worker's card.** The engine posts it on the issue as its own comment, marked as the worker's words, one per issue, replaced at a later stop. Today a stop keeps it only in a private folder on the engine's machine (claude-tweaks #6898, in 6.194.0).
 - **With "Branches up to date" switched on**, the engine brings an item's branch up to date with main before a worker's visit, when the branch is behind and does not conflict. It adds no visit and no model call. A branch that conflicts is left as it is, and the item's next question says `its branch conflicts with main in 2 files`. When an item whose branch was brought up to date is later held, its question says so: `its branch was brought up to date with main before this visit`.
 

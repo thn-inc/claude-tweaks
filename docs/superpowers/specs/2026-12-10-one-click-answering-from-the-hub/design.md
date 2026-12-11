@@ -211,7 +211,11 @@ Approved: 2026-12-11 — digest sha256:be4da86f9e8986a11b0fe273f8c6f9210230dbb13
 ## Filing
 Status: done
 Parent: thn-inc/dispatch#3913
+Parent: thn-inc/claude-tweaks#6952
 Blockers check: 9 rows checked, 7 flagged — kept
+Part check: not run — readers used
+Plan at specify: off
+Blockers check: 6 rows checked, 6 flagged — kept
 Part check: not run — readers used
 Plan at specify: off
 
@@ -284,3 +288,11 @@ Plan at specify: off
 - 2026-12-11 — open records in thn-inc/claude-tweaks that name the same engine files as the five parts (#6930, #6891, #6880, #6879, #6848, #6793, #6744, #6694, #6618, #6499, #6466) add no wait: the parts are kept as approved, and each body names the related records — by: maintainer
 - 2026-12-11 — risk flags kept at filing in thn-inc/claude-tweaks: auth and public-contract on "The count's mark in the engine" and "The deputy's drafts level"; public-contract on "Held questions carry the worker's card and the item's title"; auth and irreversible-side-effect on "A stop posts the worker's card on the issue"; auth, public-contract and irreversible-side-effect on "Branches up to date in the engine" — by: maintainer
 - 2026-12-11 — names the engine parts fix for the hub parts: capabilities count-mark, questions-carry-card, deputy-drafts and branches-up-to-date (rule 1); the mark's set event carries markedAt and its counts travel on a new event kind, counted; a held event carries the worker's account as the object about (title, card, reading, reviewerNote, openNotes); a draft is deputy.draft with outcome drafted, the day's use is deputy.day, and the tally is draftUse and draftOutcome on later events; a visit's started event carries branchState and a held event behindVisits — by: model
+- 2026-12-11 — filed in thn-inc/claude-tweaks: parent #6952 and parts #6953 (The count's mark in the engine), #6954 (Held questions carry the worker's card and the item's title), #6955 (A stop posts the worker's card on the issue), #6956 (The deputy's drafts level), #6957 (Branches up to date in the engine); the symbolic blocker lines of thn-inc/dispatch #3915, #3917, #3918, #3919 and #3920 now name them, and each got ready back; plan at specify off — by: model
+- 2026-12-11 — the filing's red-team left 48 open points in the five engine bodies; each was settled in the body on the stricter or the design's own reading, none changing a part's name, size or blockers — by: model
+- 2026-12-11 — settled in #6953: the counts travel on a new event kind, counted, because a measured event is a reading at 10, 20 or 30 items; the mark in force is read from the engine's own set events; an item whose land time equals the mark's counts; a later mark always replaces the earlier one, and an edited mark comment ends the count — by: model
+- 2026-12-11 — settled in #6954: the worker's reading is read again from the saved card, because the engine cuts it to 200 characters when it reads the card; the object about is left out whole when the event's line would pass 60,000 bytes; the deputy is shown the question without the new passage — by: model
+- 2026-12-11 — settled in #6955: the comment's heading says it is the last card a worker handed on, its age is not checked; an edit GitHub refuses falls back to a new comment, and a card failure never keeps the claim or the folder — by: model
+- 2026-12-11 — settled in #6956, departing from Approaches A and the storyboard's "one call per item, which a pass uses": the deputy's call stays as the code has it, where a pass does not stop a call on a later, different hold of the item, and a draft uses the item's one answer as an answer does; the storyboard's sentence is corrected — by: model
+- 2026-12-11 — settled in #6956, departing from "an engine that does not know a level treats the deputy as off": an engine older than the part cannot read the drafts line, so a deputy line posted before it stays in force there; the part cannot change a released engine, so the settings issue's text and the release note say to post /set deputy off first, and the hub offers drafts only where every running engine knows it — by: model
+- 2026-12-11 — settled in #6957: a Test run's branch state rides on its finished event, since the Test step writes no started event; an open pull request on the checkpoint means the update is not attempted; a question keeps the brought-up-to-date line for every update since the item's previous question; the report counts Test runs that failed right after an update — by: model
