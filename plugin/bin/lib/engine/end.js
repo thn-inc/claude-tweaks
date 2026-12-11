@@ -97,8 +97,9 @@ function cardComment(card, { repoName, number, scrub = (t) => t }) {
   return `${holds.quiet([CARD_HEADING, ...lines].join('\n'))}\n${cardMarker(repoName, number)}`;
 }
 
-// The room a detail has on a printed line: the item's say cuts a line at 300 after its "#N  " prefix, so what is fixed
-// around the detail (its lead and tail) is taken off, with a floor of 50.
+// The room a detail has on a printed line: the item's say cuts a line at 300 after its "#N " prefix (collapse folds the
+// double space; counting "#N  " is a deliberate one-character slack), so what is fixed around the detail (its lead and
+// tail) is taken off, with a floor of 50.
 const detailRoom = (number, fixed) => Math.max(300 - `#${number}  `.length - fixed.length, 50);
 
 // Step 5's card: posted on the issue, or the engine's own card comment there (found by its marker as the last line, highest id)
