@@ -376,10 +376,10 @@ async function implementPhase(s, cp) {
   if (held) return held;
   // an item that has a branch (#6957): the visit's first started event reads it against main, and the later ones of the visit
   // (a second try, a launch repeated after a restart) carry what that read found, with no read and no count (D2)
-  let fields = {};
-  let visitPatch = {};
   // a stop asked at the visit's start: no fetch, merge or push
   if (await stopped(s.signal)) return interruptedEnd(s);
+  let fields = {};
+  let visitPatch = {};
   if (cp.pushed === true) {
     const visit = cp.visit || 1;
     if (cp.branchVisit && cp.branchVisit.visit === visit) fields = cp.branchVisit.fields;

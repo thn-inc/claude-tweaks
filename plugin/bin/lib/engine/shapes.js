@@ -578,10 +578,10 @@ function deputyErrors(d) {
 // The branch-state fields (#6957). `cause` outside a branchState keeps the rules it already had.
 function branchFieldErrors(event) {
   const errors = [];
-  if ('branchState' in event) {
-    const state = event.branchState;
-    if (typeof state === 'string' && !BRANCH_STATES.includes(state)) errors.push(`branchState ${JSON.stringify(state)} is not one of ${BRANCH_STATES.join(', ')}`);
-    else if (typeof state === 'string') {
+  const state = event.branchState;
+  if (typeof state === 'string') {
+    if (!BRANCH_STATES.includes(state)) errors.push(`branchState ${JSON.stringify(state)} is not one of ${BRANCH_STATES.join(', ')}`);
+    else {
       const causes = BRANCH_CAUSES[state];
       if (causes && !('cause' in event)) errors.push(`branchState ${state} requires cause`);
       else if (causes && typeof event.cause === 'string' && !causes.includes(event.cause)) errors.push(`cause ${JSON.stringify(event.cause)} is not one of ${causes.join(', ')} for branchState ${state}`);
