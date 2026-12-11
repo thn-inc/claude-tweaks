@@ -756,6 +756,7 @@ test('a long title is cut in the commit\'s subject, never the issue number', asy
 // ---- the read and the act before a visit (#6957) ----
 
 const stepStart = require(path.join(LIB, 'engine', 'step-start'));
+const { STEPS } = require(path.join(LIB, 'engine', 'shapes'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
@@ -776,7 +777,7 @@ function onMain(w, files = {}) {
   return w.sh(w.seed, 'rev-parse', 'HEAD');
 }
 const stateOf = (w, { ctx, deps } = {}) => makeState({ ctx: w.ctx(ctx), deps: w.deps(deps) });
-const visit = (w, on, extra) => stepStart.branchBeforeVisit(stateOf(w, extra), w.cp(), { on });
+const visit = (w, on, extra, where = STEPS.IMPLEMENT) => stepStart.branchBeforeVisit(stateOf(w, extra), w.cp(), { on, where });
 // What a visit leaves as it was when it does not act: the branch on GitHub, the working copy and the checkpoint.
 const snapshot = (w) => ({
   remote: w.remoteBranch(w.cp().branch), head: w.sh(w.workDir, 'rev-parse', 'HEAD'), status: w.sh(w.workDir, 'status', '--porcelain'),
@@ -786,7 +787,7 @@ const waits = (w) => ({ events: w.events().filter((e) => e.kind === 'waiting').l
 const fetches = (w) => w.calls.filter((c) => c.file === 'git' && c.args.includes('fetch')).length;
 const writesOfPulls = (w) => w.writes.filter((x) => /\/pulls(\/\d+)?$/.test(x.path));
 // a printed line's spacing is collapsed to one space (item-state's say)
-const column = (cp) => cp.last.station + ' · ' + cp.last.step + ' ';
+const column = (where) => where.station + ' · ' + where.step + ' ';
 
 test('AC4.2: off and behind -> behind, nothing merged, pushed or changed', async (t) => {
   const w = await pushedItem(t);
@@ -821,7 +822,7 @@ test('AC5.2: on and behind without conflict -> brought-up-to-date, pushed, start
   assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'HEAD'), head);
   assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'refs/engine/base'), main);
   assert.deepStrictEqual(w.lines.filter((l) => l.includes('brought up to date')), [
-    '#7 ' + column(cp) + branch + ' brought up to date with main at ' + main.slice(0, 7) + '; no visit added',
+    '#7 ' + column(STEPS.IMPLEMENT) + branch + ' brought up to date with main at ' + head.slice(0, 7) + '; no visit added',
   ]);
   assert.deepStrictEqual(waits(w), waitsBefore);
 });
@@ -831,11 +832,11 @@ test('AC6.1: on and a conflict -> conflict with conflictFiles, branch and workin
   onMain(w, { 'src/a.js': 'module.exports = 2;\n', 'a.txt': 'b\n' });
   const before = snapshot(w);
   const pushes = w.pushes.length;
-  assert.deepStrictEqual(visit(w, true), { branchState: 'conflict', conflictFiles: 2 });
+  assert.deepStrictEqual(visit(w, true, undefined, STEPS.AFFECTED), { branchState: 'conflict', conflictFiles: 2 });
   assert.deepStrictEqual(snapshot(w), before);
   assert.strictEqual(w.pushes.length, pushes);
   assert.deepStrictEqual(w.lines.filter((l) => l.includes('conflicts with main')), [
-    '#7 ' + column(w.cp()) + w.cp().branch + ' conflicts with main in 2 file(s); left as it was',
+    '#7 ' + column(STEPS.AFFECTED) + w.cp().branch + ' conflicts with main in 2 file(s); left as it was',
   ]);
 });
 

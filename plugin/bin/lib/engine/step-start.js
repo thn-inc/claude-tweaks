@@ -129,13 +129,14 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
 
 // Whether the item's branch holds main before a worker's visit (#6957), and, with the setting on (`on`), the update that brings it
 // up to date. The read is one fetch of the default branch and whether the checkpoint's commit holds it; the act is bringUpToDate,
-// fed that fetch. -> { branchState, conflictFiles?, cause? }, the visit event's fields. A failure of the read or the act is a
+// fed that fetch. `where` ({ station, step }, cp.last when absent) is the visited step its lines name.
+// -> { branchState, conflictFiles?, cause? }, the visit event's fields. A failure of the read or the act is a
 // state, never a throw, a wait or an event: the visit goes on. A failed fetch is always `unread`, never `update-failed`.
 // A merge that went out is remembered on the checkpoint (`branchUpdate`) until a visit event carries it, so a visit whose read
 // finds the branch current after it reads `brought-up-to-date`; a read that finds the branch behind again is this visit's own.
 // The act is not tried when the recorded start is not the tree of the checkpoint's commit (it holds edits the commit does not,
 // which a start taken from the merge would drop), nor while the checkpoint's pull request is open (the merge of main is Merge's).
-function branchBeforeVisit(s, cp, { on }) {
+function branchBeforeVisit(s, cp, { on, where }) {
   ensureCopy(s, cp); // outside the try: a working copy that cannot be put back is today's fault
   let holds;
   try {
@@ -157,10 +158,10 @@ function branchBeforeVisit(s, cp, { on }) {
   } catch {
     return failed('error');
   }
-  const column = stepColumn(cp.last);
+  const column = stepColumn(where || cp.last);
   if (r.state === 'current') return { branchState: 'current' };
   if (r.state === 'merged') {
-    s.say(`${column}${cp.branch} brought up to date with main at ${r.base.slice(0, 7)}; no visit added`);
+    s.say(`${column}${cp.branch} brought up to date with main at ${r.commit.slice(0, 7)}; no visit added`);
     return { branchState: 'brought-up-to-date' };
   }
   if (r.state === 'conflict' && Array.isArray(r.files) && r.files.length >= 1) {
