@@ -1326,6 +1326,11 @@ test('D1: no Test failed right after an update line', () => {
   assert.doesNotMatch(out, /Test failed right after an update/);
 });
 
+test('AC16.1: a visit before the period began is not counted', () => {
+  const { out } = branchLines([branchOf('started', 'behind', -24 * 60), branchOf('started', 'current', 1)]);
+  assert.match(out, /^ {2}visits that started behind main: 0 of 1$/m);
+});
+
 test('AC16.4: a visit an older engine wrote is in neither number', () => {
   const old = { ...branchOf('started', 'current', 1) };
   delete old.branchState;
