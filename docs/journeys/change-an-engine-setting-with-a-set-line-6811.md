@@ -42,7 +42,7 @@ files:
   - The newest line for a setting wins. A line for one setting leaves the others as they were.
   - `/set deputy points {x}` takes 0 to 10 with up to three decimals: the points the deputy may start calls for in a day, for each engine machine.
   - Only an admin's line counts. A line from someone else or from a bot changes nothing, either way.
-  - `/set count-mark here` marks the moment from which the engine counts your questions per merged item; its value is the comment's own time (journey `count-your-questions-from-a-mark-6953`).
+  - `/set count-mark here` marks the moment from which the engine counts your questions per merged item; the mark's time is the comment's own time, carried as `markedAt` beside `value` `here` (journey `count-your-questions-from-a-mark-6953`).
   - `/set priority-first on` changes the order the loop takes a repository's items in: `priority:high` before medium (and no priority) before `priority:low`, then today's order. `off` puts today's order back. The next `line` event in `events.jsonl` says `orderBy: priority` (or `grant`), and `engine report` names the day; see `set-an-item-aside-and-take-priority-first-6816.md`.
 - **Red flags:**
   - A setting taken from a non-admin's or a bot's line.
