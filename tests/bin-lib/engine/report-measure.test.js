@@ -407,6 +407,17 @@ test('AC13.1/AC13.2/AC13.5: the count prints inside the repository block, kinds 
   assert.deepStrictEqual(blockOf(none.lines, 'r'), ['stand-ins measure · r: Clean accepts was never switched on here', `  since your mark (${iso(T0 + 10 * MIN)}): 0 questions · 0 merged items`], none.text);
 });
 
+test('AC13.2: kinds largest first, a tie in KIND_ORDER order', async () => {
+  const gap = (item, minutes) => E('held', { item, minutes, station: 'merge', reason: 'gap', text: 'held' });
+  const guarded = (item, minutes) => E('held', { item, minutes, station: 'merge', reason: 'guarded-file', text: 'held' });
+  const list = [countMark(10)];
+  const kinds = [hold, hold, hold, gap, gap, guarded, guarded];
+  kinds.forEach((make, i) => { const n = i + 1; list.push(planned(n, 11 + 4 * i), make(n, 12 + 4 * i), land(n, 13 + 4 * i)); });
+  const r = await runOnce(writtenFolder(list));
+  assert.ok(blockOf(r.lines, 'r').includes('  by kind: merges with no or an old grant: 3 · merges of a guarded file or screen path: 2 · holds on the way to Merge: 2'), r.text);
+  assert.ok(blockOf(r.lines, 'r').includes(`  since your mark (${iso(T0 + 10 * MIN)}): 7 questions · 7 merged items`), r.text);
+});
+
 test('AC13.1: with Clean accepts on, the count lines close the full block', async () => {
   const r = await runOnce(writtenFolder(scenario({ extra: [countMark(15)] })));
   const block = blockOf(r.lines, 'r ·');
@@ -423,7 +434,7 @@ test('AC13.3: no mark prints neither line', async () => {
 test('AC13.4: a stale counted event changes no printed number', async () => {
   const stale = { ...countedBody(30, 'o/r'), markedAt: iso(T0 + 10 * MIN), merged: 99, questions: { hold: 99 } };
   const r = await runOnce(writtenFolder([...markedList, stale]));
-  assert.ok(r.text.includes(COUNT_LINE) && !r.text.includes('99'), r.text);
+  assert.deepStrictEqual(blockOf(r.lines, 'r'), ['stand-ins measure · r: Clean accepts was never switched on here', COUNT_LINE, '  by kind: merges with no or an old grant: 1'], r.text);
 });
 
 test('a marked repository outside the period still gets its block', async () => {

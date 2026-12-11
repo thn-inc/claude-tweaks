@@ -514,6 +514,12 @@ function deputyFigures({ facts, w, now }) {
   return { byKind, passedByKind, byFailing, warnings, day, limits };
 }
 
+// The repositories with a count mark in force (#6953), sorted by slug.
+function markedReposOf(events) {
+  return [...new Set(events.filter((e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'count-mark' && typeof e.repo === 'string')
+    .map((e) => e.repo))].sort().filter((repo) => measureLib.markOf(events, repo));
+}
+
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
 // `baseline` are readInputs' tagged results. No text in it but the notices.
 function figures({ facts, weighed, weights, baseline: base, process: proc, verdicts = null, comparison = null, now }) {
@@ -524,8 +530,7 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   const repos = input.period ? [...new Set(facts.events.filter((e) => e.kind !== 'counted' && e.repo !== null && e.repo !== undefined && input.inWindow(ms(e)))
     .map((e) => e.repo))] : [];
   // plus every repository with a count mark in force, in the period or not (#6953)
-  const marked = [...new Set(facts.events.filter((e) => e.kind === 'decided' && e.setting === 'count-mark' && typeof e.repo === 'string').map((e) => e.repo))]
-    .filter((repo) => measureLib.markOf(facts.events, repo));
+  const marked = markedReposOf(facts.events);
   const stands = standsFigures({ facts, weighed, now, repos: [...new Set([...repos, ...marked])] });
   return { header: headerFigures(input), measure, guards, stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
 }
@@ -936,12 +941,9 @@ function countedEventsOf(dir, { now } = {}) { // eslint-disable-line no-unused-v
   const inputs = readInputs(dir);
   const read = readEvents(inputs.eventsText, { process: shapes.loadProcess() });
   const facts = itemFacts(read.events);
-  const repos = [...new Set(read.events.filter((e) => e.kind === 'decided' && e.decision === 'set' && e.setting === 'count-mark'
-    && typeof e.repo === 'string').map((e) => e.repo))].sort();
   const bodies = [];
-  for (const repo of repos) {
+  for (const repo of markedReposOf(read.events)) {
     const mark = measureLib.markOf(read.events, repo);
-    if (!mark) continue;
     bodies.push(measureLib.countedEvent(repo, mark, measureLib.countSince({ facts, repo, mark, isLand })));
   }
   return bodies;
