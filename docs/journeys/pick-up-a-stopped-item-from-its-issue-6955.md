@@ -27,7 +27,7 @@ files:
 - **URL:** the item's GitHub issue, the engine's comment after the closing comment
 - **Action:** the **next owner** reads the comment: its first line `The last card a worker handed on before this item was stopped (the worker's own words, not checked by the engine):`, then the card's lines (`CARD {n}`, `Item:`, `Did:`, `Changed:`, `Decided:`, `For the next step:`, `Open:`, `STATUS:`), then the marker line.
 - **Should feel:** like reading a colleague's handover note, clearly marked as the worker's own words and not the engine's verdict.
-- **Should understand:** the text is neutralized. A `Fixes #12` or `closes owner/repo#3` in the card links and closes nothing, an `@name` notifies no one, a link or image renders as plain text, a secret reads `[redacted]`, and a path of the engine's machine reads `~/…`. A `/answer` or `/set` line in the card does nothing: the engine never reads its own comments as answers or settings.
+- **Should understand:** the text is neutralized. A `Fixes #12` or `closes owner/repo#3` in the card links and closes nothing, an `@name` notifies no one, a link or image renders as plain text, a secret reads `[redacted]` (a line the credential screen still flags reads `(text withheld: credential-shaped)` whole), and a path of the engine's machine reads `~/…` (one inside the engine's folder reads `<engine folder>/…`). A `/answer` or `/set` line in the card does nothing: the engine never reads its own comments as answers or settings.
 - **Red flags:** a live issue link, a notification sent to someone named in the card, a token in the comment, or a card line that opens a code fence and swallows the marker.
 
 ### 3. Finish the item — a person or a session works from the `Open:` line
