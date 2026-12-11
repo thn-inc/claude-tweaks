@@ -8,6 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const settings = require(path.join(LIB, 'engine', 'settings'));
+const holds = require(path.join(LIB, 'engine', 'holds'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { world, cardText, goodIssue } = require('./engine-world');
 const { go, edit, seq, kinds, secondEngine, SETUP_SCOPE, failedOut, waitingEvents, trunkCommit, goTest, redBaseWait } = require('./run-item-harness');
@@ -79,6 +80,21 @@ test('AC8: an update that conflicts takes the conflict trip', async (t) => {
   assert.strictEqual(cp.baseRed, null);
   assert.strictEqual(cp.roundTrips, 1);
   assert.deepStrictEqual([cp.last.station, cp.last.step], ['build', 'implement']);
+});
+
+test('the conflict trip to a fresh branch from main forgets the old branch\'s update and conflict, and keeps its behind visits', async (t) => {
+  const w = await redBaseWait(t);
+  const old = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(old, {
+    branchVisits: { behind: 2, updated: true, conflictFiles: 3 }, branchUpdate: { commit: old.commit }, branchVisit: { visit: old.visit || 1, fields: { branchState: 'behind' } },
+  }), w.ctx().now);
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('implement') } })).end, 'at-implement');
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:conflict'], seq(w).join('\n'));
+  const cp = w.cp();
+  assert.notStrictEqual(cp.branch, old.branch);
+  assert.deepStrictEqual([cp.branchVisits, cp.branchUpdate, cp.branchVisit], [{ behind: 2, updated: false, conflictFiles: null }, null, null]);
+  assert.deepStrictEqual(holds.branchLinesOf(cp), [], 'a question on the new branch says nothing of the old one');
 });
 
 test('a stop requested while the item waits on a red base starts no fetch, merge or push, and ends interrupted', async (t) => {

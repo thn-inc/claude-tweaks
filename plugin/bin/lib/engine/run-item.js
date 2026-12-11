@@ -131,6 +131,11 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
   }
   const visit = (cp.visit || 1) + 1;
   const trips = resetTrips ? 0 : cp.roundTrips + 1;
+  // a trip to a fresh branch cut from main (a conflict, a change after the merge) leaves what was found about the old branch:
+  // its update and conflict are not the new branch's; its behind visits happened and still count toward the next question (#6957)
+  const freshBranch = patch.branch !== undefined && patch.branch !== cp.branch
+    ? { branchVisits: { ...checkpoint.branchVisitsOf(cp), updated: false, conflictFiles: null }, branchUpdate: null, branchVisit: null }
+    : {};
   let startCard;
   try {
     checkpoint.writeMaterial(s.itemDir, { ...material(), forVisit: visit, added });
@@ -139,7 +144,7 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
