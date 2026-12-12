@@ -209,6 +209,23 @@ test('readClaim names the state and writes nothing', () => {
   assert.strictEqual(w.writes.length, 0);
 });
 
+test('readClaim: a live claim carries its run id, whether that is an engine run id, and the claim\'s time (#7026)', () => {
+  const w = world();
+  const g = gh(w);
+  const read = () => claim.readClaim({ github: g, slug: SLUG, number: 7, host: HOST, now: T0 });
+  const at = new Date(T0 - HOUR).toISOString();
+  w.seed(7, liveClaim('2026-11-30T100000-spec-1'));
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: 'claimed by run 2026-11-30T100000-spec-1', runId: '2026-11-30T100000-spec-1', engine: false, at });
+  w.seed(7, liveClaim(engineId(7), 'machine-b'));
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: `claimed by run ${engineId(7)}`, runId: engineId(7), engine: true, at });
+  w.seed(7, liveClaim(engineId(8)));
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: `claimed by run ${engineId(8)}`, runId: engineId(8), engine: true, at }, 'an engine run id of another issue is still an engine run id');
+  w.seed(7, liveClaim(engineId(7)));
+  assert.deepStrictEqual(read(), { state: 'own', detail: `an engine claim of this machine (${engineId(7)})`, runId: engineId(7), at });
+  w.seed(7, { runId: 5, claimedAt: at, ttlHours: 8760, host: 'machine-b' });
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: 'claimed by run 5', runId: null, engine: false, at }, 'a run id that is no string');
+});
+
 test('a failed claim read is transport, an unparseable blob is claimed; a failed write is transport', () => {
   let w = world();
   w.hook = (a) => (a[0].includes('/contents/claims/') ? bad('HTTP 502 Bad Gateway') : null);

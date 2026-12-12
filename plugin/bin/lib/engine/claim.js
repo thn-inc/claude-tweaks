@@ -701,6 +701,8 @@ const isMine = (blob, number, { host, machine }) => {
 };
 
 // What the claim blob says now, writing nothing. -> { state: 'absent' | 'own' | 'foreign' | 'unreadable', detail, ... }
+// A live claim (`own`, `foreign`) carries `at`, the blob's claimedAt (null when it has none); `foreign` also `runId` (null when
+// not a string) and `engine` (its runId is an engine run id, of any issue and any machine).
 // A tombstone or a stale claim is `absent` (reclaimable, with `kind` and the blob's `sha` for the conditional write);
 // `unreadable` is a failed read (`transport: true`) or a blob that does not parse (a claim nobody may break).
 function readClaim({ github, slug, number, host, machine, now }) {
@@ -712,8 +714,10 @@ function readClaim({ github, slug, number, host, machine, now }) {
   if (c.state === 'tombstone' || c.state === 'stale') return { state: 'absent', kind: c.state, sha: r.sha, content: r.content, detail: `the earlier claim is ${c.state}` };
   if (c.state === 'unreadable') return { state: 'unreadable', transport: false, detail: 'the claim blob does not parse' };
   const blob = JSON.parse(r.content);
-  if (isMine(blob, number, { host, machine })) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId };
-  return { state: 'foreign', detail: `claimed by run ${oneLine(blob.runId)}` };
+  const at = typeof blob.claimedAt === 'string' ? blob.claimedAt : null; // the claim's time, for a reader that says its age (engine status)
+  if (isMine(blob, number, { host, machine })) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId, at };
+  const runId = typeof blob.runId === 'string' ? blob.runId : null;
+  return { state: 'foreign', detail: `claimed by run ${oneLine(blob.runId)}`, runId, engine: runId !== null && ENGINE_RUN_ID.test(runId), at };
 }
 
 // -> { ok: true, adopted?: true, labelFailed?: detail } | { ok: false, reason: 'claimed' | 'transport', detail }

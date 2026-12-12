@@ -23,6 +23,9 @@ const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
+const { cardMarker } = require('./end');
+const pulls = require('./pulls');
+const { waitsOn } = require('./order');
 
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status [--not-taken]';
@@ -32,6 +35,7 @@ const NONE = '  (none)';
 const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
 const SECTIONS = Object.freeze({
   working: 'working',
+  waits: 'waits for a part before it (neither lane takes these)',
   tokens: 'waiting for tokens',
   you: 'waiting for you · answer in a comment on the issue, as its first line',
   claimed: 'claimed by the engine, with no checkpoint on this machine',
@@ -116,7 +120,8 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
   return { rows, failed };
 }
 
-// The door's session-lane items per repository -> [{ repo, items: [{ number, reason }] } | { repo, error }]. A read that fails
+// The door's session-lane items per repository -> [{ repo, items: [{ number, reason }], waits: [{ number, on }] } | { repo, error }].
+// `waits`: the items the door holds for a blocking part not merged (behind the setting line), `on` order.waitsOn's entries. A read that fails
 // (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
 const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
 function doorRows({ github: client, dir, repos, now, machine, proc }) {
@@ -128,18 +133,83 @@ function doorRows({ github: client, dir, repos, now, machine, proc }) {
     try {
       const permissions = new Map();
       const items = [];
+      const waits = [];
       const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
       // GitHub's `labels:` filter matches ANY label it is given, so the list asks for one and the ready check runs here; the door decides the grant
       for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
-        const v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc });
+        const got = door.gatherDoor({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc });
+        const v = door.verdict(got.facts, { process: proc });
         if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason });
+        else if (v.verdict === 'waits' && v.reason === 'part-not-merged') waits.push({ number: issue.number, on: got.waits });
       }
-      return { repo, items, more: listed.more };
+      return { repo, items, waits, more: listed.more };
     } catch (err) {
       if (err && READ_FAULTS.has(err.name)) return { repo, error: collapse(err.message, 200) };
       throw err;
     }
   });
+}
+
+// The refs of a waits row: owner/name#N shown as owner/name #N, joined "A", "A and B", "A, B and C".
+const shownRef = (text) => text.replace(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#/, '$1 #');
+function refsText(texts) {
+  const shown = texts.map(shownRef);
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+const UNKNOWN = { kind: 'unknown', text: 'state unknown' };
+const NOT_READY = "not `ready`";
+
+// Where one blocking ref is, one hop only (its own blockers are asked whether they hold it, never placed in turn): the first
+// that applies of this machine's checkpoint, a live claim, a blocker of its own, closed, not ready, ready. -> { kind, text }
+function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
+  if (ref.unreadable || ref.repo === null || ref.number === null) return UNKNOWN;
+  const cp = cps.find((c) => c.item === `${ref.repo}#${ref.number}`);
+  if (cp) {
+    const last = log.filter((e) => e.repo === ref.repo && e.item === ref.number).pop();
+    const station = String(cp.last.station);
+    return { kind: 'engine', text: `with the engine, at ${station.charAt(0).toUpperCase()}${station.slice(1)} since ${hhmm(last ? last.at : cp.at)}` };
+  }
+  const ms = files.msOf(now);
+  const client = ref.repo === slug || typeof github.for !== 'function' ? github : github.for(ref.repo); // another repository's read carries its own token
+  try {
+    const seen = claim.readClaim({ github: client, slug: ref.repo, number: ref.number, host: machine, machine: id, now });
+    if (seen.state === 'unreadable') return UNKNOWN;
+    if (seen.state === 'own' || seen.state === 'foreign') {
+      const at = Date.parse(seen.at);
+      if (Number.isNaN(at)) return UNKNOWN;
+      const lane = seen.state === 'own' || seen.engine ? 'with the engine on another machine' : 'with the session lane';
+      return { kind: 'claimed', text: `${lane}, claimed ${ageText(ms - at)} ago` };
+    }
+    const issue = client.issue(ref.repo, ref.number);
+    if (waitsOn({ github, slug: ref.repo, issue }).length) return { kind: 'waits', text: `${shownRef(ref.text)} waits itself` };
+    if (issue.state === 'CLOSED') return { kind: 'closed', text: 'closed without a merged pull request' };
+    if (issue.labels.includes(LABELS.READY)) return { kind: 'ready', text: 'with no lane yet: ready, not claimed' };
+    // the engine's own stop card: its marker the last line, the newest by id
+    const marker = cardMarker(ref.repo.slice(ref.repo.indexOf('/') + 1), ref.number);
+    const isMine = pulls.engineMatcher(client, ref.repo);
+    const card = pulls.comments(client, ref.repo, ref.number)
+      .filter((c) => String(c.body).trimEnd().split(/\r?\n/).pop() === marker && isMine(c.login))
+      .reduce((a, c) => (a === null || c.id > a.id ? c : a), null);
+    const stopped = card === null ? NaN : Date.parse(card.createdAt);
+    if (Number.isNaN(stopped)) return { kind: 'not-ready', text: `with no lane: ${NOT_READY}` };
+    const days = Math.floor((ms - stopped) / DAY_MS);
+    const since = days < 1 ? 'since today' : `for ${days} ${days === 1 ? 'day' : 'days'}`;
+    return { kind: 'not-ready', text: `with no lane ${since}: ${NOT_READY} since a stop on ${card.createdAt.slice(0, 10)}` };
+  } catch (err) {
+    if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return UNKNOWN;
+    throw err;
+  }
+}
+
+// One waits row's text after the item's label -> { text, unknown }: the first ref that waits itself is placed, else the first;
+// it is named when the place does not name it and the item waits for more than one ref.
+function waitText(ctx, on) {
+  const places = on.map((ref) => placeOf(ctx, ref));
+  const i = Math.max(0, places.findIndex((p) => p.kind === 'waits'));
+  const named = on.length > 1 && places[i].kind !== 'waits' ? `${shownRef(on[i].text)} ` : '';
+  return { text: `waits for ${refsText(on.map((r) => r.text))} · ${named}${places[i].text}`, unknown: places.some((p) => p === UNKNOWN) };
 }
 
 const COUNT_LEAD = "  the session lane's, by the door's reason   ";
@@ -322,12 +392,18 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const tokenItems = new Set(tokenKeys.map((k) => k.slice('item:'.length)));
   const working = [];
   const you = [];
+  // a part of an order, by its admit plan, ends its working row with the order's number
+  const orderCell = (it) => {
+    let plan = null;
+    try { plan = checkpoint.readAdmit(checkpoint.itemDir(dir, it.repo.slice(it.repo.indexOf('/') + 1), it.number)); } catch { return []; } // a damaged admit.json: no cell
+    return plan && plan.order && Number.isInteger(plan.order.number) ? [`a part of order #${plan.order.number}`] : [];
+  };
   for (const cp of cps) {
     const it = itemOf(cp.item);
     const name = label(it);
     if (cp.verdict === 'accept' && cp.afterAccept) continue; // accepted, its window open: nothing for the maintainer, nothing running
     if (checkpoint.takingOut(cp) && !cp.verdict) { // a take-out under way: the engine's own work, not a question
-      working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`));
+      working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`, ...orderCell(it)));
       continue;
     }
     if (cp.held) {
@@ -343,12 +419,12 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       // the deputy's call writes no `started` event: its own start is on the worker record, and it has no due time
       const own = cp.worker.step === 'deputy.call';
       const started = own ? { at: cp.worker.started } : lastOf(log, 'started', it);
-      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
+      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`, ...orderCell(it)));
     } else if (ours) {
-      working.push(row(name, 'test · affected', 'running'));
+      working.push(row(name, 'test · affected', 'running', ...orderCell(it)));
     } else {
       const phase = phaseOf(cp);
-      working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint'));
+      working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint', ...orderCell(it)));
     }
   }
   for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));
@@ -358,11 +434,20 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const claimedLines = claimed.rows;
   const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc });
   if (doorBlocks.some((b) => b.error !== undefined)) code = 1;
+  const placing = { github, cps, log, now, machine, id: lock.readMachineId(dir) };
+  const waitRows = [];
+  for (const b of doorBlocks) {
+    for (const it of b.waits || []) {
+      const said = waitText({ ...placing, slug: b.repo }, it.on);
+      if (said.unknown) code = 1;
+      waitRows.push(row(label({ repo: b.repo, number: it.number }), said.text));
+    }
+  }
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
-  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
+  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...(waitRows.length ? section(SECTIONS.waits, waitRows) : []), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
   for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
   return { lines, code };
 }
 
-module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, USAGE_STATUS };
+module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, refsText, USAGE_STATUS };
