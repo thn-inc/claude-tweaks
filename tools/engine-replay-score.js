@@ -189,16 +189,16 @@ async function run(argv, given = {}) {
   let homeReal = deps.homeDir;
   let startState = null;
   try {
-    if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
-    let items;
-    try { ({ items } = readReplaySet(replayDir)); } catch { throw new ScoreError('the replay set cannot be read'); }
-    if (items.length === 0) throw new ScoreError('the replay set holds no items');
     let setup;
     try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
     const stations = setup.proc.routes && Object.prototype.hasOwnProperty.call(setup.proc.routes, route) && setup.proc.routes[route];
     if (!stations) throw new UsageError(`no route ${route} in the process data`);
     const missing = unreplayable(stations);
     if (missing !== null) throw new UsageError(`the harness cannot replay the station ${missing} of the route ${route} yet`);
+    if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
+    let items;
+    try { ({ items } = readReplaySet(replayDir)); } catch { throw new ScoreError('the replay set cannot be read'); }
+    if (items.length === 0) throw new ScoreError('the replay set holds no items');
     let weights = null;
     try {
       const read = readWeights(deps.engineDir());

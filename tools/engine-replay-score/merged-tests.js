@@ -12,7 +12,8 @@ const workspace = require('../../plugin/bin/lib/engine/workspace');
 const isTestPath = (p) => typeof p === 'string' && p.startsWith('tests/') && p.endsWith('.test.js');
 const SAFE = /^[A-Za-z0-9._/-]+$/;
 const shell = (p) => (SAFE.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
-const cut = (text) => String(text).split('\n')[0].slice(0, 200);
+// The text is scrubbed first, then cut: a root the cut reached would be left as a piece the scrubber cannot match.
+const cut = (text, scrub) => scrub(String(text).split('\n')[0]).slice(0, 200);
 
 // The path a ---/+++ line names (C-quoted when it holds odd bytes), its a/ or b/ dropped; null for /dev/null.
 const named = (p) => {
@@ -66,7 +67,7 @@ function mergedTestPaths(diff) {
 }
 
 // -> 'passed' | 'failed' | 'not laid over: {first line of why}'. Never throws.
-async function layOver({ item, workDir, itemDir, github, base, commit, tree, proc, projectCard, signal, deps = {}, git, firstLine, idEnv }) {
+async function layOver({ item, workDir, itemDir, github, base, commit, tree, proc, projectCard, signal, deps = {}, git, firstLine, idEnv, scrub = (t) => String(t) }) {
   try {
     const { write, remove, binary } = mergedTestPaths(item.diff);
     if (binary) return 'not laid over: a binary test file';
@@ -101,11 +102,11 @@ async function layOver({ item, workDir, itemDir, github, base, commit, tree, pro
       ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: laid, command, signal,
       runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
     });
-    if (tested.setupFault) return `not laid over: ${cut(tested.detail || 'the test command could not run')}`;
-    if (tested.outcome === 'interrupted') return `not laid over: ${cut(`the test command was stopped (${tested.reason})`)}`;
+    if (tested.setupFault) return `not laid over: ${cut(tested.detail || 'the test command could not run', scrub)}`;
+    if (tested.outcome === 'interrupted') return `not laid over: ${cut(`the test command was stopped (${tested.reason})`, scrub)}`;
     return tested.outcome === 'passed' ? 'passed' : 'failed';
   } catch (err) {
-    return `not laid over: ${cut(firstLine(err))}`;
+    return `not laid over: ${cut(firstLine(err), scrub)}`;
   }
 }
 

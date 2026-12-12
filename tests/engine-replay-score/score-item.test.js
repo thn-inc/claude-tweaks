@@ -983,7 +983,7 @@ test('STATIONS: the small route replays; a station not in the table is named', (
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----
-const { mergedTestPaths } = require('../../tools/engine-replay-score/merged-tests');
+const { mergedTestPaths, layOver } = require('../../tools/engine-replay-score/merged-tests');
 
 // A repository whose seed holds `files`; `change` edits it, and the merged diff is what git says that change is.
 function mergedFixture(files, change) {
@@ -1066,6 +1066,20 @@ test('a failure to apply is not laid over, cut to 200 characters and scrubbed', 
   assert.strictEqual(r.line.mergedTests.slice('not laid over: '.length).length, 200, 'git\'s first line is over 200 characters and is cut to exactly 200');
   assert.ok(!r.line.mergedTests.includes(scratch));
   assert.ok(!r.line.mergedTests.includes('\n'));
+});
+
+test('a root that crosses character 200 of a not-laid-over reason leaves no piece of it', async () => {
+  const home = `/${'Users'}/someone${'h'.repeat(10)}`;
+  const diff = 'diff --git a/tests/a.test.js b/tests/a.test.js\n--- a/tests/a.test.js\n+++ b/tests/a.test.js\n@@ -1 +1 @@\n-a\n+b\n';
+  const dir = scratchDir('replay-layover-', { realpath: true });
+  const lead = 'x'.repeat(200 - 'not laid over: '.length - 1 - 5); // a root starts 5 characters before the cut
+  const git = () => { throw new Error(`${lead} ${home}/deep/file`); };
+  const scrub = scrubOf({ replayDir: null, scratch: null, home, root: null });
+  const got = await layOver({ item: { diff }, workDir: dir, itemDir: dir, base: 'b', proc: {}, projectCard: {}, git, firstLine: (e) => e.message, scrub });
+  assert.ok(got.startsWith('not laid over: '), got);
+  assert.ok(!got.includes('Users'), got);
+  assert.ok(!got.includes(home.slice(0, 8)), got);
+  assert.ok(got.slice('not laid over: '.length).length <= 200);
 });
 
 test('a C-quoted test path is laid over like any other', async () => {

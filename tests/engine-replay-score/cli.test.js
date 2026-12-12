@@ -228,6 +228,12 @@ test('a platform outside the probed ones is refused with exit 1', async () => {
   assert.deepEqual(s.err, ['engine-replay-score.js: the sandbox is not available on this platform']);
 });
 
+test('a bad route is exit 2 before the platform check', async () => {
+  const s = setup({ platform: 'plan9' });
+  assert.equal(await run([replaySet([1]), '--route', 'medium'], s.deps), 2);
+  assert.deepEqual(s.err, ['no route medium in the process data']);
+});
+
 test('an empty replay set is exit 1 with no stamp', async () => {
   const s = setup();
   assert.equal(await run([replaySet([])], s.deps), 1);

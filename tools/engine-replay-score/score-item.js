@@ -299,7 +299,7 @@ function silencesInARow(ends) {
   return k;
 }
 
-async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null }) {
+async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null, scrub = (t) => String(t) }) {
   const n = item.name;
   const number = Number(n);
   const itemDir = path.join(scratch, 'items', `replay-${n}`);
@@ -339,7 +339,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     // `commit` is the base, as the engine's own checkpoint holds it once schedule · workspace is done: the checkpoint's
     // validator takes a string only, never null.
     checkpoint.writeCheckpoint(itemDir, {
-      v: 1, item: `replay#${n}`, process: `${proc.process}@${proc.version}`, route: 'small', card: 'replay', branch: `item/${n}-1`,
+      v: 1, item: `replay#${n}`, process: `${proc.process}@${proc.version}`, route, card: 'replay', branch: `item/${n}-1`,
       models: { implement: as(models.implement), read: as(models.read) }, commit: base, pushed: false,
       last: { station: 'schedule', step: 'workspace', try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null,
       base, starts: 0, startCard: null,
@@ -465,7 +465,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const points = weights ? pointsOf(tokensByKey, weights) : null;
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
   const mergedTests = final === null ? 'not laid over: Build left no change'
-    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv: ID_ENV });
+    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv: ID_ENV, scrub });
   const { pass, failed } = passOf({ ...line, ...judged });
   return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests, points };
 }
@@ -480,7 +480,7 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
     now: deps.now || (() => new Date()),
   };
   try {
-    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights });
+    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, scrub });
     return { line: scrubDeep(line, scrub) };
   } catch (err) {
     const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;
