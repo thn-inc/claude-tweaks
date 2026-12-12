@@ -69,15 +69,36 @@ test('AC3.1 AC3.2 AC3.3: the working copy is <itemDir>/work and the item folder 
   const { deps, calls } = fakeDeps();
   await run([], deps);
   const opts = calls.runs[0];
-  assert.equal(opts.workingCopy, path.join(opts.outDir, 'work'));
-  assert.equal(opts.outDir, itemDir(opts.engineDir, 'claude-tweaks', 1000));
-  assert.ok(opts.outDir.length >= ITEM_FOLDER_MIN);
-  assert.ok(calls.out.at(-1).includes(`item folder ${opts.outDir.length} characters`));
+  const item = itemDir(opts.engineDir, 'claude-tweaks', 1000);
+  assert.equal(opts.workingCopy, path.join(item, 'work'));
+  assert.equal(opts.outDir, path.join(item, 'workers'));
+  assert.ok(item.length >= ITEM_FOLDER_MIN);
+  assert.ok(calls.out.at(-1).includes(`item folder ${item.length} characters`));
   assert.ok(calls.out.at(-1).endsWith(', head abc123'));
 });
 
 test('engineDirFor pads the /tmp root the real run uses (22 characters) to exactly the engine length', () => {
   assert.equal(engineDirFor('/private/tmp/etsabcdef').item.length, ITEM_FOLDER_MIN);
+});
+
+test('the default temp root is made under /tmp and resolved', () => {
+  const dir = defaultDeps().mkdtemp();
+  try {
+    assert.equal(dir, fs.realpathSync(dir));
+    assert.match(path.basename(dir), /^ets/);
+    if (process.platform !== 'win32') assert.equal(path.dirname(dir), fs.realpathSync('/tmp'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the start line is printed before the command runs', async () => {
+  const { deps, calls } = fakeDeps();
+  let printedFirst = null;
+  deps.runTestCommand = async () => { printedFirst = calls.out.slice(); return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: null, detail: null }; };
+  await run(['--command', 'echo hi'], deps);
+  assert.equal(printedFirst.length, 1);
+  assert.match(printedFirst[0], /^engine-test-step: running "echo hi", item folder \d+ characters, head abc123$/);
 });
 
 test('engineDirFor pads a short root and leaves a long one', () => {
@@ -95,7 +116,7 @@ test('engineDirFor pads a short root and leaves a long one', () => {
 test('AC3.1: the clone is standalone and detached at the source HEAD', async () => {
   const { deps, calls } = fakeDeps();
   await run([], deps);
-  const item = calls.runs[0].outDir;
+  const item = path.dirname(calls.runs[0].outDir);
   assert.deepEqual(calls.git, [
     ['clone', '--quiet', '--no-hardlinks', '/the/source', path.join(item, 'work')],
     ['-C', '/the/source', 'rev-parse', 'HEAD'],
@@ -109,32 +130,32 @@ test('AC6.1: passed exits 0', async () => {
 test('AC6.2: failed exits 1 and says why', async () => {
   const { code, calls } = await exitOf({ outcome: 'failed', code: 1 });
   assert.equal(code, 1);
-  assert.ok(calls.err.length > 0);
+  assert.deepEqual(calls.err, ['engine-test-step-ci.js: failed']);
 });
 test('AC6.2: interrupted exits 1', async () => {
-  const { code, calls } = await exitOf({ outcome: 'interrupted' });
+  const { code, calls } = await exitOf({ outcome: 'interrupted', reason: 'engine-restart' });
   assert.equal(code, 1);
-  assert.ok(calls.err.length > 0);
+  assert.deepEqual(calls.err, ['engine-test-step-ci.js: interrupted (engine-restart)']);
 });
 test('AC6.2: ceiling exits 1', async () => {
   const { code, calls } = await exitOf({ outcome: 'ceiling' });
   assert.equal(code, 1);
-  assert.ok(calls.err.length > 0);
+  assert.deepEqual(calls.err, ['engine-test-step-ci.js: ceiling']);
 });
 test('AC6.3: a launch-error exits 2', async () => {
   const { code, calls } = await exitOf({ outcome: 'failed', reason: 'launch-error' });
   assert.equal(code, 2);
-  assert.ok(calls.err.length > 0);
+  assert.deepEqual(calls.err, ['engine-test-step-ci.js: failed (launch-error)']);
 });
 test('AC6.4: a pass whose TAP totals say fail 3 exits 1', async () => {
   const { code, calls } = await exitOf({ output: 'x\n# pass 4\n# fail 3\n' });
   assert.equal(code, 1);
-  assert.ok(calls.err.length > 0);
+  assert.deepEqual(calls.err, ['engine-test-step-ci.js: the command passed but its output reports failing tests']);
 });
 test('AC6.4: a pass whose spec totals say fail 2 exits 1', async () => {
   const spec = await exitOf({ output: 'ℹ tests 4\nℹ fail 2\n' });
   assert.equal(spec.code, 1);
-  assert.ok(spec.calls.err.length > 0);
+  assert.deepEqual(spec.calls.err, ['engine-test-step-ci.js: the command passed but its output reports failing tests']);
 });
 test('AC6.4: a pass with fail 0 exits 0', async () => {
   assert.equal((await exitOf({ output: '# fail 0\nℹ fail 0\n' })).code, 0);
@@ -188,7 +209,8 @@ test('output is printed before the closing line and --log writes both', async ()
     runTestCommand: result({ output: 'not ok 1 - x\n# fail 1\n' }),
   });
   await run(['--log', log], deps);
-  assert.equal(calls.out[0], 'not ok 1 - x\n# fail 1\n');
+  assert.match(calls.out[0], /^engine-test-step: running "npm test -- --full --exclude-from x\.txt", item folder \d+ characters, head abc123$/);
+  assert.equal(calls.out[1], 'not ok 1 - x\n# fail 1\n');
   assert.match(calls.out.at(-1), /^engine-test-step: passed /);
   const text = fs.readFileSync(log, 'utf8');
   assert.ok(text.includes('not ok 1 - x'));
@@ -224,8 +246,8 @@ test('empty output prints no blank line before the closing line', async () => {
   const logs = [];
   const { deps, calls } = fakeDeps({ runTestCommand: result({ output: '' }), writeFile: (f, t) => logs.push(t) });
   await run(['--log', 'x.log'], deps);
-  assert.equal(calls.out.length, 1);
-  assert.match(calls.out[0], /^engine-test-step: /);
+  assert.equal(calls.out.length, 2);
+  assert.match(calls.out[1], /^engine-test-step: passed /);
   assert.match(logs[0], /^engine-test-step: /);
 });
 
@@ -259,8 +281,7 @@ test('its token is read-only', () => {
 
 test('it uploads the log whatever the outcome', () => {
   const text = read(WORKFLOW);
-  assert.match(text, /if: always\(\)/);
-  assert.match(text, /actions\/upload-artifact@/);
+  assert.match(text, /^      - uses: actions\/upload-artifact@v\d+\n        if: always\(\)$/m);
   assert.match(text, /^concurrency:\n(?:  .*\n)*?  cancel-in-progress: true$/m);
 });
 

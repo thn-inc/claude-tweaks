@@ -26,6 +26,7 @@ const util = require('node:util');
 const { runTestCommand } = require('../plugin/bin/lib/engine/worker');
 const { itemDir } = require('../plugin/bin/lib/engine/checkpoint');
 const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { engineDir: engineDirOf } = require('../plugin/bin/lib/engine/lock');
 
 const ITEM_FOLDER_MIN = 71;
 const REPO_NAME = 'claude-tweaks';
@@ -33,13 +34,15 @@ const ITEM_NUMBER = 1000;
 const COMMAND_OUTPUT = 2000000;
 const USAGE = 'usage: node tools/engine-test-step-ci.js [--command <cmd>] [--log <file>]';
 const ROOT = path.join(__dirname, '..');
-// The TAP or spec reporter's totals line with a non-zero failure count.
+// The TAP or spec reporter's totals line with a non-zero failure count. A command can exit 0 while its own totals count
+// failures (a wrapper that drops node --test's exit code), so a passed outcome with this line still exits 1: the job never
+// goes green over failing tests.
 const FAILING_TOTALS = /^\s*(?:#|ℹ) fail ([1-9]\d*)\s*$/m;
 const execFile = util.promisify(cp.execFile);
 
 // The engine folder under root, padded by one path part when the item folder would be shorter than min; a longer one is left.
 function engineDirFor(root, min = ITEM_FOLDER_MIN) {
-  const under = (base) => path.join(base, '.claude-tweaks', 'engine');
+  const under = (base) => engineDirOf({ HOME: base });
   const unpadded = itemDir(under(root), REPO_NAME, ITEM_NUMBER);
   if (unpadded.length >= min) return { engineDir: under(root), item: unpadded };
   const engineDir = under(path.join(root, 'p'.repeat(Math.max(1, min - unpadded.length - 1))));
@@ -66,7 +69,7 @@ function parseArgs(argv) {
 function defaultDeps() {
   return {
     runTestCommand,
-    git: async (args) => (await execFile('git', args, { maxBuffer: 16 * 1024 * 1024 })).stdout,
+    git: async (args) => (await execFile('git', args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true })).stdout,
     loadProcess,
     mkdtemp: () => {
       try { return fs.realpathSync(fs.mkdtempSync('/tmp/ets')); } catch { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ets-'))); }
@@ -127,14 +130,20 @@ async function runIn(deps, flags, command, state) {
     state.root = deps.mkdtemp();
     const { engineDir, item } = engineDirFor(state.root);
     const workingCopy = path.join(item, 'work');
-    fs.mkdirSync(item, { recursive: true });
+    // The engine's Test step passes <item>/workers as outDir (item-state.js), and the child's TMPDIR is made under it, so
+    // the TMPDIR here has the engine's length too.
+    const outDir = path.join(item, 'workers');
+    fs.mkdirSync(outDir, { recursive: true });
+    // Detached at the source's HEAD, so the head in the closing line names the commit that was tested.
     await deps.git(['clone', '--quiet', '--no-hardlinks', deps.source, workingCopy]);
     const head = (await deps.git(['-C', deps.source, 'rev-parse', 'HEAD'])).trim();
     await deps.git(['-C', workingCopy, 'checkout', '--quiet', '--detach', head]);
+    // Printed before the run, so a step cancelled mid-run still shows what it was running.
+    deps.stdout(`engine-test-step: running ${JSON.stringify(command)}, item folder ${item.length} characters, head ${head.slice(0, 10)}`);
     const started = deps.now();
     const result = await deps.runTestCommand({
       command, workingCopy, commandOutput: COMMAND_OUTPUT, silence: deps.loadProcess().worker.silence,
-      outDir: item, engineDir, signal: deps.signal, env: deps.env,
+      outDir, engineDir, signal: deps.signal, env: deps.env,
     });
     const seconds = Math.round((deps.now() - started) / 1000);
     const closing = `engine-test-step: ${result.outcome} (reason ${result.reason ?? 'none'}), exit ${result.code ?? 'none'}, ${seconds}s, item folder ${item.length} characters, head ${head.slice(0, 10)}`;
@@ -164,6 +173,7 @@ module.exports = { ITEM_FOLDER_MIN, REPO_NAME, ITEM_NUMBER, COMMAND_OUTPUT, engi
 
 if (require.main === module) {
   const controller = new AbortController();
+  // A signal stops the run the way an engine restart does: the outcome is interrupted, which exits 1, not a setup fault.
   for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => controller.abort('engine-restart'));
   run(process.argv.slice(2), { signal: controller.signal }).then((code) => { process.exitCode = code; }).catch((err) => {
     process.stderr.write(`engine-test-step-ci.js: ${err.message}\n`);
