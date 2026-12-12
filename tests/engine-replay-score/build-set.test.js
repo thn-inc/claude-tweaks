@@ -164,6 +164,16 @@ test("AC7.2: a squash-merged item's base is its only parent", () => {
   assert.match(r.diff, /^diff --git a\/tests\/x\.test\.js/m);
 });
 
+test('a diff.noprefix=true config still yields the merged files', () => {
+  const f = fixture();
+  f.put('a.txt', '1\n');
+  f.commit('one');
+  f.put('tests/x.test.js', '2\n');
+  const merge = f.commit('two');
+  const noprefix = (args) => f.git(['-c', 'diff.noprefix=true', ...args]);
+  assert.deepEqual(gitItem({ git: noprefix, oid: merge }).files, ['tests/x.test.js']);
+});
+
 test('the merge commit has no parent', () => {
   const f = fixture();
   f.put('a.txt', '1\n');
@@ -336,8 +346,7 @@ test('AC5.1: each size file holds exactly medium\\n and readReplaySet reads it a
 test('AC9.1: a write failing half way stops the scan: no folder for the failed item or any after it, no .<n>.tmp', () => {
   const { f, issues } = setRepo(range(1, 13).map(ok));
   const setDir = scratchDir('build-set-out-');
-  let writes = 0;
-  const failing = { ...fs, writeFileSync: (...a) => { writes += 1; if (writes === 7) throw new Error('disk full'); return fs.writeFileSync(...a); } };
+  const failing = { ...fs, writeFileSync: (...a) => { if (String(a[0]).endsWith(path.join('.12.tmp', 'merged.diff'))) throw new Error('disk full'); return fs.writeFileSync(...a); } };
   const r = run(f, fakeGh([issues]).gh, setDir, { fs: failing });
   assert.equal(r.code, 1);
   assert.deepEqual(r.leftOut, [{ number: 12, why: 'its folder could not be written: disk full' }]);
@@ -428,6 +437,16 @@ test('a failed GitHub or git read is code 1 with that error', () => {
   assert.equal(r.code, 1); assert.equal(r.error, 'the git read failed: bad');
 });
 
+test('a git read failing mid-scan writes no item folder and no rule.json', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  let reads = 0;
+  const git = (args) => { if (args[0] === 'cat-file' && ++reads === 3) throw new Error('missing object'); return f.git(args); };
+  const setDir = scratchDir('build-set-out-');
+  const r = run(f, fakeGh([issues]).gh, setDir, { git });
+  assert.equal(r.code, 1); assert.equal(r.error, 'the git read failed: missing object');
+  assert.deepEqual(fs.readdirSync(setDir), []);
+});
+
 test('a null node inside a pull or label list is skipped', () => {
   const p = pull(6, '2026-12-08T00:00:00Z');
   assert.deepEqual(closingPull(issue([null, p]), { slug: REPO, cutoff: CUT }), { number: 6, mergedAt: '2026-12-08T00:00:00Z', oid: 'o6' });
@@ -455,6 +474,31 @@ test('equal merge times: the higher issue number goes first', () => {
   const { f, issues } = setRepo([{ ...ok(1), mergedAt: at(50) }, { ...ok(2), mergedAt: at(50) }, ok(3)]);
   const r = run(f, fakeGh([issues]).gh, scratchDir('build-set-out-'), { count: 2 });
   assert.deepEqual(r.chosen.map((c) => c.number), [2, 1]);
+});
+
+test('a page with a next page but a cursor that does not move is a failed GitHub read', () => {
+  const { f, issues } = setRepo(range(1, 3).map(ok));
+  const pages = fakeGh([issues]);
+  const gh = (args) => (args[1] === 'graphql'
+    ? JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: issues.map(node) } } } })
+    : pages.gh(args));
+  const setDir = scratchDir('build-set-out-');
+  const r = run(f, gh, setDir);
+  assert.equal(r.code, 1);
+  assert.equal(r.error, 'the GitHub read failed: a page has a next page but its cursor did not move');
+  assert.deepEqual(fs.readdirSync(setDir), []);
+});
+
+test('a rerun that no longer chooses a folder in the set is code 1 and writes nothing', () => {
+  const { f, issues } = setRepo(range(1, 13).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  assert.equal(run(f, fakeGh([issues]).gh, setDir).code, 0);
+  const rule = fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8');
+  const r = run(f, fakeGh([issues.filter((i) => i.number !== 13)]).gh, setDir);
+  assert.equal(r.code, 1);
+  assert.equal(r.error, "the set holds #13, which this run's rule no longer chooses: the set is frozen once built, so a changed answer means a fresh replay set");
+  assert.ok(!fs.existsSync(path.join(setDir, '1')));
+  assert.equal(fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8'), rule);
 });
 
 test('one issue on two pages is counted once', () => {
@@ -492,7 +536,7 @@ test('AC8.1: --before 2026-12-11T10:00 is exit 2 with the usage line', () => {
 });
 
 test('AC8.2: --count 0, 1.5, x, an unknown flag and a missing path are exit 2', () => {
-  for (const argv of [['x', '--count', '0'], ['x', '--count', '1.5'], ['x', '--count', 'x'], ['x', '--bogus'], [], ['--count', '3'], ['x', '--before'], ['x', '--before', '2026-02-31']]) {
+  for (const argv of [['x', '--count', '0'], ['x', '--count', '1.5'], ['x', '--count', 'x'], ['x', '--bogus'], [], ['--count', '3'], ['x', '--before'], ['x', '--before', '2026-02-31'], ['x', '--before', '2026-13-01'], ['x', '--before', '2026-00-10']]) {
     const r = cliRun(argv);
     assert.equal(r.code, 2, argv.join(' ')); assert.equal(r.err, USAGE_LINE);
   }

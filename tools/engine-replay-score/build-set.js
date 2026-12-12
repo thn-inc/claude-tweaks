@@ -52,7 +52,9 @@ const testsTouched = (files) => files.filter((f) => f.startsWith('tests/') && f.
 
 const REPO = 'thn-inc/claude-tweaks';
 const SIZE_LABEL = `size:${TIERS[1]}`;
-const QUERY = 'query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,states:CLOSED,labels:["size:medium"],orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title body updatedAt labels(first:50){nodes{name}} closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number mergedAt mergeCommit{oid} repository{nameWithOwner}}}}}}}';
+// The server-side label filter is SIZE_LABEL itself, so it and candidatesIn's check cannot drift apart. first:10 closing
+// pull requests per issue: an issue closed by more than ten is not expected; closingPull takes the latest of those read.
+const QUERY = 'query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,states:CLOSED,labels:["' + SIZE_LABEL + '"],orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title body updatedAt labels(first:50){nodes{name}} closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number mergedAt mergeCommit{oid} repository{nameWithOwner}}}}}}}';
 
 const cutoffOf = (before) => `${before}T00:00:00Z`;
 
@@ -109,13 +111,16 @@ function gitItem({ git, oid }) {
     if (!err || err.status !== 1) throw new Error(`the git read failed: ${err && err.message ? err.message : err}`, { cause: err });
   }
   if (!base) return { base: null, diff: null, files: [] };
-  const diff = readGit(git, ['diff', '--no-renames', '--no-ext-diff', '--no-color', base, oid]);
+  // The a/ and b/ prefixes are pinned: a diff.noprefix=true config would leave mergedFilesOf no paths to read.
+  const diff = readGit(git, ['diff', '--no-renames', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', base, oid]);
   return { base, diff, files: mergedFilesOf(diff) };
 }
 
+const NO_PARENT = 'the merge commit has no parent';
+
 // null when the base can run the card's test command; else the why.
 function baseCanRun({ git, base }) {
-  if (base === null) return 'the merge commit has no parent';
+  if (base === null) return NO_PARENT;
   const exists = (p) => readGit(git, ['ls-tree', base, '--', p]).split('\n').some((l) => /^\S+ blob /.test(l));
   const card = '.claude-tweaks/project-card.yml';
   if (!exists(card)) return 'the project card is missing at the base';
@@ -171,35 +176,54 @@ function buildSet({ setDir, before, count, gh, git, root, now, fs = nodeFs }) {
       const page = readPage({ gh, slug: REPO, after });
       for (const c of candidatesIn(page, { slug: REPO, cutoff })) if (!byNumber.has(c.number)) byNumber.set(c.number, c);
       if (!page.hasNextPage) break;
+      if (!page.endCursor || page.endCursor === after) throw new Error('the GitHub read failed: a page has a next page but its cursor did not move');
       after = page.endCursor;
     }
   } catch (err) { return { code: 1, chosen, leftOut, error: messageOf(err) }; }
   const sorted = [...byNumber.values()].sort((a, b) => (a.pull.mergedAt === b.pull.mergedAt ? b.number - a.number : a.pull.mergedAt < b.pull.mergedAt ? 1 : -1));
-  let failedWrite = false;
+  // Select first (checks 1-3, every git read), then write: a read that fails mid-scan writes nothing.
+  const picked = [];
   try {
     for (const c of sorted) {
-      if (chosen.length >= count) break;
+      if (picked.length >= count) break;
       const body = c.body || '';
       const keyFiles = keyFilesOf({ body, labels: c.labels });
       const item = gitItem({ git, oid: c.pull.oid });
-      if (item.base === null) { leftOut.push({ number: c.number, why: `its base cannot run the card's test command: ${baseCanRun({ git, base: null })}` }); continue; }
+      if (item.base === null) { leftOut.push({ number: c.number, why: `its base cannot run the card's test command: ${NO_PARENT}` }); continue; }
+      // The rows are applied to the merged change's files too, not only the key files the door reads: the plan check applies
+      // the same rows to the files a plan names, and would give such an item back at Plan (the spec's Gotchas).
       const row = pathRowsOf({ files: [...new Set([...keyFiles, ...item.files])], card });
       if (row) { leftOut.push({ number: c.number, why: `${ROW_WORDS[row.row]}: ${row.path}` }); continue; }
       const tests = testsTouched(item.files);
       if (!tests.length) { leftOut.push({ number: c.number, why: 'touches no tests' }); continue; }
       const why = baseCanRun({ git, base: item.base });
       if (why) { leftOut.push({ number: c.number, why: `its base cannot run the card's test command: ${why}` }); continue; }
-      let outcome;
-      try {
-        outcome = writeItem({ setDir, number: c.number, fs, files: { 'issue.md': `# ${c.title}\n${body}`, base: `${item.base}\n`, 'merged.diff': item.diff, size: 'medium\n' } });
-      } catch (err) {
-        failedWrite = true;
-        leftOut.push({ number: c.number, why: `its folder could not be written: ${messageOf(err)}` });
-        break;
-      }
-      chosen.push({ number: c.number, mergedAt: c.pull.mergedAt, pull: c.pull.number, keyFiles: keyFiles.length, tests: tests.length, outcome });
+      picked.push({ c, body, keyFiles, item, tests });
     }
   } catch (err) { return { code: 1, chosen, leftOut, error: messageOf(err) }; }
+  // The set is frozen once built: an item folder already in it that this run does not choose (the rule's inputs changed on
+  // GitHub or in this checkout since) means a fresh replay set, never an extra folder beside the old one.
+  const pickedNumbers = new Set(picked.map((p) => p.c.number));
+  let present;
+  try { present = fs.readdirSync(setDir).filter((n) => /^[1-9]\d*$/.test(n) && fs.statSync(path.join(setDir, n)).isDirectory()); } catch (err) {
+    return { code: 1, chosen, leftOut, error: `the replay set could not be read: ${messageOf(err)}` };
+  }
+  const dropped = present.map(Number).filter((n) => !pickedNumbers.has(n)).sort((a, b) => a - b);
+  if (dropped.length) {
+    return { code: 1, chosen, leftOut, error: `the set holds ${dropped.map((n) => '#' + n).join(', ')}, which this run's rule no longer chooses: the set is frozen once built, so a changed answer means a fresh replay set` };
+  }
+  let failedWrite = false;
+  for (const { c, body, keyFiles, item, tests } of picked) {
+    let outcome;
+    try {
+      outcome = writeItem({ setDir, number: c.number, fs, files: { 'issue.md': `# ${c.title}\n${body}`, base: `${item.base}\n`, 'merged.diff': item.diff, size: 'medium\n' } });
+    } catch (err) {
+      failedWrite = true;
+      leftOut.push({ number: c.number, why: `its folder could not be written: ${messageOf(err)}` });
+      break;
+    }
+    chosen.push({ number: c.number, mergedAt: c.pull.mergedAt, pull: c.pull.number, keyFiles: keyFiles.length, tests: tests.length, outcome });
+  }
   const rule = { before, count, run: now().toISOString().slice(0, 10), chosen: chosen.map((r) => r.number) };
   try {
     writeFileAtomic(path.join(setDir, 'rule.json'), `${JSON.stringify(rule, null, 2)}\n`, { writeFile: fs.writeFileSync, rename: fs.renameSync, unlink: fs.unlinkSync });

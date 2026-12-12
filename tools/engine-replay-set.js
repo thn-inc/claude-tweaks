@@ -6,7 +6,8 @@
 //
 //   node tools/engine-replay-set.js <the replay set> [--before YYYY-MM-DD] [--count N]
 //
-// Exit codes: 0 count items are in the set; 1 fewer qualify, a read fails or a folder cannot be written; 2 usage, a replay
+// Exit codes: 0 count items are in the set; 1 fewer qualify, a read fails, a folder cannot be written or the set holds a
+// folder the rule no longer chooses; 2 usage, a replay
 // set inside this checkout, or a set built by another rule (nothing written). Seam: run(argv, deps).
 
 const { execFileSync } = require('node:child_process');
@@ -48,7 +49,10 @@ function parseArgs(argv) {
     if (a === '--before' || a === '--count') {
       const v = argv[++i];
       if (a === '--before') {
-        if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) !== v) return null;
+        if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+        const t = new Date(`${v}T00:00:00Z`);
+        // A month or day out of range (2026-13-01) is an invalid Date, whose toISOString would throw.
+        if (Number.isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return null;
         opts.before = v;
       } else {
         if (typeof v !== 'string' || !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))) return null;
