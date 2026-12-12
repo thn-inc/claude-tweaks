@@ -13,10 +13,12 @@
 //    conventions over the limit (late marks, needing the card). An own claim falls through like no claim.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
 //    REASONS. A state the list leaves out is refused by the reader with a thrown GithubError, never given a verdict.
-//  - The plan's amendments: a card or convention document at fault is the repository's setup (DoorSetupError from the
-//    reader), never a verdict; the reader takes `now` and the `issue` / `policy` / `process` seams; `facts` carries
-//    `claimDetail`, and `card`, `keyFiles` and `conventionChars` are null when an early mark decided; body-too-long
-//    is an early mark (skipped when `release` is null).
+//  - The plan's amendments: a project card at fault, or a convention document the item needs, is the repository's setup
+//    (DoorSetupError from the reader), never a verdict (a screen-path item reads no convention document); the reader takes
+//    `now` and the `issue` / `policy` / `process` seams; `facts` carries `claimDetail`, and `card`, `keyFiles` and
+//    `conventionChars` are null when an early mark decided, `conventionChars` also null for a screen-path item;
+//    `granted` and `setAside` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
+//    body-too-long is an early mark (skipped when `release` is null).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
 const { workerSteps, parseProjectCard, validateProjectCard } = require('./shapes');
@@ -251,7 +253,7 @@ function readSetting(github, slug) {
 }
 
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
-// them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions }.
+// them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions, policyRead }.
 function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc }) {
   const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, unreadableError } = lib();
   const where = `${slug}#${number}`;

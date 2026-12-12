@@ -4,6 +4,7 @@ files:
   - plugin/bin/lib/engine/run-item.js
   - plugin/bin/lib/engine/resume.js
   - plugin/bin/lib/engine/admit.js
+  - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/allowance.js
   - plugin/bin/lib/engine/item-state.js

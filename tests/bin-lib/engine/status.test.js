@@ -1292,7 +1292,7 @@ test('AC12: two late-stage issues of one repository read the card once in a stat
   const github = { ...f.github, fileAtMain: (slug, p) => { if (p === door.CARD_PATH) cardReads++; return f.github.fileAtMain(slug, p); } };
   const rows = status.doorRows({ github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() });
   assert.strictEqual(rows[0].error, undefined);
-  assert.ok(rows[0].items.length + 2 >= 2);
+  assert.deepStrictEqual(rows[0].items, []); // both passed every early mark to the engine's route, so both reached the card stage
   assert.strictEqual(cardReads, 1);
 });
 

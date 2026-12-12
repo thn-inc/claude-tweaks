@@ -2,6 +2,7 @@
 files:
   - plugin/bin/lib/engine/loop.js
   - plugin/bin/lib/engine/admit.js
+  - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/settings.js
   - plugin/bin/lib/engine/shapes.js
