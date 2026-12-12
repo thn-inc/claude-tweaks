@@ -1592,7 +1592,8 @@ test('a closed part and a not-ready part are listed under the lane they would ge
 test('a claimed part is listed with claimed', (t) => {
   const w = orderWorld(t);
   w.blobs.set('claims/issue-7001.json', { content: JSON.stringify({ runId: '2026-11-30T070000-spec-7001', claimedAt: new Date(w.now - 3 * HOUR_MS).toISOString(), ttlHours: 8, host: 'laptop' }), sha: 'c'.repeat(40) });
-  assert.ok(orderOf(w).lines[1].includes('#7001 small, claimed · '), orderOf(w).lines[1]);
+  const line = orderOf(w).lines[1];
+  assert.ok(line.includes('#7001 small, claimed · '), line);
 });
 
 test('AC8.2: --order on an issue with no sub-issues prints the not-an-order line and exits 1; a missing issue says so', (t) => {
@@ -1649,4 +1650,46 @@ test('a part in a repository with no token is listed as could not be read', asyn
   const r = orderOf(w, { github: noCred });
   assert.strictEqual(r.code, 1);
   assert.ok(r.lines[2].includes('thn-inc/dispatch #655 could not be read'), r.lines[2]);
+});
+
+test('a part held by this machine\'s own claim is listed with claimed too', (t) => {
+  const w = orderWorld(t);
+  w.blobs.set('claims/issue-7001.json', { content: JSON.stringify({ runId: '2026-11-30T093000-engine-7001', claimedAt: new Date(w.now - 30 * 60000).toISOString(), ttlHours: 8760, host: MACHINE }), sha: 'e'.repeat(40) });
+  const line = orderOf(w).lines[1];
+  assert.ok(line.includes('#7001 small, claimed · '), line);
+});
+
+test('a policy file that cannot be read lists that repository\'s parts as could not be read, never as today\'s verdicts, and the code is 1', (t) => {
+  const w = orderWorld(t);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0', down: true });
+  const r = orderOf(w);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.lines[1], "  the engine's              none");
+  assert.ok(r.lines[2].includes('#7001 could not be read · #7002 could not be read'), r.lines[2]);
+});
+
+test('a closed part whose merged state cannot be read says so, and the code is 1', (t) => {
+  const w = orderWorld(t);
+  const down = (c) => ({ ...c, api: (args, call) => { if (args.some((a) => /closedByPullRequestsReferences/.test(String(a)))) return { stdout: '', failure: 'network-failure', status: null }; return c.api(args, call); } });
+  const g = { ...down(w.github), for: (repo) => down(w.github.for(repo)) }; // mergedState reads through github.for
+  const r = orderOf(w, { github: g });
+  assert.ok(r.lines[1].includes('#7006 small, merged state could not be read'), r.lines[1]);
+  assert.ok(r.lines[1].includes('#7007 small, merged state could not be read'), r.lines[1]);
+  assert.strictEqual(r.code, 1);
+});
+
+test('an open part that is not ready still shows the blocker it will meet', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7008, sized(7008, 'low', 'Not ready.\nBlocked by #7003', ['src/a.js'], { labels: [VOCAB.AUTO_BUILD, 'size:low'] }));
+  const line = orderOf(w).lines[1];
+  assert.ok(line.includes('#7008 small, not ready, waits for #7003'), line);
+});
+
+test('a project card the door cannot use makes every part read as could not be read, and the code is 1', (t) => {
+  const w = orderWorld(t);
+  w.files.set(CARD, { text: 'not: [a card', sha7: '3fa9c02' });
+  const r = orderOf(w);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.lines[1], "  the engine's              none");
+  assert.ok(r.lines[2].includes('#7001 could not be read') && r.lines[2].includes('#7008 could not be read'), r.lines[2]);
 });
