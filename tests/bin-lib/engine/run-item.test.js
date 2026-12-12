@@ -2359,3 +2359,18 @@ test('the review read\'s no-valid-card hold still carries the saved card, though
   assert.strictEqual(w.cp().startCard, cardText('done'));
   assert.ok(questionBody(w).split('\n').includes(PASSAGE));
 });
+
+test('#7016: the Build launch carries the Needs fragment only when the admitted plan says wider', async (t) => {
+  const first = readText(path.join(shapes.BRIEFS_DIR, 'needs.md')).split('\n')[0];
+  const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
+  const inputWith = async (wider) => {
+    const w = world(t);
+    w.queue.push(edit('first'));
+    await go(w, { deps: { onTaken: () => { const a = checkpointMod.readAdmit(w.itemDir); checkpointMod.writeAdmit(w.itemDir, wider === undefined ? a : { ...a, wider }); } } });
+    assert.ok(w.launches.length >= 1);
+    return w.launches[0].input.split('\n');
+  };
+  assert.ok((await inputWith(true)).includes(first));
+  assert.ok(!(await inputWith(false)).includes(first));
+  assert.ok(!(await inputWith(undefined)).includes(first));
+});

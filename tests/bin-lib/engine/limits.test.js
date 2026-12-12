@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const shapes = require('../../../plugin/bin/lib/engine/shapes');
 const limits = require('../../../plugin/bin/lib/engine/limits');
 
@@ -75,7 +76,7 @@ test('loadLimits throws with the errors joined when the file is invalid', () => 
 });
 
 test('limits.js spells no copy of the list', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'limits.js'), 'utf8');
+  const source = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'limits.js'));
   for (const word of NEEDS_WORDS.filter((w) => w !== 'other')) {
     assert.ok(!source.includes("'" + word + "'") && !source.includes('"' + word + '"'), word);
   }
