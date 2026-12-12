@@ -494,7 +494,7 @@ test('AC8.2: --count 0, 1.5, x, an unknown flag and a missing path are exit 2', 
   }
 });
 
-test('AC13.1: a replay set path inside this checkout is exit 2 and writes nothing', () => {
+test('AC13.1: a replay set path inside this checkout is exit 2 and writes nothing', { skip: process.platform === 'win32' && 'needs symlink privilege' }, () => {
   const root = scratchDir('build-set-root-');
   const link = path.join(scratchDir('build-set-link-'), 'into');
   fs.symlinkSync(root, link, 'dir');
@@ -542,4 +542,41 @@ test('another rule in rule.json is exit 2 and writes nothing; the same rule rewr
 test('the script entry: --count 0 is exit 2 with the usage line', () => {
   const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'tools', 'engine-replay-set.js'), 'x', '--count', '0'], { encoding: 'utf8', windowsHide: true });
   assert.equal(r.status, 2); assert.equal(r.stderr, USAGE_LINE);
+});
+
+test('a folder named ..x inside the checkout is inside, not outside', () => {
+  const root = scratchDir('build-set-root-');
+  const r = cliRun(['..cache'], { root, cwd: root });
+  assert.equal(r.code, 2); assert.match(r.err, /the replay set must be outside this checkout/);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('AC14.1: stdout and a thrown error are scrubbed too', () => {
+  const { f, issues } = setRepo([ok(1)]);
+  const setDir = path.join(scratchDir('build-set-out-'), 'set');
+  const home = scratchDir('build-set-home-');
+  const leak = `in ${setDir} for ${home} at ${f.dir}`;
+  const failing = { ...fs, renameSync: (a, b) => { if (!String(b).endsWith('rule.json')) throw new Error(leak); return fs.renameSync(a, b); } };
+  const out = []; const err = [];
+  const base = { git: f.git, stdout: (s) => out.push(s), stderr: (s) => err.push(s), root: f.dir, now: NOW, cwd: () => process.cwd(), homeDir: home };
+  cli([setDir, '--count', '1'], { ...base, gh: fakeGh([issues]).gh, fs: failing });
+  for (const secret of [setDir, home, f.dir]) assert.ok(!out.join('').includes(secret), 'stdout ' + secret);
+  assert.match(out.join(''), /<replay set>.*~.*<checkout>/);
+  const code = cli([setDir, '--count', '1'], { ...base, gh: fakeGh([issues]).gh, now: () => { throw new Error(leak); } });
+  assert.equal(code, 1);
+  for (const secret of [setDir, home, f.dir]) assert.ok(!err.join('').includes(secret), 'stderr ' + secret);
+  assert.match(err.join(''), /<replay set>.*~.*<checkout>/);
+});
+
+test('an unreadable or invalid rule.json is exit 1 and writes nothing', () => {
+  const setDir = scratchDir('build-set-out-');
+  fs.writeFileSync(path.join(setDir, 'rule.json'), '{nope');
+  const bad = cliRun([setDir]);
+  assert.equal(bad.code, 1); assert.match(bad.err, /rule\.json is not valid JSON/);
+  assert.equal(fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8'), '{nope');
+  const dirSet = scratchDir('build-set-out-');
+  fs.mkdirSync(path.join(dirSet, 'rule.json'));
+  const unreadable = cliRun([dirSet]);
+  assert.equal(unreadable.code, 1); assert.match(unreadable.err, /rule\.json could not be read/);
+  assert.deepEqual(fs.readdirSync(dirSet), ['rule.json']);
 });

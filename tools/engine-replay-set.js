@@ -21,18 +21,16 @@ const { GH_TIMEOUT_MS } = require('../plugin/bin/lib/shared-primitives');
 const USAGE = 'usage: node tools/engine-replay-set.js <the replay set> [--before YYYY-MM-DD] [--count N]\n';
 const ROOT = path.resolve(__dirname, '..');
 
+// The checkout, read once at the entry (not at module load).
 function gitRoot() {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: __dirname, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (_) { return ROOT; }
 }
-const root = gitRoot();
-
 const realDeps = {
   gh: (args) => execFileSync('gh', args, ghOptions(args, { encoding: 'utf8', windowsHide: true, timeout: GH_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 })),
   // A failed git read keeps execFileSync's error and its .status: gitItem reads exit 1 of rev-parse as "no parent".
   git: (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }),
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
-  root,
   now: () => new Date(),
   cwd: () => process.cwd(),
   homeDir: os.homedir(),
@@ -62,7 +60,7 @@ function realOrNearest(fs, p) {
   const rest = [];
   let cur = p;
   for (;;) {
-    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); } catch (err) {
+    try { return path.join(fs.realpathSync.native(cur), ...rest.reverse()); } catch (err) {
       const up = path.dirname(cur);
       if (up === cur) return p;
       rest.push(path.basename(cur));
@@ -72,7 +70,7 @@ function realOrNearest(fs, p) {
 }
 
 function run(argv, deps = realDeps) {
-  const d = { ...realDeps, ...deps };
+  const d = { ...realDeps, ...deps, root: deps.root !== undefined ? deps.root : realDeps.root };
   const fs = d.fs || nodeFs;
   const stdout = d.stdout;
   const stderr = d.stderr;
@@ -83,7 +81,7 @@ function run(argv, deps = realDeps) {
   const fail = (code, text) => { stderr(`${scrub(text)}\n`); return code; };
 
   const rel = path.relative(realOrNearest(fs, d.root), realOrNearest(fs, setDir));
-  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return fail(2, 'the replay set must be outside this checkout');
+  if (rel === '' || !(rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))) return fail(2, 'the replay set must be outside this checkout');
 
   const ruleFile = path.join(setDir, 'rule.json');
   let existing = null;
@@ -107,6 +105,9 @@ function run(argv, deps = realDeps) {
   if (result.error) stderr(`${scrub(result.error)}\n`);
   return result.code;
 }
+
+// Not enumerable: the checkout is read (one git spawn) only when a run has no root of its own.
+Object.defineProperty(realDeps, 'root', { get: gitRoot, enumerable: false });
 
 module.exports = { run, realDeps };
 
