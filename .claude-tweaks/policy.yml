@@ -9,8 +9,8 @@ dispatch-batch-size: 9
 integration-model: pr-first
 housekeeping-auto-merge: true
 express-lane: true
-# merge-sensitive-paths (#6389): the project card's guarded list and the settings file itself; v6's merge check, grant gate, express lane and driver treat these paths as sensitive. The card holds the list: change both together.
-merge-sensitive-paths: .github/**, .claude-tweaks/policy.yml, .claude-tweaks/project-card.yml, CLAUDE.md, .claude/**, plugin/bin/engine.js, plugin/bin/lib/engine/**, plugin/engine/**, docs/workers/**, tests/loopback-suites.txt, tests/sandbox-refused-suites.txt, tests/bin-lib/engine/scored-stamp.test.js, tools/engine-replay-score/stamp.js, plugin/skills/**, plugin/agents/**
+# merge-sensitive-paths (#6389): the project card's guarded list and the settings file itself; v6's merge check, grant gate, express lane and driver treat these paths as sensitive. The card holds the list: change both together; tests/bin-lib/engine/project-card.test.js fails when the two differ.
+merge-sensitive-paths: .github/**, .claude-tweaks/policy.yml, .claude-tweaks/project-card.yml, CLAUDE.md, .claude/**, plugin/bin/engine.js, plugin/bin/lib/engine/**, plugin/engine/**, docs/workers/**, tests/loopback-suites.txt, tests/sandbox-refused-suites.txt, tests/bin-lib/engine/scored-stamp.test.js, tests/bin-lib/engine/project-card.test.js, tools/engine-replay-score/stamp.js, plugin/skills/**, plugin/agents/**
 # implementer-tier (#5995): record runs a size:low record with one or two Key Files on Fast, every other record on Standard.
 # Revert signal: over the first 20 implementation tasks on Fast, a share needing a fix round higher than Standard's over
 # the same runs (tools/pipeline-cost-report.js's review-results-by-role-and-tier table) means set this back to lane.
