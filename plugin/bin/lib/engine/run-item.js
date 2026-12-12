@@ -404,7 +404,7 @@ async function implementPhase(s, cp) {
   const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick, extra: visitPatch, fields });
   let r;
   try {
-    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages }, try: tryNo, material, signal: s.signal });
+    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages, wider: admitted.wider === true }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, cp, r, { tryNo, startedAt, name, account: pick && pick.account });
 }

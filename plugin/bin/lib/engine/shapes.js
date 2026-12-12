@@ -199,6 +199,9 @@ const STEPS = Object.freeze(Object.fromEntries(Object.entries({
 
 const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
 
+// The fragments a step's brief gets appended when its input is built (#7016): each is pinned in fit.briefs and counted by checkFit.
+const BRIEF_FRAGMENTS = Object.freeze({ implement: Object.freeze(['needs']) });
+
 // A worker step fits when its fixed load, brief, a full handoff card and the largest allowed material of every
 // kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under half
 // the step's context ceiling: the other half is the worker's room to read and reply. A brief counts at the larger
@@ -214,6 +217,10 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
     }
     const briefTokens = Math.max(briefs[step.brief], measuredBriefs[step.brief] ?? 0);
     let sum = fixedLoad + briefTokens + cardTokens;
+    for (const f of BRIEF_FRAGMENTS[step.brief] || []) {
+      if (!isPosInt(briefs[f])) throw new Error(`${name}: brief fragment ${JSON.stringify(f)} has no pinned size in fit.briefs`);
+      sum += Math.max(briefs[f], measuredBriefs[f] ?? 0);
+    }
     for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
     const limit = step.context / 2;
     out.push({ step: name, sum, limit, ok: sum < limit });
@@ -1292,7 +1299,7 @@ function validateProjectCard(card) {
 
 module.exports = {
   result, checkVersion, isIsoTime, isSlug, timeErrors,
-  PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
+  PROCESS_PATH, BRIEFS_DIR, BRIEF_FRAGMENTS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,

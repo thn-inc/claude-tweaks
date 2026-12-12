@@ -13,7 +13,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const build = require(path.join(LIB, 'engine', 'build'));
-const { loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard } = require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard, NEEDS_WORDS } = require(path.join(LIB, 'engine', 'shapes'));
 const { workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { readCheckpoint, writeCheckpoint } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
@@ -893,4 +893,45 @@ test('runBuild hands ctx.packages.home to the launch, and no packages without it
   await runWith(w, fakeLauncher(w, { card: cardText() }), { packages: { store: '/s', home: '/h', close() {} } });
   assert.ok(!('packages' in w.launches[0]));
   assert.deepStrictEqual(w.launches[1].packages, { home: '/h' });
+});
+
+// ---- the Needs brief fragment (#7016) ----
+
+const NEEDS_FRAGMENT = readText(path.join(BRIEFS_DIR, 'needs.md'));
+const FILLED_FIXTURE = readText(path.join(__dirname, 'fixtures', 'implement-brief-filled.txt'));
+const FILLED_ARGS = {
+  proc: PROC, brief: BRIEF, card: '#7016 Limits table and the Needs line', material: { issue: 'ISSUE-BODY' },
+  projectCard: { tests: { affected: 'npm test --' }, conventions: [{ paths: 'docs/**', read: 'docs/a.md' }] },
+};
+
+test('with wider off the builder\'s input is byte-identical to the committed fixture', () => {
+  assert.strictEqual(build.buildInput(FILLED_ARGS).text, FILLED_FIXTURE);
+});
+
+test('with wider on the input is the fixture\'s brief followed by the fragment', () => {
+  const { text } = build.buildInput({ ...FILLED_ARGS, needs: NEEDS_FRAGMENT });
+  const cut = FILLED_FIXTURE.indexOf('\n\nConventions');
+  assert.ok(cut > 0);
+  assert.ok(text.startsWith(FILLED_FIXTURE.slice(0, cut) + '\n\n' + NEEDS_FRAGMENT.trim() + '\n\nConventions'));
+  assert.strictEqual(text, FILLED_FIXTURE.slice(0, cut) + '\n\n' + NEEDS_FRAGMENT.trim() + FILLED_FIXTURE.slice(cut));
+});
+
+test('runBuild appends the fragment only when ctx.wider is true', async () => {
+  const first = NEEDS_FRAGMENT.split('\n')[0];
+  assert.ok(first.trim() !== '');
+  const inputOf = async (extra) => {
+    const w = world();
+    await runWith(w, fakeLauncher(w, { card: cardText() }), extra);
+    return w.launches[0].input;
+  };
+  assert.ok((await inputOf({ wider: true })).split('\n').includes(first));
+  assert.ok(!(await inputOf({ wider: false })).split('\n').includes(first));
+  assert.ok(!(await inputOf({})).split('\n').includes(first));
+  assert.ok((await inputOf({ wider: true, needsBrief: 'OTHER FRAGMENT' })).includes('OTHER FRAGMENT'));
+});
+
+test('the fragment names every word of the closed list and the guarded suite list', () => {
+  for (const word of NEEDS_WORDS) assert.ok(NEEDS_FRAGMENT.includes('Needs: ' + word), word);
+  assert.ok(NEEDS_FRAGMENT.includes('done-when: yes'));
+  assert.ok(NEEDS_FRAGMENT.includes('tests/sandbox-refused-suites.txt'));
 });
