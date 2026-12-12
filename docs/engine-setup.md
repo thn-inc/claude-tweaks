@@ -200,6 +200,8 @@ The proof has an install leg, which runs the same `runInstallCommand` the Test s
 - `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
 - `--affected {command}`: the same, with this command in place of the card's.
 
+CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`), so a change that breaks the Test step goes red at its own pull request.
+
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 
 ## A repository's dependencies
