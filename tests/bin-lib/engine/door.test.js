@@ -188,6 +188,10 @@ test('AC5.1 AC5.2 AC5.3: the setting read by case', () => {
     const f = read(w);
     assert.deepStrictEqual([f.setting.wider, f.settingUnread], [false, true], what);
   }
+  const noCred = world();
+  const real = noCred.github.fileAtMain;
+  noCred.github.fileAtMain = (slug, p) => { if (p === POLICY) { const e = new Error('no credential'); e.name = 'NoCredentialError'; throw e; } return real(slug, p); };
+  assert.deepStrictEqual(read(noCred), { ...read(world()), setting: { small: false, wider: false }, settingUnread: true }, 'a NoCredentialError is unread');
   assert.deepStrictEqual(read(policyFile(world(), 'engine-takes-small: On\nengine-takes-wider: on\n')).setting, { small: false, wider: false }, 'On reads as off');
   const crlf = 'engine-takes-small: on\nengine-takes-wider: on\n'.replace(/\n/g, '\r\n');
   assert.deepStrictEqual(read(policyFile(world(), crlf)).setting, { small: true, wider: true }, 'CRLF line ends');

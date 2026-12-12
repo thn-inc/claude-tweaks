@@ -49,6 +49,8 @@ function lib() {
   if (loaded === null) {
     const claim = require('./claim');
     const labels = require('./admin-labels');
+    const deps = require('../issues/record-dependencies');
+    const refs = require('../issues/cross-repo-refs');
     loaded = {
       GithubError: claim.GithubError,
       readClaim: claim.readClaim,
@@ -56,11 +58,11 @@ function lib() {
       issueLabelState: labels.issueLabelState,
       unreadableError: labels.unreadableError,
       issueEvents: require('./pulls').issueEvents,
-      parseDependencies: require('../issues/record-dependencies').parseDependencies,
-      partitionByOpenBodyBlockers: require('../issues/record-dependencies').partitionByOpenBodyBlockers,
-      parseCrossRepoDependencies: require('../issues/cross-repo-refs').parseCrossRepoDependencies,
-      parseCrossRepoRef: require('../issues/cross-repo-refs').parseCrossRepoRef,
-      GRAPHQL_INT_MAX: require('../issues/cross-repo-refs').GRAPHQL_INT_MAX,
+      parseDependencies: deps.parseDependencies,
+      partitionByOpenBodyBlockers: deps.partitionByOpenBodyBlockers,
+      parseCrossRepoDependencies: refs.parseCrossRepoDependencies,
+      parseCrossRepoRef: refs.parseCrossRepoRef,
+      GRAPHQL_INT_MAX: refs.GRAPHQL_INT_MAX,
       bodyForeignBlockers: require('../issues/cross-repo-states').bodyForeignBlockers,
       extractKeyFiles: require('../issues/grouping').extractKeyFiles,
       parseFlatLines: require('../policy-schema').parseFlatLines,
