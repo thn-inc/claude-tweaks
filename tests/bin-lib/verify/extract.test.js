@@ -1307,6 +1307,15 @@ test('failingTestDetails: a TAP name is read untrimmed, trailing space included'
     [{ file: 'tests/zz.test.js', name: 'spaced name ', line: 'boom' }]);
 });
 
+test('failingTestDetails: a TAP name ending in \\r keeps it as its last byte, and a name holding U+2028 does not throw', () => {
+  const cr = detailsTapPoint(1, 'cr name\r', 'testCodeFailure', ["  error: 'boom'"]);
+  const log = detailsTap(cr).replace(/\n/g, '\r\n');
+  assert.deepStrictEqual(failingTestDetails(log, 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'cr name\r', line: 'boom' }]);
+  const sep = detailsTapPoint(2, 'sep\u2028name', 'testCodeFailure', ["  error: 'boom'"]);
+  assert.doesNotThrow(() => failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }));
+});
+
 test('failingTestDetails: a thrown lower-case string keeps its prefix, an Error class loses it', () => {
   const lower = [
     `test at ${DETAILS_FILE}:2:1`, '✖ thrown string (0.1ms)', '  timeout: waited', `      at x (${DETAILS_FILE}:2:1)`, '',

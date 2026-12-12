@@ -339,8 +339,8 @@ const SPEC_DIRECTIVE_RE = /^[✖⚠] .* \(\d[\d.]*ms\) # (?:SKIP|TODO)\b/;
 const ERROR_CLASS_PREFIX_RE = /^[A-Z][\w$.]*(?: \[[A-Z0-9_]+\])?: /;
 const BARE_ERROR_CLASS_RE = /^[A-Za-z_$][\w$.]*(?: \[[A-Z0-9_]+\])?$/;
 const STACK_FRAME_RE = /^at /;
-// The point's name exactly as printed after `not ok N - `, never trimmed.
-const TAP_POINT_NAME_RE = /^\s*not ok(?: \d+)?(?: - )?(.*)$/i;
+// The point's `not ok N - ` prefix; the name is the rest of the line, never trimmed.
+const TAP_POINT_PREFIX_RE = /^\s*not ok(?: \d+)?(?: - )?/i;
 
 function specFirstLine(body) {
   const first = body.map((l) => l.trim()).find((l) => l !== '');
@@ -390,9 +390,10 @@ function failingTestDetails(text, family, { cwd = process.cwd(), exists } = {}) 
   if (family === 'tap') {
     for (const block of tapBlocks(lines)) {
       const notOk = block.line.replace(/\r$/, '');
-      if (notOk.match(TAP_NAME_RE)[2]) continue;
+      const parsed = notOk.match(TAP_NAME_RE);
+      if (!parsed || parsed[2]) continue;
       if (block.keys.some((l) => l.replace(/\r$/, '').trim() === "failureType: 'subtestsFailed'")) continue;
-      const name = notOk.match(TAP_POINT_NAME_RE)[1];
+      const name = notOk.slice(notOk.match(TAP_POINT_PREFIX_RE)[0].length);
       const line = tapFirstLine(block);
       tapBlockFiles(block, cwd, exists).forEach((rel) => {
         details.push({ file: rel, name: relativize(name, cwd) === rel ? rel : name, line });
