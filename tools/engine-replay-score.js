@@ -326,7 +326,7 @@ async function run(argv, given = {}) {
   try {
     const read = readStampFile(root);
     if (!read.ok) throw new ScoreError(`${STAMP_PATH} cannot be read; no stamp written`);
-    const one = runOf(printed, { date: deps.now().toISOString().slice(0, 10), items: wanted, of: total, weightsRead });
+    const one = runOf(printed, { date: blockDate, items: wanted, of: total, weightsRead });
     writeStampFile(root, recordRun(read.stamps, { route, run: one, state: endState, bar }));
     const back = readStampFile(root);
     if (back.ok) written = back.stamps;
@@ -336,6 +336,10 @@ async function run(argv, given = {}) {
     return 1;
   }
   block(written);
+  if (written === null) {
+    warn(`${NAME}: the stamp was written to ${STAMP_PATH} but could not be read back`);
+    return 1;
+  }
   warn(`scored ${total} of ${total} items; stamp written to ${STAMP_PATH}`);
   return 0;
 }

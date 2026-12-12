@@ -534,6 +534,26 @@ test('a second default run on unchanged files keeps two runs', async () => {
   assert.deepEqual(stamp.history.small, []);
 });
 
+test('a stamp file that stops parsing during the run writes nothing, exits 1 and prints the block without stamp lines', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => { fs.writeFileSync(path.join(s.root, STAMP_PATH), '{ not json'); return { line: lineOf(item.name) }; };
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'), '{ not json');
+  assert.ok(s.err.includes('engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written'));
+  assert.ok(s.err.some((l) => l.startsWith('replay score · ')));
+  assert.ok(!s.err.some((l) => l.startsWith('stamps in the release')));
+});
+
+test('the stored run date is the block date even when the clock passes midnight during the run', async () => {
+  const s = setup();
+  const times = ['2026-12-02T23:59:59Z', '2026-12-03T00:00:05Z', '2026-12-03T00:00:06Z'];
+  let n = 0;
+  s.deps.now = () => new Date(times[Math.min(n++, times.length - 1)]);
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+  assert.equal(stampOf(s.root).routes.small.runs[0].date, '2026-12-02');
+  assert.ok(s.err[0].startsWith('replay score · 2026-12-02 '));
+});
+
 test('a route with no row writes no stamp and says so', async () => {
   const s = setup();
   withRoutes(s.root, { other: ['schedule', 'build', 'test', 'review', 'merge', 'accept'] });
