@@ -27,7 +27,8 @@ test('parseNeeds table of cases', () => {
     { ok: true, need: 'github', words: 'add the label', doneWhen: true });
   assert.deepStrictEqual(limits.parseNeeds('Needs: other jq\n'), { ok: true, need: 'other', words: 'jq', doneWhen: null });
   for (const bad of ['Needs: git x', 'Needs:', 'Needs: Network x', 'Needs: other', 'Needs: other   ', 'Needs: github mark #1',
-    'Needs: github mark #1; done-when: maybe', 'Needs: github ; done-when: yes', 'needs: other jq', 'Needs:other jq']) {
+    'Needs: github mark #1; done-when: maybe', 'Needs: github ; done-when: yes', 'needs: other jq', 'Needs:other jq',
+    'Needs: github x;done-when:yes', 'Needs: github x ;   done-when: yes', 'Needs: github x; done-when:yes']) {
     const got = limits.parseNeeds(bad);
     assert.strictEqual(got.ok, false, bad);
     assert.strictEqual(typeof got.error, 'string', bad);
@@ -75,5 +76,7 @@ test('loadLimits throws with the errors joined when the file is invalid', () => 
 
 test('limits.js spells no copy of the list', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'limits.js'), 'utf8');
-  assert.ok(!source.includes("'protected'") && !source.includes('"protected"'));
+  for (const word of NEEDS_WORDS.filter((w) => w !== 'other')) {
+    assert.ok(!source.includes("'" + word + "'") && !source.includes('"' + word + '"'), word);
+  }
 });

@@ -3,12 +3,12 @@
 // to name a limit. The closed list of words is shapes.NEEDS_WORDS; `other` is the open entry and has no line.
 const fs = require('node:fs');
 const path = require('node:path');
-const { NEEDS_WORDS, result } = require('./shapes');
+const { NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, result } = require('./shapes');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
 const OPEN_WORD = 'other';
 const PREFIX = 'Needs: ';
-const DONE_WHEN = 'done-when:';
+const DONE_WHEN = '; done-when: ';
 const REFUSAL_KEYS = ['name', 'pattern', 'note'];
 
 const filled = (v) => typeof v === 'string' && v.trim() !== '';
@@ -22,14 +22,14 @@ function parseNeeds(line) {
   if (!NEEDS_WORDS.includes(need)) return { ok: false, error: 'Needs: "' + need + '" is not one of ' + NEEDS_WORDS.join(', ') + '.' };
   let words = space === -1 ? '' : rest.slice(space + 1).trim();
   let doneWhen = null;
-  if (need === 'github') {
+  if (need === NEED_GITHUB) {
     const at = words.lastIndexOf(DONE_WHEN);
-    const before = at === -1 ? '' : words.slice(0, at).trimEnd();
-    if (at === -1 || !before.endsWith(';')) return { ok: false, error: 'Needs: github ends with "; done-when: yes" or "; done-when: no".' };
-    const value = words.slice(at + DONE_WHEN.length).trim();
+    const before = at === -1 ? '' : words.slice(0, at);
+    if (at === -1) return { ok: false, error: 'Needs: github ends with "; done-when: yes" or "; done-when: no".' };
+    const value = words.slice(at + DONE_WHEN.length);
     if (value !== 'yes' && value !== 'no') return { ok: false, error: 'Needs: github done-when is yes or no, not "' + value + '".' };
     doneWhen = value === 'yes';
-    words = before.slice(0, -1).trim();
+    words = before.trim();
   }
   if (words === '') return { ok: false, error: 'Needs: ' + need + ' says what it needs in words.' };
   return { ok: true, need, words, doneWhen };
@@ -49,7 +49,7 @@ function validateLimits(obj) {
     seen.add(need);
     if (!filled(line.knows)) errors.push(tag + ': knows is empty');
     if (!filled(line.outcome)) errors.push(tag + ': outcome is empty');
-    if (need !== 'sandbox') {
+    if (need !== NEED_SANDBOX) {
       if (line.refusals !== undefined) errors.push(tag + ': only the sandbox line carries refusals');
       continue;
     }
@@ -74,7 +74,7 @@ function loadLimits(file = LIMITS_PATH) {
 }
 
 function refusalsOf(table) {
-  const line = ((table && table.lines) || []).find((l) => l.need === 'sandbox');
+  const line = ((table && table.lines) || []).find((l) => l.need === NEED_SANDBOX);
   return line && Array.isArray(line.refusals) ? line.refusals.map(({ name, pattern, note }) => ({ name, pattern, note })) : [];
 }
 
