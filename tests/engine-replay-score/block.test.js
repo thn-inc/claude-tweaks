@@ -7,7 +7,6 @@ const SET = { total: 29, small: 17, medium: 12, underGit: true };
 const ran = (i, o) => ({ item: "i" + i, ceilings: 0, mergedTests: "failed", points: 0, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, pass: false, ...o });
 
 function walk0() {
-  const pts = [0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31 - 0.31 + 0.31];
   const lines = [];
   for (let i = 0; i < 12; i++) {
     lines.push(ran(i, { pass: i < 3, ceilings: i < 3 ? 0 : 1, mergedTests: i < 8 ? "passed" : "failed", points: [0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31][i] }));
@@ -25,6 +24,16 @@ test("AC12.1: the block lines in walk 0 layout", () => {
     "the merged change's own tests, laid over    8 of 12      -            printed, not part of the bar",
     "the set: 29 items (17 small, 12 medium), under version control",
   ]);
+});
+
+test("median and cost on unequal, unsorted points (odd and even counts)", () => {
+  const mk = (ps) => ps.map((p, i) => ran(i, { points: p }));
+  const odd = renderBlock({ ...base, selected: 3, lines: mk([0.1, 0.9, 0.2]) });
+  assert.ok(odd[0].includes("this score cost 1.2 points"));
+  assert.match(odd[2], /- {12}0\.20 {5}/);
+  const even = renderBlock({ ...base, selected: 4, lines: mk([0.1, 0.9, 0.2, 0.4]) });
+  assert.ok(even[0].includes("this score cost 1.6 points"));
+  assert.match(even[2], /- {12}0\.30 {5}/);
 });
 
 test("AC12.2: with weights.json missing the cost reads -", () => {
