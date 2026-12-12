@@ -1107,20 +1107,46 @@ test('a test renamed to a non-test path is removed; a file renamed to a test pat
 
 const WEIGHT = (input) => ({ input, output: 0, cacheWrite: 0, cacheRead: 0 });
 
-test('points weigh Build under the implement model and Review under the read model', async () => {
-  const models = { implement: { model: 'claude-sonnet-4-5', effort: 'medium' }, read: { model: 'claude-opus-4-5', effort: 'medium' } };
+const tok = (input) => ({ block: { tokens: { input, output: 0, cacheWrite: 0, cacheRead: 0 } } });
+const modelsOf = (implement, read) => ({ implement: { model: implement, effort: 'medium' }, read: { model: read, effort: 'medium' } });
+async function scoreWith({ models, weights, launcher }) {
   const fx = fixture();
   const dir = scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: fx.base, mergedFiles: ['src/b.js'] };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc: PROC, card: CARD, models,
     scrub: scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
-    deps: { launchWorker: fakeLauncher(), runTestCommand: fakeRunner(), now: NOW },
-    weights: { sonnet: WEIGHT(1e6), opus: WEIGHT(1e7) },
+    deps: { launchWorker: launcher, runTestCommand: fakeRunner(), now: NOW }, weights,
   });
   assert.strictEqual(r.notRun, undefined, r.notRun);
-  // each worker reports input 10: Build 10 x 1 + Review 10 x 10
-  assert.ok(Math.abs(r.line.points - 110) < 1e-9, String(r.line.points));
+  return r.line.points;
+}
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, String(a));
+
+test('points weigh Build under the implement model and Review under the read model', async () => {
+  // Build 30 input x 1 + Review 7 input x 10 = 100 (a swapped split would give 307)
+  const points = await scoreWith({
+    models: modelsOf('claude-sonnet-4-5', 'claude-opus-4-5'), weights: { sonnet: WEIGHT(1e6), opus: WEIGHT(1e7) },
+    launcher: fakeLauncher({ build: tok(30), review: tok(7) }),
+  });
+  near(points, 100);
+});
+
+test('points sum Build and Review under one key when both models share a family', async () => {
+  const points = await scoreWith({
+    models: modelsOf('claude-sonnet-4-5', 'claude-sonnet-4-6'), weights: { sonnet: WEIGHT(2e6) },
+    launcher: fakeLauncher({ build: tok(30), review: tok(7) }),
+  });
+  near(points, 74);
+});
+
+test("an empty Build with weights has points from Build's tokens only", async () => {
+  // two tries of 30 input each, no Review
+  const points = await scoreWith({
+    models: modelsOf('claude-sonnet-4-5', 'claude-opus-4-5'), weights: { sonnet: WEIGHT(1e6), opus: WEIGHT(1e7) },
+    launcher: fakeLauncher({ edit: false, build: tok(30) }),
+  });
+  near(points, 60);
 });
 
 test('AC12.2: points are null without weights', async () => {
