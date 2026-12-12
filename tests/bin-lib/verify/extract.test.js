@@ -1313,7 +1313,7 @@ test('failingTestDetails: a TAP name ending in \\r keeps it as its last byte, an
   assert.deepStrictEqual(failingTestDetails(log, 'tap', { cwd: DETAILS_CWD }),
     [{ file: 'tests/zz.test.js', name: 'cr name\r', line: 'boom' }]);
   const sep = detailsTapPoint(2, 'sep\u2028name', 'testCodeFailure', ["  error: 'boom'"]);
-  assert.doesNotThrow(() => failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }));
+  assert.deepStrictEqual(failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }), []);
 });
 
 test('failingTestDetails: a thrown lower-case string keeps its prefix, an Error class loses it', () => {
