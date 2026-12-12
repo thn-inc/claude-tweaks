@@ -120,8 +120,11 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
 // The door's session-lane items per repository -> [{ repo, items: [{ number, reason }] } | { repo, error }]. A read that fails
 // (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
 const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
-function doorRows({ github, dir, repos, now, machine, proc }) {
+function doorRows({ github: client, dir, repos, now, machine, proc }) {
   const id = lock.readMachineId(dir);
+  // one read of a file on main per repository and path in this run: the card and the convention documents are the same for every item
+  const files = new Map();
+  const github = { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } }; // a failed read throws and is not kept
   return repos.map((repo) => {
     try {
       const permissions = new Map();
@@ -150,10 +153,11 @@ function doorCountLines(items, words = door.REASON_WORDS) {
   const parts = [...counts].sort((a, b) => b[1] - a[1] || order.indexOf(a[0]) - order.indexOf(b[0])).map(([w, n]) => `${w} ${n}`);
   const lines = [];
   let line = COUNT_LEAD + parts[0];
-  for (const p of parts.slice(1)) {
-    if (`${line} · ${p}`.length <= COUNT_WIDTH) line += ` · ${p}`;
+  parts.slice(1).forEach((p, i, rest) => {
+    const tail = i === rest.length - 1 ? LIST_HINT : ''; // the last segment carries the hint, which counts toward the width
+    if (`${line} · ${p}${tail}`.length <= COUNT_WIDTH) line += ` · ${p}`;
     else { lines.push(line); line = `${' '.repeat(COUNT_LEAD.length)}· ${p}`; }
-  }
+  });
   lines.push(line + LIST_HINT);
   return lines;
 }
@@ -162,12 +166,13 @@ function doorCountLines(items, words = door.REASON_WORDS) {
 function notTakenLines({ dir, github, now, machine, proc, identity: ident = null }) {
   const noToken = ident ? ident.noToken : new Set();
   const repos = paths.readRepositories(dir).filter((r) => !noToken.has(r));
-  const lines = [];
-  let code = 0;
+  const lines = [...(ident ? ident.setup : [])]; // a repository skipped for having no token is said first, as bare status says it
+  const head = lines.length;
+  let code = ident ? ident.code : 0;
   for (const b of doorRows({ github, dir, repos, now, machine, proc })) {
     if (b.error !== undefined) { code = 1; lines.push(`  (could not be read: ${b.error})`); } else for (const it of b.items) lines.push(row(label({ repo: b.repo, number: it.number }), door.REASON_WORDS[it.reason]));
   }
-  return { lines: lines.length ? lines : [NONE], code };
+  return { lines: lines.length > head ? lines : [...lines, NONE], code };
 }
 
 // The GitHub identity, as the lines after the header and the lines that open the floor (#6457). It reads the identity file,

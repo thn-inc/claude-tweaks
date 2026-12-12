@@ -239,6 +239,19 @@ test('AC2.1: an auto:build put on only by an account without admin rights is not
   assert.deepStrictEqual(said(verdict(f, RELEASE)), ['outside', 'not-in-line']);
 });
 
+test('a not-ready or closed issue makes no events or permission read, and its states carry nothing to notice', () => {
+  const notReady = world({ events: [asideEvent] });
+  notReady.issues.set(7, goodIssue({ labels: ['size:low', 'auto:build'] }));
+  const r = door.gatherDoor({ github: notReady.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  assert.ok(!notReady.apiCalls.some((a) => /\/events$|\/permission$/.test(a[0])), JSON.stringify(notReady.apiCalls));
+  assert.deepStrictEqual([r.facts.granted, r.facts.setAside, r.grant.notCounted, r.aside.notCounted], [false, false, [], []]);
+  assert.deepStrictEqual(said(verdict(r.facts, RELEASE)), ['outside', 'not-in-line']);
+  const closed = world();
+  closed.issues.set(7, goodIssue({ state: 'CLOSED' }));
+  door.gatherDoor({ github: closed.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  assert.ok(!closed.apiCalls.some((a) => /\/events$/.test(a[0])));
+});
+
 test('an item an early mark decides reads no card, so a repository with no card still gives its reason', () => {
   const w = world({ events: [asideEvent] });
   w.files.delete('.claude-tweaks/project-card.yml');

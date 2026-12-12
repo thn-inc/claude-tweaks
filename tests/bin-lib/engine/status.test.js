@@ -1195,7 +1195,8 @@ test('AC12: the count line orders reasons by count, then by REASON_WORDS, counts
   const items = [...Array(14).fill('screen-path'), 'body-too-long', 'body-too-long', 'conventions-too-long', 'set-aside', 'set-aside', 'not-small', 'part-of-an-order', 'failing-base'].map((reason, i) => ({ number: i + 1, reason }));
   assert.deepStrictEqual(status.doorCountLines(items), [
     "  the session lane's, by the door's reason   a screen path 14 · too long 3 · set aside 2 · not small 1",
-    '                                             · a part of an order 1 · a failing base 1          list them: engine status --not-taken',
+    '                                             · a part of an order 1',
+    '                                             · a failing base 1          list them: engine status --not-taken',
   ]);
   assert.deepStrictEqual(status.doorCountLines([]), [NONE_LINE]);
   assert.deepStrictEqual(status.doorCountLines([{ number: 1, reason: 'screen-path' }]), ["  the session lane's, by the door's reason   a screen path 1          list them: engine status --not-taken"]);
@@ -1219,7 +1220,7 @@ test('AC12: engine status prints a block per listed repository counting the sess
   w.issues.set(11, goodIssue({ number: 11, labels: [] }));
   const f = fake(w);
   const r = ask(w, { github: f.github });
-  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', "  the session lane's, by the door's reason   not small 1 · a failing base 1          list them: engine status --not-taken"]);
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', "  the session lane's, by the door's reason   not small 1", '                                             · a failing base 1          list them: engine status --not-taken']);
   assert.ok(f.calls.some((a) => a[0] === 'graphql' && a.some((x) => x.includes('labels:["ready","auto:build"]'))), 'the list asks for ready and auto:build');
   assert.strictEqual(r.code, 0);
   assert.strictEqual(door.REASON_WORDS['not-small'], 'not small');
@@ -1273,14 +1274,41 @@ test('AC12: a GithubError from a read of one listed issue prints could not be re
 test('AC12: a card the door cannot use (DoorSetupError) prints its setup text in the block and the code is 1', (t) => {
   const w = world(t);
   paths_add(w);
-  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }));
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:low', 'auto:build'] }));
   const f = fake(w);
   const github = { ...f.github, fileAtMain: (slug, p) => (p === door.CARD_PATH ? null : f.github.fileAtMain(slug, p)) };
   const r = ask(w, { github });
-  const block = blockOf(r.lines, SLUG);
   assert.strictEqual(r.code, 1);
-  assert.match(block[1], /^  \(could not be read: .*\)$/);
-  assert.strictEqual(block.length, 2);
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', '  (could not be read: there is no project card at .claude-tweaks/project-card.yml on the default branch)']);
+});
+
+test('AC12: two late-stage issues of one repository read the card once in a status run', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:low', 'auto:build'] }));
+  w.issues.set(9, goodIssue({ number: 9, labels: ['ready', 'size:low', 'auto:build'] }));
+  const f = fake(w);
+  let cardReads = 0;
+  const github = { ...f.github, fileAtMain: (slug, p) => { if (p === door.CARD_PATH) cardReads++; return f.github.fileAtMain(slug, p); } };
+  const rows = status.doorRows({ github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() });
+  assert.strictEqual(rows[0].error, undefined);
+  assert.ok(rows[0].items.length + 2 >= 2);
+  assert.strictEqual(cardReads, 1);
+});
+
+test('AC12: the last count segment counts the list hint toward the width: it wraps rather than overflowing 120 characters', () => {
+  const items = [...Array(10).fill('screen-path'), 'not-small', 'not-small', 'set-aside', 'failing-base'].map((reason, i) => ({ number: i + 1, reason }));
+  const lines = status.doorCountLines(items);
+  assert.ok(lines.every((l) => l.length <= 120), lines.join('\n'));
+  assert.strictEqual(lines.length, 2);
+});
+
+test('AC11: --not-taken lists the identity\'s setup lines first, so a repository with no token is visible', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const identity = { github: [], setup: [`setup: no GitHub token for ${SLUG}: x`], noToken: new Set([SLUG]), code: 0 };
+  const r = status.notTakenLines({ dir: w.dir, github: fake(w).github, now: now(w), machine: MACHINE, proc: shapes.loadProcess(), identity });
+  assert.deepStrictEqual(r, { lines: [`setup: no GitHub token for ${SLUG}: x`, '  (none)'], code: 0 });
 });
 
 test('AC12: anything else thrown (a TypeError) is rethrown, never printed as could not be read', (t) => {

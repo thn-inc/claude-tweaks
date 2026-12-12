@@ -261,10 +261,17 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   let claim = 'none';
   if (seen.state === 'own') claim = 'own';
   else if (seen.state === 'foreign' || seen.state === 'unreadable') claim = 'foreign'; // a blob that does not parse is nobody's to break
-  const events = issueEvents(github, slug, number); // one read serves the grant and the set-aside label
-  const grant = buildGrant({ github, slug, number, permissions, events }); // GithubError when a labeler's permission cannot be read
-  const aside = issueLabelState({ github, slug, number, label: LABELS.SET_ASIDE, permissions, events });
-  if (aside.unreadable !== null) throw unreadableError(slug, number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
+  // A closed or not-ready item is not in line whatever its labels' history says (not-in-line is read before the grant): its events
+  // and labelers' permissions are not read, so a failed read there cannot hide the refusal. The states carry no uncounted change.
+  const inLine = issue.state === 'OPEN' && issue.labels.includes(LABELS.READY);
+  let grant = { on: false, notCounted: [] };
+  let aside = { on: false, notCounted: [], unreadable: null };
+  if (inLine) {
+    const events = issueEvents(github, slug, number); // one read serves the grant and the set-aside label
+    grant = buildGrant({ github, slug, number, permissions, events }); // GithubError when a labeler's permission cannot be read
+    aside = issueLabelState({ github, slug, number, label: LABELS.SET_ASIDE, permissions, events });
+    if (aside.unreadable !== null) throw unreadableError(slug, number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
+  }
   const blockedBy = blockers({ github, slug, issue });
   const { policyRead, ...setting } = policy === undefined ? readSetting(github, slug) : settingOf(policy, false); // policyRead: undefined for a handed policy or a failed read
   const facts = {
