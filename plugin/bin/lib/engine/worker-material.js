@@ -9,9 +9,10 @@
 const files = require('./files');
 const { leadWithFailures, isBannerLine: isFailingBanner } = require('./failing-output');
 
-// Kinds that are cut, not refused: the end of a failing output or of an earlier try is what matters. A kind is cut only
+// Kinds that are cut, not refused: the end of a failing output or of an earlier try is what matters; an order keeps its head, where its aim is. A kind is cut only
 // where the step has a limit for it.
-const CUT_KINDS = Object.freeze(['failing-output', 'earlier-try']);
+const CUT_KINDS = Object.freeze(['failing-output', 'earlier-try', 'order']);
+const HEADINGS = Object.freeze({ order: 'The order this part belongs to' });
 const TOKEN = /\{([^{}]*)\}/g;
 
 const { printable, collapse } = files;
@@ -46,12 +47,15 @@ function cutTail(kind, value, limit) {
     } catch { /* the lead is a help: the tail cut below stands in */ }
     if (led !== null) return { text: led, size: led.length };
   }
+  if (kind === 'order') {
+    return { text: `[order: the last ${text.length - limit} characters are cut; the first ${limit} follow]\n${text.slice(0, limit)}`, size: limit };
+  }
   const tail = text.slice(-limit);
   return { text: `[${kind}: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${tail}`, size: tail.length };
 }
 
 // Whether a line is one the engine wrote when it cut a kind (the line above, or one of failing-output.js' banners), never a line of the material.
-const isBannerLine = (line) => /^\[[a-z-]+: the first \d+ characters are cut; the last \d+ follow\]$/.test(String(line).trim()) || isFailingBanner(line);
+const isBannerLine = (line) => /^\[[a-z-]+: the first \d+ characters are cut; the last \d+ follow\]$/.test(String(line).trim()) || /^\[order: the last \d+ characters are cut; the first \d+ follow\]$/.test(String(line).trim()) || isFailingBanner(line);
 
 const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${printable(item.read)}\n${textOf(item)}` : textOf(item));
 
@@ -71,10 +75,10 @@ function materialSections({ limits, material }) {
     if (isEmpty(value)) continue;
     if (CUT_KINDS.includes(kind)) {
       const cut = cutTail(kind, value, limits[kind]);
-      sections.push(`### ${kind}\n${cut.text}`);
+      sections.push(`### ${HEADINGS[kind] || kind}\n${cut.text}`);
       sizes[kind] = cut.size;
     } else {
-      sections.push(`### ${kind}\n${itemsOf(value).map(renderItem).join('\n\n')}`);
+      sections.push(`### ${HEADINGS[kind] || kind}\n${itemsOf(value).map(renderItem).join('\n\n')}`);
       sizes[kind] = sizeOf(value);
     }
   }

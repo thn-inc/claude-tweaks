@@ -98,7 +98,9 @@ const splitModel = (v) => { const [model, effort] = String(v).split('/'); return
 
 // ---- material and trips ----
 
-const baseMaterial = (s) => { const plan = checkpoint.readAdmit(s.itemDir) || {}; return { issue: (plan.issue && plan.issue.body) || '', convention: (plan.conventions || []).map((c) => ({ read: c.read, text: c.text })) }; };
+// The order's number, title and body as one material value (#7026); none for a build that is not a part.
+const orderMaterial = (plan) => (plan.order ? { order: `#${plan.order.number} ${plan.order.title}\n\n${plan.order.body}` } : {});
+const baseMaterial = (s) => { const plan = checkpoint.readAdmit(s.itemDir) || {}; return { issue: (plan.issue && plan.issue.body) || '', ...orderMaterial(plan), convention: (plan.conventions || []).map((c) => ({ read: c.read, text: c.text })) }; };
 // material.json holds the material of the visit it was written for: a trip writes the next visit's material before the event that
 // sends the item back, with `forVisit` and the documents it `added`. Until that event lands the current visit's workers were
 // handed it without them, and the check after Build must judge against what they were handed.
@@ -229,7 +231,7 @@ async function admitPath(s) {
   }
   if (claimed.labelFailed) s.say(`the claim stands; ${collapse(claimed.labelFailed)}`);
   checkpoint.writeAdmit(s.itemDir, plan);
-  checkpoint.writeMaterial(s.itemDir, { issue: plan.issue.body, convention: plan.conventions.map((c) => ({ read: c.read, text: c.text })) });
+  checkpoint.writeMaterial(s.itemDir, { issue: plan.issue.body, ...orderMaterial(plan), convention: plan.conventions.map((c) => ({ read: c.read, text: c.text })) });
   const first = {
     v: 1, item: s.where, process: plan.process, route: plan.route, card: plan.card, branch, models: plan.models, commit: '', pushed: false,
     last: { ...CLAIM, try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null, at: new Date(s.now()).toISOString(),

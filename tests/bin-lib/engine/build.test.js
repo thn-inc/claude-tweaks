@@ -882,3 +882,47 @@ test('runBuild hands ctx.packages.home to the launch, and no packages without it
   assert.ok(!('packages' in w.launches[0]));
   assert.deepStrictEqual(w.launches[1].packages, { home: '/h' });
 });
+
+// ---- #7026: the order a part belongs to ----
+
+const ORDER_HEAD = '### The order this part belongs to';
+const inputOf = (material) => build.buildInput({ proc: PROC, brief: BRIEF, card: 'title', material: { convention: [], ...material }, projectCard: PROJECT });
+
+test('AC5.1: a part build input holds its own body, then "The order this part belongs to" and the order body', () => {
+  const { text } = inputOf({ issue: 'PART BODY', order: '#7000 Order\n\nORDER BODY' });
+  assert.ok(text.indexOf('PART BODY') < text.indexOf(ORDER_HEAD), 'the part first');
+  assert.ok(text.indexOf(ORDER_HEAD) < text.indexOf('ORDER BODY'), 'the heading before the order');
+  assert.ok(!text.includes('### order'), 'the kind name is not the heading');
+  assert.ok(!inputOf({ issue: 'PART BODY' }).text.includes(ORDER_HEAD), 'no order, no section');
+});
+
+test('AC5.2: an order body over the limit is cut, its first line saying how much', () => {
+  const limit = STEP.material.order;
+  assert.strictEqual(limit, 4000);
+  const { text } = inputOf({ issue: 'PART BODY', order: 'A'.repeat(limit) + 'B'.repeat(500) });
+  const section = text.slice(text.indexOf(ORDER_HEAD + '\n') + ORDER_HEAD.length + 1).split('\n');
+  assert.strictEqual(section[0], '[order: the last 500 characters are cut; the first 4000 follow]');
+  assert.strictEqual(section[1], 'A'.repeat(limit));
+  assert.ok(!section.join('\n').includes('B'), 'nothing of the cut tail is handed');
+});
+
+test('AC5.3: the visit size counts the order material', () => {
+  const limit = STEP.material.order;
+  const without = inputOf({ issue: 'PART BODY' }).sizes;
+  const { sizes } = inputOf({ issue: 'PART BODY', order: 'A'.repeat(limit + 500) });
+  assert.strictEqual(sizes.material.order, limit);
+  assert.strictEqual(sizes.total, without.total + limit);
+  assert.strictEqual(inputOf({ order: 'short' }).sizes.material.order, 5);
+});
+
+test('an order material is never refused for its length', () => {
+  const limit = STEP.material.order;
+  assert.deepStrictEqual(build.checkLimits({ order: 'x'.repeat(limit * 3) }, STEP.material), { ok: true, over: [] });
+});
+
+test('the cut line of an order is a banner the engine wrote, not a line of the material', () => {
+  const { isBannerLine, CUT_KINDS } = require(path.join(LIB, 'engine', 'worker-material'));
+  assert.ok(isBannerLine('[order: the last 500 characters are cut; the first 4000 follow]'));
+  assert.ok(!isBannerLine('[order: the last x characters are cut; the first 4000 follow]'));
+  assert.ok(CUT_KINDS.includes('order'));
+});

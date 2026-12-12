@@ -183,6 +183,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
       projectCard: card,
       models,
       issue: { title: issue.title, body: issue.body },
+      // a part's builder is handed its order's body (#7026): only behind the setting line, where a part is let through
+      order: door.facts.setting.wider && issue.parent !== null && issue.subIssues === 0 && issue.order ? issue.order : null,
       keyFiles: door.facts.keyFiles,
       conventions: door.conventions,
       mode: named ? 'named' : 'loop',

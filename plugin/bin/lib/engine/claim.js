@@ -464,7 +464,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
   }
 
-  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
+  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number title body } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
 
   // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
   // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
@@ -497,7 +497,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
   }
 
-  // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
+  // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, order: { number, title, body } | null, subIssues: count,
   //      blockedBy: { nodes: [{ number, state, repository: { nameWithOwner } }], totalCount } }
   // `blockedBy` has the native shape record-dependencies.js reads; totalCount above nodes.length is a partial list.
   function issue(slug, number) {
@@ -532,6 +532,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
       labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
       parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
+      order: i.parent && Number.isInteger(i.parent.number) ? { number: i.parent.number, title: String(i.parent.title || ''), body: String(i.parent.body || '') } : null,
       subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,
       blockedBy: { nodes, totalCount: i.blockedBy && Number.isInteger(i.blockedBy.totalCount) ? i.blockedBy.totalCount : nodes.length },
     };

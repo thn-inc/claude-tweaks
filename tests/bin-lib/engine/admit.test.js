@@ -33,7 +33,7 @@ test('a fully admissible item is admitted with its plan, and nothing is written'
   const w = world();
   const r = run(w);
   assert.strictEqual(r.ok, true);
-  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'keyFiles', 'conventions', 'mode', 'wider']);
+  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'order', 'keyFiles', 'conventions', 'mode', 'wider']);
   assert.strictEqual(r.plan.process, 'build-an-item@1');
   assert.strictEqual(r.plan.route, 'small');
   assert.deepStrictEqual(r.plan.stations, proc.routes.small);
@@ -786,4 +786,15 @@ test('AC1.1 (admit): with the setting line on, a part whose blocker has a merged
 test('AC1.2 (admit): a blocker closed as not planned refuses the part with part-not-merged', () => {
   const r = run(partWorld({ issue: { state: 'CLOSED' }, reason: 'NOT_PLANNED' }), { policy: WIDER_POLICY });
   assert.deepStrictEqual([r.ok, r.refused, r.event.reason, r.text], [false, 'part-not-merged', 'part-not-merged', 'acme/widgets#7 waits for #5: a part before it is not merged']);
+});
+
+test('AC5: with the setting line on, a part\'s plan carries its order; a single item, or a part without the line, has none', () => {
+  const order = { number: 3, title: 'The order', body: 'ORDER BODY' };
+  const part = () => withIssue(world(), { parent: 3, order });
+  const r = run(part(), { policy: WIDER_POLICY });
+  assert.deepStrictEqual([r.ok, r.plan.order], [true, order]);
+  assert.strictEqual(run(withIssue(world(), { order: null }), { policy: WIDER_POLICY }).plan.order, null, 'a single item');
+  assert.strictEqual(run(world()).plan.order, null, 'no line');
+  assert.strictEqual((run(withIssue(world(), { parent: 3, subIssues: 2, order }), { policy: WIDER_POLICY }).plan || {}).order || null, null, 'a parent that has sub-issues of its own is no part');
+  assert.strictEqual(run(withIssue(world(), { parent: 3 }), { policy: WIDER_POLICY }).plan.order, null, 'the read gave no order');
 });
