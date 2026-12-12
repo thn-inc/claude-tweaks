@@ -14,7 +14,7 @@
 //    Behind the setting line (facts.setting.wider, #7026) the wait is `part-not-merged` (a blocking part is not merged, read by
 //    order.waitsOn), a part of an order goes on (only a parent of an order keeps part-of-an-order), and the later rows follow the
 //    table: the failing-base marker, set aside, a parent of an order, a body over the limit, a screen path, conventions over the
-//    limit, then not small last (size is read after the card). Without the line the order above is kept exactly.
+//    limit, then not small last (size is read after the card, so a missing or broken card waits on setup for a medium item). Without the line the order above is kept exactly.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
 //    REASONS. A state the list leaves out is refused by the reader with a thrown GithubError, never given a verdict.
 //  - The plan's amendments: a project card at fault, or a convention document the item needs, is the repository's setup

@@ -26,15 +26,17 @@ const SCREEN = { card: { screens: ['src/**'], conventions: [] } };
 const OVER = { conventionChars: MATERIAL.convention + 1 };
 const said = (v) => (v.verdict === null ? ['outside', v.outside] : [v.verdict, v.reason || v.route]);
 
+const PART = issue({ parent: 3 });
+const BLOCKED = base({ blockedBy: ['#5'] });
 const FIXTURES = [
   ['AC1.1', issue({ labels: MEDIUM }), ['session', 'not-small']],
   ['AC1.2', base({ setAside: true }), ['session', 'set-aside']],
-  ['AC1.3', issue({ parent: 3 }), ['session', 'part-of-an-order']],
+  ['AC1.3', PART, ['session', 'part-of-an-order']],
   ['AC1.3', issue({ subIssues: 2 }), ['session', 'part-of-an-order']],
   ['AC1.4', base(SCREEN), ['session', 'screen-path']],
   ['AC1.5', issue({ body: LONG }), ['session', 'body-too-long']],
   ['AC1.6', base(OVER), ['session', 'conventions-too-long']],
-  ['AC1.7', base({ blockedBy: ['#5'] }), ['waits', 'blocked']],
+  ['AC1.7', BLOCKED, ['waits', 'blocked']],
   ['AC1.8', base(), ['engine', 'small']],
 ];
 
@@ -45,8 +47,10 @@ test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6 AC1.7 AC1.8: with the setting line abs
 });
 
 test('AC3.1: with engine-takes-wider and engine-takes-small on, every fixture keeps its verdict but a part (it goes on) and a wait (it waits for a part)', () => {
-  const SAYS = new Map([[FIXTURES[2][1], ['engine', 'small']], [FIXTURES[7][1], ['waits', 'part-not-merged']]]); // the parent fixture and the blocked one
-  for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), SAYS.get(facts) || want, id);
+  for (const [id, facts, want] of FIXTURES) {
+    const wider = facts === PART ? ['engine', 'small'] : facts === BLOCKED ? ['waits', 'part-not-merged'] : want;
+    assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), wider, id);
+  }
 });
 
 const WIDER = { setting: { small: true, wider: true } };
@@ -86,18 +90,11 @@ test('with the setting line on, a medium part goes on to the size row', () => {
 });
 
 test('gatherDoor: behind the setting line a blocker waits until merged, and waits carries the entries; without it blockedBy is the closed-state read and waits is []', () => {
-  const merged = (w, state, nodes) => {
-    const api = w.github.api;
-    w.github.api = (args, call) => (/closedByPullRequestsReferences/.test(args.join(' '))
-      ? { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state, stateReason: null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } }), failure: null, status: null }
-      : api(args, call));
-    return w;
-  };
   const blockedWorld = () => { const w = withIssue(world(), { body: 'Blocked by #5\n' }); w.issues.set(5, goodIssue({ number: 5, state: 'OPEN' })); return w; };
   const on = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
-  const open = door.gatherDoor({ github: merged(blockedWorld(), 'OPEN', []).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  const open = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN' }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
   assert.deepStrictEqual([open.facts.blockedBy, open.waits], [['#5'], [{ repo: SLUG, number: 5, text: '#5', unreadable: false }]]);
-  const done = door.gatherDoor({ github: merged(blockedWorld(), 'OPEN', [{ number: 9, merged: true, baseRefName: 'main' }]).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  const done = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN', prs: [{ number: 9, merged: true, baseRefName: 'main' }] }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
   assert.deepStrictEqual([done.facts.blockedBy, done.waits], [[], []]);
   const off = door.gatherDoor({ github: blockedWorld().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: {} });
   assert.deepStrictEqual([off.facts.blockedBy, off.waits], [['#5'], []]);
@@ -181,7 +178,7 @@ test('the texts are admit\'s today, and every reason given is in REASONS with wo
 });
 
 const { spawnSync } = require('node:child_process');
-const { world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD } = require('./door-world');
+const { world, goodIssue, liveClaim, serveMergedState, NOW, SLUG, HOST, CARD } = require('./door-world');
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const POLICY = '.claude-tweaks/policy.yml';
 const read = (w, extra = {}) => door.readDoorFacts({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, ...extra });

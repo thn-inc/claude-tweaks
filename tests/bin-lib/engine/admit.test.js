@@ -18,7 +18,7 @@ const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is th
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
-const { world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT } = require('./door-world');
+const { world, goodIssue, liveClaim, serveMergedState, NOW, SLUG, HOST, CARD, ACCOUNT } = require('./door-world');
 // admit, and what its caller does with a refusal.
 const run = (w, extra = {}) => {
   const r = admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
@@ -759,12 +759,16 @@ const WIDER_POLICY = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
 const partWorld = (blocker) => {
   const w = withIssue(world(), { parent: 3, body: 'A body.\n\nBlocked by #5\n\n### Key Files\n\n- `src/a.js`\n' });
   w.issues.set(5, goodIssue({ number: 5, ...blocker.issue }));
-  const api = w.github.api;
-  w.github.api = (args, call) => (/closedByPullRequestsReferences/.test(args.join(' '))
-    ? { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state: blocker.issue.state, stateReason: blocker.reason || null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: blocker.prs || [] } } } } }), failure: null, status: null }
-    : api(args, call));
-  return w;
+  return serveMergedState(w, { state: blocker.issue.state, reason: blocker.reason, prs: blocker.prs });
 };
+
+test('behind the setting line a medium item reaches the card stage: with no card it waits on setup, not refused not-small', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  const r = run(w, { policy: WIDER_POLICY });
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup']);
+  assert.deepStrictEqual(refusedOf(run(w, { policy: {} })), [false, 'not-small'], 'without the line size is read first');
+});
 
 test('AC3.1: with the setting line absent a part is refused part-of-an-order and a blocked item blocked, with today text', () => {
   const part = run(withIssue(world(), { parent: 3 }), { policy: {} });
