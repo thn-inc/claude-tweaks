@@ -26,7 +26,7 @@
 
 ## Review Focus
 
-- Deictic reference left dangling by the move: the kept `Rules` sentence "If that run shows the runner ignored or refused them, …" pointed at the old sixth bullet's removed first sentence. Re-resolved here (plan-authoring Deictic-reference check) to "If a run with test files added shows the runner ignored or refused them, …" — a gap in the record settled by this plan; the record body and the PR body say so.
+- The kept `Rules` sentence "If that run shows the runner ignored or refused them, …" loses the sentence it followed; it stays word for word (Planning Decisions in the spec: settled at plan review), read as pointing back to the block's second bullet, which describes that run.
 - A card whose `tests.affected` differs from `npm test` (e.g. `make check`): `{test}` is filled in both places, and the brief never types the command (existing test at line 216). Covered by the existing `{turns}, {test} and {card}` test, unchanged.
 - Rule lines vs the convention map: the rendered text appends the convention map (`- <glob>: read <doc>`) after the brief, so "every other rule line" means the brief's own `- ` lines before `Conventions (`. The new test scopes to that.
 - The Bash line keeps its `- Bash runs only ` start and `, each alone in its call` tail, so `bashShapeOfBrief` still finds and parses it (AC5.1, existing twin tests).
@@ -55,7 +55,7 @@ const RULES = [
   'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
   `Run the test command in this form, with the test files you changed, or that cover your change, added at the end: ${REPO_CARD.tests.affected} <test file> <test file>`,
   'The whole suite is not yours to prove. Some tests fail inside your sandbox with or without your change; the Test step runs the command as the card gives it and is the judge. Show each done-when line by its own tests. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
-  'If a run with test files added shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
+  'If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
   'Do not run the test command without test files added: after you finish, the Test step runs it as given.',
   'STATUS: done when the item\'s own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.',
 ];
@@ -100,7 +100,7 @@ Expected: FAIL after Step 1 — `AC1.1: the rendered brief for this repository's
 
 Insert, between the opening paragraph's blank line and `Rules`, the heading line and the three bullets from Global Constraints, followed by one blank line. In `Rules`:
 - remove the `- Bash runs only …` bullet (it is now the block's first bullet, moved whole);
-- replace `- To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows …` with `- If a run with test files added shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.`;
+- in the `- To check your change, …` bullet, delete its first sentence `To check your change, run the test command with the test files you changed, or that cover your change, added at the end. ` so the bullet reads `- If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.` (word for word, per the spec);
 - in the `- Do not run the test command without test files added: …` bullet, delete the two trailing sentences ` An acceptance criterion that asks for the whole suite is shown by the Test step or CI, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.`
 Every other line stays byte for byte (`- The test command is: {test}` included).
 
