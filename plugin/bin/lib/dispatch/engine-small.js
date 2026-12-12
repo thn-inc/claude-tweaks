@@ -9,6 +9,7 @@
 
 const { isSmallRoute } = require('../engine/small-route');
 const { parseProjectCard, validateProjectCard } = require('../engine/shapes');
+const { hasBaseFailedMarker } = require('../engine/base-failed-marker');
 
 // The same value as engine/admit.js's CARD_PATH, not imported: admit.js loads some forty modules the queue pull's fence does not need.
 // tests/bin-lib/dispatch/queue-pull.test.js pins the two equal.
@@ -65,8 +66,9 @@ function engineSmallExclusions({ groups, keyOn, readCard, stderr = process.stder
   if (!state.engineOn) return [];
   const entries = [];
   // Singleton groups only, as driver-lane does: a small record inside a bundle or related group goes with its group.
+  // A record carrying the engine's failing-base marker is the session lane's whatever its size (#6999).
   for (const g of groups) {
-    if (Array.isArray(g) && g.length === 1 && isSmallRoute(g[0])) entries.push({ reason: 'engine-small', records: [g[0].number], detail: { route: 'small' } });
+    if (Array.isArray(g) && g.length === 1 && isSmallRoute(g[0]) && !hasBaseFailedMarker(g[0].body)) entries.push({ reason: 'engine-small', records: [g[0].number], detail: { route: 'small' } });
   }
   if (entries.length > 0) stderr.write(`engine-small: left to the engine: ${entries.map((e) => `#${e.records[0]}`).join(', ')}\n`);
   return entries;
