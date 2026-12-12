@@ -1,5 +1,6 @@
 'use strict';
 const test = require('node:test');
+const { TIERS } = require('../../plugin/bin/lib/issues/record-vocabulary');
 const assert = require('node:assert/strict');
 const { pathRowsOf, testsTouched, closingPull, readPage, candidatesIn, cutoffOf, REPO, QUERY } = require('../../tools/engine-replay-score/build-set');
 
@@ -73,4 +74,21 @@ test('readPage: a gh throw or bad JSON is "the GitHub read failed:"', () => {
   assert.throws(() => readPage({ gh: () => { throw new Error('boom'); }, slug: REPO }), /^Error: the GitHub read failed: boom/);
   assert.throws(() => readPage({ gh: () => 'not json', slug: REPO }), /^Error: the GitHub read failed:/);
   assert.throws(() => readPage({ gh: () => '{}', slug: REPO }), /^Error: the GitHub read failed:/);
+});
+
+test('QUERY filters on the same label candidatesIn keeps', () => {
+  assert.ok(QUERY.includes('labels:["size:' + TIERS[1] + '"]'));
+});
+
+test('a pull with no repository, or missing node lists, is skipped not thrown', () => {
+  const bad = { number: 5, mergedAt: '2026-12-05T00:00:00Z', mergeCommit: { oid: 'x' }, repository: null };
+  assert.equal(closingPull(issue([bad]), { slug: REPO, cutoff: CUT }), null);
+  assert.equal(closingPull({ closedByPullRequestsReferences: null }, { slug: REPO, cutoff: CUT }), null);
+  assert.equal(closingPull({}, { slug: REPO, cutoff: CUT }), null);
+  assert.deepEqual(candidatesIn({ issues: [{ number: 1, labels: null }] }, { slug: REPO, cutoff: CUT }), []);
+});
+
+test('a GraphQL errors body reports its message and keeps the cause', () => {
+  const gh = () => JSON.stringify({ errors: [{ message: 'rate limited' }], data: null });
+  assert.throws(() => readPage({ gh, slug: REPO }), (e) => /^the GitHub read failed: rate limited$/.test(e.message) && e.cause instanceof Error);
 });

@@ -52,19 +52,21 @@ function readPage({ gh, slug, after }) {
   const [owner, name] = slug.split('/');
   try {
     const args = ['api', 'graphql', '-f', `query=${QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(after ? ['-f', `after=${after}`] : [])];
-    const issues = JSON.parse(gh(args)).data.repository.issues;
+    const body = JSON.parse(gh(args));
+    if (body && Array.isArray(body.errors) && body.errors[0] && body.errors[0].message) throw new Error(body.errors[0].message);
+    const issues = body.data.repository.issues;
     return { issues: issues.nodes, hasNextPage: issues.pageInfo.hasNextPage, endCursor: issues.pageInfo.endCursor };
   } catch (err) {
-    throw new Error(`the GitHub read failed: ${err && err.message ? err.message : err}`);
+    throw new Error(`the GitHub read failed: ${err && err.message ? err.message : err}`, { cause: err });
   }
 }
 
 // The latest pull of slug merged before cutoff and carrying a merge commit; null when none. ISO UTC strings compare as text.
 function closingPull(issue, { slug, cutoff }) {
   let best = null;
-  for (const p of issue.closedByPullRequestsReferences.nodes) {
+  for (const p of (issue.closedByPullRequestsReferences && issue.closedByPullRequestsReferences.nodes) || []) {
     if (!p.mergedAt || p.mergedAt >= cutoff || !p.mergeCommit || !p.mergeCommit.oid) continue;
-    if (String(p.repository.nameWithOwner).toLowerCase() !== slug.toLowerCase()) continue;
+    if (!p.repository || String(p.repository.nameWithOwner).toLowerCase() !== slug.toLowerCase()) continue;
     if (!best || p.mergedAt > best.mergedAt) best = { number: p.number, mergedAt: p.mergedAt, oid: p.mergeCommit.oid };
   }
   return best;
@@ -73,7 +75,7 @@ function closingPull(issue, { slug, cutoff }) {
 function candidatesIn(page, { slug, cutoff }) {
   const out = [];
   for (const i of page.issues) {
-    const labels = i.labels.nodes.map((l) => l.name);
+    const labels = ((i.labels && i.labels.nodes) || []).map((l) => l.name);
     if (!labels.includes(SIZE_LABEL)) continue;
     const pull = closingPull(i, { slug, cutoff });
     if (pull) out.push({ number: i.number, title: i.title, body: i.body, labels, updatedAt: i.updatedAt, pull });
