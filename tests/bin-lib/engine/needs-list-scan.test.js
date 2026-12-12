@@ -4,7 +4,8 @@
 // A copy is an array literal whose string literals include both 'network' and 'rename'.
 // Recall limits: it reads source through the shared comment stripper, so a list built from
 // parts, spread from another array, or held in a template with ${} is not seen, and a regex
-// literal holding a quote can confuse the string skipping. It is a tripwire for new code.
+// literal holding a quote can confuse the string skipping. A ';' inside an array literal (an arrow-function
+// body, a regex class like [;]) resets the scan, so a copy holding one is missed. It is a tripwire for new code.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
