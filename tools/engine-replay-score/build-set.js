@@ -36,10 +36,14 @@ const scoredOnce = () => (scoredSet = scoredSet || new Set(scoredFiles(CHECKOUT)
 function pathRowsOf({ files, card }) {
   const scored = scoredOnce();
   const screens = (card && card.screens) || [];
+  const tests = {
+    screen: (f) => matchesAny(f, screens),
+    protected: protectedAt,
+    scored: (f) => scored.has(f),
+  };
   for (const row of ['screen', 'protected', 'scored']) {
-    for (const f of files) {
-      if (row === 'screen' ? matchesAny(f, screens) : row === 'protected' ? protectedAt(f) : scored.has(f)) return { row, path: f };
-    }
+    const hit = files.find(tests[row]);
+    if (hit !== undefined) return { row, path: hit };
   }
   return null;
 }
@@ -151,8 +155,8 @@ const CARD_ARGS = ['api', `repos/${REPO}/contents/.claude-tweaks/project-card.ym
 const messageOf = (err) => (err && err.message ? err.message : String(err));
 
 // The four checks over every candidate, newest merge first, until count qualify; then rule.json.
+// root is accepted but unused: the scored set is this checkout's own (pathRowsOf).
 function buildSet({ setDir, before, count, gh, git, root, now, fs = nodeFs }) {
-  void root; // the scored set is this checkout's own (pathRowsOf)
   const chosen = [];
   const leftOut = [];
   let card;

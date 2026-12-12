@@ -100,6 +100,7 @@ test('a GraphQL errors body reports its message and keeps the cause', () => {
 
 const CARD = (affected) => `card: 1\nengine: on\nmerge-grants-from: 2026-12-05\ntests:\n${affected === null ? '  baseline: npm test\n' : `  affected: ${affected}\n`}ci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n`;
 const CMD = 'npm test -- --exclude-from a.txt --exclude-from b.txt';
+const ITEM_FILES = ['base', 'issue.md', 'merged.diff', 'size'];
 
 function fixture() {
   const dir = scratchDir('build-set-git-');
@@ -204,10 +205,12 @@ test('a failed git show of the card throws, not "does not parse"', () => {
 });
 
 test('rev-parse failing other than exit 1 throws; exit 1 means no parent', () => {
-  const ok = (args) => (args[0] === 'cat-file' ? '' : (() => { throw Object.assign(new Error('x'), { status: 1 }); })());
-  assert.equal(gitItem({ git: ok, oid: 'abc' }).base, null);
-  const bad = (args) => (args[0] === 'cat-file' ? '' : (() => { throw Object.assign(new Error('fatal'), { status: 128 }); })());
-  assert.throws(() => gitItem({ git: bad, oid: 'abc' }), /^Error: the git read failed: fatal/);
+  const failingRevParse = (status, message) => (args) => {
+    if (args[0] === 'cat-file') return '';
+    throw Object.assign(new Error(message), { status });
+  };
+  assert.equal(gitItem({ git: failingRevParse(1, 'x'), oid: 'abc' }).base, null);
+  assert.throws(() => gitItem({ git: failingRevParse(128, 'fatal'), oid: 'abc' }), /^Error: the git read failed: fatal/);
 });
 
 // ---- Task 4: buildSet ----
@@ -273,7 +276,7 @@ test('AC1.1: 20 medium issues — the 12 newest passing are written in merge ord
   assert.deepEqual(fs.readdirSync(setDir).filter((n) => n !== 'rule.json').map(Number).sort((a, b) => a - b), range(9, 20));
   for (const c of r.chosen) {
     const dir = path.join(setDir, String(c.number));
-    assert.deepEqual(fs.readdirSync(dir).sort(), ['base', 'issue.md', 'merged.diff', 'size']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ITEM_FILES);
     assert.equal(fs.readFileSync(path.join(dir, 'issue.md'), 'utf8'), '# Item ' + c.number + '\nBody ' + c.number + '\n\n### Key Files\n\n- `src/x' + c.number + '.js`\n- `tests/x' + c.number + '.test.js`\n');
   }
   assert.equal(listOf(r).split('\n')[1], '  #20  merged 2026-12-01 by #1020  key files 2  tests touched 1  written');
@@ -380,7 +383,7 @@ test('AC15.1: a second run leaves every existing folder byte-identical and lists
   const { f, issues } = setRepo(range(1, 12).map(ok));
   const setDir = scratchDir('build-set-out-');
   run(f, fakeGh([issues]).gh, setDir);
-  const snap = () => range(1, 12).map((n) => ['base', 'issue.md', 'merged.diff', 'size'].map((x) => fs.readFileSync(path.join(setDir, String(n), x), 'utf8')));
+  const snap = () => range(1, 12).map((n) => ITEM_FILES.map((x) => fs.readFileSync(path.join(setDir, String(n), x), 'utf8')));
   const before = snap();
   fs.writeFileSync(path.join(setDir, '5', 'issue.md'), 'edited by hand\n');
   before[4][1] = 'edited by hand\n';
@@ -398,7 +401,7 @@ test('a stale .<n>.tmp from an earlier run is removed and the item written', () 
   const r = run(f, fakeGh([issues]).gh, setDir);
   assert.equal(r.chosen[0].outcome, 'written');
   assert.ok(!fs.existsSync(path.join(setDir, '.12.tmp')));
-  assert.deepEqual(fs.readdirSync(path.join(setDir, '12')).sort(), ['base', 'issue.md', 'merged.diff', 'size']);
+  assert.deepEqual(fs.readdirSync(path.join(setDir, '12')).sort(), ITEM_FILES);
 });
 
 test('a failed card read (gh error, 404, unparsable card) is code 1, names the card, and writes nothing', () => {

@@ -25,7 +25,7 @@ const ROOT = path.resolve(__dirname, '..');
 let memoRoot = null;
 function gitRoot() {
   if (memoRoot !== null) return memoRoot;
-  try { memoRoot =  execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: __dirname, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (_) { memoRoot = ROOT; }
+  try { memoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: __dirname, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (_) { memoRoot = ROOT; }
   return memoRoot;
 }
 
