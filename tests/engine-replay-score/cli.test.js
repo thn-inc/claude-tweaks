@@ -12,14 +12,15 @@ const { chmodDenialSkip } = require('../helpers/root');
 const { readText } = require('../helpers/read-skill');
 const { execFileSync } = require('node:child_process');
 const { run } = require('../../tools/engine-replay-score');
+const { renderBlock } = require('../../tools/engine-replay-score/block');
 const { scoreItem } = require('../../tools/engine-replay-score/score-item');
 const { checkStamp, STAMP_PATH } = require('../../tools/engine-replay-score/stamp');
 const { PROBED_PLATFORMS } = require('../../plugin/bin/lib/engine/sandbox');
 
 const REPO = path.join(__dirname, '..', '..');
 const SHA = 'a'.repeat(40);
-const KEYS = ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings'];
-const lineOf = (item) => ({ item, testsFirstTime: true, filesChanged: ['x.js'], filesBesideMerged: [], tokens: { input: 1 }, findings: [] });
+const KEYS = ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime', 'mergedTests', 'points'];
+const lineOf = (item) => ({ item, testsFirstTime: true, filesChanged: ['x.js'], filesBesideMerged: [], tokens: { input: 1 }, findings: [], route: 'small', pass: true, ceilings: 0, trips: 0, testsLastTime: true, mergedTests: 'passed', points: 1 });
 
 function copyTree(from, to) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -36,12 +37,13 @@ function checkout() {
   return root;
 }
 
-function replaySet(names, { skipBase = [] } = {}) {
+function replaySet(names, { skipBase = [], sizes = {} } = {}) {
   const dir = scratchDir('replay-cli-set-', { realpath: true });
   for (const n of names) {
     const d = path.join(dir, String(n));
     fs.mkdirSync(d);
     fs.writeFileSync(path.join(d, 'issue.md'), `# Item ${n}\nbody\n`);
+    if (sizes[n] !== undefined) fs.writeFileSync(path.join(d, 'size'), `${sizes[n]}\n`);
     if (!skipBase.includes(n)) fs.writeFileSync(path.join(d, 'base'), `${SHA}\n`);
     fs.writeFileSync(path.join(d, 'merged.diff'), 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n');
   }
@@ -54,7 +56,9 @@ function setup(over = {}) {
   const signals = new EventEmitter();
   const root = checkout();
   const homeDir = scratchDir('replay-cli-home-', { realpath: true });
+  const engineDir = scratchDir('replay-cli-engine-', { realpath: true });
   const deps = {
+    engineDir: () => engineDir,
     stdout: (s) => out.push(s), stderr: (s) => err.push(s), platform: PROBED_PLATFORMS[0], homeDir,
     now: () => new Date('2026-12-02T10:00:00Z'), signals, root,
     scoreItem: async ({ item }) => ({ line: lineOf(item.name) }), ...over,
@@ -63,7 +67,7 @@ function setup(over = {}) {
 }
 const stamped = (root) => fs.existsSync(path.join(root, STAMP_PATH));
 
-test('AC1.1: one JSON line per item, in order, with the six keys', async () => {
+test('AC1.1: one JSON line per item, in order, with the line keys', async () => {
   const s = setup();
   const code = await run([replaySet([2, 10])], s.deps);
   assert.equal(code, 0);
@@ -206,10 +210,12 @@ test('AC4.1: a scoreItem that throws is reported and the next item still runs', 
   assert.ok(!stamped(s.root));
 });
 
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]';
+
 test('usage: no argument is exit 2, --help is exit 0, a flag or a second argument is exit 2', async () => {
   const s = setup();
   assert.equal(await run([], s.deps), 2);
-  assert.match(s.err[0], /^usage: /);
+  assert.equal(s.err[0], USAGE);
   assert.equal(await run(['--help'], s.deps), 0);
   assert.match(s.out[0], /^usage: /);
   assert.equal(await run(['-x'], s.deps), 2);
@@ -353,4 +359,119 @@ test('a scored file that becomes unreadable by the end of the run writes no stam
   }
   assert.ok(!stamped(s.root));
   assert.match(s.err.join('\n'), UNREADABLE);
+});
+
+test('AC13.1: every stdout line parses and starts with {"item":', async () => {
+  const s = setup();
+  await run([replaySet([1, 2], { sizes: { 2: 'large' } })], s.deps);
+  assert.ok(s.out.length > 0);
+  for (const l of s.out) { JSON.parse(l); assert.ok(l.startsWith('{"item":')); }
+});
+
+test('usage: --route twice, --route with no value, or an unknown flag is exit 2 with the usage line', async () => {
+  const s = setup();
+  const set = replaySet([1]);
+  for (const argv of [[set, '--route', 'small', '--route', 'small'], [set, '--route'], [set, '--items'], [set, '--items', 'small', '--items', 'small'], [set, '--bogus']]) {
+    s.err.length = 0;
+    assert.equal(await run(argv, s.deps), 2, argv.join(' '));
+    assert.deepEqual(s.err, [USAGE]);
+  }
+});
+
+test("AC11.1: --route medium with today's process data is exit 2", async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async () => { scored += 1; return { notRun: 'x' }; } });
+  assert.equal(await run([replaySet([1]), '--route', 'medium'], s.deps), 2);
+  assert.deepEqual(s.err, ['no route medium in the process data']);
+  assert.equal(scored, 0);
+  assert.deepEqual(fs.readdirSync(s.homeDir), []);
+});
+
+function withRoutes(root, routes) {
+  const file = path.join(root, 'plugin', 'engine', 'process.json');
+  const proc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  proc.routes = { ...proc.routes, ...routes };
+  fs.writeFileSync(file, JSON.stringify(proc));
+}
+
+test('a route naming a station the harness cannot replay is exit 2', async () => {
+  const s = setup();
+  withRoutes(s.root, { medium: ['schedule', 'plan', 'build', 'test', 'review', 'merge', 'accept'] });
+  assert.equal(await run([replaySet([1]), '--route', 'medium'], s.deps), 2);
+  assert.deepEqual(s.err, ['the harness cannot replay the station plan of the route medium yet']);
+});
+
+test('AC11.2: --route small --items medium scores only the medium folders', async () => {
+  const seen = [];
+  const s = setup({ scoreItem: async ({ item, route }) => { seen.push([item.size, route]); return { line: lineOf(item.name) }; } });
+  const code = await run([replaySet([1, 2, 3], { sizes: { 2: 'medium', 3: 'medium' } }), '--route', 'small', '--items', 'medium'], s.deps);
+  assert.equal(code, 0);
+  assert.deepEqual(seen, [['medium', 'small'], ['medium', 'small']]);
+  assert.deepEqual(s.out.map((l) => JSON.parse(l).item), ['2', '3']);
+});
+
+test('AC11.3: --items large is exit 2', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1]), '--items', 'large'], s.deps), 2);
+  assert.deepEqual(s.err, [USAGE]);
+});
+
+test('AC14.1: no flag behaves as today and writes the stamp when every item ran', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1, 2])], s.deps), 0);
+  assert.ok(stamped(s.root));
+  assert.equal(s.err[s.err.length - 1], 'scored 2 of 2 items; stamp written to plugin/engine/scored.json');
+});
+
+test('a run other than small items on the small route writes no stamp', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--items', 'medium'], s.deps), 0);
+  assert.ok(!stamped(s.root));
+  assert.ok(s.err.includes('no stamp written: one stamp for each route is not in this release'));
+});
+
+test("AC12.1: the block prints on stderr after the last item line", async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1, 2])], s.deps), 0);
+  const block = renderBlock({ date: '2026-12-02', route: 'small', size: 'small', lines: [lineOf('1'), lineOf('2')], selected: 2, weightsRead: false,
+    set: { total: 2, small: 2, medium: 0, underGit: false } });
+  assert.deepEqual(s.err.slice(0, block.length), block);
+  assert.equal(s.err[block.length], 'scored 2 of 2 items; stamp written to plugin/engine/scored.json');
+  assert.equal(s.out.length, 2);
+});
+
+test('AC12.2: weights.json missing gives points null and a - cost', async () => {
+  const s = setup();
+  await run([replaySet([1])], s.deps);
+  assert.match(s.err[0], /this score cost - points/);
+});
+
+test('a weights.json that reads is passed to scoreItem and prices the block', async () => {
+  let got;
+  const s = setup({ scoreItem: async ({ item, weights }) => { got = weights; return { line: lineOf(item.name) }; } });
+  const weights = { v: 1, measured: '2026-12-01', unit: 'points', sonnet: { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 } };
+  fs.writeFileSync(path.join(s.deps.engineDir(), 'weights.json'), JSON.stringify(weights));
+  await run([replaySet([1])], s.deps);
+  assert.deepEqual(got, weights);
+  assert.match(s.err[0], /this score cost 1\.0 points/);
+});
+
+test('an item with no known size is in no selection, is printed, and blocks the stamp', async () => {
+  const s = setup();
+  const code = await run([replaySet([1, 2, 3], { sizes: { 2: 'large' } })], s.deps);
+  assert.equal(code, 1);
+  assert.ok(s.out.includes(JSON.stringify({ item: '2', notRun: 'size holds neither small nor medium' })));
+  assert.match(s.err[0], /· 2 small items ·/);
+  assert.ok(!stamped(s.root));
+  assert.match(s.err.join('\n'), /scored 2 of 2 items; 1 could not run; no stamp written/);
+});
+
+test('a route other than small and medium needs --items', async () => {
+  const s = setup();
+  withRoutes(s.root, { other: ['schedule', 'build', 'test', 'review', 'merge', 'accept'] });
+  const set = replaySet([1]);
+  assert.equal(await run([set, '--route', 'other'], s.deps), 2);
+  assert.deepEqual(s.err, [USAGE]);
+  assert.equal(await run([set, '--route', 'other', '--items', 'small'], s.deps), 0);
+  assert.ok(!stamped(s.root));
 });

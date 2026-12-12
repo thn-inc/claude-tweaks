@@ -4,7 +4,12 @@
 // (plugin/engine/scored.json) only when every item ran (#6390). Run it after a change to the engine's process data, briefs
 // or convention documents, which is what the stamp test fails on:
 //
-//   node tools/engine-replay-score.js <replay set>
+//   node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]
+//
+// `--route` names a route of the process data (default `small`); it is refused (exit 2) when the route is not there or has a
+// station the harness cannot replay yet. `--items` picks the folders scored by their `size` file (default the route's own
+// size: small for the small route, medium for the medium route; any other route needs `--items`). An item with no known size
+// is in no selection: it prints its notRun line, is not counted, and still makes the run exit 1 with no stamp.
 //
 // The replay set is a folder outside this repository, one subfolder per item, named by the issue number. Each holds
 // `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the
@@ -14,7 +19,8 @@
 // Each item prints one JSON line on stdout as soon as it is known: either the scoring line, whose six keys are `item`,
 // `testsFirstTime` (the affected tests passed on Build's tree), `filesChanged`, `filesBesideMerged` (changed files the
 // merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
-// (what Review found), plus `held` when the engine would have held the item after Build (a gap card, or no usable end
+// (what Review found), then `route`, `pass`, `failed`, `ceilings`, `trips`, `testsLastTime`, `mergedTests` and `points` (see
+// score-item.js), plus `held` when the engine would have held the item after Build (a gap card, or no usable end
 // in its tries), which is scored all the same. A held Build that left no change at all is scored too: `testsFirstTime`
 // false, both file lists empty, Build's tokens, `findings` null (Review is not run on an empty diff) and `held` saying
 // "no change"; it counts as run for the stamp. Otherwise `{ "item": ..., "notRun": "<reason>" }`, for an item the harness
@@ -27,6 +33,8 @@
 // over the review material limit, or a git diff that fails; a Review worker that gave no usable reply (it could not
 // start, was stopped, or none of its tries replied validly) or printed nothing twice in a row; and any other throw, named
 // by its step. A Build worker that changed nothing is scored; a Review worker that replied nothing usable is not run.
+// After the last item line, stderr gets the score block (block.js). Only the default run (the small route, the small items) writes
+// the stamp; any other run prints `no stamp written: one stamp for each route is not in this release`.
 // The stamp says the files were scored, not that the
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
 // repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
@@ -36,7 +44,7 @@
 // base may lack docs/workers/, and a worker told to read one reads the text handed to it in its material.
 //
 // Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be read or is empty, the
-// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root and scoreItem.
+// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage, an unknown route or a station the harness cannot replay. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root, engineDir and scoreItem.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -47,11 +55,16 @@ const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shap
 const { modelsFor } = require('../plugin/bin/lib/engine/admit');
 const { parsePolicyModelConfig } = require('../plugin/bin/lib/model-profiles/policy-fragment');
 const { readReplaySet } = require('./engine-replay-score/replay-set');
-const { scoreItem, scrubOf } = require('./engine-replay-score/score-item');
+const { scoreItem, scrubOf, unreplayable } = require('./engine-replay-score/score-item');
+const { renderBlock } = require('./engine-replay-score/block');
+const { readWeights } = require('../plugin/bin/lib/engine/deputy-day');
+const lock = require('../plugin/bin/lib/engine/lock');
 const { writeStamp, scoredFiles, stampHash, STAMP_PATH } = require('./engine-replay-score/stamp');
 
 const ROOT = path.join(__dirname, '..');
-const USAGE = 'usage: node tools/engine-replay-score.js <replay set>';
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]';
+const ROUTE_SIZE = { small: 'small', medium: 'medium' };
+const SIZES = ['small', 'medium'];
 const NAME = 'engine-replay-score.js';
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
@@ -64,10 +77,33 @@ const realDeps = () => ({
   rename: fs.renameSync,
   signals: process,
   root: ROOT,
+  engineDir: () => lock.engineDir(),
   scoreItem,
 });
 
 class ScoreError extends Error {}
+class UsageError extends Error {}
+
+// { replay, route, items } or null when the arguments are not one positional with at most one --route and one --items.
+function parseArgs(argv) {
+  const got = { replay: null, route: null, items: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--route' || a === '--items') {
+      const key = a.slice(2);
+      const value = argv[i + 1];
+      if (got[key] !== null || value === undefined || value.startsWith('-')) return null;
+      got[key] = value;
+      i += 1;
+    } else if (a.startsWith('-') || got.replay !== null) return null;
+    else got.replay = a;
+  }
+  if (got.replay === null) return null;
+  const route = got.route === null ? 'small' : got.route;
+  const items = got.items === null ? ROUTE_SIZE[route] : got.items; // a route of another name needs --items
+  if (!SIZES.includes(items)) return null;
+  return { replay: got.replay, route, items };
+}
 
 // Renames the throwaway directory before it is removed: a process that outlived its worker can write by the old path
 // alone, and could otherwise lead a removal by path elsewhere. A failed rename removes nothing.
@@ -124,11 +160,13 @@ async function run(argv, given = {}) {
     deps.stdout(USAGE);
     return 0;
   }
-  if (argv.length !== 1 || argv[0].startsWith('-')) {
+  const args = parseArgs(argv);
+  if (args === null) {
     deps.stderr(USAGE);
     return 2;
   }
-  const replayDir = path.resolve(argv[0]);
+  const { route, items: wanted } = args;
+  const replayDir = path.resolve(args.replay);
   const root = deps.root;
   let scratch = null;
   const scrubFor = () => scrubOf({ replayDir, scratch, home: deps.homeDir, root });
@@ -141,7 +179,13 @@ async function run(argv, given = {}) {
   for (const name of SIGNALS) deps.signals.on(name, onSignal);
   let ran = 0;
   let total = 0;
+  let unrun = 0;
   let finished = false;
+  let usage = false;
+  const printed = [];
+  let weightsRead = false;
+  let setSummary = null;
+  let blockDate = null;
   let homeReal = deps.homeDir;
   let startState = null;
   try {
@@ -151,22 +195,43 @@ async function run(argv, given = {}) {
     if (items.length === 0) throw new ScoreError('the replay set holds no items');
     let setup;
     try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
+    const stations = setup.proc.routes && setup.proc.routes[route];
+    if (!stations) throw new UsageError(`no route ${route} in the process data`);
+    const missing = unreplayable(stations);
+    if (missing !== null) throw new UsageError(`the harness cannot replay the station ${missing} of the route ${route} yet`);
+    let weights = null;
+    try {
+      const read = readWeights(deps.engineDir());
+      if (read && read.ok) { weights = read.ok; weightsRead = true; }
+    } catch { weights = null; }
+    setSummary = {
+      total: items.length,
+      small: items.filter((i) => i.size === 'small').length,
+      medium: items.filter((i) => i.size === 'medium').length,
+      underGit: fs.existsSync(path.join(replayDir, '.git')),
+    };
+    blockDate = deps.now().toISOString().slice(0, 10);
     homeReal = fs.realpathSync(deps.homeDir);
     // In the home directory, where tools/engine-measure.js and tools/engine-sandbox-proof.js make theirs: the sandbox
     // rules (plugin/bin/lib/engine/sandbox.js) were proved with throwaway directories there. Probe again before moving it.
     scratch = fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
     scrub = scrubFor();
-    total = items.length;
+    const selected = items.filter((i) => i.size === wanted);
+    const unsized = items.filter((i) => i.size === undefined);
+    total = selected.length;
     startState = scoredState(root);
-    for (const item of items) {
+    for (const item of [...selected, ...unsized]) {
       if (controller.signal.aborted) break;
       let out;
-      if (item.notRun) {
+      if (item.size === undefined) {
+        out = { item: item.name, notRun: item.notRun };
+        unrun += 1;
+      } else if (item.notRun) {
         out = { item: item.name, notRun: item.notRun };
       } else {
         let got;
         try {
-          got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub,
+          got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub, route, weights,
             deps: {}, signal: controller.signal });
         } catch (err) {
           got = { notRun: `the harness failed on this item: ${scrub(firstLineOf(err))}` };
@@ -175,6 +240,7 @@ async function run(argv, given = {}) {
       }
       if (controller.signal.aborted) break;
       if (!out.notRun) ran += 1;
+      if (item.size !== undefined) printed.push(out);
       say(JSON.stringify(out));
       // An item's clone is a full checkout: take it away now, not at the end, so twenty items do not hold twenty clones.
       const clone = path.join(scratch, 'items', `replay-${item.name}`);
@@ -184,13 +250,19 @@ async function run(argv, given = {}) {
       }
     }
     finished = !controller.signal.aborted;
+    if (finished) {
+      for (const line of renderBlock({ date: blockDate, route, size: wanted, lines: printed, selected: total, weightsRead, set: setSummary })) warn(line);
+    }
   } catch (err) {
     // The kind alone: a message can hold a local path, and what this prints is copied into a public document.
     let why = `an unexpected error (${(err && (err.code || err.name)) || typeof err})`;
     if (controller.signal.aborted) why = 'stopped by a signal';
     else if (err instanceof ScoreError) why = err.message;
     else if (err && err.code === 'SANDBOX_UNAVAILABLE') why = 'the sandbox is not available';
-    warn(`${NAME}: ${why}`);
+    if (err instanceof UsageError && !controller.signal.aborted) {
+      usage = true;
+      warn(err.message);
+    } else warn(`${NAME}: ${why}`);
     finished = false;
     total = -1;
   } finally {
@@ -198,14 +270,19 @@ async function run(argv, given = {}) {
     if (left) warn(`${NAME}: ${left}`);
     for (const name of SIGNALS) deps.signals.off(name, onSignal);
   }
+  if (usage) return 2;
   if (total < 0) return 1;
   if (!finished) {
     warn(`${NAME}: stopped by a signal; no stamp written`);
     return 1;
   }
-  if (ran !== total) {
-    warn(`scored ${ran} of ${total} items; ${total - ran} could not run; no stamp written`);
+  if (ran !== total || unrun > 0) {
+    warn(`scored ${ran} of ${total} items; ${total - ran + unrun} could not run; no stamp written`);
     return 1;
+  }
+  if (route !== 'small' || wanted !== 'small') {
+    warn('no stamp written: one stamp for each route is not in this release');
+    return 0;
   }
   // The stamp says the files that were scored: a brief edited while the run took hours was not.
   let endState;
