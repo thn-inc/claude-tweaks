@@ -424,3 +424,16 @@ test('#7006: the paths table has a baseline-medium.json row and the shapes bulle
     assert.ok(committed.includes('`' + k + '`'), 'field ' + k);
   }
 });
+
+test('the shapes.js bullet spells the Needs words as NEEDS_WORDS does', () => {
+  const bullet = section(docText(), 'Where the shapes live').find((l) => l.includes('`NEEDS_WORDS`'));
+  assert.ok(bullet, 'the section has a NEEDS_WORDS bullet');
+  const list = bullet.match(/`Needs:` list \(([^)]*)\)/);
+  assert.ok(list, 'the bullet lists the words in parentheses after "`Needs:` list"');
+  assert.deepStrictEqual(ticked(list[1]), [...S.NEEDS_WORDS], 'Needs words');
+});
+
+test("the medium route's events section names the plan station's and build's steps and the two fields", () => {
+  const body = section(docText(), "The medium route's events").join('\n');
+  for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
+});
