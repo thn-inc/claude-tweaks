@@ -264,7 +264,7 @@ The mark in force is the newest item-less `decided` set event for `count-mark`; 
 
 The medium route adds no event kind. It uses the existing kinds with new step names and two optional fields.
 
-The plan station has three steps. `plan.write` is the planner's visit. `plan.check` is code: it has no worker block. Its outcome `split` sends the plan to `plan.split`, a planner visit that splits a task. The build station has one step on this route, `build.task`. These step names are fixed with the process data's.
+The plan station has three steps. `plan.write` is the planner's visit. `plan.check` is code: it has no worker block. Its outcome `split` sends the plan to `plan.split`, a planner visit that splits a task. The build station has one step on this route, `build.task`. These step names are fixed with the process data's. The process data (`plugin/engine/process.json`) holds only the small route today; the part that adds the medium route uses these same names, and a rename changes both.
 
 The `task` field is an object `{ n, of }` on `started`, `finished` and `sent-back` events. `n` is the task's number in the plan. `of` is the plan's task count when the event was written. Both are positive integers, `n` is at most `of`, and extra keys are ignored.
 
