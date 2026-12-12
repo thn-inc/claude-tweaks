@@ -717,8 +717,14 @@ async function testPhase(s, cp) {
     }
     // a base that passed is recorded as the last pass of the repository, with this machine's facts (a cached verdict ran nothing now)
     const card = admitted.projectCard;
-    const install = card && card.tests && typeof card.tests.install === 'string' && card.tests.install ? card.tests.install : null;
-    const pass = (endedAt) => baseState.recordPass(s.dir, s.slug, { base: cp.base, endedAt, command, install, machine: baseState.machineFacts({ runCmd: s.exec }) }, { say: s.say });
+    let facts = null;
+    const machine = () => facts || (facts = baseState.machineFacts({ runCmd: s.exec }));
+    // a pass that cannot be written is said, never a fault of the item
+    const pass = (endedAt) => {
+      try { baseState.recordPass(s.dir, s.slug, { base: cp.base, endedAt, command, install: baseState.installOf(card), machine: machine() }, { say: s.say }); } catch (err) {
+        s.say(`the base's pass could not be recorded: ${s.sayScrub(collapse(err.message, 200))}`);
+      }
+    };
     if (c.verdict === 'green') {
       if (c.ran) pass(c.endedAt);
       return trip();
@@ -736,13 +742,24 @@ async function testPhase(s, cp) {
       failure = 'install';
       tests = [];
     }
-    const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: () => baseState.machineFacts({ runCmd: s.exec }) };
+    const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: machine };
     const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
     let unrunnable = null;
     if (c.cached && c.verdict === 'red') {
       // a cached verdict holds three lines at most: the full list comes from a fresh run in the repository's own copy
-      const fresh = await baseState.runBaseAt(ctx, { repo: s.slug, commit: cp.base, card });
+      let fresh;
+      try {
+        fresh = await baseState.runBaseAt(ctx, { repo: s.slug, commit: cp.base, card });
+      } catch (err) {
+        // `engine` is cleared before the throw reaches failure(), as the comparison's is
+        try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+        throw err;
+      }
       if (fresh.outcome === 'passed') {
+        // the base passes now: later items at it read that, not the red the cache still holds
+        try { baseTest.record(s.dir, { repo: s.slug, base: cp.base, command, version: engineVersion() }, { outcome: 'passed', lines: [] }, fresh.endedAt); } catch (err) {
+          s.say(`the base's verdict could not be recorded: ${s.sayScrub(collapse(err.message, 200))}`);
+        }
         pass(fresh.endedAt);
         return trip();
       }
@@ -752,10 +769,8 @@ async function testPhase(s, cp) {
     }
     // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
     put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
-    if (unrunnable !== null) {
-      await waitSetup(s, unrunnable, AFFECTED);
-      return waitsOnBase();
-    }
+    // no failing state exists for a base that cannot be run: the item's wait keeps the detail and points at nothing
+    if (unrunnable !== null) return waitSetup(s, unrunnable, AFFECTED, { replace: true });
     // the repository's state holds the failing lines and the way out; the item's wait only says what it waits for
     await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: s.say });
     return waitsOnBase();

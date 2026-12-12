@@ -421,5 +421,5 @@ function sweepCopies(dir, repos) {
 module.exports = {
   BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
-  runBaseAt, judgeFailingBase, enterFailing, syncWaits, retryFailing, sweepCopies,
+  runBaseAt, judgeFailingBase, enterFailing, syncWaits, retryFailing, sweepCopies, installOf,
 };

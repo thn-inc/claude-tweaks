@@ -120,9 +120,12 @@ test('a cached red whose fresh run passes takes the trip and records lastPass', 
   assert.ok(seq(w).includes('sent-back:test.affected#1:tests-failed'), seq(w).join('\n'));
   assert.ok(!w.cp().baseRed, JSON.stringify(w.cp().baseRed));
   assert.strictEqual(basesOf(w).lastPass.base, base);
+  // the cache now holds the passed verdict, so the next item at this base pays no second run
+  const { entries } = JSON.parse(readText(baseTest.cacheFile(w.dir)));
+  assert.deepStrictEqual(entries.filter((e) => e.base === base).map((e) => e.outcome), ['passed']);
 });
 
-test('a cached red whose fresh run cannot be run waits twice: the unrunnable detail, then the failing-base text', async (t) => {
+test('a cached red whose fresh run cannot be run keeps the unrunnable detail as the item\'s wait and starts no state', async (t) => {
   const w = world(t);
   w.queue.push(edit('v1'));
   w.testQueue.push(failedOut('not ok 1 - x\n'));
@@ -130,10 +133,14 @@ test('a cached red whose fresh run cannot be run waits twice: the unrunnable det
   await go(w);
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   w.baseQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } });
+  fs.rmSync(path.join(w.dir, 'bases.json'), { force: true }); // the first go's state is gone: none exists for a base that cannot be run
   const r = await go(w);
-  assert.deepStrictEqual([r.end, r.reason, r.text], ['waiting', 'setup', WAITS_FOR(w)]);
-  // the item's red-base wait was still open, so the first wait of the same reason writes no event of its own; it is printed
+  fs.rmSync(path.join(w.dir, 'bases.json'), { force: true });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(r.text.includes('sandbox-exec exit 71') && r.text !== WAITS_FOR(w), r.text);
+  assert.ok(!waitingEvents(w).filter((e) => e.item === 7).pop().text.includes('failing base'), JSON.stringify(waitingEvents(w)));
   assert.ok(w.lines.some((l) => l.includes('waiting (setup)') && l.includes('sandbox-exec exit 71')), w.lines.join(' | '));
+  assert.ok(noBasesFailing(w));
   assert.ok(w.cp().baseRed);
   noRemoveLine(w);
 });
@@ -150,7 +157,7 @@ test('AC1.2: an item whose tests fail on a failing base with a passing lastPass 
   assert.strictEqual(w.cp().roundTrips, 0);
   assert.ok(!kinds(w).includes('sent-back'), seq(w).join('\n'));
   const failing = basesOf(w).failing;
-  assert.deepStrictEqual([failing.changed, failing.lastPassed], ['main', last]);
+  assert.deepStrictEqual([failing.changed, failing.lastPassed, failing.failure, failing.tests], ['main', last, 'tests', ['not ok 1 - x']]);
 });
 
 test('AC2.3: the same with a failing rerun is machine; with no lastPass cannot-tell', async (t) => {
@@ -307,6 +314,40 @@ test('a base run that is a setup fault waits on setup and counts no trip', async
   assert.ok(waitingEvents(w).some((e) => e.text.includes('sandbox-exec exit 71')), JSON.stringify(waitingEvents(w)));
   assert.ok(!kinds(w).includes('sent-back'));
   assert.deepStrictEqual([w.cp().roundTrips, w.cp().engine, w.cp().baseRed], [0, null, undefined]);
+});
+
+test('a throw out of the fresh base run of a cached red clears engine, so the next process counts no restart', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
+  let boom = false;
+  const ctx = { now: () => { if (boom) { boom = false; throw new Error('clock broke'); } return new Date(w.now); } };
+  await go(w, { ctx });
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push({ act: () => { boom = true; }, ...failedOut('not ok 1 - x\n') }); // the clock throws once, after the fresh run, inside runBaseAt
+  const r = await go(w, { ctx });
+  assert.ok(!boom, 'the throw came');
+  assert.ok(r.text.includes('clock broke'), JSON.stringify(r));
+  assert.strictEqual(w.cp().engine, null, JSON.stringify(w.cp().engine));
+  secondEngine(w);
+  await go(w, { ctx });
+  assert.ok(!seq(w).some((e) => e.startsWith('interrupted:test.affected')), seq(w).join('\n'));
+});
+
+test('a green base whose pass cannot be recorded says so, takes the trip and leaves no engine behind', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'), edit('v2'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  fs.writeFileSync(path.join(w.dir, 'bases.json'), 'not json'); // the read says so through the printer, which throws
+  const print = (l) => { if (l.includes('does not parse')) throw new Error('print broke'); w.lines.push(l); };
+  await go(w, { deps: { print } });
+  assert.ok(w.lines.some((l) => l.includes('the base\'s pass could not be recorded') && l.includes('print broke')), w.lines.join(' | '));
+  assert.ok(seq(w).includes('sent-back:test.affected#1:tests-failed'), seq(w).join('\n'));
+  assert.strictEqual(w.cp().engine, null);
+  secondEngine(w);
+  await go(w);
+  assert.ok(!seq(w).some((e) => e.startsWith('interrupted:test.affected')), seq(w).join('\n'));
 });
 
 test('AC14.2: a setup verdict whose faultStep is test keeps the per-item wait and bases.json has no failing entry', async (t) => {
@@ -543,12 +584,14 @@ test('compareWithBase carries faultStep on a setup verdict', async (t) => {
 
 test('all holds every failing line past the first 3, scrubbed before the cut; lines stays the first 3', async (t) => {
   let dir;
-  const out = () => `not ok 1 - a\n✖ b\nnot ok 3 - c\nnot ok 4 - d\nnot ok 5 - reads ${path.join(dir, 'secret', 'x.js')}\n`;
+  const out = () => `not ok 1 - a\n✖ b\nnot ok 3 - c\nnot ok 4 - d\nnot ok 5 - reads ${path.join(dir, 'secret'.repeat(20), 'x.js')}\n`;
   const { w, run } = await compareAfterPass(t, (x) => { dir = x.dir; x.baseQueue.push(failedOut(out())); });
   const c = await run();
   assert.strictEqual(c.verdict, 'red');
   assert.deepStrictEqual(c.lines, ['not ok 1 - a', '✖ b', 'not ok 3 - c']);
-  assert.deepStrictEqual(c.all, ['not ok 1 - a', '✖ b', 'not ok 3 - c', 'not ok 4 - d', 'not ok 5 - reads ' + path.join('<engine folder>', 'secret', 'x.js')]);
+  assert.deepStrictEqual(c.all, ['not ok 1 - a', '✖ b', 'not ok 3 - c', 'not ok 4 - d', 'not ok 5 - reads ' + path.join('<engine folder>', 'secret'.repeat(20), 'x.js')]);
+  // the raw line is longer than the 160 cut: only a scrub before the cut keeps the file name
+  assert.ok(out().split('\n')[4].length > 160 && c.all[4].endsWith('x.js'));
   assert.ok(!c.all.join('\n').includes(w.dir));
 });
 
