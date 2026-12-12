@@ -138,15 +138,16 @@ async function runIn(deps, flags, command, state) {
     await deps.git(['clone', '--quiet', '--no-hardlinks', deps.source, workingCopy]);
     const head = (await deps.git(['-C', deps.source, 'rev-parse', 'HEAD'])).trim();
     await deps.git(['-C', workingCopy, 'checkout', '--quiet', '--detach', head]);
+    const folderAndHead = `item folder ${item.length} characters, head ${head.slice(0, 10)}`;
     // Printed before the run, so a step cancelled mid-run still shows what it was running.
-    deps.stdout(`engine-test-step: running ${JSON.stringify(command)}, item folder ${item.length} characters, head ${head.slice(0, 10)}`);
+    deps.stdout(`engine-test-step: running ${JSON.stringify(command)}, ${folderAndHead}`);
     const started = deps.now();
     const result = await deps.runTestCommand({
       command, workingCopy, commandOutput: COMMAND_OUTPUT, silence: deps.loadProcess().worker.silence,
       outDir, engineDir, signal: deps.signal, env: deps.env,
     });
     const seconds = Math.round((deps.now() - started) / 1000);
-    const closing = `engine-test-step: ${result.outcome} (reason ${result.reason ?? 'none'}), exit ${result.code ?? 'none'}, ${seconds}s, item folder ${item.length} characters, head ${head.slice(0, 10)}`;
+    const closing = `engine-test-step: ${result.outcome} (reason ${result.reason ?? 'none'}), exit ${result.code ?? 'none'}, ${seconds}s, ${folderAndHead}`;
     if (result.output) deps.stdout(result.output);
     if (result.detail) deps.stderr(result.detail);
     deps.stdout(closing);
