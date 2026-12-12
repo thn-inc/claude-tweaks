@@ -134,8 +134,7 @@ function routeState(root, route, { rows = ROUTE_ROWS } = {}) {
   }
   const keys = Object.keys(files).sort();
   const hash = sha256(keys.map((k) => `${k}\0${files[k]}\n`).join(''));
-  const sortedFiles = {};
-  for (const k of keys) sortedFiles[k] = files[k];
+  const sortedFiles = Object.fromEntries(keys.map((k) => [k, files[k]]));
   return { hash, scored: [...new Set(scored)].sort(), files: sortedFiles };
 }
 

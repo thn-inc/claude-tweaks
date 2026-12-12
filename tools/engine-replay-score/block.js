@@ -93,7 +93,9 @@ function barredLines({ date, route, size, total, set, rule, ev }) {
     const note = Number.isInteger(against.ceilings) ? ceilingNote(against.ceilings) : "";
     out.push(row(aspec.label, pad([ofText({ of: against.of || rule.of }, against.passes)]), fix2(against.median), note));
   }
-  const note = spec.note === "cache" ? (Number.isInteger(latest.cache) ? cacheNote(latest.cache) : "") : Number.isInteger(latest.ceilings) ? ceilingNote(latest.ceilings) : "";
+  const noteKey = spec.note === "cache" ? "cache" : "ceilings";
+  const noteMake = spec.note === "cache" ? cacheNote : ceilingNote;
+  const note = Number.isInteger(latest[noteKey]) ? noteMake(latest[noteKey]) : "";
   out.push(row(spec.label, pad(runs.map((r) => ofText(r, r.passes))), fix2(latest.median), note));
   if (runs.length >= 2) {
     out.push((runs.length === 2 ? "spread between the two runs" : "spread between the " + runs.length + " runs").padEnd(LABEL.width) + plural(ev.spread, "item", "items"));
@@ -126,7 +128,8 @@ function stampsLine(stamps, bar) {
     const ev = evaluateRoute(stamps, bar, name);
     let text = "the " + name + " route " + stamps.routes[name].hash.slice(0, 7);
     if (ev.verdict !== null && ev.entry) {
-      const tag = ev.verdict === "under its bar" ? ", under its bar" : ev.verdict === "incomplete" ? ", incomplete" : "";
+      const tags = { "under its bar": ", under its bar", incomplete: ", incomplete" };
+      const tag = tags[ev.verdict] || "";
       text += " (" + plural(ev.entry.runs.length, "run", "runs") + " kept" + tag + ")";
     }
     return text;
