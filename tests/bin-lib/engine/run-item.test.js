@@ -607,6 +607,19 @@ test('a change note survives a sandbox trip, and the limit note rides no later t
   assert.ok(!('limit-note' in later));
 });
 
+test('a convention-not-read trip after a sandbox trip carries no limit-note', async (t) => {
+  const w = world(t);
+  const skill = { act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v2\n'), card: cardText('done') };
+  w.queue.push(addTest('tests/a.test.js'), skill, edit('again'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  await go(w, { deps: { beforeStep: () => (w.events().filter((e) => e.kind === 'sent-back').length === 2 ? { end: 'stop', reason: null } : null) } });
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back').map((e) => e.reason), ['tests-failed', 'convention-not-read']);
+  assert.ok(w.launches[1].input.includes(psNote()), 'the visit after the sandbox trip was handed the note');
+  const later = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.ok(!('limit-note' in later));
+  assert.ok(later.convention.some((d) => d.read === SKILL_DOC));
+});
+
 test('a refusal named by an absolute path under the working copy still fires', async (t) => {
   const w = world(t);
   w.queue.push(addTest('tests/a.test.js'), edit('more'));

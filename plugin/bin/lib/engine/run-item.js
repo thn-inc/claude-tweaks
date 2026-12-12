@@ -599,7 +599,9 @@ async function conventionTrip(s, cp, chk) {
   if (got.absent !== undefined) throw new SetupFault(`the convention document ${collapse(got.absent, 100)} is not on the default branch`, IMPLEMENT);
   if (got.over) throw new SetupFault(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`, IMPLEMENT);
   const { docs } = got;
-  return tripBack(s, cp, { reason: 'convention-not-read', where: IMPLEMENT, tryNo: cp.last.try, startTree: chk.tree, material: () => ({ ...material, convention: docs }), added: chk.missingConventions.map((m) => m.read) });
+  // the engine's one-trip `limit-note` is read by this visit's worker only: the trip carries the rest forward
+  const { 'limit-note': _limitNote, ...carried } = material;
+  return tripBack(s, cp, { reason: 'convention-not-read', where: IMPLEMENT, tryNo: cp.last.try, startTree: chk.tree, material: () => ({ ...carried, convention: docs }), added: chk.missingConventions.map((m) => m.read) });
 }
 
 const intentWriter = (s) => ({ tree, parent }) => put(s, { committing: { tree, parent } });
