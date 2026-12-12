@@ -9,7 +9,7 @@ ci:
   workflow: test.yml
   job: test
   starts-on: pull-request
-guarded:                      # a change here is held for the maintainer at Merge; the same list is policy key merge-sensitive-paths
+guarded:                      # a change here is held for the maintainer at Merge; the same list is policy key merge-sensitive-paths; tests/bin-lib/engine/project-card.test.js fails when the two differ
   - .github/**
   - .claude-tweaks/policy.yml
   - .claude-tweaks/project-card.yml
@@ -22,6 +22,7 @@ guarded:                      # a change here is held for the maintainer at Merg
   - tests/loopback-suites.txt # decides what the engine's Test step leaves out
   - tests/sandbox-refused-suites.txt # decides what the engine's Test step leaves out, for the suites that need the real ps
   - tests/bin-lib/engine/scored-stamp.test.js   # the stamp test: a scored file changed unscored
+  - tests/bin-lib/engine/project-card.test.js   # the test that keeps this list and merge-sensitive-paths equal
   - tools/engine-replay-score/stamp.js          # the stamp's logic: an edit here can disable the gate the stamp test enforces
   - plugin/skills/**          # agent instructions the plugin ships: v6's merge check always sent these to the maintainer
   - plugin/agents/**          # the plugin's own agent definitions, the same floor
