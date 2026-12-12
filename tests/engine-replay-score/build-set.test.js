@@ -590,3 +590,12 @@ test('realDeps.git runs git in the checkout and keeps the exit status on a throw
   assert.throws(() => realDeps.git(['rev-parse', '--verify', '--quiet', first + '^1']), (e) => e.status === 1);
   assert.throws(() => realDeps.git(['rev-parse', '--verify', 'no-such-ref-7007']), (e) => e.status === 128);
 });
+
+test('a deps.root override without deps.git runs git in that root', () => {
+  const { f, issues } = setRepo([ok(1)]);
+  const setDir = path.join(scratchDir('build-set-out-'), 'set');
+  const out = []; const err = [];
+  const code = cli([setDir, '--count', '1'], { gh: fakeGh([issues]).gh, stdout: (s) => out.push(s), stderr: (s) => err.push(s), root: f.dir, now: NOW, cwd: () => process.cwd(), homeDir: '/nonexistent-home' });
+  assert.equal(code, 0, err.join(''));
+  assert.deepEqual(fs.readdirSync(setDir).sort(), ['1', 'rule.json']);
+});

@@ -21,14 +21,19 @@ const { GH_TIMEOUT_MS } = require('../plugin/bin/lib/shared-primitives');
 const USAGE = 'usage: node tools/engine-replay-set.js <the replay set> [--before YYYY-MM-DD] [--count N]\n';
 const ROOT = path.resolve(__dirname, '..');
 
-// The checkout, read once at the entry (not at module load).
+// The checkout, read once on first use (not at module load) and reused.
+let memoRoot = null;
 function gitRoot() {
-  try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: __dirname, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (_) { return ROOT; }
+  if (memoRoot !== null) return memoRoot;
+  try { memoRoot =  execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: __dirname, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (_) { memoRoot = ROOT; }
+  return memoRoot;
 }
+
+// A failed git read keeps execFileSync's error and its .status: gitItem reads exit 1 of rev-parse as "no parent".
+const gitIn = (cwd) => (args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
 const realDeps = {
   gh: (args) => execFileSync('gh', args, ghOptions(args, { encoding: 'utf8', windowsHide: true, timeout: GH_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 })),
-  // A failed git read keeps execFileSync's error and its .status: gitItem reads exit 1 of rev-parse as "no parent".
-  git: (args) => execFileSync('git', args, { cwd: realDeps.root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }),
+  git: (args) => gitIn(realDeps.root)(args),
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
   now: () => new Date(),
@@ -99,7 +104,7 @@ function run(argv, deps = realDeps) {
   try { fs.mkdirSync(setDir, { recursive: true }); } catch (err) { return fail(1, `the replay set folder could not be created: ${err && err.message ? err.message : err}`); }
   let result;
   try {
-    result = buildSet({ setDir, before: opts.before, count: opts.count, gh: d.gh, git: d.git, root: d.root, now: d.now, fs });
+    result = buildSet({ setDir, before: opts.before, count: opts.count, gh: d.gh, git: deps.git || gitIn(d.root), root: d.root, now: d.now, fs });
   } catch (err) { return fail(1, err && err.message ? err.message : String(err)); }
   stdout(scrub(renderList({ before: opts.before, count: opts.count, chosen: result.chosen, leftOut: result.leftOut })));
   if (result.error) stderr(`${scrub(result.error)}\n`);
