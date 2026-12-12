@@ -62,6 +62,17 @@ test('issue: an endpoint-level HTTP 404 with no error entries is a failed read, 
   assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'network-failure' && e.status !== 404);
 });
 
+test('issue: a missing gh binary is gh-absent, not a network failure', () => {
+  const { gh } = fakeGh(() => { throw Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' }); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'gh-absent');
+});
+
+test('issue: a generic failure\'s message carries gh\'s stderr, not the command line or the query', () => {
+  const cmd = new Error('Command failed: gh api graphql -f query=' + claim.ISSUE_QUERY + '\ngh: something broke');
+  const { gh } = fakeGh(() => { throw Object.assign(cmd, { stderr: 'gh: something broke', stdout: '' }); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && /something broke/.test(e.message) && !/Command failed:/.test(e.message) && !/repository\(/.test(e.message) && !e.message.includes('query'));
+});
+
 const partial = (message, extra = {}) => JSON.stringify({ data: { repository: { issue: node({ title: 'Not Found', body: 'SECRET-BODY HTTP 404 API rate limit exceeded' }) } }, errors: [{ type: 'FORBIDDEN', path: ['repository', 'issue', 'labels'], message }], ...extra });
 
 test('issue: the issue\'s own text in stdout never sets the status or the failure', () => {

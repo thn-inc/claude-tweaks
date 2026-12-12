@@ -37,8 +37,11 @@ function createDoorGithub({ gh }) {
   // Why a graphql call failed: claim.js's issueFailure, the one reading of gh's error entries and stderr (stdout is never
   // searched as text and never put in a message).
   function issueFailure(what, err) {
-    const { issueFailure: failure } = lib();
-    return failure(what, { stdout: (err && err.stdout) ?? '', stderr: String((err && err.stderr) ?? ''), error: String((err && err.message) ?? '') });
+    const { GithubError, issueFailure: failure } = lib();
+    // error is the spawn error's code, as claim.js's exec seam gives it: a missing gh reads as 'ENOENT' (gh-absent); the child's
+    // message is never passed, since execFile's `Command failed: gh api graphql -f query=...` line carries the whole query
+    const e = failure(what, { stdout: (err && err.stdout) ?? '', stderr: String((err && err.stderr) ?? ''), error: err && err.code === 'ENOENT' ? 'ENOENT' : '' });
+    return e.message ? e : new GithubError(what, GRAPHQL_FAILED, { status: e.status, failure: e.failure });
   }
 
   const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
