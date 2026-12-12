@@ -49,12 +49,7 @@ const { oneLine } = files;
 const hasLabel = (issue, name) => issue.labels.includes(name);
 const wait = (waiting, text) => ({ ok: false, waiting, text });
 
-// The materials limits of the process data's implement step: { issue, convention }.
-function limits(proc) {
-  const step = [...workerSteps(proc).values()].find((s) => s.material && Number.isInteger(s.material.issue) && Number.isInteger(s.material.convention));
-  if (!step) throw new Error('the process data has no worker step with an issue and a convention material limit');
-  return step.material;
-}
+const { limits } = require('./door');
 
 // One GraphQL `issue(number:)` read of another repository's issue, the shape dispatch asks: a pull request number
 // resolves to no issue (gh exits 1), so a closed pull request never reads CLOSED. -> 'OPEN' | 'CLOSED' | null (unreadable).
