@@ -2,9 +2,9 @@
 // The session's GitHub client for the door (#7013): the four calls engine/door.js reads through, over the session's gh.
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const MODULE = path.join(LIB, 'dispatch', 'door-github.js');
 const { createDoorGithub, withFileCache } = require(MODULE);
@@ -148,7 +148,7 @@ test('door-github.js loads neither admit.js nor child_process', () => {
 });
 
 test('door end to end: readDoorFacts over createDoorGithub gives the engine verdict for an admissible item', () => {
-  const card = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml'), 'utf8');
+  const card = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml'));
   const labeled = { id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-01T10:00:00Z' };
   const seen = [];
   const { gh } = fakeGh((args) => {
