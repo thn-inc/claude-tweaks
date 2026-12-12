@@ -8,7 +8,8 @@
 //  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text } | { verdict: 'waits', reason:
 //    'blocked', on, text } | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
 //  - Reading order (a contract: the first match decides; siblings add their reasons in place, never reorder): a foreign
-//    claim (outside), closed / not ready / not granted (outside), blocked (waits), the failing-base marker, not small,
+//    claim (outside), closed / not ready / not granted (outside), blocked (waits), the failing-base marker, given back (an
+//    engine comment ending in the give-back marker, read only when those did not decide; not behind the setting line), not small,
 //    set aside, a part of an order, a body over the limit (early marks, needing no card), then a screen path and
 //    conventions over the limit (late marks, needing the card). An own claim falls through like no claim.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
@@ -29,7 +30,7 @@ const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { findSection } = require('../markdown-blocks');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-const REASONS = Object.freeze(['blocked', 'failing-base', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long']);
+const REASONS = Object.freeze(['blocked', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long']);
 const REASON_WORDS = Object.freeze({
   'screen-path': 'a screen path',
   'body-too-long': 'too long',
@@ -38,6 +39,7 @@ const REASON_WORDS = Object.freeze({
   'not-small': 'not small',
   'part-of-an-order': 'a part of an order',
   'failing-base': 'a failing base',
+  'given-back': 'given back',
   blocked: 'blocked',
 });
 
@@ -60,6 +62,9 @@ function lib() {
       issueLabelState: labels.issueLabelState,
       unreadableError: labels.unreadableError,
       issueEvents: require('./pulls').issueEvents,
+      comments: require('./pulls').comments,
+      engineMatcher: require('./pulls').engineMatcher,
+      markerNeed: require('./give-back').markerNeed,
       parseDependencies: deps.parseDependencies,
       partitionByOpenBodyBlockers: deps.partitionByOpenBodyBlockers,
       parseCrossRepoDependencies: refs.parseCrossRepoDependencies,
@@ -83,8 +88,9 @@ function limits(proc) {
 const session = (reason, text) => ({ verdict: 'session', reason, text });
 const outside = (state, text, why) => (why === undefined ? { verdict: null, outside: state, text } : { verdict: null, outside: state, text, why }); // `why`: which check refused a not-in-line item
 
-// The marks that need no card: the first that matches decides, else null.
-function early(facts, release) {
+// Marks 1 to 5 (the claim, closed / not ready / not granted, blocked, the failing base): decided from what the issue and its
+// labels hold, before the comments are read. The first that matches decides, else null.
+function firstMarks(facts) {
   const where = `${facts.repo}#${facts.number}`;
   const { issue } = facts;
   const labels = issue.labels;
@@ -96,6 +102,17 @@ function early(facts, release) {
     return { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${where} is blocked by ${facts.blockedBy.map(oneLine).join(', ')}` };
   }
   if (hasBaseFailedMarker(issue.body)) return session('failing-base', `${where} carries the engine's failing-base marker: it is the session lane's whatever its size`);
+  return null;
+}
+
+// The marks that need no card: the first that matches decides, else null. Mark 6, given back, is not behind the setting line.
+function early(facts, release) {
+  const where = `${facts.repo}#${facts.number}`;
+  const { issue } = facts;
+  const labels = issue.labels;
+  const first = firstMarks(facts);
+  if (first !== null) return first;
+  if (facts.givenBack) return session('given-back', `${where} was given back by the engine: it is the session lane's while that comment stands`);
   if (!labels.includes(SMALL)) return session('not-small', `${where} is not labelled ${SMALL}`);
   if (facts.setAside) return session('set-aside', `${where} is set aside: put it back to have it taken`);
   if (issue.parent !== null || issue.subIssues > 0) {
@@ -252,6 +269,21 @@ function readSetting(github, slug) {
   return { ...settingOf(parseFlatLines(read.file.text), false), policyRead: read };
 }
 
+// The newest comment of the engine's own whose last non-empty line is this issue's given-back marker -> { id, body } | null.
+// A failed read throws GithubError.
+function readGivenBackComment(github, slug, number) {
+  const { comments, engineMatcher, markerNeed } = lib();
+  const isMine = engineMatcher(github, slug);
+  const repoName = slug.split('/')[1];
+  const lastLine = (body) => body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '').pop();
+  let found = null;
+  for (const c of comments(github, slug, number)) {
+    if (!isMine(c.login) || markerNeed(lastLine(c.body), repoName, number) === null) continue;
+    if (found === null || c.id > found.id) found = { id: c.id, body: c.body };
+  }
+  return found;
+}
+
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
 // them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions, policyRead }.
 function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc }) {
@@ -284,8 +316,10 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     granted: grant.on, setAside: aside.on, blockedBy,
     card: null, keyFiles: null, conventionChars: null,
     setting: setting.setting, settingUnread: setting.settingUnread,
+    givenBack: null,
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead };
+  if (firstMarks(facts) === null) facts.givenBack = readGivenBackComment(github, slug, number); // marks 1 to 5 decided: the comments are not read
   if (early(facts, proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it
 
   // the card stage: a fault of the card or a convention document is the repository's setup, never the item's
