@@ -303,8 +303,8 @@ test('AC1.1, AC2.1, AC3.1: the rendered brief opens with the limits block, befor
   // AC1.1: once, and before every other rule line of the brief (the convention map after the brief is not a rule)
   assert.strictEqual(text.split('Bash runs only the test command').length - 1, 1);
   const mapAt = lines.findIndex((l) => l.startsWith('Conventions ('));
-  const own = (mapAt === -1 ? lines : lines.slice(0, mapAt)).map((l, i) => [l, i]).filter(([l]) => l.startsWith('- '));
-  assert.ok(own[0][0].startsWith('- Bash runs only the test command'), 'the Bash line is the first rule line');
+  const own = (mapAt === -1 ? lines : lines.slice(0, mapAt)).filter((l) => l.startsWith('- '));
+  assert.ok(own[0].startsWith('- Bash runs only the test command'), 'the Bash line is the first rule line');
   // AC2.1
   assert.ok(lines.findIndex((l) => l.startsWith('- The whole suite is not yours to prove.')) < rules);
   assert.strictEqual(text.split('Open: and is no reason for partial').length - 1, 1);
