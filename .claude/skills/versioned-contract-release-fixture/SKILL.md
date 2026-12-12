@@ -22,11 +22,11 @@ A shape that other repositories copy (the engine's event, checkpoint, findings, 
 | Pin | A change may | A change may not |
 |---|---|---|
 | Required lists (`assertListsOnlyShrink`) | drop a required field | add a required field: a release-1 file lacks it |
-| `FIELD_TYPES` (`assertTypesUnchanged`) | add a new field | change a known field's types, or drop a shape |
+| `FIELD_TYPES` (`assertTypesUnchanged`) | add a new field, under a name the shape's map does not already hold: the event map is one map for every kind, so a name another kind uses with a different type cannot be reused (#6998 renamed its `failing` count to `failingTests`, beside the deputy's `failing` list) | change a known field's types, or drop a shape |
 | Closed value sets (`assertValueSetsKept`) | add a value | drop a value a release-1 file may hold |
 | Event kinds (`assertKindsKept`) | add a kind | drop a kind a release-1 file may hold |
 
-These pins check one direction: today's validators accept every frozen release's files. A validator copied into another repository from an earlier release reading today's files is a different direction. The release-note rule in `docs/engine-files.md` covers it (a new kind is rejected by an older copy until it re-copies), not this test. A dropped required field, a new value or a new event kind passes the pins but can still break such a copy (#6807's `word` kind), so a change like that needs a release note. A new kind is also a contract change: it updates `docs/engine-files.md`'s kind count in both places it is stated, which `engine-files-doc.test.js` pins.
+These pins check one direction: today's validators accept every frozen release's files. A validator copied into another repository from an earlier release reading today's files is a different direction. The release-note rule in `docs/engine-files.md` covers it (a new kind is rejected by an older copy until it re-copies), not this test. A dropped required field, a new value or a new event kind passes the pins but can still break such a copy (#6807's `word` kind), so a change like that needs a release note. A new kind is also a contract change: it updates `docs/engine-files.md`'s kind count in both places it is stated, which `engine-files-doc.test.js` pins. Two more sites move with a new kind and no test pins them: the count in `docs/journeys/change-an-engine-file-shape-6382.md`'s "Should understand" line, and the Versions-and-change bullet's list of kinds a validator copy made before them rejects (`word`, `line`, …). #6998's journey still said sixteen until review caught it.
 
 ### Before and after the release ships
 
@@ -50,9 +50,10 @@ These pins check one direction: today's validators accept every frozen release's
 
 - Every validator accepts unknown extra fields (`shapes.js` header), which is what makes adding a field safe for a copied older validator.
 - `tests/bin-lib/engine/engine-files-doc.test.js` pins `docs/engine-files.md`'s tables and lines to the same exports, so a shape change updates the doc in the same commit.
+- That test pins only the closed-list lines it names (`lineNames(text, 'Event kinds', 'Waiting causes:')` and its siblings). A new value set exported from `shapes.js` with its own doc line (`Base changed:`) stays unpinned until you add its `lineNames` assertion and a go-red case to the drift test; #6998's two new lines went in without them and review caught it.
 - Its `tableRows` reads every `|` line under `## Event kinds` as a kind row, not only the first table's, so a new field's or object's keys there go in a bullet list, never a table (the held event's `about` keys, #6954).
 - The test keeps a go-red case for each helper: a gained field, a changed type, a removed shape or set, each spliced into a copy of the exports.
-- A line added to `plugin/engine/examples/events.jsonl` moves two counts beside the shape pins: `shapes.test.js` AC1.1's parsed-line count and the `events read N` line of `tests/bin-lib/engine/fixtures/report-expected.txt`, which `report.test.js` compares byte for byte. Update both in the commit that adds the line (#6953's example line left them behind and `report.test.js` went red a task later).
+- A line added to `plugin/engine/examples/events.jsonl` moves two counts beside the shape pins: `shapes.test.js` AC1.1's parsed-line count and the `events read N` line of `tests/bin-lib/engine/fixtures/report-expected.txt`, which `report.test.js` compares byte for byte. Update both in the commit that adds the line (#6953's example line left them behind and `report.test.js` went red a task later). A line dated after every existing example also moves that report's `day N of 28` and `the loop's time` lines (#6998's 2026-12-14 lines took day 1 to day 6 and tokens waiting from 49% to 98%).
 
 ## Common Operations
 
