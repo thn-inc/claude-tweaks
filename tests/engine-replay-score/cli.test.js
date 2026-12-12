@@ -544,6 +544,30 @@ test('a stamp file that stops parsing during the run writes nothing, exits 1 and
   assert.ok(!s.err.some((l) => l.startsWith('stamps in the release')));
 });
 
+test('a stamp that was written but cannot be read back says so, exits 1 and prints the block without stamp lines', async () => {
+  const s = setup();
+  seedStamp(s.root, { routes: {}, history: {} }); // so the start read, the re-read and the read-back are three reads
+  const real = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = function patched(p, ...rest) {
+    if (typeof p === 'string' && p === path.join(s.root, STAMP_PATH)) { reads += 1; if (reads === 3) return '{ not json'; }
+    return real.call(this, p, ...rest);
+  };
+  let code;
+  try {
+    code = await run([replaySet([1])], s.deps);
+  } finally {
+    fs.readFileSync = real;
+  }
+  assert.equal(reads, 3);
+  assert.equal(code, 1);
+  assert.equal(stampOf(s.root).routes.small.runs.length, 1);
+  assert.ok(s.err.includes('engine-replay-score.js: the stamp was written to plugin/engine/scored.json but could not be read back'));
+  assert.ok(s.err.some((l) => l.startsWith('replay score · ')));
+  assert.ok(!s.err.some((l) => l.startsWith('stamps in the release')));
+  assert.ok(!s.err.some((l) => l.includes('stamp written to plugin')));
+});
+
 test('the stored run date is the block date even when the clock passes midnight during the run', async () => {
   const s = setup();
   const times = ['2026-12-02T23:59:59Z', '2026-12-03T00:00:05Z', '2026-12-03T00:00:06Z'];
