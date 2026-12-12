@@ -383,6 +383,7 @@ test('the working, waiting-for-tokens and waiting-for-you sections show each ite
     '',
     'claimed by the engine, with no checkpoint on this machine',
     '  (none)',
+    '', 'not with the engine · acme/widgets', "  the session lane's, by the door's reason   none",
   ]);
 });
 
@@ -420,6 +421,10 @@ test('AC12.2: checkpoint.waitsForYou(cp) is false for it', async (t) => {
 
 // ---- claims ----
 
+const CLAIMED = 'claimed by the engine, with no checkpoint on this machine';
+// The claimed section: its title and rows, up to the blank line before the door's blocks (or the end).
+const claimedOf = (sections) => { const i = sections.indexOf(CLAIMED); const end = sections.indexOf('', i); return sections.slice(i, end < 0 ? undefined : end); };
+
 function claimed(w, number = 7) {
   const r = claim.claimIssue({ github: w.github, slug: SLUG, number, runId: claim.mintRunId(number, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
   assert.ok(r.ok);
@@ -433,7 +438,7 @@ test('AC5.1: an issue the engine claimed with no checkpoint here is listed and n
   const before = { blobs: JSON.stringify([...w.blobs]), writes: w.claimWrites, labels: w.labels.length, comments: w.comments.length };
   const f = fake(w);
   const r = parts(ask(w, { github: f.github }));
-  assert.deepStrictEqual(r.sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  acme/widgets #7']);
+  assert.deepStrictEqual(claimedOf(r.sections), ['claimed by the engine, with no checkpoint on this machine', '  acme/widgets #7']);
   assert.deepStrictEqual({ blobs: JSON.stringify([...w.blobs]), writes: w.claimWrites, labels: w.labels.length, comments: w.comments.length }, before);
   for (const args of f.calls) assert.ok(!args.some((a) => a === 'PUT' || a === 'DELETE' || a === 'POST' || a === 'PATCH'), args.join(' '));
   const list = f.calls.find((a) => a[0] === 'graphql');
@@ -450,10 +455,10 @@ test('AC5.1: another machine\'s claim, a claim of no engine and an item with a c
   w.issues.set(9, goodIssue({ number: 9, labels: [claim.IN_PROGRESS_LABEL] }));
   lock.machineId(w.dir);
   claim.claimIssue({ github: w.github, slug: SLUG, number: 9, runId: claim.mintRunId(9, now(w)), now: now(w), host: 'machine-b', machine: '99999999-2222-4333-8444-555555555555' });
-  assert.deepStrictEqual(parts(ask(w)).sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  (none)']);
+  assert.deepStrictEqual(claimedOf(parts(ask(w)).sections), ['claimed by the engine, with no checkpoint on this machine', '  (none)']);
   await holdItems(w, [7]);
   w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
-  assert.deepStrictEqual(parts(ask(w)).sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  (none)']);
+  assert.deepStrictEqual(claimedOf(parts(ask(w)).sections), ['claimed by the engine, with no checkpoint on this machine', '  (none)']);
 });
 
 test('a failed list read says so and the exit code is 1', (t) => {
@@ -463,7 +468,7 @@ test('a failed list read says so and the exit code is 1', (t) => {
   const github = { ...w.github, api: () => ({ stdout: null, failure: 'network-failure', status: null, error: 'connection reset' }) };
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
-  assert.deepStrictEqual(parts(r).sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  (could not be read: open issues of acme/widgets: connection reset)']);
+  assert.deepStrictEqual(claimedOf(parts(r).sections), ['claimed by the engine, with no checkpoint on this machine', '  (could not be read: open issues of acme/widgets: connection reset)']);
 });
 
 test('AC5.2: engine once #N adopts it at Build under the same claim', async (t) => {
@@ -479,8 +484,6 @@ test('AC5.2: engine once #N adopts it at Build under the same claim', async (t) 
   assert.ok(w.events().some((e) => e.kind === 'started' && e.station === 'build' && e.step === 'implement'), c.out.join(''));
 });
 
-const CLAIMED = 'claimed by the engine, with no checkpoint on this machine';
-
 test('AC5.1: a claim-blob read that fails is listed with its detail and the code is 1', (t) => {
   const w = world(t);
   paths_add(w);
@@ -489,7 +492,7 @@ test('AC5.1: a claim-blob read that fails is listed with its detail and the code
   const github = { ...f.github, api: (args, call) => (args.some((a) => typeof a === 'string' && a.includes('/contents/') && a.includes('claims')) ? { stdout: null, failure: 'network-failure', status: null, error: 'connection reset' } : f.github.api(args, call)) };
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
-  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (could not be read: reading the claim failed (network-failure))']);
+  assert.deepStrictEqual(claimedOf(parts(r).sections), [CLAIMED, '  acme/widgets #7   (could not be read: reading the claim failed (network-failure))']);
 });
 
 test('AC5.1: a claim blob that does not parse is listed, never dropped, and the code is 1', (t) => {
@@ -499,7 +502,7 @@ test('AC5.1: a claim blob that does not parse is listed, never dropped, and the 
   w.blobs.set('claims/issue-7.json', { content: 'not json', sha: 'bbbb' });
   const r = ask(w);
   assert.strictEqual(r.code, 1);
-  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (its claim could not be read: the claim blob does not parse)']);
+  assert.deepStrictEqual(claimedOf(parts(r).sections), [CLAIMED, '  acme/widgets #7   (its claim could not be read: the claim blob does not parse)']);
 });
 
 test('a list that fails in one repository does not hide the claims of the next', (t) => {
@@ -514,7 +517,7 @@ test('a list that fails in one repository does not hide the claims of the next',
   const github = { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.includes('name=widgets') ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : f.github.api(args, call)) };
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
-  assert.deepStrictEqual(parts(r).sections.slice(-3), [CLAIMED, '  (could not be read: open issues of acme/widgets: boom)', '  acme/gadgets #7']);
+  assert.deepStrictEqual(claimedOf(parts(r).sections), [CLAIMED, '  (could not be read: open issues of acme/widgets: boom)', '  acme/gadgets #7']);
 });
 
 test('an item whose checkpoint is damaged still counts as having one: its claim is not listed', (t) => {
@@ -524,7 +527,7 @@ test('an item whose checkpoint is damaged still counts as having one: its claim 
   fs.mkdirSync(w.itemDir, { recursive: true });
   fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ broken');
   const r = ask(w);
-  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  (none)']);
+  assert.deepStrictEqual(claimedOf(parts(r).sections), [CLAIMED, '  (none)']);
 });
 
 test('a checkpoint that cannot be read is named on the floor, never "setup: complete", and the code is 1', (t) => {
@@ -686,7 +689,7 @@ test('engine status: any argument prints the usage and returns 2', async (t) => 
   const w = world(t);
   const c = cli(w);
   assert.strictEqual(await engine.run(['status', 'now'], c.deps), 2);
-  assert.deepStrictEqual(c.out, ['usage: engine status\n']);
+  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken]\n']);
 });
 
 test('engine status through run prints the lines and returns the code', async (t) => {
@@ -889,7 +892,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
     'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
   ].join('\n');
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
-  const statusKinds = { statusLines: 'function', identityLines: 'function', USAGE_STATUS: 'string' };
+  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', notTakenLines: 'function', USAGE_STATUS: 'string' };
   const setupKinds = {
     ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function', loginWaitOf: 'function',
@@ -945,7 +948,7 @@ function identityStatus(dir, { identity: over = {} } = {}) {
   const id = identityModule.read(dir);
   const asked = [];
   const identity = status.identityLines({ dir, now: at, repos, host: GH, source: id.source, login: () => 'example-user', keychainHolds: () => false, text: claim.KEYCHAIN_TEXT, ...over });
-  const github = { fileAtMain: (slug) => { asked.push(slug); return null; }, api: () => { throw new Error('unexpected api'); }, issue: () => { throw new Error('unexpected issue'); } };
+  const github = { fileAtMain: (slug) => { asked.push(slug); return null; }, api: (args) => { if (args[0] === 'graphql') return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }), failure: null, status: null }; throw new Error('unexpected api'); }, issue: () => { throw new Error('unexpected issue'); } }; // an empty list: the door's block has nothing to read
   const result = status.statusLines({ dir, github, now: at, env: { HOME: dir }, bootId: 'boot-A', alive: () => false, machine: MACHINE, proc: shapes.loadProcess(), identity });
   return { ...result, identity, asked };
 }
@@ -1181,4 +1184,107 @@ test('a held item of a repository with no token is not read: no "could not be re
   assert.deepStrictEqual(r.lines.filter((l) => l.includes('could not be read')), []);
   assert.strictEqual(r.lines.filter((l) => l === `setup: no GitHub token for ${SLUG}: x`).length, 1);
   assert.strictEqual(r.code, 0);
+});
+
+const door = require(path.join(LIB, 'engine', 'door'));
+const MARKER = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
+const blockOf = (lines, repo) => { const i = lines.indexOf(`not with the engine · ${repo}`); if (i < 0) return null; const end = lines.indexOf('', i); return lines.slice(i, end < 0 ? undefined : end); };
+const NONE_LINE = "  the session lane's, by the door's reason   none";
+
+test('AC12: the count line orders reasons by count, then by REASON_WORDS, counts both too-long reasons as one and wraps at 120 characters', () => {
+  const items = [...Array(14).fill('screen-path'), 'body-too-long', 'body-too-long', 'conventions-too-long', 'set-aside', 'set-aside', 'not-small', 'part-of-an-order', 'failing-base'].map((reason, i) => ({ number: i + 1, reason }));
+  assert.deepStrictEqual(status.doorCountLines(items), [
+    "  the session lane's, by the door's reason   a screen path 14 · too long 3 · set aside 2 · not small 1",
+    '                                             · a part of an order 1 · a failing base 1          list them: engine status --not-taken',
+  ]);
+  assert.deepStrictEqual(status.doorCountLines([]), [NONE_LINE]);
+  assert.deepStrictEqual(status.doorCountLines([{ number: 1, reason: 'screen-path' }]), ["  the session lane's, by the door's reason   a screen path 1          list them: engine status --not-taken"]);
+});
+
+test('AC12: the storyboard\'s example prints byte for byte', () => {
+  const words = { 'screen-path': 'a screen path', 'no-worker-path': 'a path no worker may write', large: 'large', 'body-too-long': 'too long', 'set-aside': 'set aside' };
+  const items = [...Array(14).fill('screen-path'), ...Array(5).fill('no-worker-path'), ...Array(3).fill('large'), 'body-too-long', 'set-aside'].map((reason, i) => ({ number: i + 1, reason }));
+  assert.deepStrictEqual(status.doorCountLines(items, words), [
+    "  the session lane's, by the door's reason   a screen path 14 · a path no worker may write 5 · large 3 · too long 1",
+    '                                             · set aside 1          list them: engine status --not-taken',
+  ]);
+});
+
+test('AC12: engine status prints a block per listed repository counting the session lane\'s items by the door\'s reason; the engine\'s and the waits are not in it', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }));
+  w.issues.set(9, goodIssue({ number: 9, labels: ['ready', 'size:medium', 'auto:build'], body: `A failing base.\n\n${MARKER}` }));
+  w.issues.set(10, goodIssue({ number: 10, body: 'Blocked by #11\n\n### Key Files\n\n- `src/a.js`\n' }));
+  w.issues.set(11, goodIssue({ number: 11, labels: [] }));
+  const f = fake(w);
+  const r = ask(w, { github: f.github });
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', "  the session lane's, by the door's reason   not small 1 · a failing base 1          list them: engine status --not-taken"]);
+  assert.ok(f.calls.some((a) => a[0] === 'graphql' && a.some((x) => x.includes('labels:["ready","auto:build"]'))), 'the list asks for ready and auto:build');
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(door.REASON_WORDS['not-small'], 'not small');
+});
+
+test('AC12: a repository whose reads fail prints could not be read in its block and the code is 1; the next repository\'s block still prints', (t) => {
+  const w = world(t);
+  const repos = require(path.join(LIB, 'engine', 'paths'));
+  repos.addRepository(w.dir, SLUG);
+  repos.addRepository(w.dir, 'acme/gadgets');
+  const f = fake(w);
+  const github = { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.includes('name=widgets') && args.some((a) => a.includes('labels:["ready"')) ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : args[0] === 'graphql' && args.includes('name=gadgets') ? { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }), failure: null, status: null } : f.github.api(args, call)) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', '  (could not be read: open issues of acme/widgets: boom)']);
+  assert.deepStrictEqual(blockOf(r.lines, 'acme/gadgets'), ['not with the engine · acme/gadgets', NONE_LINE]);
+});
+
+test('AC12: a repository with no token gets no block and no read', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const refusing = { api: () => { throw new Error('read'); }, issue: () => { throw new Error('read'); }, fileAtMain: () => { throw new Error('read'); } };
+  const identity = { github: ['github: token from the hub'], setup: [`setup: no GitHub token for ${SLUG}: x`], noToken: new Set([SLUG]), code: 0 };
+  const r = ask(w, { github: refusing, identity });
+  assert.strictEqual(blockOf(r.lines, SLUG), null);
+  assert.strictEqual(r.code, 0);
+});
+
+// The catch in doorRows classifies by err.name: each class it names is pinned, and a defect is not one of them.
+const readsThrow = (w, make) => { const f = fake(w); return { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.some((a) => typeof a === 'string' && a.includes('labels:["ready"')) ? (() => { throw make(); })() : f.github.api(args, call)) }; };
+
+test('AC12: a NoCredentialError mid-run prints could not be read in the block and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const r = ask(w, { github: readsThrow(w, () => new claim.NoCredentialError('the token was refused')) });
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(blockOf(r.lines, SLUG)[1], `  (could not be read: ${new claim.NoCredentialError('the token was refused').message})`);
+});
+
+test('AC12: a GithubError from a read of one listed issue prints could not be read in the block and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }));
+  const f = fake(w);
+  const github = { ...f.github, issue: () => { throw new claim.GithubError('issue acme/widgets#8', 'gone'); } };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', '  (could not be read: issue acme/widgets#8: gone)']);
+});
+
+test('AC12: a card the door cannot use (DoorSetupError) prints its setup text in the block and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }));
+  const f = fake(w);
+  const github = { ...f.github, fileAtMain: (slug, p) => (p === door.CARD_PATH ? null : f.github.fileAtMain(slug, p)) };
+  const r = ask(w, { github });
+  const block = blockOf(r.lines, SLUG);
+  assert.strictEqual(r.code, 1);
+  assert.match(block[1], /^  \(could not be read: .*\)$/);
+  assert.strictEqual(block.length, 2);
+});
+
+test('AC12: anything else thrown (a TypeError) is rethrown, never printed as could not be read', (t) => {
+  const w = world(t);
+  paths_add(w);
+  assert.throws(() => ask(w, { github: readsThrow(w, () => new TypeError('a defect')) }), TypeError);
 });
