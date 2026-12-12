@@ -187,3 +187,25 @@ test('a failed git read throws "the git read failed:"', () => {
   f.commit('one');
   assert.throws(() => gitItem({ git: f.git, oid: 'deadbeef'.repeat(5) }), /^Error: the git read failed:/);
 });
+
+test('an --exclude-from path that is a directory at the base is missing', () => {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', CARD('npm test -- --exclude-from a.txt'));
+  f.put('a.txt/inner', 'x');
+  assert.equal(baseCanRun({ git: f.git, base: f.commit('c') }), 'a.txt is missing at the base');
+});
+
+test('a failed git show of the card throws, not "does not parse"', () => {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', CARD('npm test'));
+  const base = f.commit('c');
+  const git = (args) => { if (args[0] === 'show') throw new Error('boom'); return f.git(args); };
+  assert.throws(() => baseCanRun({ git, base }), /^Error: the git read failed: boom/);
+});
+
+test('rev-parse failing other than exit 1 throws; exit 1 means no parent', () => {
+  const ok = (args) => (args[0] === 'cat-file' ? '' : (() => { throw Object.assign(new Error('x'), { status: 1 }); })());
+  assert.equal(gitItem({ git: ok, oid: 'abc' }).base, null);
+  const bad = (args) => (args[0] === 'cat-file' ? '' : (() => { throw Object.assign(new Error('fatal'), { status: 128 }); })());
+  assert.throws(() => gitItem({ git: bad, oid: 'abc' }), /^Error: the git read failed: fatal/);
+});

@@ -96,7 +96,10 @@ function readGit(git, args) {
 function gitItem({ git, oid }) {
   readGit(git, ['cat-file', '-e', `${oid}^{commit}`]);
   let base = '';
-  try { base = String(git(['rev-parse', '--verify', '--quiet', `${oid}^1`])).trim(); } catch (_) { base = ''; }
+  try { base = String(git(['rev-parse', '--verify', '--quiet', `${oid}^1`])).trim(); } catch (err) {
+    // --verify --quiet exits 1 with no output when there is no such parent; any other failure is a failed read.
+    if (!err || err.status !== 1) throw new Error(`the git read failed: ${err && err.message ? err.message : err}`, { cause: err });
+  }
   if (!base) return { base: null, diff: null, files: [] };
   const diff = readGit(git, ['diff', '--no-renames', '--no-ext-diff', '--no-color', base, oid]);
   return { base, diff, files: mergedFilesOf(diff) };
@@ -108,8 +111,9 @@ function baseCanRun({ git, base }) {
   const exists = (p) => readGit(git, ['ls-tree', base, '--', p]).split('\n').some((l) => /^\S+ blob /.test(l));
   const card = '.claude-tweaks/project-card.yml';
   if (!exists(card)) return 'the project card is missing at the base';
+  const cardText = readGit(git, ['show', `${base}:${card}`]);
   let parsed;
-  try { parsed = parseProjectCard(readGit(git, ['show', `${base}:${card}`])); } catch (_) { return 'the project card does not parse at the base'; }
+  try { parsed = parseProjectCard(cardText); } catch (_) { return 'the project card does not parse at the base'; }
   const affected = parsed && parsed.tests && parsed.tests.affected;
   if (typeof affected !== 'string' || !affected.trim()) return 'the project card has no tests.affected at the base';
   const excludes = [...affected.matchAll(/--exclude-from\s+(\S+)/g)].map((m) => m[1]);
