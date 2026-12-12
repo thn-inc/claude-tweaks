@@ -124,7 +124,7 @@ const lineOfResult = (where, need) => (need === 'large' ? 'given back at Build: 
   : `given back at ${where === 'plan' ? 'Plan' : 'Build'}: needs ${NEED_LABELS[need]}`);
 
 // The comment is posted once: found by its marker among the engine's own comments before it is posted. -> { ok } | { ok: false, detail }
-function postOnce(s, ending, cp) {
+function postOnce(s, ending) {
   const repoName = s.slug.split('/')[1];
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const last = (body) => String(body).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '').pop();
@@ -162,7 +162,7 @@ function giveBack(s, cp, { where, need, words, spent, built }) {
   const result = { end: 'given-back', need: cp.ending.need, text };
   const stays = (line) => { s.say(line); s.say(text); return { ...result, done: false }; };
   if (!cp.ending.commented) {
-    const posted = postOnce(s, cp.ending, cp);
+    const posted = postOnce(s, cp.ending);
     if (!posted.ok) return stays(`the given-back comment could not be posted (${files.collapse(posted.detail, 200)}); the next run tries again`);
     cp = checkpoint.writeCheckpoint(s.itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
   }

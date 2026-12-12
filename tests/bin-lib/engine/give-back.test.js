@@ -12,6 +12,7 @@ const claim = require(path.join(LIB, 'engine', 'claim'));
 const pulls = require(path.join(LIB, 'engine', 'pulls'));
 const issues = require(path.join(LIB, 'engine', 'issues'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
+const events = require(path.join(LIB, 'engine', 'events'));
 const { endFor } = require(path.join(LIB, 'engine', 'end'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const { readText } = require('../../helpers/read-skill');
@@ -173,6 +174,7 @@ function assertEnded(w) {
 
 test('AC3.1: after giveBack, one comment, branch gone, claim released, ready and auto:build kept, folder gone, one valid event', (t) => {
   const w = world(t);
+  w.labelsTrack = true; // a label write changes the issue's labels in the world
   seed(w);
   const r = gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
   assert.deepStrictEqual(r, { end: 'given-back', need: 'network', text: 'given back at Build: needs the network' });
@@ -181,6 +183,8 @@ test('AC3.1: after giveBack, one comment, branch gone, claim released, ready and
   assert.deepStrictEqual([ev[0].where, ev[0].need, ev[0].points, ev[0].item], ['build', 'network', 0.08, 7]);
   assert.deepStrictEqual(shapes.validateEvent(ev[0]).errors || [], []);
   assert.deepStrictEqual(w.labels.filter((l) => l.method === 'DELETE' && ['ready', 'auto:build'].includes(l.label)), []);
+  const kept = w.issues.get(7).labels;
+  assert.ok(kept.includes('ready') && kept.includes('auto:build'), `labels kept: ${kept}`);
   assert.strictEqual(w.writes.filter((x) => x.method === 'DELETE' && /git\/refs\/heads/.test(x.path)).length, 1);
   assert.ok(w.lines.some((l) => l.includes('given back at Build: needs the network')), w.lines.join('\n'));
 });
@@ -201,7 +205,7 @@ test('AC3.3: a release before the comment fails the order test', () => {
 
 // The in-process kill: a seam throws before it runs (the write never happened) or after it ran (the write happened and its
 // record did not). Both hide the windows inside a single seam call (a half-written file); checkpoint.test.js's own cases cover `move`'s.
-const SEAMS = [[checkpoint, 'move'], [checkpoint, 'writeCheckpoint'], [pulls, 'postComment'], [issues, 'closePull'], [pulls, 'deleteBranch'], [claim, 'releaseClaim'], [workspace, 'remove']];
+const SEAMS = [[checkpoint, 'move'], [checkpoint, 'writeCheckpoint'], [pulls, 'postComment'], [issues, 'closePull'], [pulls, 'deleteBranch'], [claim, 'releaseClaim'], [workspace, 'remove'], [events, 'endWait']];
 function killAt(t, k, mode) {
   let n = 0;
   let fired = false;
@@ -286,9 +290,12 @@ test('AC9.1: after the last step the loop resumes nothing: no checkpoint folder,
   // the loop resumes from items/ folders and open waits; its own pass over the repository is not isolated here
   const w = world(t);
   seed(w);
+  const scope = `item:${SLUG}#7`;
+  events.startWait({ dir: w.dir, scope, event: { repo: SLUG, item: 7, kind: 'waiting', reason: 'questions' }, now: new Date(w.now), account: 'primary' });
+  assert.ok(scope in events.readWaiting(w.dir), 'the wait is open before the act');
   gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
-  assert.deepStrictEqual(checkpoint.readItems ? checkpoint.itemFolders(w.dir).filter((f) => /widgets-7$/.test(f)) : [], []);
-  assert.strictEqual(fs.existsSync(path.join(w.dir, 'waiting.json')) ? JSON.parse(fs.readFileSync(path.join(w.dir, 'waiting.json'), 'utf8')).filter((x) => /widgets#7/.test(JSON.stringify(x))).length : 0, 0);
+  assert.strictEqual(scope in events.readWaiting(w.dir), false, 'the wait is ended');
+  assert.deepStrictEqual(checkpoint.itemFolders(w.dir).filter((f) => /widgets-7$/.test(f)), []);
 });
 
 test('AC9.3 AC9.4: nothing of the visit is kept: no checkpoint, no admit file, no work folder', (t) => {
@@ -337,7 +344,8 @@ test('an existing engine comment with the marker is not posted twice; the same m
   seed(w);
   const s0 = stateOf(w);
   const mine = pulls.engineMatcher(s0.github, SLUG);
-  const login = ['engine-bot', 'example-app[bot]', 'x'].find((l) => mine(l)) || 'engine-bot';
+  const login = 'engine-bot'; // the world's own login (who() with no botSpellings)
+  assert.strictEqual(mine(login), true);
   w.comments.push({ number: 7, id: 900, login, type: 'Bot', body: `other text above\n${MARK}\n` });
   gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
   assert.strictEqual(w.writes.filter((x) => x.method === 'POST' && /issues\/7\/comments$/.test(x.path) && String(x.fields.body).endsWith(MARK)).length, 0);
