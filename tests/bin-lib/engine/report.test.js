@@ -1297,3 +1297,46 @@ test('a deputy-points setting dated after the report\'s now is not the limit in 
   assert.strictEqual(await limitOf([...base, set('0.25', DAY_AT(29)), set('0.9', '2027-01-05T10:00:00.000Z')]), limitRow('r', '0.25'));
   assert.strictEqual(await limitOf([...base, set('0.9', '2027-01-05T10:00:00.000Z')]), limitRow('r', '0.10 (default)'));
 });
+
+// ---- the branch figures (#6957) ----
+const branchOf = (kind, state, minutes, extra = {}) => ({
+  v: 2, key: `bk${++n}`, at: iso(T0 + minutes * MIN), repo: 'o/r', item: 1, order: null, account: 'a1', kind, branchState: state,
+  ...(kind === 'started' ? { station: 'build', step: 'implement', try: 1, due: iso(T0 + 60 * MIN) } : { station: 'test', step: 'run', try: 1, outcome: 'passed' }), ...extra,
+});
+const branchLines = (list) => {
+  const r = read([planned(1, 0), ...list]);
+  const out = report.render({ figures: report.figures({ facts: report.itemFacts(r.events), weighed: report.weigh(r.events, null), weights: null, baseline: null, process: proc }), readResult: r, lanes: { v6: 0 } });
+  return { r, out };
+};
+
+test('AC16.1: the report prints visits that started behind main', () => {
+  const { r, out } = branchLines([branchOf('started', 'behind', 1), branchOf('started', 'current', 2), branchOf('finished', 'unread', 3, { cause: 'error' })]);
+  assert.deepStrictEqual(r.malformed, []);
+  assert.match(out, /^ {2}visits that started behind main: 1 of 3$/m);
+});
+
+test('AC16.2: when the setting acted, the act line', () => {
+  const { out } = branchLines([branchOf('started', 'brought-up-to-date', 1), branchOf('started', 'conflict', 2, { conflictFiles: 2 }), branchOf('started', 'update-failed', 3, { cause: 'moved' })]);
+  assert.match(out, /^ {2}brought up to date before 1 visit · left as it was, a conflict: 1 · not updated: 1$/m);
+  assert.match(out, /visits that started behind main: 3 of 3/);
+});
+
+test('AC16.2: the act line says 1 visit and 2 visits', () => {
+  const one = branchLines([branchOf('started', 'brought-up-to-date', 1)]).out;
+  assert.match(one, /^ {2}brought up to date before 1 visit · left as it was, a conflict: 0 · not updated: 0$/m);
+  const two = branchLines([branchOf('started', 'brought-up-to-date', 1), branchOf('finished', 'brought-up-to-date', 2)]).out;
+  assert.match(two, /^ {2}brought up to date before 2 visits · left as it was, a conflict: 0 · not updated: 0$/m);
+});
+
+test('AC16.1: a visit before the period began is not counted', () => {
+  const { out } = branchLines([branchOf('started', 'behind', -24 * 60), branchOf('started', 'current', 1)]);
+  assert.match(out, /^ {2}visits that started behind main: 0 of 1$/m);
+});
+
+test('AC16.4: a visit an older engine wrote is in neither number', () => {
+  const old = { ...branchOf('started', 'current', 1) };
+  delete old.branchState;
+  const { out } = branchLines([old]);
+  assert.match(out, /^ {2}visits that started behind main: 0 of 0$/m);
+  assert.doesNotMatch(out, /brought up to date before/);
+});

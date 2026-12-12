@@ -53,6 +53,29 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.195.0](https://github.com/thn-inc/claude-tweaks/compare/v6.194.0...v6.195.0) (2026-12-11)
+
+
+### Features
+
+* A stop posts the worker's card on the issue ([#6955](https://github.com/thn-inc/claude-tweaks/issues/6955)) ([d345440](https://github.com/thn-inc/claude-tweaks/commit/d345440ae091f0e1844a7b67d87bb1198b12fb80))
+* Branches up to date in the engine ([#6957](https://github.com/thn-inc/claude-tweaks/issues/6957)) ([07672a2](https://github.com/thn-inc/claude-tweaks/commit/07672a293daa0b44fa12572838b65dbbf258dd22))
+* Held questions carry the worker's card and the item's… ([#6954](https://github.com/thn-inc/claude-tweaks/issues/6954)) ([c7e7f36](https://github.com/thn-inc/claude-tweaks/commit/c7e7f367988a27cf3af563d42ebe2f67fa4a2e39))
+* The count's mark in the engine ([#6953](https://github.com/thn-inc/claude-tweaks/issues/6953)) ([6634269](https://github.com/thn-inc/claude-tweaks/commit/6634269c36059a59d6773aaad4aa33726b8b415b))
+* The deputy's drafts level ([#6956](https://github.com/thn-inc/claude-tweaks/issues/6956)) ([fae71fa](https://github.com/thn-inc/claude-tweaks/commit/fae71fab05512617613149141753ad1cc5887ddb))
+
+
+### Bug Fixes
+
+* Make the ps-dependent tests pass under the engine's test… ([#6945](https://github.com/thn-inc/claude-tweaks/issues/6945)) ([3cdb9b8](https://github.com/thn-inc/claude-tweaks/commit/3cdb9b80554e0364ed5f50aad095606a93fdf5d7))
+
+### Highlights
+* Added an engine setting, off by default, that brings an item's branch up to date with main before a worker's visit when it does not conflict, and a count of visits that started behind main.
+* Added a setting line that marks the moment from which the engine counts the questions that reached you and the items merged.
+* Added a drafts level for the deputy: it writes its suggested answer into the question for you to send, and the engine records what you did with each draft and what became of the item. To move from answers to drafts while an older engine still runs here, post /set deputy off first.
+* Added the worker's own card to the issue of a stopped item, as a comment the engine posts and keeps up to date.
+* Added the worker's own account and the item's title to every question the engine asks, on the issue and on its events.
+
 ## [6.194.0](https://github.com/thn-inc/claude-tweaks/compare/v6.193.0...v6.194.0) (2026-12-10)
 
 

@@ -46,7 +46,7 @@ A loop-level gate in `plugin/bin/lib/engine/loop.js` writes `waiting` events wit
 
 The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).
 
-A line the engine cuts itself before it reaches an event is scrubbed first, then cut: `base-test.js`'s `failingLines(output, max, scrub)` takes the scrubber so a long engine folder path cannot be cut mid-root, which `uncut` then drops with the file name (#6925: the deputy's lines and the red base's). A new caller of it passes `s.scrub`.
+A line the engine cuts itself before it reaches an event is scrubbed first, then cut: `base-test.js`'s `failingLines(output, max, scrub)` takes the scrubber so a long engine folder path cannot be cut mid-root, which `uncut` then drops with the file name (#6925: the deputy's lines and the red base's). A new caller of it passes `s.scrub`. The same holds for a helper that extracts model or issue text for an event: it returns the text whole, and the caller cuts after `s.scrub` and `redactOrWithhold` (`about.cardReading`, #6954). Pin: `about.test.js`, "a path the scrubber rewrites across character 2,000 of a gap reading leaves no raw prefix".
 
 Those joined paths appear whole only while the path is 200 characters or fewer. `waitingText` cuts the path at 200 (`collapse`'s default) before either scrubber runs, `waitFor` cuts the text to `roomFor(suffix)`, `max(300 - suffix length, 200)` characters, and `s.say` cuts the printed line at 300. A `suffix` (#6572: the red base's output and cache paths and its failing lines) is appended whole after that cut and scrubbed for each audience like the text, `s.scrub` for the event and `s.sayScrub` for the printed line, so the event text can run past 300 and the printed line's 300 cut takes the suffix's tail: a caller puts the path the person acts on first in it. A root the 200 cut reaches is dropped whole, so only the `...` is left. The engine's test sandbox has a long temporary directory, so build the expected text with the same cuts: the shared `cut(text, max)` in `tests/bin-lib/engine/cut-text.js` (#6564), and `shownPath` and `printedLine` in `tests/bin-lib/engine/allowance.test.js` (#6489). Keep the 200 a literal in the test, so a change to `collapse`'s default fails it.
 
@@ -58,7 +58,7 @@ Take each regime boundary from the product's own comparison, not from the messag
 
 ### Model-written text that leaves the machine
 
-A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at 300 characters, the room `waitFor` gives a text with no suffix). Keep only the fields the shape names; drop any other key the model sent.
+A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at 300 characters, the room `waitFor` gives a text with no suffix). Keep only the fields the shape names; drop any other key the model sent. An issue's own title is outside words too and takes the same three steps; a field outside `text` takes its own shape's cap in the cut: the held event's `about` (`aboutOf` in `plugin/bin/lib/engine/about.js`, #6954) cuts the title to one line of 256, the card texts at the card limit, a reading and the reviewer notes at 2,000, and leaves `about` off whole when the event line would pass 60,000 bytes.
 
 Two follow-ons from #6385:
 
@@ -73,6 +73,15 @@ posted in a public comment. `holds.modelText` now adds a space between `]` and `
 `&lt;` (`4309f061e1`, `16f36d4497`). A new comment that carries a model's words goes through `holds.modelText` (or
 `modelWords` when it needs a fallback for text that was only references), not `neutralize` alone. Pin:
 `tests/bin-lib/engine/deputy.test.js`.
+
+A comment that carries a model's words over several lines (#6955's worker card on a stopped item's issue, `cardComment` in
+`plugin/bin/lib/engine/end.js`) neutralizes each line, because `holds.modelText` makes its input one line. Per line, in order: the
+path scrub with `s.scrub`, never `sayScrub`, since the comment leaves the machine; `redactOrWithhold`; `holds.modelWords`; then
+the fence cut (runs of three or more backticks or tildes cut to two). The cut goes last because `modelWords` deletes issue
+references, which can splice a run of three back together (`~~#12~ x` became `~~~ x`). A line that opens as a link reference
+or footnote definition (`[a]: url`, `[^1]: text`, after any quote or list markers) has its `]:` escaped, because a
+definition on one line makes `[x][a]` on another render as a link or image. `holds.quiet` runs over the whole, and the
+marker goes last. Pin: `end.test.js` AC1.4, AC4.3 and AC4.4.
 
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
@@ -100,6 +109,7 @@ Not every path the engine holds becomes text. Since #6561 the lock (`acquire` in
 | Publishing a model's text with only the path scrub | A secret or a long text in the model's words reaches a public issue or the events file |
 | Scrubbing text before passing it to `waitFor` or `waitSetup` | The terminal line loses the path the person needs; the event was already scrubbed by `waitFor` |
 | Printing an error message raw in a terminal-only line, because no event carries it | The home directory reaches the terminal unshortened; every printed path goes through `sayScrub` (#6544 review) |
+| Scrubbing a published comment with `sayScrub` because a spec named it | The engine folder's real location reaches a public issue. #6955's spec named `sayScrub`, and review routed the card through `s.scrub` (`endWithoutMerge`'s `scrub` parameter) |
 | Printing `s.sayScrub` text into an event field | The engine folder's real location (and anything outside home, unscrubbed) leaves the machine; events promise `<engine folder>` (`item-state.js` header) |
 | Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
 | Quoting a child's stdout line in a fault text when that line can hold a path (a config folder, a working copy) | `pathScrubber` knows only the engine folder and home, so any other path in the line reaches a `waiting` event. Name what was wrong instead; stderr's first line may still go through `s.scrub` (#6556 review, `account-pick.js`'s `parsePick`) |

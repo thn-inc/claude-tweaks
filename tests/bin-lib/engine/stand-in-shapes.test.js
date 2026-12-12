@@ -84,7 +84,7 @@ test('AC12.3: the standIn checkpoint key takes null, a yes and a no, and nothing
 });
 
 test('the three new reasons are on STAND_IN_REASONS and each has a text, in the same order', () => {
-  assert.deepStrictEqual(shapes.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure']);
+  assert.deepStrictEqual(shapes.STAND_IN_REASONS, ['needs-reading', 'off', 'not-handed-over', 'error', 'older-rule', 'over-limit', 'not-sure', 'drafted']);
   assert.deepStrictEqual(Object.keys(q.STAND_IN_TEXT), [...shapes.STAND_IN_REASONS]);
 });
 

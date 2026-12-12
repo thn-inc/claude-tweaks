@@ -7,20 +7,13 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const { EVENT_KINDS, validateEvent, parseEventLines, isIsoTime } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'shapes'));
 const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 
-const BASE_KINDS = 14;
-const MAIN_KINDS = [
-  'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed', 'word', 'line',
-];
 const eventsText = readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'events.jsonl'));
 const docText = readText(path.join(ROOT, 'docs', 'engine-files.md'));
 const lines = eventsText.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l));
 const measuredLines = lines.filter((e) => e.kind === 'measured');
 
-test('AC16.1: EVENT_KINDS holds exactly one kind more than main, and it is measured', () => {
-  assert.strictEqual(EVENT_KINDS.length, BASE_KINDS + 1);
+test('AC16.1: measured is one of EVENT_KINDS', () => {
   assert.ok(EVENT_KINDS.includes('measured'));
-  assert.deepStrictEqual(EVENT_KINDS.filter((k) => k !== 'measured'), MAIN_KINDS);
 });
 
 test('AC16.2: the example file gains exactly one measured line, which validates', () => {
@@ -31,19 +24,11 @@ test('AC16.2: the example file gains exactly one measured line, which validates'
   assert.strictEqual(parseEventLines(eventsText).length, lines.length);
 });
 
-test('AC16.3: docs/engine-files.md names measured with its required fields and both count sentences say fifteen', () => {
+test('AC16.3: docs/engine-files.md names measured with its required fields', () => {
   const row = docText.split('\n').find((l) => l.startsWith('| `measured` |'));
   assert.ok(row, 'a kinds-table row for measured');
   const cell = row.split('|')[2];
   for (const f of ['reading', 'final', 'merged']) assert.ok(cell.includes('`' + f + '`'), f);
-  assert.ok(docText.includes('The closed set of fifteen kinds.'));
-  assert.ok(docText.includes('a closed set of fifteen kinds'));
-  assert.ok(!docText.includes('fourteen kinds'));
-  assert.ok(!docText.includes('closed set of fourteen'));
-});
-
-test('AC16.4: the count pins (shapes.test.js, engine-files-doc.test.js) rely on fifteen kinds', () => {
-  assert.strictEqual(EVENT_KINDS.length, 15);
 });
 
 test('AC20.1: release-compat precondition: measured is in EVENT_KINDS beside the release-1 kinds', () => {

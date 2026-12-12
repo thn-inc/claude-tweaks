@@ -60,7 +60,7 @@ The issue also asked for a second, standalone "untracked, but not gitignored" br
 - Git commands: `worktree remove`
 <!-- teardown-gate-coverage:end -->
 
-`git worktree` subcommands other than `remove` (`list`, `add`, `prune`, `lock`, …) pass untouched. `git push`/merge are deliberately not gated (dispatch's auto-merge path), and SessionEnd is not hooked (it cannot deny) — that window belongs to the SessionStart run-integrity scan.
+A relative argument that names nothing on disk is resolved as a worktree's bare name, as git does (#4451); `move` and `lock` are gated only through that lookup. Otherwise `git worktree` subcommands other than `remove` (`list`, `add`, `prune`, …) pass untouched. `git push`/merge are deliberately not gated (dispatch's auto-merge path), and SessionEnd is not hooked (it cannot deny) — that window belongs to the SessionStart run-integrity scan.
 
 ## `merge-verification` derivation — canonical
 

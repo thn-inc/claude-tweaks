@@ -205,5 +205,5 @@ test('AC15.1: the block holds only the engine\'s own words, never a reading, a c
 test('STAND_IN_TEXT[not-sure] is the generic text', () => {
   assert.strictEqual(q.STAND_IN_TEXT['not-sure'], 'the stand-in was not sure');
   assert.strictEqual(q.standInLine('not-sure', {}), 'the stand-in was not sure');
-  assert.strictEqual(Object.keys(q.STAND_IN_TEXT).pop(), 'not-sure');
+  assert.strictEqual(Object.keys(q.STAND_IN_TEXT).pop(), 'drafted');
 });
