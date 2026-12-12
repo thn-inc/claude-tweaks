@@ -166,5 +166,6 @@ test('AC11.1: the first node -e snippet runs and stamps the running plugin relea
   const code = ISSUE_CLAIMS.slice(start + 'node -e "'.length, end).split('${CLAUDE_PLUGIN_ROOT}').join(pluginDir);
   const out = JSON.parse(execFileSync(process.execPath, ['-e', code, '--', '1', 'r'], { encoding: 'utf8' }));
   const { version } = JSON.parse(read('plugin/.claude-plugin/plugin.json'));
+  assert.strictEqual(typeof out.fileContent, 'string', 'snippet prints claimPayload output with fileContent');
   assert.strictEqual(JSON.parse(out.fileContent).release, version);
 });

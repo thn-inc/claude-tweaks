@@ -28,6 +28,7 @@ const { hasClaimLogFor, classifyDecisions } = require('../../../plugin/bin/lib/l
 // reintroducing the I1/C1 false-contest / lost-update bug in production.
 const claimStore = require('../../../plugin/bin/lib/issues/claim-store');
 const { composePrEarlyBody, composeExpressBody } = require('../../../plugin/bin/lib/flow/pr-body');
+const { pluginRelease } = require('../../../plugin/bin/lib/plugin-version');
 
 const tmpRoots = [];
 // The slug read goes through the repository-identity cache (#6658): keep it off the machine cache.
@@ -224,7 +225,7 @@ test('(a) two absent targets: both claimed, create-only writes, label + comment 
 });
 
 // #7010: the claim blob carries the release of the code that wrote it.
-for (const [label, release, expected] of [['holds the release deps.release gave', '6.201.0', '6.201.0'], ['writes no release key when deps.release is null', null, undefined]]) {
+for (const [label, release, expected] of [['holds the release deps.release gave', '6.201.0', '6.201.0'], ['writes no release key when deps.release is null', null, undefined], ['defaults to the running plugin release when deps.release is unset', undefined, pluginRelease()]]) {
   test(`AC10.1: a claim written by claim-targets ${label}`, () => {
     const { ghApi, calls } = makeGhApi({ reads: { 720: [readAbsent, confirmRead()] }, writes: { 720: [writeOk] } });
     const { gh } = makeGh({});
@@ -235,6 +236,7 @@ for (const [label, release, expected] of [['holds the release deps.release gave'
     const blob = JSON.parse(Buffer.from(fieldOf(w, 'content'), 'base64').toString('utf8'));
     assert.equal(blob.release, expected);
     assert.equal('release' in blob, expected !== undefined);
+    if (release === undefined) assert.ok(typeof expected === 'string' && expected.length > 0, 'pluginRelease() must resolve for the default case to discriminate');
   });
 }
 

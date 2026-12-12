@@ -465,7 +465,8 @@ node -e "const c=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/claims.js');
 not breakable; `claim` carries the full identity (`runId`, `sessionId`, `claimedAt`, `ttlHours`,
 `host`, and `release` when the writer recorded one). `state: 'stale'` — claimed, breakable
 (past TTL). `state: 'tombstone'` — released, breakable (a fresh claim, not a takeover).
-`state: 'unreadable'` — fails closed to not-breakable, same as `'live'`; `/tidy`'s sweep surfaces it for human judgment.
+`state: 'unreadable'` — fails closed to not-breakable, same as `'live'`;
+`/tidy`'s sweep surfaces it for human judgment.
 
 Paths in these snippets must be absolute (`/tmp/...` or a run-dir path) — `require()` inside
 `node -e` resolves relative paths against the eval context, not the working directory.
