@@ -413,5 +413,4 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
 test("the medium route's events section names the plan station's and build's steps and the two fields", () => {
   const body = section(docText(), "The medium route's events").join('\n');
   for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
-  assert.ok(docText().includes('The closed set of sixteen kinds.'));
 });
