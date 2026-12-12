@@ -9,6 +9,9 @@
 // Contract: skills/_shared/issue-claims.md.
 'use strict';
 
+const { isReleaseVersion } = require('../plugin-version');
+const { compareVersions } = require('../changelog');
+
 const DEFAULT_TTL_HOURS = 72;
 const CLAIMS_BRANCH = 'claims-registry';
 
@@ -16,18 +19,20 @@ function claimFilePath(issueNumber) {
   return `claims/issue-${issueNumber}.json`;
 }
 
-// opts: { issueNumber, runId, sessionId, ttlHours?, host?, machine?, owner?, repo?, note?, now }
+// opts: { issueNumber, runId, sessionId, ttlHours?, host?, machine?, release?, owner?, repo?, note?, now }
 // `machine` (the engine's own id of its machine, #6384) is written only when given; every reader here ignores it.
+// `release` (the plugin release of the code writing the claim, #7010) is written only when it is X.Y.Z (`isReleaseVersion`); no lock decision reads it.
 // owner/repo default to gh's {owner}/{repo} placeholders (auto-filled from the current repo).
 // Returns { owner, repo, claimPath, fileContent, commentBody }.
 // Both transports write `fileContent` to `claimPath` on `CLAIMS_BRANCH`
 // (create-only when absent, conditional-update with the blob's current sha
 // when reclaiming a tombstone/stale claim — see `_shared/issue-claims.md`'s
 // "The lock" section for the full read-classify-write procedure).
-function claimPayload({ issueNumber, runId, sessionId, ttlHours = DEFAULT_TTL_HOURS, host = '', machine, owner = '{owner}', repo = '{repo}', note, now }) {
+function claimPayload({ issueNumber, runId, sessionId, ttlHours = DEFAULT_TTL_HOURS, host = '', machine, release, owner = '{owner}', repo = '{repo}', note, now }) {
   const claimedAt = new Date(now).toISOString();
   const marker = { runId, sessionId, claimedAt, ttlHours, host };
   if (machine) marker.machine = machine;
+  if (isReleaseVersion(release)) marker.release = release;
   const humanLines = [`Claimed by claude-tweaks run ${runId} at ${claimedAt} (TTL ${ttlHours}h).`];
   if (note) humanLines.push(note);
   return {
@@ -158,7 +163,30 @@ function releaseTimeFromClaim(content) {
   return { releasedAt: new Date(t).toISOString(), unreadable: false };
 }
 
+// The plugin release a claim blob records (#7010), or null: absent, unreadable, a tombstone,
+// or a value that is not X.Y.Z. Never throws.
+function claimRelease(content) {
+  if (content === null || content === undefined) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (parsed.released === true) return null;
+  return isReleaseVersion(parsed.release) ? parsed.release : null;
+}
+
+// True when the claim was written by an older release than ownRelease; a missing or malformed
+// claim release counts as older. Throws when ownRelease is not X.Y.Z (the caller's own bug).
+function isOlderRelease(claimedRelease, ownRelease) {
+  if (!isReleaseVersion(ownRelease)) throw new Error(`isOlderRelease: own release is not X.Y.Z: "${ownRelease}"`);
+  if (!isReleaseVersion(claimedRelease)) return true;
+  return compareVersions(claimedRelease, ownRelease) < 0;
+}
+
 module.exports = {
   DEFAULT_TTL_HOURS, CLAIMS_BRANCH, claimFilePath, claimPayload, releasePayload,
-  isStale, classifyClaimBlob, releaseTimeFromClaim,
+  isStale, classifyClaimBlob, releaseTimeFromClaim, claimRelease, isOlderRelease,
 };

@@ -27,4 +27,9 @@ function resolvePluginVersion(env = process.env) {
   return pkg && typeof pkg.version === 'string' && pkg.version ? pkg.version : undefined;
 }
 
-module.exports = { resolvePluginVersion };
+// The one form check for a plugin release: bare X.Y.Z (no prefix, no prerelease, no padding).
+function isReleaseVersion(v) {
+  return typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v);
+}
+
+module.exports = { resolvePluginVersion, isReleaseVersion };
