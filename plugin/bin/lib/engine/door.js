@@ -236,6 +236,7 @@ const unread = () => ({ setting: { small: false, wider: false }, settingUnread: 
 
 // The two setting lines of .claude-tweaks/policy.yml at the head of main. A file that is absent is the defaults; one that cannot
 // be read (a failed read, a path of the wrong form, text that is not a string) is unread.
+// `policyRead` rides along (the readMain result, absent when the read failed) so a caller that needs the file does not read it twice.
 function readSetting(github, slug) {
   const { GithubError, parseFlatLines } = lib();
   let read;
@@ -243,10 +244,10 @@ function readSetting(github, slug) {
     if (err instanceof GithubError || (err && err.name === 'NoCredentialError')) return unread();
     throw err;
   }
-  if (read.bad) return unread();
-  if (read.file === null) return settingOf({}, false);
-  if (typeof read.file.text !== 'string') return unread();
-  return settingOf(parseFlatLines(read.file.text), false);
+  if (read.bad) return { ...unread(), policyRead: read };
+  if (read.file === null) return { ...settingOf({}, false), policyRead: read };
+  if (typeof read.file.text !== 'string') return { ...unread(), policyRead: read };
+  return { ...settingOf(parseFlatLines(read.file.text), false), policyRead: read };
 }
 
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
@@ -264,15 +265,17 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   const grant = buildGrant({ github, slug, number, permissions, events }); // GithubError when a labeler's permission cannot be read
   const aside = issueLabelState({ github, slug, number, label: LABELS.SET_ASIDE, permissions, events });
   if (aside.unreadable !== null) throw unreadableError(slug, number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
+  const blockedBy = blockers({ github, slug, issue });
+  const { policyRead, ...setting } = policy === undefined ? readSetting(github, slug) : settingOf(policy, false); // policyRead: undefined for a handed policy or a failed read
   const facts = {
     repo: slug, number,
     issue: { state: issue.state, labels: [...issue.labels], body: issue.body, parent: issue.parent, subIssues: issue.subIssues },
     claim, claimDetail: claim === 'foreign' ? oneLine(seen.detail) : null,
-    granted: grant.on, setAside: aside.on, blockedBy: blockers({ github, slug, issue }),
+    granted: grant.on, setAside: aside.on, blockedBy,
     card: null, keyFiles: null, conventionChars: null,
-    ...(policy === undefined ? readSetting(github, slug) : settingOf(policy, false)),
+    setting: setting.setting, settingUnread: setting.settingUnread,
   };
-  const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [] };
+  const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead };
   if (early(facts, proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it
 
   // the card stage: a fault of the card or a convention document is the repository's setup, never the item's
@@ -286,8 +289,11 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   if (!checked.ok) throw new DoorSetupError(`the project card is not valid (${checked.errors.map(oneLine).join('; ')})`);
   const keyFiles = keyFilesOf(issue);
   const conventions = [];
-  let total = 0;
-  for (const c of conventionsFor(keyFiles, card.conventions)) {
+  let total = null;
+  // a screen path is refused before any convention document is read (a missing document is then no setup fault of this item)
+  const onScreen = keyFiles.some((f) => matchesAny(f, card.screens));
+  if (!onScreen) total = 0;
+  for (const c of onScreen ? [] : conventionsFor(keyFiles, card.conventions)) {
     const got = readMain(github, slug, c.read);
     if (got.bad) throw new DoorSetupError(`the convention document ${got.bad}`);
     const doc = got.file;

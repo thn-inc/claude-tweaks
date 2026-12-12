@@ -710,6 +710,20 @@ test('a screen-path item in a repository whose tests.affected is unusable waits 
   assert.deepStrictEqual(eventLines(w), [], 'the setup wait comes before the held screen-path refusal, so no refused event');
 });
 
+test('a screen-path item whose convention document is missing is refused screen-path, not setup (AC10)', () => {
+  const w = withIssue(world(), { body: '### Key Files\n\n- \`plugin/skills/x/SKILL.md\`\n' });
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - plugin/skills/**'), sha7: '3fa9c02' });
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'screen-path']);
+  assert.ok(!w.reads.some((x) => x.startsWith('file docs/workers')), 'no convention document read');
+});
+
+test('the policy file is read once at main when admit reads it itself', () => {
+  const w = world();
+  w.files.set(POLICY_PATH, { text: 'model-stance: economy\n', sha7: 'abcdef0' });
+  assert.strictEqual(run(w, { policy: undefined }).ok, true);
+  assert.strictEqual(w.reads.filter((x) => x === `file ${POLICY_PATH}`).length, 1);
+});
+
 test('a set-aside item in a repository with no card is refused set-aside: a card fault waits only for an item past the early marks', () => {
   const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
   w.files.delete('.claude-tweaks/project-card.yml');

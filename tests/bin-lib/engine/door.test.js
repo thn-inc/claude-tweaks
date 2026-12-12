@@ -269,6 +269,22 @@ test('the card stage reads the card\'s screens and conventions, the key files an
   assert.deepStrictEqual(f.card.conventions.map((c) => c.read), ['docs/workers/skill-text.md', 'docs/workers/hooks.md']);
 });
 
+test('a screen-path item: the reader reads no convention document, and the verdict is still screen-path', () => {
+  const w = withIssue(world(), { body: '### Key Files\n\n- \`plugin/skills/x/SKILL.md\`\n' });
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - plugin/skills/**'), sha7: '3fa9c02' });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  assert.ok(!w.reads.some((x) => x.startsWith('file docs/workers')), w.reads.join(', '));
+  assert.deepStrictEqual([g.facts.conventionChars, g.conventions], [null, []]);
+  assert.deepStrictEqual(said(verdict(g.facts, RELEASE)), ['session', 'screen-path']);
+});
+
+test('gatherDoor hands back the policy file it read: absent for a handed policy', () => {
+  const w = policyFile(world(), 'engine-takes-small: on\n');
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  assert.strictEqual(g.policyRead.file.text, 'engine-takes-small: on\n');
+  assert.strictEqual(door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: {} }).policyRead, undefined);
+});
+
 test('verdict on facts past every early mark with no card throws: the reader stopped at an early mark', () => {
   const f = base({ card: null, keyFiles: null, conventionChars: null });
   assert.throws(() => verdict(f, RELEASE), (e) => e instanceof TypeError && /the facts hold no card/.test(e.message));

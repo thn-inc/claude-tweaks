@@ -89,8 +89,8 @@ const plannedEvent = ({ plan, slug, number }) => ({ kind: 'planned', repo: slug,
 
 // .claude-tweaks/policy.yml on main -> { policy } (an absent file is the defaults) | { bad } for a path of the wrong form; a failed read throws
 // GithubError, a file that does not parse throws the parser's Error. The plugin's own in-memory parser, no second YAML reader.
-function readPolicy(github, slug) {
-  const read = readMain(github, slug, POLICY_PATH);
+function readPolicy(github, slug, already) {
+  const read = already || readMain(github, slug, POLICY_PATH); // `already`: the door's read of the same file, when it made one
   if (read.bad) return { bad: `the policy file ${read.bad}` };
   return { policy: read.file === null ? {} : parsePolicyModelConfig(read.file.text) };
 }
@@ -151,7 +151,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   // The policy is read from main in the same moment as the card. `policy` handed in is the test seam; production passes none.
   let models;
   try {
-    const got = policy === undefined ? readPolicy(github, slug) : { policy };
+    const got = policy === undefined ? readPolicy(github, slug, door.policyRead) : { policy };
     if (got.bad) return setup(got.bad);
     models = modelsFor(proc, got.policy);
   } catch (err) {
