@@ -16,7 +16,7 @@
 // state the item was built from) and `merged.diff` (the diff the item merged as, from which the merged files are read).
 // An item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base; nothing is pushed.
 //
-// Each item prints one JSON line on stdout as soon as it is known: either the scoring line, whose six keys are `item`,
+// Each item prints one JSON line on stdout as soon as it is known: either the scoring line, whose keys are `item`,
 // `testsFirstTime` (the affected tests passed on Build's tree), `filesChanged`, `filesBesideMerged` (changed files the
 // merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
 // (what Review found), then `route`, `pass`, `failed`, `ceilings`, `trips`, `testsLastTime`, `mergedTests` and `points` (see
@@ -43,7 +43,7 @@
 // The workers get today's convention documents and briefs, while the code they work on is the replay commit's. An older
 // base may lack docs/workers/, and a worker told to read one reads the text handed to it in its material.
 //
-// Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be read or is empty, the
+// Exit codes: 0 every selected item ran (and the stamp was written, for the default run only); 1 an item could not run, the replay set cannot be read or is empty, the
 // platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage, an unknown route or a station the harness cannot replay. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root, engineDir and scoreItem.
 
 const crypto = require('node:crypto');
@@ -195,7 +195,7 @@ async function run(argv, given = {}) {
     if (items.length === 0) throw new ScoreError('the replay set holds no items');
     let setup;
     try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
-    const stations = setup.proc.routes && setup.proc.routes[route];
+    const stations = setup.proc.routes && Object.prototype.hasOwnProperty.call(setup.proc.routes, route) && setup.proc.routes[route];
     if (!stations) throw new UsageError(`no route ${route} in the process data`);
     const missing = unreplayable(stations);
     if (missing !== null) throw new UsageError(`the harness cannot replay the station ${missing} of the route ${route} yet`);
@@ -277,7 +277,7 @@ async function run(argv, given = {}) {
     return 1;
   }
   if (ran !== total || unrun > 0) {
-    warn(`scored ${ran} of ${total} items; ${total - ran + unrun} could not run; no stamp written`);
+    warn(`scored ${ran} of ${total + unrun} items; ${total - ran + unrun} could not run; no stamp written`);
     return 1;
   }
   if (route !== 'small' || wanted !== 'small') {

@@ -463,7 +463,13 @@ test('an item with no known size is in no selection, is printed, and blocks the 
   assert.ok(s.out.includes(JSON.stringify({ item: '2', notRun: 'size holds neither small nor medium' })));
   assert.match(s.err[0], /· 2 small items ·/);
   assert.ok(!stamped(s.root));
-  assert.match(s.err.join('\n'), /scored 2 of 2 items; 1 could not run; no stamp written/);
+  assert.match(s.err.join('\n'), /scored 2 of 3 items; 1 could not run; no stamp written/);
+});
+
+test('an inherited property is not a route: --route constructor is exit 2', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1]), '--route', 'constructor', '--items', 'small'], s.deps), 2);
+  assert.deepEqual(s.err, ['no route constructor in the process data']);
 });
 
 test('a route other than small and medium needs --items', async () => {
