@@ -227,7 +227,6 @@ const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
 const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, githubTokenReport: 1, repositories: 1 };
 
-
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
   'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared', 'given-back',
@@ -287,14 +286,14 @@ const DECIDED_BY = Object.freeze(['maintainer', 'clean-accepts', 'deputy']);
 const DEPUTY_OUTCOMES = Object.freeze(['not-called', 'passed', 'failed', 'refused', 'drafted']);
 // What the maintainer did with a deputy draft (#6956), and how the held item then went. Both lists are add-only, as above.
 const DRAFT_USES = Object.freeze(['as-written', 'edited', 'not-used']);
-const DRAFT_OUTCOMES = Object.freeze(['merged', 'held-again', 'stopped']);
+const DRAFT_OUTCOMES = Object.freeze(['merged', 'held-again', 'stopped', 'given-back']);
 const QUESTION_REQUIRED = Object.freeze([
   'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
-// Read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
+// Read by the planner's task need, the plan check, the Limits table and Give-back act; the `given-back` event's `need` reads it too, through GIVEN_BACK_NEEDS.
 const NEEDS_WORDS = Object.freeze(['github', 'sandbox', 'protected', 'network', 'tool', 'remove', 'rename', 'other']);
 // What a `given-back` event's `need` may be (#7017): the needs a give-back can name, and `large`, a piece of work too big.
 const GIVEN_BACK_NEEDS = Object.freeze([...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
@@ -1306,8 +1305,8 @@ module.exports = {
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
-  EXAMPLES_DIR, VERSIONS, EVENT_KINDS, NEEDS_WORDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
+  EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, GIVEN_BACK_NEEDS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,

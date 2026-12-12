@@ -28,10 +28,10 @@ const issues = require('./issues');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
 const end = require('./end');
-const { NEEDS_WORDS } = require('./shapes');
+const { GIVEN_BACK_NEEDS } = require('./shapes');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
-const GIVE_BACK_NEEDS = Object.freeze([...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
+const GIVE_BACK_NEEDS = GIVEN_BACK_NEEDS;
 const NEED_LABELS = Object.freeze({
   github: 'an edit on GitHub',
   sandbox: 'what the test sandbox refuses',
@@ -147,15 +147,17 @@ function removeBranch(s, cp) {
 function giveBack(s, cp, { where, need, words, spent, built }) {
   const now = s.ctx.now;
   if (cp.ending && cp.ending.reason !== 'given-back') throw new Error(`an item ending as ${cp.ending.reason} is not given back`);
-  if (!cp.ending && checkpoint.readAdmit(s.itemDir).wider !== true) throw new Error('a given-back comment is written only where the setting line is on');
+  if (!cp.ending && (checkpoint.readAdmit(s.itemDir) || {}).wider !== true) throw new Error('a given-back comment is written only where the setting line is on');
   if (!cp.ending) {
+    const owed = checkpoint.draftOwed(cp, 'given-back'); // a sent draft's outcome: written once, on the given-back event
     cp = checkpoint.move({
       dir: s.dir, itemDir: s.itemDir, checkpoint: cp, now, account: s.account,
       patch: {
+        ...owed.patch,
         ending: { reason: 'given-back', commented: false, where, need, words: words === undefined ? null : words, built: built === undefined ? null : built, points: spent },
         ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null,
       },
-      event: { kind: 'given-back', repo: s.slug, item: s.number, where, need, points: spent },
+      event: { kind: 'given-back', repo: s.slug, item: s.number, where, need, points: spent, ...owed.event },
     }).checkpoint;
   }
   const text = lineOfResult(cp.ending.where, cp.ending.need);

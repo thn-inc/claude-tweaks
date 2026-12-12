@@ -1402,7 +1402,7 @@ test('#6956 AC17.1: validateEvent accepts a drafted deputy object, a day, draftU
 
 test('#6956 AC6.2: the drafted stand-in code and its text', () => {
   assert.deepStrictEqual(Q.DRAFT_USES, ['as-written', 'edited', 'not-used']);
-  assert.deepStrictEqual(Q.DRAFT_OUTCOMES, ['merged', 'held-again', 'stopped']);
+  assert.deepStrictEqual(Q.DRAFT_OUTCOMES, ['merged', 'held-again', 'stopped', 'given-back']);
   assert.ok(Q.STAND_IN_REASONS.includes('drafted') && Q.DEPUTY_OUTCOMES.includes('drafted'));
   assert.strictEqual(require(path.join(LIB, 'engine', 'question')).STAND_IN_TEXT.drafted, 'the deputy drafted an answer; sending it is yours');
 });

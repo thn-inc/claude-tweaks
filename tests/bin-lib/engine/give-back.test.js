@@ -292,6 +292,32 @@ test('AC4.1: giveBack with plan.wider false throws and writes nothing', (t) => {
   assert.strictEqual(fs.readFileSync(path.join(w.itemDir, 'checkpoint.json'), 'utf8'), before);
 });
 
+test('a missing admit file reads as the setting line off, not a TypeError', (t) => {
+  const w = world(t);
+  seed(w);
+  fs.rmSync(path.join(w.itemDir, 'admit.json'), { force: true });
+  assert.throws(() => gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT), /setting line is on/);
+});
+
+test('a sent draft is owed its outcome: the given-back event carries draftOutcome given-back and the draft is no longer owed', (t) => {
+  const w = world(t);
+  seed(w, { extra: { draftSent: true } });
+  gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'given-back').map((e) => e.draftOutcome), ['given-back']);
+  assert.strictEqual(checkpoint.readCheckpoint(w.itemDir), null, 'the folder is gone, the draft with it');
+});
+
+test('an item with no sent draft gives back with no draftOutcome', (t) => {
+  const w = world(t);
+  seed(w);
+  gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
+  assert.ok(w.events().filter((e) => e.kind === 'given-back').every((e) => !('draftOutcome' in e)));
+});
+
+test('GIVE_BACK_NEEDS is the one array shapes holds', () => {
+  assert.strictEqual(gb.GIVE_BACK_NEEDS, shapes.GIVEN_BACK_NEEDS);
+});
+
 test('AC9.1: after the last step the loop resumes nothing: no checkpoint folder, no open wait', (t) => {
   // the loop resumes from items/ folders and open waits; its own pass over the repository is not isolated here
   const w = world(t);

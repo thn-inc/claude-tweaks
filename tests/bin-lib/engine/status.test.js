@@ -1370,6 +1370,7 @@ test('AC12: anything else thrown (a TypeError) is rethrown, never printed as cou
 
 // ---- the given-back lines (#7017, Task 5) ----
 const giveBack = require(path.join(LIB, 'engine', 'give-back'));
+const holds = require(path.join(LIB, 'engine', 'holds'));
 const GIVEN_LEAD = '  given back'.padEnd(45);
 function givenWorld(t, items) {
   const w = world(t);
@@ -1391,6 +1392,11 @@ test('AC8.1: one given-back line per item in the not-with-the-engine block, as d
     `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`, // holds.quiet turns the backtick into an apostrophe
   ]);
   assert.strictEqual(GIVEN_LEAD.length, 45);
+});
+
+test('AC8.1: words withheld from the comment print one pair of parentheses', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302, { words: '#12' })]]]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  at Plan · needs the network (${holds.NO_READING}) · 0.08 points`]);
 });
 
 test('AC8.1: an item proved large reads at Build, proved large; the newest of two comments is the one shown', (t) => {

@@ -22,6 +22,7 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { readGivenBack, NEED_LABELS } = require('./give-back');
+const { NO_READING } = require('./holds');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
 
@@ -172,7 +173,7 @@ function givenBackLines(items) {
     const read = readGivenBack(it.givenBack);
     let detail = 'given back (its comment no longer reads as written)';
     if (read) {
-      const needs = read.need === 'large' ? 'proved large' : `needs ${NEED_LABELS[read.need]}${read.words === null ? '' : ` (${read.words})`}`;
+      const needs = read.need === 'large' ? 'proved large' : `needs ${NEED_LABELS[read.need]}${read.words === null ? '' : read.words === `(${NO_READING})` ? ` ${read.words}` : ` (${read.words})`}`;
       detail = `at ${read.station} · ${needs} · ${read.points} points`;
     }
     return `${'  given back'.padEnd(COUNT_LEAD.length)}#${it.number}  ${detail}`;
