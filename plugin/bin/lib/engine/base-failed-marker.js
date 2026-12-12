@@ -21,7 +21,11 @@ const CHANGED_VALUES = Object.freeze(['main', 'machine', 'cannot-tell']);
 
 const REPO_RE = /^[A-Za-z0-9_.-]+$/;
 const SHA_RE = /^[0-9a-f]{7,40}$/;
-const MARKER_RE = /^<!-- engine-base-failed [A-Za-z0-9_.-]+ [0-9a-f]{7,40} (main|machine|cannot-tell) -->$/;
+// Built from CHANGED_VALUES so the reader and the writer cannot drift apart.
+// The values contain no regex metacharacters ('-' is literal outside a class).
+const MARKER_RE = new RegExp(
+  '^<!-- engine-base-failed [A-Za-z0-9_.-]+ [0-9a-f]{7,40} (' + CHANGED_VALUES.join('|') + ') -->$'
+);
 
 function markerLine(repoName, sha, changed) {
   if (typeof repoName !== 'string' || !REPO_RE.test(repoName)) {

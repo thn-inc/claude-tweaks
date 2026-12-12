@@ -60,6 +60,15 @@ test('AC4.1: the module source requires only node: built-ins', () => {
   assert.ok(control.some((s) => !s.startsWith('node:')), 'collector sees a non-node: specifier');
 });
 
+test('the reader accepts exactly CHANGED_VALUES and the source holds no second hand-typed copy', () => {
+  for (const v of CHANGED_VALUES) {
+    assert.equal(hasBaseFailedMarker(`<!-- engine-base-failed r a0f99e6 ${v} -->`), true, v);
+  }
+  assert.equal(hasBaseFailedMarker('<!-- engine-base-failed r a0f99e6 other -->'), false);
+  const src = fs.readFileSync(modPath + '.js', 'utf8');
+  assert.ok(!/main\|machine|machine\|cannot-tell/.test(src), 'no hand-typed alternation');
+});
+
 test('AC7.1: the reader refuses an inline marker, an unknown value, a non-string body and another engine marker', () => {
   const cases = [
     'see <!-- engine-base-failed claude-tweaks a0f99e6 main --> here',
