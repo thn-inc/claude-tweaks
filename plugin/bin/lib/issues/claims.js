@@ -181,7 +181,7 @@ function claimRelease(content) {
 // True when the claim was written by an older release than ownRelease; a missing or malformed
 // claim release counts as older. Throws when ownRelease is not X.Y.Z (the caller's own bug).
 function isOlderRelease(claimedRelease, ownRelease) {
-  if (!isReleaseVersion(ownRelease)) throw new Error(`isOlderRelease: own release is not X.Y.Z: "${ownRelease}"`);
+  if (!isReleaseVersion(ownRelease)) throw new Error(`isOlderRelease: own release is not X.Y.Z: ${JSON.stringify(ownRelease)}`);
   if (!isReleaseVersion(claimedRelease)) return true;
   return compareVersions(claimedRelease, ownRelease) < 0;
 }

@@ -1,6 +1,8 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   DEFAULT_TTL_HOURS,
   CLAIMS_BRANCH,
@@ -12,8 +14,6 @@ const {
   claimRelease,
   isOlderRelease,
 } = require('../../../plugin/bin/lib/issues/claims');
-const fs = require('node:fs');
-const path = require('node:path');
 
 const T0 = 1720000000000; // fixed epoch ms for deterministic tests
 
