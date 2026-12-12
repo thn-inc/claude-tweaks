@@ -291,7 +291,8 @@ const QUESTION_REQUIRED = Object.freeze([
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
-// The closed `Needs:` list (walk 3b); read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
+// The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
+// Read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
 const NEEDS_WORDS = Object.freeze(['github', 'sandbox', 'protected', 'network', 'tool', 'remove', 'rename', 'other']);
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
@@ -786,6 +787,8 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
   errors.push(...baseFailedErrors(event));
   errors.push(...branchFieldErrors(event));
+  // task rides on visit events only; tasks is the plan's count after a plan step that writes or splits. task.of against the
+  // latest tasks is left to the engine on purpose: events are history, so an older task.of may differ from the current count.
   if ('task' in event) {
     if (!['started', 'finished', 'sent-back'].includes(event.kind)) errors.push('task is allowed only on started, finished and sent-back events');
     const task = event.task;
