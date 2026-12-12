@@ -5,7 +5,7 @@
 // reader and its commit identity come from score-item.js as parameters, so there is one copy of each.
 const fs = require('fs');
 const path = require('path');
-const { unquote } = require('./replay-set');
+const { unquote, prefixed, gitLinePaths } = require('./replay-set');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const workspace = require('../../plugin/bin/lib/engine/workspace');
 
@@ -16,10 +16,10 @@ const shell = (p) => (SAFE.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
 const cut = (text, scrub) => scrub(String(text).split('\n')[0]).slice(0, 200);
 
 // The path a ---/+++ line names (C-quoted when it holds odd bytes), its a/ or b/ dropped; null for /dev/null.
-const named = (p) => {
-  const s = unquote(p.replace(/\t.*$/, ''));
-  return /^[ab]\//.test(s) ? s.slice(2) : null;
-};
+const named = (p) => prefixed(unquote(p.replace(/\t.*$/, '')));
+
+// A test path that could leave the work tree or is not written plainly: absolute, a "." or ".." segment, or not normalized.
+const unsafePath = (p) => path.posix.isAbsolute(p) || p.split('/').some((s) => s === '.' || s === '..') || path.posix.normalize(p) !== p;
 
 // The test files a merged diff writes and removes. A rename to a test path writes the new path; a delete, or a rename away
 // from a test path, removes the old one. `binary`: a test file's change is binary, which the harness cannot lay over.
@@ -43,12 +43,8 @@ function mergedTestPaths(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     if (line.startsWith('diff --git ')) {
       close();
-      const rest = line.slice('diff --git '.length);
-      const mid = (rest.length - 1) / 2;
-      const same = Number.isInteger(mid) && rest[mid] === ' ' && rest.slice(2, mid) === rest.slice(mid + 3);
-      const quoted = /^"(?:[^"\\]|\\.)*"/.exec(rest); // a quoted pair: its first path, as the second is the same but for rename lines
-      const p = quoted ? named(quoted[0]) : (same ? named(rest.slice(0, mid)) : null);
-      block = { from: p, to: p, gone: false, bin: false, hunks: false };
+      const [from = null, to = null] = gitLinePaths(line.slice('diff --git '.length)); // replay-set.js reads the header; rename lines correct it
+      block = { from, to, gone: false, bin: false, hunks: false };
       continue;
     }
     if (!block) continue;
@@ -72,6 +68,8 @@ async function layOver({ item, workDir, itemDir, github, base, commit, tree, pro
     const { write, remove, binary } = mergedTestPaths(item.diff);
     if (binary) return 'not laid over: a binary test file';
     if (write.length === 0 && remove.length === 0) return 'not laid over: the merged change touches no test file';
+    const bad = [...write, ...remove].find(unsafePath);
+    if (bad !== undefined) return `not laid over: ${cut(`a test path is not a plain relative path: ${bad}`, scrub)}`;
     const diffFile = path.join(itemDir, 'merged.diff');
     fs.writeFileSync(diffFile, item.diff);
     const index = path.join(itemDir, 'merged.index');
@@ -94,7 +92,7 @@ async function layOver({ item, workDir, itemDir, github, base, commit, tree, pro
       fs.copyFileSync(path.join(out, p), path.join(workDir, p));
     }
     const laid = workspace.stageTree({ github, workDir });
-    const made = git(['-C', workDir, 'commit-tree', laid, '-p', commit, '-m', 'replay merged tests'], idEnv);
+    const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', laid, '-p', commit, '-m', 'replay merged tests'], idEnv);
     git(['-C', workDir, 'update-ref', 'HEAD', made]);
     // A diff that only deletes test files appends no path: tests.affected still runs, on the tree without the deleted files.
     const command = [projectCard.tests.affected, ...write.map(shell)].join(' ');
