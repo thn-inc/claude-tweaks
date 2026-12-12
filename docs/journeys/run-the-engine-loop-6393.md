@@ -12,6 +12,7 @@ files:
   - plugin/bin/lib/engine/settings.js
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/admit.js
+  - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/shapes.js
   - tests/bin-lib/engine/loop.test.js
 ---

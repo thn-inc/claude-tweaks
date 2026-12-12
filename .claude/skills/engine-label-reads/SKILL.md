@@ -43,6 +43,10 @@ Its header names its recall limits (a label reached through another local, a com
 
 `GRANT_TOKEN` in grant-reads covers `SET_ASIDE`, `'set-aside'` and the three priority literals, so a presence read of them fails the scan as `auto:build` does. `tests/bin-lib/engine/set-aside-label-scan.test.js` separately fails any `plugin/bin` code or `plugin/skills` prose that removes `set-aside`: only an admin takes it off.
 
+### The `ready` label needs a `READY_PATH_ROSTER` row, both ways
+
+`ready` is not a grant: its presence is the fact. But any `lib/engine/*.js` whose raw text holds `LABELS.READY` (comments included), even only to list issues, is a hit of `tests/ready-gate-callers-conformance.test.js`'s grep, and that file's `READY_PATH_ROSTER` must classify it (`'not a ready path: reads the label …'`, as `door.js`, `status.js`, `check.js` and `loop.js` are). The check runs both ways: a read moved out of a file leaves that file's row stale, which fails too, so moving a read edits two rows (#7012 dropped `admit.js`'s row, added `door.js` and `status.js`, and met the scan twice, the second time only on CI). How to classify a hit is `blocker-surface-parity` item 7.
+
 ### Guarded globs
 
 `facts.ENGINE_GUARDED` lists the engine's own files and the project card; `facts.guardedGlobs(card)` is the card's list plus those. Read the guarded list only through `guardedGlobs`.
@@ -62,6 +66,7 @@ Its header names its recall limits (a label reached through another local, a com
 | Giving a test issue `set-aside` or a priority label with no history of it | engine-world seeds an admin change only for `auto:build`; with no `w.grants` or `w.events_` row the label reads as off, so the item stays in line |
 | Leaving a set-aside or priority label out of `unseenAsOff` | A full window with no counted change reads null, so a long-lived issue drops out as unread instead of standing in line or aside |
 | Running only the touched module's suites | The tree-walking scans (grant-reads, ready-gate callers) are not selected; #6812's build met two such failures (3dce39c77f) |
+| Filtering a listed issue set with `.includes(LABELS.AUTO_BUILD)` because `listOpenIssues`'s `labels:` matches any label | grant-reads fails it; ask the list for the grant label alone and check `ready` locally, leaving the grant to the door (status.js `doorRows`, #7012) |
 
 ## Reference
 
