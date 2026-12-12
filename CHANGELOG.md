@@ -73,6 +73,10 @@ Three conventions follow from how this repo works, and all are visible below:
 
 * Make end.test.js's refusal-line tests pass at the… ([#6988](https://github.com/thn-inc/claude-tweaks/issues/6988)) ([e23036c](https://github.com/thn-inc/claude-tweaks/commit/e23036c179b9963291f4f549c2be3579858c83ac))
 
+### Highlights
+* Run the test suite under the engine's macOS test sandbox on every pull request, so a change that breaks the engine's Test step fails at its own pull request.
+* Fix the engine's "card could not be posted" line so a long kept-folder path stays whole and the error detail is shortened instead, which unblocks engine items whose base tests failed on that line.
+
 ## [6.195.0](https://github.com/thn-inc/claude-tweaks/compare/v6.194.0...v6.195.0) (2026-12-11)
 
 
