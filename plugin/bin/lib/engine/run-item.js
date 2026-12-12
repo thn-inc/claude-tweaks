@@ -62,6 +62,7 @@ const endMod = require('./end');
 const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
+const baseState = require('./base-state');
 const shapes = require('./shapes');
 const tries = require('./tries');
 const judgeTry = require('./judge-try');
@@ -714,26 +715,50 @@ async function testPhase(s, cp) {
       try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
       throw err;
     }
-    if (c.verdict === 'green') return trip();
+    // a base that passed is recorded as the last pass of the repository, with this machine's facts (a cached verdict ran nothing now)
+    const card = admitted.projectCard;
+    const install = card && card.tests && typeof card.tests.install === 'string' && card.tests.install ? card.tests.install : null;
+    const pass = (endedAt) => baseState.recordPass(s.dir, s.slug, { base: cp.base, endedAt, command, install, machine: baseState.machineFacts({ runCmd: s.exec }) }, { say: s.say });
+    if (c.verdict === 'green') {
+      if (c.ran) pass(c.endedAt);
+      return trip();
+    }
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
+    let failure = 'tests';
+    let tests = c.all;
     if (c.verdict === 'setup') {
       // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
       if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
       put(s, { engine: null });
       if (c.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran on the base; the item stays at its checkpoint`);
-      return waitSetup(s, c.detail, AFFECTED);
+      // only a failed install of the base is the repository's failure; any other setup fault is this item's wait alone
+      if (c.faultStep !== 'install') return waitSetup(s, c.detail, AFFECTED);
+      failure = 'install';
+      tests = [];
+    }
+    const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: () => baseState.machineFacts({ runCmd: s.exec }) };
+    const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
+    let unrunnable = null;
+    if (c.cached && c.verdict === 'red') {
+      // a cached verdict holds three lines at most: the full list comes from a fresh run in the repository's own copy
+      const fresh = await baseState.runBaseAt(ctx, { repo: s.slug, commit: cp.base, card });
+      if (fresh.outcome === 'passed') {
+        pass(fresh.endedAt);
+        return trip();
+      }
+      if (fresh.outcome === 'interrupted') return interruptedMove(await stopped(s.signal) ? stopReason(s.signal) : fresh.reason);
+      if (fresh.outcome === 'unrunnable') unrunnable = fresh.detail;
+      else { failure = fresh.failure; tests = fresh.tests; }
     }
     // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
     put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
-    // the verdict leads, the paths follow it and the failing lines come last in the suffix, which the event never cuts: the printed
-    // line's 300 cut then takes failing-line tails, never the paths the person acts on; the command is in baseRed and on the card
-    const text = `the base ${cp.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
-    const failing = ` · failing: ${c.lines.join('; ') || 'no failing test line in its output'}`;
-    // the output file is this item's and written only by a run; a verdict read from the cache (shared by every item of the engine folder) has none here
-    const suffix = c.ran
-      ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`
-      : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
-    return waitSetup(s, text, AFFECTED, { suffix, replace: true });
+    if (unrunnable !== null) {
+      await waitSetup(s, unrunnable, AFFECTED);
+      return waitsOnBase();
+    }
+    // the repository's state holds the failing lines and the way out; the item's wait only says what it waits for
+    await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: s.say });
+    return waitsOnBase();
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
   s.say(`test · affected      passed · ${minutes(ms)}`);

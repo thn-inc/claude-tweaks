@@ -55,16 +55,17 @@ test('the update clears baseRed and updating before the tested run starts: a kil
   assert.strictEqual(w.remoteBranch(cp.branch), cp.commit);
 });
 
-test('AC7: main not moved — tested again on the same commit; a second red waits with no base run', async (t) => {
+test('AC7: main not moved — tested again on the same commit; a second red waits, its cached verdict run fresh in the repository copy', async (t) => {
   const w = await redBaseWait(t);
   const before = w.cp();
   w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
   const r = await goTest(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
   const cp = w.cp();
   assert.strictEqual(cp.commit, before.commit);
   assert.strictEqual(cp.updating, null);
-  assert.strictEqual(w.baseRuns.length, 1);
+  assert.strictEqual(w.baseRuns.length, 2);
   assert.ok(cp.baseRed);
   assert.ok(!kinds(w).includes('sent-back'), seq(w).join('\n'));
   assert.strictEqual(cp.roundTrips, 0);
@@ -276,7 +277,7 @@ test('an update whose push is refused waits on setup and counts no trip', async 
   assert.ok(w.lines.filter((l) => l.includes('waiting (setup)')).pop().includes('refused'), w.lines.join(' | '));
 });
 
-test('a new red base after main moved replaces the open wait\'s text; the same wait again writes nothing new', async (t) => {
+test('a new red base after main moved keeps the item\'s wait and moves the repository state to it; the same wait again writes nothing new', async (t) => {
   const w = await redBaseWait(t);
   const first = events.readWaiting(w.dir)[SETUP_SCOPE].event;
   const oldBase = w.cp().base;
@@ -287,24 +288,28 @@ test('a new red base after main moved replaces the open wait\'s text; the same w
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
   assert.strictEqual(w.baseRuns.length, 2, 'the new base was run');
   const open = events.readWaiting(w.dir)[SETUP_SCOPE].event;
-  assert.notStrictEqual(open.key, first.key);
+  assert.strictEqual(open.key, first.key, 'the item\'s wait names no base: it is the same wait');
   assert.strictEqual(open.text, r.text);
-  assert.ok(open.text.includes(trunk.slice(0, 7)) && open.text.includes('not ok 2 - y') && !open.text.includes(oldBase.slice(0, 7)), open.text);
-  assert.ok(w.lines.filter((l) => l.includes('waiting (setup)')).pop().includes(trunk.slice(0, 7)), w.lines.join(' | '));
-  // main stays: the verdict now comes from the cache, said once; a pass after that with the same words writes no event
+  const failing = JSON.parse(fs.readFileSync(path.join(w.dir, 'bases.json'), 'utf8')).repos['acme/widgets'].failing;
+  assert.deepStrictEqual([failing.base, failing.tests], [trunk, ['not ok 2 - y']]);
+  assert.notStrictEqual(failing.base, oldBase);
+  // main stays: the verdict comes from the cache and runs fresh; a pass after that with the same words writes no event
   w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 2 - y\n'));
   await goTest(w);
   const count = waitingEvents(w).length;
   w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 2 - y\n'));
   await goTest(w);
   assert.strictEqual(waitingEvents(w).length, count, JSON.stringify(waitingEvents(w)));
-  assert.strictEqual(w.baseRuns.length, 2);
+  assert.strictEqual(w.baseRuns.length, 4);
 });
 
 test('a red-base wait ends the Test as a pass does: its restart count and silences start again', async (t) => {
   const w = await redBaseWait(t);
   checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(w.cp(), { restarts: { 'test.affected': 1, silences: 1 } }), w.ctx().now);
   w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
   const r = await goTest(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
   const { restarts } = w.cp();

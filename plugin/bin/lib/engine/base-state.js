@@ -195,7 +195,7 @@ const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : 
 
 // Runs the card's base command on `commit` in the repository's own working copy, outside every item's copy.
 // ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }.
-// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, detail, endedAt }
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, detail, endedAt } (an interrupted one adds `reason`)
 async function runBaseAt(ctx, { repo, commit, card }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
@@ -216,7 +216,7 @@ async function runBaseAt(ctx, { repo, commit, card }) {
     if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
     return unrunnable(run.detail || 'the test command could not be run');
   }
-  if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, endedAt };
+  if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, reason: run.reason, endedAt };
   if (run.outcome === 'passed') return { outcome: 'passed', failure: null, tests: [], detail: null, endedAt };
   const lines = baseTest.failingLines(run.output, Infinity, scrub);
   return { outcome: 'failed', failure: 'tests', tests: lines.length ? lines : [NO_TEST_LINE], detail: null, endedAt };
