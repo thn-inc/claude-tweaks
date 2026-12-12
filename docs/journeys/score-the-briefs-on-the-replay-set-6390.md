@@ -5,6 +5,7 @@ files:
   - tools/engine-replay-score/replay-set.js
   - tools/engine-replay-score/merged-tests.js
   - tools/engine-replay-score/block.js
+  - tools/engine-replay-score/harness-git.js
   - tools/engine-replay-score/stamp.js
   - tests/bin-lib/engine/scored-stamp.test.js
   - plugin/engine/process.json
@@ -35,7 +36,7 @@ files:
   - A scoring line holds `item`, `testsFirstTime`, `filesChanged`, `filesBesideMerged`, `tokens` (input, output, cacheWrite, cacheRead), `findings`, then `held` (only when the engine would have held the item), `route`, `pass`, `failed` (only when `pass` is false), `ceilings`, `trips`, `testsLastTime`, `mergedTests` and `points`.
   - Build and Review each get the engine's own tries, so a worker that ends without a usable result is tried again as the engine would try it, and the line's tokens count every try.
   - After Build passes, the convention check runs as the engine's does. A change whose convention document the workers neither read nor were handed goes back to Build with that document, and the new visit gets its tries afresh.
-  - Trips back follow the engine's order. A failing Test sends the item back to Build with the failing output (`tests-failed`). A Review finding sends it back with the finding (`finding`). A convention document not read sends it back as above (`convention-not-read`). The three share one count against the process's `roundTrips`; `trips` is that count. Past the limit the engine would hold the item, so the line carries `held: a third trip back to build would be needed ({reason})`, and the tree it left is tested and reviewed once more with no further trip. The harness does not mirror the engine's comparison with a red base before a `tests-failed` trip: it takes the trip, and a red base keeps failing and ends held.
+  - Trips back follow the engine's order. A failing Test sends the item back to Build with the failing output (`tests-failed`). A Review finding sends it back with the finding (`finding`). A convention document not read sends it back as above (`convention-not-read`). The three share one count against the process's `roundTrips`; `trips` is that count. Past the limit the engine would hold the item, so the line carries `held: a third trip back to build would be needed ({reason})`, and the tree it left is tested and reviewed once more with no further trip. Before a `tests-failed` trip the failing tests are first run on the base, as the engine's Test step does: a green base takes the trip, and a red base holds the item with no trip counted (`held: the base {short id} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`).
   - Each item passes or fails. `pass` is false, with `failed` holding the first of these that applies, when: `held: {why}`; `given back` (no station of today's small route gives an item back, so it never fails an item yet); `a visit ended at the ceiling`; `the Test step failed`; `a finding left as is`. `ceilings` counts the visits' tries that ended at a ceiling, and `testsLastTime` is whether the last Test step passed (false when no Test ran).
   - When the engine would have held the item after Build (a gap card; on the last try a ceiling, a partial card or no valid card; or a trip back past the limit) but the worker finished its turn and left a change, that change is tested and reviewed anyway, and the line carries `held` with the reason.
   - When the worker finished its turn but Build left no change at all, that is scored too, not reported as not run. The line has `testsFirstTime: false` (nothing was tested), empty `filesChanged` and `filesBesideMerged`, the tokens of the Build tries that ran, and `findings: null` (Review is not run on an empty diff). `held` names why, for example `no usable end in 2 tries (ended with no change)` or `a gap card: {question} (no change)`.
@@ -66,7 +67,7 @@ files:
       - its tries ran out and the last worker died, was stopped, or left a stream cut short (a gap card whose stream is cut short says the worker met a gap it cannot settle);
       - the worker's tree could not be staged;
       - a convention document the trip back must hand over is not in this checkout, or the documents would be over the convention limit.
-    - **Test:** the local commit fails; or the test command could not run on its commit, or was stopped.
+    - **Test:** the local commit fails; the test command could not run on its commit, or was stopped; or, before a trip back for failing tests, the test command could not run on the base, or was stopped there.
     - **Review:**
       - the diff is over the review material limit;
       - `git diff` fails;
