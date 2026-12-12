@@ -211,7 +211,7 @@ test('rev-parse failing other than exit 1 throws; exit 1 means no parent', () =>
 });
 
 // ---- Task 4: buildSet ----
-const { buildSet, renderList } = require('../../tools/engine-replay-score/build-set');
+const { buildSet, renderList, ordinal } = require('../../tools/engine-replay-score/build-set');
 const { readReplaySet } = require('../../tools/engine-replay-score/replay-set');
 
 const MAIN_CARD = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-05\ntests:\n  affected: npm test\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens:\n  - app/screens/**\n';
@@ -429,4 +429,43 @@ test('a null node inside a pull or label list is skipped', () => {
   assert.deepEqual(closingPull(issue([null, p]), { slug: REPO, cutoff: CUT }), { number: 6, mergedAt: '2026-12-08T00:00:00Z', oid: 'o6' });
   const page = { issues: [issue([p], { number: 10, labels: { nodes: [null, { name: 'size:medium' }] } }), null] };
   assert.deepEqual(candidatesIn(page, { slug: REPO, cutoff: CUT }).map((c) => c.number), [10]);
+});
+
+test('a parentless merge commit is left out by check 3, not check 2', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const rootOid = f.git(['rev-list', '--max-parents=0', 'HEAD']).trim();
+  const all = [...issues, { number: 99, title: 'Root', body: 'b', oid: rootOid, mergedAt: at(99) }];
+  const r = run(f, fakeGh([all]).gh, scratchDir('build-set-out-'));
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.leftOut, [{ number: 99, why: "its base cannot run the card's test command: the merge commit has no parent" }]);
+});
+
+test('ordinal: English suffixes', () => {
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111, 112].map(ordinal),
+    ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '101st', '111th', '112th']);
+  const list = renderList({ before: '2026-12-11', count: 1, chosen: [{ number: 5, mergedAt: at(5), pull: 1005, keyFiles: 1, tests: 1, outcome: 'written' }], leftOut: [{ number: 6, why: 'touches no tests' }] });
+  assert.equal(list.split('\n')[2], 'left out, merged after the 1st item:');
+});
+
+test('equal merge times: the higher issue number goes first', () => {
+  const { f, issues } = setRepo([{ ...ok(1), mergedAt: at(50) }, { ...ok(2), mergedAt: at(50) }, ok(3)]);
+  const r = run(f, fakeGh([issues]).gh, scratchDir('build-set-out-'), { count: 2 });
+  assert.deepEqual(r.chosen.map((c) => c.number), [2, 1]);
+});
+
+test('one issue on two pages is counted once', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const r = run(f, fakeGh([issues, [issues[11]]]).gh, scratchDir('build-set-out-'));
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.chosen.map((c) => c.number), range(1, 12).reverse());
+});
+
+test('a rule.json that cannot be written is code 1', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const failing = { ...fs, renameSync: (a, b) => { if (String(b).endsWith('rule.json')) throw new Error('read-only'); return fs.renameSync(a, b); } };
+  const setDir = scratchDir('build-set-out-');
+  const r = run(f, fakeGh([issues]).gh, setDir, { fs: failing });
+  assert.equal(r.code, 1);
+  assert.equal(r.error, 'rule.json could not be written: read-only');
+  assert.ok(!fs.existsSync(path.join(setDir, 'rule.json')));
 });

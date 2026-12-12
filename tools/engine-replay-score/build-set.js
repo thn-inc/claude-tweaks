@@ -178,6 +178,7 @@ function buildSet({ setDir, before, count, gh, git, root, now, fs = nodeFs }) {
       const body = c.body || '';
       const keyFiles = keyFilesOf({ body, labels: c.labels });
       const item = gitItem({ git, oid: c.pull.oid });
+      if (item.base === null) { leftOut.push({ number: c.number, why: `its base cannot run the card's test command: ${baseCanRun({ git, base: null })}` }); continue; }
       const row = pathRowsOf({ files: [...new Set([...keyFiles, ...item.files])], card });
       if (row) { leftOut.push({ number: c.number, why: `${ROW_WORDS[row.row]}: ${row.path}` }); continue; }
       const tests = testsTouched(item.files);
@@ -202,6 +203,13 @@ function buildSet({ setDir, before, count, gh, git, root, now, fs = nodeFs }) {
   return { code: chosen.length === count && !failedWrite ? 0 : 1, chosen, leftOut, error: null };
 }
 
+// 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st ...
+function ordinal(n) {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] || 'th';
+  return `${n}${suffix}`;
+}
+
 function renderList({ before, count, chosen, leftOut }) {
   const lines = [`the replay set's medium items, by the rule fixed on ${before}: ${chosen.length} of ${count} found`];
   for (const r of chosen) {
@@ -209,11 +217,11 @@ function renderList({ before, count, chosen, leftOut }) {
     lines.push(`  #${r.number}  merged ${r.mergedAt.slice(0, 10)} by #${r.pull}  key files ${r.keyFiles}  tests touched ${r.tests}  ${outcome}`);
   }
   if (leftOut.length) {
-    lines.push(chosen.length >= count ? `left out, merged after the ${count}th item:` : 'left out:');
+    lines.push(chosen.length >= count ? `left out, merged after the ${ordinal(count)} item:` : 'left out:');
     for (const l of leftOut) lines.push(`  #${l.number}  ${l.why}`);
   }
   lines.push('Keep the set under version control: git -C <replay set> add -A, then git -C <replay set> commit');
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { buildSet, writeItem, renderList, gitItem, baseCanRun, pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
+module.exports = { buildSet, writeItem, renderList, ordinal, gitItem, baseCanRun, pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
