@@ -95,6 +95,7 @@ git commit -m "Add the failing-base marker module — markerLine and hasBaseFail
 ### Task 2: The engine-small pass skips a marked record
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/dispatch/engine-small.js` (`engineSmallExclusions`'s singleton loop; one top-level require)
@@ -102,9 +103,9 @@ git commit -m "Add the failing-base marker module — markerLine and hasBaseFail
 
 **Interfaces:**
 - Consumes: `hasBaseFailedMarker(body)`, `markerLine(repoName, sha, changed)` from Task 1.
-- Produces: no new export; `engineSmallExclusions` keeps its signature and output shape.
+- Produces: no new export in either module (spec: "no other change to either" caller); `engineSmallExclusions` keeps its signature and output shape.
 
-- [ ] **Step 1: Write the failing tests.** In the section add `const MARKER = require('../../../plugin/bin/lib/engine/base-failed-marker').markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main');` and `const marked = (number, labels, changed = 'main') => ({ ...smallRec(number, labels), body: \`Main fails.\n\n\${…markerLine with changed…}\n\` });`.
+- [ ] **Step 1: Write the failing tests.** In the section add `const MARKER = require('../../../plugin/bin/lib/engine/base-failed-marker').markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main');` and `const marked = (number, labels = SMALL_LABELS, changed = 'main') => ({ ...smallRec(number, labels), body: \`Main fails.\n\n\${…markerLine with changed…}\n\` });`.
 
 ```js
 test('AC8.1: a marked small ready granted record is not left to the engine; the unmarked one is', () => {
@@ -114,26 +115,26 @@ test('AC8.1: a marked small ready granted record is not left to the engine; the 
   assert.ok(!r.stderr.includes('#9107'), r.stderr);
 });
 test('AC2.1: the cannot-tell marker also keeps a small ready granted record from the engine', ...); // groups [[marked(9107, SMALL_LABELS, 'cannot-tell')]] -> entries []
-test('AC9.1: every small record marked -> no entry and no left-to-the-engine line', ...); // groups [[marked(9107)], [marked(9108)]]; entries []; assert.ok(!r.stderr.includes('engine-small: left to the engine'))
+test('AC9.1: every small record marked -> no entry and no left-to-the-engine line', ...); // groups [[marked(9107, SMALL_LABELS)], [marked(9108, SMALL_LABELS)]]; entries []; assert.ok(!r.stderr.includes('engine-small: left to the engine'))
 test('AC11.1: the marked record stays in dispatch-groups.json and bare drain can rank it', ...); // same groups as AC8.1; groupNumbers(r) deepEqual [[9101],[9107]]; rankNext(r.json('dispatch-groups.json'), r.json('dispatch-exclusions.json')).map(c => c.number) includes 9107 and not 9101
-test('AC6.1: a small ready granted record with no string body is excluded as today', ...); // groups [[smallRec(9101)], [{...smallRec(9102), body: null}], [{...smallRec(9103), body: 7}]] -> records [9101, 9102, 9103]
+test('AC6.1: a small ready granted record with no string body is excluded as today', ...); // groups [[smallRec(9101, SMALL_LABELS)], [{...smallRec(9102, SMALL_LABELS), body: null}], [{...smallRec(9103, SMALL_LABELS), body: 7}]] -> records [9101, 9102, 9103]
 test('AC5.1/AC5.2: a marked record without auto:build gets no way in', ...);
-test('engine-small: a marked small record in a two-record group is untouched', ...); // groups [[marked(9108), smallRec(9109, ['auto:build','ready','size:medium'])]] -> entries []; groupNumbers deepEqual [[9108, 9109]]
+test('engine-small: a marked small record in a two-record group is untouched', ...); // groups [[marked(9108, SMALL_LABELS), smallRec(9109, ['auto:build','ready','size:medium'])]] -> entries []; groupNumbers deepEqual [[9108, 9109]]
 test('AC12.1: the retained fence entriesFromFiles returns no entry for the marked record', ...);
 ```
 
-AC5 test: (a) the pool fetch requires the grant — assert `QUEUE_ARGV` (export it from `queue-pull.js` only if not already exported; check `module.exports` first and prefer an existing export) contains `'--label', 'auto:build'` adjacently; (b) `engineSmallExclusions({ groups: [[marked(9110, ['ready', 'size:low'])]], keyOn: true, readCard: () => ({ ok: true, text: CARD_ON }), stderr })` returns `[]` and the input groups array is deep-equal to a copy taken before the call (the marker adds nothing and mutates nothing).
+AC5 test: (a) the pool fetch requires the grant — run `pull(S1())` (the default passes, which include the pool fetch) and assert one of its recorded `ghCalls` starts `['issue', 'list', '--label', 'auto:build']`; no export is added to `queue-pull.js`; (b) `engineSmallExclusions({ groups: [[marked(9110, ['ready', 'size:low'])]], keyOn: true, readCard: () => ({ ok: true, text: CARD_ON }), stderr })` returns `[]` and the input groups array is deep-equal to a copy taken before the call (the marker adds nothing and mutates nothing).
 
-AC12.1 test: write `[[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]]` to a temp `groups.json` (`fs.mkdtempSync(path.join(os.tmpdir(), …))`, removed in `t.after`), call `entriesFromFiles` (export it from `engine-small.js` — add to `module.exports`) with `{ groupsPath, integrationBranch: 'main', stderr: { write: (s) => errs.push(s) }, deps: { resolvePolicy: () => ({ 'engine-takes-small': { value: 'on' } }), run: () => CARD_ON } }`; assert the result deep-equals `[{ reason: 'engine-small', records: [9101], detail: { route: 'small' } }]`.
+AC12.1 test: through the existing `runFence` export (no new export — it calls `entriesFromFiles` with the same arguments): write `[[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]]` to a temp `groups.json` and `[]` to a temp `exclusions.json` (`fs.mkdtempSync(path.join(os.tmpdir(), …))`, removed in `t.after`), call `runFence({ exclusionsPath, groupsPath, integrationBranch: 'main', stderr: { write: (s) => errs.push(s) }, deps: { resolvePolicy: () => ({ 'engine-takes-small': { value: 'on' } }), run: () => CARD_ON } })`; assert it returns `0` and the exclusions file (read with `JSON.parse`) deep-equals `[{ reason: 'engine-small', records: [9101], detail: { route: 'small' } }]`.
 
 AC10.1 needs no new test: the existing `engine-small: key off -> no exclusion and no card read` must stay green (Step 4 runs it).
 
 - [ ] **Step 2: Run to verify the new tests fail**
 
 Run: `node --test --test-name-pattern="engine-small|AC(2|5|6|8|9|11|12)" tests/bin-lib/dispatch/queue-pull.test.js`
-Expected: AC8.1, AC2.1, AC9.1, AC12.1 FAIL (9107 is excluded today; `entriesFromFiles` not exported); AC6.1, AC11.1-ranking, two-record-group and AC5 may already pass (they pin today's behavior).
+Expected: AC8.1, AC2.1, AC9.1, AC12.1 FAIL (9107 is excluded today); AC6.1, AC11.1-ranking, two-record-group and AC5 may already pass (they pin today's behavior).
 
-- [ ] **Step 3: Implement.** In `engine-small.js` add `const { hasBaseFailedMarker } = require('../engine/base-failed-marker');` beside the existing requires; in the singleton loop add `&& !hasBaseFailedMarker(g[0].body)` after `isSmallRoute(g[0])`; extend the loop's comment by one clause: a record carrying the engine's failing-base marker is the session lane's whatever its size (#6999). Add `entriesFromFiles` to `module.exports`.
+- [ ] **Step 3: Implement.** In `engine-small.js` add `const { hasBaseFailedMarker } = require('../engine/base-failed-marker');` beside the existing requires; in the singleton loop add `&& !hasBaseFailedMarker(g[0].body)` after `isSmallRoute(g[0])`; extend the loop's comment by one clause: a record carrying the engine's failing-base marker is the session lane's whatever its size (#6999). `module.exports` is unchanged.
 
 - [ ] **Step 4: Run to verify they pass, the existing engine-small tests included**
 
@@ -146,7 +147,6 @@ Expected: PASS, 0 failures (includes `engine-small: key off …` and the AC4.1 r
 git add plugin/bin/lib/dispatch/engine-small.js tests/bin-lib/dispatch/queue-pull.test.js
 git commit -m "Keep the failing-base issue out of engine-small — the session lane takes it whatever its size (#6999)"
 ```
-(Add `plugin/bin/lib/dispatch/queue-pull.js` only if Step 1 had to export `QUEUE_ARGV`.)
 
 ### Task 3: The four prose places
 
