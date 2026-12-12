@@ -253,6 +253,18 @@ A count is identified by the machine whose events file carried it, with `repo` a
 
 The mark in force is the newest item-less `decided` set event for `count-mark`; `value: 'none'` is no mark. An item counts by when it merged. A question is one `held` event. A machine whose `word` lacks `count-mark` writes no `counted` event.
 
+## The medium route's events
+
+The medium route adds no event kind. It uses the existing kinds with new step names and two optional fields.
+
+The plan station has three steps. `plan.write` is the planner's visit. `plan.check` is code: it has no worker block. Its outcome `split` sends the plan to `plan.split`, a planner visit that splits a task. The build station has one step on this route, `build.task`. These step names are fixed with the process data's.
+
+The `task` field is an object `{ n, of }` on `started`, `finished` and `sent-back` events. `n` is the task's number in the plan. `of` is the plan's task count when the event was written. Both are positive integers, `n` is at most `of`, and extra keys are ignored.
+
+The `tasks` field is a positive integer on a `finished` event at `plan.write` or `plan.split` only. It is the plan's whole task count after that step. A split's count replaces the one before.
+
+Whether a later `task.of` equals the latest `tasks` is the engine's to keep, not the validator's. Both fields only gain meaning and never change shape. The example lines are item 7010's in `plugin/engine/examples/events.jsonl`. The count of kinds stays sixteen.
+
 ## The Engine settings issue
 
 Each repository the engine runs in has one open issue labelled `engine-settings` and titled `Engine settings`; the oldest open issue with the label is the one in use. The engine opens it, writes its text and rewrites the text when a newer engine runs there. Its last line is the marker `<!-- engine-settings {version} -->`, `{version}` being `major.minor.patch`, optionally followed by a prerelease suffix. The marker's form is a contract: a later form is added beside this one, and readers keep reading this one. An engine rewrites the text only when the marker's version is lower than its own, and leaves it alone when its own version is unknown.
