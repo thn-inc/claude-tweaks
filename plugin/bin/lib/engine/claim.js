@@ -96,6 +96,8 @@ const CALL_PERMISSIONS = Object.freeze({
   "read the engine's own account": entry('metadata', 'read', true),
   'read an issue': entry('issues', 'read'),
   'read the state of an issue': entry('issues', 'read'),
+  'read whether a blocking part is merged': entry('pull_requests', 'read'), // its answer is pull request facts
+  'list the parts of an order': entry('issues', 'read'),
   'list open issues': entry('issues', 'read'),
   'read the grant history': entry('issues', 'read'),
   'read the labels of an issue': entry('issues', 'read'),

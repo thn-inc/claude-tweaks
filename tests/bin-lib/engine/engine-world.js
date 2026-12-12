@@ -443,6 +443,19 @@ function world(t, opts = {}) {
           const state = (w.foreign || {})[ref] || (w.realReads && w.issues.has(Number(fields.number)) ? w.issues.get(Number(fields.number)).state : undefined);
           return state ? ok(JSON.stringify({ data: { repository: { issue: { state } } } })) : bad(`gh: Could not resolve to an Issue with the number of ${fields.number}.`);
         }
+        // order.js's reads (#7026): whether a blocking part is merged (an issue's `closingPulls`, absent: none; its `stateReason`, absent
+        // on a closed issue: COMPLETED; the default branch is trunk) and an order's parts (the issues whose `parent` is the number)
+        if (/closedByPullRequestsReferences/.test(query) || /subIssues\(first:100/.test(query)) {
+          const i = w.issues.get(Number(fields.number));
+          const here = i && (i.repo || SLUG) === slug;
+          const at = fields.cursor === undefined ? 0 : Number(fields.cursor);
+          const page = (rows) => ({ pageInfo: { hasNextPage: rows.length > at + 100, endCursor: String(at + 100) }, nodes: rows.slice(at, at + 100) });
+          if (/subIssues\(first:100/.test(query)) {
+            const rows = !here ? null : [...w.issues.values()].filter((p) => p.parent === i.number).map((p) => ({ number: p.number, state: p.state, repository: { nameWithOwner: p.repo || SLUG } }));
+            return ok(JSON.stringify({ data: { repository: { issue: rows === null ? null : { subIssues: page(rows) } } } }));
+          }
+          return ok(JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'trunk' }, issue: !here ? null : { state: i.state, stateReason: i.stateReason || (i.state === 'CLOSED' ? 'COMPLETED' : null), closedByPullRequestsReferences: page(i.closingPulls || []) } } } }));
+        }
         // the client's own issue read (realReads): the issue of w.issues in GraphQL's shape, or GraphQL's NOT_FOUND
         if (w.realReads && /issue\(number:\$number\)\{ number title/.test(query)) {
           const i = w.issues.get(Number(fields.number));
