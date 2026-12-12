@@ -25,6 +25,7 @@ Scope keywords: WAIT_CAUSES, base-failed
 
 Waived tests/bin-lib/engine/example-table.js: read only — it already maps events.jsonl to validateEvent, so the new lines are validated without editing it.
 Waived tests/bin-lib/engine/release-compat.test.js: run, never edited — AC11.1 requires it to pass unchanged.
+Waived tests/bin-lib/engine/measured-kind.test.js: run only — on this base it no longer pins EVENT_KINDS.length, so AC7's half there needs no edit (Global Constraints).
 Waived plugin/engine/scored.json: not touched — the example files are not scored files (spec Gotchas).
 
 ## Review Focus
