@@ -49,7 +49,8 @@ function closePull(github, slug, pr) {
 }
 
 // The open issues of a repository, newest first, never naming `body`; `labels` (a constant list) narrows the query to issues
-// that carry every one. Paged by hand on `pageInfo` (a hundred a page, the cursor sent as a `-f` variable): once `limit` issues
+// that carry ANY one of them (GitHub's GraphQL `labels:` filter is an OR, checked live on #7012); a caller that needs every
+// label checks the rest on the listed `labels` itself. Paged by hand on `pageInfo` (a hundred a page, the cursor sent as a `-f` variable): once `limit` issues
 // are in hand no further page is read, so the limit bounds the fetch (the page that reaches it is kept whole). `total` is the
 // repository's own count from the first page. -> { total, issues: [{ number, title, labels: string[], parent: number | null, subIssues: number }] }
 // Owner and name are bound as `-f` variables (an all-numeric name must stay a string).

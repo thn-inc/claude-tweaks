@@ -158,10 +158,10 @@ A result of fewer than ten records is thin: `baseline.json` says so, and the rep
 Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every repository. It is one folder per item, named by the issue number and holding `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the state the item was built from) and `merged.diff` (the diff the item merged as). Each item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base, and nothing is pushed. It runs only on a platform the engine's sandbox was proved on (`docs/engine-setup-measurements.md`). Run:
 
 ```
-node tools/engine-replay-score.js {replay set}
+node tools/engine-replay-score.js {replay set} [--route {name}] [--items small|medium]
 ```
 
-Each item prints one JSON line. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness decides nothing, so a cheaper brief that finds less shows up only in that comparison. When every item ran, the harness writes `plugin/engine/scored.json`. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason. The scoring line's keys and every reason an item cannot run are in `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`.
+`--route` names a route in the process data (it defaults to the small route) and `--items` picks the items by size. An item's size is the word `small` or `medium` in an optional `size` file in its folder; with no file it is small. `--items` defaults to the route's own size, any other route needs an explicit `--items`, and another word exits 2. An item whose size is not known (a folder name that is no issue number, or a `size` file that holds another word, `size holds neither small nor medium`, or cannot be read) is in no selection: it prints its not-run line, is not counted in the selected total, and still blocks the stamp and makes the run exit 1. Each item prints one JSON line, and each now passes or fails: the rule, with the trips back to Build, is in the journey below. After the last line the score block prints on stderr. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness judges each item's route by a fixed rule but gives no verdict on whether the change is good, so a cheaper brief that finds less shows up only in that comparison. When every item ran, a run of `--route small --items small` (the default) writes `plugin/engine/scored.json`; any other run prints `no stamp written: one stamp for each route is not in this release` and writes none. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason. The scoring line's keys and every reason an item cannot run are in `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`.
 
 ## Switching the loop on
 
@@ -199,6 +199,8 @@ The proof has an install leg, which runs the same `runInstallCommand` the Test s
 - `--real-only`: skip the attempt legs and run only the real launches.
 - `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
 - `--affected {command}`: the same, with this command in place of the card's.
+
+CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`), so a change that breaks the Test step goes red at its own pull request.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 

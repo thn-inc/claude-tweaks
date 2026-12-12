@@ -104,8 +104,15 @@ function cardComment(card, { repoName, number, scrub = (t) => t }) {
 
 // The room a detail has on a printed line: the item's say cuts a line at 300 after its "#N " prefix (collapse folds the
 // double space; counting "#N  " is a deliberate one-character slack), so what is fixed around the detail (its lead and
-// tail) is taken off, with a floor of 50.
-const detailRoom = (number, fixed) => Math.max(300 - `#${number}  `.length - fixed.length, 50);
+// tail) is taken off. The kept folder wins: the detail gives up room first, down to the 3-character "..." mark (the smallest
+// room collapse cuts correctly), and only a folder with no room past that mark is cut by the say's 300.
+const detailRoom = (number, fixed) => Math.max(300 - `#${number}  `.length - fixed.length, 3);
+
+// The card-failure line: the detail sized to leave the kept clause whole.
+function cardFailureLine(number, said, kept) {
+  const lead = "the worker's card could not be posted on the issue (";
+  return `${lead}${collapse(said, detailRoom(number, lead + `); ${kept}`))}); ${kept}`;
+}
 
 // The integration 403 claim.js throws as a NoCredentialError (a 401 goes on up).
 const integrationRefusal = (err) => Boolean(err && err.name === 'NoCredentialError' && err.status === 403);
@@ -145,11 +152,9 @@ function postCard({ github, slug, number, itemDir, work, print, scrub, sayScrub 
     detail = err && err.message ? err.message : String(err);
   }
   const kept = work.kept.includes('handoff-card.txt') ? `it is kept in ${sayScrub(work.keptDir)}` : 'it was not kept';
-  // The printed line is cut at 300 (the item's say), so the detail is sized to leave the kept clause whole.
+  // The printed line is cut at 300 (the item's say): the kept folder wins, the detail gives up room first.
   const said = sayScrub(collapse(editDetail === null ? detail : `${editDetail}; ${detail}`, 400));
-  const lead = "the worker's card could not be posted on the issue (";
-  const room = detailRoom(number, lead + `); ${kept}`);
-  print(`${lead}${collapse(said, room)}); ${kept}`);
+  print(cardFailureLine(number, said, kept));
 }
 
 function closingComment(cp, why) {
@@ -335,4 +340,4 @@ const endFor = (s, reason) => endWithoutMerge({
   host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
 });
 
-module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, endWithoutMerge, endUnheldClaim, endFor };
+module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor };

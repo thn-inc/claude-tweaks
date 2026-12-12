@@ -1,0 +1,60 @@
+# Engine Test step (#6946): runs the project card's tests.baseline the way the
+# engine's Test step runs it, on every pull request.
+#
+# What it proves: the card's baseline command passes under the engine's macOS
+# Seatbelt profile and reduced environment, in a standalone clone at an
+# engine-length item folder, through runTestCommand. A change to the profile is
+# picked up automatically, because the tool calls runTestCommand and keeps no
+# copy of it.
+#
+# What it does not prove: the loopback and setuid-ps suites the card excludes
+# from its baseline. test.yml runs those.
+#
+# No paths filter on purpose: a skipped path-filtered workflow leaves a required
+# check waiting forever. Making engine-test-step a required check is a repository
+# setting a human makes once main is green under it. Every push cancels the run
+# in progress.
+name: engine-test-step
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: engine-test-step-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  engine-test-step:
+    name: engine Test step (macos-latest)
+    runs-on: macos-latest
+    # The card's baseline took 3581 s on macos-latest (run 48972169923), so 60 minutes cancelled it.
+    timeout-minutes: 120
+    env:
+      # Kept for parity with macos-release-check.yml and for any git the tool itself runs outside the sandbox. It does not
+      # reach the sandboxed command: runTestCommand's testEnv passes on only PATH, HOME, USER and LANG.
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@invalid.example
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@invalid.example
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Run the card's baseline under the engine's sandbox
+        shell: bash
+        run: node tools/engine-test-step-ci.js --log "$RUNNER_TEMP/engine-test-step.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: engine-test-step-log
+          path: ${{ runner.temp }}/engine-test-step.log
+          retention-days: 7
+          if-no-files-found: warn

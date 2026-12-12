@@ -44,9 +44,9 @@ test('POLICY_KEYS entries are unique', () => {
   assertLastBump(__filename);
   // Changes only with a recorded reason. Recompute by counting the merged list,
   // never by summing either side's delta (IL-99); history is `git log -L`.
-  // Last bump: 127 -> 129, #6749
-  assert.strictEqual(POLICY_KEYS.length, 129);
-  assert.strictEqual(new Set(POLICY_KEYS.map((k) => k.key)).size, 129);
+  // Last bump: 129 -> 130, #7012
+  assert.strictEqual(POLICY_KEYS.length, 130);
+  assert.strictEqual(new Set(POLICY_KEYS.map((k) => k.key)).size, 130);
 });
 
 const SHARED_DIR = path.join(__dirname, '..', 'plugin', 'skills', '_shared');
@@ -1523,3 +1523,19 @@ test('auditPolicy from a linked worktree audits the main checkout\'s policy.yml'
     assert.strictEqual(calls().length, 2, 'each call retries; nothing was stored');
   });
 }
+
+test('AC13.1: engine-takes-wider is an off|on enum, default off, policyOnly, refused from the factory layer, advanced merge-safety (#7012)', () => {
+  const { FACTORY_REFUSED_KEYS } = require('../plugin/bin/lib/policy-factory');
+  const K = 'engine-takes-wider';
+  const row = POLICY_KEYS.find((k) => k.key === K);
+  assert.ok(row, 'engine-takes-wider row exists');
+  assert.deepStrictEqual([row.type, row.values, row.default, row.policyOnly, row.tier, row.category], ['enum', ['off', 'on'], 'off', true, 'advanced', 'merge-safety']);
+  assert.ok(FACTORY_REFUSED_KEYS.includes(K), 'refused from the factory layer, like engine-takes-small');
+  const read = (policyRaw, opts = {}) => resolvePolicyKeys([K], { policyRaw, ...opts })[K];
+  assert.deepStrictEqual(read(''), { value: 'off', source: 'default' });
+  assert.strictEqual(read('engine-takes-wider: on\n').value, 'on');
+  const bad = read('engine-takes-wider: On\n');
+  assert.deepStrictEqual([bad.value, bad.invalid], ['off', true]);
+  assert.strictEqual(read('', { runConfigRaw: 'engine-takes-wider: on\n' }).value, 'off', 'a run config never sets it');
+  assert.strictEqual(read('', { factoryRaw: 'engine-takes-wider: on\n' }).value, 'off', 'the factory layer never sets it');
+});

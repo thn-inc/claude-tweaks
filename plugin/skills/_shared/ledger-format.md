@@ -159,7 +159,7 @@ Resolve the `ceiling` per `_shared/autonomy-ceiling.md`'s existing precedence la
 `bookkeepingPermissions(ceiling).ledgerNarrowing === true` (`bin/lib/issues/autonomy.js`), before
 building the table below, check each remaining `open` item's Phase 1 blocker reason against
 `bin/lib/issues/autonomy.js`'s `clearsFloor(blockerReason)`. For every item where it
-returns `true`: auto-select `Route to a record → Keep (backlog)` — the only disposition this
+returns `true`, unless the Own-record check below excludes it: auto-select `Route to a record → Keep (backlog)` — the only disposition this
 capability ever authorizes from this drill; never `Fix anyway`, `Accept`, `Drop`, or `Defer →
 parked` — compose the staged-proposal body exactly as Phase 3's `Keep` branch below already does (the staged header's `Defer-reason:` value is the reason that cleared the floor: the structured value itself when the check read one, else the structured twin of the matching regex group per `_shared/deferral-gate.md`'s floor-mapping table),
 update ledger status to `deferred` (note `→ backlog`; the Resolution names the staged path, `staged/ledger-record-{slug}.md`, spec-qualified in a multi-spec run per the Resolution-text requirements) with `ledger-row --row {N}` (a non-zero exit: the Writer section), and log:
@@ -182,6 +182,12 @@ not get an `AskUserQuestion` drill. Items whose blocker reason returns `false` (
 outside the five categories) fall through to the unchanged per-item drill below — the floor check
 fails closed, exactly as if the capability were locked for that one item.
 
+**Own-record check (#4413), for `ledgerNarrowing` and `ledgerRouteRemainder`.** Before auto-routing
+an item, compare it with each record this run builds (the `#N`s in the ledger heading). When that
+record stays open after this run (e.g. blocked externally) and already asks for the item's
+outstanding work, never auto-route it, since the new record would duplicate that one: the item stays
+`open` and falls through to the per-item drill below.
+
 **`ledgerRouteRemainder` (`unattended` only) — the items the floor check above leaves behind.**
 `ledgerNarrowing` (checked above) is `trusted`+; `ledgerRouteRemainder` is a stricter,
 `unattended`-only capability that widens the *same* routing one step further — see
@@ -190,8 +196,8 @@ the *record itself* once staged, not whether an item gets routed here at all) �
 as an earlier unlock of the other. When `bookkeepingPermissions(ceiling).ledgerRouteRemainder ===
 true`, after the narrowing check above, run the same `clearsFloor(blockerReason)` test again
 against every item still `open` — items the narrowing step already routed are gone from this set
-by construction, so this never double-routes one. For every item where it returns `true`:
-auto-select `Route to a record → Keep (backlog)` — the same restricted disposition
+by construction, so this never double-routes one. For every item where it returns `true` and the
+Own-record check does not exclude it: auto-select `Route to a record → Keep (backlog)` — the same restricted disposition
 `ledgerNarrowing` uses and no other (`Fix anyway`, `Accept`, `Drop`, and `Defer → parked` are never
 auto-chosen at any tier — this capability only widens *routing*, per the family's Non-Goals), stage
 the record proposal exactly as Phase 3's `Keep` branch does, update status to `deferred` (note
@@ -205,7 +211,7 @@ AUTO {time} — Ledger Phase 2: item #{N} auto-routed to backlog as {ref} (defer
 
 At `supervised`/`trusted` (this capability locked), and for any item whose blocker reason still
 returns `false` even under this wider check, nothing changes here — the item falls through to the
-unchanged per-item drill below. "Nothing stays unresolved" holds at `unattended` only.
+unchanged per-item drill below. "Nothing stays unresolved" holds at `unattended` only, Own-record exclusions aside.
 
 **Control mode — every remaining item converges (#4620).** When `node "${CLAUDE_PLUGIN_ROOT}/bin/console-resolve.js" --ceiling --run "$PIPELINE_RUN_DIR"` prints `control-mode on` and `consoleAutoResolve true`, no remaining item reaches the drill below. Write every item still `open` as `{ "id": "ledger-{N}", "source": "ledger", "text", "status": "open", "deferReason", "belowFloor" }` to a session-temp JSON file — `deferReason` per `wrap-up/residue-sweep.md`'s `remedy: record` mapping (omitted when none applies), `belowFloor` (the name is the converge-input contract's; it means the route printed `digest`, whichever `rule` — keep each item's `rule` for the Resolution below) `true` only when `node "${CLAUDE_PLUGIN_ROOT}/bin/deferral-route.js" --defer-reason {reason} [--severity {severity}] --size {size} --priority {priority} --risk {risk} [--evidence '{evidence}'] [--run "$PIPELINE_RUN_DIR"] --agent-raised` prints `digest` (`false` on `file`, `refused` or any other outcome; no `deferReason`: no call, `false`), `{severity}` the row's `severity={severity}` token (`review/step3-routing.md`), else `high` for a `review`-phase row, else omitted — and run `node "${CLAUDE_PLUGIN_ROOT}/bin/console-resolve.js" --converge "{file}" --run "$PIPELINE_RUN_DIR"`. It writes every carried item's decision fact first, so run it BEFORE writing any `carried` row: the ledger writer refuses that text until its fact exists. Then, per printed `state`:
 - `filed`: stage the printed `proposal` as Phase 3's `Keep` branch does, and write the row `deferred` naming the staged path.

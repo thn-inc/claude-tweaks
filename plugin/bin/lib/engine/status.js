@@ -17,13 +17,16 @@ const { engineRunning } = require('./liveness');
 const { readAllowance, roomFor, waitingText } = require('./allowance');
 const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
-const { CARD_PATH } = require('./admit');
+const door = require('./door');
+const { LABELS } = require('../issues/record-vocabulary');
+const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;
-const USAGE_STATUS = 'usage: engine status';
+const USAGE_STATUS = 'usage: engine status [--not-taken]';
+const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const NONE = '  (none)';
 const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
@@ -69,7 +72,7 @@ function cardLines(github, repos, proc) {
   for (const repo of repos) {
     let what = `the project card`;
     try {
-      const found = github.fileAtMain(repo, CARD_PATH);
+      const found = github.fileAtMain(repo, door.CARD_PATH);
       if (found === null) continue; // a missing card is the setup wait's to say
       let card;
       try { card = parseProjectCard(found.text); } catch { continue; } // an unreadable card likewise
@@ -111,6 +114,73 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
     } catch (err) { failed = true; rows.push(`  (could not be read: ${collapse(err.message, 200)})`); }
   }
   return { rows, failed };
+}
+
+// The door's session-lane items per repository -> [{ repo, items: [{ number, reason }] } | { repo, error }]. A read that fails
+// (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
+const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
+function doorRows({ github: client, dir, repos, now, machine, proc }) {
+  const id = lock.readMachineId(dir);
+  // one read of a file on main per repository and path in this run: the card and the convention documents are the same for every item
+  const files = new Map();
+  const github = { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } }; // a failed read throws and is not kept
+  return repos.map((repo) => {
+    try {
+      const permissions = new Map();
+      const items = [];
+      const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
+      // GitHub's `labels:` filter matches ANY label it is given, so the list asks for one and the ready check runs here; the door decides the grant
+      for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
+        const v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc });
+        if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason });
+      }
+      return { repo, items, more: listed.more };
+    } catch (err) {
+      if (err && READ_FAULTS.has(err.name)) return { repo, error: collapse(err.message, 200) };
+      throw err;
+    }
+  });
+}
+
+const COUNT_LEAD = "  the session lane's, by the door's reason   ";
+const COUNT_WIDTH = 120;
+const MORE_LINE = `  the list stopped at ${FETCH_LIMIT} issues; later ones are not counted`;
+const LIST_HINT = '          list them: engine status --not-taken';
+// The count line: reasons by count, then in the words' own order; wrapped at COUNT_WIDTH.
+function doorCountLines(items, words = door.REASON_WORDS) {
+  if (items.length === 0) return [`${COUNT_LEAD}none`];
+  const order = [...new Set(Object.values(words))]; // ties keep the words' own order
+  const counts = new Map();
+  for (const it of items) counts.set(words[it.reason], (counts.get(words[it.reason]) || 0) + 1);
+  const parts = [...counts].sort((a, b) => b[1] - a[1] || order.indexOf(a[0]) - order.indexOf(b[0])).map(([w, n]) => `${w} ${n}`);
+  const lines = [];
+  let line = COUNT_LEAD + parts[0];
+  parts.slice(1).forEach((p, i, rest) => {
+    const tail = i === rest.length - 1 ? LIST_HINT : ''; // the last segment carries the hint, which counts toward the width
+    if (`${line} · ${p}${tail}`.length <= COUNT_WIDTH) line += ` · ${p}`;
+    else { lines.push(line); line = `${' '.repeat(COUNT_LEAD.length)}· ${p}`; }
+  });
+  lines.push(line + LIST_HINT);
+  return lines;
+}
+
+// `engine status --not-taken`: one line per session-lane item -> { lines, code }
+function notTakenLines({ dir, github, now, machine, proc, identity: ident = null }) {
+  const noToken = ident ? ident.noToken : new Set();
+  const repos = paths.readRepositories(dir).filter((r) => !noToken.has(r));
+  const lines = [...(ident ? ident.setup : [])]; // a repository skipped for having no token is said first, as bare status says it
+  const head = lines.length;
+  let code = ident ? ident.code : 0;
+  for (const b of doorRows({ github, dir, repos, now, machine, proc })) {
+    if (b.error !== undefined) {
+      code = 1;
+      lines.push(`  ${b.repo} (could not be read: ${b.error})`);
+      continue;
+    }
+    for (const it of b.items) lines.push(row(label({ repo: b.repo, number: it.number }), door.REASON_WORDS[it.reason]));
+    if (b.more) lines.push(`  ${b.repo}: ${MORE_LINE.trim()}`);
+  }
+  return { lines: lines.length > head ? lines : [...lines, NONE], code };
 }
 
 // The GitHub identity, as the lines after the header and the lines that open the floor (#6457). It reads the identity file,
@@ -286,10 +356,13 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const claimed = claimedRows({ github, dir, repos: readable, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
   if (claimed.failed) code = 1;
   const claimedLines = claimed.rows;
+  const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc });
+  if (doorBlocks.some((b) => b.error !== undefined)) code = 1;
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
   const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
+  for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
   return { lines, code };
 }
 
-module.exports = { statusLines, identityLines, USAGE_STATUS };
+module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, USAGE_STATUS };

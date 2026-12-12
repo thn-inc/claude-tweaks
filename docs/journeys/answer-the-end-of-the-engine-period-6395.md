@@ -7,6 +7,7 @@ files:
   - plugin/bin/lib/engine/loop.js
   - plugin/bin/lib/engine/report.js
   - plugin/bin/lib/dispatch/engine-small.js
+  - plugin/bin/lib/engine/base-failed-marker.js
   - docs/driver.md
   - tests/bin-lib/engine/period.test.js
   - tests/driver-removal-condition.test.js
@@ -42,10 +43,12 @@ files:
 - **Should understand:**
   - Running keep again files no second record and no second pull request. Each is read back first.
   - Once the phase-1 change has merged, v6's queue pull leaves small, ready, granted singleton records to the engine (`engine-small`). `/dispatch #N` still builds one named by number.
+  - The engine's own issue for a failing base is the exception: a record whose body carries the `<!-- engine-base-failed … -->` marker line is never left to the engine, whatever its size, and is never named in the `engine-small: left to the engine` line. It still needs `auto:build` to enter the queue.
 - **Red flags:**
   - Any deletion before this answer.
   - A second phase-1 pull request.
   - A clean comparison in a repository whose card the engine cannot read.
+  - A small record carrying the failing-base marker named in `engine-small: left to the engine`.
 
 ### 3. Follow keep through its two releases
 - **URL:** `node plugin/bin/engine.js period`, run after the phase-1 pull request merges and again after a release
@@ -82,3 +85,4 @@ files:
 ## Origin
 - Created during the build of #6395 (run `2026-12-02T063053-spec-6395`). It added the period's end, the old check's one run, `engine period` and the driver's two-release removal.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the old merge check waits for an account, not the allowance, when `cc-router` is on the engine's `PATH`.
+- Updated during the build of #6999 (run `2026-12-12T141747-spec-6999`): step 2 says the queue never leaves the engine's failing-base issue to the engine.

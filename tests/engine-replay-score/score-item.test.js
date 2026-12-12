@@ -11,7 +11,7 @@ const { execFileSync } = require('child_process');
 const { scratchDir } = require('../helpers/tmp-dir');
 const { readText } = require('../helpers/read-skill');
 const { loadProcess, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
-const { scoreItem, scrubOf } = require('../../tools/engine-replay-score/score-item');
+const { scoreItem, scrubOf, passOf, STATIONS, unreplayable } = require('../../tools/engine-replay-score/score-item');
 
 const PROC = loadProcess();
 const MODELS = { implement: { model: 'sonnet', effort: 'medium' }, read: { model: 'opus', effort: 'medium' } };
@@ -56,11 +56,19 @@ function fixture({ card = BASE_CARD, later = false, files = {} } = {}) {
   return { root, base, later: git('rev-parse', 'HEAD') };
 }
 
-const reviewReply = (text = 'line two is wrong') => JSON.stringify({
-  readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'nothing' },
-  findings: [{ inside: true, ship: false, where: 'src/a.js:2', text }],
+// A reply with one finding inside the change at src/a.js:2: listed (ship true) unless `ship` is false, when it is open
+// and sends the item back to Build.
+const READINGS = { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'nothing' };
+const reviewReply = (text = 'line two is wrong', { ship = true } = {}) => JSON.stringify({
+  readings: READINGS,
+  findings: [{ inside: true, ship, where: 'src/a.js:2', text }],
   verdicts: {},
 });
+const openReply = (text) => reviewReply(text, { ship: false });
+// A reply that finds nothing new and says the open finding f1 is fixed.
+const FIXED_REPLY = JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } });
+// A reply function for fakeLauncher: the n-th Review gets list[n - 1], the last one after the list runs out.
+const replies = (list) => { let n = 0; return () => list[Math.min(n++, list.length - 1)]; };
 
 // A card the Build worker leaves, with `status`; a gap's question goes in Open:.
 const cardText = (status, open = 'none') => `CARD 1\nItem: #42 Fix a\nDid: edited src/a.js\nChanged: src/a.js\nDecided: none\nFor the next step: none\nOpen: ${open}\nSTATUS: ${status}\n`;
@@ -94,25 +102,26 @@ function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', rep
   return fn;
 }
 
+// A test runner fake; `result` may be a function of the call number (1, 2, ...).
 function fakeRunner(result = { outcome: 'passed', output: '' }) {
   const calls = [];
-  const fn = async (opts) => { calls.push(opts); return result; };
+  const fn = async (opts) => { calls.push(opts); return typeof result === 'function' ? result(calls.length) : result; };
   fn.calls = calls;
   return fn;
 }
 
-async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal } = {}) {
+async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal, weights } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
-  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
+  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles, diff };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc, card, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }), signal,
-    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps },
+    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps }, weights,
   });
   return { r, launcher, runner, scratch: dir, fx };
 }
 
-test('AC1.1: a scored item gives the four fields', async () => {
+test('AC1.1: a scored item gives the whole line: its thirteen keys, in order, and their values', async () => {
   const fx = fixture();
   const { r } = await score({ fx });
   assert.strictEqual(r.notRun, undefined, r.notRun);
@@ -123,6 +132,12 @@ test('AC1.1: a scored item gives the four fields', async () => {
   assert.deepStrictEqual(line.filesBesideMerged, ['src/a.js']);
   assert.deepStrictEqual(line.tokens, { input: 20, output: 4, cacheWrite: 6, cacheRead: 8 });
   assert.strictEqual(line.findings.findings[0].where, 'src/a.js:2');
+  assert.deepStrictEqual(Object.keys(line), ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime', 'mergedTests', 'points']);
+  assert.strictEqual(line.route, 'small');
+  assert.strictEqual(line.pass, true);
+  assert.strictEqual(line.ceilings, 0);
+  assert.strictEqual(line.trips, 0);
+  assert.strictEqual(line.testsLastTime, true);
   const inside = await score({ fx, mergedFiles: ['src/a.js'] });
   assert.deepStrictEqual(inside.r.line.filesBesideMerged, []);
 });
@@ -319,7 +334,7 @@ async function withUserGitConfig(config, fn) {
   fs.writeFileSync(path.join(home, '.gitconfig'), config);
   const was = process.env.HOME;
   process.env.HOME = home;
-  try { return await fn(home); } finally { process.env.HOME = was; }
+  try { return await fn(home); } finally { if (was === undefined) delete process.env.HOME; else process.env.HOME = was; }
 }
 
 test("the base fetch names protocol v2: a user's protocol.version=0 does not refuse a base no ref points at", async () => {
@@ -434,9 +449,10 @@ test("Build's tries: a last try that ended with no valid card is held and scored
 });
 
 // The line of a Build that ended with no change: nothing tested, no files, Build's tokens (`builds` tries), no Review.
-const emptyLine = (held, builds) => ({
+const emptyLine = (held, builds, { ceilings = 0, trips = 0 } = {}) => ({
   item: '42', testsFirstTime: false, filesChanged: [], filesBesideMerged: [],
   tokens: { input: 10 * builds, output: 2 * builds, cacheWrite: 3 * builds, cacheRead: 4 * builds }, findings: null, held,
+  route: 'small', pass: false, failed: `held: ${held}`, ceilings, trips, testsLastTime: false, mergedTests: 'not laid over: Build left no change', points: null,
 });
 
 test("Build's tries: an end that left no change is scored, not run: nothing tested, no files, Build's tokens, no Review", async () => {
@@ -457,7 +473,7 @@ test("Build's tries: an end that left no change is scored, not run: nothing test
 test("Build's tries: a last end at a ceiling that left no change is scored, its reason the ceiling's with no change", async () => {
   const launcher = fakeLauncher({ edit: false, card: null, build: { outcome: 'ceiling', reason: 'turns' } });
   const { r, runner } = await score({ launcher });
-  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (ceiling (turns) with no change)', 2) });
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (ceiling (turns) with no change)', 2, { ceilings: 2 }) });
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 0);
   assert.strictEqual(runner.calls.length, 0);
 });
@@ -593,7 +609,7 @@ test("Build's checks: an empty Build on the visit after a convention trip is sco
   const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
   assert.strictEqual(builds.length, 3);
   assert.ok(builds[1].input.includes(CONVENTION), 'the second visit came after the convention trip');
-  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (a done card and no change)', 3) }, "the line's tokens hold the first visit's worker too");
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (a done card and no change)', 3, { trips: 1 }) }, "the line's tokens hold the first visit's worker too");
   assert.strictEqual(runner.calls.length, 0);
 });
 
@@ -708,6 +724,181 @@ test('AC3.1: a root that ends a sentence is scrubbed, and a period that continue
   assert.strictEqual(scrub('/H/u;x'), '/H/u;x');
 });
 
+// ---- trips back to Build, as the engine takes them ----
+
+// Runs `fn` with build.runBuild and review.runReview wrapped on the module exports (score-item calls them through the
+// module), recording what each Build try and each Review try was handed.
+const buildMod = require('../../plugin/bin/lib/engine/build');
+const reviewMod = require('../../plugin/bin/lib/engine/review');
+async function withHanded(fn) {
+  const handed = { build: [], review: [] };
+  const { runBuild } = buildMod;
+  const { runReview } = reviewMod;
+  buildMod.runBuild = (args) => { handed.build.push(args.material); return runBuild(args); };
+  reviewMod.runReview = (args) => { handed.review.push({ material: args.material, openIds: args.openIds }); return runReview(args); };
+  try { return { ...(await fn()), handed }; } finally { buildMod.runBuild = runBuild; reviewMod.runReview = runReview; }
+}
+const FAILED = { outcome: 'failed', reason: null, output: 'not ok 1 - a is wrong\n' };
+const PASSED = { outcome: 'passed', output: '' };
+// A runner whose runs on the item's base (HEAD at the base commit, not the harness's local `replay` commit) answer
+// `onBase`; the item's own runs go to `runner`, so `calls` counts the item's Test steps alone.
+function withBase(runner, onBase = PASSED) {
+  const baseCalls = [];
+  const fn = async (opts) => {
+    if (gitIn(opts.workingCopy, 'log', '-1', '--format=%s').startsWith('replay ')) return runner(opts);
+    baseCalls.push(opts);
+    return onBase;
+  };
+  fn.calls = runner.calls;
+  fn.baseCalls = baseCalls;
+  return fn;
+}
+const failsFirst = () => withBase(fakeRunner((n) => (n === 1 ? FAILED : PASSED)));
+const F1 = [{ read: 'f1 at src/a.js:2', text: 'line two is wrong' }];
+
+test('AC1.1: a failing first test then a passing one makes one trip back and passes', async () => {
+  const runner = failsFirst();
+  const { r, handed } = await withHanded(() => score({ runner }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.testsFirstTime, false);
+  assert.strictEqual(r.line.testsLastTime, true);
+  assert.strictEqual(r.line.pass, true);
+  assert.strictEqual(r.line.failed, undefined);
+  assert.strictEqual(runner.calls.length, 2);
+  assert.strictEqual(runner.baseCalls.length, 1, 'the failing Test was first run on the base, which passed');
+  assert.strictEqual(handed.build.length, 2);
+  assert.strictEqual(handed.build[0]['failing-output'], undefined);
+  assert.strictEqual(handed.build[1]['failing-output'], FAILED.output, "the second Build is handed the first Test's output");
+  assert.strictEqual(handed.review.length, 1, 'the visit whose tests failed goes back before Review');
+});
+
+test("a failing Test whose base fails too holds the item with the engine's text, takes no trip and builds once", async () => {
+  const fx = fixture();
+  const runner = withBase(fakeRunner(FAILED), FAILED);
+  const launcher = fakeLauncher();
+  const { r } = await score({ fx, runner, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const held = `the base ${fx.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+  assert.strictEqual(r.line.held, held);
+  assert.strictEqual(r.line.failed, `held: ${held}`);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(runner.baseCalls.length, 1);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
+});
+
+test('AC2.1: a finding inside the change with ship false, then a fixed verdict, makes one trip back and passes', async () => {
+  const launcher = fakeLauncher({ reply: replies([openReply(), FIXED_REPLY]) });
+  const { r, handed } = await withHanded(() => score({ launcher }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(handed.review.length, 2);
+  assert.strictEqual(handed.review[0].material.finding, undefined);
+  assert.deepStrictEqual(handed.review[0].openIds, []);
+  assert.deepStrictEqual(handed.review[1].material.finding, F1);
+  assert.deepStrictEqual(handed.review[1].openIds, ['f1']);
+  assert.deepStrictEqual(handed.build[1].finding, F1, 'the second Build is handed the open finding');
+  assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.pass, true);
+});
+
+test('AC2.2: a finding still open until the trips run out ends held', async () => {
+  const launcher = fakeLauncher({ reply: () => openReply() });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (finding)');
+  assert.strictEqual(r.line.failed, 'held: a third trip back to build would be needed (finding)');
+  assert.ok(r.line.failed.includes('third trip back'));
+  assert.strictEqual(r.line.trips, PROC.roundTrips);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 3);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 3);
+});
+
+test('open findings over the limit a worker can be handed hold the item after a Review pass', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.stations.review.find((s) => s.step === 'read').material.finding = 10;
+  const launcher = fakeLauncher({ reply: () => openReply() });
+  const { r } = await score({ proc, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const held = 'the open findings are 17 characters; the limit a worker can be handed is 10';
+  assert.strictEqual(r.line.held, held);
+  assert.strictEqual(r.line.failed, `held: ${held}`);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1);
+});
+
+test('open findings over the limit a worker can be handed hold the item before Review starts', async () => {
+  const findingsMod = require('../../plugin/bin/lib/engine/findings');
+  const limit = PROC.stations.review.find((s) => s.step === 'read').material.finding;
+  const { openSize } = findingsMod;
+  // the first size of a real findings doc is its own (under the limit, so the finding's trip is taken); every later one is over
+  let sized = 0;
+  findingsMod.openSize = (doc) => (doc && sized++ > 0 ? limit + 1 : openSize(doc));
+  const launcher = fakeLauncher({ reply: () => openReply() });
+  let r;
+  try { ({ r } = await score({ launcher })); } finally { findingsMod.openSize = openSize; }
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const held = `the open findings are ${limit + 1} characters; the limit a worker can be handed is ${limit}`;
+  assert.strictEqual(r.line.held, held);
+  assert.strictEqual(r.line.failed, `held: ${held}`);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 2);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 1, 'the second visit is held before its Review');
+});
+
+test('AC3.1: a ceiling try continued to a finish gives ceilings 1 and fails on the ceiling', async () => {
+  const launcher = fakeLauncher({ build: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}), card: (n) => (n === 1 ? 'partial' : 'done') });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, undefined);
+  assert.strictEqual(r.line.ceilings, 1);
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(r.line.failed, 'a visit ended at the ceiling');
+});
+
+test('AC4.1: a last try at the ceiling is held, counts its ceiling, and fails on held', async () => {
+  const launcher = fakeLauncher({ build: { outcome: 'ceiling', reason: 'turns' }, card: 'partial' });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.match(r.line.held, /^no usable end in 2 tries \(/);
+  assert.strictEqual(r.line.ceilings, 2);
+  assert.ok(r.line.failed.startsWith('held: '), r.line.failed);
+  assert.strictEqual(r.line.pass, false);
+});
+
+test('AC6.1: with roundTrips 1, a failing test then a finding ends held at the finding', async () => {
+  const { r } = await score({ proc: { ...PROC, roundTrips: 1 }, runner: failsFirst(), launcher: fakeLauncher({ reply: () => openReply() }) });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (finding)');
+  assert.ok(r.line.held.endsWith('(finding)'));
+  assert.strictEqual(r.line.trips, 1);
+});
+
+test('AC6.2: with roundTrips 3, the item takes both trips', async () => {
+  const launcher = fakeLauncher({ reply: replies([openReply(), FIXED_REPLY]) });
+  const { r } = await score({ proc: { ...PROC, roundTrips: 3 }, runner: failsFirst(), launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.trips, 2);
+  assert.strictEqual(r.line.pass, true);
+});
+
+test('AC6.3: the convention trip counts in the same counter', async () => {
+  const launcher = writesB([]);
+  const { r, runner } = await score({
+    fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard,
+    proc: { ...PROC, roundTrips: 1 }, runner: withBase(fakeRunner(FAILED)),
+  });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (tests-failed)');
+  assert.ok(r.line.held.endsWith('(tests-failed)'));
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.testsLastTime, false);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 2);
+  assert.strictEqual(runner.calls.length, 1, 'the convention trip came before any Test');
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 1, 'held is still reviewed once');
+});
+
 // ---- parity with the engine's per-try judging ----
 
 // The same worker ends, handed once to the engine (runItem over the engine-world fakes) and once to the harness, must be
@@ -805,4 +996,239 @@ test('parity: an auth death is a launch fault to the engine and the harness alik
   assert.deepStrictEqual(engine.seen, [fault]);
   assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged the auth death as the engine did');
   assert.ok(String(line.notRun).includes('could not log in'), line.notRun);
+});
+
+// passOf: one closed rule over the printed line, five conditions in a fixed order.
+const openDoc = { findings: [{ id: 'f1', where: 'a.js:1', text: 'bad', state: 'open' }] };
+const allFailing = { held: 'x', givenBack: true, ceilings: 1, testsLastTime: false, findings: openDoc };
+test('AC5.1: passOf pins the order of the five conditions and their exact failed strings', () => {
+  const line = { ...allFailing };
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'held: x' });
+  delete line.held;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'given back' });
+  line.givenBack = false;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'a visit ended at the ceiling' });
+  line.ceilings = 0;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'the Test step failed' });
+  line.testsLastTime = true;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'a finding left as is' });
+  line.findings = null;
+  assert.deepStrictEqual(passOf(line), { pass: true });
+});
+
+test('AC9.1: each condition is the one named when it is the first failing one', () => {
+  const ok = { givenBack: false, ceilings: 0, testsLastTime: true, findings: null };
+  assert.strictEqual(passOf({ ...ok, held: 'why' }).failed, 'held: why');
+  assert.strictEqual(passOf({ ...ok, givenBack: true }).failed, 'given back');
+  assert.strictEqual(passOf({ ...ok, ceilings: 2 }).failed, 'a visit ended at the ceiling');
+  assert.strictEqual(passOf({ ...ok, testsLastTime: false }).failed, 'the Test step failed');
+  assert.strictEqual(passOf({ ...ok, findings: openDoc }).failed, 'a finding left as is');
+});
+
+test('AC8.1: a listed finding (ship: true) does not fail the item', () => {
+  const listed = { findings: [{ id: 'f1', where: 'a.js:1', text: 'ok', state: 'listed' }] };
+  assert.deepStrictEqual(passOf({ givenBack: false, ceilings: 0, testsLastTime: true, findings: listed }), { pass: true });
+});
+
+test('a held item after a last-try ceiling reads held first', () => {
+  const r = passOf({ held: 'no usable end in 2 tries (ceiling)', ceilings: 1, givenBack: false, testsLastTime: true, findings: null });
+  assert.ok(r.failed.startsWith('held: '));
+});
+
+test('STATIONS: the small route replays; a station not in the table is named', () => {
+  assert.strictEqual(unreplayable(['schedule', 'build', 'test', 'review', 'merge', 'accept']), null);
+  assert.strictEqual(unreplayable(['schedule', 'plan', 'build']), 'plan');
+  assert.ok(Object.isFrozen(STATIONS));
+});
+
+// ---- the merged change's own tests, laid over (mergedTests) ----
+const { mergedTestPaths, layOver } = require('../../tools/engine-replay-score/merged-tests');
+
+// A repository whose seed holds `files`; `change` edits it, and the merged diff is what git says that change is.
+function mergedFixture(files, change) {
+  const fx = fixture({ files });
+  gitIn(fx.root, 'branch', '-m', 'work');
+  change(fx.root);
+  gitIn(fx.root, 'add', '-A');
+  gitIn(fx.root, 'commit', '--quiet', '-m', 'merged');
+  const diff = execFileSync('git', ['diff', '-M', fx.base, 'HEAD'], { cwd: fx.root, env: gitEnv(fx.root), encoding: 'utf8' });
+  return { fx, diff };
+}
+const put = (root, rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+// a runner that records the command and what the working copy holds at each call
+function watching(files, result = () => PASSED) {
+  const seen = [];
+  const fn = fakeRunner((n) => result(n));
+  const run = async (opts) => {
+    seen.push({ command: opts.command, files: Object.fromEntries(files.map((f) => [f, fs.existsSync(path.join(opts.workingCopy, f)) ? fs.readFileSync(path.join(opts.workingCopy, f), 'utf8') : null])) });
+    return fn(opts);
+  };
+  run.seen = seen;
+  return run;
+}
+const scoreMerged = (m, runner, extra = {}) => score({ fx: m.fx, runner, mergedFiles: ['tests/a.test.js'], ...extra, deps: { ...(extra.deps || {}) }, diff: m.diff });
+
+test('AC10.1: a merged test file is laid over at its merged bytes and its path is given to the test command', async () => {
+  const m = mergedFixture({ 'tests/a.test.js': 'base\n' }, (r) => put(r, 'tests/a.test.js', 'merged\n'));
+  const ok = watching(['tests/a.test.js']);
+  const { r } = await scoreMerged(m, ok);
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.strictEqual(ok.seen.length, 2);
+  assert.ok(ok.seen[1].command.endsWith(' tests/a.test.js'), ok.seen[1].command);
+  assert.strictEqual(ok.seen[1].files['tests/a.test.js'], 'merged\n');
+  assert.strictEqual(ok.seen[0].files['tests/a.test.js'], 'base\n');
+  const bad = await scoreMerged(m, watching(['tests/a.test.js'], (n) => (n === 1 ? PASSED : FAILED)));
+  assert.strictEqual(bad.r.line.mergedTests, 'failed');
+});
+
+test('AC10.2: the merged tests never change the pass', async () => {
+  const m = mergedFixture({ 'tests/a.test.js': 'base\n' }, (r) => put(r, 'tests/a.test.js', 'merged\n'));
+  const { r } = await scoreMerged(m, watching([], (n) => (n === 1 ? PASSED : FAILED)));
+  assert.strictEqual(r.line.mergedTests, 'failed');
+  assert.strictEqual(r.line.pass, true);
+  assert.strictEqual(r.line.failed, undefined);
+});
+
+test('AC10.3: no test file in the merged diff is not laid over', async () => {
+  const runner = fakeRunner();
+  const { r } = await score({ runner, diff: 'diff --git a/src/b.js b/src/b.js\nnew file mode 100644\n--- /dev/null\n+++ b/src/b.js\n@@ -0,0 +1 @@\n+x\n' });
+  assert.strictEqual(r.line.mergedTests, 'not laid over: the merged change touches no test file');
+  assert.strictEqual(runner.calls.length, 1);
+});
+
+test('AC7.1: a deleted and a renamed test file are removed and moved', async () => {
+  const body = (s) => `${s}\n`.repeat(8);
+  const m = mergedFixture({ 'tests/b.test.js': 'bee\n', 'tests/c.test.js': body('see') }, (r) => {
+    fs.rmSync(path.join(r, 'tests/b.test.js'));
+    fs.renameSync(path.join(r, 'tests/c.test.js'), path.join(r, 'tests/d.test.js'));
+    fs.appendFileSync(path.join(r, 'tests/d.test.js'), 'more\n');
+  });
+  const run = watching(['tests/b.test.js', 'tests/c.test.js', 'tests/d.test.js']);
+  const { r } = await scoreMerged(m, run);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.deepStrictEqual(run.seen[1].files, { 'tests/b.test.js': null, 'tests/c.test.js': null, 'tests/d.test.js': body('see') + 'more\n' });
+  assert.strictEqual(run.seen[0].files['tests/b.test.js'], 'bee\n', 'the first Test ran on the route tree, before the lay-over');
+});
+
+test('a binary test hunk is not laid over', async () => {
+  const diff = 'diff --git a/tests/x.test.js b/tests/x.test.js\nindex 1..2 100644\nBinary files a/tests/x.test.js and b/tests/x.test.js differ\n';
+  const { r } = await score({ diff });
+  assert.strictEqual(r.line.mergedTests, 'not laid over: a binary test file');
+});
+
+test('a failure to apply is not laid over, cut to 200 characters and scrubbed', async () => {
+  const long = `tests/${'q'.repeat(250)}.test.js`;
+  const diff = `diff --git a/${long} b/${long}\n--- a/${long}\n+++ b/${long}\n@@ -1 +1 @@\n-nothing like this\n+x\n`;
+  const { r, scratch } = await score({ diff });
+  assert.ok(r.line.mergedTests.startsWith('not laid over: '), r.line.mergedTests);
+  assert.strictEqual(r.line.mergedTests.slice('not laid over: '.length).length, 200, 'git\'s first line is over 200 characters and is cut to exactly 200');
+  assert.ok(!r.line.mergedTests.includes(scratch));
+  assert.ok(!r.line.mergedTests.includes('\n'));
+});
+
+test('a root that crosses character 200 of a not-laid-over reason leaves no piece of it', async () => {
+  const home = `/${'Users'}/someone${'h'.repeat(10)}`;
+  const diff = 'diff --git a/tests/a.test.js b/tests/a.test.js\n--- a/tests/a.test.js\n+++ b/tests/a.test.js\n@@ -1 +1 @@\n-a\n+b\n';
+  const dir = scratchDir('replay-layover-', { realpath: true });
+  const lead = 'x'.repeat(200 - 'not laid over: '.length - 1 - 5); // a root starts 5 characters before character 200 of the whole line, 20 before the reason's 200-character cut
+  const git = () => { throw new Error(`${lead} ${home}/deep/file`); };
+  const scrub = scrubOf({ replayDir: null, scratch: null, home, root: null });
+  const got = await layOver({ item: { diff }, workDir: dir, itemDir: dir, base: 'b', proc: {}, projectCard: {}, git, firstLine: (e) => e.message, scrub });
+  assert.ok(got.startsWith('not laid over: '), got);
+  assert.ok(!got.includes('Users'), got);
+  assert.ok(!got.includes(home.slice(0, 8)), got);
+  assert.ok(got.slice('not laid over: '.length).length <= 200);
+});
+
+test('a C-quoted test path is laid over like any other', async () => {
+  const name = 'tests/sp\u00e9c.test.js';
+  const m = mergedFixture({ [name]: 'base\n' }, (r) => put(r, name, 'merged\n'));
+  assert.ok(m.diff.includes('"'), 'git quotes the path');
+  assert.deepStrictEqual(mergedTestPaths(m.diff).write, [name]);
+  const run = watching([name]);
+  const { r } = await scoreMerged(m, run);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.strictEqual(run.seen[1].files[name], 'merged\n');
+});
+
+test('a delete-only diff runs tests.affected, no path appended, on the tree without the deleted file', async () => {
+  const m = mergedFixture({ 'tests/b.test.js': 'bee\n' }, (r) => fs.rmSync(path.join(r, 'tests/b.test.js')));
+  const run = watching(['tests/b.test.js']);
+  const { r } = await scoreMerged(m, run);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.strictEqual(run.seen.length, 2);
+  assert.strictEqual(run.seen[1].command, run.seen[0].command);
+  assert.strictEqual(run.seen[1].files['tests/b.test.js'], null);
+  assert.strictEqual(run.seen[0].files['tests/b.test.js'], 'bee\n');
+});
+
+test('an empty Build takes no lay-over', async () => {
+  const runner = fakeRunner();
+  const { r } = await score({ runner, launcher: fakeLauncher({ edit: false }), diff: 'diff --git a/tests/a.test.js b/tests/a.test.js\n--- a/tests/a.test.js\n+++ b/tests/a.test.js\n@@ -1 +1 @@\n-a\n+b\n' });
+  assert.strictEqual(r.line.mergedTests, 'not laid over: Build left no change');
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a test renamed to a non-test path is removed; a file renamed to a test path is written', () => {
+  const rename = (a, b) => `diff --git a/${a} b/${b}\nsimilarity index 90%\nrename from ${a}\nrename to ${b}\n`;
+  assert.deepStrictEqual(mergedTestPaths(rename('tests/a.test.js', 'tests/helpers/a.js')), { write: [], remove: ['tests/a.test.js'], binary: false });
+  assert.deepStrictEqual(mergedTestPaths(rename('src/a.js', 'tests/a.test.js')), { write: ['tests/a.test.js'], remove: [], binary: false });
+  assert.deepStrictEqual(mergedTestPaths(rename('tests/a.test.js', 'tests/b.test.js')), { write: ['tests/b.test.js'], remove: ['tests/a.test.js'], binary: false });
+  assert.deepStrictEqual(mergedTestPaths(undefined), { write: [], remove: [], binary: false });
+});
+
+const WEIGHT = (input) => ({ input, output: 0, cacheWrite: 0, cacheRead: 0 });
+
+const tok = (input) => ({ block: { tokens: { input, output: 0, cacheWrite: 0, cacheRead: 0 } } });
+const modelsOf = (implement, read) => ({ implement: { model: implement, effort: 'medium' }, read: { model: read, effort: 'medium' } });
+async function scoreWith({ models, weights, launcher }) {
+  const fx = fixture();
+  const dir = scratchDir('replay-score-scratch-');
+  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: fx.base, mergedFiles: ['src/b.js'] };
+  const r = await scoreItem({
+    item, root: fx.root, scratch: dir, proc: PROC, card: CARD, models,
+    scrub: scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
+    deps: { launchWorker: launcher, runTestCommand: fakeRunner(), now: NOW }, weights,
+  });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  return r.line.points;
+}
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, String(a));
+
+test('points weigh Build under the implement model and Review under the read model', async () => {
+  // Build 30 input x 1 + Review 7 input x 10 = 100 (a swapped split would give 307)
+  const points = await scoreWith({
+    models: modelsOf('claude-sonnet-4-5', 'claude-opus-4-5'), weights: { sonnet: WEIGHT(1e6), opus: WEIGHT(1e7) },
+    launcher: fakeLauncher({ build: tok(30), review: tok(7) }),
+  });
+  near(points, 100);
+});
+
+test('points sum Build and Review under one key when both models share a family', async () => {
+  const points = await scoreWith({
+    models: modelsOf('claude-sonnet-4-5', 'claude-sonnet-4-6'), weights: { sonnet: WEIGHT(2e6) },
+    launcher: fakeLauncher({ build: tok(30), review: tok(7) }),
+  });
+  near(points, 74);
+});
+
+test("an empty Build with weights has points from Build's tokens only", async () => {
+  // two tries of 30 input each, no Review
+  const points = await scoreWith({
+    models: modelsOf('claude-sonnet-4-5', 'claude-opus-4-5'), weights: { sonnet: WEIGHT(1e6), opus: WEIGHT(1e7) },
+    launcher: fakeLauncher({ edit: false, build: tok(30) }),
+  });
+  near(points, 60);
+});
+
+test('AC12.2: points are null without weights', async () => {
+  const { r } = await score({ weights: null });
+  assert.strictEqual(r.line.points, null);
+});
+
+test('a family weights.json has no entry for adds no points', async () => {
+  const { r } = await score({ weights: { sonnet: WEIGHT(1e6) } });
+  // MODELS: implement 'sonnet' weighed (Build 10 input), read 'opus' has no entry
+  assert.strictEqual(r.line.points, 10);
 });

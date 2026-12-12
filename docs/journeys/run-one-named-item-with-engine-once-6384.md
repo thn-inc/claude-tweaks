@@ -4,6 +4,7 @@ files:
   - plugin/bin/lib/engine/run-item.js
   - plugin/bin/lib/engine/resume.js
   - plugin/bin/lib/engine/admit.js
+  - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/allowance.js
   - plugin/bin/lib/engine/item-state.js
@@ -46,10 +47,12 @@ files:
 
 ### 2. Read why an item was not admitted
 - **URL:** the line `refused ({reason}): ...`
-- **Action:** match the reason (`not-small`, `not-ready`, `not-granted`, `set-aside`, `blocked`, `body-too-long`, `screen-path`, `part-of-an-order`, `conventions-too-long`, `claimed`), fix it on the issue, and name the item again.
+- **Action:** match the reason (`claimed`, `not-ready`, `not-granted`, `blocked`, `failing-base`, `not-small`, `set-aside`, `part-of-an-order`, `body-too-long`, `screen-path`, `conventions-too-long`), fix it on the issue, and name the item again.
 - **Should feel:** specific. The line names the number or the path that decided it.
 - **Should understand:**
   - The project card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
+  - The reasons come from one function, the door (`plugin/bin/lib/engine/door.js`), read in the order listed above: the first that matches decides. A foreign claim comes first, then an issue that is closed, not `ready` or not granted, then an open blocker. An item with two reasons is refused with the earlier one. A blocked item that is also set aside or a part of an order is refused `blocked`.
+  - `failing-base` reads `{owner/name}#N carries the engine's failing-base marker: it is the session lane's whatever its size`. It is given to an issue whose body holds the engine's `<!-- engine-base-failed … -->` line as a whole line, whatever its size label.
   - `not-granted` reads `{owner/name}#N has no auto:build grant from an account with admin rights`: `auto:build` counts only as the last change an admin made to it, on or off, so a label a non-admin, a bot or a deleted account put on is refused, and a non-admin's take-off of an admin's grant is not (#6812).
 - **Red flags:** a second `refused` event for the same item and reason; a claim on a refused item; an item admitted on an `auto:build` only a non-admin put on.
 
@@ -57,7 +60,7 @@ files:
 - **URL:** the lines `admitted · claimed · branch ...`, `build · implement    worker started ...`, `build · commit       pushed ...`, `test · affected      passed ...`
 - **Action:** watch or walk away. A failing test prints `→ back to build (trip N of 2)` and a fresh worker starts with the failing output, which leads with every failing test's block found in the whole output (node's spec reporter or TAP, each once), then the pass/fail totals, then as much of the output's end as fits.
 - **Should feel:** unhurried. Every line is a move that is already on disk. A line the run of an item prints starts with `#{N}` and two spaces, which the lines quoted in these steps leave out.
-- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1. The Build worker's brief tells it that Bash runs only the card's test command and `git status`, `git diff`, `git log`, `git show` and `git ls-files`, each alone in its call; that it checks its change by adding its own test files to the test command; and that the Test step runs the command as given after it, so a criterion that asks for the whole suite is shown by the Test step or CI. Its card says `done` once the item's own criteria are shown, and `partial` only for work left undone. A Build or Review worker that cannot log in (its account is signed out) uses no try: the run prints `waiting (setup): the worker could not log in on account {account}: ...` and exits 1 with the item at its checkpoint. Once that account is signed in again (`claude`, then `/login`), `engine once` goes on at the try it was on.
+- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1. The Build worker's brief opens with the limits of its working copy: Bash runs only the card's test command and `git status`, `git diff`, `git log`, `git show` and `git ls-files`, each alone in its call; it runs the test command in the form the brief shows, with its own test files added at the end; and the whole suite is not its to prove, since some tests fail inside its sandbox with or without its change and the Test step, which runs the command as the card gives it, is the judge. Its card says `done` once the item's own criteria are shown, and `partial` only for work left undone. A Build or Review worker that cannot log in (its account is signed out) uses no try: the run prints `waiting (setup): the worker could not log in on account {account}: ...` and exits 1 with the item at its checkpoint. Once that account is signed in again (`claude`, then `/login`), `engine once` goes on at the try it was on.
 - **Red flags:**
   - A try used, or the item held, because a worker could not log in.
   - A Build that ends `partial` (`ceiling` or `card partial`) on a finished change, or a card that names a refused piped or chained command: the brief's Bash rules and the worker's allow list have drifted.
@@ -100,3 +103,5 @@ files:
 - Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 3 says the failing output a trip back hands the worker leads with the failing tests, then the totals, then the output's end, with a red flag for a failing output that holds no failing test.
 - Updated at wrap-up of #6668 (run `2026-12-05T131143-spec-6668`): step 3 says a worker that cannot log in uses no try and the run waits on its account, and step 1 says a running engine in that login wait still takes a named item.
 - Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says `not-granted` means no `auto:build` counted on by an admin's last change. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.
+- Updated during the build of #7012 (run `2026-12-12T140838-spec-7012`): step 2 lists the reasons in the door's reading order, adds `failing-base`, and says the earlier reason decides for an item with two.
+- Updated during the build of #7005 (run `2026-12-12T145615-spec-7005`): step 3 says the Build worker's brief opens with the limits of its working copy — the Bash rule, the test command's form, and that the whole suite is not the worker's to prove.

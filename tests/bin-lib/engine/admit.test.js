@@ -3,7 +3,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
@@ -19,90 +18,7 @@ const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is th
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
-const NOW = new Date('2026-11-30T10:00:00.000Z');
-const SLUG = 'acme/widgets';
-const HOST = 'machine-a';
-const CARD = readText(path.join(ENGINE, 'examples', 'project-card.yml'));
-const ACCOUNT = { name: 'primary', source: 'default' };
-const dirs = [];
-test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
-
-const goodIssue = (extra = {}) => ({
-  number: 7, title: 'Do a thing', body: 'A body.\n\n### Key Files\n\n- `src/a.js`\n', state: 'OPEN',
-  labels: [LABELS.READY, SMALL, LABELS.AUTO_BUILD], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra,
-});
-
-// A fake GitHub behind the `github` surface admit takes: issues, files on main, claim blobs, foreign issue states.
-function world(opts = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-admit-'));
-  dirs.push(dir);
-  const w = {
-    dir, issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: CARD, sha7: '3fa9c02' }]]),
-    claims: new Map(), states: new Map(), prs: new Set(), pulls: new Map(), apiCalls: [], reads: [],
-    // #6812: the issue's label events (raw rows), a default admin `labeled` for an issue that carries auto:build and has none of its own
-    events: [], permissions: { 'build-admin': 'admin' }, ...opts,
-  };
-  fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString() }));
-  w.github = {
-    host: 'github.com',
-    isEngine: () => false,
-    engineMatcher: () => () => false,
-    issue: (slug, n) => {
-      w.reads.push(`issue ${slug}#${n}`);
-      const i = w.issues.get(n);
-      if (!i) throw new GithubError(`issue ${slug}#${n}`, 'GitHub has no such issue', { status: 404 });
-      if (i instanceof Error) throw i;
-      return i;
-    },
-    // as claim.js's fileAtMain: a malformed path and a directory or too-large file are a GithubError with no status and no failure
-    fileAtMain: (slug, p) => {
-      w.reads.push(`file ${p}`);
-      if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new GithubError(`${p} at ${slug}`, 'is not a path inside the repository');
-      const f = w.files.get(p);
-      if (f && f.dir) throw new GithubError(`${p} at ${slug}`, 'is not a file');
-      if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
-      return f || null;
-    },
-    api: (args, call) => {
-      w.apiCalls.push(args);
-      const claim = /^repos\/[^/]+\/[^/]+\/contents\/claims\/issue-(\d+)\.json/.exec(args[0]);
-      if (claim) {
-        const blob = w.claims.get(Number(claim[1]));
-        if (blob === 'down') return { stdout: null, failure: 'network-failure', status: null };
-        return blob ? { stdout: JSON.stringify({ content: JSON.stringify(blob), sha: 'abc' }), failure: null, status: null } : { stdout: null, failure: null, status: 404 };
-      }
-      // a GraphQL issue(number:) read: a pull request number resolves to no issue (exit 1, NOT_FOUND), as GitHub answers
-      if (args[0] === 'graphql') {
-        const f = {};
-        for (let i = 0; i < args.length; i++) if (args[i] === '-f' || args[i] === '-F') { const [k, ...v] = args[i + 1].split('='); f[k] = v.join('='); i++; }
-        const s = w.states.get(`${f.owner}/${f.name}#${f.number}`);
-        return s === undefined || w.prs.has(`${f.owner}/${f.name}#${f.number}`)
-          ? { stdout: null, failure: 'network-failure', status: null }
-          : { stdout: JSON.stringify({ data: { repository: { issue: { state: s.toUpperCase() } } } }), failure: null, status: null };
-      }
-      const ev = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(args[0]);
-      if (ev) {
-        const rows = w.events.filter((e) => e.number === Number(ev[1]));
-        const i = w.issues.get(Number(ev[1]));
-        if (i && !(i instanceof Error) && i.labels.includes(LABELS.AUTO_BUILD) && !rows.some((e) => e.label && e.label.name === LABELS.AUTO_BUILD)) rows.unshift({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_BUILD }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' });
-        return { stdout: rows.map((e) => JSON.stringify(e)).join('\n'), failure: null, status: null };
-      }
-      const perm = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(args[0]);
-      if (perm) {
-        const p = w.permissions[perm[1]];
-        return p === 'down' ? { stdout: null, failure: 'network-failure', status: null } : { stdout: JSON.stringify({ permission: p || 'read' }), failure: null, status: null };
-      }
-      const pr = /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(args[0]);
-      if (pr) {
-        const s = w.pulls.get(`${pr[1]}#${pr[2]}`);
-        if (s === undefined) return { stdout: null, failure: null, status: 404 };
-        return s === 'down' ? { stdout: null, failure: 'network-failure', status: null } : { stdout: `${s}\n`, failure: null, status: null };
-      }
-      throw new Error(`unexpected api call ${args.join(' ')}`);
-    },
-  };
-  return w;
-}
+const { world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT } = require('./door-world');
 // admit, and what its caller does with a refusal.
 const run = (w, extra = {}) => {
   const r = admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
@@ -112,13 +28,12 @@ const run = (w, extra = {}) => {
 const withIssue = (w, extra) => { w.issues.set(7, goodIssue(extra)); return w; };
 const eventLines = (w) => { try { return readText(path.join(w.dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const refusedOf = (r) => [r.ok, r.refused];
-const liveClaim = (runId = '2026-11-30T090000-fix-engine-12', host = 'other-host') => ({ runId, claimedAt: new Date(NOW.getTime() - 3600e3).toISOString(), ttlHours: 8760, host });
 
 test('a fully admissible item is admitted with its plan, and nothing is written', () => {
   const w = world();
   const r = run(w);
   assert.strictEqual(r.ok, true);
-  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'keyFiles', 'conventions', 'mode']);
+  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'keyFiles', 'conventions', 'mode', 'wider']);
   assert.strictEqual(r.plan.process, 'build-an-item@1');
   assert.strictEqual(r.plan.route, 'small');
   assert.deepStrictEqual(r.plan.stations, proc.routes.small);
@@ -161,11 +76,13 @@ test('a condition that is not met refuses with its reason and writes one event t
   }
 });
 
-test('a label that refuses leaves no read beyond the issue, and a repeat of a refusal writes no second event', () => {
+test('a label that refuses reads no file and writes nothing, and a repeat of a refusal writes no second event', () => {
   const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
   run(w); run(w); run(w);
   assert.deepStrictEqual(w.reads, ['issue acme/widgets#7', 'issue acme/widgets#7', 'issue acme/widgets#7']);
-  assert.deepStrictEqual(w.apiCalls, []);
+  // the door reads the claim, then the labels' events and the labeler's permission: those three reads per run and nothing else (no file, no write)
+  const perRun = [['repos/acme/widgets/contents/claims/issue-7.json?ref=claims-registry', '-q', '{content: (.content | @base64d), sha: .sha}'], ['repos/acme/widgets/issues/7/events', '--paginate', '-q', '.[]'], ['repos/acme/widgets/collaborators/build-admin/permission']];
+  assert.deepStrictEqual(w.apiCalls, [...perRun, ...perRun, ...perRun]);
   assert.strictEqual(eventLines(w).length, 1);
   // another reason is its own event; an unreadable line in the log does not hide the earlier one
   fs.appendFileSync(path.join(w.dir, 'events.jsonl'), '{ cut off\n');
@@ -714,10 +631,10 @@ test('AC7.1a: a counted set-aside refuses with reason set-aside and its text, an
   assert.strictEqual(eventLines(w).length, 1, 'a repeat writes no second event');
 });
 
-test('AC7.2: a set-aside refuses before the claim, the card or any file is read (run-item.js covers that nothing is claimed)', () => {
+test('AC7.2: a set-aside refuses before the card or any file is read, and writes nothing (the claim is read first, as the door\'s order says)', () => {
   const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
   assert.strictEqual(run(w).refused, 'set-aside');
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), [], 'no claim read, no write');
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method/.test(a.join(' '))), [], 'no write');
   assert.deepStrictEqual(w.reads.filter((x) => x.startsWith('file ')), [], 'no file of the repository read');
 });
 
@@ -746,7 +663,76 @@ test('AC7.4: a set-aside labeler whose permission cannot be read throws GithubEr
   const w = world({ events: [asideEvent(20, 'labeled', 'ghost', '2026-12-04T09:00:00Z')], permissions: { 'build-admin': 'admin', ghost: 'down' } });
   assert.throws(() => run(w), (err) => err instanceof GithubError && /set-aside label of acme\/widgets#7/.test(err.message));
   assert.deepStrictEqual(eventLines(w), []);
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), []);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method/.test(a.join(' '))), []);
+});
+
+const MARKER = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
+
+test('AC10.1: a failing-base issue is refused failing-base with one refused event that validates', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'], body: `The base fails on main.\n\n${MARKER}` });
+  const r = run(w);
+  assert.deepStrictEqual(refusedOf(r), [false, 'failing-base']);
+  assert.strictEqual(r.text, 'acme/widgets#7 carries the engine\'s failing-base marker: it is the session lane\'s whatever its size');
+  const ev = eventLines(w);
+  assert.strictEqual(ev.length, 1);
+  assert.deepStrictEqual([ev[0].kind, ev[0].reason], ['refused', 'failing-base']);
+  assert.deepStrictEqual(shapes.validateEvent(ev[0]), { ok: true, errors: [] });
+});
+
+test('AC10.1: the door\'s order: a foreign claim now comes before an oversized body, a blocker before the size, the line before the size', () => {
+  const w = withIssue(world(), { body: 'x'.repeat(MATERIAL.issue + 1) });
+  w.claims.set(7, liveClaim());
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'claimed']);
+  const blocked = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'], body: 'Blocked by #5\n' });
+  blocked.issues.set(5, goodIssue({ number: 5 }));
+  assert.deepStrictEqual(refusedOf(run(blocked)), [false, 'blocked']);
+  assert.deepStrictEqual(refusedOf(run(withIssue(world(), { labels: ['size:medium', 'auto:build'] }))), [false, 'not-ready']);
+});
+
+test('the plan carries wider from the setting line read at the head of main', () => {
+  assert.strictEqual(run(world()).plan.wider, false);
+  assert.strictEqual(run(world(), { policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } }).plan.wider, true);
+  assert.strictEqual(run(world(), { policy: { 'engine-takes-wider': 'on' } }).plan.wider, false);
+  const w = world();
+  w.files.set(POLICY_PATH, { text: 'engine-takes-small: on\nengine-takes-wider: on\n', sha7: 'abcdef0' });
+  assert.strictEqual(run(w, { policy: undefined }).plan.wider, true);
+});
+
+test('an oversized body in a repository with no card is refused body-too-long: the length needs no card', () => {
+  const w = withIssue(world(), { body: 'x'.repeat(MATERIAL.issue + 1) });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'body-too-long']);
+});
+
+test('a screen-path item in a repository whose tests.affected is unusable waits on setup, as today (AC10)', () => {
+  const w = world();
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - src/**').replace('affected: npm test', 'affected: "npm test && ls"'), sha7: '3fa9c02' });
+  const r = run(w); // key file src/a.js is a screen of the card, and the card's tests.affected is one the launcher would refuse
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup']);
+  assert.deepStrictEqual(eventLines(w), [], 'the setup wait comes before the held screen-path refusal, so no refused event');
+});
+
+test('a screen-path item whose convention document is missing is refused screen-path, not setup (AC10)', () => {
+  const w = withIssue(world(), { body: '### Key Files\n\n- \`plugin/skills/x/SKILL.md\`\n' });
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - plugin/skills/**'), sha7: '3fa9c02' });
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'screen-path']);
+  assert.ok(!w.reads.some((x) => x.startsWith('file docs/workers')), 'no convention document read');
+});
+
+test('the policy file is read once at main when admit reads it itself', () => {
+  const w = world();
+  w.files.set(POLICY_PATH, { text: 'model-stance: economy\n', sha7: 'abcdef0' });
+  assert.strictEqual(run(w, { policy: undefined }).ok, true);
+  assert.strictEqual(w.reads.filter((x) => x === `file ${POLICY_PATH}`).length, 1);
+});
+
+test('a set-aside item in a repository with no card is refused set-aside: a card fault waits only for an item past the early marks', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'set-aside']);
+  const good = world();
+  good.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual([run(good).ok, run(good).waiting], [false, 'setup']);
 });
 
 // An item in its window after an acceptance (#6810): what the verdict's move writes.

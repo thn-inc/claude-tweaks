@@ -324,7 +324,7 @@ test('inputs: missing, invalid and valid files', () => {
 // AC5.1. Scope (spec Planning Decisions): plugin/bin/ and tools/. Recall limits: a name reached through a computed
 // property or a string-built require is not seen; the scan reads the names as words in stripped text.
 const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js', 'plugin/bin/lib/engine/deputy-day.js']);
-const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js', 'plugin/bin/lib/engine/deputy-day.js']);
+const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js', 'plugin/bin/lib/engine/deputy-day.js', 'tools/engine-replay-score/score-item.js']);
 const ALLOWED = {
   'tools/engine-baseline.js': 'computes the baseline with the same weights (storyboard 15); its points still come from baseline.js pointsOf',
 };

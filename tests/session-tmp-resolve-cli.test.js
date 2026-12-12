@@ -156,13 +156,16 @@ test('the resolved value is safe to eval directly in bash', () => {
 test('AC2.1: --value reads the session id from the injected env, not process.env', () => {
   const before = process.env.CLAUDE_CODE_SESSION_ID;
   process.env.CLAUDE_CODE_SESSION_ID = 'not-s1';
+  // Its own TMPDIR: with none the CLI falls back to /tmp, which the engine's test sandbox refuses to write.
+  const T = scratchDir('st-resolve-');
   try {
-    const { code, stdout } = runCliSync(CLI, ['--value', 'x.json'], { env: { CLAUDE_CODE_SESSION_ID: 's1' } });
+    const { code, stdout } = runCliSync(CLI, ['--value', 'x.json'], { env: { CLAUDE_CODE_SESSION_ID: 's1', TMPDIR: T, TMP: T, TEMP: T } });
     assert.equal(code, 0);
     assert.match(stdout, /s1/);
     assert.doesNotMatch(stdout, /not-s1/);
   } finally {
     if (before === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = before;
+    fs.rmSync(T, { recursive: true, force: true });
   }
 });
 

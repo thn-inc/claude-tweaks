@@ -1,0 +1,48 @@
+'use strict';
+
+// The single definition of the engine's failing-base marker: a one-line HTML
+// comment in the issue body. The engine's filing code writes it with
+// markerLine; the queue reads it with hasBaseFailedMarker (#6999).
+//
+// Requires nothing but Node built-ins, so dispatch/engine-small.js can load it
+// without the engine's dependency tree.
+//
+// Trust: the marker only moves a record out of the engine-small exclusion. It
+// is never evidence of who wrote the issue or that it may be built - the queue
+// still takes only open records carrying the maintainer's auto:build grant,
+// which stays the trust boundary.
+//
+// Extension rule: the set of changed values is closed (main, machine,
+// cannot-tell) and a reader refuses a value it does not know, so a mistyped
+// marker is not read. A new value is added to hasBaseFailedMarker in a release
+// before any writer emits it (expand, then use).
+
+const CHANGED_VALUES = Object.freeze(['main', 'machine', 'cannot-tell']);
+
+const REPO_RE = /^[A-Za-z0-9_.-]+$/;
+const SHA_RE = /^[0-9a-f]{7,40}$/;
+// Built from CHANGED_VALUES so the reader and the writer cannot drift apart.
+// The values contain no regex metacharacters ('-' is literal outside a class).
+const MARKER_RE = new RegExp(
+  '^<!-- engine-base-failed [A-Za-z0-9_.-]+ [0-9a-f]{7,40} (' + CHANGED_VALUES.join('|') + ') -->$'
+);
+
+function markerLine(repoName, sha, changed) {
+  if (typeof repoName !== 'string' || !REPO_RE.test(repoName)) {
+    throw new TypeError('markerLine: repoName must match [A-Za-z0-9_.-]+');
+  }
+  if (typeof sha !== 'string' || !SHA_RE.test(sha)) {
+    throw new TypeError('markerLine: sha must be 7 to 40 lowercase hex characters');
+  }
+  if (typeof changed !== 'string' || !CHANGED_VALUES.includes(changed)) {
+    throw new TypeError('markerLine: changed must be one of ' + CHANGED_VALUES.join(', '));
+  }
+  return '<!-- engine-base-failed ' + repoName + ' ' + sha.slice(0, 7) + ' ' + changed + ' -->';
+}
+
+function hasBaseFailedMarker(body) {
+  if (typeof body !== 'string') return false;
+  return body.replace(/\r\n/g, '\n').split('\n').some((line) => MARKER_RE.test(line.trim()));
+}
+
+module.exports = { CHANGED_VALUES, markerLine, hasBaseFailedMarker };

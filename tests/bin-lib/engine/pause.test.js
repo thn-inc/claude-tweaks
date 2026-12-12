@@ -836,14 +836,14 @@ test('a stop with a checkpoint releases the claim under the run id the claim was
   assert.strictEqual(blob(w).runId, claimLib.mintRunId(7, Date.parse('2026-11-30T10:00:00.000Z')));
 });
 
-test('a claim of another machine whose grant was removed is refused not-granted and left alone', async (t) => {
+test('a claim of another machine whose grant was removed is refused claimed (a foreign claim is read first) and left alone', async (t) => {
   const w = world(t);
   ownClaim(w, '99999999-2222-4333-8444-555555555555');
   const before = w.blobs.get(CLAIM_BLOB).content;
   ungrant(w);
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
-  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-granted']);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['claimed']);
   assert.deepStrictEqual(stops(w), []);
   assert.deepStrictEqual(closings(w), []);
   assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
