@@ -9,6 +9,7 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isInt = (v, min) => Number.isInteger(v) && v >= min;
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isStrings = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string');
+const own = (o, key) => (isObj(o) && Object.hasOwn(o, key) ? o[key] : undefined);
 const optional = (o, key, ok) => !(key in o) || ok(o[key]);
 const numOrNull = (v) => v === null || isNum(v);
 
@@ -135,11 +136,11 @@ function judge({ route, runs, against, rule, needs, priorSpread }) {
 // stamps: readStamps's result (or a v 2 stamps object); bar: readBar's .bar or null. Walks the route's history oldest first,
 // then its current entry, judging each against this bar.
 function evaluateRoute(stamps, bar, route) {
-  const history = (stamps && stamps.history && stamps.history[route]) || [];
-  const entry = (stamps && stamps.routes && stamps.routes[route]) || null;
+  const history = own(stamps && stamps.history, route) || [];
+  const entry = own(stamps && stamps.routes, route) || null;
   const all = entry ? [...history, entry] : history;
   const attempts = all.filter((e) => Number.isInteger(e.attempt)).length;
-  const rule = bar && isObj(bar[route]) ? bar[route] : null;
+  const rule = isObj(own(bar, route)) ? bar[route] : null;
   const blank = { spread: null, reason: null, misses: [], beats: [] };
   if (!rule) return { verdict: null, ...blank, needs: 1, needsNext: 1, everMet: false, attempts, entry };
   let everMet = false;
@@ -158,7 +159,7 @@ function evaluateRoute(stamps, bar, route) {
 // The route's verdict as a later release's door reads it: an unreadable stamp or a missing route gives none.
 function routeVerdict(stamps, bar, route) {
   const none = { verdict: 'none', short: null, runs: [], reason: null };
-  if (!stamps || stamps.ok !== true || !stamps.routes[route]) return none;
+  if (!stamps || stamps.ok !== true || !own(stamps.routes, route)) return none;
   const ev = evaluateRoute(stamps, bar, route);
   return { verdict: ev.verdict, short: ev.entry.hash.slice(0, 7), runs: ev.entry.runs, reason: ev.reason };
 }

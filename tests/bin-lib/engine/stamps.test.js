@@ -224,6 +224,29 @@ test('everMet is recomputed against the bar given, never latched', () => {
   assert.equal(raised.needsNext, 2);
 });
 
+test('a current entry that is met: needs stays 2, needsNext is 1', () => {
+  const ev = evaluateRoute(read(med([10, 9])), BAR, 'medium');
+  assert.equal(ev.verdict, 'met');
+  assert.equal(ev.everMet, true);
+  assert.equal(ev.needs, 2);
+  assert.equal(ev.needsNext, 1);
+});
+
+test('a route named like an inherited object key never throws', () => {
+  for (const route of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    for (const s of [read(med([10, 9])), readStamps(COMMITTED)]) {
+      let v;
+      let ev;
+      assert.doesNotThrow(() => { v = routeVerdict(s, BAR, route); }, route);
+      assert.deepEqual(v, { verdict: 'none', short: null, runs: [], reason: null }, route);
+      assert.doesNotThrow(() => { ev = evaluateRoute(s, BAR, route); }, route);
+      assert.equal(ev.entry, null, route);
+      assert.equal(ev.verdict, null, route);
+      assert.equal(evaluateRoute(s, { ...BAR, [route]: RULE }, route).verdict, 'none', route);
+    }
+  }
+});
+
 test('evaluateRoute counts attempts', () => {
   const s = read({ note: 'n', v: 2, routes: {}, history: { medium: [entry([10, 8], { attempt: 1 }), entry([7, 9], { attempt: 2 })] } });
   const ev = evaluateRoute(s, BAR, 'medium');
