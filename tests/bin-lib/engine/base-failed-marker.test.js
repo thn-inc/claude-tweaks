@@ -2,8 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 
 const modPath = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'base-failed-marker');
 const { CHANGED_VALUES, markerLine, hasBaseFailedMarker } = require(modPath);
@@ -53,7 +53,7 @@ test('markerLine throws on an unknown changed value and a bad repository name', 
 });
 
 test('AC4.1: the module source requires only node: built-ins', () => {
-  const src = fs.readFileSync(modPath + '.js', 'utf8');
+  const src = readText(modPath + '.js');
   const specifiers = (s) => [...s.matchAll(/require\(\s*(['"`])([^'"`]+)\1\s*\)/g)].map((m) => m[2]);
   for (const spec of specifiers(src)) assert.ok(spec.startsWith('node:'), spec);
   const control = specifiers(src + "\nrequire('../engine/admit');");
@@ -65,7 +65,7 @@ test('the reader accepts exactly CHANGED_VALUES and the source holds no second h
     assert.equal(hasBaseFailedMarker(`<!-- engine-base-failed r a0f99e6 ${v} -->`), true, v);
   }
   assert.equal(hasBaseFailedMarker('<!-- engine-base-failed r a0f99e6 other -->'), false);
-  const src = fs.readFileSync(modPath + '.js', 'utf8');
+  const src = readText(modPath + '.js');
   assert.ok(!/main\|machine|machine\|cannot-tell/.test(src), 'no hand-typed alternation');
 });
 

@@ -2,8 +2,9 @@
 
 // #6395: the `engine-small` queue-pull pass core. Once `engine period keep` has set `engine-takes-small: on` and the project
 // card on the integration branch says `engine: on`, the engine owns small, ready, granted records, so v6's queue pull leaves
-// them alone: this module returns one `engine-small` exclusion entry per such record, except a record whose body carries the engine's failing-base marker (#6999), which is the session lane's. Pure over its inputs (key, card reader,
-// stderr); queue-pull.js wires it as a PASSES row and the retained fence (queue-pull-script.md) mirrors it through runFence.
+// them alone: this module returns one `engine-small` exclusion entry per such record, except a record whose body carries
+// the engine's failing-base marker (#6999), which is the session lane's. Pure over its inputs (key, card reader, stderr);
+// queue-pull.js wires it as a PASSES row and the retained fence (queue-pull-script.md) mirrors it through runFence.
 // Fails open: an unreadable or invalid card, or an unreadable key, excludes nothing with one Warning line.
 // Do not require ./queue-pull at top level (it requires this module). The key is read through express/policy lazily.
 
