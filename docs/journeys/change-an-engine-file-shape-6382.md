@@ -6,6 +6,7 @@ files:
   - tests/bin-lib/engine/release-compat.test.js
   - tests/bin-lib/engine/engine-files-doc.test.js
   - tests/bin-lib/engine/example-table.js
+  - tests/bin-lib/engine/needs-list-scan.test.js
   - tests/fixtures/engine/release-1/*
 ---
 
@@ -26,6 +27,8 @@ files:
   - A field that a release-1 file lacks can never become required. Release-1 files would then fail.
   - Closed value sets, such as refused reasons and waiting reasons, may gain a value but never lose one. The event kinds follow the same rule: removing a release-1 kind turns the compatibility test red, while adding one passes it. A new kind is still a contract change that needs a release note and a row in the Event kinds table.
   - A known field's type never changes.
+  - A field that may ride only on some kinds or steps gets a placement check in `validateEvent` beside its type, naming the field in its error (`task is allowed only on started, finished and sent-back events`). A closed list several parts read, such as `NEEDS_WORDS`, is spelled once in `shapes.js`; a guard test fails on a second copy elsewhere under `plugin/bin`.
+  - New example lines go on an item number the file does not use yet. Even so, the line-count pin in `shapes.test.js` and the report's checked-in output (`tests/bin-lib/engine/fixtures/report-expected.txt`) move, because the report adds up every item in the file. Take main's count and add your own lines; regenerate the report output from the report test rather than hand-merging it.
   - A new shape gets its own example file, a row in `tests/bin-lib/engine/example-table.js`, and its file name in `AFTER_RELEASE_1` in `release-compat.test.js`. Release 1 has shipped, so the file is never copied into `release-1/`.
 - **Red flags:**
   - Bumping `v` to "allow" a new required field. An older reader still meets files without it.
@@ -66,4 +69,5 @@ files:
 - Updated during the build of #6816, which added the `line` kind: the closed set now holds fourteen kinds.
 - Updated during the build of #6814, which added the `measured` kind: the closed set now holds fifteen kinds.
 - Updated during the build of #6953, which added the `counted` kind: the closed set now holds sixteen kinds.
+- Updated during the build of #7020, which added the optional `task` and `tasks` event fields with their placement checks, the closed `NEEDS_WORDS` list and its guard test, and nine example lines for item 7010: a new item still moves the line-count pin and the report's checked-in output.
 - Updated during the build of #6998, which added the `cleared` kind and the `base-failed` waiting cause with its five fields: the closed set now holds seventeen kinds.
