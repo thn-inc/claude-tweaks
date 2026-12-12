@@ -117,8 +117,8 @@ function engineSmallExclusions({ groups, gate, transport, readVerdict, stderr = 
 }
 
 // The door over the session's gh: -> (number) -> verdict, or null when the repository slug cannot be resolved. One slug, one
-// file cache and one permissions map serve every record of a pull. `machine: null`: no engine claim is read as the session's own.
-function doorReader({ gh, proc, now, host }) {
+// file cache and one permissions map serve every record of a pull. `host: null, machine: null`: no engine claim is read as the session's own (claim.js's isMine falls back to the host for a blob with no machine key, and a null host never matches).
+function doorReader({ gh, proc, now }) {
   const { resolveRepoSlug } = require('../issues/claim-store');
   const slug = resolveRepoSlug((args) => gh(args));
   if (!slug) return null;
@@ -126,13 +126,12 @@ function doorReader({ gh, proc, now, host }) {
   const { createDoorGithub, withFileCache } = require('./door-github');
   const github = withFileCache(createDoorGithub({ gh }));
   const permissions = new Map();
-  return (number) => door.verdict(door.readDoorFacts({ github, slug, number, permissions, host, machine: null, now, process: proc }), { process: proc });
+  return (number) => door.verdict(door.readDoorFacts({ github, slug, number, permissions, host: null, machine: null, now, process: proc }), { process: proc });
 }
 
 // The retained fence's compute half: real git, real gh; no append.
 function entriesFromFiles({ groupsPath, integrationBranch, transport, stderr = process.stderr, deps = {} }) {
   const fs = require('fs');
-  const os = require('os');
   const { execFileSync } = require('child_process');
   const { ghOptions } = require('../repo-resolve');
   const run = deps.run || ((cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, windowsHide: true }));
@@ -140,7 +139,7 @@ function entriesFromFiles({ groupsPath, integrationBranch, transport, stderr = p
   const gate = readGate(run, integrationBranch);
   const groups = gate.on ? JSON.parse(fs.readFileSync(groupsPath, 'utf8')) : [];
   const readVerdict = gate.on && transport !== 'files'
-    ? doorReader({ gh: (args) => String(gh(args)), proc: require('../engine/shapes').loadProcess(), now: () => new Date(), host: os.hostname() })
+    ? doorReader({ gh: (args) => String(gh(args)), proc: require('../engine/shapes').loadProcess(), now: () => new Date() })
     : null;
   return engineSmallExclusions({ groups, gate, transport, readVerdict, stderr });
 }

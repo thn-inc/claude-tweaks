@@ -42,13 +42,13 @@ files:
 - **Should feel:** deliberate. Keep is the one answer that removes anything, and it removes nothing by itself: a reviewed pull request does.
 - **Should understand:**
   - Running keep again files no second record and no second pull request. Each is read back first.
-  - Once the phase-1 change has merged, v6's queue pull asks the door (#7013) about each ready, granted singleton record: what the door gives the engine (small and medium routes) is left to it (`engine-small`) and counted in `left for the engine: N items (S small, M medium)`, what waits is held, and an item the door cannot read waits as unread. `/dispatch #N` still builds one named by number.
+  - Once the phase-1 change has merged, v6's queue pull asks the door (#7013) about each ready, granted singleton record: what the door gives the engine (its small route today; a medium route once the wider route lands) is left to it (`engine-small`) and counted in `left for the engine: N items (S small, M medium)`, what waits is held, and an item the door cannot read waits as unread. `/dispatch #N` still builds one named by number.
   - The engine's own issue for a failing base is the exception: a record whose body carries the `<!-- engine-base-failed … -->` marker line follows the door's `failing-base` reason, the session lane's whatever its size, and is never counted in the `left for the engine` line. It still needs `auto:build` to enter the queue.
 - **Red flags:**
   - Any deletion before this answer.
   - A second phase-1 pull request.
   - A clean comparison in a repository whose card the engine cannot read.
-  - A record the door gives the session lane (the failing-base marker, say) counted in the `left for the engine` line, or an item left in no line and no lane at all.
+  - A record the door gives the session lane (the failing-base marker, say) counted in the `left for the engine` line, or an item left in no lane and in neither stderr line.
 
 ### 3. Follow keep through its two releases
 - **URL:** `node plugin/bin/engine.js period`, run after the phase-1 pull request merges and again after a release

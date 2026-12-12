@@ -13,7 +13,7 @@ function lib() {
     const claim = require('../engine/claim');
     const store = require('../issues/claim-store');
     loaded = {
-      GithubError: claim.GithubError, encodePath: claim.encodePath, checkSlug: claim.checkSlug, errorEntries: claim.errorEntries, hasNotFoundAt: claim.hasNotFoundAt, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
+      GithubError: claim.GithubError, encodePath: claim.encodePath, checkSlug: claim.checkSlug, issueFailure: claim.issueFailure, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
       classifyGhApiError: store.classifyGhApiError, ghErrorText: store.ghErrorText,
     };
   }
@@ -34,23 +34,11 @@ function createDoorGithub({ gh }) {
     }
   }
 
-  // Why a graphql call failed. gh prints the whole answer on stdout, the issue's own title and body among it, so stdout is
-  // never searched as text and never put in a message: its error entries decide (as claim.js's issueFailure does), and only
-  // when it holds none is gh's own text (stderr) read, with stdout left out.
+  // Why a graphql call failed: claim.js's issueFailure, the one reading of gh's error entries and stderr (stdout is never
+  // searched as text and never put in a message).
   function issueFailure(what, err) {
-    const { GithubError, errorEntries, hasNotFoundAt, classifyGhApiError, ghErrorText } = lib();
-    const errs = errorEntries(err && err.stdout);
-    if (hasNotFoundAt(errs, 'repository', 'issue')) return new GithubError(what, 'GitHub has no such issue', { status: 404 });
-    if (errs.length) {
-      const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
-      const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
-      return new GithubError(what, oneLine(said) || GRAPHQL_FAILED, { failure: denied ? 'permission-denied' : 'network-failure' });
-    }
-    const bare = { ...err, stdout: '' };
-    const { failure, status } = classifyGhApiError(bare);
-    // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
-    if (status === 404) return new GithubError(what, oneLine(ghErrorText(bare)) || GRAPHQL_FAILED, { failure: 'network-failure' });
-    return new GithubError(what, oneLine(ghErrorText(bare)) || GRAPHQL_FAILED, { status, failure });
+    const { issueFailure: failure } = lib();
+    return failure(what, { stdout: (err && err.stdout) ?? '', stderr: String((err && err.stderr) ?? ''), error: String((err && err.message) ?? '') });
   }
 
   const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();

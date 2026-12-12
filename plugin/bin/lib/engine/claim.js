@@ -208,6 +208,34 @@ function errorEntries(stdout) {
 // Whether one entry is NOT_FOUND at exactly the path `p` (repository,issue: a number that is no issue; repository: one the token cannot see).
 const hasNotFoundAt = (errs, ...p) => errs.some((e) => e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === p.length && e.path.every((x, k) => x === p[k]));
 
+const ghFailure = (r) => ({ code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: r.error, stderr: r.stderr, stdout: r.stdout });
+
+// Why a graphql call failed (shared with dispatch/door-github.js, #7013; r is { stdout, stderr, error }). gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
+// and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
+// repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
+// repository the token cannot see; any other entry, a partial one included, is a failed read. Only when stdout holds no
+// error entry is gh's own line on stderr read as text.
+function issueFailure(what, r) {
+  const errs = errorEntries(r.stdout);
+  const notFoundAt = (...p) => hasNotFoundAt(errs, ...p);
+  const noIssue = () => new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
+  const noRepo = () => new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
+  if (errs.length) {
+    if (notFoundAt('repository', 'issue')) return noIssue();
+    if (notFoundAt('repository')) return noRepo();
+    const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
+    const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
+    return new GithubError(what, oneLine(said || r.error), { failure: denied ? 'permission-denied' : 'network-failure' });
+  }
+  if (/Could not resolve to an Issue with the number/.test(r.stderr)) return noIssue();
+  if (/Could not resolve to a Repository/.test(r.stderr)) return noRepo();
+  const err = { ...ghFailure(r), stdout: '' };
+  const { failure, status } = classifyGhApiError(err);
+  // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
+  if (status === 404) return new GithubError(what, oneLine(ghErrorText(err) || r.error), { failure: 'network-failure' });
+  return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
+}
+
 const cleanEnvOf = (env) => {
   const out = { ...env };
   for (const k of AMBIENT) delete out[k];
@@ -411,8 +439,6 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return { ok: r.code === 0 && !r.error, error: scrub(r.error || ''), stdout: scrub(r.stdout), stderr: scrub(r.stderr), picked };
   }
 
-  const ghFailure = (r) => ({ code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: r.error, stderr: r.stderr, stdout: r.stdout });
-
   // gh's own line for the integration 403, on stderr only: stdout can carry an issue's own text.
   const integrationRefused = (r) => /^gh: .*Resource not accessible by integration/m.test(r.stderr);
 
@@ -487,32 +513,6 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   function parse(what, out) {
     try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
-  }
-
-  // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
-  // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
-  // repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
-  // repository the token cannot see; any other entry, a partial one included, is a failed read. Only when stdout holds no
-  // error entry is gh's own line on stderr read as text.
-  function issueFailure(what, r) {
-    const errs = errorEntries(r.stdout);
-    const notFoundAt = (...p) => hasNotFoundAt(errs, ...p);
-    const noIssue = () => new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
-    const noRepo = () => new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
-    if (errs.length) {
-      if (notFoundAt('repository', 'issue')) return noIssue();
-      if (notFoundAt('repository')) return noRepo();
-      const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
-      const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
-      return new GithubError(what, oneLine(said || r.error), { failure: denied ? 'permission-denied' : 'network-failure' });
-    }
-    if (/Could not resolve to an Issue with the number/.test(r.stderr)) return noIssue();
-    if (/Could not resolve to a Repository/.test(r.stderr)) return noRepo();
-    const err = { ...ghFailure(r), stdout: '' };
-    const { failure, status } = classifyGhApiError(err);
-    // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
-    if (status === 404) return new GithubError(what, oneLine(ghErrorText(err) || r.error), { failure: 'network-failure' });
-    return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
   }
 
   // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
@@ -800,5 +800,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

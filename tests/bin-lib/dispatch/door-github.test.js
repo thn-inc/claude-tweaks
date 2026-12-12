@@ -44,6 +44,24 @@ test('issue: a network failure throws a GithubError with failure network-failure
   assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'network-failure' && e.status === null);
 });
 
+test('issue: gh\'s stderr line for a number that is no issue is a 404 (claim.js\'s mapping)', () => {
+  const { gh } = fakeGh(() => { throw fail('gh: Could not resolve to an Issue with the number of 7.'); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.status === 404 && /no such issue/.test(e.message));
+});
+
+test('issue: gh\'s stderr line for a repository it cannot see is repository-not-found (claim.js\'s mapping), and so is a NOT_FOUND at repository', () => {
+  const { gh } = fakeGh(() => { throw fail('gh: Could not resolve to a Repository with the name \'o/r\'.'); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'repository-not-found' && e.status === null);
+  const entry = JSON.stringify({ data: { repository: null }, errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'x' }] });
+  const viaEntry = fakeGh(() => { throw fail('gh: exit 1', entry); });
+  assert.throws(() => createDoorGithub({ gh: viaEntry.gh }).issue('o/r', 7), (e) => e.failure === 'repository-not-found');
+});
+
+test('issue: an endpoint-level HTTP 404 with no error entries is a failed read, not a missing issue', () => {
+  const { gh } = fakeGh(() => { throw fail('gh: Not Found (HTTP 404)', ''); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'network-failure' && e.status !== 404);
+});
+
 const partial = (message, extra = {}) => JSON.stringify({ data: { repository: { issue: node({ title: 'Not Found', body: 'SECRET-BODY HTTP 404 API rate limit exceeded' }) } }, errors: [{ type: 'FORBIDDEN', path: ['repository', 'issue', 'labels'], message }], ...extra });
 
 test('issue: the issue\'s own text in stdout never sets the status or the failure', () => {
@@ -64,7 +82,7 @@ test('issue: a GraphQL-failure GithubError message does not carry the issue body
 
 test('issue: a malformed slug throws before any call', () => {
   const { gh, calls } = fakeGh(() => graphql(node()));
-  for (const bad of [null, 'null', 'o/r/x', 'o r/s']) assert.throws(() => createDoorGithub({ gh }).issue(bad, 7), (e) => e.name === 'GithubError' || e.name === 'Error' || e instanceof Error);
+  for (const bad of [null, 'null', 'o/r/x', 'o r/s']) assert.throws(() => createDoorGithub({ gh }).issue(bad, 7), (e) => e.name === 'GithubError');
   assert.strictEqual(calls.length, 0);
 });
 

@@ -1538,7 +1538,7 @@ function defaultDeps(seams = {}) {
     // #7013: the door over the session's gh, for the engine-small pass; null when the repository slug cannot be resolved.
     doorClient(ctx) {
       const d = ctx.deps;
-      return doorReader({ gh: (args) => String(d.run(GH, args, runOpts(ctx, { stdio: 'pipe' }))), proc: d.loadProcess(), now: d.now, host: os.hostname() });
+      return doorReader({ gh: (args) => String(d.run(GH, args, runOpts(ctx, { stdio: 'pipe' }))), proc: d.loadProcess(), now: d.now });
     },
     loadProcess: () => require('../engine/shapes').loadProcess(),
     // #5584, the named path (admitNamed). A failed or unparseable fetch reads as null.

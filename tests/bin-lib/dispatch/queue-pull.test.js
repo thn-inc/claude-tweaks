@@ -4576,6 +4576,25 @@ test('engine-small: the default doorClient reads through the pull\'s run with gh
   assert.ok(ghOpts.length > 0 && ghOpts.every((o) => o && o.stdio === 'pipe' && o.cwd === r.cwd), 'every gh call runs with the pull\'s runOpts');
 });
 
+test('engine-small: the default doorClient hands deps.now to the door: a claim stale at that time reads as no claim', () => {
+  const { gh } = fakeDoorGh();
+  const claim = { runId: 'someone-elses-run', claimedAt: '2026-12-01T00:00:00.000Z', ttlHours: 1, host: 'other-host' };
+  const claimBlob = JSON.stringify({ content: JSON.stringify(claim), sha: 'abc1234' });
+  const { doorClient, loadProcess } = defaultDeps();
+  const answer = (args) => (args[0] === 'api' && String(args[1]).includes('claims/issue-9101.json') ? claimBlob : gh(args));
+  const pullAt = (when) => {
+    const reads = [];
+    const r = withoutIdentityCache(() => engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), gh: answer, deps: { doorClient, loadProcess, now: () => { reads.push(1); return when; } } }));
+    return { r, reads: reads.length };
+  };
+  const late = pullAt(new Date('2026-12-05T00:00:00.000Z'));
+  assert.ok(late.reads > 0, 'the door read the pull\'s clock');
+  assert.deepEqual(entriesOf(late.r, 'engine-small'), [engineEntry(9101)], late.r.stderr);
+  const early = pullAt(new Date('2026-12-01T00:30:00.000Z'));
+  assert.ok(early.reads > 0);
+  assert.deepEqual(entriesOf(early.r, 'engine-small'), [], 'a live claim keeps the record out of the engine\'s line: ' + early.r.stderr);
+});
+
 test('engine-small: card engine: off -> none excluded, no door read', () => {
   const r = engineSmallPull({ card: CARD_OFF });
   assert.deepEqual(entriesOf(r, 'engine-small'), []);
