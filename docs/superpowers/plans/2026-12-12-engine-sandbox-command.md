@@ -145,7 +145,7 @@ AC evidence for Step 4: `mkdir -p "$PIPELINE_RUN_DIR/evidence"`, the two runs' o
   - `parseSandboxArgs(argv) -> { lastGreen: string|null, command: string|null, log: string|null, help: boolean } | null` (null = usage error; `--last-green` normalized, bad release → null);
   - `releaseLine({ branch: string|null, lastGreen: string|null, release: string }) -> string`;
   - `runSandboxCheck({ lastGreen, command, log }, deps) -> Promise<number>` with `deps = { source, platform, env, signal, exec, runTestCommand, runInstallCommand, openPackages, runPlainTestCommand, loadProcess, mkdtemp, rm, writeFile, stdout, engineVersion, onClone }` (`onClone(workingCopy)`, default a no-op, is called once after the clone is detached at HEAD and before `runTest`) (defaults from `defaultSandboxDeps()`);
-  - `runSandboxVerb(args, deps) -> Promise<number>` — engine.js's row: parses, `source = deps.cwd()`, wires SIGINT/SIGTERM to an AbortController (abort reason `engine-restart`) through an injectable `deps.onSignals` and removes the handlers on return.
+  - `runSandboxVerb(args, deps) -> Promise<number>` — engine.js's row: parses, `source = deps.cwd()`, wires SIGINT/SIGTERM to an AbortController (abort reason `engine-restart`) through engine.js's own `deps.onSignal(handler)` (singular, one handler — `plugin/bin/engine.js`'s `onSignal`) and removes the handler on return. engine.js's deps carry `runTestCommand`, `runInstallCommand` and `openPackages` as `undefined`, so each dep falls back to `defaultSandboxDeps()`'s value only when the passed one is `undefined` — never a plain `{ ...defaults, ...deps }` merge, which would replace the real runners with `undefined`.
 
 Behavior (`runSandboxCheck`), in order:
 1. `deps.platform !== 'darwin'` → print `engine sandbox: the engine's test sandbox exists on macOS only`, exit 2, nothing cloned, no test run.
@@ -251,7 +251,7 @@ Behavior:
 **Interfaces:**
 - Consumes: Task 3's `runSandboxVerb` and `USAGE_SANDBOX`.
 
-- [ ] **Step 1: Write the failing tests:** `AC22.1: no verb lists usage: engine sandbox [--last-green <release>] among the usage lines` (in-process and the real file as a child); `engine sandbox --bogus prints the sandbox usage and exits 2`; `engine sandbox: a VERBS row whose usage starts with usage: engine sandbox`; in the doc test `the setup steps describe engine sandbox: what it runs, what it prints, exit codes 0, 1 and 2` (heading `## The sandbox check` present; text holds `engine sandbox`, `--last-green`, `exits 0`, `exits 1`, `exits 2`; the AC5.1 personal-shape scan still empty).
+- [ ] **Step 1: Write the failing tests:** `AC22.1: no verb lists usage: engine sandbox [--last-green <release>] among the usage lines` (in-process and the real file as a child); `engine sandbox --bogus prints the sandbox usage and exits 2`; `engine sandbox: a VERBS row whose usage starts with usage: engine sandbox`; `engine sandbox through run() with engine.js's real deps shape (runners undefined, onSignal) reaches the real runner defaults and registers one signal handler` (fake platform and runners injected only where engine.js's deps leave a seam); in the doc test `the setup steps describe engine sandbox: what it runs, what it prints, exit codes 0, 1 and 2` (heading `## The sandbox check` present; text holds `engine sandbox`, `--last-green`, `exits 0`, `exits 1`, `exits 2`; the AC5.1 personal-shape scan still empty).
 - [ ] **Step 2: Run the tests to see them fail**
 
   Run: `node --test tests/bin-lib/engine/engine-cli.test.js tests/bin-lib/engine/engine-setup-doc.test.js`
