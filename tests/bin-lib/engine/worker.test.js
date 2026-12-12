@@ -9,7 +9,7 @@ const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, openPackages, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
+const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runPlainTestCommand, runInstallCommand, openPackages, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { SANDBOX_EXEC, seatbeltProfile, installProfile, installEnv, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { installStub } = require(path.join(__dirname, '..', '..', 'helpers', 'path-stub'));
@@ -2360,4 +2360,70 @@ test('launchWorker with tools [] passes --tools with an empty list and an empty 
   assert.throws(() => assertNoTools(control));
   control.exit(0);
   await control.done;
+});
+
+// ---- the unsandboxed rerun (runPlainTestCommand, #7003): a real /bin/sh, no sandbox-exec ----
+
+function plainRun(command, extra = {}) {
+  const dir = tempDir();
+  const workingCopy = path.join(dir, 'copy');
+  fs.mkdirSync(workingCopy);
+  const outDir = path.join(dir, 'out');
+  const env = { PATH: process.env.PATH, HOME: dir, CLAUDE_TWEAKS_ENGINE_DIR: path.join(dir, 'engine'), ...extra.env };
+  const opts = { command, workingCopy, outDir, commandOutput: 20000, platform: 'linux', ...extra, env };
+  return { dir, outDir, opts, run: () => runPlainTestCommand(opts) };
+}
+
+test('runPlainTestCommand: exit 0 is passed and output is kept', POSIX, async () => {
+  const r = await plainRun('printf hi').run();
+  assert.equal(r.outcome, 'passed');
+  assert.match(r.output, /hi/);
+});
+
+test('runPlainTestCommand: exit 3 is failed with code 3', POSIX, async () => {
+  const r = await plainRun('exit 3').run();
+  assert.equal(r.outcome, 'failed');
+  assert.equal(r.code, 3);
+  assert.equal(r.reason, null);
+});
+
+test('runPlainTestCommand: TMPDIR is private under outDir and HOME is its child', POSIX, async () => {
+  const p = plainRun("printf '%s %s' \"$TMPDIR\" \"$HOME\"");
+  const r = await p.run();
+  const [tmp, home] = r.output.trim().split(' ');
+  assert.ok(tmp.startsWith(path.join(p.outDir, 'test-')), tmp);
+  assert.equal(home, path.join(tmp, 'home'));
+  assert.equal(fs.existsSync(tmp), false);
+});
+
+test('runPlainTestCommand: no forge credential reaches the child', POSIX, async () => {
+  const r = await plainRun('env', { env: { GH_TOKEN: 'x', GITHUB_TOKEN: 'y' } }).run();
+  assert.doesNotMatch(r.output, /GH_TOKEN|GITHUB_TOKEN/);
+});
+
+test('runPlainTestCommand: an aborted signal is interrupted engine-restart', POSIX, async () => {
+  const ac = new AbortController();
+  const p = plainRun('sleep 5', { signal: ac.signal });
+  const done = p.run();
+  setTimeout(() => ac.abort('engine-restart'), 300);
+  const r = await done;
+  assert.equal(r.outcome, 'interrupted');
+  assert.equal(r.reason, 'engine-restart');
+});
+
+test('runPlainTestCommand: silence stops a quiet command as interrupted silence', POSIX, async () => {
+  const r = await plainRun('sleep 5', { silence: 1 }).run();
+  assert.equal(r.outcome, 'interrupted');
+  assert.equal(r.reason, 'silence');
+});
+
+test('runPlainTestCommand: never starts sandbox-exec', POSIX, async () => {
+  const r = testRig();
+  r.deps.sandboxExecPresent = () => false;
+  const done = runPlainTestCommand({ ...r.base(), platform: 'linux' }, r.deps);
+  await settleIo();
+  assert.equal(r.probes.length, 0);
+  assert.deepStrictEqual(r.spawns.map((s) => [s.file, s.args]), [['/bin/sh', ['-c', COMMAND]]]);
+  r.exit(0);
+  assert.equal((await done).outcome, 'passed');
 });
