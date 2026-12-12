@@ -1440,6 +1440,11 @@ test('a bad task fails, naming the field', () => {
     assert.strictEqual(r.ok, false, JSON.stringify(task));
     assert.ok(r.errors.some((m) => m.startsWith('task')), JSON.stringify(task) + ' ' + r.errors);
   }
+  const has = (task, msg) => assert.ok(validateEvent({ ...taskStarted, task }).errors.includes(msg), msg);
+  has({ n: 6, of: 5 }, 'task.n must not exceed task.of');
+  has({ n: 0, of: 5 }, 'task.n must be a positive integer');
+  has({ n: 2 }, 'task.of must be a positive integer');
+  has(3, 'task must be object');
 });
 
 test('task on a held event fails', () => {
