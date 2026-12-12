@@ -19,7 +19,16 @@
 //
 // The verdict is the Test step's outcome, made only stricter by FAILING_TOTALS: a passed run whose output holds a
 // node --test totals line counting failures exits 1, so the check never goes green over failing tests.
-// Exit codes: 0 the tests passed; 1 a test failed or the run was interrupted; 2 a usage error, a card that is missing or
+//
+// The lists. When the tests failed and the output is node --test output (extract.js's sniffFamily: spec or tap), the
+// failing tests are named (failingTestDetails). When the card's tests.affected takes files (npm test or node), each failing
+// file runs once more outside the sandbox through worker.js's runPlainTestCommand, as tests.affected with that file
+// appended; a file holding a glob character is never run again. Each test is then sorted by (file, name): passes outside,
+// fails outside too, or could not be run again. Other output gets its last LAST_LINES lines, each scrubbed, then cut.
+// A stop during the reruns prints only the interrupted line. The guard check: the settings file and every list the card's
+// test commands name after --exclude-from must be in the clone, in merge-sensitive-paths and on the card's guarded list
+// (facts.guardedGlobs); a miss fails the run even when every test passed.
+// Exit codes: 0 the tests passed and the guard check held; 1 a test failed, the run was interrupted, or a guard miss; 2 a usage error, a card that is missing or
 // invalid, a platform other than macOS, or a setup fault (the clone, the install or the test command could not run, an
 // unwritable --log or temp tree after a pass). --log writes the test command's output, then every printed line.
 //
@@ -31,7 +40,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { run, childEnv } = require('../engine-exec/exec');
-const { canonicalRealpath } = require('../path-guard');
+const { canonicalRealpath, lstatType } = require('../path-guard');
+const { sniffFamily, failingTestDetails } = require('../verify/extract');
+const { parseFlatLines, resolveValue } = require('../policy-schema');
+const { guardedGlobs } = require('./facts');
+const { matchesAny } = require('./paths');
 const { runTest } = require('./test-step');
 const { baselineCommand } = require('./base-test');
 const { parseProjectCard, validateProjectCard, loadProcess } = require('./shapes');
@@ -53,6 +66,15 @@ const FAILING_TOTALS = /^\s*(?:#|ℹ) fail ([1-9]\d*)\s*$/m;
 const RELEASE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 const CARD_PATH = path.join('.claude-tweaks', 'project-card.yml');
 const POLICY_PATH = path.join('.claude-tweaks', 'policy.yml');
+const POLICY_NAME = '.claude-tweaks/policy.yml';
+// The output families node --test writes: TAP (Node 22's default) and spec (Node 23 and later).
+const NODE_FAMILIES = Object.freeze(['spec', 'tap']);
+// The runners that take test files as operands, so a failing file can be run again alone.
+const RERUNNABLE = /^(npm test|node)( |$)/;
+// A character that makes a node --test path operand match anything but itself (node-test-output-evidence).
+const GLOB_CHARS = /[[\]{}()!+@*?\\]/;
+const EXCLUDE_FROM = '--exclude-from';
+const NOT_NODE = `  the command's output is not node --test output, so the engine cannot name the failing tests; its last ${LAST_LINES} lines:`;
 const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command', '--log': 'log' });
 // What may follow a root for it to be the whole path prefix (tools/engine-replay-score/score-item.js's ROOT_END).
 const CUT_MARK = '...';
@@ -119,7 +141,13 @@ function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   }
   pairs.sort((a, b) => b[0].length - a[0].length);
   const rules = pairs.map(([form, label]) => [new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${ROOT_END}`, 'g'), label]);
-  const startsPath = (body, at) => at === 0 || !NAME_CHAR.test(body[at - 1]) || ANSI_END.test(body.slice(Math.max(0, at - 16), at));
+  // The colour code is read from its own opening bracket (and the ESC before it), not a fixed window: a 24-bit code
+  // (`[38;2;255;255;255m`) is longer than any short one.
+  const ansiBefore = (body, at) => {
+    const open = body.lastIndexOf('[', at - 1);
+    return open >= 0 && ANSI_END.test(body.slice(Math.max(0, open - 1), at));
+  };
+  const startsPath = (body, at) => at === 0 || !NAME_CHAR.test(body[at - 1]) || ansiBefore(body, at);
   const fragment = (body) => {
     let best = null;
     for (const [form, label] of pairs) {
@@ -135,6 +163,152 @@ function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
     const whole = rules.reduce((s, [re, label]) => s.replace(re, () => label), String(text));
     return whole.endsWith(CUT_MARK) ? `${fragment(whole.slice(0, -CUT_MARK.length))}${CUT_MARK}` : whole;
   };
+}
+
+// The paths after --exclude-from <p> and --exclude-from=<p> in tests.affected, then tests.baseline, in order, each once.
+// The card's own rule keeps words one space apart with no quoting, so splitting on single spaces reads them.
+function excludeLists(card) {
+  const tests = (card && card.tests) || {};
+  const lists = [];
+  for (const command of [tests.affected, tests.baseline]) {
+    if (typeof command !== 'string') continue;
+    const words = command.split(' ');
+    words.forEach((word, i) => {
+      const named = word === EXCLUDE_FROM ? words[i + 1] : word.startsWith(`${EXCLUDE_FROM}=`) ? word.slice(EXCLUDE_FROM.length + 1) : null;
+      if (named && !named.startsWith('--') && !lists.includes(named)) lists.push(named);
+    });
+  }
+  return lists;
+}
+
+const listOf = (v) => (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim()).filter(Boolean);
+
+// The settings file and each list the card's test commands name must be in the checkout, in merge-sensitive-paths and on
+// the card's guarded list. -> the printed miss lines, none when the check holds. A missing policy or key matches nothing.
+function guardMisses({ card, policyText, exists }) {
+  const flatPolicy = parseFlatLines(typeof policyText === 'string' ? policyText : '');
+  const sensitive = listOf(resolveValue('merge-sensitive-paths', flatPolicy['merge-sensitive-paths']));
+  const guarded = guardedGlobs(card);
+  const lines = [];
+  for (const p of new Set([POLICY_NAME, ...excludeLists(card)])) {
+    if (!exists(p)) {
+      lines.push(`  ${p} is named by the project card's test commands but is not in the checkout`);
+      continue;
+    }
+    if (!matchesAny(p, sensitive)) lines.push(`  ${p} is not in merge-sensitive-paths: a change to it would merge unread`);
+    if (!matchesAny(p, guarded)) lines.push(`  ${p} is not on the project card's guarded list: a change to it would merge unread`);
+  }
+  return lines;
+}
+
+const rerunnable = (card) => RERUNNABLE.test(String((card && card.tests && card.tests.affected) || ''));
+
+// At most `max` failing tests, one line each, then how many more.
+function listLines(tests, { max = MAX_LISTED } = {}) {
+  const lines = tests.slice(0, max).map((t) => `    ${t.file} › ${t.name}        ${t.line ?? '(no failure line)'}`);
+  if (tests.length > max) lines.push(`    ... ${tests.length - max} more`);
+  return lines;
+}
+
+// What a failing run tells the author, naming the card's lists.
+function hintLines(lists) {
+  const lines = ["  Merged, this change would stop the engine's Test step in this repository."];
+  if (!lists.length) return [...lines, '  Write the tests without what the sandbox refuses.'];
+  lines.push('  Write the tests without what the sandbox refuses. A suite that cannot be is listed in');
+  lines.push(lists.length === 1
+    ? `  ${lists[0]}; that file is guarded, so the maintainer reads the change before it merges.`
+    : `  ${lists.join(' or ')}; those files are guarded, so the maintainer reads the change before it merges.`);
+  return lines;
+}
+
+// The last `n` lines of an output (a final newline ends the last line, it opens none), found by walking back with
+// lastIndexOf so no regex reads the whole output (regex-scan-linearity).
+function lastLines(output, n = LAST_LINES) {
+  const text = String(output);
+  const end = text.endsWith('\n') ? text.length - 1 : text.length;
+  if (end <= 0) return [];
+  let start = end;
+  for (let k = 0; k < n; k += 1) {
+    if (k > 0 && start === 0) break;
+    const from = k === 0 ? end - 1 : start - 2;
+    start = from < 0 ? 0 : text.lastIndexOf('\n', from) + 1;
+  }
+  return text.slice(start, end).split('\n');
+}
+
+// The interrupted reason as the Test step names a stop (test-step.js).
+const stopReason = (signal) => (signal.reason === 'pause' ? 'pause' : 'engine-restart');
+
+// Each distinct failing file run once more, outside the sandbox, as tests.affected with that file as its one operand.
+// -> { interrupted } when a signal stopped the reruns, else { outside, both, unrun }, each in log order.
+async function rerunFailing({ failing, card, workingCopy, outDir, silence, deps }) {
+  const { signal } = deps;
+  const bucket = new Map();
+  const put = (tests, name) => tests.forEach((t) => bucket.set(t, name));
+  for (const file of new Set(failing.map((t) => t.file))) {
+    const tests = failing.filter((t) => t.file === file);
+    if (GLOB_CHARS.test(file)) {
+      put(tests, 'unrun');
+      continue;
+    }
+    if (signal && signal.aborted) return { interrupted: stopReason(signal) };
+    let r;
+    try {
+      r = await deps.runPlainTestCommand({ command: `${card.tests.affected} ${file}`, workingCopy, outDir, commandOutput: COMMAND_OUTPUT, silence, signal, env: deps.env });
+    } catch {
+      if (signal && signal.aborted) return { interrupted: stopReason(signal) };
+      put(tests, 'unrun');
+      continue;
+    }
+    if (signal && signal.aborted) return { interrupted: stopReason(signal) };
+    if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason || 'unknown' };
+    if (r.outcome === 'interrupted' || r.reason === 'launch-error') {
+      put(tests, 'unrun');
+      continue;
+    }
+    const output = String(r.output || '');
+    if (r.outcome === 'passed' && !hasFailingTotals(output)) {
+      put(tests, 'outside');
+      continue;
+    }
+    const family = sniffFamily(output);
+    if (!NODE_FAMILIES.includes(family)) {
+      put(tests, 'both');
+      continue;
+    }
+    // A rerun that names no failing test cannot show this one passing; one that names others shows it did.
+    const again = failingTestDetails(output, family, { cwd: workingCopy });
+    for (const t of tests) bucket.set(t, !again.length || again.some((a) => a.file === t.file && a.name === t.name) ? 'both' : 'outside');
+  }
+  const of = (name) => failing.filter((t) => bucket.get(t) === name);
+  return { outside: of('outside'), both: of('both'), unrun: of('unrun') };
+}
+
+// The lists for a run whose tests failed. -> { interrupted } or { lines }; a not-node line is scrubbed, then cut, here.
+async function failingLists({ result, card, workingCopy, outDir, silence, deps, scrub }) {
+  const output = String(result.output || '');
+  const family = sniffFamily(output);
+  const node = NODE_FAMILIES.includes(family);
+  const failing = node ? failingTestDetails(output, family, { cwd: workingCopy }) : [];
+  const max = deps.maxListed;
+  const lines = [];
+  if (!failing.length) {
+    lines.push("  the tests fail under the engine's test sandbox");
+    if (!node) lines.push(NOT_NODE, ...lastLines(output).map((line) => ({ scrubbed: `    ${collapse(scrub(line))}` })));
+  } else if (!rerunnable(card)) {
+    lines.push(`  ${failing.length} tests fail under the engine's test sandbox:`, ...listLines(failing, { max }));
+  } else {
+    const sorted = await rerunFailing({ failing, card, workingCopy, outDir, silence, deps });
+    if (sorted.interrupted) return sorted;
+    const sections = [
+      [sorted.outside, (n) => `  ${n} tests pass in the ordinary test job and fail under the engine's test sandbox:`],
+      [sorted.both, (n) => `  ${n} tests fail outside the sandbox too:`],
+      [sorted.unrun, (n) => `  ${n} tests could not be run again outside the sandbox:`],
+    ];
+    for (const [tests, heading] of sections) if (tests.length) lines.push(heading(tests.length), ...listLines(tests, { max }));
+  }
+  if (result.cut) lines.push('  (the output was cut)');
+  return { lines };
 }
 
 // The injected environment's HOME first, so the seam decides it; os.homedir() when it names none.
@@ -240,7 +414,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
     say(`engine sandbox: the project card cannot be read: ${flat(read.why)}`);
     return 2;
   }
-  const { card } = read;
+  const { card, policyText } = read;
   const proc = deps.loadProcess();
   // A stand-in for the engine's GitHub client: every git call runTest makes is local, so no credential and no remote.
   const localGit = { gitEnv: () => gitEnv };
@@ -275,11 +449,24 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
     return 1;
   }
   const failingTotals = result.outcome === 'passed' && hasFailingTotals(result.output);
-  const passed = result.outcome === 'passed' && !failingTotals;
+  const testsPassed = result.outcome === 'passed' && !failingTotals;
+  // Everything is gathered before the first line, so a stop during the reruns prints the interrupted line alone.
+  let lists = [];
+  if (!testsPassed) {
+    const found = await failingLists({ result, card, workingCopy, outDir, silence: ctx.proc.worker.silence, deps, scrub: state.scrub });
+    if (found.interrupted) {
+      say(`engine sandbox: the run was interrupted: ${found.interrupted}`);
+      return 1;
+    }
+    lists = [...found.lines, ...hintLines(excludeLists(card))];
+  }
+  const misses = guardMisses({ card, policyText, exists: (p) => lstatType(path.join(workingCopy, p)).type !== 'missing' });
+  const passed = testsPassed && !misses.length;
   const release = deps.engineVersion();
   say(`engine sandbox (macOS) · engine ${release} - ${passed ? 'passed' : 'failed'}`);
   say(releaseLine({ branch: defaultBranch(deps, gitEnv), lastGreen, release }));
   if (failingTotals) say('  the command passed but its output reports failing tests');
+  for (const line of [...lists, ...misses]) say(line);
   return passed ? 0 : 1;
 }
 
@@ -288,12 +475,16 @@ async function runSandboxCheck({ lastGreen = null, command = null, log = null } 
   const home = homeOf(deps.env);
   let scrub = edgeScrubber({ checkout: deps.source, home });
   const printed = [];
+  // A line handed as { scrubbed } was scrubbed, then cut, by its maker; it is not scrubbed twice.
   const say = (line) => {
-    const text = scrub(line);
+    const text = typeof line === 'object' && line !== null ? line.scrubbed : scrub(line);
     printed.push(text);
     deps.stdout(`${text}\n`);
   };
-  const state = { root: null, output: '', rescrub: (clone) => { scrub = edgeScrubber({ clone, checkout: deps.source, home }); } };
+  const state = {
+    root: null, output: '', scrub: (text) => scrub(text),
+    rescrub: (clone) => { scrub = edgeScrubber({ clone, checkout: deps.source, home }); },
+  };
   let code;
   if (deps.platform !== 'darwin') {
     say("engine sandbox: the engine's test sandbox exists on macOS only");
@@ -349,4 +540,5 @@ async function runSandboxVerb(args, deps) {
 module.exports = {
   ITEM_FOLDER_MIN, REPO_NAME, ITEM_NUMBER, COMMAND_OUTPUT, FAILING_TOTALS, MAX_LISTED, LAST_LINES, USAGE_SANDBOX,
   engineDirFor, parseSandboxArgs, releaseLine, edgeScrubber, defaultSandboxDeps, runSandboxCheck, runSandboxVerb,
+  excludeLists, guardMisses, listLines, hintLines, rerunnable, lastLines,
 };

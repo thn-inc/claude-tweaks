@@ -14,13 +14,14 @@ const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 
 const RELEASE = '6.201.0';
 const BASELINE = 'npm test -- --full --exclude-from tests/sandbox-refused-suites.txt';
-const cardText = ({ install = false } = {}) => [
+const AFFECTED = 'npm test -- --exclude-from tests/sandbox-refused-suites.txt';
+const cardText = ({ install = false, affected = AFFECTED, baseline = BASELINE, guarded = ['.claude-tweaks/policy.yml', 'tests/sandbox-refused-suites.txt'] } = {}) => [
   'card: 1',
   'engine: on',
   'merge-grants-from: 2026-12-05',
   'tests:',
-  '  affected: npm test -- --exclude-from tests/sandbox-refused-suites.txt',
-  `  baseline: ${BASELINE}`,
+  `  affected: ${affected}`,
+  `  baseline: ${baseline}`,
   ...(install ? ['  install: npm ci'] : []),
   '  full: ci',
   'ci:',
@@ -28,14 +29,14 @@ const cardText = ({ install = false } = {}) => [
   '  job: test',
   '  starts-on: pull-request',
   'guarded:',
-  '  - .claude-tweaks/policy.yml',
-  '  - tests/sandbox-refused-suites.txt',
+  ...guarded.map((g) => `  - ${g}`),
   'screens: []',
   '',
 ].join('\n');
 
 // A checkout with a card, a policy and one list, committed; origin/HEAD names `branch` (none when null).
-function checkout({ card = cardText(), branch = 'main' } = {}) {
+const POLICY = 'merge-sensitive-paths: .claude-tweaks/policy.yml,tests/sandbox-refused-suites.txt\n';
+function checkout({ card = cardText(), branch = 'main', policy = POLICY, files = {} } = {}) {
   const dir = scratchDir('sbx-src-');
   const home = scratchDir('sbx-home-');
   const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
@@ -48,8 +49,9 @@ function checkout({ card = cardText(), branch = 'main' } = {}) {
   fs.mkdirSync(path.join(dir, '.claude-tweaks'));
   fs.mkdirSync(path.join(dir, 'tests'));
   if (card !== null) fs.writeFileSync(path.join(dir, '.claude-tweaks', 'project-card.yml'), card);
-  fs.writeFileSync(path.join(dir, '.claude-tweaks', 'policy.yml'), 'merge-sensitive-paths: .claude-tweaks/policy.yml,tests/sandbox-refused-suites.txt\n');
+  if (policy !== null) fs.writeFileSync(path.join(dir, '.claude-tweaks', 'policy.yml'), policy);
   fs.writeFileSync(path.join(dir, 'tests', 'sandbox-refused-suites.txt'), 'tests/x.test.js\n');
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
   fs.writeFileSync(path.join(dir, 'a.txt'), 'committed\n');
   sh(['add', '-A']);
   sh(['commit', '-q', '-m', 'seed']);
@@ -102,6 +104,35 @@ const check = (deps, opts = {}) => S.runSandboxCheck({ lastGreen: null, command:
 const PASSED = `engine sandbox (macOS) · engine ${RELEASE} - passed`;
 const FAILED = `engine sandbox (macOS) · engine ${RELEASE} - failed`;
 const NO_EARLIER = '  main has no earlier green run of this check';
+const UNNAMED = "  the tests fail under the engine's test sandbox";
+const NOT_NODE = "  the command's output is not node --test output, so the engine cannot name the failing tests; its last 20 lines:";
+const MERGED = "  Merged, this change would stop the engine's Test step in this repository.";
+const WRITE = '  Write the tests without what the sandbox refuses. A suite that cannot be is listed in';
+const HINT_REFUSED = [MERGED, WRITE, '  tests/sandbox-refused-suites.txt; that file is guarded, so the maintainer reads the change before it merges.'];
+const PASS_OUTSIDE = (n) => `  ${n} tests pass in the ordinary test job and fail under the engine's test sandbox:`;
+const FAIL_OUTSIDE = (n) => `  ${n} tests fail outside the sandbox too:`;
+const NOT_RUN = (n) => `  ${n} tests could not be run again outside the sandbox:`;
+const listed = (file, name, line) => `    ${file} › ${name}        ${line}`;
+
+// node --test's spec reporter (Node 23 and later), in the shape probed on Node 26: the failing section lists each test as
+// `test at {file}:{line}:{col}`, `✖ {name} ({ms}ms)`, then its error.
+const specOut = (tests) => [
+  `ℹ tests ${tests.length + 1}`, 'ℹ pass 1', `ℹ fail ${tests.length}`, '', '✖ failing tests:', '',
+  ...tests.flatMap((t) => [`test at ${t.file}:2:1`, `✖ ${t.name} (0.368667ms)`, `  Error: ${t.line}`, '']),
+].join('\n');
+// node --test's TAP reporter (Node 22), in the shape probed: the failing file is the block's location, the line its error.
+const tapOut = (tests) => [
+  'TAP version 13',
+  ...tests.flatMap((t, i) => [`not ok ${i + 1} - ${t.name}`, '  ---', '  duration_ms: 0.36', `  location: '${t.file}:2:1'`, "  failureType: 'testCodeFailure'", `  error: '${t.line}'`, "  code: 'ERR_TEST_FAILURE'", '  ...']),
+  `1..${tests.length}`, `# tests ${tests.length}`, '# pass 0', `# fail ${tests.length}`, '',
+].join('\n');
+// A runner that records every call and answers by `answer(opts)`.
+function recorder(answer = () => { throw new Error('unexpected rerun'); }) {
+  const calls = [];
+  const fn = async (opts) => { calls.push(opts); return answer(opts); };
+  fn.calls = calls;
+  return fn;
+}
 
 test('AC5.1 AC5.2: all pass and guards hold → exit 0, first line passed, then the release line', async () => {
   const { deps, lines } = world();
@@ -220,10 +251,10 @@ test("AC19.1: a setup fault exits 2 with the Test step's detail, never a failing
 });
 
 test('AC11.1: passed with ℹ fail 3 exits 1 with the passed-but-failing line; passed with # fail 2 exits 1', async () => {
-  for (const output of ['ℹ tests 9\nℹ pass 6\nℹ fail 3\n', 'TAP version 13\n# pass 4\n# fail 2\n']) {
+  for (const output of ['ℹ tests 9\nℹ pass 6\nℹ fail 3\n', 'TAP version 13\n# tests 6\n# pass 4\n# fail 2\n']) {
     const { deps, lines } = world({ runTestCommand: runner({ result: { output } }) });
     assert.equal(await check(deps), 1);
-    assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests']);
+    assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests', UNNAMED, ...HINT_REFUSED]);
   }
 });
 
@@ -457,6 +488,11 @@ test('a cut fragment is labelled only where a path can start', () => {
   assert.equal(scrub('a|/nonex...'), 'a|<clone>...');
   assert.equal(scrub('err [0m/nonexistent-7003/e...'), 'err [0m<clone>...');
   assert.equal(scrub('[1;31m/nonex...'), '[1;31m<clone>...');
+  // a 24-bit colour code is longer than any fixed window behind the fragment, with or without its ESC
+  assert.equal(scrub('\x1b[38;2;255;255;255m/nonex...'), '\x1b[38;2;255;255;255m<clone>...');
+  assert.equal(scrub('err [38;2;255;255;255m/nonex...'), 'err [38;2;255;255;255m<clone>...');
+  assert.equal(scrub('[48;2;10;20;30m/nonexistent-7003/e...'), '[48;2;10;20;30m<clone>...');
+  assert.equal(scrub('a[1 b2m/nonex...'), 'a[1 b2m/nonex...');
 });
 
 test('a cut fragment that begins several roots is named by the shortest', () => {
@@ -469,7 +505,7 @@ test('a passed output with a long run of blank lines before ℹ fail 1 exits 1',
   const output = `ℹ tests 1\n${'\n'.repeat(200000)}ℹ fail 1\n`;
   const { deps, lines } = world({ runTestCommand: runner({ result: { output } }) });
   assert.equal(await check(deps), 1);
-  assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests']);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests', UNNAMED, ...HINT_REFUSED]);
 });
 
 test("a GH_TOKEN in the caller's env reaches no git call", async () => {
@@ -513,4 +549,274 @@ test('the default removal renames the tree aside first, then removes it', () => 
   fs.mkdirSync(path.join(dir, 'a'), { recursive: true });
   S.defaultSandboxDeps().rm(dir);
   assert.deepEqual(fs.readdirSync(parent), []);
+});
+
+// --- the failing lists, the rerun outside the sandbox, the hint and the guard check ---
+
+const TWO_LISTS = 'npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt';
+const twoListWorld = (over) => world(over, {
+  card: cardText({ affected: TWO_LISTS, baseline: `${TWO_LISTS} --full`, guarded: ['.claude-tweaks/policy.yml', 'tests/**'] }),
+  policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml,tests/**\n',
+  files: { 'tests/loopback-suites.txt': 'tests/y.test.js\n' },
+});
+const LIVE = 'tests/bin-lib/run-liveness.test.js';
+const eleven = [{ file: LIVE, name: 'a live pid reads as live', line: 'ps: operation not permitted' },
+  ...Array.from({ length: 10 }, (_, i) => ({ file: LIVE, name: `a refused probe ${i + 1}`, line: 'ps: operation not permitted' }))];
+const DRAWN = [
+  'engine sandbox (macOS) · engine 6.201.0 - failed',
+  "  main's last green run of this check used engine 6.201.0, the same release",
+  "  11 tests pass in the ordinary test job and fail under the engine's test sandbox:",
+  '    tests/bin-lib/run-liveness.test.js › a live pid reads as live        ps: operation not permitted',
+  '    ... 10 more',
+  "  Merged, this change would stop the engine's Test step in this repository.",
+  '  Write the tests without what the sandbox refuses. A suite that cannot be is listed in',
+  '  tests/sandbox-refused-suites.txt; that file is guarded, so the maintainer reads the change before it merges.',
+];
+const failedWith = (output, extra = {}) => runner({ result: { outcome: 'failed', code: 1, output, ...extra } });
+const passedRerun = () => recorder(() => ({ outcome: 'passed', reason: null, code: 0, output: 'ℹ tests 11\nℹ pass 11\nℹ fail 0\n', cut: false, detail: null }));
+
+test('AC1.1: 11 sandbox-only failures print the drawn block exactly', async () => {
+  const rerun = passedRerun();
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut(eleven)), runPlainTestCommand: rerun, maxListed: 1 });
+  assert.equal(await check(deps, { lastGreen: '6.201.0' }), 1);
+  assert.deepEqual(lines(), DRAWN);
+  assert.deepEqual(S.listLines(eleven, { max: 1 }), DRAWN.slice(3, 5));
+  // one rerun for the one failing file, as the card's affected command with that file, outside the sandbox
+  assert.equal(rerun.calls.length, 1);
+  const r = rerun.calls[0];
+  assert.equal(r.command, `${AFFECTED} ${LIVE}`);
+  assert.equal(r.workingCopy, deps.runTestCommand.calls[0].workingCopy);
+  assert.equal(r.outDir, deps.runTestCommand.calls[0].outDir);
+  assert.equal(r.commandOutput, S.COMMAND_OUTPUT);
+  assert.equal(r.silence, deps.runTestCommand.calls[0].silence);
+  assert.equal(r.env, deps.env);
+});
+
+test('AC1.1: with MAX_LISTED the same run lists 10 and ... 1 more', async () => {
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut(eleven)), runPlainTestCommand: passedRerun() });
+  assert.equal(await check(deps, { lastGreen: '6.201.0' }), 1);
+  assert.equal(S.MAX_LISTED, 10);
+  assert.deepEqual(lines().slice(2, 14), [PASS_OUTSIDE(11), ...eleven.slice(0, 10).map((t) => listed(t.file, t.name, t.line)), '    ... 1 more']);
+  assert.deepEqual(lines().slice(14), HINT_REFUSED);
+});
+
+test('AC3.1 AC3.2: a test failing inside and outside is listed under fail outside too and not counted as sandbox-only', async () => {
+  const both = { file: 'tests/a.test.js', name: 'fails anywhere', line: 'expected 1 to equal 2' };
+  const other = { file: 'tests/a.test.js', name: 'needs ps', line: 'ps: operation not permitted' };
+  const only = { file: 'tests/b.test.js', name: 'needs ps too', line: 'ps: operation not permitted' };
+  const rerun = recorder((opts) => {
+    if (opts.command === `${AFFECTED} tests/a.test.js`) return { outcome: 'failed', reason: null, code: 1, output: tapOut([both]), cut: false };
+    if (opts.command === `${AFFECTED} tests/b.test.js`) return { outcome: 'passed', reason: null, code: 0, output: '', cut: false };
+    throw new Error(`unexpected ${opts.command}`);
+  });
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut([both, other, only])), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [
+    FAILED, NO_EARLIER,
+    PASS_OUTSIDE(2), listed(other.file, other.name, other.line), listed(only.file, only.name, only.line),
+    FAIL_OUTSIDE(1), listed(both.file, both.name, both.line),
+    ...HINT_REFUSED,
+  ]);
+  assert.equal(rerun.calls.length, 2);
+});
+
+test('a rerun failing with output that is not node --test output lists its tests as failing outside too', async () => {
+  const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
+  const rerun = recorder(() => ({ outcome: 'failed', reason: null, code: 1, output: 'Segmentation fault\n', cut: false }));
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines().slice(2, 4), [FAIL_OUTSIDE(1), listed(t.file, t.name, t.line)]);
+});
+
+test('AC4.1 AC4.2: two lists join with " or " and say those files are guarded; one list is the drawn sentence', async () => {
+  assert.deepEqual(S.hintLines(['tests/sandbox-refused-suites.txt']), HINT_REFUSED);
+  assert.deepEqual(S.hintLines(['tests/loopback-suites.txt', 'tests/sandbox-refused-suites.txt']), [
+    MERGED, WRITE, '  tests/loopback-suites.txt or tests/sandbox-refused-suites.txt; those files are guarded, so the maintainer reads the change before it merges.',
+  ]);
+  assert.deepEqual(S.hintLines([]), [MERGED, '  Write the tests without what the sandbox refuses.']);
+  const t = { file: 'tests/x.test.js', name: 'x', line: 'boom' };
+  const sandboxed = runner({ expect: `${TWO_LISTS} --full`, result: { outcome: 'failed', code: 1, output: specOut([t]) } });
+  const { deps, lines } = twoListWorld({ runTestCommand: sandboxed, runPlainTestCommand: passedRerun() });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines().slice(-1), ['  tests/loopback-suites.txt or tests/sandbox-refused-suites.txt; those files are guarded, so the maintainer reads the change before it merges.']);
+});
+
+test('AC6.1: merge-sensitive-paths without tests/sandbox-refused-suites.txt exits 1 with the miss line though tests pass', async () => {
+  const { deps, lines } = world({}, { policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  tests/sandbox-refused-suites.txt is not in merge-sensitive-paths: a change to it would merge unread']);
+});
+
+test('AC6.2: a card guarded list without .claude-tweaks/policy.yml exits 1 with the guarded-list line', async () => {
+  const { deps, lines } = world({}, { card: cardText({ guarded: ['tests/sandbox-refused-suites.txt'] }) });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, "  .claude-tweaks/policy.yml is not on the project card's guarded list: a change to it would merge unread"]);
+});
+
+test('AC6.3: an entry tests/** covers the file', async () => {
+  const { deps, lines } = world({}, { card: cardText({ guarded: ['.claude-tweaks/policy.yml', 'tests/**'] }), policy: 'merge-sensitive-paths: .claude-tweaks/**,tests/**\n' });
+  assert.equal(await check(deps), 0);
+  assert.deepEqual(lines(), [PASSED, NO_EARLIER]);
+});
+
+test("AC12.1 AC12.2: a failed vitest run (pnpm -C hub test:baseline) exits 1, prints the not-node line and its last 20 lines, makes no rerun, heading the tests fail under the engine's test sandbox", async () => {
+  const vitest = [' RUN  v2.1.0 /hub', ...Array.from({ length: 24 }, (_, i) => ` ✓ src/t${i}.test.ts (3 tests) 12ms`), ' FAIL  src/a.test.ts > reads the clock', 'AssertionError: expected 1 to be 2', '', ' Test Files  1 failed | 24 passed (25)', '      Tests  1 failed | 72 passed (73)', ''].join('\n');
+  const rerun = recorder();
+  const card = cardText({ affected: 'pnpm -C hub test:baseline', baseline: 'pnpm -C hub test:baseline', guarded: ['.claude-tweaks/policy.yml'] });
+  const { deps, lines } = world({ runTestCommand: runner({ expect: 'pnpm -C hub test:baseline', result: { outcome: 'failed', code: 1, output: vitest } }), runPlainTestCommand: rerun }, { card, policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' });
+  assert.equal(await check(deps), 1);
+  const tail = vitest.split('\n').slice(-21, -1).map((l) => `    ${l.trim().replace(/ +/g, ' ')}`);
+  assert.equal(tail.length, 20);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, UNNAMED, NOT_NODE, ...tail, MERGED, '  Write the tests without what the sandbox refuses.']);
+  assert.equal(rerun.calls.length, 0);
+});
+
+test("AC13.1: node --test output with tests.affected starting yarn lists under n tests fail under the engine's test sandbox and makes no rerun", async () => {
+  const tests = [{ file: 'tests/a.test.js', name: 'a', line: 'ps: operation not permitted' }, { file: 'tests/b.test.js', name: 'b', line: null }];
+  const rerun = recorder();
+  const card = cardText({ affected: 'yarn test', baseline: 'yarn test --all', guarded: ['.claude-tweaks/policy.yml'] });
+  const output = specOut(tests).replace('  Error: null', '    at file:///x/tests/b.test.js:3:9');
+  const { deps, lines } = world({ runTestCommand: runner({ expect: 'yarn test --all', result: { outcome: 'failed', code: 1, output } }), runPlainTestCommand: rerun }, { card, policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [
+    FAILED, NO_EARLIER, "  2 tests fail under the engine's test sandbox:",
+    listed('tests/a.test.js', 'a', 'ps: operation not permitted'), listed('tests/b.test.js', 'b', '(no failure line)'),
+    MERGED, '  Write the tests without what the sandbox refuses.',
+  ]);
+  assert.equal(rerun.calls.length, 0);
+  assert.equal(S.rerunnable({ tests: { affected: 'yarn test' } }), false);
+  assert.equal(S.rerunnable({ tests: { affected: 'node --test tests' } }), true);
+  assert.equal(S.rerunnable({ tests: { affected: 'npm test' } }), true);
+  assert.equal(S.rerunnable({ tests: { affected: 'npm tester' } }), false);
+  assert.equal(S.rerunnable({ tests: { affected: 'nodemon x' } }), false);
+});
+
+test('AC14.1: a card naming no --exclude-from list passes the guard check on the settings file alone', async () => {
+  const card = cardText({ affected: 'npm test', baseline: 'npm test -- --full', guarded: ['.claude-tweaks/policy.yml'] });
+  const { deps, lines } = world({ runTestCommand: runner({ expect: 'npm test -- --full' }) }, { card, policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' });
+  assert.equal(await check(deps), 0);
+  assert.deepEqual(lines(), [PASSED, NO_EARLIER]);
+});
+
+test('AC17.1: --exclude-from=tests/a.txt is found like the spaced form', () => {
+  const card = { tests: { affected: 'npm test -- --exclude-from=tests/a.txt', baseline: 'npm test -- --exclude-from tests/b.txt --exclude-from=tests/a.txt --full' } };
+  assert.deepEqual(S.excludeLists(card), ['tests/a.txt', 'tests/b.txt']);
+  assert.deepEqual(S.excludeLists({ tests: { affected: 'npm test', baseline: 'npm test -- --exclude-from' } }), []);
+  const misses = S.guardMisses({ card: { ...card, guarded: ['.claude-tweaks/policy.yml', 'tests/b.txt'] }, policyText: 'merge-sensitive-paths: .claude-tweaks/policy.yml,tests/**\n', exists: () => true });
+  assert.deepEqual(misses, ["  tests/a.txt is not on the project card's guarded list: a change to it would merge unread"]);
+});
+
+test('a list path missing from the checkout is a miss', async () => {
+  const card = cardText({ affected: 'npm test -- --exclude-from tests/missing.txt', guarded: ['.claude-tweaks/policy.yml', 'tests/**'] });
+  const { deps, lines } = world({}, { card, policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml,tests/**\n' });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, "  tests/missing.txt is named by the project card's test commands but is not in the checkout"]);
+});
+
+test('a policy with no merge-sensitive-paths misses every path', async () => {
+  const card = { tests: { affected: 'npm test -- --exclude-from tests/r.txt', baseline: 'npm test' }, guarded: ['.claude-tweaks/policy.yml', 'tests/r.txt'] };
+  const expected = ['  .claude-tweaks/policy.yml is not in merge-sensitive-paths: a change to it would merge unread', '  tests/r.txt is not in merge-sensitive-paths: a change to it would merge unread'];
+  assert.deepEqual(S.guardMisses({ card, policyText: 'autonomy: trusted\n', exists: () => true }), expected);
+  assert.deepEqual(S.guardMisses({ card, policyText: null, exists: () => true }), expected);
+  // a policy file missing from the clone is a miss of its own
+  const { deps, lines } = world({}, { policy: null });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER,
+    "  .claude-tweaks/policy.yml is named by the project card's test commands but is not in the checkout",
+    '  tests/sandbox-refused-suites.txt is not in merge-sensitive-paths: a change to it would merge unread']);
+});
+
+test('a failing file with a glob character is never rerun and is listed as could not be run again', async () => {
+  const globbed = [{ file: 'tests/a[1].test.js', name: 'x', line: 'boom' }, { file: 'tests/b*.test.js', name: 'y', line: 'boom' }];
+  const rerun = recorder();
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut(globbed)), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines().slice(2, 5), [NOT_RUN(2), listed('tests/a[1].test.js', 'x', 'boom'), listed('tests/b*.test.js', 'y', 'boom')]);
+  assert.equal(rerun.calls.length, 0);
+});
+
+test('a rerun that times out (interrupted silence) is could not be run again', async () => {
+  const answers = [
+    () => ({ outcome: 'interrupted', reason: 'silence', code: null, output: '', cut: false }),
+    () => ({ outcome: 'failed', reason: 'launch-error', code: null, output: '', cut: false, detail: 'spawn ENOENT' }),
+    () => { throw new Error('the test command could not be started'); },
+  ];
+  for (const answer of answers) {
+    const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
+    const rerun = recorder(answer);
+    const { deps, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
+    assert.equal(await check(deps), 1);
+    assert.deepEqual(lines(), [FAILED, NO_EARLIER, NOT_RUN(1), listed(t.file, t.name, t.line), ...HINT_REFUSED]);
+    assert.equal(rerun.calls.length, 1);
+  }
+});
+
+test('a cut spec output with no failing section exits 1 with the unnamed heading and (the output was cut)', async () => {
+  const { deps, lines } = world({ runTestCommand: failedWith('[output cut: 1200 of 2400000 characters kept]\nℹ tests 40\nℹ pass 38\nℹ fail 2\n', { cut: true }) });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, UNNAMED, '  (the output was cut)', ...HINT_REFUSED]);
+});
+
+test('an abort during the reruns exits 1 with the interrupted line', async () => {
+  const tests = [{ file: 'tests/a.test.js', name: 'x', line: 'boom' }, { file: 'tests/b.test.js', name: 'y', line: 'boom' }];
+  const answers = [
+    (controller) => () => { controller.abort('engine-restart'); return { outcome: 'interrupted', reason: 'engine-restart', code: null, output: '', cut: false }; },
+    (controller) => () => { controller.abort('engine-restart'); throw new Error('the launch was stopped before it started'); },
+    (controller) => () => { controller.abort('pause'); return { outcome: 'failed', reason: null, code: 1, output: '', cut: false }; },
+  ];
+  // with a second file left and with none: the stop is read after the rerun that saw it, not only before the next
+  for (const [answer, failing] of answers.flatMap((a) => [[a, tests], [a, tests.slice(0, 1)]])) {
+    const controller = new AbortController();
+    const rerun = recorder(answer(controller));
+    // the policy misses a list too: an interrupted run prints no guard-miss line after the interrupted one
+    const { deps, lines } = world({ runTestCommand: failedWith(specOut(failing)), runPlainTestCommand: rerun, signal: controller.signal }, { policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' });
+    assert.equal(await check(deps), 1);
+    const reason = controller.signal.reason === 'pause' ? 'pause' : 'engine-restart';
+    assert.deepEqual(lines(), [`engine sandbox: the run was interrupted: ${reason}`]);
+    assert.equal(rerun.calls.length, 1);
+  }
+});
+
+test('an interrupted Test step prints no guard-miss line after the interrupted one', async () => {
+  const { deps, lines } = world({ runTestCommand: runner({ result: { outcome: 'interrupted', reason: 'pause', code: null } }) }, { policy: null });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), ['engine sandbox: the run was interrupted: pause']);
+});
+
+test('a listed name naming the clone path prints <clone>', async () => {
+  const named = runner({ act: (opts) => ({ outcome: 'failed', code: 1, output: specOut([{ file: 'tests/x.test.js', name: `reads ${opts.workingCopy}/fixture.json`, line: 'boom' }]) }) });
+  const { deps, calls, lines } = world({ runTestCommand: named, runPlainTestCommand: passedRerun() });
+  assert.equal(await check(deps), 1);
+  const wc = calls.clones[0];
+  const root = fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
+  assert.ok(wc.startsWith(root));
+  assert.equal(lines()[3], listed('tests/x.test.js', `reads <clone>${wc.slice(root.length)}/fixture.json`, 'boom'));
+  assert.ok(!lines().some((l) => l.includes(root)));
+});
+
+test('a 200000-character output with no newline gives its tail as one cut line', async () => {
+  const { deps, lines } = world({ runTestCommand: failedWith('x'.repeat(200000)) });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, UNNAMED, NOT_NODE, `    ${'x'.repeat(197)}...`, ...HINT_REFUSED]);
+});
+
+test('the rerun command is tests.affected plus the one file', async () => {
+  // TAP (Node 22's default) with the location absolute in the working copy: the file is read relative to it
+  const tap = runner({ expect: `${TWO_LISTS} --full`, act: (opts) => ({ outcome: 'failed', code: 1, output: tapOut([{ file: `${opts.workingCopy}/tests/x.test.js`, name: 'x', line: 'boom' }]) }) });
+  const rerun = recorder((opts) => {
+    if (opts.command !== 'npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt tests/x.test.js') throw new Error(`unexpected ${opts.command}`);
+    return { outcome: 'passed', reason: null, code: 0, output: '', cut: false };
+  });
+  const { deps, lines } = twoListWorld({ runTestCommand: tap, runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.equal(rerun.calls.length, 1);
+  assert.deepEqual(lines().slice(2, 4), [PASS_OUTSIDE(1), listed('tests/x.test.js', 'x', 'boom')]);
+});
+
+test('lastLines keeps the last 20 lines of an output, blank ones included', () => {
+  assert.deepEqual(S.lastLines(''), []);
+  assert.deepEqual(S.lastLines('a\n'), ['a']);
+  assert.deepEqual(S.lastLines('\n\na\n\nb'), ['', '', 'a', '', 'b']);
+  const many = Array.from({ length: 30 }, (_, i) => `l${i}`).join('\n');
+  assert.deepEqual(S.lastLines(`${many}\n`), Array.from({ length: 20 }, (_, i) => `l${i + 10}`));
 });
