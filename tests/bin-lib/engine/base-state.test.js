@@ -752,7 +752,16 @@ test('a passing main run whose write is refused is not cleared, and says so', as
   const inner = w.ctx.runTestCommand;
   w.ctx.runTestCommand = async (a) => { const r = await inner(a); fs.writeFileSync(path.join(w.dir, bs.BASES_FILE), '{not json'); return r; };
   w.clock.now += MIN;
-  assert.strictEqual(await w.retry(), 'unrunnable');
+  assert.strictEqual(await w.retry(), 'blocked');
   assert.ok(w.said.some((l) => l.includes('may not be written')), w.said.join('\n'));
   assert.strictEqual(events.newestEvents(w.dir).filter((e) => e.kind === 'cleared').length, 0);
+});
+
+test('a test command that cannot be run, with no stop, is unrunnable with its detail', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  w.ctx.runTestCommand = async () => { throw new Error('no sandbox here'); };
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  assert.deepStrictEqual([r.outcome, r.failure, r.tests], ['unrunnable', null, []]);
+  assert.ok(r.detail.includes('the test command could not be started: no sandbox here'), r.detail);
 });

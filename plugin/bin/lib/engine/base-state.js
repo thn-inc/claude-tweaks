@@ -341,7 +341,8 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
 }
 
 // One cycle of a failing repository: tests main again when its head moved or an hour has passed (or only judges again when the
-// last judgment was interrupted). -> 'idle'|'cleared'|'same'|'changed'|'interrupted'|'unrunnable'
+// last judgment was interrupted). -> 'idle'|'cleared'|'same'|'changed'|'interrupted'|'unrunnable'|'blocked'
+// ('blocked': main passes but bases.json may not be written, so the failing state stays)
 async function retryFailing(ctx, { repo, card, say = noSay }) {
   const failing = failingOf(ctx.dir, repo, { say });
   if (!failing) return 'idle';
@@ -389,7 +390,7 @@ async function retryFailing(ctx, { repo, card, say = noSay }) {
     const cleared = clearFailing(ctx.dir, repo, { say });
     if (!cleared && load(ctx.dir, noSay).blocked) {
       onceOf(ctx, say)(`${ctx.dir}:${repo}:clear-refused`, `${repo}: main at ${sha7(commit)} passes, but ${BASES_FILE} may not be written: the failing state stays`);
-      return 'unrunnable';
+      return 'blocked';
     }
     syncOf(ctx, say);
     return 'cleared';
