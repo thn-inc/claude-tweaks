@@ -91,7 +91,7 @@ function readItem(root, name) {
     try {
       return { text: fs.readFileSync(path.join(dir, f), 'utf8') };
     } catch (err) {
-      if (err && err.code === 'ENOENT') return { why: `${f} is missing` };
+      if (err && err.code === 'ENOENT') return { why: `${f} is missing`, missing: true };
       return { why: `${f} cannot be read (${(err && (err.code || err.name)) || typeof err})` };
     }
   };
@@ -102,7 +102,7 @@ function readItem(root, name) {
     const word = sizeRead.text.trim();
     if (word !== 'small' && word !== 'medium') return { name, notRun: 'size holds neither small nor medium' };
     size = word;
-  } else if (sizeRead.why !== 'size is missing') return { name, notRun: sizeRead.why };
+  } else if (!sizeRead.missing) return { name, notRun: sizeRead.why };
   const issueRead = read('issue.md');
   if (issueRead.why) return { name, size, notRun: issueRead.why };
   const issue = issueRead.text;
