@@ -27,7 +27,7 @@ Scope keywords: REFUSED_REASONS, USAGE_STATUS, engine-takes-wider, readDoorFacts
 
 ### A conflict inside the spec, settled here
 
-AC6's sixth clause says "a parent and an open blocker give `part-of-an-order`", but the Technical Approach's reading order puts blocked before part of an order and says so outright: "A blocked item that is also set aside or a part of an order waits: today the engine refuses it and the queue's `blocked` pass skips it, so neither lane takes it, which is what waits says." The storyboard's marks table agrees ("the two waits are read before any lane's verdict"). The plan follows the reading order: a parent with an open blocker waits (`blocked`), pinned in Task 4; AC6.6 is waived below, to be corrected in the record.
+AC6's sixth clause says "a parent and an open blocker give `part-of-an-order`", but the Technical Approach's reading order puts blocked before part of an order and says so outright: "A blocked item that is also set aside or a part of an order waits: today the engine refuses it and the queue's `blocked` pass skips it, so neither lane takes it, which is what waits says." The storyboard's marks table agrees ("the two waits are read before any lane's verdict"). The plan follows the reading order: a parent with an open blocker waits (`blocked`), pinned in Task 4. Resolved at plan review (orchestrator's answer, 2026-12-12): AC6.6 is corrected in the record and the materialized spec to "a parent and an open blocker wait (`blocked`)".
 
 ### Plan amendments the closed rule asks to be recorded here
 
@@ -401,14 +401,14 @@ test('AC2.1 AC2.2 AC2.3: closed, not ready and ungranted are not-in-line; a fore
   assert.deepStrictEqual(c, { verdict: null, outside: 'claimed', text: 'acme/widgets#7 is claimed: claimed by run r-1' });
 });
 
-test('AC6.1 AC6.2 AC6.3 AC6.4 AC6.5 AC6.7 AC6.8 AC6.9 AC6.10: of two reasons the earlier in the reading order decides; an own claim falls through', () => {
+test('AC6.1 AC6.2 AC6.3 AC6.4 AC6.5 AC6.6 AC6.7 AC6.8 AC6.9 AC6.10: of two reasons the earlier in the reading order decides; an own claim falls through', () => {
   const PAIRS = [
     ['AC6.1', issue({ body: LONG }, { claim: 'foreign', claimDetail: 'x' }), ['outside', 'claimed']],
     ['AC6.2', issue({ body: `A body.\n${MARKER}\n` }, { blockedBy: ['#5'] }), ['waits', 'blocked']],
     ['AC6.3', issue({ labels: MEDIUM, body: `A body.\n${MARKER}\n` }), ['session', 'failing-base']],
     ['AC6.4', issue({ labels: MEDIUM }, { setAside: true }), ['session', 'not-small']],
     ['AC6.5', issue({ parent: 3 }, { setAside: true }), ['session', 'set-aside']],
-    ['parent and blocker (the Technical Approach, not AC6.6)', issue({ parent: 3 }, { blockedBy: ['#5'] }), ['waits', 'blocked']],
+    ['AC6.6', issue({ parent: 3 }, { blockedBy: ['#5'] }), ['waits', 'blocked']],
     ['parent and oversized body', issue({ parent: 3, body: LONG }), ['session', 'part-of-an-order']],
     ['AC6.7', issue({ body: LONG }, { blockedBy: ['#5'] }), ['waits', 'blocked']],
     ['AC6.8', issue({ body: LONG }, SCREEN), ['session', 'body-too-long']],
@@ -1090,6 +1090,5 @@ Run: `npm test > "<scratch>/npm-test-task8.txt" 2>&1; tail -40 "<scratch>/npm-te
 
 Every clause id is cited in the name of the test that covers it (Tasks 2, 4, 5, 6 and 7). AC12 has a fenced example, which the auditor's splitter does not split; its tests carry `AC12` in their names (Task 7).
 
-Waived AC6.6: contradicts the spec's own Technical Approach ("A blocked item that is also set aside or a part of an order waits"); Task 4 pins the reading order instead (a parent with an open blocker waits, `blocked`), and the record's AC6 needs the same correction.
 
 Waived AC7.3: "(The sha and repository name in the fixture are examples.)" states no behavior; the fixtures use `claude-tweaks a0f99e6` as the spec does.
