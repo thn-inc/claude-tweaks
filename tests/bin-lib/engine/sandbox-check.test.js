@@ -455,6 +455,8 @@ test('a cut fragment is labelled only where a path can start', () => {
   assert.equal(scrub('file:///nonexistent-7003/et...'), 'file://<clone>...');
   assert.equal(scrub('\x1b[0m/nonexistent-7003/e...'), '\x1b[0m<clone>...');
   assert.equal(scrub('a|/nonex...'), 'a|<clone>...');
+  assert.equal(scrub('err [0m/nonexistent-7003/e...'), 'err [0m<clone>...');
+  assert.equal(scrub('[1;31m/nonex...'), '[1;31m<clone>...');
 });
 
 test('a cut fragment that begins several roots is named by the shortest', () => {

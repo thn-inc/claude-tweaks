@@ -58,8 +58,9 @@ const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command
 const CUT_MARK = '...';
 // A character a path name continues with: a cut root's fragment right after one is part of a longer name, not a root.
 const NAME_CHAR = /[A-Za-z0-9._~-]/;
-// A terminal colour or cursor sequence just before the fragment ends there, so its final letter is no name character.
-const ANSI_END = /\x1b\[[0-9;]*[A-Za-z]$/;
+// A terminal colour or cursor sequence just before the fragment ends there, so its final letter is no name character. Also
+// its form after runTest's collapse, which turns the ESC into a space: a colour code `[<digits;>m` with no ESC left.
+const ANSI_END = /(?:\x1b\[[0-9;]*[A-Za-z]|\[[0-9;]*m)$/;
 const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
 
 // FAILING_TOTALS without its m flag, matched line by line: the /m pattern over a 2 MB output is not bounded
