@@ -23,7 +23,9 @@ const pulls = require('./pulls');
 const { CLAIMS_BRANCH } = require('../issues/claims');
 const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
-const { parseProjectCard, validateProjectCard } = require('./shapes');
+const { parseProjectCard, validateProjectCard, loadProcess } = require('./shapes');
+const door = require('./door');
+const lock = require('./lock');
 const { readItems } = require('./checkpoint');
 const { evaluateAdmission } = require('../driver/admission');
 const { laneBounds, eligibilityOptions } = require('../driver/lane-bounds');
@@ -112,6 +114,8 @@ const isSettingsIssue = (i) => i.labels.includes(LABELS.ENGINE_SETTINGS);
 // The policy text on main, one list call, and the open single issues: the one reader both checkRepository and compareAdmissions
 // use. `isHeld(i)` says the engine holds a checkpoint for the issue (so a bot:in-progress label there is its own, not a
 // session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
+// Behind `engine-takes-wider` (#7026) a ready part of an order (a parent, no sub-issues) is counted with the singles unless the
+// door's verdict for it is `waits`; a part the door could not read (a GithubError, or the repository's setup) is left out.
 function readSingles({ github, slug, dir }) {
   if (typeof dir !== 'string' || dir === '') throw new TypeError('readSingles: dir is required'); // readItems would read nothing and hide every held issue
   const policyFile = github.fileAtMain(slug, POLICY_PATH);
@@ -121,9 +125,24 @@ function readSingles({ github, slug, dir }) {
   const damaged = new Set();
   const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
-  const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const wider = door.settingOf(flat, false).setting.wider;
+  const countedPart = (i) => wider && i.parent !== null && i.subIssues === 0 && (!i.labels.includes(LABELS.READY) || !partWaits({ github, slug, dir, number: i.number }));
+  const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => (i.parent === null && i.subIssues === 0) || countedPart(i));
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
   return { flat, limit, all, singles, isHeld };
+}
+
+// Whether the door says a part of an order waits (a blocking part not merged); a read that fails is a wait here, so the part is not counted.
+// A part that is not ready is outside the line before any wait: the caller does not ask. The claim is read as this machine's by its id, never created.
+function partWaits({ github, slug, dir, number }) {
+  const proc = loadProcess();
+  try {
+    const facts = door.readDoorFacts({ github, slug, number, host: os.hostname(), machine: lock.readMachineId(dir), now: () => new Date(), process: proc });
+    return door.verdict(facts, { process: proc }).verdict === 'waits';
+  } catch (err) {
+    if (err && (err.name === 'GithubError' || err.name === 'DoorSetupError')) return true;
+    throw err;
+  }
 }
 
 // The project card on main, read and validated: the one reader both checkRepository and compareAdmissions use.

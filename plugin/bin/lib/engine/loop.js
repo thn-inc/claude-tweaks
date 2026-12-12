@@ -42,7 +42,8 @@ const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = files;
 const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
-const { parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
+const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
+const door = require('./door');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
@@ -150,12 +151,12 @@ function entryOf(issue, states) {
 // is `unread` and in no list. Else: set-aside counted on -> `setAside`, granted or not; else a claimed one is dropped; else
 // `auto:build` counted on -> a candidate (and an item: `auto:merge` counted on puts it in the merge lane, off in the build
 // lane; `grantedAt` is that lane's label's counted put-on time), off -> `waiting`. `permissions` (login -> permission) is the
-// pass's cache.
+// pass's cache. Behind `engine-takes-wider` a part of an order the door gives to the engine is asked and listed like a small single (engineParts).
 // -> { note } | { items, unread, quiet, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
 // = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
 // entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order. `quiet`: the unread
 // numbers this engine holds a checkpoint for, labelled or not (in work, so the pass does not say it is not taking them); they stay in `unread`.
-function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null } = {}) {
+function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null, doorWho = null } = {}) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
   let card;
@@ -171,13 +172,16 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l))).length;
   const claimed = (i) => i.labels.includes(claim.IN_PROGRESS_LABEL);
   const held = (i) => checkpointOf(`${repo}#${i.number}`);
-  const asked = single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))).sort((a, b) => a.number - b.number);
+  const unread = [];
+  const quiet = [];
+  // behind the setting line a part of an order (a parent, no sub-issues) is the door's to decide; one it gives to the engine is asked like a small single
+  const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent !== null && i.subIssues === 0 && (!claimed(i) || held(i)));
+  const taken = engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet });
+  const asked = [...single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))), ...taken].sort((a, b) => a.number - b.number);
   const states = asked.length
     ? grantStates({ github, slug: repo, numbers: asked.map((i) => i.number), labels: SIX, permissions, unseenAsOff: UNSEEN_OFF })
     : new Map();
   const items = [];
-  const unread = [];
-  const quiet = [];
   const facts = { candidates: [], waiting: [], setAside: [], larger, capped: more, unread };
   for (const i of asked) {
     const s = states.get(i.number);
@@ -193,7 +197,32 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
     facts.candidates.push(entry);
     items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });
   }
+  unread.sort((a, b) => a - b);
+  quiet.sort((a, b) => a - b);
   return { items, unread, quiet, facts };
+}
+
+// The parts of an order the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
+// once, and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
+// A part whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
+// repository's setup, DoorSetupError) goes to `unread` (and `quiet` when this engine holds it); a NoCredentialError is the token gate's.
+// `doorWho()` -> { host, machine, now, process }: the claim reader's names, the clock and the process data (read here when absent).
+function engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet }) {
+  if (parts.length === 0 || !door.readSetting(github, repo).setting.wider) return [];
+  const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
+  const proc = who.process || loadProcess();
+  const taken = [];
+  for (const i of parts) {
+    try {
+      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc });
+      if (door.verdict(facts, { process: proc }).verdict === 'engine') taken.push(i);
+    } catch (err) {
+      if (!err || (err.name !== 'GithubError' && err.name !== 'DoorSetupError')) throw err;
+      unread.push(i.number);
+      if (held(i)) quiet.push(i.number);
+    }
+  }
+  return taken;
 }
 
 // The line for a repository whose issues' grant states could not be read, up to ten numbers named.
@@ -219,7 +248,7 @@ function unreadLine(repo, numbers) {
 // so a repository added in between is not read before the gate has asked about it; absent, repositories.json is read here.
 // `credential(repo, err)`: asked for a NoCredentialError from the read; true means it wrote the repository's credential wait
 // (the token gate's refused), and the repository gets no note.
-function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false, settingsOf = () => false, checkpointOf = () => null, settingsNumbers = new Map() }) {
+function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false, settingsOf = () => false, checkpointOf = () => null, settingsNumbers = new Map(), doorWho = null }) {
   const all = [];
   const notes = new Map();
   const unread = new Map();
@@ -234,7 +263,7 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
     // by name, as run-item.js's failure tells it: a module loaded twice still matches
     const refused = (err) => err && err.name === 'NoCredentialError' && credential(repo, err);
     try {
-      r = candidatesOf(github, repo, { permissions: permissions.get(repo), checkpointOf });
+      r = candidatesOf(github, repo, { permissions: permissions.get(repo), checkpointOf, doorWho });
     } catch (err) {
       if (refused(err)) continue;
       read = false;
@@ -278,7 +307,7 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
 // The Engine settings issues of a repository are listed once, when its list is read: the numbers stay in `list.settingsNumbers`
 // for the settings upkeep, and readSettings reads the priority-first switch from them. A failed settings list leaves the
 // repository out of the map, and readSettings and the upkeep then list it themselves.
-function listPass({ github, dir, tokenGate, may = () => true }) {
+function listPass({ github, dir, tokenGate, may = () => true, doorWho = null }) {
   const permissions = new Map(); // one cache per pass: a login's permission in a repository is read once
   const settingsNumbers = new Map();
   const settingsReads = new Map(); // repo -> readSettings' result, for the upkeep: the comments are read and judged once a pass
@@ -303,7 +332,7 @@ function listPass({ github, dir, tokenGate, may = () => true }) {
   const held = new Map(checkpoint.readItems(dir).map((cp) => [cp.item, cp]));
   const checkpointOf = (item) => held.get(item) || null;
   let list;
-  try { list = listCandidates({ github, dir, permissions, skip, credential, settingsOf, checkpointOf, settingsNumbers, ...(listed ? { repos: listed } : {}) }); } catch (err) {
+  try { list = listCandidates({ github, dir, permissions, skip, credential, settingsOf, checkpointOf, settingsNumbers, doorWho, ...(listed ? { repos: listed } : {}) }); } catch (err) {
     // with the list in hand nothing reads it again: the throw is a wait write that failed, which ends `engine run`
     if (listed) throw err;
     list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]), unread: new Map(), lines: new Map(), settingsNumbers: new Map() };
@@ -596,6 +625,8 @@ async function runLoop(args, deps, engine) {
     const account = events.accountName(deps.env).name;
     const gate = makeRepoGate({ dir, out, now: deps.now, account, tokenKind });
     const tokenGate = makeTokenGate({ dir, out, now: deps.now, account, host: HUB, tokenKind });
+    // the door's reads of a part of an order name this machine as the claim does (engine.js's turn); asked only once a part is decided
+    const doorWho = () => ({ host: deps.machine || os.hostname(), machine: lock.machineId(dir), now: deps.now, process: loadProcess() });
     // The one-time old merge check (old-check.js), asked after each unpaused turn until it settles: at once when it ran,
     // found its file written, or found a period that ended with nothing merged; after its third failure (a throw, or a
     // worker that did not end), so a broken check is not met again every cycle. A wait for the period, an item in flight
@@ -701,7 +732,7 @@ async function runLoop(args, deps, engine) {
       const gateMay = gate.cycle(github);
       // the repositories with no usable token this pass, or whose token GitHub refused: not read, not picked, no held item
       // resumed there (listPass)
-      const { skip, list } = listPass({ github, dir, tokenGate, may: gateMay });
+      const { skip, list } = listPass({ github, dir, tokenGate, may: gateMay, doorWho });
       const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
