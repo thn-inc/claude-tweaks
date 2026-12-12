@@ -876,17 +876,36 @@ function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } 
       if (!CARD_STATUSES.includes(status)) errors.push(`STATUS must be one of ${CARD_STATUSES.join(', ')}`);
     }
   }
+  const needs = [];
+  lines.forEach((l, i) => { if (l.startsWith('Needs:')) needs.push(i); });
+  if (needs.length > 1) errors.push('Needs: appears more than once');
+  if (needs.length > 0) {
+    const open = lines.findIndex((l) => l.startsWith('Open:'));
+    const status = lines.findIndex((l) => l.startsWith('STATUS:'));
+    if (open >= 0 && status >= 0 && (needs[0] < open || needs[0] > status)) errors.push('Needs: must come between Open: and STATUS:');
+    const parsed = require('./limits').parseNeeds(lines[needs[0]]); // lazy: limits.js requires this file at load
+    if (!parsed.ok) errors.push(parsed.error);
+  }
   if (norm.length > limit) errors.push(`card is ${norm.length} characters; the limit is ${limit}`);
   return result(errors);
 }
 
+// The parsed Needs: line of a card's text as { need, words, doneWhen }, or null when it has none or it does not parse.
+function cardNeed(text) {
+  if (typeof text !== 'string') return null;
+  const line = text.replace(BOM, '').replace(/\r\n/g, '\n').split('\n').find((l) => l.startsWith('Needs:'));
+  if (line === undefined) return null;
+  const parsed = require('./limits').parseNeeds(line); // lazy: limits.js requires this file at load
+  return parsed.ok ? { need: parsed.need, words: parsed.words, doneWhen: parsed.doneWhen } : null;
+}
+
 // The Open: section of a card's lines (split on \n, \r\n already normalised), pure: [the Open: line's rest, ...the lines after it
-// up to the first STATUS: line after it], and `at`, the index in it of the Reading: line, or -1. null when there is no Open: line.
+// up to the first STATUS: or Needs: line after it], and `at`, the index in it of the Reading: line, or -1. null when there is no Open: line.
 // build.js (the gap question and the reading cut short) and about.js (the reading whole) both read the card through it.
 function cardOpenReading(lines) {
   const open = lines.findIndex((l) => l.startsWith('Open:'));
   if (open < 0) return null;
-  let end = lines.findIndex((l, i) => i > open && l.startsWith('STATUS:'));
+  let end = lines.findIndex((l, i) => i > open && (l.startsWith('STATUS:') || l.startsWith('Needs:')));
   if (end < 0) end = lines.length;
   const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
   return { section, at: section.findIndex((l) => /^\s*Reading:/i.test(l)) };
@@ -1282,7 +1301,7 @@ module.exports = {
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
-  CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardOpenReading,
+  CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardNeed, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,

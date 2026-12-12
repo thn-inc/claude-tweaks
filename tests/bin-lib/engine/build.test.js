@@ -569,6 +569,18 @@ test('a checkpoint with no startCard key, or none on disk, is a setup fault befo
   assert.strictEqual(readCheckpoint(w.itemDir), null, 'nothing was written');
 });
 
+test('cardResult carries the need', async () => {
+  const w = world();
+  const withNeed = (status, open) => cardText(status, open).replace(`STATUS: ${status}`, `Needs: github mark #1; done-when: yes\nSTATUS: ${status}`);
+  const has = await runWith(w, fakeLauncher(w, { card: withNeed('partial', 'nothing') }));
+  assert.deepStrictEqual(has.card.need, { need: 'github', words: 'mark #1', doneWhen: true });
+  const none = await runWith(w, fakeLauncher(w, { card: cardText('partial') }));
+  assert.strictEqual(none.card.need, null);
+  const gap = await runWith(w, fakeLauncher(w, { card: withNeed('gap', 'Which API?\nReading: docs/api.md') }));
+  assert.strictEqual(gap.card.question, 'Which API?');
+  assert.strictEqual(gap.card.reading, 'docs/api.md');
+});
+
 test('a gap card needs a question; a suggested reading that wraps stays out of the question', async () => {
   const w = world();
   for (const open of ['', 'Reading: docs/a.md']) {

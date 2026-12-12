@@ -14,7 +14,7 @@ const {
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
   validateGithubTokenReport, SETTING_NAMES, BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
-  validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
+  validateHandoffCard, cardOpenReading, cardNeed, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
@@ -156,6 +156,58 @@ test('AC10.1: release-1\'s waiting lines validate with the two new vocabularies 
 test('AC1.1: the example checkpoint validates', () => {
   assert.deepStrictEqual(validateCheckpoint(CHECKPOINT), { ok: true, errors: [] });
 });
+
+// A frozen copy of the validator as it was before the Needs line, so a release-1 reader still accepts the new card.
+function validateHandoffCardBefore(text) {
+  const labels = ['Item:', 'Did:', 'Changed:', 'Decided:', 'For the next step:', 'Open:', 'STATUS:'];
+  const norm = text.replace(/\r\n/g, '\n');
+  const lines = norm.split('\n');
+  const errors = [];
+  const first = /^CARD (\d+)$/.exec(lines[0]);
+  if (!first) errors.push('first line must be "CARD {n}"');
+  else if (!(Number(first[1]) >= 1)) errors.push('version');
+  let last = -1;
+  for (const label of labels) {
+    const at = [];
+    lines.forEach((l, i) => { if (l.startsWith(label)) at.push(i); });
+    if (at.length === 0) { errors.push(label + ' is required'); continue; }
+    if (at.length > 1) errors.push(label + ' appears more than once');
+    if (at[0] < last) errors.push(label + ' is out of order');
+    else last = at[0];
+    if (label === 'STATUS:' && !['done', 'partial', 'gap'].includes(lines[at[0]].slice(label.length).trim())) errors.push('STATUS');
+  }
+  return errors;
+}
+
+const NEEDS_CARD_TEXT = readExample('handoff-card-needs.txt');
+const WITH_NEEDS = (line) => CARD_TEXT.replace('STATUS: done', line + '\nSTATUS: done');
+
+test('a card may carry one Needs line between Open: and STATUS:', () => {
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other needs jq')).ok, true);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: git x')).ok, false);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other a\nNeeds: other b')).ok, false);
+  assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('Open:', 'Needs: other jq\nOpen:')).ok, false);
+  assert.strictEqual(validateHandoffCard(CARD_TEXT + 'Needs: other jq\n').ok, false);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other needs jq').replace(/\n/g, '\r\n')).ok, true);
+});
+
+test('cardOpenReading ends the Open section at a Needs line', () => {
+  assert.deepStrictEqual(cardOpenReading(['Open: q?', 'Reading: r', 'Needs: other jq', 'STATUS: gap']).section, [' q?', 'Reading: r']);
+});
+
+test('both example cards validate', () => {
+  assert.deepStrictEqual(validateHandoffCard(CARD_TEXT), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateHandoffCard(NEEDS_CARD_TEXT), { ok: true, errors: [] });
+  assert.notStrictEqual(cardNeed(NEEDS_CARD_TEXT), null);
+  assert.strictEqual(cardNeed(CARD_TEXT), null);
+  assert.deepStrictEqual(cardNeed(NEEDS_CARD_TEXT.replace(/\n/g, '\r\n')), { need: 'other', words: 'needs `jq`, which is not on this machine', doneWhen: null });
+  assert.strictEqual(cardNeed(WITH_NEEDS('Needs: git x')), null);
+});
+
+test('a frozen copy of today\'s validator accepts the Needs card', () => {
+  assert.deepStrictEqual(validateHandoffCardBefore(NEEDS_CARD_TEXT), []);
+});
+
 
 test('AC3.1: an event and a checkpoint with an unknown extra field still validate', () => {
   for (const e of EVENTS) {

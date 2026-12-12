@@ -41,7 +41,7 @@ const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const paths = require('./paths');
 const { launchWorker } = require('./worker');
-const { workerSteps, validateHandoffCard, cardOpenReading, BRIEFS_DIR } = require('./shapes');
+const { workerSteps, validateHandoffCard, cardNeed, cardOpenReading, BRIEFS_DIR } = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -167,7 +167,7 @@ function cardResult(read, limit) {
   if (!verdict.ok) return { status: 'invalid', text: null, why: collapse(verdict.errors.join('; '), 300) };
   const lines = norm.split('\n');
   const status = lines.filter((l) => l.startsWith('STATUS:')).pop().slice('STATUS:'.length).trim();
-  const out = { status, text: read.text };
+  const out = { status, text: read.text, need: cardNeed(norm) };
   if (status === 'gap') {
     const { section, at } = cardOpenReading(lines);
     // the question is what comes before the Reading line; the reading is that line and the lines that wrap after it
