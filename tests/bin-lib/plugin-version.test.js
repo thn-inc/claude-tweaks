@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const { scratchDir } = require('../helpers/tmp-dir');
 const os = require('node:os');
 const path = require('node:path');
-const { resolvePluginVersion } = require('../../plugin/bin/lib/plugin-version');
+const { resolvePluginVersion, pluginRelease } = require('../../plugin/bin/lib/plugin-version');
 
 // #1837 review finding: this module replaces three independent copies of
 // the same "read CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json, parse,
@@ -57,4 +57,35 @@ test('resolvePluginVersion: defaults to process.env when no env argument is pass
   } finally {
     if (prior === undefined) delete process.env.CLAUDE_PLUGIN_ROOT; else process.env.CLAUDE_PLUGIN_ROOT = prior;
   }
+});
+
+const REPO = path.join(__dirname, '..', '..');
+
+test('AC4.1: pluginRelease returns this checkout\'s plugin.json version, equal to engineVersion', () => {
+  const version = JSON.parse(fs.readFileSync(path.join(REPO, 'plugin', '.claude-plugin', 'plugin.json'), 'utf8')).version;
+  assert.equal(pluginRelease(), version);
+  assert.equal(pluginRelease(), require('../../plugin/bin/lib/engine/files').engineVersion());
+});
+
+function tmpFile(content) {
+  const file = path.join(scratchDir('plugin-release-test-'), 'plugin.json');
+  if (content !== undefined) fs.writeFileSync(file, content);
+  return file;
+}
+
+test('AC4.2: pluginRelease returns null for a missing file', () => {
+  assert.equal(pluginRelease(tmpFile()), null);
+});
+
+test('AC4.2: pluginRelease returns null for an unparseable file', () => {
+  assert.equal(pluginRelease(tmpFile('{not json')), null);
+});
+
+test('AC4.2: pluginRelease returns null for a non-X.Y.Z version', () => {
+  assert.equal(pluginRelease(tmpFile(JSON.stringify({ version: '6.2' }))), null);
+});
+
+test('AC4.2: pluginRelease returns null when version is absent or not a string', () => {
+  assert.equal(pluginRelease(tmpFile(JSON.stringify({ name: 'x' }))), null);
+  assert.equal(pluginRelease(tmpFile(JSON.stringify({ version: 6 }))), null);
 });
