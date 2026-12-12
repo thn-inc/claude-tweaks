@@ -49,6 +49,18 @@ const closing = (w) => w.comments.filter((c) => c.body.startsWith('The engine ha
 const stoppedEvents = (w) => w.events().filter((e) => e.kind === 'stopped');
 const readyRemovals = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
 
+test('endFor routes a given-back ending to the give-back act', (t) => {
+  const { w, s } = seeded(t, { extra: { question: null, ending: { reason: 'given-back', commented: false, where: 'plan', need: 'tool', words: 'a linter', built: null, points: 0.5 } } });
+  checkpoint.writeAdmit(w.itemDir, { wider: true });
+  const r = endFor(s, 'given-back');
+  assert.deepStrictEqual([r.end, r.need, r.text], ['given-back', 'tool', 'given back at Plan: needs a tool that is not there']);
+  // not the stop path: no closing comment, one given-back comment, one given-back event, no stopped event
+  assert.deepStrictEqual(closing(w), []);
+  assert.strictEqual(w.comments.filter((c) => c.body.endsWith('<!-- engine-given-back widgets#7 tool -->')).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 0);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
 for (const reason of ['stop', 'grant-removed']) {
   test(`AC9: every end without a merge leaves the same things (${reason})`, (t) => {
     const { w, s } = seeded(t);

@@ -1,4 +1,7 @@
 'use strict';
+// A give-back (#7017) is the one ending that is not this file's: `endFor(s, 'given-back')` hands the resume of a checkpoint whose
+// `ending.reason` is 'given-back' to give-back.js, which uses `release`, `endWaits` and `ownRunId` from here.
+//
 // Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
 // the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
 // ended and its folder (the working copy and the checkpoint) removed. A grant removed from the issue (storyboard 13) is
@@ -335,9 +338,9 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
 
 // endWithoutMerge for the step machine's item state `s` (item-state.js makeState): the call run-item.js, merge.js and
 // answers.js make, with `why` from WHY.
-const endFor = (s, reason) => endWithoutMerge({
+const endFor = (s, reason) => reason === 'given-back' ? require('./give-back').resumeGiveBack(s) : endWithoutMerge({
   github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
   host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
 });
 
-module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor };
+module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };
