@@ -41,10 +41,11 @@ files:
 - **URL:** the item's GitHub issue after a second admission and a second stop
 - **Action:** the item is admitted again, a new worker hands on a new card, and the item is stopped again. The engine finds its own comment whose last line is the marker and edits it to hold the new card.
 - **Should feel:** tidy: one card comment per issue, always the newest.
-- **Should understand:** when GitHub refuses the edit, the engine posts a new card comment and its line says `the worker's card could not be edited in place on the issue (…); a new comment is posted instead`; a comment with the marker that someone else wrote is never edited. When the comment cannot be read or posted at all, the engine's line names the kept folder that holds the card, and the end still releases the claim and removes the item's folder.
-- **Red flags:** two card comments with no line explaining the second, an edit of a comment another account wrote, or a stop that keeps the claim because the card could not be posted.
+- **Should understand:** when GitHub refuses the edit, the engine posts a new card comment and its line says `the worker's card could not be edited in place on the issue (…); a new comment is posted instead`; a comment with the marker that someone else wrote is never edited. When the comment cannot be read or posted at all, the engine's line names the kept folder that holds the card, and the end still releases the claim and removes the item's folder. The folder is the part of that line to act on, so it is kept whole: when the line cannot hold both, GitHub's refusal detail is shortened first, down to `...`, and only a folder too long for the line on its own is cut.
+- **Red flags:** two card comments with no line explaining the second, an edit of a comment another account wrote, a stop that keeps the claim because the card could not be posted, or a could-not-be-posted line whose kept folder is cut while the refusal detail is shown whole.
 
 ## Origin
 - Created during the build of #6955 (run `2026-12-11T081512-spec-6955`), part of the order "One-click answering from the hub": an end without a merge posts the worker's card on the issue as one engine comment, edited in place on a later stop.
 - Steps 1-4 built in this session.
 - Related specs: #6898 (keeps the card and unpushed work on the engine's machine), #6386 (the end without a merge).
+- Updated during the build of #6988 (run `2026-12-12T095807-spec-6988`): step 4's could-not-be-posted line keeps the kept folder whole and shortens the refusal detail first.
