@@ -44,6 +44,30 @@ test('issue: a network failure throws a GithubError with failure network-failure
   assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'network-failure' && e.status === null);
 });
 
+const partial = (message, extra = {}) => JSON.stringify({ data: { repository: { issue: node({ title: 'Not Found', body: 'SECRET-BODY HTTP 404 API rate limit exceeded' }) } }, errors: [{ type: 'FORBIDDEN', path: ['repository', 'issue', 'labels'], message }], ...extra });
+
+test('issue: the issue\'s own text in stdout never sets the status or the failure', () => {
+  const { gh } = fakeGh(() => { throw fail('gh: exit 1', partial('Resource not accessible')); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.status !== 404 && e.status === null && e.failure === 'permission-denied');
+  const rate = fakeGh(() => { throw fail('gh: exit 1', partial('boom').replace('FORBIDDEN', 'INTERNAL')); });
+  assert.throws(() => createDoorGithub({ gh: rate.gh }).issue('o/r', 7), (e) => e.status === null && e.failure === 'network-failure');
+  const bare = fakeGh(() => { throw fail('gh: exit 1', JSON.stringify({ data: { repository: { issue: node({ body: 'HTTP 404 Not Found' }) } } })); });
+  assert.throws(() => createDoorGithub({ gh: bare.gh }).issue('o/r', 7), (e) => e.status === null && e.failure === 'network-failure');
+});
+
+test('issue: a GraphQL-failure GithubError message does not carry the issue body', () => {
+  const { gh } = fakeGh(() => { throw fail('gh: exit 1', partial('Resource not accessible')); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => !e.message.includes('SECRET-BODY') && /Resource not accessible/.test(e.message));
+  const bare = fakeGh(() => { throw fail('gh: exit 1', JSON.stringify({ data: { repository: { issue: node({ body: 'SECRET-BODY' }) } } })); });
+  assert.throws(() => createDoorGithub({ gh: bare.gh }).issue('o/r', 7), (e) => !e.message.includes('SECRET-BODY'));
+});
+
+test('issue: a malformed slug throws before any call', () => {
+  const { gh, calls } = fakeGh(() => graphql(node()));
+  for (const bad of [null, 'null', 'o/r/x', 'o r/s']) assert.throws(() => createDoorGithub({ gh }).issue(bad, 7), (e) => e.name === 'GithubError' || e.name === 'Error' || e instanceof Error);
+  assert.strictEqual(calls.length, 0);
+});
+
 test('issue: exit 0 with no issue throws a GithubError', () => {
   const { gh } = fakeGh(() => graphql(null));
   assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && /without the issue/.test(e.message));

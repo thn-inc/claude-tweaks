@@ -200,6 +200,14 @@ function checkSlug(slug) {
 
 const encodePath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
 
+// The error entries of a failed gh graphql call's stdout (gh prints the whole answer there): [] when stdout holds no JSON errors.
+function errorEntries(stdout) {
+  try { const b = JSON.parse(stdout); if (b && Array.isArray(b.errors)) return b.errors.filter((e) => e && typeof e === 'object'); } catch { /* no JSON on stdout */ }
+  return [];
+}
+// Whether one entry is NOT_FOUND at exactly the path `p` (repository,issue: a number that is no issue; repository: one the token cannot see).
+const hasNotFoundAt = (errs, ...p) => errs.some((e) => e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === p.length && e.path.every((x, k) => x === p[k]));
+
 const cleanEnvOf = (env) => {
   const out = { ...env };
   for (const k of AMBIENT) delete out[k];
@@ -486,14 +494,9 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
   // repository the token cannot see; any other entry, a partial one included, is a failed read. Only when stdout holds no
   // error entry is gh's own line on stderr read as text.
-  function errorEntries(stdout) {
-    try { const b = JSON.parse(stdout); if (b && Array.isArray(b.errors)) return b.errors.filter((e) => e && typeof e === 'object'); } catch { /* no JSON on stdout */ }
-    return [];
-  }
-
   function issueFailure(what, r) {
     const errs = errorEntries(r.stdout);
-    const notFoundAt = (...p) => errs.some((e) => e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === p.length && e.path.every((x, k) => x === p[k]));
+    const notFoundAt = (...p) => hasNotFoundAt(errs, ...p);
     const noIssue = () => new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
     const noRepo = () => new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
     if (errs.length) {
@@ -795,5 +798,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

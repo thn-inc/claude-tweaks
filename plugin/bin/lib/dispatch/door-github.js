@@ -13,7 +13,7 @@ function lib() {
     const claim = require('../engine/claim');
     const store = require('../issues/claim-store');
     loaded = {
-      GithubError: claim.GithubError, encodePath: claim.encodePath, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
+      GithubError: claim.GithubError, encodePath: claim.encodePath, checkSlug: claim.checkSlug, errorEntries: claim.errorEntries, hasNotFoundAt: claim.hasNotFoundAt, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
       classifyGhApiError: store.classifyGhApiError, ghErrorText: store.ghErrorText,
     };
   }
@@ -34,6 +34,25 @@ function createDoorGithub({ gh }) {
     }
   }
 
+  // Why a graphql call failed. gh prints the whole answer on stdout, the issue's own title and body among it, so stdout is
+  // never searched as text and never put in a message: its error entries decide (as claim.js's issueFailure does), and only
+  // when it holds none is gh's own text (stderr) read, with stdout left out.
+  function issueFailure(what, err) {
+    const { GithubError, errorEntries, hasNotFoundAt, classifyGhApiError, ghErrorText } = lib();
+    const errs = errorEntries(err && err.stdout);
+    if (hasNotFoundAt(errs, 'repository', 'issue')) return new GithubError(what, 'GitHub has no such issue', { status: 404 });
+    if (errs.length) {
+      const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
+      const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
+      return new GithubError(what, oneLine(said) || GRAPHQL_FAILED, { failure: denied ? 'permission-denied' : 'network-failure' });
+    }
+    const bare = { ...err, stdout: '' };
+    const { failure, status } = classifyGhApiError(bare);
+    // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
+    if (status === 404) return new GithubError(what, oneLine(ghErrorText(bare)) || GRAPHQL_FAILED, { failure: 'network-failure' });
+    return new GithubError(what, oneLine(ghErrorText(bare)) || GRAPHQL_FAILED, { status, failure });
+  }
+
   const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const refused = (what, r) => new (lib().GithubError)(what, oneLine(r.error || r.failure || `HTTP ${r.status}`) || GRAPHQL_FAILED, { status: r.status, failure: r.failure });
   function must(what, args, { allow404 = false } = {}) {
@@ -46,24 +65,18 @@ function createDoorGithub({ gh }) {
     try { return JSON.parse(out); } catch { throw new (lib().GithubError)(what, 'GitHub answered with text that is not JSON'); }
   }
 
-  // NOT_FOUND at exactly repository,issue is a number that is no issue (a pull request's included); gh prints the answer on stdout.
-  function noSuchIssue(stdout) {
-    try {
-      const b = JSON.parse(stdout);
-      return !!(b && Array.isArray(b.errors) && b.errors.some((e) => e && e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === 2 && e.path[0] === 'repository' && e.path[1] === 'issue'));
-    } catch { return false; }
-  }
-
   function issue(slug, number) {
-    const { GithubError, ISSUE_QUERY, shapeIssue } = lib();
+    const { GithubError, ISSUE_QUERY, shapeIssue, checkSlug } = lib();
+    checkSlug(slug);
     const what = `issue ${slug}#${number}`;
-    const [owner, name] = String(slug).split('/');
-    const r = api(['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
-    if (r.failure || r.status) {
-      if (noSuchIssue(r.stdout)) throw new GithubError(what, 'GitHub has no such issue', { status: 404 });
-      throw refused(what, r);
+    const [owner, name] = slug.split('/');
+    let stdout;
+    try {
+      stdout = gh(['api', 'graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
+    } catch (err) {
+      throw issueFailure(what, err);
     }
-    const data = parse(what, r.stdout);
+    const data = parse(what, stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
     if (!i) throw new GithubError(what, 'GitHub answered without the issue');
     return shapeIssue(i);
