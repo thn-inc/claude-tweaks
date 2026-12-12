@@ -286,6 +286,8 @@ const STOP_LINE = {
 const TARGET_MISSING_SKIPPED = fenceText(/echo "(Warning: target-missing pass skipped[^"]*)" >&2/);
 // Lines the CLIs and libraries the fence runs print (not fence echo text).
 const LANDING_SKIPPED = 'Warning: unlanded-blocker pass skipped — ';
+// #7013: with no resolvable integration branch (none, or a dangling origin HEAD's `(unknown)`) the engine-small gate cannot read the policy.
+const ENGINE_SMALL_NO_BRANCH = 'Warning: engine-small policy unreadable — no engine-small exclusions this pull: no resolvable integration branch';
 const LANDING_EXITED = `${LANDING_SKIPPED}preflight-records.js exited 1; no unlanded-blocker exclusions this pull`;
 const CLAIM_READ_FAILED_7001 = 'AUTO — dispatch: neighbour-in-flight claim read failed for #7001; treated as not in flight';
 // #5304: one line per pull when both passes read unreadable claims (F-claim), naming each and both consequences.
@@ -322,14 +324,14 @@ const FAULT_EXPECT = {
   'F-linked': { status: 0, stderr: [`${LINKED_WARNING}gh-fault: injected failure`], drops: ['open-pr:9005', 'open-pr:9008', 'shipped:9010'] },
   'F-intbranch': {
     // #9006 is no longer pre-excluded as target-missing, so the shipped pass (which runs next) excludes it on its merged-PR signal.
-    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', `${LANDING_SKIPPED}no integration branch resolved; no unlanded-blocker exclusions this pull`],
+    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', `${LANDING_SKIPPED}no integration branch resolved; no unlanded-blocker exclusions this pull`, ENGINE_SMALL_NO_BRANCH],
     stdout: [],
     drops: ['target-missing:9006', 'target-missing:9009', 'unlanded-blocker:9011'], adds: ['shipped:9006'],
   },
   'F-headunknown': {
     // #5863: `HEAD branch: (unknown)` skips only the target-missing pass. The unlanded-blocker pass still gets `(unknown)`: its
     // compare call 404s, so it keeps #9011 with one `undetermined` line (read from a baseline run), where F-intbranch's empty branch skips the pass.
-    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', 'AUTO — dispatch: #9011 kept — blocker #8001 landing undetermined (via probe-failed)'],
+    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', 'AUTO — dispatch: #9011 kept — blocker #8001 landing undetermined (via probe-failed)', ENGINE_SMALL_NO_BRANCH],
     stdout: [],
     drops: ['target-missing:9006', 'target-missing:9009', 'unlanded-blocker:9011'], adds: ['shipped:9006'],
   },

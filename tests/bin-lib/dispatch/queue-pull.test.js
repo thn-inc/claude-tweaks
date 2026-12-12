@@ -4312,12 +4312,13 @@ const worldReader = (w) => {
 
 // One engine-small pull: `run` answers the gate's git reads at origin/main (policy: text, or null for absent, or 'fails' with
 // lsTree 'lists' | 'throws'); `reader` is what deps.doorClient hands back (doorCalls counts its calls).
-const engineSmallPull = ({ policy = POLICY_ON, lsTree = 'empty', card = CARD_ON, cardFails = false, groups = FIVE_GROUPS, reader, deps = {}, ...o } = {}) => {
+const engineSmallPull = ({ policy = POLICY_ON, lsTree = 'empty', card = CARD_ON, cardFails = false, groups = FIVE_GROUPS, reader, gh, deps = {}, ...o } = {}) => {
   const gitCalls = [];
   let doorCalls = 0;
   const r = pull(S1(), {
     passes: ENGINE_SMALL_PASS,
-    run: (cmd, args) => {
+    run: (cmd, args, opts) => {
+      if (cmd === 'gh' && gh) return gh(args, opts);
       const call = args.join(' ');
       gitCalls.push(call);
       if (call === POLICY_SHOW) {
@@ -4507,10 +4508,11 @@ test('engine-small: a TypeError inside the door is a step error, not unread', ()
   assert.ok(!r.stderr.includes('could not read'), r.stderr);
 });
 
-test('engine-small: one permissions map serves every record of a pull', () => {
+// A fake gh answering every read doorReader makes for in-line, admin-granted, size:low records (`bodyOf(n)` gives each body);
+// every call is kept as one joined argv line.
+function fakeDoorGh({ bodyOf = () => 'A body.\n\n### Key Files\n\n- `src/a.js`\n' } = {}) {
   const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
   const notFound = () => { throw Object.assign(new Error('Command failed: gh'), { stderr: 'gh: Not Found (HTTP 404)\n', stdout: '' }); };
-  const node = (number) => ({ number, title: `t${number}`, body: 'A body.\n\n### Key Files\n\n- `src/a.js`\n', state: 'OPEN', author: { login: 'a' }, labels: { nodes: SMALL_LABELS.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
   const calls = [];
   const gh = (args) => {
     calls.push(args.join(' '));
@@ -4519,31 +4521,54 @@ test('engine-small: one permissions map serves every record of a pull', () => {
     const what = args[1];
     if (what === 'graphql') {
       const number = Number(args.find((a) => a.startsWith('number=')).slice('number='.length));
-      return JSON.stringify({ data: { repository: { issue: node(number) } } });
+      return JSON.stringify({ data: { repository: { issue: { number, title: `t${number}`, body: bodyOf(number), state: 'OPEN', author: { login: 'a' }, labels: { nodes: SMALL_LABELS.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } });
     }
-    if (/\/contents\/claims\//.test(what)) return notFound();
     if (/\/issues\/\d+\/events$/.test(what)) return `${JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' })}\n`;
     if (/\/collaborators\/build-admin\/permission$/.test(what)) return JSON.stringify({ permission: 'admin' });
     if (/^repos\/[^/]+\/[^/]+$/.test(what)) return 'main\n';
     if (what.includes('/contents/.claude-tweaks/project-card.yml?')) return JSON.stringify({ type: 'file', encoding: 'base64', content: b64(doorWorld.CARD), sha: 'abcdef0123456789' });
-    if (what.includes('/contents/')) return notFound();
+    if (what.includes('/contents/')) return notFound(); // claims, the policy file: absent
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
+  return { gh, calls };
+}
+// Runs fn with no repository-identity cache (CT_GH_CACHE_DIR not absolute), so the slug comes from the fake gh, not this checkout.
+function withoutIdentityCache(fn) {
   const saved = process.env.CT_GH_CACHE_DIR;
-  process.env.CT_GH_CACHE_DIR = 'off'; // not absolute: no identity cache, so the slug comes from this gh
-  let read;
-  let noSlug;
-  try {
-    read = engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, host: doorWorld.HOST });
-    noSlug = engineSmall.doorReader({ gh: () => { throw new Error('gh: not a git repository'); }, proc: PROC, now: () => doorWorld.NOW, host: doorWorld.HOST });
-  } finally {
+  process.env.CT_GH_CACHE_DIR = 'off';
+  try { return fn(); } finally {
     if (saved === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = saved;
   }
+}
+
+test('engine-small: one permissions map serves every record of a pull', () => {
+  const { gh, calls } = fakeDoorGh();
+  const [read, noSlug] = withoutIdentityCache(() => [
+    engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, host: doorWorld.HOST }),
+    engineSmall.doorReader({ gh: () => { throw new Error('gh: not a git repository'); }, proc: PROC, now: () => doorWorld.NOW, host: doorWorld.HOST }),
+  ]);
   assert.deepEqual([read(9101), read(9102)], [{ verdict: 'engine', route: 'small' }, { verdict: 'engine', route: 'small' }]);
   assert.equal(calls.filter((c) => /collaborators\/build-admin\/permission/.test(c)).length, 1, calls.join('\n'));
   assert.equal(calls.filter((c) => c.includes('project-card.yml')).length, 1, 'the card is read once per pull');
   assert.equal(calls.filter((c) => c.startsWith('repo view')).length, 1, 'the slug is resolved once');
   assert.equal(noSlug, null, 'no slug -> no reader');
+});
+
+test('engine-small: the default doorClient reads through the pull\'s run with gh, the process data and the clock', () => {
+  const { gh, calls } = fakeDoorGh();
+  const ghOpts = [];
+  const { doorClient, loadProcess: realLoad } = defaultDeps();
+  let loads = 0;
+  const r = withoutIdentityCache(() => engineSmallPull({
+    groups: FIVE_GROUPS.slice(0, 1),
+    gh: (args, opts) => { ghOpts.push(opts); return gh(args); },
+    deps: { doorClient, loadProcess: () => { loads += 1; return realLoad(); } },
+  }));
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101)], r.stderr);
+  assert.equal(r.stderr, 'left for the engine: 1 items (1 small, 0 medium)\n');
+  assert.equal(loads, 1, 'the process data is loaded once per pull');
+  assert.ok(calls.some((c) => c.startsWith('repo view')) && calls.some((c) => c.startsWith('api graphql')), calls.join('\n'));
+  assert.ok(ghOpts.length > 0 && ghOpts.every((o) => o && o.stdio === 'pipe' && o.cwd === r.cwd), 'every gh call runs with the pull\'s runOpts');
 });
 
 test('engine-small: card engine: off -> none excluded, no door read', () => {
@@ -4563,7 +4588,16 @@ test('engine-small: card unreadable -> fails open with one card Warning', () => 
   const noBranch = engineSmallPull({ before: (ctx) => { fs.writeFileSync(ctx.paths['dispatch-groups.json'], JSON.stringify(FIVE_GROUPS)); fs.writeFileSync(ctx.paths['dispatch-exclusions.json'], '[]'); } });
   assert.deepEqual(entriesOf(noBranch, 'engine-small'), []);
   assert.deepEqual(noBranch.gitCalls, [], 'an unresolved integration branch reads nothing');
-  assert.match(noBranch.stderr, /no resolvable integration branch/);
+  assert.deepEqual(noBranch.errs, [`${POLICY_WARNING}no resolvable integration branch\n`]);
+});
+
+test('engine-small: readGate reads null, empty and the fence\'s (unknown) branch alike as no branch', () => {
+  for (const branch of [null, '', '(unknown)']) {
+    const calls = [];
+    const gate = engineSmall.readGate((cmd, args) => { calls.push(args); return POLICY_ON; }, branch);
+    assert.deepEqual(gate, { on: false, warning: `${POLICY_WARNING}no resolvable integration branch` }, String(branch));
+    assert.deepEqual(calls, [], `${branch}: no git read`);
+  }
 });
 
 test('AC5.1: a marked record without auto:build never reaches dispatch-groups.json', () => {
@@ -4586,32 +4620,10 @@ test('runFence calls the door: the marked record gets no entry', () => {
   const marked = `Main fails.\n\n${markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main')}\n`;
   fs.writeFileSync(groupsPath, JSON.stringify([[smallRec(9101, SMALL_LABELS)], [{ ...smallRec(9107, SMALL_LABELS), body: marked }]]));
   fs.writeFileSync(exclusionsPath, '[]');
-  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
-  const notFound = () => { throw Object.assign(new Error('Command failed: gh'), { stderr: 'gh: Not Found (HTTP 404)\n', stdout: '' }); };
-  const bodyOf = (n) => (n === 9107 ? marked : 'A body.\n\n### Key Files\n\n- `src/a.js`\n');
-  const gh = (args) => {
-    if (args[0] === 'repo') return JSON.stringify({ nameWithOwner: 'acme/widgets', owner: { login: 'acme' }, name: 'widgets', url: 'https://github.com/acme/widgets', defaultBranchRef: { name: 'main' }, isPrivate: false });
-    const what = args[1];
-    if (what === 'graphql') {
-      const number = Number(args.find((a) => a.startsWith('number=')).slice('number='.length));
-      return JSON.stringify({ data: { repository: { issue: { number, title: 't', body: bodyOf(number), state: 'OPEN', author: { login: 'a' }, labels: { nodes: SMALL_LABELS.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } });
-    }
-    if (/\/issues\/\d+\/events$/.test(what)) return `${JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' })}\n`;
-    if (/\/collaborators\/build-admin\/permission$/.test(what)) return JSON.stringify({ permission: 'admin' });
-    if (/^repos\/[^/]+\/[^/]+$/.test(what)) return 'main\n';
-    if (what.includes('/contents/.claude-tweaks/project-card.yml?')) return JSON.stringify({ type: 'file', encoding: 'base64', content: b64(doorWorld.CARD), sha: 'abcdef0123456789' });
-    return notFound();
-  };
+  const { gh } = fakeDoorGh({ bodyOf: (n) => (n === 9107 ? marked : 'A body.\n\n### Key Files\n\n- `src/a.js`\n') });
   const run = (cmd, args) => (args[1].endsWith('policy.yml') ? POLICY_ON : CARD_ON);
   const errs = [];
-  const saved = process.env.CT_GH_CACHE_DIR;
-  process.env.CT_GH_CACHE_DIR = 'off';
-  let code;
-  try {
-    code = engineSmall.runFence({ exclusionsPath, groupsPath, integrationBranch: 'main', transport: 'gh', stderr: { write: (s) => errs.push(s) }, deps: { run, gh } });
-  } finally {
-    if (saved === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = saved;
-  }
+  const code = withoutIdentityCache(() => engineSmall.runFence({ exclusionsPath, groupsPath, integrationBranch: 'main', transport: 'gh', stderr: { write: (s) => errs.push(s) }, deps: { run, gh } }));
   assert.equal(code, 0, errs.join(''));
   assert.deepEqual(JSON.parse(fs.readFileSync(exclusionsPath, 'utf8')), [engineEntry(9101)]);
   assert.deepEqual(errs, ['left for the engine: 1 items (1 small, 0 medium)\n']);

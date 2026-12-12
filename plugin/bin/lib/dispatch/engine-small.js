@@ -53,10 +53,11 @@ function cardEngineState(text) {
 }
 
 // The pass's gate, read at origin/{branch}: the setting line, then (only with it on) the card. -> { on, warning | null }.
+// No branch (null, '', or the fence's `(unknown)` for a dangling origin HEAD) is a policy that cannot be read.
 // A policy file absent there is the defaults; one git cannot show (and ls-tree lists, or ls-tree fails) or whose text is
 // not text (a NUL byte: parseFlatLines refuses nothing else) is unreadable.
 function readGate(run, integrationBranch) {
-  if (!integrationBranch) return { on: false, warning: cardWarning('no resolvable integration branch') };
+  if (!integrationBranch || integrationBranch === '(unknown)') return { on: false, warning: policyWarning('no resolvable integration branch') };
   const ref = `origin/${integrationBranch}`;
   let text;
   try {
@@ -139,7 +140,7 @@ function entriesFromFiles({ groupsPath, integrationBranch, transport, stderr = p
   const gate = readGate(run, integrationBranch);
   const groups = gate.on ? JSON.parse(fs.readFileSync(groupsPath, 'utf8')) : [];
   const readVerdict = gate.on && transport !== 'files'
-    ? doorReader({ gh: (args) => String(gh(args)), proc: require('../engine/shapes').loadProcess(), now: new Date(), host: os.hostname() })
+    ? doorReader({ gh: (args) => String(gh(args)), proc: require('../engine/shapes').loadProcess(), now: () => new Date(), host: os.hostname() })
     : null;
   return engineSmallExclusions({ groups, gate, transport, readVerdict, stderr });
 }
