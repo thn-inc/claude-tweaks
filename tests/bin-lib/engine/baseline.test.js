@@ -1,5 +1,5 @@
 'use strict';
-// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane. Every test
+// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane (and, by the same rule, per merged size:medium record). Every test
 // builds its own archive, transcripts and fake gh runner; nothing reads the real machine.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -9,7 +9,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { RULE, SIZES, ruleFor, MAX_RECORDS, computeBaseline, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, SIZES, ruleFor, MAX_RECORDS, computeBaseline, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline, committedBaseline, validateCommittedBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
 const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
@@ -1222,4 +1222,59 @@ test('ruleFor: size:low is RULE and size:medium is RULE with its one size:low re
   assert.strictEqual(ruleFor('size:medium'), RULE.replace('size:low', 'size:medium'));
   assert.ok(ruleFor('size:medium').startsWith('The thirty most recently merged size:medium records that v6'));
   assert.throws(() => ruleFor('size:large'), TypeError);
+});
+
+test('computeBaseline rejects a size outside SIZES with a TypeError', async () => {
+  const w = world();
+  await assert.rejects(computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:large' }), TypeError);
+});
+
+async function mediumFull(n, extra = () => {}) {
+  const w = world();
+  for (let r = 1; r <= n; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  extra(w);
+  return computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:medium' });
+}
+
+test('AC3.1: the committed form has exactly its keys, no path and no session or run id', async () => {
+  const c = committedBaseline(await mediumFull(3));
+  assert.deepStrictEqual(Object.keys(c), ['v', 'size', 'median', 'count', 'date', 'rule', 'weights', 'thin', 'records', 'skipped']);
+  for (const r of c.records) assert.deepStrictEqual(Object.keys(r), ['record', 'pr', 'mergedAt', 'points']);
+  const text = JSON.stringify(c, null, 2);
+  const ABSOLUTE = /(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m;
+  assert.ok(!ABSOLUTE.test(text));
+  assert.ok(!text.includes('sessionId') && !text.includes('runId'));
+  assert.deepStrictEqual(validateCommittedBaseline(c), { ok: true, errors: [] });
+  assert.strictEqual(c.weights, WEIGHTS.measured);
+});
+
+test('AC2.2: nine qualifying medium records give thin: true in the committed form', async () => {
+  const c = committedBaseline(await mediumFull(9));
+  assert.strictEqual(c.count, 9);
+  assert.strictEqual(c.thin, true);
+});
+
+test('AC10.1: three skip reasons come through as { record, reason }, sorted by record number', async () => {
+  const full = await mediumFull(3);
+  const c = committedBaseline({ ...full, skipped: [{ record: 9, reason: 'no-pr' }, { record: 2, reason: 'over-cap' }, { record: 5, reason: 'not-size-medium' }] });
+  assert.deepStrictEqual(c.skipped, [{ record: 2, reason: 'over-cap' }, { record: 5, reason: 'not-size-medium' }, { record: 9, reason: 'no-pr' }]);
+});
+
+test('committedBaseline reads the size from the rule and refuses an unknown rule', async () => {
+  const medium = await mediumFull(2);
+  assert.strictEqual(committedBaseline(medium).size, 'size:medium');
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  const low = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW });
+  assert.strictEqual(committedBaseline(low).size, 'size:low');
+  assert.throws(() => committedBaseline({ ...medium, rule: 'other' }), TypeError);
+});
+
+test('validateCommittedBaseline refuses each broken field and accepts an unknown one', async () => {
+  const valid = committedBaseline(await mediumFull(3));
+  const broken = [{ v: 0 }, { v: 1.5 }, { size: 'size:large' }, { median: -1 }, { count: 0 }, { count: valid.count + 1 },
+    { date: '2026-1-1' }, { weights: '' }, { rule: '' }, { thin: !valid.thin }];
+  for (const patch of broken) assert.strictEqual(validateCommittedBaseline({ ...valid, ...patch }).ok, false, JSON.stringify(patch));
+  assert.strictEqual(validateCommittedBaseline({ ...valid, extra: 1 }).ok, true);
+  assert.strictEqual(validateCommittedBaseline({ ...valid, v: 2 }).ok, true);
 });

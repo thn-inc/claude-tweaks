@@ -15,7 +15,7 @@
 //
 // The maintainer runs it once by hand through tools/engine-baseline.js, which supplies the real gh runner and writes
 // baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
-// that file is never committed, and its validator lives here, not in shapes.js. This module starts no process (only
+// that file stays on the machine, and its validator lives here, not in shapes.js. The size:medium baseline's committed projection (committedBaseline) is written into the repository at plugin/engine/baseline-medium.json by tools/engine-baseline.js --size medium; its validator lives here too. This module starts no process (only
 // worker.js under lib/engine/ may, behind the sandbox guard): gh comes in as the `runner` parameter. The tests build
 // their own fixture archive, transcripts and fake gh runner. The same rule counts the medium baseline (#7006): a `size`
 // parameter swaps the size label it filters on and the one size word in the rule it reports.
@@ -435,6 +435,55 @@ function validateBaseline(obj) {
   return result(errors);
 }
 
+// The public projection of a computed baseline, the form committed to the repository: no path, session or run id.
+// The size is read back from the rule; a rule that is none of SIZES' throws.
+function committedBaseline(full) {
+  const size = SIZES.find((s) => ruleFor(s) === full.rule);
+  if (!size) throw new TypeError('committedBaseline: the rule matches no known size');
+  const count = full.records.length;
+  return {
+    v: 1,
+    size,
+    median: full.median,
+    count,
+    date: full.date,
+    rule: full.rule,
+    weights: full.weights,
+    thin: count < THIN_BELOW,
+    records: full.records.map((r) => ({ record: r.record, pr: r.pr, mergedAt: r.mergedAt, points: r.points })),
+    skipped: full.skipped.map((s) => ({ record: s.record, reason: s.reason })).sort((a, b) => a.record - b.record),
+  };
+}
+
+function validateCommittedBaseline(obj) {
+  if (!isObject(obj)) return result(['baseline must be an object']);
+  const errors = [];
+  const isNonEmpty = (v) => typeof v === 'string' && v.length > 0;
+  const isPoints = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (!Number.isInteger(obj.v) || obj.v < 1) errors.push('v must be a positive integer');
+  if (!SIZES.includes(obj.size)) errors.push(`size must be one of ${SIZES.join(', ')}`);
+  if (!isPoints(obj.median)) errors.push('median must be a non-negative number');
+  if (!isPosInt(obj.count)) errors.push('count must be a positive integer');
+  if (typeof obj.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.date)) errors.push('date must be YYYY-MM-DD');
+  if (!isNonEmpty(obj.rule)) errors.push('rule must be a non-empty string');
+  if (!isNonEmpty(obj.weights)) errors.push('weights must be a non-empty string');
+  if (!Array.isArray(obj.records)) {
+    errors.push('records must be an array');
+  } else {
+    if (isPosInt(obj.count) && obj.count !== obj.records.length) errors.push('count must be the number of records');
+    if (obj.thin !== (obj.records.length < THIN_BELOW)) errors.push(`thin must be true exactly when fewer than ${THIN_BELOW} records`);
+    obj.records.forEach((r, i) => {
+      const ok = isObject(r) && isPosInt(r.record) && isPosInt(r.pr) && isNonEmpty(r.mergedAt) && isPoints(r.points);
+      if (!ok) errors.push(`records[${i}] must hold record, pr (positive integers), mergedAt (non-empty string) and points (non-negative number)`);
+    });
+  }
+  if (!Array.isArray(obj.skipped) || !obj.skipped.every((s) => isObject(s) && isPosInt(s.record) && isNonEmpty(s.reason))) {
+    errors.push('skipped must list { record, reason }');
+  }
+  return result(errors);
+}
+
 module.exports = {
   RULE, SIZES, ruleFor, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, attribute, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
+  committedBaseline, validateCommittedBaseline,
 };
