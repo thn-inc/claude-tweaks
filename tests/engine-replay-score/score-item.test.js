@@ -1007,7 +1007,7 @@ function watching(files, result = () => PASSED) {
   run.seen = seen;
   return run;
 }
-const scoreMerged = (m, runner, extra = {}) => score({ fx: m.fx, runner, mergedFiles: ['tests/a.test.js'], ...extra, deps: { ...(extra.deps || {}) }, item: undefined, diff: m.diff });
+const scoreMerged = (m, runner, extra = {}) => score({ fx: m.fx, runner, mergedFiles: ['tests/a.test.js'], ...extra, deps: { ...(extra.deps || {}) }, diff: m.diff });
 
 test('AC10.1: a merged test file is laid over at its merged bytes and its path is given to the test command', async () => {
   const m = mergedFixture({ 'tests/a.test.js': 'base\n' }, (r) => put(r, 'tests/a.test.js', 'merged\n'));
@@ -1059,12 +1059,35 @@ test('a binary test hunk is not laid over', async () => {
 });
 
 test('a failure to apply is not laid over, cut to 200 characters and scrubbed', async () => {
-  const diff = `diff --git a/tests/z.test.js b/tests/z.test.js\n--- a/tests/z.test.js\n+++ b/tests/z.test.js\n@@ -1 +1 @@\n-nothing like this\n+${'x'.repeat(300)}\n`;
+  const long = `tests/${'q'.repeat(250)}.test.js`;
+  const diff = `diff --git a/${long} b/${long}\n--- a/${long}\n+++ b/${long}\n@@ -1 +1 @@\n-nothing like this\n+x\n`;
   const { r, scratch } = await score({ diff });
   assert.ok(r.line.mergedTests.startsWith('not laid over: '), r.line.mergedTests);
-  assert.ok(r.line.mergedTests.length <= 215, r.line.mergedTests.length);
+  assert.strictEqual(r.line.mergedTests.slice('not laid over: '.length).length, 200, 'git\'s first line is over 200 characters and is cut to exactly 200');
   assert.ok(!r.line.mergedTests.includes(scratch));
   assert.ok(!r.line.mergedTests.includes('\n'));
+});
+
+test('a C-quoted test path is laid over like any other', async () => {
+  const name = 'tests/sp\u00e9c.test.js';
+  const m = mergedFixture({ [name]: 'base\n' }, (r) => put(r, name, 'merged\n'));
+  assert.ok(m.diff.includes('"'), 'git quotes the path');
+  assert.deepStrictEqual(mergedTestPaths(m.diff).write, [name]);
+  const run = watching([name]);
+  const { r } = await scoreMerged(m, run);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.strictEqual(run.seen[1].files[name], 'merged\n');
+});
+
+test('a delete-only diff runs tests.affected, no path appended, on the tree without the deleted file', async () => {
+  const m = mergedFixture({ 'tests/b.test.js': 'bee\n' }, (r) => fs.rmSync(path.join(r, 'tests/b.test.js')));
+  const run = watching(['tests/b.test.js']);
+  const { r } = await scoreMerged(m, run);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.strictEqual(run.seen.length, 2);
+  assert.strictEqual(run.seen[1].command, run.seen[0].command);
+  assert.strictEqual(run.seen[1].files['tests/b.test.js'], null);
+  assert.strictEqual(run.seen[0].files['tests/b.test.js'], 'bee\n');
 });
 
 test('an empty Build takes no lay-over', async () => {

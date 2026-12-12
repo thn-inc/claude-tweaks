@@ -132,4 +132,4 @@ function readReplaySet(dir) {
   return { items: names.map((n) => readItem(dir, n)) };
 }
 
-module.exports = { readReplaySet, mergedFilesOf };
+module.exports = { readReplaySet, mergedFilesOf, unquote };

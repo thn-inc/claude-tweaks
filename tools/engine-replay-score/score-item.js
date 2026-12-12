@@ -33,6 +33,7 @@ const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 const IDENTITY = { name: 'replay', email: 'replay@localhost' };
+const ID_ENV = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
 
 // What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
 // with, or sentence punctuation (. ; ] >) that is itself followed by whitespace or the end: /H/u.x is a longer name.
@@ -402,8 +403,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
 
     // a local commit of that tree, then the affected tests on it
     const commit = await step('commit', () => {
-      const id = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
-      const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', tree.tree, '-p', base, '-m', `replay ${n}`], id);
+      const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', tree.tree, '-p', base, '-m', `replay ${n}`], ID_ENV);
       git(['-C', workDir, 'update-ref', 'HEAD', made]);
       return made;
     }, (msg) => `the local commit failed: ${msg}`);
@@ -454,9 +454,8 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   };
   const judged = { ceilings, trips, testsLastTime };
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
-  const idEnv = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
   const mergedTests = final === null ? 'not laid over: Build left no change'
-    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv });
+    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv: ID_ENV });
   const { pass, failed } = passOf({ ...line, ...judged });
   return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests };
 }

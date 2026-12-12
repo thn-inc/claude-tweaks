@@ -5,6 +5,7 @@
 // reader and its commit identity come from score-item.js as parameters, so there is one copy of each.
 const fs = require('fs');
 const path = require('path');
+const { unquote } = require('./replay-set');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const workspace = require('../../plugin/bin/lib/engine/workspace');
 
@@ -13,15 +14,14 @@ const SAFE = /^[A-Za-z0-9._/-]+$/;
 const shell = (p) => (SAFE.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
 const cut = (text) => String(text).split('\n')[0].slice(0, 200);
 
-// The path a ---/+++ line names, its a/ or b/ dropped; null for /dev/null and for a quoted (unusual) name.
+// The path a ---/+++ line names (C-quoted when it holds odd bytes), its a/ or b/ dropped; null for /dev/null.
 const named = (p) => {
-  const s = p.replace(/\t.*$/, '');
+  const s = unquote(p.replace(/\t.*$/, ''));
   return /^[ab]\//.test(s) ? s.slice(2) : null;
 };
 
 // The test files a merged diff writes and removes. A rename to a test path writes the new path; a delete, or a rename away
 // from a test path, removes the old one. `binary`: a test file's change is binary, which the harness cannot lay over.
-// A path with a quote in its name is not read (the diff names it quoted), so it is never a test file here.
 function mergedTestPaths(diff) {
   const write = new Set();
   const remove = new Set();
@@ -45,7 +45,8 @@ function mergedTestPaths(diff) {
       const rest = line.slice('diff --git '.length);
       const mid = (rest.length - 1) / 2;
       const same = Number.isInteger(mid) && rest[mid] === ' ' && rest.slice(2, mid) === rest.slice(mid + 3);
-      const p = same ? named(rest.slice(0, mid)) : null;
+      const quoted = /^"(?:[^"\\]|\\.)*"/.exec(rest); // a quoted pair: its first path, as the second is the same but for rename lines
+      const p = quoted ? named(quoted[0]) : (same ? named(rest.slice(0, mid)) : null);
       block = { from: p, to: p, gone: false, bin: false, hunks: false };
       continue;
     }
@@ -53,8 +54,8 @@ function mergedTestPaths(diff) {
     if (line.startsWith('@@')) { block.hunks = true; continue; }
     if (block.hunks) continue;
     let m;
-    if ((m = /^rename from (.+)$/.exec(line))) block.from = m[1];
-    else if ((m = /^rename to (.+)$/.exec(line))) block.to = m[1];
+    if ((m = /^rename from (.+)$/.exec(line))) block.from = unquote(m[1]);
+    else if ((m = /^rename to (.+)$/.exec(line))) block.to = unquote(m[1]);
     else if (/^deleted file mode /.test(line)) block.gone = true;
     else if (/^(Binary files |GIT binary patch)/.test(line)) block.bin = true;
     else if ((m = /^--- (.+)$/.exec(line))) { const p = named(m[1]); if (p) block.from = p; }
@@ -87,13 +88,14 @@ async function layOver({ item, workDir, itemDir, github, base, commit, tree, pro
     }
     workspace.restoreTree({ github, workDir, tree });
     for (const p of remove) fs.rmSync(path.join(workDir, p), { force: true });
-        for (const p of write) {
+    for (const p of write) {
       fs.mkdirSync(path.dirname(path.join(workDir, p)), { recursive: true });
       fs.copyFileSync(path.join(out, p), path.join(workDir, p));
     }
     const laid = workspace.stageTree({ github, workDir });
     const made = git(['-C', workDir, 'commit-tree', laid, '-p', commit, '-m', 'replay merged tests'], idEnv);
     git(['-C', workDir, 'update-ref', 'HEAD', made]);
+    // A diff that only deletes test files appends no path: tests.affected still runs, on the tree without the deleted files.
     const command = [projectCard.tests.affected, ...write.map(shell)].join(' ');
     const tested = await testStep.runTest({
       ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: laid, command, signal,
