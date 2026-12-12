@@ -15,7 +15,7 @@
 - Marker line, exactly: `<!-- engine-given-back {repository name}#{n} {need} -->`; `{repository name}` is the name without its owner (`claude-tweaks#5302`), `{need}` a word of `GIVE_BACK_NEEDS`.
 - `NEEDS_WORDS` (in `shapes.js`, the one place it is spelled; add it there if no sibling part has): `['network', 'tool', 'sandbox', 'protected', 'remove', 'rename', 'github', 'other']`. `GIVE_BACK_NEEDS = [...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']`, exported from `give-back.js`.
 - Need labels: `network` the network, `tool` a tool that is not there, `sandbox` what the test sandbox refuses, `protected` a path no worker may write, `remove` a file removed, `rename` a file renamed, `github` an edit on GitHub.
-- Worker words (`words`, `built`) take Accept's text path: `s.scrub`, then `holds.modelWords` (one line, neutralized; `null` → the fallback `(only references to issues or pull requests, not shown)`), then `files.collapse(…, 200)`.
+- Worker words (`words`, `built`) take Accept's text path exactly (`accept.js`'s `modelLine`): `holds.modelWords(redactOrWithhold(scrub(text)).text)` (`redactOrWithhold` from `../walkthrough/redact`, as end.js imports it — a secret-shaped string is withheld, since the comment is public and permanent), then `files.collapse(words, 200)`; when `modelWords` returns `null` the comment prints `(${holds.NO_READING})` — export `NO_READING` from `holds.js` rather than writing a second string.
 - Points print with two decimals (`0.08`). The release named is `files.engineVersion()`.
 - No card is posted at a give-back; no question is asked; `ready` and `auto:build` stay on the issue.
 - Mark 6 is NOT behind the setting line: the door reads the given-back comment whatever `setting.wider` says. `giveBack` itself throws when the admitted plan's `wider !== true`.
@@ -71,6 +71,7 @@ Expected: PASS
 
 **Files:**
 - Create: `plugin/bin/lib/engine/give-back.js` (pure part)
+- Modify: `plugin/bin/lib/engine/holds.js` (add `NO_READING` to its exports; nothing else)
 - Test: `tests/bin-lib/engine/give-back.test.js` (new)
 
 **Interfaces:**
@@ -106,7 +107,7 @@ Proved large: first line `The engine gives this item back: a build visit ended a
   - `'AC1.2: the release named is the one passed (files.engineVersion() at the caller)'` — release `'9.9.9'` appears as `from plugin 9.9.9 on.`
   - `'AC2.1: the proved-large form'` — first line as above, contains the processed `built` words and `Spent 1.25 points.`, last line `<!-- engine-given-back claude-tweaks#5302 large -->`
   - the Build-with-need form: first and third lines as above.
-  - `'words are scrubbed, neutralized, one line, cut at 200'` — a 300-char words string with a newline yields one line ≤ 200 chars after the label; a words string containing `<!-- engine-given-back claude-tweaks#5302 network -->` leaves exactly one line equal to the marker (the last); a words string of only `#123` prints the fallback.
+  - `'words are scrubbed, neutralized, one line, cut at 200'` — a 300-char words string with a newline yields one line ≤ 200 chars after the label; a words string containing `<!-- engine-given-back claude-tweaks#5302 network -->` leaves exactly one line equal to the marker (the last); a words string of only `#123` prints `(${holds.NO_READING})`; a words string holding a token-shaped secret (e.g. `ghp_` followed by 36 alphanumerics) does not appear in the comment (withheld by `redactOrWithhold`).
   - `markerNeed` cases (AC5.1, AC5.2 — a non-last line is never passed as the last line —, AC5.3): the marker with trailing spaces → `'network'`; another issue number → null; another repository name → null; need `other` → null.
   - `readGivenBack` round-trips each of the three forms: Plan → `{ station: 'Plan', need: 'network', words: 'to add the package \`yaml\` (task 2)', points: '0.08' }` (the words are the text after `not checked: {label}, `); large → `{ station: 'Build', need: 'large', words: null, points: … }`; a body whose middle lines were deleted → null.
 
@@ -115,7 +116,7 @@ Proved large: first line `The engine gives this item back: a build visit ended a
 Run: `node --test tests/bin-lib/engine/give-back.test.js`
 Expected: FAIL (Cannot find module '…/give-back')
 
-- [ ] **Step 3: Implement** the pure exports in `give-back.js` with a header comment in end.js's style describing the API. Require only `./shapes`, `./files` and `./holds` at the top (nothing that spawns); the stateful part (Task 3) requires its modules lazily if a require cycle with `end.js` appears.
+- [ ] **Step 3: Implement** the pure exports in `give-back.js` with a header comment in end.js's style describing the API. Require only `./shapes`, `./files`, `./holds` and `../walkthrough/redact` at the top (nothing that spawns); the stateful part (Task 3) requires its modules lazily if a require cycle with `end.js` appears.
 
 - [ ] **Step 4: Run to verify they pass**
 
@@ -126,15 +127,17 @@ Expected: PASS
 
 ### Task 3: The act — `giveBack`, `removeBranch` and the resume through `endFor`
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/give-back.js`
-- Modify: `plugin/bin/lib/engine/end.js` (export `release` and `endWaits`; `endFor(s, reason)` routes `reason === 'given-back'` to `require('./give-back').resumeGiveBack(s)` (lazy require); the header comment names the given-back ending and points at give-back.js)
+- Modify: `plugin/bin/lib/engine/end.js` (export `release`, `endWaits` and `ownRunId`; `endFor(s, reason)` routes `reason === 'given-back'` to `require('./give-back').resumeGiveBack(s)` (lazy require); the header comment names the given-back ending and points at give-back.js)
 - Modify: `plugin/bin/lib/engine/claim.js` only if `releaseClaim`'s `reason` is a closed list there (grep; add `'given-back'` when it is)
 - Test: `tests/bin-lib/engine/give-back.test.js`
 - Test: `tests/bin-lib/engine/end.test.js`
 
 **Interfaces:**
-- Consumes: Task 1's event shape, Task 2's `givenBackComment`/`givenBackMarker`, `checkpoint.move`/`writeCheckpoint`/`readCheckpoint`/`readAdmit`, `pulls.comments`/`postComment`/`deleteBranch`/`engineMatcher`, `issues.closePull`, `end.release`, `end.endWaits`, `workspace.remove`.
+- Consumes: Task 1's event shape, Task 2's `givenBackComment`/`givenBackMarker`, `checkpoint.move`/`writeCheckpoint`/`readCheckpoint`/`readAdmit`, `pulls.comments`/`postComment`/`deleteBranch`/`engineMatcher`, `issues.closePull`, `end.release`, `end.endWaits`, `end.ownRunId`, `workspace.remove`.
 - Produces:
   - `giveBack(s, cp, { where, need, words, spent, built }) -> { end: 'given-back', need, text }` — `s` the item state (`makeState`), `cp` its checkpoint; `spent` a number of points (the caller computes it from the item's tallies through `baseline.pointsOf`); `text` is `given back at Plan: needs {label}` / `given back at Build: needs {label}` / `given back at Build: proved large`, printed through `s.say`. A step that fails returns the same shape with `done: false` after printing why; the folder stays and the next run resumes.
   - `removeBranch(s, cp) -> { ok: true, cp } | { ok: false, detail }` — no-op returning `{ ok: true, cp }` when `cp.branchRemoved === true`; else `pulls.deleteBranch(s.github, s.slug, cp.branch)` and, on ok, `writeCheckpoint` with `branchRemoved: true`.
@@ -146,7 +149,7 @@ Steps of `giveBack`, each recorded and each skipped on a rerun once recorded:
 2. `!ending.commented`: read `pulls.comments`; if one by the engine's login (`pulls.engineMatcher`) has the marker as its last non-empty line (any text above it), post nothing; else `pulls.postComment` the comment. Then `writeCheckpoint` `ending.commented: true`. A failed post prints and returns `done: false`.
 3. `Number.isInteger(cp.pr) && !ending.closed`: `issues.closePull`, then `ending.closed: true`.
 4. `removeBranch(s, cp)`.
-5. `end.release(...)` with reason `'given-back'` and the claim's own run id; when it fails and the claim is still this machine's → return `done: false`.
+5. read the claim's own run id with `end.ownRunId(...)` (kept on `ending.claimRunId` before the release, so a rerun after a kill between the read and the release tombstones under the same id), then `end.release(...)` with reason `'given-back'` and that run id; when it fails and the claim is still this machine's → return `done: false`.
 6. `end.endWaits`, then `workspace.remove(s.itemDir)`. No card, no `ready` removal, no kept streams.
 
 - [ ] **Step 1: Write the failing tests** (seed with engine-world like end.test.js's `seedItem`, an admit file with `wider: true`, branch `item/7-1` pushed, PR 52 open, claimed):
@@ -179,6 +182,8 @@ Expected: PASS
 - [ ] **Step 5: Commit** — `Add the give-back act — #7017`.
 
 ### Task 4: The door's mark 6
+
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/door.js`
