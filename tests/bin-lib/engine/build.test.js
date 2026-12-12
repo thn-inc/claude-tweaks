@@ -279,6 +279,9 @@ test('the brief says the three statements and what #6383\'s trial workers needed
 const RULES = [
   'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
   `Run the test command in this form, with the test files you changed, or that cover your change, added at the end: ${REPO_CARD.tests.affected} <test file> <test file>`,
+  // Removal condition (#7005, IL-85): the sentence "Some tests fail inside your sandbox with or without your change" goes when no
+  // repository the engine works in leaves a suite out of its card's tests.affected (tests/sandbox-refused-suites.txt, #6489;
+  // tests/loopback-suites.txt, #6453; #6945). Removing it means rescoring the brief and editing this entry.
   'The whole suite is not yours to prove. Some tests fail inside your sandbox with or without your change; the Test step runs the command as the card gives it and is the judge. Show each done-when line by its own tests. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
   'If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
   'Do not run the test command without test files added: after you finish, the Test step runs it as given.',
@@ -291,7 +294,7 @@ test('AC1.1: the rendered brief for this repository\'s card holds every Delivera
   assert.ok(!REPO_CARD.tests.affected.includes('#'), 'the card comment is not part of the command');
   assert.ok(!/\{test\}/.test(text));
 });
-test('AC1.1, AC2.1, AC3.1: the rendered brief opens with the limits block, before Rules, and says nothing twice', () => {
+test('AC1.1, AC2.1, AC3.1: the rendered brief opens with the limits block, before Rules, with the moved Rules wording gone from Rules', () => {
   const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: REPO_CARD });
   const lines = text.split('\n');
   const head = lines.indexOf('Limits of this working copy');
