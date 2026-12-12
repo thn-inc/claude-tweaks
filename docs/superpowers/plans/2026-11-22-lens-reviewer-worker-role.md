@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+ CommonJS, `node --test`, Claude Code CLI `claude -p` (headless), git.
 
-**Spec:** `.claude-tweaks/pipelines/2026-11-23T152543-record-6000/work/6000-spec.md` (record #6000; supersedes the `2026-11-23T062258` copy)
+**Spec:** `.claude-tweaks/pipelines/archive/2026-11-23T152543-record-6000/work/6000-spec.md` (record #6000; supersedes the `2026-11-23T062258` copy)
 
 **Scope keywords:** lens-reviewer, review-lens-workers, worker-dispatches
 

@@ -409,3 +409,16 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
   assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
   assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });
+
+test('the shapes.js bullet spells the Needs words as NEEDS_WORDS does', () => {
+  const bullet = section(docText(), 'Where the shapes live').find((l) => l.includes('`NEEDS_WORDS`'));
+  assert.ok(bullet, 'the section has a NEEDS_WORDS bullet');
+  const list = bullet.match(/`Needs:` list \(([^)]*)\)/);
+  assert.ok(list, 'the bullet lists the words in parentheses after "`Needs:` list"');
+  assert.deepStrictEqual(ticked(list[1]), [...S.NEEDS_WORDS], 'Needs words');
+});
+
+test("the medium route's events section names the plan station's and build's steps and the two fields", () => {
+  const body = section(docText(), "The medium route's events").join('\n');
+  for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
+});
