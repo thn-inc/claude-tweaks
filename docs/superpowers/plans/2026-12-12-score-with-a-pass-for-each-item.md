@@ -28,7 +28,7 @@
 
 ## Decisions the spec leaves open (taken here)
 
-- `passOf` reads the internal end state, `passOf({ held, givenBack, ceilings, lastTestPassed, findings })`. The printed line carries `pass`/`failed` (so later parts read the verdict from the line) but not `lastTestPassed`, because the item line's keys are pinned (AC13.2). On a real run a not-held item's last Test always passed; the field exists so the rule is total.
+- `passOf(line)` judges the printed line (Planning Decisions, row 1): the line gains `testsLastTime` (the last Test step passed; `false` when no Test ran), placed after `trips`, so a later part judges a kept line with the same code.
 - AC2.2 writes `failed: "held: third trip back"` as shorthand; the test asserts the Deliverable's exact form `held: a third trip back to build would be needed (finding)`, which contains it.
 - A Build held after a visit (gap card, last-try ceiling, no valid card) and an item held at a trip past the limit are still tested and reviewed once on the tree they left, as the harness does today ("held is scored all the same"); no further trip is taken.
 - The engine's base comparison before a `tests-failed` trip (run-item.js `baseTest.compareWithBase`, #6572) is not mirrored: the harness takes the trip on every failing Test, as the spec states. A red base keeps failing and ends held, so no item passes more because of it. The mirror's comment says so.
@@ -58,6 +58,7 @@
 - [ ] **Step 1: Write the failing tests** in `replay-set.test.js`, using the file's existing fixture helpers:
   - `'size: an absent size file is small; small and medium are read, trimmed'` — folders with no `size`, `size` = `"small\n"`, `size` = `"medium\r\n"` → `size` `'small'`, `'small'`, `'medium'`.
   - `'size: any other word is not run'` — `size` = `"large"` → `{ notRun: 'size holds neither small nor medium' }` and no `size` key.
+  - `'size: a size file that cannot be read is not run with its code'` — `size` is a directory → `{ notRun: 'size cannot be read (EISDIR)' }`, no `size` key.
   - `'a usable item carries the merged diff text'` — `item.diff` equals the `merged.diff` file's text.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -75,13 +76,15 @@ Expected: PASS
 - [ ] **Step 5: Commit** `git add tools/engine-replay-score/replay-set.js tests/engine-replay-score/replay-set.test.js` and `git commit -m "Read an optional size file per replay item — small, medium, or not run"`
 
 ### Task 2: The pass rule and the station table
+**Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-replay-score/score-item.js`
 - Test: `tests/engine-replay-score/score-item.test.js`
 
 **Interfaces:**
-- Produces: `passOf({ held, givenBack, ceilings, lastTestPassed, findings }) -> { pass: true } | { pass: false, failed: string }` (`findings` is a findings document or null; "open" means `findings.openFindings(doc).length > 0`). `STATIONS`: frozen object `{ schedule: 'setup', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' }`. `unreplayable(stations: string[]) -> string | null` (the first station not in `STATIONS`). All three exported from `score-item.js`.
+- Produces: `passOf(line) -> { pass: true } | { pass: false, failed: string }`, reading `line.held`, `line.givenBack`, `line.ceilings`, `line.testsLastTime`, `line.findings` (`findings` is a findings document or null; "open" means `findings.openFindings(doc).length > 0`). `STATIONS`: frozen object `{ schedule: 'setup', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' }`. `unreplayable(stations: string[]) -> string | null` (the first station not in `STATIONS`). All three exported from `score-item.js`.
 
 - [ ] **Step 1: Write the failing tests**
   - `'AC5.1: passOf pins the order of the five conditions and their exact failed strings'` — one line with every condition failing gives `failed: 'held: x'`; removing them one by one in order gives `'given back'`, `'a visit ended at the ceiling'`, `'the Test step failed'`, `'a finding left as is'`, then `{ pass: true }`.
@@ -95,7 +98,7 @@ Expected: PASS
 Run: `node --test tests/engine-replay-score/score-item.test.js`
 Expected: FAIL after Step 1
 
-- [ ] **Step 3: Implement** `passOf`, `STATIONS`, `unreplayable` in `score-item.js` (pure; `givenBack` truthy is a give-back; `ceilings > 0` a ceiling; `lastTestPassed !== true` the Test failure).
+- [ ] **Step 3: Implement** `passOf`, `STATIONS`, `unreplayable` in `score-item.js` (pure; `givenBack` truthy is a give-back; `ceilings > 0` a ceiling; `testsLastTime !== true` the Test failure).
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -114,7 +117,7 @@ Expected: PASS
 
 **Interfaces:**
 - Consumes: Task 2's `passOf`.
-- Produces: `scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', weights = null, deps, signal })`. The scoring line's keys, in order: `item, testsFirstTime, filesChanged, filesBesideMerged, tokens, findings, [held], route, pass, [failed], ceilings, trips` (Task 4 adds `mergedTests`, Task 4b `points`; until then they are absent). `buildTries` returns `ceilings` (its ends with `outcome === 'ceiling'`, every try, the last included); `buildVisits` takes and returns `trips` and sums `ceilings` over its visits.
+- Produces: `scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', weights = null, deps, signal })`. The scoring line's keys, in order: `item, testsFirstTime, filesChanged, filesBesideMerged, tokens, findings, [held], route, pass, [failed], ceilings, trips, testsLastTime` (Task 4 adds `mergedTests`, Task 4b `points`; until then they are absent). `buildTries` returns `ceilings` (its ends with `outcome === 'ceiling'`, every try, the last included); `buildVisits` takes and returns `trips` and sums `ceilings` over its visits.
 
 - [ ] **Step 1: Write the failing tests** (fake launcher and runner as the file's existing ones; a runner whose result is a function of its call number):
   - `'AC1.1: a failing first test then a passing one makes one trip back and passes'` — line has `trips: 1`, `testsFirstTime: false`, `pass: true`, no `failed`; the second Build's material holds `failing-output` equal to the first runner output.
@@ -141,7 +144,7 @@ Expected: FAIL after Step 1
     trips = visit.trips; material = visit.material; held = visit.held
     if visit.empty: end (no Test, no Review)
     commit; tested = Test step
-    testsFirstTime ??= passed; lastTestPassed = passed
+    testsFirstTime ??= passed; testsLastTime = passed
     if !passed and !held:
       if trips < proc.roundTrips: trips += 1; material = { ...material, 'failing-output': tested.output };
                                   start = { tree: tree.tree, card: checkpoint.readCard(itemDir) }; continue
@@ -155,7 +158,7 @@ Expected: FAIL after Step 1
       held = 'a third trip back to build would be needed (finding)'
     end
   ```
-  The engine's findings-over text: `the open findings are {size} characters; the limit a worker can be handed is {limit}`. `reviewTries` takes `material` and `openIds` and passes them to `review.runReview`. Tokens stay the sum of every visit's Build and Review blocks; keep Build's and Review's blocks in two lists (Task 4b weighs them). Build the line, then `{ pass, failed } = passOf({ held, givenBack: undefined, ceilings, lastTestPassed, findings: doc })`. Update the comment on `buildVisits` ("The harness takes no other trip back") and the file header to the new trips.
+  The engine's findings-over text: `the open findings are {size} characters; the limit a worker can be handed is {limit}`. `reviewTries` takes `material` and `openIds` and passes them to `review.runReview`. Tokens stay the sum of every visit's Build and Review blocks; keep Build's and Review's blocks in two lists (Task 4b weighs them). Build the line, then `{ pass, failed } = passOf(line)` on the assembled line (no `givenBack` on the small route). Update the comment on `buildVisits` ("The harness takes no other trip back") and the file header to the new trips.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -173,7 +176,7 @@ Expected: PASS (every existing test too, `PARITY` included)
 
 **Interfaces:**
 - Consumes: Task 1's `item.diff`; Task 3's final commit, `tree` and Test-step context.
-- Produces: `mergedTestPaths(diff) -> { write: string[], remove: string[], binary: boolean }` (test path = starts `tests/`, ends `.test.js`; a rename to a test path writes the new path; a rename or delete of a test path removes the old one). `layOver({ item, workDir, itemDir, github, base, commit, tree, proc, projectCard, signal, deps }) -> Promise<'passed' | 'failed' | string>` (the string is `not laid over: ...`). The line gains `mergedTests` after `trips`.
+- Produces: `mergedTestPaths(diff) -> { write: string[], remove: string[], binary: boolean }` (test path = starts `tests/`, ends `.test.js`; a rename to a test path writes the new path; a rename or delete of a test path removes the old one). `layOver({ item, workDir, itemDir, github, base, commit, tree, proc, projectCard, signal, deps }) -> Promise<'passed' | 'failed' | string>` (the string is `not laid over: ...`). The line gains `mergedTests` after `testsLastTime`.
 
 - [ ] **Step 1: Write the failing tests**
   - `'AC10.1: a merged test file is laid over at its merged bytes and its path is given to the test command'` — merged diff changes `tests/a.test.js` at base content; the fake `runTestCommand`'s command for the lay-over run ends with `tests/a.test.js` and, when it is called, the file in its working copy holds the merged bytes; `mergedTests` is `'passed'`, and with a failing lay-over runner `'failed'`.
@@ -263,6 +266,7 @@ Expected: PASS
 - [ ] **Step 5: Commit** `git add tools/engine-replay-score/block.js tests/engine-replay-score/block.test.js` and `git commit -m "Render the walk-0 score block for one replay run"`
 
 ### Task 6: The CLI: --route, --items, the block, the stamp rule
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-replay-score.js`
@@ -282,6 +286,8 @@ Expected: PASS
   - `'a run other than small items on the small route writes no stamp'` — `--items medium`: exit 0, no stamp, stderr has `no stamp written: one stamp for each route is not in this release`.
   - `'AC12.1: the block prints on stderr after the last item line'` — stderr holds `renderBlock`'s lines before the stamp line; its date is `deps.now()`'s UTC date; stdout holds item lines only.
   - `'AC12.2: weights.json missing gives points null and a - cost'` — `engineDir` pointing at an empty folder; the real-harness case is Task 4b's, here the block's first line contains `this score cost - points`.
+  - `'an item with no known size is in no selection, is printed, and blocks the stamp'` — a folder whose `size` holds `large` beside two small ones, no flag: stdout holds its notRun line, the block's count is `2 small items`, exit 1, no stamp.
+  - `'a route other than small and medium needs --items'` — a root whose `routes.other` replays: `--route other` alone is exit 2 with the usage line; `--route other --items small` runs.
   - Review Focus: `'usage: --route twice, --route with no value, or an unknown flag is exit 2 with the usage line'`; extend the existing `'usage: ...'` test's expected usage string to the new one.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -289,7 +295,7 @@ Expected: PASS
 Run: `node --test tests/engine-replay-score/cli.test.js`
 Expected: FAIL after Step 1
 
-- [ ] **Step 3: Implement.** Parse argv: one positional, `--route <name>` (default `small`), `--items <small|medium>` (default the route's size: `small` → `small`, `medium` → `medium`); a repeated or valueless flag, an unknown flag, or not exactly one positional → usage, exit 2. After `setupOf` and before the scratch folder: a route not in `setup.proc.routes`, or `unreplayable(routes[name])` non-null → its message, exit 2 (a usage error class beside `ScoreError`). Select `items.filter((i) => i.size === items || i.size === undefined)` (an item whose size is unknown is shown in every selection); `total` is the selection's count. Pass `route` and `weights` to `deps.scoreItem`. Keep each printed line; after the loop (a finished run, stopped or fatal runs print no block) `warn` every `renderBlock` line with `set` from the whole set (`underGit`: `fs.existsSync(path.join(replayDir, '.git'))`). The stamp path runs only for `route === 'small' && items === 'small'`; otherwise, when every selected item ran, `warn` the no-stamp line and return 0. Update the header comment (usage, the new keys, the block, the stamp rule).
+- [ ] **Step 3: Implement.** Parse argv: one positional, `--route <name>` (default `small`), `--items <small|medium>` (default the route's size: `small` → `small`, `medium` → `medium`; any other route name needs an explicit `--items`, else exit 2 with the usage line — Planning Decisions, row 3); a repeated or valueless flag, an unknown flag, or not exactly one positional → usage, exit 2. After `setupOf` and before the scratch folder: a route not in `setup.proc.routes`, or `unreplayable(routes[name])` non-null → its message, exit 2 (a usage error class beside `ScoreError`). Select `items.filter((i) => i.size === items)`; `total` is the selection's count. An item with no known size (Planning Decisions, row 2) is in no selection: it prints its `{ item, notRun }` line, is not counted in `total` or the block, and still makes the run exit 1 with no stamp, like any item that could not run (the closing line counts it: `scored {ran} of {total} items; {k} could not run; no stamp written`, `{k}` including it). Pass `route` and `weights` to `deps.scoreItem`. Keep each printed line; after the loop (a finished run, stopped or fatal runs print no block) `warn` every `renderBlock` line with `set` from the whole set (`underGit`: `fs.existsSync(path.join(replayDir, '.git'))`). The stamp path runs only for `route === 'small' && items === 'small'`; otherwise, when every selected item ran, `warn` the no-stamp line and return 0. Update the header comment (usage, the new keys, the block, the stamp rule).
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
