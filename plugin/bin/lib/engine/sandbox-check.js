@@ -56,6 +56,8 @@ const POLICY_PATH = path.join('.claude-tweaks', 'policy.yml');
 const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command', '--log': 'log' });
 // What may follow a root for it to be the whole path prefix (tools/engine-replay-score/score-item.js's ROOT_END).
 const CUT_MARK = '...';
+// What a cut root's fragment may follow: no path name continues across these.
+const FRAGMENT_START = /[\s'"`([<{=:,;]/;
 const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
 
 // FAILING_TOTALS without its m flag, matched line by line: the /m pattern over a 2 MB output is not bounded
@@ -103,7 +105,9 @@ function releaseLine({ branch, lastGreen, release }) {
 
 // Each root by its given and its real spelling, longest first, replaced only as a whole path prefix. A text an earlier step
 // cut (it ends with `...`, collapse's mark) can end inside a root: the longest such fragment of at least two characters is
-// replaced with that root's label too, since the scrub here runs after runTest's own cut.
+// replaced with that root's label too, since the scrub here runs after runTest's own cut. The fragment must start where a
+// path can (the text's start, or after FRAGMENT_START); when it begins several roots, the shortest root names it, since the
+// fragment cannot tell them apart and the shorter one is all it has named so far.
 function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   const pairs = [];
   for (const [root, label] of [[clone, '<clone>'], [checkout, '<checkout>'], [home, '~']]) {
@@ -112,11 +116,14 @@ function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   }
   pairs.sort((a, b) => b[0].length - a[0].length);
   const rules = pairs.map(([form, label]) => [new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${ROOT_END}`, 'g'), label]);
+  const startsPath = (body, at) => at === 0 || FRAGMENT_START.test(body[at - 1]);
   const fragment = (body) => {
     let best = null;
     for (const [form, label] of pairs) {
-      for (let k = Math.min(form.length - 1, body.length); k >= 2 && (!best || k > best.k); k--) {
-        if (body.endsWith(form.slice(0, k))) { best = { k, label }; break; }
+      for (let k = Math.min(form.length - 1, body.length); k >= 2 && (!best || k >= best.k); k--) {
+        if (!body.endsWith(form.slice(0, k)) || !startsPath(body, body.length - k)) continue;
+        if (!best || k > best.k || form.length < best.size) best = { k, label, size: form.length };
+        break;
       }
     }
     return best ? `${body.slice(0, body.length - best.k)}${best.label}` : body;

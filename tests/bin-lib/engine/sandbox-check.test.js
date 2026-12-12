@@ -424,24 +424,39 @@ test('the edge scrubber prints the clone root as <clone> and home as ~ (given an
 
 test('a detail runTest cut inside the clone root or the home prints the fragment as its label', async () => {
   // runTest collapses a setup fault's detail to 400 characters (397 and the ... mark) before the edge scrubber sees it
-  const cutInside = (prefix, root) => `${prefix}${'x'.repeat(397 - prefix.length - (root.length - 3))}${root}/work/rest`;
+  const padFor = (prefix, root) => `${'x'.repeat(397 - prefix.length - 1 - (root.length - 3))} `;
+  const cutInside = (prefix, root) => `${prefix}${padFor(prefix, root)}${root}/work/rest`;
   let root = null;
   const clone = runner({
     act: () => ({ outcome: 'failed', reason: 'launch-error', detail: cutInside('at ', root) }),
   });
   const c = world({ runTestCommand: clone, mkdtemp: () => { const dir = scratchDir('sbx-'); root = fs.realpathSync(dir); return dir; } });
   assert.equal(await check(c.deps), 2);
-  const pad = 'x'.repeat(397 - 3 - (root.length - 3));
-  assert.deepEqual(c.lines(), [`engine sandbox: the test sandbox could not start on this machine: at ${pad}<clone>...`]);
+  assert.deepEqual(c.lines(), [`engine sandbox: the test sandbox could not start on this machine: at ${padFor('at ', root)}<clone>...`]);
 
   let home = null;
   const homed = runner({ act: () => ({ outcome: 'failed', reason: 'launch-error', detail: cutInside('in ', home) }) });
   const h = world({ runTestCommand: homed });
   home = h.deps.env.HOME;
   assert.equal(await check(h.deps), 2);
-  assert.deepEqual(h.lines(), [`engine sandbox: the test sandbox could not start on this machine: in ${'x'.repeat(397 - 3 - (home.length - 3))}~...`]);
+  assert.deepEqual(h.lines(), [`engine sandbox: the test sandbox could not start on this machine: in ${padFor('in ', home)}~...`]);
   // a line no earlier step cut keeps a text that merely ends like a root
   assert.equal(S.edgeScrubber({ home })(`see ${home.slice(0, -3)}`), `see ${home.slice(0, -3)}`);
+});
+
+test('a cut fragment is labelled only where a path can start', () => {
+  const scrub = S.edgeScrubber({ clone: '/nonexistent-7003/etsXYZ' });
+  assert.equal(scrub('dir ab/n...'), 'dir ab/n...');
+  assert.equal(scrub('log at ./nonex...'), 'log at ./nonex...');
+  assert.equal(scrub('log at /nonex...'), 'log at <clone>...');
+  assert.equal(scrub('path="/nonex...'), 'path="<clone>...');
+  assert.equal(scrub('/nonexistent-7003/e...'), '<clone>...');
+});
+
+test('a cut fragment that begins several roots is named by the shortest', () => {
+  const scrub = S.edgeScrubber({ checkout: '/nonexistent-7003/user/code/repo', home: '/nonexistent-7003/user' });
+  assert.equal(scrub('x /nonexistent-7003/us...'), 'x ~...');
+  assert.equal(scrub('x /nonexistent-7003/user/code/re...'), 'x ~/code/re...');
 });
 
 test('a passed output with a long run of blank lines before ℹ fail 1 exits 1', async () => {
