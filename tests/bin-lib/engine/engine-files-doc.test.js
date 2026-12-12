@@ -418,7 +418,9 @@ test('#7006: the paths table has a baseline-medium.json row and the shapes bulle
   assert.ok(rest.includes('engine report'), 'names the reader');
   const shapes = section(docText(), 'Where the shapes live').join('\n');
   assert.ok(shapes.includes('validateCommittedBaseline'));
+  const committed = shapes.slice(shapes.indexOf('committedBaseline'));
+  assert.ok(committed.includes('`size:medium`'), 'the size value');
   for (const k of ['v', 'size', 'median', 'count', 'date', 'rule', 'weights', 'thin', 'records', 'skipped']) {
-    assert.ok(shapes.includes('`' + k + '`'), 'field ' + k);
+    assert.ok(committed.includes('`' + k + '`'), 'field ' + k);
   }
 });

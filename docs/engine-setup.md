@@ -161,7 +161,7 @@ The medium route's bar needs the same measure for `size:medium` records: the med
 node tools/engine-baseline.js --size medium
 ```
 
-It takes the same `--archive`, `--config-dir` (once per account's config folder) and `--engine-dir` options and reads `weights.json` from the engine's folder, but it writes `plugin/engine/baseline-medium.json` into the checkout it runs from, and the maintainer commits that file. It exits 1 when no merged `size:medium` record qualifies. Only record and PR numbers, dates and points are kept in it, no session ids, transcript paths or token counts. A thin result (under ten records) is still committed; its `thin` field says so. If `weights.json` is rewritten before the switch-on, measure again, because the file records the weights' date and the report accepts it only while that matches.
+It takes the same `--archive`, `--config-dir` (once per account's config folder) and `--engine-dir` options and reads `weights.json` from the engine's folder, but it writes `plugin/engine/baseline-medium.json` into the checkout it runs from, and the maintainer commits that file. It exits 1 when no merged `size:medium` record qualifies. Only record and PR numbers, dates and points are kept in it, no session ids, transcript paths or token counts. A thin result (under ten records) is still committed; its `thin` field says so. If `weights.json` is rewritten before the switch-on, measure again, because the file records the weights' date and the engine's report, from the release that prints the medium route's bar, reads it only while that matches.
 
 ## Scoring the briefs on the replay set
 
