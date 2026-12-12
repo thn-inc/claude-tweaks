@@ -81,7 +81,7 @@ function limits(proc) {
 }
 
 const session = (reason, text) => ({ verdict: 'session', reason, text });
-const outside = (state, text) => ({ verdict: null, outside: state, text });
+const outside = (state, text, why) => (why === undefined ? { verdict: null, outside: state, text } : { verdict: null, outside: state, text, why }); // `why`: which check refused a not-in-line item
 
 // The marks that need no card: the first that matches decides, else null.
 function early(facts, release) {
@@ -89,9 +89,9 @@ function early(facts, release) {
   const { issue } = facts;
   const labels = issue.labels;
   if (facts.claim === 'foreign') return outside('claimed', `${where} is claimed: ${facts.claimDetail}`);
-  if (issue.state !== 'OPEN') return outside('not-in-line', `${where} is closed`);
-  if (!labels.includes(LABELS.READY)) return outside('not-in-line', `${where} is not labelled ${LABELS.READY}`);
-  if (!facts.granted) return outside('not-in-line', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`);
+  if (issue.state !== 'OPEN') return outside('not-in-line', `${where} is closed`, 'closed');
+  if (!labels.includes(LABELS.READY)) return outside('not-in-line', `${where} is not labelled ${LABELS.READY}`, 'not-ready');
+  if (!facts.granted) return outside('not-in-line', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`, 'not-granted');
   if (facts.blockedBy.length) {
     return { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${where} is blocked by ${facts.blockedBy.map(oneLine).join(', ')}` };
   }

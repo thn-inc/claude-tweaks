@@ -61,8 +61,14 @@ test('AC2.1 AC2.2 AC2.3: closed, not ready and ungranted are not-in-line; a fore
     const v = verdict(facts, RELEASE);
     assert.deepStrictEqual([v.verdict, v.outside], [null, 'not-in-line']);
   }
+  assert.deepStrictEqual([issue({ state: 'CLOSED' }), issue({ labels: ['size:low', 'auto:build'] }), base({ granted: false })].map((f) => verdict(f, RELEASE).why), ['closed', 'not-ready', 'not-granted']);
   const c = verdict(base({ claim: 'foreign', claimDetail: 'claimed by run r-1' }), RELEASE);
   assert.deepStrictEqual(c, { verdict: null, outside: 'claimed', text: 'acme/widgets#7 is claimed: claimed by run r-1' });
+});
+
+test('the failing-base marker decides before set-aside, a part of an order and a body over the limit', () => {
+  const f = issue({ labels: MEDIUM, body: `${LONG}\n${MARKER}\n`, parent: 3 }, { setAside: true });
+  assert.deepStrictEqual(said(verdict(f, RELEASE)), ['session', 'failing-base']);
 });
 
 test('AC6.1 AC6.2 AC6.3 AC6.4 AC6.5 AC6.6 AC6.7 AC6.8 AC6.9 AC6.10: of two reasons the earlier in the reading order decides; an own claim falls through', () => {

@@ -80,7 +80,9 @@ test('a label that refuses reads no file and writes nothing, and a repeat of a r
   const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
   run(w); run(w); run(w);
   assert.deepStrictEqual(w.reads, ['issue acme/widgets#7', 'issue acme/widgets#7', 'issue acme/widgets#7']);
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|labels|comments/.test(a.join(' '))), []);
+  // the door reads the claim, then the labels' events and the labeler's permission: those three reads per run and nothing else (no file, no write)
+  const perRun = [['repos/acme/widgets/contents/claims/issue-7.json?ref=claims-registry', '-q', '{content: (.content | @base64d), sha: .sha}'], ['repos/acme/widgets/issues/7/events', '--paginate', '-q', '.[]'], ['repos/acme/widgets/collaborators/build-admin/permission']];
+  assert.deepStrictEqual(w.apiCalls, [...perRun, ...perRun, ...perRun]);
   assert.strictEqual(eventLines(w).length, 1);
   // another reason is its own event; an unreadable line in the log does not hide the earlier one
   fs.appendFileSync(path.join(w.dir, 'events.jsonl'), '{ cut off\n');

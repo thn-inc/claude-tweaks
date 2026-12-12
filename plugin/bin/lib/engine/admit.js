@@ -135,7 +135,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   let late = null; // a screen path or conventions over the limit are refused after the repository's setup waits (the card's tests.*, the policy)
   if (v.verdict === null) {
     if (v.outside === 'claimed') return refusal(ctx, 'claimed', v.text);
-    return refusal(ctx, hasLabel(door.facts.issue, LABELS.READY) ? 'not-granted' : 'not-ready', v.text);
+    return refusal(ctx, v.why === 'not-granted' ? 'not-granted' : 'not-ready', v.text); // a closed item never gets here: admit refused it above
   }
   if (v.verdict === 'waits') return refusal(ctx, v.reason, v.text);
   if (v.verdict === 'session') {
