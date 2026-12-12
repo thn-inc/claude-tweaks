@@ -469,3 +469,77 @@ test('a rule.json that cannot be written is code 1', () => {
   assert.equal(r.error, 'rule.json could not be written: read-only');
   assert.ok(!fs.existsSync(path.join(setDir, 'rule.json')));
 });
+
+// ---- tools/engine-replay-set.js (Task 5) ----
+const { run: cli } = require('../../tools/engine-replay-set');
+const { spawnSync } = require('node:child_process');
+
+function cliRun(argv, { f, gh, root, cwd, home = '/nonexistent-home' } = {}) {
+  const out = []; const err = [];
+  const code = cli(argv, { gh: gh || (() => { throw new Error('gh must not be called'); }), git: f ? f.git : () => { throw new Error('git must not be called'); },
+    stdout: (s) => out.push(s), stderr: (s) => err.push(s), root: root || (f ? f.dir : scratchDir('build-set-root-')), now: NOW, cwd: () => cwd || process.cwd(), homeDir: home });
+  return { code, out: out.join(''), err: err.join('') };
+}
+const USAGE_LINE = 'usage: node tools/engine-replay-set.js <the replay set> [--before YYYY-MM-DD] [--count N]\n';
+
+test('AC8.1: --before 2026-12-11T10:00 is exit 2 with the usage line', () => {
+  const r = cliRun(['x', '--before', '2026-12-11T10:00']);
+  assert.equal(r.code, 2); assert.equal(r.err, USAGE_LINE);
+});
+
+test('AC8.2: --count 0, 1.5, x, an unknown flag and a missing path are exit 2', () => {
+  for (const argv of [['x', '--count', '0'], ['x', '--count', '1.5'], ['x', '--count', 'x'], ['x', '--bogus'], [], ['--count', '3'], ['x', '--before'], ['x', '--before', '2026-02-31']]) {
+    const r = cliRun(argv);
+    assert.equal(r.code, 2, argv.join(' ')); assert.equal(r.err, USAGE_LINE);
+  }
+});
+
+test('AC13.1: a replay set path inside this checkout is exit 2 and writes nothing', () => {
+  const root = scratchDir('build-set-root-');
+  const link = path.join(scratchDir('build-set-link-'), 'into');
+  fs.symlinkSync(root, link, 'dir');
+  for (const [p, cwd] of [['inside', root], [path.join(root, 'a', 'b'), root], ['.', root], [path.join(link, 'deep'), root], [link, root]]) {
+    const r = cliRun([p], { root, cwd });
+    assert.equal(r.code, 2, p); assert.match(r.err, /the replay set must be outside this checkout/);
+  }
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('AC14.1: nothing printed holds the replay set path, the home folder or the checkout', () => {
+  const { f } = setRepo([ok(1)]);
+  const setDir = path.join(scratchDir('build-set-out-'), 'set');
+  const home = scratchDir('build-set-home-');
+  const gh = () => { throw new Error(`gh failed in ${setDir} for ${home} at ${f.dir}`); };
+  const r = cliRun([setDir], { f, gh, home });
+  assert.equal(r.code, 1);
+  const all = r.out + r.err;
+  for (const secret of [setDir, home, f.dir]) assert.ok(!all.includes(secret), secret);
+  assert.match(r.err, /<replay set>.*~.*<checkout>/);
+});
+
+test('another rule in rule.json is exit 2 and writes nothing; the same rule rewrites rule.json and leaves item folders byte-identical', () => {
+  const { f, issues } = setRepo(range(1, 3).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  const first = cliRun([setDir, '--count', '2'], { f, gh: fakeGh([issues]).gh });
+  assert.equal(first.code, 0);
+  const snap = () => Object.fromEntries(fs.readdirSync(setDir, { recursive: true }).filter((n) => fs.statSync(path.join(setDir, n)).isFile() && n !== 'rule.json').map((n) => [n, fs.readFileSync(path.join(setDir, n), 'utf8')]));
+  const before = snap();
+  const ruleBefore = fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8');
+  const other = cliRun([setDir, '--count', '3'], { f, gh: fakeGh([issues]).gh });
+  assert.equal(other.code, 2);
+  assert.equal(other.err, 'this set was built by another rule (2026-12-11, 2): a rule change means a fresh replay set\n');
+  assert.equal(fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8'), ruleBefore);
+  assert.equal(cliRun([setDir, '--before', '2026-12-10', '--count', '2'], { f, gh: fakeGh([issues]).gh }).code, 2);
+  const later = () => new Date('2027-01-02T00:00:00Z');
+  const out = []; const err = [];
+  const code = cli([setDir, '--count', '2'], { gh: fakeGh([issues]).gh, git: f.git, stdout: (s) => out.push(s), stderr: (s) => err.push(s), root: f.dir, now: later, cwd: () => process.cwd(), homeDir: '/nonexistent-home' });
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8')), { before: '2026-12-11', count: 2, run: '2027-01-02', chosen: [3, 2] });
+  assert.deepEqual(snap(), before);
+  assert.match(out.join(''), /kept, already in the set/);
+});
+
+test('the script entry: --count 0 is exit 2 with the usage line', () => {
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'tools', 'engine-replay-set.js'), 'x', '--count', '0'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 2); assert.equal(r.stderr, USAGE_LINE);
+});
