@@ -153,6 +153,16 @@ A run's worktree is the one its `run-state.json` names, or for an archived run t
 
 A result of fewer than ten records is thin: `baseline.json` says so, and the report shows the comparison as thin until the number is larger. `baseline.json` is written once, into the engine's folder on the maintainer's machine. It is never committed.
 
+### The medium baseline
+
+The medium route's bar needs the same measure for `size:medium` records: the median points per merged `size:medium` record of the session lane, counted by the same rule as above. Run it before the first switch-on, from the checkout that will carry the file:
+
+```
+node tools/engine-baseline.js --size medium
+```
+
+It takes the same `--archive`, `--config-dir` (once per account's config folder) and `--engine-dir` options and reads `weights.json` from the engine's folder, but it writes `plugin/engine/baseline-medium.json` into the checkout it runs from, and the maintainer commits that file. It exits 1 when no merged `size:medium` record qualifies. Only record and PR numbers, dates and points are kept in it, no session ids, transcript paths or token counts. A thin result (under ten records) is still committed; its `thin` field says so. If `weights.json` is rewritten before the switch-on, measure again, because the file records the weights' date and the report accepts it only while that matches.
+
 ## Scoring the briefs on the replay set
 
 Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every repository. It is one folder per item, named by the issue number and holding `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the state the item was built from) and `merged.diff` (the diff the item merged as). Each item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base, and nothing is pushed. It runs only on a platform the engine's sandbox was proved on (`docs/engine-setup-measurements.md`). Run:

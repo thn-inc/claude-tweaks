@@ -1408,11 +1408,11 @@ test('AC6.1: the medium baseline is on both guarded lists', () => {
   let mergeSensitivePaths;
   try {
     ({ mergeSensitivePaths } = resolveBlastRadiusConfig({
-    git: () => root + '\n',
-    readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? readText(policy) : null),
-    runDir: null,
-    env: { HOME: home },
-    homeDir: home,
+      git: () => root + '\n',
+      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? readText(policy) : null),
+      runDir: null,
+      env: { HOME: home },
+      homeDir: home,
     }));
   } finally {
     removeScratchDir(home);

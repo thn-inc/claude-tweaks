@@ -409,3 +409,16 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
   assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
   assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });
+
+test('#7006: the paths table has a baseline-medium.json row and the shapes bullet names its fields', () => {
+  const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`plugin/engine/baseline-medium.json`');
+  assert.ok(row, 'a Paths row for plugin/engine/baseline-medium.json');
+  const rest = row.slice(1).join(' | ');
+  assert.ok(rest.includes('tools/engine-baseline.js --size medium'), 'names the tool');
+  assert.ok(rest.includes('engine report'), 'names the reader');
+  const shapes = section(docText(), 'Where the shapes live').join('\n');
+  assert.ok(shapes.includes('validateCommittedBaseline'));
+  for (const k of ['v', 'size', 'median', 'count', 'date', 'rule', 'weights', 'thin', 'records', 'skipped']) {
+    assert.ok(shapes.includes('`' + k + '`'), 'field ' + k);
+  }
+});
