@@ -1,6 +1,7 @@
 'use strict';
-// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane (and, by the same rule, per merged size:medium record). Every test
-// builds its own archive, transcripts and fake gh runner; nothing reads the real machine.
+// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane
+// (and, by the same rule, per merged size:medium record). Every test builds its own archive,
+// transcripts and fake gh runner; nothing reads the real machine.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -1273,7 +1274,7 @@ test('committedBaseline reads the size from the rule and refuses an unknown rule
 test('validateCommittedBaseline refuses each broken field and accepts an unknown one', async () => {
   const valid = committedBaseline(await mediumFull(3));
   const broken = [{ v: 0 }, { v: 1.5 }, { size: 'size:large' }, { median: -1 }, { count: 0 }, { count: valid.count + 1 },
-    { date: '2026-1-1' }, { weights: '' }, { rule: '' }, { thin: !valid.thin }, { median: '1' }, { median: NaN },
+    { date: '2026-1-1' }, { weights: '' }, { weights: '28 Nov' }, { rule: '' }, { rule: 'other' }, { thin: !valid.thin }, { median: '1' }, { median: NaN },
     { records: [{ record: 1 }], count: 1 }, { skipped: [{ record: 1 }] }];
   for (const patch of broken) assert.strictEqual(validateCommittedBaseline({ ...valid, ...patch }).ok, false, JSON.stringify(patch));
   assert.strictEqual(validateCommittedBaseline({ ...valid, extra: 1 }).ok, true);

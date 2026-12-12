@@ -468,7 +468,8 @@ function validateCommittedBaseline(obj) {
   if (!isPosInt(obj.count)) errors.push('count must be a positive integer');
   if (typeof obj.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.date)) errors.push('date must be YYYY-MM-DD');
   if (!isNonEmpty(obj.rule)) errors.push('rule must be a non-empty string');
-  if (!isNonEmpty(obj.weights)) errors.push('weights must be a non-empty string');
+  else if (SIZES.includes(obj.size) && obj.rule !== ruleFor(obj.size)) errors.push('rule must be the counting rule for size');
+  if (typeof obj.weights !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.weights)) errors.push('weights must be YYYY-MM-DD');
   if (!Array.isArray(obj.records)) {
     errors.push('records must be an array');
   } else {
