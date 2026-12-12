@@ -36,9 +36,9 @@ const GUARDED = [
   'plugin/agents/**',
 ];
 
-// The concrete paths factory v7 slice 4 (#6997) guards; this list came with #7011. Whichever of this part and a built-beside part merges second adds that
-// part's path here; a path outside every glob of the two lists is added to both lists and to GUARDED in the same change,
-// so this test fails until both lists hold it.
+// The concrete paths factory v7 slice 4 (#6997) guards; this list came with #7011. Whichever of this part and a
+// built-beside part merges second adds that part's path here; a path outside every glob of the two lists is added to
+// both lists and to GUARDED in the same change, so this test fails until both lists hold it.
 const ORDER_GUARDED = [
   '.claude-tweaks/policy.yml',
   '.claude-tweaks/project-card.yml',
