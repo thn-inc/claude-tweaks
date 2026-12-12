@@ -22,7 +22,7 @@ const { gitRepo, fixtureGit } = require('../../helpers/git-fixtures');
 const {
   REPO, SCRIPT_MD, MCP_MD, MCP_TARGETS_FIRST_LINE, MCP_EXCLUSIONS_FIRST_LINE, FENCE_FIRST_LINE, RUN_DIR_NAME, oracleSkip, extractFence,
   fenceSessionFiles, filesOracleScript, createSandbox, runOracle, runModuleCli, withEscapeGuard, normalize, reported, assertParity, runAll,
-  failedJobs, shQuote, readShimLog,
+  failedJobs, shQuote, readShimLog, REPORTED_LINE,
 } = require('./queue-pull-oracle');
 const {
   S0, S1, SEmpty, SMalformed, SPortable, SFast, fakeRun, fakeSpawnCli, agentInputs, ghAnswer, ghRecord, withBody, QUEUE_ARGV, DEP_SEARCH_8000, mention,
@@ -4447,6 +4447,11 @@ test('AC5: the engine line counts engine verdicts by route only, both counts alw
   assert.equal(engineLine([waitsEntry(4, 'blocked'), waitsEntry(5, 'unread')]), null);
   assert.equal(engineLine([]), null);
   assert.equal(engineSmall.unreadLine(0), null);
+});
+
+test('AC5: REPORTED_LINE carries the new prefix', () => {
+  assert.ok(REPORTED_LINE.test('left for the engine: 1 items (1 small, 0 medium)'));
+  assert.ok(!REPORTED_LINE.test('engine-small: left to the engine: #1'));
 });
 
 test('AC6.1: the prefilter is a superset of the door\'s line', () => {
