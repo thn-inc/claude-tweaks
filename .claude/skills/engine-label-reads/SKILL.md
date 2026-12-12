@@ -47,6 +47,8 @@ Its header names its recall limits (a label reached through another local, a com
 
 `facts.ENGINE_GUARDED` lists the engine's own files and the project card; `facts.guardedGlobs(card)` is the card's list plus those. Read the guarded list only through `guardedGlobs`.
 
+The card's `guarded:` list and policy key `merge-sensitive-paths` are one list held twice. `tests/bin-lib/engine/project-card.test.js` fails when their globs differ (`listsAgree`) or when a concrete path in its `ORDER_GUARDED` list misses either matcher (`offLists`). A new guarded path therefore lands on the card, in `.claude-tweaks/policy.yml` and in the test's `GUARDED` (and `ORDER_GUARDED`, for a path the factory order guards) in one change.
+
 ### The fake world grants by default
 
 `tests/bin-lib/engine/engine-world.js` gives every issue that carries `auto:build` one `labeled` event by `build-admin` (who reads `admin`) in both its REST events and its GraphQL label events, unless the test gives that label history of its own (`w.events_` rows or `w.grants[number]`, `event: 'unlabeled'` for a removal). A test of an ungranted or unreadable case must therefore write its own history for the label; adding the label alone yields a granted issue.
