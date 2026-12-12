@@ -14,6 +14,7 @@ const LIB = path.join(BIN, 'lib');
 const engine = require(path.join(BIN, 'engine.js'));
 const status = require(path.join(LIB, 'engine', 'status'));
 const issuesModule = require(path.join(LIB, 'engine', 'issues'));
+const { resolveValue } = require(path.join(LIB, 'policy-schema'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const pause = require(path.join(LIB, 'engine', 'pause'));
@@ -1247,6 +1248,56 @@ test('AC12: a repository with no token gets no block and no read', (t) => {
   const r = ask(w, { github: refusing, identity });
   assert.strictEqual(blockOf(r.lines, SLUG), null);
   assert.strictEqual(r.code, 0);
+});
+
+// GitHub's `labels:` matches ANY of the labels: a list that answers with ready-only and auto:build-only issues too must reach no door read for them.
+function anyLabelList(w) {
+  const f = fake(w);
+  const github = { ...f.github, api: (args, call) => {
+    if (args[0] !== 'graphql' || !args.some((a) => typeof a === 'string' && a.includes('labels:["ready","auto:build"]'))) return f.github.api(args, call);
+    const nodes = [...w.issues.values()].map((i) => ({ number: i.number, title: i.title, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
+  } };
+  return { github, calls: f.calls };
+}
+
+test('AC12: an issue with only one of ready and auto:build is not read by the door and is not counted', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium'] }));
+  w.issues.set(9, goodIssue({ number: 9, labels: ['auto:build', 'size:medium'] }));
+  const reads = [];
+  const f = anyLabelList(w);
+  const github = { ...f.github, issue: (slug, n) => { reads.push(n); return f.github.issue(slug, n); } };
+  const rows = status.doorRows({ github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() });
+  assert.deepStrictEqual(reads.filter((n) => n !== 7), []); // #7 is the world's own ready item
+  assert.ok(rows[0].items.every((it) => it.number === 7));
+});
+
+test('AC12: a list that stopped at the cap says so in the count block and in --not-taken, and a complete list does not', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }));
+  const MORE = `  the list stopped at ${resolveValue('backlog-fetch-limit', undefined)} issues; later ones are not counted`;
+  const capped = anyLabelList(w);
+  const real = issuesModule.listOpenIssues;
+  issuesModule.listOpenIssues = (...a) => ({ ...real(...a), more: true }); // the cap is 1000 issues: the list says it stopped
+  t.after(() => { issuesModule.listOpenIssues = real; });
+  assert.deepStrictEqual(blockOf(ask(w, { github: capped.github }).lines, SLUG).slice(-1), [MORE]);
+  assert.strictEqual(status.notTakenLines({ dir: w.dir, github: capped.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() }).lines.at(-1), MORE);
+  issuesModule.listOpenIssues = real;
+  const whole = anyLabelList(w);
+  assert.ok(!blockOf(ask(w, { github: whole.github }).lines, SLUG).includes(MORE));
+  assert.ok(!status.notTakenLines({ dir: w.dir, github: whole.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() }).lines.includes(MORE));
+});
+
+test('AC12: --not-taken names the repository whose read failed', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const github = { ...fake(w).github, api: () => { throw new claim.GithubError('open issues of acme/widgets', 'boom'); } };
+  const r = status.notTakenLines({ dir: w.dir, github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(r.lines, [`  ${SLUG} (could not be read: open issues of acme/widgets: boom)`]);
 });
 
 // The catch in doorRows classifies by err.name: each class it names is pinned, and a defect is not one of them.

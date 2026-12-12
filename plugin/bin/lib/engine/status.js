@@ -17,7 +17,6 @@ const { engineRunning } = require('./liveness');
 const { readAllowance, roomFor, waitingText } = require('./allowance');
 const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
-const { CARD_PATH } = require('./admit');
 const door = require('./door');
 const { LABELS } = require('../issues/record-vocabulary');
 const { resolveValue } = require('../policy-schema');
@@ -73,7 +72,7 @@ function cardLines(github, repos, proc) {
   for (const repo of repos) {
     let what = `the project card`;
     try {
-      const found = github.fileAtMain(repo, CARD_PATH);
+      const found = github.fileAtMain(repo, door.CARD_PATH);
       if (found === null) continue; // a missing card is the setup wait's to say
       let card;
       try { card = parseProjectCard(found.text); } catch { continue; } // an unreadable card likewise
@@ -129,11 +128,13 @@ function doorRows({ github: client, dir, repos, now, machine, proc }) {
     try {
       const permissions = new Map();
       const items = [];
-      for (const issue of issues.listOpenIssues(github, repo, { labels: [LABELS.READY, LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues) {
+      const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.READY, LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
+      // GitHub's `labels:` matches ANY of the labels: keep the issues that carry both, so no other issue gets the door's reads
+      for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY) && i.labels.includes(LABELS.AUTO_BUILD))) {
         const v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc });
         if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason });
       }
-      return { repo, items };
+      return { repo, items, more: listed.more };
     } catch (err) {
       if (err && READ_FAULTS.has(err.name)) return { repo, error: collapse(err.message, 200) };
       throw err;
@@ -143,6 +144,7 @@ function doorRows({ github: client, dir, repos, now, machine, proc }) {
 
 const COUNT_LEAD = "  the session lane's, by the door's reason   ";
 const COUNT_WIDTH = 120;
+const MORE_LINE = `  the list stopped at ${FETCH_LIMIT} issues; later ones are not counted`;
 const LIST_HINT = '          list them: engine status --not-taken';
 // The count line: reasons by count, then in the words' own order; wrapped at COUNT_WIDTH.
 function doorCountLines(items, words = door.REASON_WORDS) {
@@ -170,7 +172,7 @@ function notTakenLines({ dir, github, now, machine, proc, identity: ident = null
   const head = lines.length;
   let code = ident ? ident.code : 0;
   for (const b of doorRows({ github, dir, repos, now, machine, proc })) {
-    if (b.error !== undefined) { code = 1; lines.push(`  (could not be read: ${b.error})`); } else for (const it of b.items) lines.push(row(label({ repo: b.repo, number: it.number }), door.REASON_WORDS[it.reason]));
+    if (b.error !== undefined) { code = 1; lines.push(`  ${b.repo} (could not be read: ${b.error})`); } else { for (const it of b.items) lines.push(row(label({ repo: b.repo, number: it.number }), door.REASON_WORDS[it.reason])); if (b.more) lines.push(MORE_LINE); }
   }
   return { lines: lines.length > head ? lines : [...lines, NONE], code };
 }
@@ -353,7 +355,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
   const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
-  for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : doorCountLines(b.items)));
+  for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
   return { lines, code };
 }
 
