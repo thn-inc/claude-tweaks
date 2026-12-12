@@ -753,3 +753,33 @@ test('AC22.2: an item in its window is not one of the questions that wait for th
   const r = run(w);
   assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions'], 'the fifth real question waits');
 });
+
+// #7026: behind the setting line a blocking part holds the item until it is merged, not until it is closed.
+const WIDER_POLICY = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+const partWorld = (blocker) => {
+  const w = withIssue(world(), { parent: 3, body: 'A body.\n\nBlocked by #5\n\n### Key Files\n\n- `src/a.js`\n' });
+  w.issues.set(5, goodIssue({ number: 5, ...blocker.issue }));
+  const api = w.github.api;
+  w.github.api = (args, call) => (/closedByPullRequestsReferences/.test(args.join(' '))
+    ? { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state: blocker.issue.state, stateReason: blocker.reason || null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: blocker.prs || [] } } } } }), failure: null, status: null }
+    : api(args, call));
+  return w;
+};
+
+test('AC3.1: with the setting line absent a part is refused part-of-an-order and a blocked item blocked, with today text', () => {
+  const part = run(withIssue(world(), { parent: 3 }), { policy: {} });
+  assert.deepStrictEqual([part.refused, part.text], ['part-of-an-order', 'acme/widgets#7 is a part of order #3']);
+  const blocked = run(partWorld({ issue: { state: 'OPEN' } }), { policy: {} });
+  assert.deepStrictEqual([blocked.refused, blocked.text], ['blocked', 'acme/widgets#7 is blocked by #5']);
+});
+
+test('AC1.1 (admit): with the setting line on, a part whose blocker has a merged closing pull request but is open is admitted', () => {
+  const w = partWorld({ issue: { state: 'OPEN' }, prs: [{ number: 9, merged: true, baseRefName: 'main' }] });
+  const r = run(w, { policy: WIDER_POLICY });
+  assert.deepStrictEqual([r.ok, r.plan && r.plan.route], [true, 'small']);
+});
+
+test('AC1.2 (admit): a blocker closed as not planned refuses the part with part-not-merged', () => {
+  const r = run(partWorld({ issue: { state: 'CLOSED' }, reason: 'NOT_PLANNED' }), { policy: WIDER_POLICY });
+  assert.deepStrictEqual([r.ok, r.refused, r.event.reason, r.text], [false, 'part-not-merged', 'part-not-merged', 'acme/widgets#7 waits for #5: a part before it is not merged']);
+});

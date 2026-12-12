@@ -44,8 +44,63 @@ test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6 AC1.7 AC1.8: with the setting line abs
   assert.strictEqual(verdict(issue({ body: 'x'.repeat(MATERIAL.issue) }), RELEASE).verdict, 'engine', 'exactly the limit is the engine\'s');
 });
 
-test('AC3.1: with engine-takes-wider and engine-takes-small on, every fixture keeps its verdict', () => {
-  for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), want, id);
+test('AC3.1: with engine-takes-wider and engine-takes-small on, every fixture keeps its verdict but a part (it goes on) and a wait (it waits for a part)', () => {
+  const SAYS = new Map([[FIXTURES[2][1], ['engine', 'small']], [FIXTURES[7][1], ['waits', 'part-not-merged']]]); // the parent fixture and the blocked one
+  for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), SAYS.get(facts) || want, id);
+});
+
+const WIDER = { setting: { small: true, wider: true } };
+test('AC2.1: with the setting line on, a part with no blocking lines and size:low is the engine verdict on the small route', () => {
+  assert.deepStrictEqual(verdict(issue({ parent: 3 }, WIDER), RELEASE), { verdict: 'engine', route: 'small' });
+});
+
+test('AC2.2: an item that waits is taken by neither lane even when it also carries set-aside (row 4 before row 7)', () => {
+  const v = verdict(base({ ...WIDER, setAside: true, blockedBy: ['#5'] }), RELEASE);
+  assert.deepStrictEqual([v.verdict, v.reason, v.on], ['waits', 'part-not-merged', ['#5']]);
+  assert.strictEqual(v.text, 'acme/widgets#7 waits for #5: a part before it is not merged');
+});
+
+test('several marks at once: the first in the table order decides, and without the setting line main\'s order is kept', () => {
+  const all = (o = {}) => issue({ labels: MEDIUM, body: `A body.\n${MARKER}\n` }, { ...WIDER, ...SCREEN, setAside: true, blockedBy: ['#5'], ...o });
+  assert.deepStrictEqual(said(verdict(all(), RELEASE)), ['waits', 'part-not-merged']);
+  assert.deepStrictEqual(said(verdict(all({ blockedBy: [] }), RELEASE)), ['session', 'failing-base']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN, setAside: true }), RELEASE)), ['session', 'set-aside']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN }), RELEASE)), ['session', 'screen-path']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, WIDER), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...OVER }), RELEASE)), ['session', 'conventions-too-long']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: LONG }, WIDER), RELEASE)), ['session', 'body-too-long']);
+  const plain = { setting: { small: false, wider: false } };
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...plain, ...SCREEN }), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, parent: 3 }, { ...plain, setAside: true }), RELEASE)), ['session', 'not-small']);
+});
+
+test('with the setting line on, a parent of an order keeps part-of-an-order, also when it has a parent', () => {
+  for (const o of [{ subIssues: 2 }, { subIssues: 2, parent: 3 }]) {
+    const v = verdict(issue(o, WIDER), RELEASE);
+    assert.deepStrictEqual([v.reason, v.text], ['part-of-an-order', 'acme/widgets#7 is the parent of 2 part(s)']);
+  }
+});
+
+test('with the setting line on, a medium part goes on to the size row', () => {
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, parent: 3 }, WIDER), RELEASE)), ['session', 'not-small']);
+});
+
+test('gatherDoor: behind the setting line a blocker waits until merged, and waits carries the entries; without it blockedBy is the closed-state read and waits is []', () => {
+  const merged = (w, state, nodes) => {
+    const api = w.github.api;
+    w.github.api = (args, call) => (/closedByPullRequestsReferences/.test(args.join(' '))
+      ? { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state, stateReason: null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } }), failure: null, status: null }
+      : api(args, call));
+    return w;
+  };
+  const blockedWorld = () => { const w = withIssue(world(), { body: 'Blocked by #5\n' }); w.issues.set(5, goodIssue({ number: 5, state: 'OPEN' })); return w; };
+  const on = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const open = door.gatherDoor({ github: merged(blockedWorld(), 'OPEN', []).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  assert.deepStrictEqual([open.facts.blockedBy, open.waits], [['#5'], [{ repo: SLUG, number: 5, text: '#5', unreadable: false }]]);
+  const done = door.gatherDoor({ github: merged(blockedWorld(), 'OPEN', [{ number: 9, merged: true, baseRefName: 'main' }]).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  assert.deepStrictEqual([done.facts.blockedBy, done.waits], [[], []]);
+  const off = door.gatherDoor({ github: blockedWorld().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: {} });
+  assert.deepStrictEqual([off.facts.blockedBy, off.waits], [['#5'], []]);
 });
 
 test('AC5.4 AC5.5: settingUnread is only reported: it changes no verdict', () => {
