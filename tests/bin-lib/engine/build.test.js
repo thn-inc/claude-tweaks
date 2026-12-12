@@ -278,8 +278,13 @@ test('the brief says the three statements and what #6383\'s trial workers needed
 
 const RULES = [
   'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
-  'To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
-  'Do not run the test command without test files added: after you finish, the Test step runs it as given. An acceptance criterion that asks for the whole suite is shown by the Test step or CI, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
+  `Run the test command in this form, with the test files you changed, or that cover your change, added at the end: ${REPO_CARD.tests.affected} <test file> <test file>`,
+  // Removal condition (#7005, IL-85): the sentence "Some tests fail inside your sandbox with or without your change" goes when no
+  // repository the engine works in leaves a suite out of its card's tests.affected (tests/sandbox-refused-suites.txt, #6489;
+  // tests/loopback-suites.txt, #6453; #6945). Removing it means rescoring the brief and editing this entry.
+  'The whole suite is not yours to prove. Some tests fail inside your sandbox with or without your change; the Test step runs the command as the card gives it and is the judge. Show each done-when line by its own tests. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
+  'If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
+  'Do not run the test command without test files added: after you finish, the Test step runs it as given.',
   'STATUS: done when the item\'s own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.',
 ];
 test('AC1.1: the rendered brief for this repository\'s card holds every Deliverable 1 rule, with {test} filled in', () => {
@@ -288,6 +293,28 @@ test('AC1.1: the rendered brief for this repository\'s card holds every Delivera
   assert.ok(text.includes(`- The test command is: ${REPO_CARD.tests.affected}\n`));
   assert.ok(!REPO_CARD.tests.affected.includes('#'), 'the card comment is not part of the command');
   assert.ok(!/\{test\}/.test(text));
+});
+test('AC1.1, AC2.1, AC3.1: the rendered brief opens with the limits block, before Rules, with the moved Rules wording gone from Rules', () => {
+  const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: REPO_CARD });
+  const lines = text.split('\n');
+  const head = lines.indexOf('Limits of this working copy');
+  const rules = lines.indexOf('Rules');
+  assert.ok(head > 0 && head < rules, 'the heading line comes before the Rules line');
+  assert.ok(lines[head + 1].startsWith('- Bash runs only the test command'));
+  assert.ok(lines[head + 2].startsWith('- Run the test command in this form,'));
+  assert.ok(lines[head + 3].startsWith('- The whole suite is not yours to prove.'));
+  // AC1.1: once, and before every other rule line of the brief (the convention map after the brief is not a rule)
+  assert.strictEqual(text.split('Bash runs only the test command').length - 1, 1);
+  const mapAt = lines.findIndex((l) => l.startsWith('Conventions ('));
+  const own = (mapAt === -1 ? lines : lines.slice(0, mapAt)).filter((l) => l.startsWith('- '));
+  assert.ok(own[0].startsWith('- Bash runs only the test command'), 'the Bash line is the first rule line');
+  // AC2.1
+  assert.strictEqual(text.split('Open: and is no reason for partial').length - 1, 1);
+  assert.ok(text.includes(`${REPO_CARD.tests.affected} <test file> <test file>`));
+  // AC3.1
+  const afterRules = lines.slice(rules + 1).join('\n');
+  assert.ok(!afterRules.includes('To check your change, run the test command'));
+  assert.ok(!afterRules.includes('An acceptance criterion that asks for the whole suite'));
 });
 
 // The brief's Bash line and workerSettings' Bash rules are twins: full equality, both ways.
