@@ -18,16 +18,17 @@ The record predates Door as one function (#7012, merged as #7038). Where it disa
 
 1. **No `build.task` step exists** (it arrives with #7023 One task a visit): the `order` limit (4,000) goes on `build.implement` only.
 2. **No `sizeVisit` exists** (#7014): "counted in the visit's size" means `buildInput`'s `sizes.material.order`, which `sizes.total` sums.
-3. **`engine status --not-taken` exists**: the usage line is `usage: engine status [--not-taken | --order N | --order owner/name#N]` (AC8's line plus the flag #7012 added).
+3. **`engine status --not-taken` exists**: a misused `--order` prints AC8's line exactly, `usage: engine status [--order N | --order owner/name#N]`; any other misuse prints the whole line, `usage: engine status [--not-taken | --order N | --order owner/name#N]`, so the flag #7012 added stays documented (Planning Decisions).
 4. **The rules live in `door.js`**, not `admit.js`; `admit.js` already maps a `waits` verdict to a refusal and needs no logic change for the wait.
-5. **`engine status --order` grouping:** the three drawn headings are always printed, in their order, with `none` when empty; two headings the record leaves out are printed after them only when they hold a part: `not in the line` (a claimed, not-ready or ungranted part: every part of order #6997 has no `auto:build` grant today, so without it the view would drop most parts) and `merged or closed` (the record's "a closed part is listed with merged or closed").
+5. **`engine status --order` grouping:** only the three drawn headings, always printed in their order (`none` when empty). A part the door leaves out of the line (closed, not `ready`, no grant, claimed) is listed under the lane it would get were it in line, with what holds it after a comma: `#6998 small, merged`, `#7006 medium, not ready` (Planning Decisions).
 6. **Where a blocking part is**, beyond the record's list: a blocking issue that is CLOSED without a merge reads `closed without a merged pull request`, and one that is ready, unclaimed and not waiting reads `with no lane yet: ready, not claimed`.
-7. **`door.test.js`'s AC3.1 test** (#7012's "with engine-takes-wider on, every fixture keeps its verdict") changes for exactly two fixtures, the part and the blocked item; `admit.test.js`'s expected values stay untouched (AC3.1 of this record).
+7. **The door's order behind the setting line follows the table**: with the line on, `set-aside` (row 7) and the key-file and length rows (row 8) are read before the size row (row 9), so `not-small` moves to the end; with it absent, main's order stays exactly.
+8. **`door.test.js`'s AC3.1 test** (#7012's "with engine-takes-wider on, every fixture keeps its verdict") changes for exactly two fixtures, the part and the blocked item; `admit.test.js`'s expected values stay untouched (AC3.1 of this record).
 
 ## Global Constraints
 
 - Behind the setting line only: with `engine-takes-wider` absent (or `engine-takes-small` off, which `settingOf` folds in), the door gives today's `part-of-an-order` and `blocked` verdicts with today's text, and `tests/bin-lib/engine/admit.test.js` passes without an edit to its expected values.
-- The door's fixed order, first match deciding: 1 a claim, 2 closed or not `ready` or no grant, 3 the label `edit-left` (waits; sibling #7019), 4 a blocking part not merged (waits), 5 the failing-base marker, 6 the given-back comment (sibling #7017), 7 `set-aside`, 8 the key files and the lengths, 9 the size label. Siblings add rows in place, never reorder.
+- The door's fixed order behind the setting line, first match deciding (without it, main's order stays exactly): 1 a claim, 2 closed or not `ready` or no grant, 3 the label `edit-left` (waits; sibling #7019), 4 a blocking part not merged (waits), 5 the failing-base marker, 6 the given-back comment (sibling #7017), 7 `set-aside`, 8 the key files and the lengths, 9 the size label. Siblings add rows in place, never reorder.
 - "Merged": a pull request in the blocking issue's `closedByPullRequestsReferences` (always `includeClosedPrs: true`, `first: 100` and every further page) is `merged` with `baseRefName` equal to that repository's default branch, or the issue is CLOSED with `stateReason` `COMPLETED`. Any failed read is `unreadable` and keeps the item waiting. Re-read on every pass; nothing is cached across passes.
 - The wait's reason word is `part-not-merged`; it applies to any item carrying blocking lines, part or not.
 - An order's parent (sub-issues > 0, with or without its own parent) keeps the verdict `part-of-an-order` with the text "is the parent of {k} part(s)"; nested orders are not built as parts.
@@ -79,7 +80,7 @@ Quoted from project skills that govern these files (verbatim):
 - Produces:
   - `mergedState({ github, ref }) -> 'merged' | 'not-merged' | 'unreadable'`; `ref = { repo: 'owner/name', number: int }`. One GraphQL query per page through `typeof github.for === 'function' ? github.for(ref.repo) : github`, call name `'read whether a blocking part is merged'`: `repository(owner,name){ defaultBranchRef{ name } issue(number){ state stateReason closedByPullRequestsReferences(first:100, after:$cursor, includeClosedPrs:true){ pageInfo{ hasNextPage endCursor } nodes{ number merged baseRefName } } } }`. `-F number=` for the Int and `-f` for strings (the flags `door.js` `foreignState` uses). A GithubError or NoCredentialError, a non-zero status, a `failure`, unparseable JSON, a null issue or a null default branch → `unreadable`; any other error rethrows. Paging stops as soon as a node merged into the default branch is found.
   - `blockingRefs(issue, slug) -> Array<{ repo, number, text } | { text, unreadable: true }>`: the body's `Blocked by #N` lines (`record-dependencies.js` `parseDependencies`; repo = slug, text `#N`), `Blocked by owner/name#N` lines (`cross-repo-refs.js` `parseCrossRepoDependencies` + `parseCrossRepoRef`; text `owner/name#N`), symbolic blocking lines (the case `cross-repo-states.js` `bodyForeignBlockers` already recognises; entry `{ text: <the ref text it reports>, unreadable: true }`), then the native `issue.blockedBy` nodes (same-repo text `#N`, other repo `owner/name#N`; a node with no `repository.nameWithOwner` → `{ text: '#N (state unreadable)', unreadable: true }`; `totalCount > nodes.length` → `{ text: 'native blockers (state unreadable)', unreadable: true }`). Deduplicated by text, body order first. A number over GRAPHQL_INT_MAX is an unreadable entry.
-  - `waitsOn({ github, slug, issue }) -> string[]`: the `text` of every entry that is unreadable or whose `mergedState` is not `merged`; an `unreadable` `mergedState` appends `' (state unreadable)'` to the text. `[]` means nothing holds the item.
+  - `waitsOn({ github, slug, issue }) -> Array<{ repo, number, text, unreadable }>`: every entry that is unreadable or whose `mergedState` is not `merged`, in `blockingRefs` order; an `unreadable` `mergedState` sets `unreadable: true` and appends `' (state unreadable)'` to `text` (an entry with no repo or number keeps `repo: null, number: null`). `[]` means nothing holds the item.
   - `listParts({ github, slug, number }) -> { parts: Array<{ repo, number, state }> } | { none: true } | { missing: true }`: call name `'list the parts of an order'`, `repository(owner,name){ issue(number){ subIssues(first:100, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ number state repository{ nameWithOwner } } } } }`, every page. A null issue → `{ missing: true }`; zero nodes → `{ none: true }`; a failed read throws `GithubError` (the caller prints it).
   - `CALL_PERMISSIONS` rows: `'read whether a blocking part is merged': entry('pull_requests', 'read')` (its answer is pull request facts) and `'list the parts of an order': entry('issues', 'read')`.
 
@@ -91,7 +92,7 @@ Proof(auth): every new GitHub call is a read with its own named row in CALL_PERM
 test('AC1.1: a blocking issue still open with a merged closing pull request into main is merged', ...);   // state OPEN, nodes [{number:9, merged:true, baseRefName:'main'}] -> 'merged'
 test('AC1.2: closed as not planned with no merged pull request is not merged', ...);                      // CLOSED/NOT_PLANNED, nodes [{merged:false}] -> 'not-merged'
 test('AC1.3: closed by hand as completed with no pull request is merged', ...);                           // CLOSED/COMPLETED, nodes [] -> 'merged'
-test('AC1.4: a failed read is unreadable and waitsOn keeps the item waiting', ...);                       // api throws GithubError -> 'unreadable'; waitsOn -> ['#5 (state unreadable)']
+test('AC1.4: a failed read is unreadable and waitsOn keeps the item waiting', ...);                       // api throws GithubError -> 'unreadable'; waitsOn -> [{ repo:'acme/widgets', number:5, text:'#5 (state unreadable)', unreadable:true }]
 test('a merged pull request into a branch other than the default is not merged', ...);                    // merged:true, baseRefName:'feature' -> 'not-merged'
 test('the read pages past the first hundred closing references', ...);                                    // page 1 hasNextPage, 100 unmerged; page 2 merged -> 'merged'; second call carries after=<endCursor>
 test('every read passes includeClosedPrs: true and the call name', ...);                                  // query text contains 'includeClosedPrs:true'; call === 'read whether a blocking part is merged'
@@ -125,12 +126,13 @@ test('listParts pages, reports none for no sub-issues and missing for no issue',
 
 **Interfaces:**
 - Consumes: `order.waitsOn({ github, slug, issue })` (Task 1).
-- Produces: under `facts.setting.wider`, `verdict()` returns `{ verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: '{repo}#{n} waits for {refs joined ", "}: a part before it is not merged' }`; `REASON_WORDS['part-not-merged'] = 'waits for a part before it'`; `door.readSetting(github, slug)` and `door.settingOf(flat, unread)` exported for Task 4.
+- Produces: `gatherDoor`'s return gains `waits` (the `waitsOn` entries, `[]` without the setting line) and `facts.blockedBy` stays a `string[]` (the entries' `text` under wider, `blockers()`'s refs without); under `facts.setting.wider`, `verdict()` returns `{ verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: '{repo}#{n} waits for {refs joined ", "}: a part before it is not merged' }`; `REASON_WORDS['part-not-merged'] = 'waits for a part before it'`; `door.readSetting(github, slug)` and `door.settingOf(flat, unread)` exported for Task 4.
 
 Rules (the `early()` rows; `late()` unchanged):
 - `facts.blockedBy.length` → waits, reason `facts.setting.wider ? 'part-not-merged' : 'blocked'`; without wider, the text is today's exactly.
 - The part row: without wider, today's exactly (parent first, then sub-issues). With wider: `issue.subIssues > 0` → session `part-of-an-order` "is the parent of {k} part(s)" (also when it has a parent); a part (`parent !== null`, no sub-issues) falls through to the later rows.
-- `gatherDoor`: read the setting (or take the handed `policy`) before the blockers, still only for an in-line item; `blockedBy = setting.wider ? order.waitsOn({ github, slug, issue }) : blockers({ github, slug, issue })`.
+- The order of the later rows under wider follows the table: failing-base (5), set-aside (7), the part-of-an-order parent row, body-too-long (8), then `late()`'s screen path and conventions (8), then the size row (9: `not-small`), then the engine's. Without wider, `early()` and `late()` keep main's order exactly. `gatherDoor`'s early-stop test follows the same order (under wider a not-small item goes on to the card stage, since its size is read last).
+- `gatherDoor`: read the setting (or take the handed `policy`) before the blockers, still only for an in-line item; under wider `waits = order.waitsOn({ github, slug, issue })` and `facts.blockedBy = waits.map((w) => w.text)`; without it `facts.blockedBy = blockers({ github, slug, issue })`.
 
 - [ ] **Step 1: Write the failing tests** — in `door.test.js` (pure facts):
 
@@ -144,7 +146,8 @@ test('AC2.2: an item that waits is taken by neither lane even when it also carri
   assert.deepStrictEqual([v.verdict, v.reason, v.on], ['waits', 'part-not-merged', ['#5']]);
 });
 test('several marks at once: the first in the table order decides', ...);
-  // blocked + failing-base marker + set-aside + medium + parent -> waits part-not-merged; drop the blocker -> failing-base; drop the marker -> not-small
+  // under wider: blocked + failing-base marker + set-aside + medium + a screen path -> waits part-not-merged; drop the blocker -> failing-base; drop the marker -> set-aside; drop set-aside -> screen-path; drop the screen path -> not-small
+  // without wider, the same item minus the blocker and marker -> not-small (main's order kept)
 test('with the setting line on, a parent of an order keeps part-of-an-order, also when it has a parent', ...); // text 'acme/widgets#7 is the parent of 2 part(s)'
 test('with the setting line on, a medium part goes on to the size row', ...);                                 // ['session', 'not-small']
 ```
@@ -214,6 +217,7 @@ test('an order material is never refused for its length', ...);  // checkLimits(
 ### Task 4: The candidate lists read the door for parts
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/loop.js` (`candidatesOf`)
@@ -222,8 +226,8 @@ test('an order material is never refused for its length', ...);  // checkLimits(
 - Test: `tests/bin-lib/engine/check.test.js`
 
 **Interfaces:**
-- Consumes: `door.readSetting(github, slug) -> { setting: { small, wider }, settingUnread }` and `door.settingOf(flat, false)` (Task 2); `order.waitsOn({ github, slug, issue })` (Task 1).
-- Produces: with `setting.wider` on, a part (parent, no sub-issues) is listed with the single issues; one for which `waitsOn` (over `github.issue(repo, n)`, which carries the body and `blockedBy`) returns non-empty is left out of the candidates (`loop.js`: in no `facts` list; `check.js`: not in `singles`). An order's parent stays out. With the line absent, both lists are today's exactly. In `loop.js` only asked parts (size:low) get the issue read; a failed issue read puts the number in `unread`.
+- Consumes: `door.readSetting(github, slug) -> { setting: { small, wider }, settingUnread }` and `door.settingOf(flat, false)` (Task 2); `door.readDoorFacts(...)` and `door.verdict(facts, release)` (Task 2's rows).
+- Produces: with `setting.wider` on, each open `ready` part (parent, no sub-issues) is decided by the door: `door.verdict(door.readDoorFacts({ github, slug, number, permissions, host, machine, now, process }), { process })`, with the loop's own process data threaded into `candidatesOf` and the pass's `permissions` map. `loop.js`: a part whose verdict is the engine's is a candidate and an item (its `merge` and `grantedAt` from the same `grantStates` read as a single issue's); every other verdict puts it in no list, so a waiting part that also carries `set-aside` is in no list (row 4 before row 7). `check.js`: a part is counted with the single issues unless its verdict is `waits`. Single issues keep today's path; an order's parent stays out. With the line absent, both lists are today's exactly. A GithubError or DoorSetupError reading one part puts its number in `unread` (loop) or leaves it out (check) and the pass goes on.
 
 - [ ] **Step 1: Write the failing tests**:
 
@@ -231,6 +235,7 @@ test('an order material is never refused for its length', ...);  // checkLimits(
 // loop.test.js
 test('with engine-takes-wider on, a small part whose blocking part is merged is a candidate', ...);
 test('with engine-takes-wider on, a small part whose blocking part is not merged is not a candidate', ...);
+test('with engine-takes-wider on, a waiting part that also carries set-aside is in no list', ...);
 test('with engine-takes-wider absent, a part is not listed', ...);            // today's behaviour, asserted
 test('an order parent is never a candidate', ...);
 // check.test.js
@@ -255,8 +260,8 @@ test('engine check leaves out a part that waits, and every part with the setting
 - Test: `tests/bin-lib/engine/claim.test.js`
 
 **Interfaces:**
-- Consumes: Task 1 `waitsOn`; Task 2's `part-not-merged` verdict and its `on` list; Task 3's admit `plan.order` (through `checkpoint.readAdmit(itemDir)`).
-- Produces: `doorRows` blocks gain `waits: [{ number, on: string[] }]` (verdict `waits` with reason `part-not-merged`); `statusLines` prints, right after the `working` section and only when some repository has a waiting item, the section `waits for a part before it (neither lane takes these)` with one row per item: `row(label(item), 'waits for {refs} · {where}')`.
+- Consumes: Task 1 `waitsOn` entries (`{ repo, number, text, unreadable }`), through `gatherDoor(...).waits` in `doorRows` (switch it from `readDoorFacts` to `gatherDoor`); Task 2's `part-not-merged` verdict; Task 3's admit `plan.order` (through `checkpoint.readAdmit(itemDir)`).
+- Produces: `doorRows` blocks gain `waits: [{ number, on: Array<{ repo, number, text, unreadable }> }]` (verdict `waits` with reason `part-not-merged`); `statusLines` prints, right after the `working` section and only when some repository has a waiting item, the section `waits for a part before it (neither lane takes these)` with one row per item: `row(label(item), 'waits for {refs} · {where}')`.
 
 Row text (exact copy; the word ready below is printed between backticks, as AC6 draws it):
 - `{refs}`: the `on` refs with `owner/name#N` shown as `owner/name #N`, joined `A`, `A and B`, `A, B and C`.
@@ -268,7 +273,7 @@ Row text (exact copy; the word ready below is printed between backticks, as AC6 
   5. CLOSED: `closed without a merged pull request`;
   6. not labelled ready: `with no lane for {d} days: not ready since a stop on {YYYY-MM-DD}` when the engine's own stop card (the comment whose last line is `<!-- engine-card {repoName}#{n} -->`, end.js `cardMarker`, written by the engine) is found (days = whole days since that comment, `1 day` singular; under a day `with no lane since today: not ready since a stop on {YYYY-MM-DD}`); otherwise `with no lane: not ready`;
   7. otherwise `with no lane yet: ready, not claimed`;
-  8. any read of it failing: `state unknown` (and the status code becomes 1).
+  8. an entry with `unreadable: true`, or any read of it failing: `state unknown` (and the status code becomes 1).
   When the named ref is not the first (case 4 preferred) or the item waits for more than one ref and the case does not name it, prefix `{ref} `: the drawn row "#7005 waits for #7003 and #7004 · #7004 waits itself" is the case-4 preference.
 - `{age}`: `accept.js` `ageText` if it renders `3 h`; else `{m} min` under an hour, `{h} h` under two days, `{d} days` after.
 - A working row of an item whose admit plan has `order` ends with the cell `a part of order #{number}`.
@@ -305,7 +310,7 @@ test('with the setting line absent no waits section is printed', ...);
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/status.js` (`orderLines`, `USAGE_STATUS`)
-- Modify: `plugin/bin/lib/engine/door.js` (`gatherDoor`'s option `everything: true`: read the card stage even when an early mark decided, unless the item is claimed by another or not in line)
+- Modify: `plugin/bin/lib/engine/door.js` (`gatherDoor`'s option `everything: true`: read the card stage whatever the early marks say, for any item, closed or not in line included)
 - Modify: `plugin/bin/engine.js` (`statusVerb` parses `--order`)
 - Test: `tests/bin-lib/engine/status.test.js`
 - Test: `tests/bin-lib/engine/engine-cli.test.js`
@@ -313,7 +318,7 @@ test('with the setting line absent no waits section is printed', ...);
 
 **Interfaces:**
 - Consumes: `order.listParts`, `order.mergedState` (Task 1); `door.gatherDoor`, `door.verdict`, `door.REASON_WORDS`; `facts.guardedGlobs(card)` (`plugin/bin/lib/engine/facts.js`).
-- Produces: `USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]'`; `orderLines({ dir, github, now, machine, proc, slug, number, longForm }) -> { lines, code }`.
+- Produces: `USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]'` and `USAGE_ORDER = 'usage: engine status [--order N | --order owner/name#N]'`; `orderLines({ dir, github, now, machine, proc, slug, number, longForm }) -> { lines, code }`.
 
 Output (exact copy; headings padded to 26 after two spaces):
 
@@ -322,22 +327,22 @@ order #7000 · 5 parts · the door's verdict today
   the engine's              #7001 small · #7003 medium · #7004 medium, waits for #7003
   the session lane's        #7002 a scored file in its key files · #7005 a screen path, waits for #7003 and #7004
   will stop at Merge        #7003 and #7004 name a guarded path in their key files: yours to read
-  not in the line           #7006 not ready · #7008 claimed
-  merged or closed          #6998 merged · #6999 closed
 ```
 
 - Title: `order #{N}` (long form: `order {owner/name} #{N}`), `· {k} parts ·` (`1 part`), `the door's verdict today`.
-- The first three headings are always printed (empty → `none`); `not in the line` and `merged or closed` only when they hold a part. A part in another repository is labelled `owner/name #N` and read through that repository's client.
-- Per open part: `gatherDoor({ ..., everything: true })`, lane = `verdict({ ...facts, blockedBy: [] }, release)`, waits = `facts.blockedBy` (non-empty → `, waits for {refs}`, refs joined as in Task 5). Lane engine → `#N {size}` (`size:low` small, `size:medium` medium, `size:high` large) plus `, names no key files` when `keyFiles` is empty; lane session → `#N {word}` with `not-small` shown as the size word and every other reason as its `REASON_WORDS` entry; outside → `not in the line` with `claimed` / `not ready` / `no grant`. Any open part whose key files match `guardedGlobs(card)` is also listed under `will stop at Merge` (one part: `#7003 names a guarded path in its key files: yours to read`).
-- Closed part: `mergedState` `merged` → `#N merged`, otherwise `#N closed`.
-- A read that fails (GithubError, NoCredentialError, DoorSetupError) for one part: `#N could not be read` under `not in the line` and code 1; a failed `listParts`: `order #N could not be read ({message})`, code 1. `{ missing }` → `#N: no such issue`, code 1. `{ none }` → `#N is not an order: it has no parts`, code 1.
-- `statusVerb`: `--order` must be followed by `N` (`/^#?[1-9]d*$/`, at most GRAPHQL_INT_MAX) or `owner/name#N`; anything else, a missing value, extra arguments, or `--order` together with `--not-taken` → the usage line, exit 2. A bare `N` with `repositories.json` holding other than one repository → `engine status --order: the engine's list holds {k} repositories; name one as --order owner/name#N`, exit 2.
+- The three headings are always printed, in this order (empty → `none`); no other heading. A part in another repository is labelled `owner/name #N` and read through that repository's client.
+- Per open part: `gatherDoor({ ..., everything: true })`, lane = `verdict({ ...facts, blockedBy: [] }, release)`, waits = `facts.blockedBy` (non-empty → `, waits for {refs}`, refs joined as in Task 5). Lane engine → `#N {size}` (`size:low` small, `size:medium` medium, `size:high` large) plus `, names no key files` when `keyFiles` is empty; lane session → `#N {word}` with `not-small` shown as the size word and every other reason as its `REASON_WORDS` entry; outside (the door's `verdict: null`) → the lane the door gives the facts with the line's marks taken as met (`state: 'OPEN'`, `ready` among the labels, `granted: true`, `claim: 'none'`), followed by what holds it: `, claimed` / `, not ready` / `, no grant`. Any open part whose key files match `guardedGlobs(card)` is also listed under `will stop at Merge` (one part: `#7003 names a guarded path in its key files: yours to read`).
+- Closed part: listed the same way under the lane it would get, followed by `, merged` when `mergedState` is `merged`, otherwise `, closed` (`#6998 small, merged`).
+- A read that fails (GithubError, NoCredentialError, DoorSetupError) for one part: `#N could not be read` under `the session lane's` and code 1; a failed `listParts`: `order #N could not be read ({message})`, code 1. `{ missing }` → `#N: no such issue`, code 1. `{ none }` → `#N is not an order: it has no parts`, code 1.
+- `statusVerb`: `--order` must be followed by `N` (`/^#?[1-9]d*$/`, at most GRAPHQL_INT_MAX) or `owner/name#N`; anything else or a missing value → `USAGE_ORDER`, exit 2; `--order` together with `--not-taken`, extra arguments or an unknown flag → `USAGE_STATUS`, exit 2. A bare `N` with `repositories.json` holding other than one repository → `engine status --order: the engine's list holds {k} repositories; name one as --order owner/name#N`, exit 2.
 
 - [ ] **Step 1: Write the failing tests**:
 
 ```js
 test('AC7.1: engine status --order 7000 prints the door verdict for every part, grouped as walk 2 draws it', ...); // the exact lines above, for a world with those parts
-test('AC8.1: engine status --order abc and a bare --order print the usage line and exit 2', ...);              // engine-cli.test.js; 'usage: engine status [--not-taken | --order N | --order owner/name#N]'
+test('AC8.1: engine status --order abc and a bare --order print the usage line and exit 2', ...);              // engine-cli.test.js; exactly 'usage: engine status [--order N | --order owner/name#N]'
+test('engine status with an unknown flag prints the whole usage line with --not-taken', ...);                 // 'usage: engine status [--not-taken | --order N | --order owner/name#N]'
+test('a closed part and a not-ready part are listed under the lane they would get, with merged / not ready', ...);
 test('AC8.2: --order on an issue with no sub-issues prints "#N is not an order: it has no parts" and exits 1', ...);
 test('AC8.3: --order makes no write to GitHub and no file in the engine folder', ...);
   // the fake github records every call: only reads (no --method POST/PATCH/PUT/DELETE in api args, no write method called); the engine folder's listing is identical before and after
