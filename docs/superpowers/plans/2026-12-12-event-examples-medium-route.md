@@ -75,6 +75,8 @@ git commit -m "Add NEEDS_WORDS to the engine shapes — the closed Needs list an
 
 ### Task 2: The task and tasks event fields
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/shapes.js` — `FIELD_TYPES.event` (around line 328) and `validateEvent`
 - Test: `tests/bin-lib/engine/shapes.test.js`
@@ -121,7 +123,7 @@ git commit -m "Add the task and tasks event fields — optional, checked by kind
 
 - [ ] **Step 1: Write the failing tests** in `shapes.test.js`:
   - In "AC1.1: every event line in the example validates": change `assert.strictEqual(parsed.length, 33)` to `42` (main's count + 9).
-  - New `the nine medium-route lines for 7010 are present, in order`: `EVENTS.filter((e) => e.item === 7010).map((e) => [e.kind, e.station, e.step, e.task ? \`${e.task.n}/${e.task.of}\` : null, e.tasks ?? null])` deep-equals `[['planned','schedule','admit',null,null],['started','plan','write',null,null],['finished','plan','write',null,4],['finished','plan','check',null,null],['started','plan','split',null,null],['finished','plan','split',null,5],['started','build','task','2/5',null],['finished','build','task','2/5',null],['sent-back','test','affected','3/5',null]]`; and they are the file's last nine lines.
+  - New `the nine medium-route lines for 7010 are present, in order`: `EVENTS.filter((e) => e.item === 7010).map((e) => [e.kind, e.station, e.step, e.task ? \`${e.task.n}/${e.task.of}\` : null, e.tasks ?? null])` deep-equals `[['planned','schedule','admit',null,null],['started','plan','write',null,null],['finished','plan','write',null,4],['finished','plan','check',null,null],['started','plan','split',null,null],['finished','plan','split',null,5],['started','build','task','2/5',null],['finished','build','task','2/5',null],['sent-back','test','affected','3/5',null]]`. (Present in order only — not "the last nine lines": a sibling part appending after this one must keep it green.)
   - New `each 7010 line validates with task and tasks deleted`: for each 7010 event, delete `task`/`tasks` on a copy → `{ ok: true, errors: [] }`.
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -160,6 +162,8 @@ Proof(public-contract): release-compat.test.js passes unchanged over the new lin
 
 Run: `node tools/run-tests.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/report.test.js tests/bin-lib/engine/engine-cli.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/measured-kind.test.js`
 Expected: PASS. Then `git diff origin/main -- plugin/engine/examples/events.jsonl` shows only nine added lines; `tail -c 1 plugin/engine/examples/events.jsonl | od -c` shows `\n`.
+
+- [ ] **Step 4b: Conditional knownSteps check.** Run `node -e "const s=require('./plugin/bin/lib/engine/shapes.js');console.log(s.knownSteps(s.loadProcess()).has?s.knownSteps(s.loadProcess()).has('plan.write'):[...s.knownSteps(s.loadProcess())].includes('plan.write'))"`. If it prints `true` (Routes as data has merged), add to `shapes.test.js` a test `every station.step in the example file is a step of the process data` asserting each example event carrying both `station` and `step` has `${station}.${step}` in `knownSteps(loadProcess())`, and run it. If it prints `false`, add nothing; the controller re-runs this check at the pre-merge catch-up.
 
 - [ ] **Step 5: Commit**
 
