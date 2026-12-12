@@ -260,6 +260,18 @@ A count is identified by the machine whose events file carried it, with `repo` a
 
 The mark in force is the newest item-less `decided` set event for `count-mark`; `value: 'none'` is no mark. An item counts by when it merged. A question is one `held` event. A machine whose `word` lacks `count-mark` writes no `counted` event.
 
+## The medium route's events
+
+The medium route adds no event kind. It uses the existing kinds with new step names and two optional fields.
+
+The plan station has three steps. `plan.write` is the planner's visit. `plan.check` is code: it has no worker block. Its outcome `split` sends the plan to `plan.split`, a planner visit that splits a task. The build station has one step on this route, `build.task`. These step names are fixed with the process data's. The process data (`plugin/engine/process.json`) holds only the small route today; the part that adds the medium route uses these same names, and a rename changes both.
+
+The `task` field is an object `{ n, of }` on `started`, `finished` and `sent-back` events. `n` is the task's number in the plan. `of` is the plan's task count when the event was written. Both are positive integers, `n` is at most `of`, and extra keys are ignored.
+
+The `tasks` field is a positive integer on a `finished` event at `plan.write` or `plan.split` only. It is the plan's whole task count after that step. A split's count replaces the one before.
+
+Whether a later `task.of` equals the latest `tasks` is the engine's to keep, not the validator's. Both fields only gain meaning and never change shape. The example lines are item 7010's in `plugin/engine/examples/events.jsonl`.
+
 ## The failing base
 
 A failing base is one wait per repository: its scope is `base:{repo}`, so a repository has at most one open `base-failed` wait. Its `waiting` event and its `cleared` event pair by `repo`, `reason` and `cause`, within one machine's events file: `events.jsonl` is one per machine, so a pair is found by repo and machine together, never by repo alone. A reader takes the `at` of the `waiting` event as the start and the `at` of the next `cleared` event for the same `repo` as the end. A `base-failed` `waiting` event with no later `cleared` event is an open wait, which is valid. A newer `waiting` event for the same repository before a `cleared` one (the verdict or the failing tests changed) replaces the open one and keeps its start. Only the failing base writes `cleared`; the end of every other wait stays as today, with no event.
@@ -431,7 +443,7 @@ Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `wei
 - `plugin/engine/scored.json` — the scoring stamp: a hash of the process data, the briefs and `docs/workers/`, the files a replay-set scoring run covered. It attests those files were scored, not that they are acceptable; `tests/bin-lib/engine/scored-stamp.test.js` turns red when one changes without a rescore. Only `tools/engine-replay-score.js` writes it.
 - `plugin/engine/examples/` — one versioned example per shared file shape.
 - `tests/fixtures/engine/release-1/` — the first release's examples, frozen. A later release adds a `release-2/` beside it, and `tests/bin-lib/engine/release-compat.test.js` checks every release against the current validators.
-- `plugin/bin/lib/engine/shapes.js` — one validator per shape, the project-card reader and the fit check.
+- `plugin/bin/lib/engine/shapes.js` — one validator per shape, the project-card reader, the fit check and `NEEDS_WORDS`, the closed `Needs:` list (`github`, `sandbox`, `protected`, `network`, `tool`, `remove`, `rename`, `other`), which no other module under `plugin/bin` spells.
 - `plugin/bin/lib/engine/baseline.js` — `baseline.json`'s computation and its own validator, `validateBaseline`, outside `shapes.js`: `v` (1), `median`, `records` (each `record`, `pr`, `mergedAt`, `runId`, `sessionId`, `points`, `tokens`, `unattributedTokens`, `sessionRuns`, `attributedPoints`, `unattributedPoints`, `unweighted`), `date`, `rule`, `weights` (the weights file's measured date), `thin` (true exactly when fewer than ten records) and `skipped` (each `record`, `reason`). The maintainer writes it once with `tools/engine-baseline.js` (`docs/engine-setup.md`).
 - `plugin/bin/lib/engine/period.js` — `period.json`, `merge-check-verdicts.json` and `admission-comparison.json`, with their own validators (`validatePeriod`, `validateVerdicts`, `validateComparison`), outside `shapes.js`.
 - `plugin/bin/lib/engine/conventions.js` — the check on a convention's `read` document (`docs/workers/*.md`): its first line is `Source: {long document path} sha256 {hex}`, the hash of the long document's LF text, and the documents one item can be handed together stay within the process data's `convention` material limit.
