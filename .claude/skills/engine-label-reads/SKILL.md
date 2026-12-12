@@ -43,6 +43,10 @@ Its header names its recall limits (a label reached through another local, a com
 
 `GRANT_TOKEN` in grant-reads covers `SET_ASIDE`, `'set-aside'` and the three priority literals, so a presence read of them fails the scan as `auto:build` does. `tests/bin-lib/engine/set-aside-label-scan.test.js` separately fails any `plugin/bin` code or `plugin/skills` prose that removes `set-aside`: only an admin takes it off.
 
+### The `ready` label needs a `READY_PATH_ROSTER` row, both ways
+
+`ready` is not a grant: its presence is the fact. But any `lib/engine/*.js` whose raw text holds `LABELS.READY` (comments included), even only to list issues, is a hit of `tests/ready-gate-callers-conformance.test.js`'s grep, and that file's `READY_PATH_ROSTER` must classify it (`'not a ready path: reads the label …'`, as `door.js`, `status.js`, `check.js` and `loop.js` are). The check runs both ways: a read moved out of a file leaves that file's row stale, which fails too, so moving a read edits two rows (#7012 dropped `admit.js`'s row, added `door.js` and `status.js`, and met the scan twice, the second time only on CI). How to classify a hit is `blocker-surface-parity` item 7.
+
 ### Guarded globs
 
 `facts.ENGINE_GUARDED` lists the engine's own files and the project card; `facts.guardedGlobs(card)` is the card's list plus those. Read the guarded list only through `guardedGlobs`.
