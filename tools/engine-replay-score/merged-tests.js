@@ -2,12 +2,13 @@
 // The merged change's own test files, laid over the route's final tree and run, for the line to print. It never changes
 // the pass: `mergedTests` is a measurement beside it. Runs after every worker has ended and reads the merged diff from the
 // replay set; it fetches nothing into the clone. The harness's own git (clean environment, hooks off), its first-line
-// reader and its commit identity come from score-item.js as parameters, so there is one copy of each.
+// reader and its commit identity come from harness-git.js, the one copy score-item.js uses too.
 const fs = require('fs');
 const path = require('path');
 const { unquote, prefixed, gitLinePaths } = require('./replay-set');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const workspace = require('../../plugin/bin/lib/engine/workspace');
+const { git, firstLine, ID_ENV } = require('./harness-git');
 
 const isTestPath = (p) => typeof p === 'string' && p.startsWith('tests/') && p.endsWith('.test.js');
 const SAFE = /^[A-Za-z0-9._/-]+$/;
@@ -63,7 +64,7 @@ function mergedTestPaths(diff) {
 }
 
 // -> 'passed' | 'failed' | 'not laid over: {first line of why}'. Never throws.
-async function layOver({ item, workDir, itemDir, github, base, commit, tree, proc, projectCard, signal, deps = {}, git, firstLine, idEnv, scrub = (t) => String(t) }) {
+async function layOver({ item, workDir, itemDir, github, base, commit, tree, proc, projectCard, signal, deps = {}, scrub = (t) => String(t) }) {
   try {
     const { write, remove, binary } = mergedTestPaths(item.diff);
     if (binary) return 'not laid over: a binary test file';
@@ -92,7 +93,7 @@ async function layOver({ item, workDir, itemDir, github, base, commit, tree, pro
       fs.copyFileSync(path.join(out, p), path.join(workDir, p));
     }
     const laid = workspace.stageTree({ github, workDir });
-    const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', laid, '-p', commit, '-m', 'replay merged tests'], idEnv);
+    const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', laid, '-p', commit, '-m', 'replay merged tests'], ID_ENV);
     git(['-C', workDir, 'update-ref', 'HEAD', made]);
     // A diff that only deletes test files appends no path: tests.affected still runs, on the tree without the deleted files.
     const command = [projectCard.tests.affected, ...write.map(shell)].join(' ');

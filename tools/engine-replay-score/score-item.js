@@ -10,12 +10,12 @@
 // harness could not run; every failure, a throw included, is one, and later steps do not run. Every string returned
 // passes `scrub`, so no local path leaves here.
 //
-// The harness's own git calls (the clone, the checkout, the local commit) go through execFileSync with an environment
+// The harness's own git calls (the clone, the checkout, the local commit) go through harness-git.js's runner, in an environment
 // stripped of GIT_* and of the GitHub tokens, hooks and templates off, as tools/engine-measure.js does; the engine's own
 // calls go through its modules.
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { git, firstLine, cleanEnv, ID_ENV } = require('./harness-git');
 const build = require('../../plugin/bin/lib/engine/build');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const review = require('../../plugin/bin/lib/engine/review');
@@ -35,10 +35,8 @@ const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 const { engineVersion } = require('../../plugin/bin/lib/engine/files');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
-const IDENTITY = { name: 'replay', email: 'replay@localhost' };
 // The hold past the process's `roundTrips`, as tripBack words it.
 const thirdTrip = (reason) => `a third trip back to build would be needed (${reason})`;
-const ID_ENV = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
 
 // What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
 // with, or sentence punctuation (. ; ] >) that is itself followed by whitespace or the end: /H/u.x is a longer name.
@@ -66,24 +64,6 @@ function scrubDeep(value, scrub) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubDeep(v, scrub)]));
   }
   return value;
-}
-
-// The environment every git call of the harness runs in, and the one the engine's workspace calls get.
-function cleanEnv() {
-  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') && k !== 'GH_TOKEN' && k !== 'GITHUB_TOKEN'));
-}
-
-function git(args, extraEnv = {}) {
-  return execFileSync('git', ['-c', 'core.hooksPath=', '-c', 'init.templateDir=', ...args], {
-    env: { ...cleanEnv(), ...extraEnv }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
-}
-
-// The first line of what a failure says: git's own stderr when there is one, else the error's message.
-function firstLine(err) {
-  const stderr = err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
-  const text = stderr || (err && (err.message || err.code)) || String(err);
-  return String(text).split('\n')[0];
 }
 
 class NotRun extends Error {}
@@ -491,7 +471,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const points = weights ? pointsOf(tokensByKey, weights) : null;
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
   const mergedTests = final === null ? 'not laid over: Build left no change'
-    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv: ID_ENV, scrub });
+    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, scrub });
   const { pass, failed } = passOf({ ...line, ...judged });
   return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests, points };
 }
