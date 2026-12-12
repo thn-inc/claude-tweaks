@@ -115,7 +115,7 @@ recommendation just named and `--run` this tidy run's directory, not the PR's:
 `node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "{run-dir}" --section "/tidy" --status SKIP --step "Step 7 Arm ready PR (skipped)" --text "condition: PR #{n} acceptance labeling not landed ({reason}) → fallback: held, not armed; recommended {command}" --reversibility n/a`.
 Item 9 applies the same check at scan time and routes a not-landed record-linked PR to Yours (`step-6-auto.md`'s **Held PR — labeling not landed**), so this guard is the execution-time backstop. So a record-linked PR whose run dir has no `verify.json`, and whose `Fixes` records carry no
 pending acceptance label (`_shared/work-record.md`), is held, not armed. The housekeeping-marker flavor (`<!-- tidy-housekeeping-pr -->` /
-`<!-- wrap-up-residue-pr -->`) skips this check: it links no record, so there is nothing to label.
+`<!-- wrap-up-residue-pr -->`) skips this check: it links no record, so there is nothing to label. A PR carrying either marker that does link a record (`closingIssuesReferences` non-empty) is not exempt, with or without `claude-tweaks-run:`: run the park check above, then this one, before Step 3.
 
 If every gate still holds (and, for a record-linked PR, labeling has landed),
 run `_shared/pr-first-merge.md`'s Step 3 (Attempt auto-merge) against this PR directly — that file

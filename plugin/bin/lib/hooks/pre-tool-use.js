@@ -160,6 +160,8 @@ const GATE_COVERAGE = Object.freeze({
   // so widening either gate never requires touching the other's prose.
   teardownTools: Object.freeze(['ExitWorktree']),
   teardownGitCommands: Object.freeze(['worktree remove']),
+  // #4451: gated only when their argument is a worktree's bare name.
+  teardownNameLookupGitCommands: Object.freeze(['worktree move', 'worktree lock']),
   // The two exemptions above (paths) plus the allowlisted-commit rule (see
   // POLICY_COMMIT_ALLOWLIST / isPolicyOnlyCommit below). `paths[0]` carries a
   // trailing slash to mark it as a PREFIX; `paths[1]` is an exact-file match.
@@ -483,6 +485,37 @@ function fileToolTargetPath(toolName, toolInput) {
   return typeof target === 'string' ? target : null;
 }
 
+// #4451: git also takes a worktree's bare name — any trailing run of whole path components that
+// exactly one registered worktree ends with (`y`, `parent/y`). Returns that worktree's path, or
+// null when none or several match (git refuses those) or git cannot be asked.
+function worktreeByName(dir, name, env) {
+  const list = runGit(['worktree', 'list', '--porcelain'], dir, { env }).stdout;
+  if (!list) return null;
+  const ignoreCase = runGit(['config', '--type=bool', 'core.ignorecase'], dir, { env }).stdout === 'true';
+  const fold = (s) => (ignoreCase ? s.toLowerCase() : s);
+  const suffix = `/${fold(name)}`;
+  const matches = list.split(/\r?\n/)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length))
+    .filter((p) => fold(p).endsWith(suffix));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// The worktree argument of `git worktree remove|move|lock`, or null when the shape is in doubt.
+// `--`, like `--force`/`-f`, is a flag/terminator, never the path itself.
+function worktreeArgument(sub, args) {
+  const rest = [];
+  for (let j = 0; j < args.length; j += 1) {
+    if (['--force', '-f', '--'].includes(args[j])) continue;
+    if (sub === 'worktree lock' && args[j] === '--reason') { j += 1; continue; }
+    if (sub === 'worktree lock' && String(args[j]).startsWith('--reason=')) continue;
+    rest.push(args[j]);
+  }
+  const positionals = sub === 'worktree move' ? 2 : 1; // move takes <worktree> <new-path>
+  if (rest.length !== positionals || typeof rest[0] !== 'string' || rest[0].startsWith('-')) return null;
+  return rest[0];
+}
+
 // Resolves the worktree path(s) a teardown call targets, or [] when none can
 // be determined confidently — teardownTargets never fabricates a target;
 // checkTeardownGate below treats an empty result as allow.
@@ -512,6 +545,8 @@ function fileToolTargetPath(toolName, toolInput) {
 // not extend the compound-command surface #174 tracks. Any other flags,
 // multiple positionals, or parse doubt skip that segment; never fabricate a
 // target — ambiguity resolves to allow.
+// #4451: a relative argument naming nothing on disk is looked up as a worktree name
+// (worktreeByName). `worktree move`/`lock` yield a target only through that lookup.
 // Each entry carries `source` ('exitworktree' | 'bash') alongside the
 // resolved `path` — checkTeardownGate's own-cwd guard (#693) below applies
 // ONLY to the 'bash' source: ExitWorktree always resolves to ctx.cwd's own
@@ -552,20 +587,25 @@ function teardownTargets(ctx, { pathImpl } = {}) {
     // above) instead of a parallel hand-kept list nothing reads (#hooks-gate-coverage).
     if (typeof toks[i] !== 'string' || typeof toks[i + 1] !== 'string') return;
     const sub = `${toks[i]} ${toks[i + 1]}`;
-    if (!GATE_COVERAGE.teardownGitCommands.includes(sub)) return;
-    // `--`, like `--force`/`-f`, is a flag/terminator, never the path itself.
-    const rest = toks.slice(i + 2).filter((t) => t !== '--force' && t !== '-f' && t !== '--');
-    if (rest.length !== 1 || rest[0].startsWith('-')) return; // unconfident -> allow
+    const removes = GATE_COVERAGE.teardownGitCommands.includes(sub);
+    if (!removes && !GATE_COVERAGE.teardownNameLookupGitCommands.includes(sub)) return;
+    const arg = worktreeArgument(sub, toks.slice(i + 2));
+    if (arg === null) return; // unconfident -> allow
     // The same resolver as every write target (#4281): an unprovable value ($VAR, ~, a
     // cross-drive D:wt under win32) is no target, never a literal child of `dir`.
-    const target = resolveWriteTarget(dir, rest[0], quoting.pathImpl);
+    const target = resolveWriteTarget(dir, arg, quoting.pathImpl);
     if (!target) return;
+    const relative = !quoting.pathImpl.isAbsolute(arg);
     // #4303: a relative path from a cwd the walk lost (past git-command.js's CWD_SET_CAP) names
     // no directory the gate can place; `path` is the lost cwd's stand-in and `lost` says so. An
     // absolute path does not depend on the cwd and keeps the ordinary checks.
-    const entry = { path: target, source: 'bash' };
-    if (lost && !quoting.pathImpl.isAbsolute(rest[0])) entry.lost = true;
-    out.push(entry);
+    if (lost && relative) {
+      if (removes) out.push({ path: target, source: 'bash', lost: true });
+      return;
+    }
+    const named = relative && !fs.existsSync(target) ? worktreeByName(dir, arg, ctx.env) : null;
+    if (removes) out.push({ path: named || target, source: 'bash' });
+    else if (named) out.push({ path: named, source: 'bash', command: sub });
   }, keepLost({ ...walkOptions(cwd), pathImpl })); // keepLost: the walk's lost cwd reaches resolveGitCommand, which reports it
   return out;
 }
@@ -598,7 +638,7 @@ function checkTeardownGate(ctx, teardownWarnings = [], deps = {}) {
   const mainRoot = canonicalRealpath(wtDetect.mainCheckoutRoot(ctx.cwd), { fsImpl });
   // Own-cwd guard (#693): resolved once per call, reused across targets.
   const cwdReal = canonicalRealpath(ctx.cwd, { fsImpl });
-  for (const { path: target, source, lost } of targets) {
+  for (const { path: target, source, lost, command = 'worktree remove' } of targets) {
     // #4303: a relative remove from a cwd the shell scanner lost (teardownTargets' `lost`) cannot
     // be shown not to be the session's own working directory, so the own-cwd guard below cannot
     // clear it: deny, before any check that would read the stand-in path as a real one.
@@ -641,7 +681,7 @@ function checkTeardownGate(ctx, teardownWarnings = [], deps = {}) {
           ownCwdDenialRunDir, 'wd-guard-refusal', { path: target, reason: 'own-cwd-removal', ...ownCwdTestTag }, ownCwdAttribution,
         );
         return denyResult(
-          `claude-tweaks teardown gate: this \`git worktree remove\` targets ${target}, which is the ` +
+          `claude-tweaks teardown gate: this \`git ${command}\` targets ${target}, which is the ` +
           `current session's own working directory (or an ancestor of it). Removing it deletes the ` +
           `shell's live cwd and leaves the session with no git context. Use \`ExitWorktree\` instead — ` +
           `it is the only sanctioned way to remove the worktree a session is standing in ` +

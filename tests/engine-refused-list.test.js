@@ -27,9 +27,15 @@ const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
 // A cause is checked by proving the suite's code (comments blanked) reaches what the sandbox refuses.
 const CAUSES = {
   // The real probe for this process: `pidStartTime(process.pid)` with no second argument, so no injected exec;
-  // or the suite starts `ps` itself (#6751).
+  // or the suite starts `ps` itself (#6751); or it requires lane/shell-claim and calls claimShell/acquireShell
+  // with a brace-free object literal that spreads nothing and names no listProcesses, so shell-claim's freshListing
+  // runs proc-read's /bin/ps (#6945); or it requires lane/queue and calls findHoldingEntry with listProcesses named
+  // nowhere in the suite, so laneDeps' default lists processes through weight.js's ps (#6945).
   'setuid ps': (code) => (/run-liveness\/process-probe/.test(code) && /\bpidStartTime\(\s*process\.pid\s*\)/.test(code))
-    || /\b(?:spawnSync|spawn|execFileSync|execFile)\(\s*(['"`])(?:\/bin\/)?ps\1/.test(code),
+    || /\b(?:spawnSync|spawn|execFileSync|execFile)\(\s*(['"`])(?:\/bin\/)?ps\1/.test(code)
+    || (/lane\/shell-claim/.test(code)
+      && (code.match(/\b(?:claimShell|acquireShell)\(\s*\{[^{}]*\}\s*\)/g) || []).some((call) => !/\blistProcesses\b/.test(call) && !call.includes('...')))
+    || (/lane\/queue/.test(code) && /\bfindHoldingEntry\(/.test(code) && !/\blistProcesses\b/.test(code)),
 };
 
 // [{ entry, cause }] — cause is what follows `# refused: ` in the comment line right above the entry, up to the
@@ -78,8 +84,10 @@ test('AC7.1 AC7.2: every listed suite exists, names a known cause above it, and 
   assert.deepEqual(refusedProblems(text), []);
 });
 
-test('AC7.1: the list holds exactly the three files that moved, and nothing else', () => {
+test('AC7.1: the list holds exactly these five files, and nothing else', () => {
   assert.deepEqual([...readExcludeList(read(LIST), { exists })].sort(), [
+    'tests/bin-lib/lane/queue-real-ps.test.js',
+    'tests/bin-lib/lane/watcher-real-ps.test.js',
     'tests/bin-lib/reconcile/archive-merged-real-ps.test.js',
     'tests/bin-lib/run-liveness/real-ps.test.js',
     'tests/test-container-setup-real-ps.test.js',
@@ -134,6 +142,25 @@ test('#6751: a suite that starts ps itself passes; a ps spawn only in a comment,
   assert.equal(only("// spawnSync('ps', ['-p', '1']);\n").length, 1);
   assert.equal(only("spawnSync('pstree', []);\n").length, 1);
   assert.equal(only("spawnSync('git', ['ps']);\n").length, 1);
+});
+
+test('#6945: a suite that calls claimShell or acquireShell with no listProcesses passes; one that injects listProcesses, or names it only in a comment, does not', () => {
+  const only = (src) => refusedProblems(`${COMMENT}${REAL}\n`, { readFn: () => src });
+  assert.deepEqual(only("require('../lane/shell-claim'); claimShell({ claimsDir, shellPid: 1 });\n"), []);
+  assert.deepEqual(only("require('../lane/shell-claim'); acquireShell({ sessionPid: 1, processes });\n"), []);
+  assert.equal(only("require('../lane/shell-claim'); claimShell({ claimsDir, listProcesses: () => [] });\n").length, 1);
+  assert.equal(only("require('../lane/shell-claim');\n// claimShell({ claimsDir })\n").length, 1);
+  assert.equal(only('claimShell({ claimsDir });\n').length, 1);
+  // a spread may carry listProcesses in, so it never counts as a call with none
+  assert.equal(only("require('../lane/shell-claim'); claimShell({ ...opts });\n").length, 1);
+});
+
+test('#6945: a suite that calls findHoldingEntry with no listProcesses anywhere passes; one that injects it, or calls it only in a comment, does not', () => {
+  const only = (src) => refusedProblems(`${COMMENT}${REAL}\n`, { readFn: () => src });
+  assert.deepEqual(only("require('../lane/queue'); findHoldingEntry({ pid: 1, deps: { env } });\n"), []);
+  assert.equal(only("require('../lane/queue'); findHoldingEntry({ pid: 1, deps: { env, listProcesses: () => [] } });\n").length, 1);
+  assert.equal(only("require('../lane/queue');\n// findHoldingEntry({ pid: 1 })\n").length, 1);
+  assert.equal(only('findHoldingEntry({ pid: 1 });\n').length, 1);
 });
 
 test('AC8.1: the CI workflow names no exclusion list, so CI runs every suite', () => {

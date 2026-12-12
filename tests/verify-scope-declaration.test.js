@@ -115,6 +115,12 @@ const SHARD_FACTS = {
 };
 const missingShardFacts = (text) => Object.keys(SHARD_FACTS).filter((k) => !SHARD_FACTS[k].test(text));
 
+test('the declaration runs the post-merge Windows job\'s per-file reruns four at a time (#5189)', () => {
+  const r = readDeclaration(DECL);
+  assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+  assert.strictEqual(r.decl.concurrency.reruns, 4);
+});
+
 test('the tests suite declares test.yml\'s test job as its CI source, and that job prints the whole sharded suite run (#4347)', () => {
   const r = readDeclaration(DECL);
   assert.strictEqual(r.ok, true, JSON.stringify(r.errors));

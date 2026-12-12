@@ -177,7 +177,7 @@ files:
 - **URL:** Step 11's invocation, with `--cmd-timeout tests=5000` added, against a file that hangs only at the base commit (not at HEAD)
 - **Action:** Read the `ATTRIBUTABLE:` line for that file.
 - **Should feel:** A hang during baseline adjudication ends the same way a hang in the main run does — bounded, not a wedged pipeline.
-- **Should understand:** Baseline per-file base/isolated runs (Step 11) reuse the check's own `--cmd-timeout` as their bound — there's no separate flag for it. A per-file run that times out is no evidence either way (it proves nothing about whether the file fails at base), so the file stays `attributable`, but the line names why: `ATTRIBUTABLE: {file} (timed out — base/isolated run exceeded its --cmd-timeout bound)` rather than a bare file name that reads identically to an ordinary attributable failure.
+- **Should understand:** Baseline per-file base/isolated runs (Step 11) reuse the check's own `--cmd-timeout` as their bound unless `--baseline-timeout <check>=<ms>` (#5685) names a tighter one for those per-file runs. A per-file run that times out is no evidence either way (it proves nothing about whether the file fails at base), so the file stays `attributable`, but the line names why: `ATTRIBUTABLE: {file} (timed out — a per-file base/isolated run exceeded its bound)` rather than a bare file name that reads identically to an ordinary attributable failure.
 - **Red flags:** A timed-out per-file run read as "passed at base" (it proves nothing — it must stay attributable); an `ATTRIBUTABLE:` line with no timeout note when the underlying run actually timed out.
 
 ### 14. Merge the integration branch mid-run, then re-verify only your own delta

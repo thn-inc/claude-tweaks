@@ -102,6 +102,10 @@ test('housekeeping-marker flavor is exempt from the guard', () => {
   assert.match(arm, /housekeeping-marker flavor .{0,120}skips this check/);
 });
 
+test('#4414: a housekeeping-marker PR that links a record is not exempt', () => {
+  assert.match(arm, /does link a record \(`closingIssuesReferences` non-empty\) is not exempt, with or without `claude-tweaks-run:`: run the park check above, then this one, before Step 3\./);
+});
+
 test('Step 7.5 verification template lists the held outcome', () => {
   assert.match(TIDY_SKILL, /Held \(not armed\): PR #\{n\} — acceptance labeling not landed/);
 });
