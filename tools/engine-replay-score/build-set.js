@@ -6,6 +6,7 @@ const path = require('node:path');
 const { PROTECTED_NAMES } = require('../../plugin/bin/lib/engine/sandbox');
 const { matchesAny } = require('../../plugin/bin/lib/engine/paths');
 const { scoredFiles } = require('./stamp');
+const { TIERS } = require('../../plugin/bin/lib/issues/record-vocabulary');
 
 const CHECKOUT = path.resolve(__dirname, '..', '..');
 const ROW_WORDS = Object.freeze({ screen: 'a screen path', protected: 'a path no worker may write', scored: 'a scored file' });
@@ -40,4 +41,44 @@ function pathRowsOf({ files, card }) {
 
 const testsTouched = (files) => files.filter((f) => f.startsWith('tests/') && f.endsWith('.test.js'));
 
-module.exports = { pathRowsOf, protectedAt, testsTouched, ROW_WORDS };
+const REPO = 'thn-inc/claude-tweaks';
+const SIZE_LABEL = `size:${TIERS[1]}`;
+const QUERY = 'query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,states:CLOSED,labels:["size:medium"],orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title body updatedAt labels(first:50){nodes{name}} closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number mergedAt mergeCommit{oid} repository{nameWithOwner}}}}}}}';
+
+const cutoffOf = (before) => `${before}T00:00:00Z`;
+
+// One page of closed size:medium issues. gh(args) -> stdout; any failure is "the GitHub read failed: ...".
+function readPage({ gh, slug, after }) {
+  const [owner, name] = slug.split('/');
+  try {
+    const args = ['api', 'graphql', '-f', `query=${QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(after ? ['-f', `after=${after}`] : [])];
+    const issues = JSON.parse(gh(args)).data.repository.issues;
+    return { issues: issues.nodes, hasNextPage: issues.pageInfo.hasNextPage, endCursor: issues.pageInfo.endCursor };
+  } catch (err) {
+    throw new Error(`the GitHub read failed: ${err && err.message ? err.message : err}`);
+  }
+}
+
+// The latest pull of slug merged before cutoff and carrying a merge commit; null when none. ISO UTC strings compare as text.
+function closingPull(issue, { slug, cutoff }) {
+  let best = null;
+  for (const p of issue.closedByPullRequestsReferences.nodes) {
+    if (!p.mergedAt || p.mergedAt >= cutoff || !p.mergeCommit || !p.mergeCommit.oid) continue;
+    if (String(p.repository.nameWithOwner).toLowerCase() !== slug.toLowerCase()) continue;
+    if (!best || p.mergedAt > best.mergedAt) best = { number: p.number, mergedAt: p.mergedAt, oid: p.mergeCommit.oid };
+  }
+  return best;
+}
+
+function candidatesIn(page, { slug, cutoff }) {
+  const out = [];
+  for (const i of page.issues) {
+    const labels = i.labels.nodes.map((l) => l.name);
+    if (!labels.includes(SIZE_LABEL)) continue;
+    const pull = closingPull(i, { slug, cutoff });
+    if (pull) out.push({ number: i.number, title: i.title, body: i.body, labels, updatedAt: i.updatedAt, pull });
+  }
+  return out;
+}
+
+module.exports = { pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
