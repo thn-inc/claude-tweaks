@@ -577,14 +577,17 @@ const passedRerun = () => recorder(() => ({ outcome: 'passed', reason: null, cod
 
 test('AC1.1: 11 sandbox-only failures print the drawn block exactly', async () => {
   const rerun = passedRerun();
-  const { deps, lines } = world({ runTestCommand: failedWith(specOut(eleven)), runPlainTestCommand: rerun, maxListed: 1 });
+  const { deps, lines, calls } = world({ runTestCommand: failedWith(specOut(eleven)), runPlainTestCommand: rerun, maxListed: 1 });
   assert.equal(await check(deps, { lastGreen: '6.201.0' }), 1);
   assert.deepEqual(lines(), DRAWN);
   assert.deepEqual(S.listLines(eleven, { max: 1 }), DRAWN.slice(3, 5));
   // one rerun for the one failing file, as the card's affected command with that file, outside the sandbox
   assert.equal(rerun.calls.length, 1);
   const r = rerun.calls[0];
-  assert.equal(r.command, `${AFFECTED} ${LIVE}`);
+  assert.equal(r.command, `${AFFECTED} '${LIVE}'`);
+  // the temporary engine folder the sandboxed run used, never the user's own
+  assert.equal(r.engineDir, deps.runTestCommand.calls[0].engineDir);
+  assert.ok(r.engineDir.startsWith(fs.realpathSync(path.dirname(calls.roots[0]))));
   assert.equal(r.workingCopy, deps.runTestCommand.calls[0].workingCopy);
   assert.equal(r.outDir, deps.runTestCommand.calls[0].outDir);
   assert.equal(r.commandOutput, S.COMMAND_OUTPUT);
@@ -605,8 +608,8 @@ test('AC3.1 AC3.2: a test failing inside and outside is listed under fail outsid
   const other = { file: 'tests/a.test.js', name: 'needs ps', line: 'ps: operation not permitted' };
   const only = { file: 'tests/b.test.js', name: 'needs ps too', line: 'ps: operation not permitted' };
   const rerun = recorder((opts) => {
-    if (opts.command === `${AFFECTED} tests/a.test.js`) return { outcome: 'failed', reason: null, code: 1, output: tapOut([both]), cut: false };
-    if (opts.command === `${AFFECTED} tests/b.test.js`) return { outcome: 'passed', reason: null, code: 0, output: '', cut: false };
+    if (opts.command === `${AFFECTED} 'tests/a.test.js'`) return { outcome: 'failed', reason: null, code: 1, output: tapOut([both]), cut: false };
+    if (opts.command === `${AFFECTED} 'tests/b.test.js'`) return { outcome: 'passed', reason: null, code: 0, output: '', cut: false };
     throw new Error(`unexpected ${opts.command}`);
   });
   const { deps, lines } = world({ runTestCommand: failedWith(specOut([both, other, only])), runPlainTestCommand: rerun });
@@ -722,7 +725,7 @@ test('a policy with no merge-sensitive-paths misses every path', async () => {
   const { deps, lines } = world({}, { policy: null });
   assert.equal(await check(deps), 1);
   assert.deepEqual(lines(), [FAILED, NO_EARLIER,
-    "  .claude-tweaks/policy.yml is named by the project card's test commands but is not in the checkout",
+    '  .claude-tweaks/policy.yml is not in the checkout: merge-sensitive-paths cannot guard anything',
     '  tests/sandbox-refused-suites.txt is not in merge-sensitive-paths: a change to it would merge unread']);
 });
 
@@ -804,7 +807,7 @@ test('the rerun command is tests.affected plus the one file', async () => {
   // TAP (Node 22's default) with the location absolute in the working copy: the file is read relative to it
   const tap = runner({ expect: `${TWO_LISTS} --full`, act: (opts) => ({ outcome: 'failed', code: 1, output: tapOut([{ file: `${opts.workingCopy}/tests/x.test.js`, name: 'x', line: 'boom' }]) }) });
   const rerun = recorder((opts) => {
-    if (opts.command !== 'npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt tests/x.test.js') throw new Error(`unexpected ${opts.command}`);
+    if (opts.command !== "npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt 'tests/x.test.js'") throw new Error(`unexpected ${opts.command}`);
     return { outcome: 'passed', reason: null, code: 0, output: '', cut: false };
   });
   const { deps, lines } = twoListWorld({ runTestCommand: tap, runPlainTestCommand: rerun });
@@ -819,4 +822,45 @@ test('lastLines keeps the last 20 lines of an output, blank ones included', () =
   assert.deepEqual(S.lastLines('\n\na\n\nb'), ['', '', 'a', '', 'b']);
   const many = Array.from({ length: 30 }, (_, i) => `l${i}`).join('\n');
   assert.deepEqual(S.lastLines(`${many}\n`), Array.from({ length: 20 }, (_, i) => `l${i + 10}`));
+});
+
+test('a failing path with a space and a quote reaches the rerun as one single-quoted shell word', async () => {
+  const t = { file: "tests/it's a.test.js", name: 'x', line: 'boom' };
+  const rerun = recorder(() => ({ outcome: 'passed', reason: null, code: 0, output: '', cut: false }));
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.equal(rerun.calls.length, 1);
+  assert.equal(rerun.calls[0].command, `${AFFECTED} 'tests/it'\\''s a.test.js'`);
+  assert.deepEqual(lines().slice(2, 4), [PASS_OUTSIDE(1), listed(t.file, 'x', 'boom')]);
+});
+
+test('a null test name prints (unnamed test) and never matches a null name in the rerun', async () => {
+  assert.deepEqual(S.listLines([{ file: 'tests/a.test.js', name: null, line: null }]), ['    tests/a.test.js › (unnamed test)        (no failure line)']);
+  // spec ✖ lines with no duration parse to a null name
+  const unnamed = ['ℹ tests 2', 'ℹ fail 2', '', '✖ failing tests:', '', 'test at tests/a.test.js:2:1', '✖ odd', '  Error: boom', ''].join('\n');
+  const failedAgain = recorder(() => ({ outcome: 'failed', reason: null, code: 1, output: unnamed, cut: false }));
+  const f = world({ runTestCommand: failedWith(unnamed), runPlainTestCommand: failedAgain });
+  assert.equal(await check(f.deps), 1);
+  assert.deepEqual(f.lines().slice(2, 4), [FAIL_OUTSIDE(1), listed('tests/a.test.js', '(unnamed test)', 'boom')]);
+  // a rerun naming another test in the file still counts against the unnamed one
+  const other = specOut([{ file: 'tests/a.test.js', name: 'y', line: 'boom' }]);
+  const g = world({ runTestCommand: failedWith(unnamed), runPlainTestCommand: recorder(() => ({ outcome: 'failed', reason: null, code: 1, output: other, cut: false })) });
+  assert.equal(await check(g.deps), 1);
+  assert.deepEqual(g.lines().slice(2, 3), [FAIL_OUTSIDE(1)]);
+  const p = world({ runTestCommand: failedWith(unnamed), runPlainTestCommand: passedRerun() });
+  assert.equal(await check(p.deps), 1);
+  assert.deepEqual(p.lines().slice(2, 4), [PASS_OUTSIDE(1), listed('tests/a.test.js', '(unnamed test)', 'boom')]);
+});
+
+test('a missing settings file has its own line, not the card-list one', () => {
+  const card = { tests: { affected: 'npm test', baseline: 'npm test' }, guarded: ['.claude-tweaks/policy.yml'] };
+  assert.deepEqual(S.guardMisses({ card, policyText: null, exists: () => false }), ['  .claude-tweaks/policy.yml is not in the checkout: merge-sensitive-paths cannot guard anything']);
+});
+
+test('a node --test rerun that fails naming no test lists its tests as failing outside too', async () => {
+  const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
+  const rerun = recorder(() => ({ outcome: 'failed', reason: null, code: 1, output: 'ℹ tests 1\nℹ pass 0\nℹ fail 1\n', cut: false }));
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines().slice(2, 4), [FAIL_OUTSIDE(1), listed(t.file, t.name, t.line)]);
 });

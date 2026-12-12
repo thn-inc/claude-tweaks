@@ -192,7 +192,9 @@ function guardMisses({ card, policyText, exists }) {
   const lines = [];
   for (const p of new Set([POLICY_NAME, ...excludeLists(card)])) {
     if (!exists(p)) {
-      lines.push(`  ${p} is named by the project card's test commands but is not in the checkout`);
+      lines.push(p === POLICY_NAME
+        ? `  ${p} is not in the checkout: merge-sensitive-paths cannot guard anything`
+        : `  ${p} is named by the project card's test commands but is not in the checkout`);
       continue;
     }
     if (!matchesAny(p, sensitive)) lines.push(`  ${p} is not in merge-sensitive-paths: a change to it would merge unread`);
@@ -205,7 +207,7 @@ const rerunnable = (card) => RERUNNABLE.test(String((card && card.tests && card.
 
 // At most `max` failing tests, one line each, then how many more.
 function listLines(tests, { max = MAX_LISTED } = {}) {
-  const lines = tests.slice(0, max).map((t) => `    ${t.file} › ${t.name}        ${t.line ?? '(no failure line)'}`);
+  const lines = tests.slice(0, max).map((t) => `    ${t.file} › ${t.name ?? '(unnamed test)'}        ${t.line ?? '(no failure line)'}`);
   if (tests.length > max) lines.push(`    ... ${tests.length - max} more`);
   return lines;
 }
@@ -236,12 +238,16 @@ function lastLines(output, n = LAST_LINES) {
   return text.slice(start, end).split('\n');
 }
 
+// One shell word, POSIX single-quoted: the rerun's command line runs under /bin/sh -c, and a path may hold a space,
+// a quote, $, ; or a backtick.
+const shellWord = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+
 // The interrupted reason as the Test step names a stop (test-step.js).
 const stopReason = (signal) => (signal.reason === 'pause' ? 'pause' : 'engine-restart');
 
 // Each distinct failing file run once more, outside the sandbox, as tests.affected with that file as its one operand.
 // -> { interrupted } when a signal stopped the reruns, else { outside, both, unrun }, each in log order.
-async function rerunFailing({ failing, card, workingCopy, outDir, silence, deps }) {
+async function rerunFailing({ failing, card, workingCopy, outDir, engineDir, silence, deps }) {
   const { signal } = deps;
   const bucket = new Map();
   const put = (tests, name) => tests.forEach((t) => bucket.set(t, name));
@@ -254,7 +260,7 @@ async function rerunFailing({ failing, card, workingCopy, outDir, silence, deps 
     if (signal && signal.aborted) return { interrupted: stopReason(signal) };
     let r;
     try {
-      r = await deps.runPlainTestCommand({ command: `${card.tests.affected} ${file}`, workingCopy, outDir, commandOutput: COMMAND_OUTPUT, silence, signal, env: deps.env });
+      r = await deps.runPlainTestCommand({ command: `${card.tests.affected} ${shellWord(file)}`, workingCopy, outDir, engineDir, commandOutput: COMMAND_OUTPUT, silence, signal, env: deps.env });
     } catch {
       if (signal && signal.aborted) return { interrupted: stopReason(signal) };
       put(tests, 'unrun');
@@ -276,16 +282,18 @@ async function rerunFailing({ failing, card, workingCopy, outDir, silence, deps 
       put(tests, 'both');
       continue;
     }
-    // A rerun that names no failing test cannot show this one passing; one that names others shows it did.
+    // A rerun that names no failing test cannot show this one passing; one that names others shows it did. A test with
+    // no name cannot be told apart from another, so its file failing again counts against it.
     const again = failingTestDetails(output, family, { cwd: workingCopy });
-    for (const t of tests) bucket.set(t, !again.length || again.some((a) => a.file === t.file && a.name === t.name) ? 'both' : 'outside');
+    const same = (t) => again.some((a) => a.file === t.file && a.name !== null && a.name === t.name);
+    for (const t of tests) bucket.set(t, t.name === null || !again.length || same(t) ? 'both' : 'outside');
   }
   const of = (name) => failing.filter((t) => bucket.get(t) === name);
   return { outside: of('outside'), both: of('both'), unrun: of('unrun') };
 }
 
 // The lists for a run whose tests failed. -> { interrupted } or { lines }; a not-node line is scrubbed, then cut, here.
-async function failingLists({ result, card, workingCopy, outDir, silence, deps, scrub }) {
+async function failingLists({ result, card, workingCopy, outDir, engineDir, silence, deps, scrub }) {
   const output = String(result.output || '');
   const family = sniffFamily(output);
   const node = NODE_FAMILIES.includes(family);
@@ -298,7 +306,7 @@ async function failingLists({ result, card, workingCopy, outDir, silence, deps, 
   } else if (!rerunnable(card)) {
     lines.push(`  ${failing.length} tests fail under the engine's test sandbox:`, ...listLines(failing, { max }));
   } else {
-    const sorted = await rerunFailing({ failing, card, workingCopy, outDir, silence, deps });
+    const sorted = await rerunFailing({ failing, card, workingCopy, outDir, engineDir, silence, deps });
     if (sorted.interrupted) return sorted;
     const sections = [
       [sorted.outside, (n) => `  ${n} tests pass in the ordinary test job and fail under the engine's test sandbox:`],
@@ -453,7 +461,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
   // Everything is gathered before the first line, so a stop during the reruns prints the interrupted line alone.
   let lists = [];
   if (!testsPassed) {
-    const found = await failingLists({ result, card, workingCopy, outDir, silence: ctx.proc.worker.silence, deps, scrub: state.scrub });
+    const found = await failingLists({ result, card, workingCopy, outDir, engineDir, silence: ctx.proc.worker.silence, deps, scrub: state.scrub });
     if (found.interrupted) {
       say(`engine sandbox: the run was interrupted: ${found.interrupted}`);
       return 1;
