@@ -56,11 +56,19 @@ function fixture({ card = BASE_CARD, later = false, files = {} } = {}) {
   return { root, base, later: git('rev-parse', 'HEAD') };
 }
 
-const reviewReply = (text = 'line two is wrong') => JSON.stringify({
-  readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'nothing' },
-  findings: [{ inside: true, ship: false, where: 'src/a.js:2', text }],
+// A reply with one finding inside the change at src/a.js:2: listed (ship true) unless `ship` is false, when it is open
+// and sends the item back to Build.
+const READINGS = { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'nothing' };
+const reviewReply = (text = 'line two is wrong', { ship = true } = {}) => JSON.stringify({
+  readings: READINGS,
+  findings: [{ inside: true, ship, where: 'src/a.js:2', text }],
   verdicts: {},
 });
+const openReply = (text) => reviewReply(text, { ship: false });
+// A reply that finds nothing new and says the open finding f1 is fixed.
+const FIXED_REPLY = JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } });
+// A reply function for fakeLauncher: the n-th Review gets list[n - 1], the last one after the list runs out.
+const replies = (list) => { let n = 0; return () => list[Math.min(n++, list.length - 1)]; };
 
 // A card the Build worker leaves, with `status`; a gap's question goes in Open:.
 const cardText = (status, open = 'none') => `CARD 1\nItem: #42 Fix a\nDid: edited src/a.js\nChanged: src/a.js\nDecided: none\nFor the next step: none\nOpen: ${open}\nSTATUS: ${status}\n`;
@@ -94,9 +102,10 @@ function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', rep
   return fn;
 }
 
+// A test runner fake; `result` may be a function of the call number (1, 2, ...).
 function fakeRunner(result = { outcome: 'passed', output: '' }) {
   const calls = [];
-  const fn = async (opts) => { calls.push(opts); return result; };
+  const fn = async (opts) => { calls.push(opts); return typeof result === 'function' ? result(calls.length) : result; };
   fn.calls = calls;
   return fn;
 }
@@ -123,6 +132,12 @@ test('AC1.1: a scored item gives the four fields', async () => {
   assert.deepStrictEqual(line.filesBesideMerged, ['src/a.js']);
   assert.deepStrictEqual(line.tokens, { input: 20, output: 4, cacheWrite: 6, cacheRead: 8 });
   assert.strictEqual(line.findings.findings[0].where, 'src/a.js:2');
+  assert.deepStrictEqual(Object.keys(line), ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime']);
+  assert.strictEqual(line.route, 'small');
+  assert.strictEqual(line.pass, true);
+  assert.strictEqual(line.ceilings, 0);
+  assert.strictEqual(line.trips, 0);
+  assert.strictEqual(line.testsLastTime, true);
   const inside = await score({ fx, mergedFiles: ['src/a.js'] });
   assert.deepStrictEqual(inside.r.line.filesBesideMerged, []);
 });
@@ -434,9 +449,10 @@ test("Build's tries: a last try that ended with no valid card is held and scored
 });
 
 // The line of a Build that ended with no change: nothing tested, no files, Build's tokens (`builds` tries), no Review.
-const emptyLine = (held, builds) => ({
+const emptyLine = (held, builds, { ceilings = 0, trips = 0 } = {}) => ({
   item: '42', testsFirstTime: false, filesChanged: [], filesBesideMerged: [],
   tokens: { input: 10 * builds, output: 2 * builds, cacheWrite: 3 * builds, cacheRead: 4 * builds }, findings: null, held,
+  route: 'small', pass: false, failed: `held: ${held}`, ceilings, trips, testsLastTime: false,
 });
 
 test("Build's tries: an end that left no change is scored, not run: nothing tested, no files, Build's tokens, no Review", async () => {
@@ -457,7 +473,7 @@ test("Build's tries: an end that left no change is scored, not run: nothing test
 test("Build's tries: a last end at a ceiling that left no change is scored, its reason the ceiling's with no change", async () => {
   const launcher = fakeLauncher({ edit: false, card: null, build: { outcome: 'ceiling', reason: 'turns' } });
   const { r, runner } = await score({ launcher });
-  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (ceiling (turns) with no change)', 2) });
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (ceiling (turns) with no change)', 2, { ceilings: 2 }) });
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 0);
   assert.strictEqual(runner.calls.length, 0);
 });
@@ -593,7 +609,7 @@ test("Build's checks: an empty Build on the visit after a convention trip is sco
   const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
   assert.strictEqual(builds.length, 3);
   assert.ok(builds[1].input.includes(CONVENTION), 'the second visit came after the convention trip');
-  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (a done card and no change)', 3) }, "the line's tokens hold the first visit's worker too");
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (a done card and no change)', 3, { trips: 1 }) }, "the line's tokens hold the first visit's worker too");
   assert.strictEqual(runner.calls.length, 0);
 });
 
@@ -706,6 +722,122 @@ test('AC3.1: a root that ends a sentence is scrubbed, and a period that continue
   assert.strictEqual(scrub('<a /H/u>'), '<a ~>');
   assert.strictEqual(scrub('/H/u.x'), '/H/u.x');
   assert.strictEqual(scrub('/H/u;x'), '/H/u;x');
+});
+
+// ---- trips back to Build, as the engine takes them ----
+
+// Runs `fn` with build.runBuild and review.runReview wrapped on the module exports (score-item calls them through the
+// module), recording what each Build try and each Review try was handed.
+const buildMod = require('../../plugin/bin/lib/engine/build');
+const reviewMod = require('../../plugin/bin/lib/engine/review');
+async function withHanded(fn) {
+  const handed = { build: [], review: [] };
+  const { runBuild } = buildMod;
+  const { runReview } = reviewMod;
+  buildMod.runBuild = (args) => { handed.build.push(args.material); return runBuild(args); };
+  reviewMod.runReview = (args) => { handed.review.push({ material: args.material, openIds: args.openIds }); return runReview(args); };
+  try { return { ...(await fn()), handed }; } finally { buildMod.runBuild = runBuild; reviewMod.runReview = runReview; }
+}
+const FAILED = { outcome: 'failed', reason: null, output: 'not ok 1 - a is wrong\n' };
+const PASSED = { outcome: 'passed', output: '' };
+const failsFirst = () => fakeRunner((n) => (n === 1 ? FAILED : PASSED));
+const F1 = [{ read: 'f1 at src/a.js:2', text: 'line two is wrong' }];
+
+test('AC1.1: a failing first test then a passing one makes one trip back and passes', async () => {
+  const runner = failsFirst();
+  const { r, handed } = await withHanded(() => score({ runner }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.testsFirstTime, false);
+  assert.strictEqual(r.line.testsLastTime, true);
+  assert.strictEqual(r.line.pass, true);
+  assert.strictEqual(r.line.failed, undefined);
+  assert.strictEqual(runner.calls.length, 2);
+  assert.strictEqual(handed.build.length, 2);
+  assert.strictEqual(handed.build[0]['failing-output'], undefined);
+  assert.strictEqual(handed.build[1]['failing-output'], FAILED.output, "the second Build is handed the first Test's output");
+  assert.strictEqual(handed.review.length, 1, 'the visit whose tests failed goes back before Review');
+});
+
+test('AC2.1: a finding inside the change with ship false, then a fixed verdict, makes one trip back and passes', async () => {
+  const launcher = fakeLauncher({ reply: replies([openReply(), FIXED_REPLY]) });
+  const { r, handed } = await withHanded(() => score({ launcher }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(handed.review.length, 2);
+  assert.strictEqual(handed.review[0].material.finding, undefined);
+  assert.deepStrictEqual(handed.review[0].openIds, []);
+  assert.deepStrictEqual(handed.review[1].material.finding, F1);
+  assert.deepStrictEqual(handed.review[1].openIds, ['f1']);
+  assert.deepStrictEqual(handed.build[1].finding, F1, 'the second Build is handed the open finding');
+  assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.pass, true);
+});
+
+test('AC2.2: a finding still open until the trips run out ends held', async () => {
+  const launcher = fakeLauncher({ reply: () => openReply() });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (finding)');
+  assert.strictEqual(r.line.failed, 'held: a third trip back to build would be needed (finding)');
+  assert.ok(r.line.failed.includes('third trip back'));
+  assert.strictEqual(r.line.trips, PROC.roundTrips);
+  assert.strictEqual(r.line.trips, 2);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 3);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 3);
+});
+
+test('AC3.1: a ceiling try continued to a finish gives ceilings 1 and fails on the ceiling', async () => {
+  const launcher = fakeLauncher({ build: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}), card: (n) => (n === 1 ? 'partial' : 'done') });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, undefined);
+  assert.strictEqual(r.line.ceilings, 1);
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(r.line.failed, 'a visit ended at the ceiling');
+});
+
+test('AC4.1: a last try at the ceiling is held, counts its ceiling, and fails on held', async () => {
+  const launcher = fakeLauncher({ build: { outcome: 'ceiling', reason: 'turns' }, card: 'partial' });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.match(r.line.held, /^no usable end in 2 tries \(/);
+  assert.ok(r.line.ceilings >= 1, String(r.line.ceilings));
+  assert.ok(r.line.failed.startsWith('held: '), r.line.failed);
+  assert.strictEqual(r.line.pass, false);
+});
+
+test('AC6.1: with roundTrips 1, a failing test then a finding ends held at the finding', async () => {
+  const { r } = await score({ proc: { ...PROC, roundTrips: 1 }, runner: failsFirst(), launcher: fakeLauncher({ reply: () => openReply() }) });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (finding)');
+  assert.ok(r.line.held.endsWith('(finding)'));
+  assert.strictEqual(r.line.trips, 1);
+});
+
+test('AC6.2: with roundTrips 3, the item takes both trips', async () => {
+  const launcher = fakeLauncher({ reply: replies([openReply(), FIXED_REPLY]) });
+  const { r } = await score({ proc: { ...PROC, roundTrips: 3 }, runner: failsFirst(), launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.trips, 2);
+  assert.strictEqual(r.line.pass, true);
+});
+
+test('AC6.3: the convention trip counts in the same counter', async () => {
+  const launcher = writesB([]);
+  const { r, runner } = await score({
+    fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard,
+    proc: { ...PROC, roundTrips: 1 }, runner: fakeRunner(FAILED),
+  });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (tests-failed)');
+  assert.ok(r.line.held.endsWith('(tests-failed)'));
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.testsLastTime, false);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 2);
+  assert.strictEqual(runner.calls.length, 1, 'the convention trip came before any Test');
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 1, 'held is still reviewed once');
 });
 
 // ---- parity with the engine's per-try judging ----

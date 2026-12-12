@@ -295,7 +295,8 @@ test("an item whose Build ended with no change is scored, counts as run, and the
   const code = await run([set], s.deps);
   assert.deepEqual(s.out.map((l) => JSON.parse(l)), [{
     item: '7', testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: { input: 10, output: 2, cacheWrite: 0, cacheRead: 4 },
-    findings: null, held: 'no usable end in 2 tries (a done card and no change)',
+    findings: null, held: 'no usable end in 2 tries (a done card and no change)', route: 'small', pass: false,
+    failed: 'held: no usable end in 2 tries (a done card and no change)', ceilings: 0, trips: 0, testsLastTime: false,
   }]);
   assert.deepEqual(launches, ['build-7-1', 'build-7-2']);
   assert.equal(code, 0, s.err.join('\n'));
