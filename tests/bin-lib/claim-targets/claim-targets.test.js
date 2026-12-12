@@ -225,7 +225,12 @@ test('(a) two absent targets: both claimed, create-only writes, label + comment 
 });
 
 // #7010: the claim blob carries the release of the code that wrote it.
-for (const [label, release, expected] of [['holds the release deps.release gave', '6.201.0', '6.201.0'], ['writes no release key when deps.release is null', null, undefined], ['defaults to the running plugin release when deps.release is unset', undefined, pluginRelease()]]) {
+const RELEASE_CASES = [
+  ['holds the release deps.release gave', '6.201.0', '6.201.0'],
+  ['writes no release key when deps.release is null', null, undefined],
+  ['defaults to the running plugin release when deps.release is unset', undefined, pluginRelease()],
+];
+for (const [label, release, expected] of RELEASE_CASES) {
   test(`AC10.1: a claim written by claim-targets ${label}`, () => {
     const { ghApi, calls } = makeGhApi({ reads: { 720: [readAbsent, confirmRead()] }, writes: { 720: [writeOk] } });
     const { gh } = makeGh({});

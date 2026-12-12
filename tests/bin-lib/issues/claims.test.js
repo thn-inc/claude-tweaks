@@ -1,8 +1,8 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { readText } = require('../../helpers/read-skill');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const {
   DEFAULT_TTL_HOURS,
   CLAIMS_BRANCH,
