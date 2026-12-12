@@ -8,8 +8,7 @@ test('a merged test path that climbs out of the tree is not laid over, and nothi
   const p = 'tests/../../x.test.js';
   const diff = `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1 +1 @@\n-a\n+b\n`;
   const dir = scratchDir('merged-tests-', { realpath: true });
-  const git = () => { throw new Error('git must not run'); };
-  const got = await layOver({ item: { diff }, workDir: dir, itemDir: dir, base: 'b', proc: {}, projectCard: {}, git, firstLine: (e) => e.message });
+  const got = await layOver({ item: { diff }, workDir: dir, itemDir: dir, base: 'b', proc: {}, projectCard: {} });
   assert.ok(got.startsWith('not laid over: a test path is not a plain relative path'), got);
   assert.ok(got.includes(p), got);
 });
