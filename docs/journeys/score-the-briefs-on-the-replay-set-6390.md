@@ -7,6 +7,8 @@ files:
   - tools/engine-replay-score/block.js
   - tools/engine-replay-score/harness-git.js
   - tools/engine-replay-score/stamp.js
+  - tools/engine-replay-set.js
+  - tools/engine-replay-score/build-set.js
   - tests/bin-lib/engine/scored-stamp.test.js
   - plugin/engine/process.json
   - plugin/engine/briefs/*.md
@@ -87,4 +89,4 @@ files:
 
 ## Origin
 
-Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task). Record #7008 (factory v7 slice 4, walk 0's score) added the pass per item, the trips back, the merged change's own tests, `--route`/`--items` and the score block.
+Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task). Record #7008 (factory v7 slice 4, walk 0's score) added the pass per item, the trips back, the merged change's own tests, `--route`/`--items` and the score block. Record #7007 (factory v7 slice 4) added `tools/engine-replay-set.js`, which builds the 12 medium items' folders, `size` file included, by the rule fixed on 2026-12-11.
