@@ -10,33 +10,27 @@
 //  - Reasons are the REFUSED_REASONS of shapes.js. A fault of the repository (no card, a card that does not validate, a
 //    `tests.affected` the launcher would refuse, a convention document missing from main or of a wrong form) is
 //    `waiting: 'setup'`, never a refusal: it is not the item's. `engine: on|off` is the loop's rule, not admit's.
-//  - Order: gone, engine-settings, not-small, not-ready, not-granted, set-aside, part-of-an-order, blocked, body-too-long,
-//    claim, the card (setup), screen-path, conventions-too-long, then the waits (queued, questions, allowance). The cheap
-//    checks come first so nothing is read for an item a label refuses.
-//  - Blockers: one verdict as dispatch's queue pull gives (record-dependencies.js's helpers), over the three forms of the
-//    body (`Blocked by #N`, `Blocked by owner/name#N`, the symbolic line) and the native `blockedBy`. A state that cannot
-//    be read blocks (fail closed). Foreign states are read through `github.api` and handed to bodyForeignBlockers as
-//    `states`, so its CLI leg never starts; a spawn that is asked anyway throws and reads null.
-//  - Limits are read from the process data (the implement step's material); nothing here holds a number.
+//  - Order: gone, engine-settings, the door's verdict (door.js's reading order: claim, line, blockers, failing-base, size,
+//    set-aside, order, body), the card's tests.* setup waits, the policy and models read, then a screen path or conventions
+//    over the limit (held until the repository's setup is known good), then the waits (queued, questions, allowance).
+//  - Blockers: door.js's `blockers` (one verdict as dispatch's queue pull gives, fail closed).
+//  - Limits are read from the process data by door.js's `limits`; nothing here holds a number.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { GithubError, readClaim } = require('./claim');
+const { GithubError } = require('./claim');
 const { allowanceWait } = require('./allowance');
-const { buildGrant, issueLabelState, noticeNotCounted, unreadableError } = require('./admin-labels');
-const pulls = require('./pulls');
+const { noticeNotCounted } = require('./admin-labels');
 const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
-const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
-const { conventionsFor, matchesAny } = require('./paths');
-const { limits, CARD_PATH, POLICY_PATH, readMain, keyFilesOf, blockers } = require('./door');
+const { STEPS, workerSteps, parseEventLines } = require('./shapes');
+const { CARD_PATH, POLICY_PATH, readMain, keyFilesOf, gatherDoor, verdict, DoorSetupError } = require('./door');
 const { resolve } = require('../model-profiles/profiles');
 const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
-const { LABELS, TIERS } = require('../issues/record-vocabulary');
+const { LABELS } = require('../issues/record-vocabulary');
 
 const ROUTE = 'small';
 const AFFECTED = /^[A-Za-z0-9._\/:=-]+( [A-Za-z0-9._\/:=-]+)*$/;
-const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
 const { oneLine } = files;
 
 const hasLabel = (issue, name) => issue.labels.includes(name);
@@ -125,42 +119,31 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   if (issue.state !== 'OPEN') return { ok: false, gone: true, text: `${where} is closed` };
 
   if (hasLabel(issue, LABELS.ENGINE_SETTINGS)) return { ok: false, gone: true, text: `${where} is the Engine settings issue, never an item` };
-  if (!hasLabel(issue, SMALL)) return refusal(ctx, 'not-small', `${where} is not labelled ${SMALL}`);
-  if (!hasLabel(issue, LABELS.READY)) return refusal(ctx, 'not-ready', `${where} is not labelled ${LABELS.READY}`);
-  const events = pulls.issueEvents(github, slug, number); // one read of the issue's events serves the grant and the set-aside label
-  const grant = buildGrant({ github, slug, number, permissions, events }); // GithubError when a labeler's permission cannot be read
-  if (say) noticeNotCounted(say, number, LABELS.AUTO_BUILD, grant, noticed);
-  if (!grant.on) return refusal(ctx, 'not-granted', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`);
-  const aside = issueLabelState({ github, slug, number, label: LABELS.SET_ASIDE, permissions, events }); // counted like the grant: an admin's label, until an admin takes it off
-  if (aside.unreadable !== null) throw unreadableError(slug, number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
-  if (say) noticeNotCounted(say, number, LABELS.SET_ASIDE, aside, noticed);
-  if (aside.on) return refusal(ctx, 'set-aside', `${where} is set aside: put it back to have it taken`);
-  if (issue.parent !== null || issue.subIssues > 0) {
-    return refusal(ctx, 'part-of-an-order', issue.parent !== null ? `${where} is a part of order #${issue.parent}` : `${where} is the parent of ${issue.subIssues} part(s)`);
-  }
-
-  const held = blockers({ github, slug, issue });
-  if (held.length) return refusal(ctx, 'blocked', `${where} is blocked by ${held.map(oneLine).join(', ')}`);
-
-  const max = limits(proc);
-  if (issue.body.length > max.issue) {
-    return refusal(ctx, 'body-too-long', `${where} has a body of ${issue.body.length} characters; the limit is ${max.issue}`);
-  }
-
-  const seen = readClaim({ github, slug, number, host, machine, now });
-  const unparsed = seen.state === 'unreadable' && !seen.transport; // claimIssue's answer is `claimed` too
-  if (seen.state === 'foreign' || unparsed) return refusal(ctx, 'claimed', `${where} is claimed: ${oneLine(seen.detail)}`);
-  if (seen.state === 'unreadable') throw new GithubError(`claim of ${where}`, oneLine(seen.detail));
-
   const setup = (text) => wait('setup', `${slug}: ${text}`);
-  const read = readMain(github, slug, CARD_PATH);
-  if (read.bad) return setup(`the project card ${read.bad}`);
-  const found = read.file;
-  if (found === null) return setup(`there is no project card at ${CARD_PATH} on the default branch`);
-  let card;
-  try { card = parseProjectCard(found.text); } catch (err) { return setup(`the project card does not parse (${oneLine(err.message)})`); }
-  const verdict = validateProjectCard(card);
-  if (!verdict.ok) return setup(`the project card is not valid (${verdict.errors.map(oneLine).join('; ')})`);
+  let door;
+  try {
+    door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy, process: proc });
+  } catch (err) {
+    if (err instanceof DoorSetupError) return setup(err.text);
+    throw err;
+  }
+  if (say) {
+    noticeNotCounted(say, number, LABELS.AUTO_BUILD, door.grant, noticed);
+    noticeNotCounted(say, number, LABELS.SET_ASIDE, door.aside, noticed);
+  }
+  const v = verdict(door.facts, { process: proc });
+  let late = null; // a screen path or conventions over the limit are refused after the repository's setup waits (the card's tests.*, the policy)
+  if (v.verdict === null) {
+    if (v.outside === 'claimed') return refusal(ctx, 'claimed', v.text);
+    return refusal(ctx, hasLabel(door.facts.issue, LABELS.READY) ? 'not-granted' : 'not-ready', v.text);
+  }
+  if (v.verdict === 'waits') return refusal(ctx, v.reason, v.text);
+  if (v.verdict === 'session') {
+    if (v.reason === 'screen-path' || v.reason === 'conventions-too-long') late = v;
+    else return refusal(ctx, v.reason, v.text);
+  }
+  const card = door.card;
+
   if (!AFFECTED.test(card.tests.affected)) return setup('tests.affected may hold only letters, digits and ._/:=-, in words one space apart');
   if (card.tests.baseline !== undefined && !AFFECTED.test(card.tests.baseline)) return setup('tests.baseline may hold only letters, digits and ._/:=-, in words one space apart');
   if ('install' in card.tests && !AFFECTED.test(card.tests.install)) return setup('tests.install may hold only letters, digits and ._/:=-, in words one space apart');
@@ -177,24 +160,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
     return setup(`the policy file is not usable (${oneLine(err.message)})`);
   }
 
-  const keyFiles = keyFilesOf(issue);
-  for (const file of keyFiles) {
-    if (matchesAny(file, card.screens)) return refusal(ctx, 'screen-path', `${where} names ${oneLine(file)}, a screen path of the project card`);
-  }
-
-  const conventions = [];
-  let total = 0;
-  for (const c of conventionsFor(keyFiles, card.conventions)) {
-    const got = readMain(github, slug, c.read);
-    if (got.bad) return setup(`the convention document ${got.bad}`);
-    const doc = got.file;
-    if (doc === null) return setup(`the convention document ${oneLine(c.read)} is not on the default branch`);
-    conventions.push({ read: c.read, text: doc.text });
-    total += doc.text.length;
-  }
-  if (total > max.convention) {
-    return refusal(ctx, 'conventions-too-long', `${where}'s conventions total ${total} characters; the limit is ${max.convention}`);
-  }
+  if (late) return refusal(ctx, late.reason, late.text);
 
   const others = siblings(dir, slug, number);
   // an item that waits for the maintainer (held, waiting at Accept, or with a pending question: checkpoint.waitsForYou)
@@ -213,13 +179,14 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
       process: `${proc.process}@${proc.version}`,
       route: ROUTE,
       stations: [...proc.routes[ROUTE]],
-      card: found.sha7,
+      card: door.cardSha7,
       projectCard: card,
       models,
       issue: { title: issue.title, body: issue.body },
-      keyFiles,
-      conventions,
+      keyFiles: door.facts.keyFiles,
+      conventions: door.conventions,
       mode: named ? 'named' : 'loop',
+      wider: door.facts.setting.wider,
     },
   };
 }

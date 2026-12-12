@@ -33,7 +33,7 @@ test('a fully admissible item is admitted with its plan, and nothing is written'
   const w = world();
   const r = run(w);
   assert.strictEqual(r.ok, true);
-  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'keyFiles', 'conventions', 'mode']);
+  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'keyFiles', 'conventions', 'mode', 'wider']);
   assert.strictEqual(r.plan.process, 'build-an-item@1');
   assert.strictEqual(r.plan.route, 'small');
   assert.deepStrictEqual(r.plan.stations, proc.routes.small);
@@ -76,11 +76,11 @@ test('a condition that is not met refuses with its reason and writes one event t
   }
 });
 
-test('a label that refuses leaves no read beyond the issue, and a repeat of a refusal writes no second event', () => {
+test('a label that refuses reads no file and writes nothing, and a repeat of a refusal writes no second event', () => {
   const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
   run(w); run(w); run(w);
   assert.deepStrictEqual(w.reads, ['issue acme/widgets#7', 'issue acme/widgets#7', 'issue acme/widgets#7']);
-  assert.deepStrictEqual(w.apiCalls, []);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|labels|comments/.test(a.join(' '))), []);
   assert.strictEqual(eventLines(w).length, 1);
   // another reason is its own event; an unreadable line in the log does not hide the earlier one
   fs.appendFileSync(path.join(w.dir, 'events.jsonl'), '{ cut off\n');
@@ -629,10 +629,10 @@ test('AC7.1a: a counted set-aside refuses with reason set-aside and its text, an
   assert.strictEqual(eventLines(w).length, 1, 'a repeat writes no second event');
 });
 
-test('AC7.2: a set-aside refuses before the claim, the card or any file is read (run-item.js covers that nothing is claimed)', () => {
+test('AC7.2: a set-aside refuses before the card or any file is read, and writes nothing (the claim is read first, as the door\'s order says)', () => {
   const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
   assert.strictEqual(run(w).refused, 'set-aside');
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), [], 'no claim read, no write');
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method/.test(a.join(' '))), [], 'no write');
   assert.deepStrictEqual(w.reads.filter((x) => x.startsWith('file ')), [], 'no file of the repository read');
 });
 
@@ -661,7 +661,62 @@ test('AC7.4: a set-aside labeler whose permission cannot be read throws GithubEr
   const w = world({ events: [asideEvent(20, 'labeled', 'ghost', '2026-12-04T09:00:00Z')], permissions: { 'build-admin': 'admin', ghost: 'down' } });
   assert.throws(() => run(w), (err) => err instanceof GithubError && /set-aside label of acme\/widgets#7/.test(err.message));
   assert.deepStrictEqual(eventLines(w), []);
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|claims\//.test(a.join(' '))), []);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /--method/.test(a.join(' '))), []);
+});
+
+const MARKER = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
+
+test('AC10.1: a failing-base issue is refused failing-base with one refused event that validates', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'], body: `The base fails on main.\n\n${MARKER}` });
+  const r = run(w);
+  assert.deepStrictEqual(refusedOf(r), [false, 'failing-base']);
+  assert.strictEqual(r.text, 'acme/widgets#7 carries the engine\'s failing-base marker: it is the session lane\'s whatever its size');
+  const ev = eventLines(w);
+  assert.strictEqual(ev.length, 1);
+  assert.deepStrictEqual([ev[0].kind, ev[0].reason], ['refused', 'failing-base']);
+  assert.deepStrictEqual(shapes.validateEvent(ev[0]), { ok: true, errors: [] });
+});
+
+test('AC10.1: the door\'s order: a foreign claim now comes before an oversized body, a blocker before the size, the line before the size', () => {
+  const w = withIssue(world(), { body: 'x'.repeat(MATERIAL.issue + 1) });
+  w.claims.set(7, liveClaim());
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'claimed']);
+  const blocked = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'], body: 'Blocked by #5\n' });
+  blocked.issues.set(5, goodIssue({ number: 5 }));
+  assert.deepStrictEqual(refusedOf(run(blocked)), [false, 'blocked']);
+  assert.deepStrictEqual(refusedOf(run(withIssue(world(), { labels: ['size:medium', 'auto:build'] }))), [false, 'not-ready']);
+});
+
+test('the plan carries wider from the setting line read at the head of main', () => {
+  assert.strictEqual(run(world()).plan.wider, false);
+  assert.strictEqual(run(world(), { policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } }).plan.wider, true);
+  assert.strictEqual(run(world(), { policy: { 'engine-takes-wider': 'on' } }).plan.wider, false);
+  const w = world();
+  w.files.set(POLICY_PATH, { text: 'engine-takes-small: on\nengine-takes-wider: on\n', sha7: 'abcdef0' });
+  assert.strictEqual(run(w, { policy: undefined }).plan.wider, true);
+});
+
+test('an oversized body in a repository with no card is refused body-too-long: the length needs no card', () => {
+  const w = withIssue(world(), { body: 'x'.repeat(MATERIAL.issue + 1) });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'body-too-long']);
+});
+
+test('a screen-path item in a repository whose tests.affected is unusable waits on setup, as today (AC10)', () => {
+  const w = world();
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - src/**').replace('affected: npm test', 'affected: "npm test && ls"'), sha7: '3fa9c02' });
+  const r = run(w); // key file src/a.js is a screen of the card, and the card's tests.affected is one the launcher would refuse
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup']);
+  assert.deepStrictEqual(eventLines(w), [], 'the setup wait comes before the held screen-path refusal, so no refused event');
+});
+
+test('a set-aside item in a repository with no card is refused set-aside: a card fault waits only for an item past the early marks', () => {
+  const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'set-aside']);
+  const good = world();
+  good.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual([run(good).ok, run(good).waiting], [false, 'setup']);
 });
 
 // An item in its window after an acceptance (#6810): what the verdict's move writes.

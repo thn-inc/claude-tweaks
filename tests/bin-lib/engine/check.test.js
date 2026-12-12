@@ -608,8 +608,8 @@ test('balanced: the checker itself tells a broken query from a good one, and rea
 });
 
 test('every GraphQL query the engine sends is well formed: braces and parentheses balance (a real GitHub rejects one that does not)', () => {
-  // the literal queries, read from the source: the issue read (claim.js) and a blocker's state in another repository (admit.js)
-  for (const file of ['claim.js', 'admit.js']) {
+  // the literal queries, read from the source: the issue read (claim.js) and a blocker's state in another repository (door.js, which holds admit's blocker read)
+  for (const file of ['claim.js', 'door.js']) {
     const text = readText(path.join(LIB, 'engine', file));
     const literals = [...text.matchAll(/'(query\([^']*)'/g)].map((m) => m[1]);
     assert.ok(literals.length >= 1, `${file}: no query literal found`);
