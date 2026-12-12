@@ -690,7 +690,7 @@ test('engine status: any argument prints the usage and returns 2', async (t) => 
   const w = world(t);
   const c = cli(w);
   assert.strictEqual(await engine.run(['status', 'now'], c.deps), 2);
-  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken]\n']);
+  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken | --order N | --order owner/name#N]\n']);
 });
 
 test('engine status through run prints the lines and returns the code', async (t) => {
@@ -893,7 +893,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
     'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
   ].join('\n');
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
-  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', notTakenLines: 'function', refsText: 'function', USAGE_STATUS: 'string' };
+  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', notTakenLines: 'function', orderLines: 'function', refsText: 'function', USAGE_STATUS: 'string', USAGE_ORDER: 'string' };
   const setupKinds = {
     ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function', loginWaitOf: 'function',
@@ -1538,4 +1538,115 @@ test('a blocker in another repository has its claim and issue read through githu
   assert.ok(seen.includes('read the claim'), seen.join(', '));
   assert.ok(seen.includes('issue thn-inc/dispatch#655'), seen.join(', '));
   assert.strictEqual(r.code, 0);
+});
+
+// ---- #7026: engine status --order N ----
+
+const ORDER_HEAD = (k) => `order #7000 · ${k} parts · the door's verdict today`;
+const orderCard = () => readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - src/ui/**');
+const keyed = (...files) => files.map((f) => `- \`${f}\``).join('\n');
+const sized = (number, size, body, files, extra = {}) => goodIssue({ number, title: `Part ${number}`, body: `${body}\n\n### Key Files\n\n${keyed(...files)}\n`, parent: 7000, labels: [VOCAB.READY, VOCAB.AUTO_BUILD, `size:${size}`], ...extra });
+
+// An order #7000 of eight parts, the policy line on main and a card with a screen path and the engine's own guarded paths.
+function orderWorld(t) {
+  const w = world(t);
+  paths_add(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.files.set(CARD, { text: orderCard(), sha7: '3fa9c02' });
+  w.issues.set(7000, goodIssue({ number: 7000, title: 'The order', subIssues: 8, labels: [] }));
+  w.issues.set(7001, sized(7001, 'low', 'Small.', ['src/a.js']));
+  w.issues.set(7002, sized(7002, 'low', 'No key files named.', []));
+  w.issues.set(7003, sized(7003, 'medium', 'Medium, guarded.', ['plugin/bin/engine.js']));
+  w.issues.set(7004, sized(7004, 'low', 'Blocked by #7003', ['plugin/bin/lib/engine/door.js']));
+  w.issues.set(7005, sized(7005, 'low', 'Blocked by #7003\nBlocked by #7004', ['src/ui/page.js']));
+  w.issues.set(7006, sized(7006, 'low', 'Closed.', ['src/a.js'], { state: 'CLOSED' }));
+  w.issues.set(7007, sized(7007, 'low', 'Closed.', ['src/a.js'], { state: 'CLOSED', stateReason: 'NOT_PLANNED' }));
+  w.issues.set(7008, sized(7008, 'low', 'Not ready.', ['src/a.js'], { labels: [VOCAB.AUTO_BUILD, 'size:low'] }));
+  return w;
+}
+const orderOf = (w, extra = {}) => status.orderLines({ dir: w.dir, github: w.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess(), slug: SLUG, number: 7000, ...extra });
+
+test('AC7.1: engine status --order 7000 prints the door verdict for every part, grouped as walk 2 draws it', (t) => {
+  const w = orderWorld(t);
+  w.issues.delete(7006); w.issues.delete(7007); w.issues.delete(7008); w.issues.delete(7002);
+  w.issues.get(7000).subIssues = 4;
+  const r = orderOf(w);
+  assert.deepStrictEqual(r.lines, [
+    ORDER_HEAD(4),
+    "  the engine's              #7001 small · #7004 small, waits for #7003",
+    "  the session lane's        #7003 medium · #7005 a screen path, waits for #7003 and #7004",
+    '  will stop at Merge        #7003 and #7004 name a guarded path in their key files: yours to read',
+  ]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('a closed part and a not-ready part are listed under the lane they would get, with merged / not ready', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7009, sized(7009, 'low', 'No grant.', ['src/a.js'], { labels: [VOCAB.READY, 'size:low'] }));
+  w.issues.get(7000).subIssues = 9;
+  const r = orderOf(w);
+  assert.deepStrictEqual(r.lines.slice(0, 2), [ORDER_HEAD(9), "  the engine's              #7001 small · #7002 small, names no key files · #7004 small, waits for #7003 · #7006 small, merged · #7007 small, closed · #7008 small, not ready · #7009 small, no grant"]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('a claimed part is listed with claimed', (t) => {
+  const w = orderWorld(t);
+  w.blobs.set('claims/issue-7001.json', { content: JSON.stringify({ runId: '2026-11-30T070000-spec-7001', claimedAt: new Date(w.now - 3 * HOUR_MS).toISOString(), ttlHours: 8, host: 'laptop' }), sha: 'c'.repeat(40) });
+  assert.ok(orderOf(w).lines[1].includes('#7001 small, claimed · '), orderOf(w).lines[1]);
+});
+
+test('AC8.2: --order on an issue with no sub-issues prints the not-an-order line and exits 1; a missing issue says so', (t) => {
+  const w = orderWorld(t);
+  assert.deepStrictEqual(orderOf(w, { number: 7001 }), { lines: ['#7001 is not an order: it has no parts'], code: 1 });
+  assert.deepStrictEqual(orderOf(w, { number: 9999 }), { lines: ['#9999: no such issue'], code: 1 });
+});
+
+test('a failed read of the parts says so with its message, and a part whose read fails is listed as could not be read', (t) => {
+  const w = orderWorld(t);
+  const down = { ...w.github, api: (args, call) => { if (args.some((a) => /subIssues/.test(String(a)))) throw new claim.GithubError('the parts', 'HTTP 502'); return w.github.api(args, call); } };
+  const r = orderOf(w, { github: down });
+  assert.strictEqual(r.code, 1);
+  assert.match(r.lines[0], /^order #7000 could not be read \(.*HTTP 502/);
+  const one = { ...w.github, issue: (slug, n) => { if (n === 7001) throw new claim.GithubError('issue', 'HTTP 502'); return w.github.issue(slug, n); } };
+  const p = orderOf(w, { github: one });
+  assert.strictEqual(p.code, 1);
+  assert.ok(p.lines[2].includes('#7001 could not be read'), p.lines[2]);
+  assert.ok(!p.lines[1].includes('#7001'), 'not under the engine');
+});
+
+test('a part in another repository is labelled owner/name #N and read through that repository\'s client', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(655, sized(655, 'low', 'Elsewhere.', ['src/a.js'], { repo: 'thn-inc/dispatch', parent: 7000 }));
+  w.issues.get(7000).subIssues = 9;
+  const theirs = w.makeGithub(claim, 'thn-inc/dispatch');
+  const seen = [];
+  const github = { ...w.github, for: (repo) => (repo === 'thn-inc/dispatch' ? { ...theirs, issue: (slug, n) => { seen.push(`${slug}#${n}`); return theirs.issue(slug, n); } } : w.github.for(repo)) };
+  const r = orderOf(w, { github });
+  assert.ok(r.lines[1].includes('thn-inc/dispatch #655 small'), r.lines[1]);
+  assert.deepStrictEqual(seen, ['thn-inc/dispatch#655']);
+  assert.strictEqual(orderOf(w, { github, longForm: true }).lines[0], 'order acme/widgets #7000 · 9 parts · the door\'s verdict today');
+});
+
+test('AC8.3: engine status --order makes no write to GitHub and no file in the engine folder', async (t) => {
+  const w = orderWorld(t);
+  const before = snapshot(w.dir);
+  const seen = [];
+  const c = cli(w, { createGithub: () => ({ ...w.github, api: (args, call) => { seen.push(args); return w.github.api(args, call); } }) });
+  assert.strictEqual(await engine.run(['status', '--order', '7000'], c.deps), 0, c.out.join(''));
+  assert.ok(c.out[0].startsWith('order #7000 · 8 parts'), c.out[0]);
+  assert.deepStrictEqual(w.writes, []);
+  assert.deepStrictEqual(w.created, []);
+  assert.ok(seen.length > 0);
+  assert.ok(!seen.some((a) => a.some((x, i) => /^(-X|--method)$/.test(String(x)) && /^(POST|PATCH|PUT|DELETE)$/i.test(String(a[i + 1])))), 'only reads');
+  assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('a part in a repository with no token is listed as could not be read', async (t) => {
+  const w = orderWorld(t);
+  w.issues.set(655, sized(655, 'low', 'Elsewhere.', ['src/a.js'], { repo: 'thn-inc/dispatch', parent: 7000 }));
+  w.issues.get(7000).subIssues = 9;
+  const noCred = { ...w.github, for: (repo) => { if (repo === 'thn-inc/dispatch') throw new claim.NoCredentialError('no token for thn-inc/dispatch'); return w.github.for(repo); } };
+  const r = orderOf(w, { github: noCred });
+  assert.strictEqual(r.code, 1);
+  assert.ok(r.lines[2].includes('thn-inc/dispatch #655 could not be read'), r.lines[2]);
 });

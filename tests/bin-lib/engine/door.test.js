@@ -379,3 +379,14 @@ test('with no process the reader reads the card for an oversized body (check 8 i
   assert.ok(!withProc.reads.includes('file .claude-tweaks/project-card.yml'), withProc.reads.join(', '));
   assert.deepStrictEqual(said(verdict(g, RELEASE)), ['session', 'body-too-long']);
 });
+
+test('gatherDoor everything: true reads the card for a not-small item, which the early mark otherwise stops before', () => {
+  const medium = () => withIssue(world(), { labels: MEDIUM });
+  const without = door.gatherDoor({ github: medium().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc });
+  assert.deepStrictEqual([without.card, without.facts.keyFiles], [null, null]);
+  const all = door.gatherDoor({ github: medium().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc, everything: true });
+  assert.notStrictEqual(all.card, null);
+  assert.deepStrictEqual(all.facts.keyFiles, ['src/a.js']);
+  const closed = withIssue(world(), { state: 'CLOSED' });
+  assert.deepStrictEqual(door.gatherDoor({ github: closed.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc, everything: true }).facts.keyFiles, ['src/a.js'], 'a closed item too');
+});

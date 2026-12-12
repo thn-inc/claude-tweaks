@@ -65,7 +65,7 @@ const loopModule = require('./lib/engine/loop');
 const periodModule = require('./lib/engine/period');
 const answerRead = require('./lib/engine/answer-read');
 const word = require('./lib/engine/word');
-const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
+const { GRAPHQL_INT_MAX, parseCrossRepoRef } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
 const HUB = 'github.com';
@@ -571,7 +571,13 @@ const resumeVerb = pauseVerbOf(pause.resumeCommand);
 async function statusVerb(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`);
   const notTaken = args.length === 1 && args[0] === '--not-taken';
-  if (args.length && !notTaken) { out(statusModule.USAGE_STATUS); return 2; }
+  let order = null; // --order N (this repository) | --order owner/name#N
+  if (args[0] === '--order' && args.length <= 2 && !args.includes('--not-taken')) {
+    const ref = args.length === 2 ? parseCrossRepoRef(args[1]) : null;
+    if (args.length === 2 && /^#?[1-9]\d*$/.test(args[1]) && Number(args[1].replace('#', '')) <= GRAPHQL_INT_MAX) order = { number: Number(args[1].replace('#', '')), slug: null };
+    else if (ref && ref.number >= 1 && ref.number <= GRAPHQL_INT_MAX) order = { number: ref.number, slug: ref.repository };
+    else { out(statusModule.USAGE_ORDER); return 2; }
+  } else if (args.length && !notTaken) { out(statusModule.USAGE_STATUS); return 2; }
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
@@ -585,6 +591,13 @@ async function statusVerb(args, deps) {
       }
       throw err;
     }
+  }
+  if (order !== null) {
+    const listed = paths.readRepositories(dir);
+    if (order.slug === null && listed.length !== 1) { out(`engine status --order: the engine's list holds ${listed.length} repositories; name one as --order owner/name#N`); return 2; }
+    const r = statusModule.orderLines({ dir, github, now: deps.now, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), slug: order.slug || listed[0], number: order.number, longForm: order.slug !== null });
+    for (const line of r.lines) out(line);
+    return r.code;
   }
   const idLines = statusModule.identityLines({
     dir, now: deps.now, repos: paths.readRepositories(dir), host: HUB, source, login: () => github.login(),

@@ -25,10 +25,13 @@ const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
 const { cardMarker } = require('./end');
 const pulls = require('./pulls');
-const { waitsOn } = require('./order');
+const { waitsOn, listParts, mergedState } = require('./order');
+const { guardedGlobs } = require('./facts');
+const { matchesAny } = require('./paths');
 
 const { itemOf, phaseOf } = checkpoint;
-const USAGE_STATUS = 'usage: engine status [--not-taken]';
+const USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]';
+const USAGE_ORDER = 'usage: engine status [--order N | --order owner/name#N]';
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const NONE = '  (none)';
@@ -462,4 +465,68 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   return { lines, code };
 }
 
-module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, refsText, USAGE_STATUS };
+// `engine status --order N` (#7026): the door's verdict today for every part of an order, read only -> { lines, code }.
+// Each part is read with the line's marks taken as met (open, `ready`, granted, no claim, nothing blocking) to give the lane it would
+// get; what holds it today (a claim, not `ready`, no grant, a blocking part) is said after it. Nothing is written.
+const SIZE_WORDS = Object.freeze({ 'size:low': 'small', 'size:medium': 'medium', 'size:high': 'large' });
+const HEADINGS = Object.freeze({ engine: "the engine's", session: "the session lane's", merge: 'will stop at Merge' });
+const sizeWord = (labels) => { const k = Object.keys(SIZE_WORDS).find((l) => labels.includes(l)); return k ? SIZE_WORDS[k] : null; };
+
+function orderLines({ dir, github, now, machine, proc, slug, number, longForm = false, id = lock.readMachineId(dir) }) {
+  const shown = (repo, n) => (repo === slug && !longForm ? `#${n}` : `${repo} #${n}`);
+  const name = shown(slug, number);
+  let listed;
+  try { listed = listParts({ github, slug, number }); } catch (err) {
+    if (err && READ_FAULTS.has(err.name)) return { lines: [`order ${name} could not be read (${collapse(err.message, 200)})`], code: 1 };
+    throw err;
+  }
+  if (listed.missing) return { lines: [`${name}: no such issue`], code: 1 };
+  if (listed.none) return { lines: [`${name} is not an order: it has no parts`], code: 1 };
+  const read = new Map(); // one read of a file on main per repository and path in this run
+  const clientOf = (repo) => {
+    const client = repo === slug || typeof github.for !== 'function' ? github : github.for(repo);
+    return { ...client, fileAtMain: (s, p) => { const key = `${s}\0${p}`; if (!read.has(key)) read.set(key, client.fileAtMain(s, p)); return read.get(key); } };
+  };
+  const settings = new Map();
+  const permissions = new Map();
+  const release = { process: proc };
+  const lanes = { engine: [], session: [], merge: [] };
+  const guarded = [];
+  let code = 0;
+  for (const part of listed.parts) {
+    const label = shown(part.repo, part.number);
+    try {
+      const client = clientOf(part.repo);
+      if (!settings.has(part.repo)) settings.set(part.repo, door.readSetting(client, part.repo).flat || {});
+      const got = door.gatherDoor({ github: client, slug: part.repo, number: part.number, permissions, host: machine, machine: id, now, process: proc, policy: settings.get(part.repo), everything: true });
+      const { facts } = got;
+      const met = { ...facts, claim: 'none', granted: true, blockedBy: [], issue: { ...facts.issue, state: 'OPEN', labels: [...new Set([...facts.issue.labels, LABELS.READY])] } };
+      const v = door.verdict(met, release);
+      const labels = facts.issue.labels;
+      let text;
+      if (v.verdict === 'engine') text = [sizeWord(labels) || 'small', ...(facts.keyFiles.length === 0 ? ['names no key files'] : [])].join(', ');
+      else text = v.reason === 'not-small' ? sizeWord(labels) || door.REASON_WORDS[v.reason] : door.REASON_WORDS[v.reason];
+      const holds = [];
+      if (part.state === 'CLOSED') holds.push(mergedState({ github: client, ref: { repo: part.repo, number: part.number } }) === 'merged' ? 'merged' : 'closed');
+      else {
+        if (facts.claim === 'foreign') holds.push('claimed');
+        if (!labels.includes(LABELS.READY)) holds.push('not ready');
+        else if (!facts.granted) holds.push('no grant');
+        if (facts.blockedBy.length) holds.push(`waits for ${refsText(facts.blockedBy)}`);
+        if (facts.keyFiles.some((f) => matchesAny(f, guardedGlobs(got.card)))) guarded.push(label);
+      }
+      lanes[v.verdict === 'engine' ? 'engine' : 'session'].push(`${label} ${[text, ...holds].join(', ')}`);
+    } catch (err) {
+      if (!err || !READ_FAULTS.has(err.name)) throw err;
+      code = 1;
+      lanes.session.push(`${label} could not be read`);
+    }
+  }
+  if (guarded.length) lanes.merge.push(`${refsText(guarded)} ${guarded.length === 1 ? 'names a guarded path in its key files' : 'name a guarded path in their key files'}: yours to read`);
+  const count = listed.parts.length;
+  const lines = [`order ${name} · ${count} ${count === 1 ? 'part' : 'parts'} · the door's verdict today`];
+  for (const k of ['engine', 'session', 'merge']) lines.push(`  ${HEADINGS[k].padEnd(26)}${lanes[k].length ? lanes[k].join(' · ') : 'none'}`);
+  return { lines, code };
+}
+
+module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, orderLines, refsText, USAGE_STATUS, USAGE_ORDER };
