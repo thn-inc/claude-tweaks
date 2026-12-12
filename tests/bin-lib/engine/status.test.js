@@ -1222,7 +1222,7 @@ test('AC12: engine status prints a block per listed repository counting the sess
   const f = fake(w);
   const r = ask(w, { github: f.github });
   assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', "  the session lane's, by the door's reason   not small 1", '                                             · a failing base 1          list them: engine status --not-taken']);
-  assert.ok(f.calls.some((a) => a[0] === 'graphql' && a.some((x) => x.includes('labels:["ready","auto:build"]'))), 'the list asks for ready and auto:build');
+  assert.ok(f.calls.some((a) => a[0] === 'graphql' && a.some((x) => x.includes('labels:["auto:build"]'))), 'the list asks for auto:build; the ready check runs in the engine');
   assert.strictEqual(r.code, 0);
   assert.strictEqual(door.REASON_WORDS['not-small'], 'not small');
 });
@@ -1233,7 +1233,7 @@ test('AC12: a repository whose reads fail prints could not be read in its block 
   repos.addRepository(w.dir, SLUG);
   repos.addRepository(w.dir, 'acme/gadgets');
   const f = fake(w);
-  const github = { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.includes('name=widgets') && args.some((a) => a.includes('labels:["ready"')) ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : args[0] === 'graphql' && args.includes('name=gadgets') ? { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }), failure: null, status: null } : f.github.api(args, call)) };
+  const github = { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.includes('name=widgets') && args.some((a) => a.includes('labels:["auto:build"')) ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : args[0] === 'graphql' && args.includes('name=gadgets') ? { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }), failure: null, status: null } : f.github.api(args, call)) };
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
   assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', '  (could not be read: open issues of acme/widgets: boom)']);
@@ -1250,21 +1250,21 @@ test('AC12: a repository with no token gets no block and no read', (t) => {
   assert.strictEqual(r.code, 0);
 });
 
-// GitHub's `labels:` matches ANY of the labels: a list that answers with ready-only and auto:build-only issues too must reach no door read for them.
+// GitHub's `labels:` matches ANY label: a list that answers with issues lacking one of the two must reach no door read for them.
 function anyLabelList(w) {
   const f = fake(w);
   const github = { ...f.github, api: (args, call) => {
-    if (args[0] !== 'graphql' || !args.some((a) => typeof a === 'string' && a.includes('labels:["ready","auto:build"]'))) return f.github.api(args, call);
+    if (args[0] !== 'graphql' || !args.some((a) => typeof a === 'string' && a.includes('labels:["auto:build"]'))) return f.github.api(args, call);
     const nodes = [...w.issues.values()].map((i) => ({ number: i.number, title: i.title, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
     return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
   } };
   return { github, calls: f.calls };
 }
 
-test('AC12: an issue with only one of ready and auto:build is not read by the door and is not counted', (t) => {
+test('AC12: an issue the list returns without ready is not read by the door and is not counted', (t) => {
   const w = world(t);
   paths_add(w);
-  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium'] }));
+  w.issues.set(8, goodIssue({ number: 8, labels: ['size:medium'] }));
   w.issues.set(9, goodIssue({ number: 9, labels: ['auto:build', 'size:medium'] }));
   const reads = [];
   const f = anyLabelList(w);
@@ -1301,7 +1301,7 @@ test('AC12: --not-taken names the repository whose read failed', (t) => {
 });
 
 // The catch in doorRows classifies by err.name: each class it names is pinned, and a defect is not one of them.
-const readsThrow = (w, make) => { const f = fake(w); return { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.some((a) => typeof a === 'string' && a.includes('labels:["ready"')) ? (() => { throw make(); })() : f.github.api(args, call)) }; };
+const readsThrow = (w, make) => { const f = fake(w); return { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.some((a) => typeof a === 'string' && a.includes('labels:["auto:build"')) ? (() => { throw make(); })() : f.github.api(args, call)) }; };
 
 test('AC12: a NoCredentialError mid-run prints could not be read in the block and the code is 1', (t) => {
   const w = world(t);

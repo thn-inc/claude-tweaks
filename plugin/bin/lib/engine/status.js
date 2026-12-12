@@ -128,9 +128,9 @@ function doorRows({ github: client, dir, repos, now, machine, proc }) {
     try {
       const permissions = new Map();
       const items = [];
-      const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.READY, LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
-      // GitHub's `labels:` matches ANY of the labels: keep the issues that carry both, so no other issue gets the door's reads
-      for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY) && i.labels.includes(LABELS.AUTO_BUILD))) {
+      const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
+      // GitHub's `labels:` filter matches ANY label it is given, so the list asks for one and the ready check runs here; the door decides the grant
+      for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
         const v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc });
         if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason });
       }
