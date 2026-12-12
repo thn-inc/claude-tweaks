@@ -4420,10 +4420,9 @@ test('engine-small: a marked small record in a two-record group is untouched', (
   assert.deepEqual(groupNumbers(r), [[9108, 9109]]);
 });
 
-test('AC12.1: the retained fence entriesFromFiles returns no entry for the marked record', (t) => {
+test('AC12.1: the retained fence entriesFromFiles returns no entry for the marked record', () => {
   const { runFence } = require('../../../plugin/bin/lib/dispatch/engine-small');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qp-6999-fence-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dir = scratchDir('qp-6999-fence-');
   const groupsPath = path.join(dir, 'groups.json');
   const exclusionsPath = path.join(dir, 'exclusions.json');
   fs.writeFileSync(groupsPath, JSON.stringify([[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]]));
