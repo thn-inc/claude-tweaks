@@ -8,6 +8,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { readText, crlfCheckoutRead } = require('./helpers/read-skill');
+const { toPosix } = require('../plugin/bin/lib/shared-primitives');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => readText(path.join(ROOT, rel));
@@ -162,7 +163,7 @@ test('AC11.1: the first node -e snippet runs and stamps the running plugin relea
   const start = ISSUE_CLAIMS.indexOf('node -e "const c=require(');
   const end = ISSUE_CLAIMS.indexOf('" -- "$ISSUE"', start);
   assert.ok(start !== -1 && end !== -1, 'the payload snippet must exist');
-  const pluginDir = path.join(ROOT, 'plugin').split(path.sep).join('/'); // spliced into JS source: backslashes would be escapes
+  const pluginDir = toPosix(path.join(ROOT, 'plugin')); // spliced into JS source: backslashes would be escapes
   const code = ISSUE_CLAIMS.slice(start + 'node -e "'.length, end).split('${CLAUDE_PLUGIN_ROOT}').join(pluginDir);
   const out = JSON.parse(execFileSync(process.execPath, ['-e', code, '--', '1', 'r'], { encoding: 'utf8' }));
   const { version } = JSON.parse(read('plugin/.claude-plugin/plugin.json'));
