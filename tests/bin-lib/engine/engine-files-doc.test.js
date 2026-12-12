@@ -258,6 +258,17 @@ const COUNTED_TABLE = [
 ].map((r) => unescapedCells(r).map(strip));
 const countedCells = (text) => section(text, 'The counted event').filter((l) => l.trim().startsWith('|')).map((r) => unescapedCells(r).map(strip));
 
+test('AC10: the document states the failing-base contract and its release floor', () => {
+  const text = docText();
+  const kinds = text.slice(text.indexOf('## Event kinds'), text.indexOf('## The line event'));
+  assert.ok(kinds.includes('`changed`, `failure`, `base`, `lastPassed` and `failingTests` are allowed only beside `cause` `base-failed`'));
+  const start = text.indexOf('## The failing base');
+  assert.ok(start > -1, 'the failing base section exists');
+  const section = text.slice(start, text.indexOf('\n## ', start + 5));
+  assert.ok(section.includes('need a validator from this release or later'));
+  assert.ok(section.includes('A reader that only displays events skips a kind it does not know'));
+});
+
 test('the counted event table carries the spec\'s Field, Required, Type, Meaning and Across machines cells', () => {
   assert.deepStrictEqual(countedCells(docText()), COUNTED_TABLE);
 });
@@ -291,6 +302,7 @@ test('the pin goes red when a kind or field drifts', () => {
     'a refused reason removed': text.replace(', `not-granted`', ''),
     'a waiting reason added': text.replace('`questions`, `setup`', '`questions`, `setup`, `sleepy`'),
     'a waiting agent dropped': text.replace(', `no-entry`, `silent`', ', `no-entry`'),
+    'base-failed removed from the waiting causes': text.replace('Waiting causes: `credential`, `base-failed`', 'Waiting causes: `credential`'),
     'a waiting cause added': text.replace('Waiting causes: `credential`', 'Waiting causes: `credential`, `quota`'),
     'the waiting agent rule removed': text.replace('`agent` is allowed only beside `cause`', '`agent` is allowed anywhere'),
     'the pause-by line changed': text.replace('Pause by: `maintainer`, `engine`', 'Pause by: `maintainer`'),

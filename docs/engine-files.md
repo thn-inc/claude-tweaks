@@ -56,7 +56,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of sixteen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of seventeen kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -76,6 +76,7 @@ The closed set of sixteen kinds. A line of `events.jsonl` is one JSON object wit
 | `line` | `orderBy`, `line`, `waiting`, `setAside`, `larger` |
 | `measured` | `reading`, `final`, `merged` |
 | `counted` | `markedAt`, `settingsComment`, `merged`, `questions` |
+| `cleared` | `reason`, `cause`, `base` |
 
 A `word` event is the engine's own word: it says which engine version runs and what that engine knows, and is not a move.
 
@@ -129,9 +130,11 @@ Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, 
 
 Waiting reasons: `tokens`, `no-allowance`, `questions`, `setup`
 
-Waiting causes: `credential`
+Waiting causes: `credential`, `base-failed`
 
 Waiting agent: `ok`, `hub-unreachable`, `no-hub-token`, `refused`, `no-entry`, `silent`
+
+A failing base (#6998) is a `waiting` event with `reason` `setup` and `cause` `base-failed`. It carries five fields, all required there: `changed` (`main`, `machine` or `cannot-tell`), `failure` (`tests` or `install`), `base` (the commit of main that failed, 40 lowercase hex characters), `lastPassed` (40 lowercase hex characters, or `null` exactly when `changed` is `cannot-tell`; it differs from `base`) and `failingTests` (a non-negative integer: at least 1 when `failure` is `tests`, 0 when it is `install`; not named `failing`, which is already the deputy's list). `changed`, `failure`, `base`, `lastPassed` and `failingTests` are allowed only beside `cause` `base-failed`. A failing base is about a repository, so `repo` is set and `item` is null. The `cleared` kind ends a failing base: `reason` `setup`, `cause` `base-failed` and `base` (the commit that passed, 40 lowercase hex characters), with `repo` set and `item` null and `text` optional.
 
 Pause by: `maintainer`, `engine`
 
@@ -252,6 +255,16 @@ A `counted` event is the engine's count of the items merged since the maintainer
 A count is identified by the machine whose events file carried it, with `repo` and `markedAt`; the newest `counted` event by `at` replaces every earlier one of that identity.
 
 The mark in force is the newest item-less `decided` set event for `count-mark`; `value: 'none'` is no mark. An item counts by when it merged. A question is one `held` event. A machine whose `word` lacks `count-mark` writes no `counted` event.
+
+## The failing base
+
+A failing base is one wait per repository: its scope is `base:{repo}`, so a repository has at most one open `base-failed` wait. Its `waiting` event and its `cleared` event pair by `repo`, `reason` and `cause`. A reader takes the `at` of the `waiting` event as the start and the `at` of the next `cleared` event for the same `repo` as the end. A `base-failed` `waiting` event with no later `cleared` event is an open wait, which is valid. A newer `waiting` event for the same repository before a `cleared` one (the verdict or the failing tests changed) replaces the open one and keeps its start. Only the failing base writes `cleared`; the end of every other wait stays as today, with no event.
+
+`cleared` is written by the code that ends the wait, through `endWait`, and appended before the scope leaves `waiting.json`, so a crash between the two appends it on the next end. Removing `waiting.json` by hand is not supported and leaves the wait open in the log.
+
+A reader may rely on these fields: `kind`, `repo`, `at`, `reason`, `cause`, `changed`, `failure`, `failingTests` and `text`. `repo`, `at`, `account`, `key`, `v` and `order` come from the common event envelope that `completeEvent` fills, as for every event.
+
+The `cleared` kind and the `base-failed` fields need a validator from this release or later: a reader that validates with an older release's validator refuses these lines, as the rule on a new set value says. A reader that only displays events skips a kind it does not know.
 
 ## The Engine settings issue
 
@@ -392,7 +405,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of sixteen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line`, `measured` or `counted` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
+- The event kinds are a closed set of seventeen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line`, `measured`, `counted` or `cleared` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

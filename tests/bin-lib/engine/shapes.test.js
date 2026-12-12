@@ -44,7 +44,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 33);
+  assert.strictEqual(parsed.length, 38);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -65,7 +65,62 @@ test('AC7.1: a waiting event may carry cause credential and an agent state, and 
   assert.strictEqual(WAITING_BEFORE.length, 3);
   for (const e of WAITING_BEFORE) assert.deepStrictEqual(validateEvent(e), { ok: true, errors: [] });
   const added = EVENTS.filter((e) => e.kind === 'waiting' && 'cause' in e);
-  assert.deepStrictEqual(added.map((e) => [e.cause, e.agent]), [['credential', 'hub-unreachable']]);
+  assert.deepStrictEqual(added.map((e) => [e.cause, e.changed]), [['credential', undefined], ['base-failed', 'main'], ['base-failed', 'machine'], ['base-failed', 'cannot-tell'], ['base-failed', 'main']]);
+  assert.strictEqual(added[0].agent, 'hub-unreachable');
+  assert.strictEqual(EVENTS.filter((e) => e.kind === 'cleared').length, 1);
+});
+const baseFailed = (over = {}) => ({
+  v: 2, key: 'k1', at: '2026-12-14T09:10:00.000Z', repo: 'thn-inc/claude-tweaks', item: null, order: null, account: 'a1',
+  kind: 'waiting', reason: 'setup', cause: 'base-failed', changed: 'main', failure: 'tests',
+  base: 'a'.repeat(40), lastPassed: 'b'.repeat(40), failingTests: 11, ...over,
+});
+const cleared = (over = {}) => ({
+  v: 2, key: 'k2', at: '2026-12-14T10:40:00.000Z', repo: 'thn-inc/claude-tweaks', item: null, order: null, account: 'a1',
+  kind: 'cleared', reason: 'setup', cause: 'base-failed', base: 'c'.repeat(40), ...over,
+});
+const okOfEvent = (e) => validateEvent(e).ok;
+const BF_FIELDS = ['changed', 'failure', 'base', 'lastPassed', 'failingTests'];
+
+test('a failing-base waiting event validates, and lastPassed is null exactly when changed is cannot-tell', () => {
+  assert.deepStrictEqual(validateEvent(baseFailed()), { ok: true, errors: [] });
+  assert.strictEqual(okOfEvent(baseFailed({ changed: 'cannot-tell', lastPassed: null })), true);
+  assert.strictEqual(okOfEvent(baseFailed({ changed: 'cannot-tell' })), false);
+  assert.strictEqual(okOfEvent(baseFailed({ changed: 'main', lastPassed: null })), false);
+  assert.strictEqual(okOfEvent(baseFailed({ changed: 'machine', lastPassed: null })), false);
+});
+test('a failing-base waiting event refuses a missing field, a value outside its set and a bad type', () => {
+  for (const field of BF_FIELDS) assert.strictEqual(okOfEvent(without(baseFailed(), field)), false, field);
+  for (const over of [{ changed: 'other' }, { failure: 'other' }, { base: 'a0f99e6' }, { base: 'A'.repeat(40) }, { failingTests: -1 },
+    { failingTests: 1.5 }, { failingTests: '11' }, { item: 5 }, { repo: null }]) {
+    assert.strictEqual(okOfEvent(baseFailed(over)), false, JSON.stringify(over));
+  }
+});
+test('the five failing-base fields are allowed only beside cause base-failed', () => {
+  for (const field of BF_FIELDS) {
+    for (const cause of ['credential', null]) {
+      const e = { ...baseFailed(), ...(cause ? { cause } : {}) };
+      if (!cause) delete e.cause;
+      assert.ok(validateEvent(e).errors.includes(`${field} is allowed only beside cause base-failed`), `${field} beside ${cause}`);
+    }
+  }
+});
+test('a failing-base waiting event refuses cross-field contradictions', () => {
+  assert.strictEqual(okOfEvent(baseFailed({ failure: 'install', failingTests: 3 })), false);
+  assert.strictEqual(okOfEvent(baseFailed({ failure: 'tests', failingTests: 0 })), false);
+  assert.strictEqual(okOfEvent(baseFailed({ changed: 'machine', lastPassed: 'a'.repeat(40) })), false);
+  assert.strictEqual(okOfEvent(baseFailed({ failure: 'install', failingTests: 0 })), true);
+});
+test('with lastPassed set and changed missing, only the missing-field error shows', () => {
+  assert.deepStrictEqual(validateEvent(without(baseFailed(), 'changed')).errors, ['base-failed waiting event requires changed']);
+});
+test('a cleared event ends a failing base', () => {
+  assert.deepStrictEqual(validateEvent(cleared()), { ok: true, errors: [] });
+  assert.strictEqual(okOfEvent(cleared({ text: 'main passes' })), true);
+  for (const field of ['reason', 'cause', 'base']) assert.strictEqual(okOfEvent(without(cleared(), field)), false, field);
+  for (const over of [{ reason: 'tokens' }, { cause: 'credential' }, { base: 'a0f99e6' }, { item: 5 }, { repo: null }]) {
+    assert.strictEqual(okOfEvent(cleared(over)), false, JSON.stringify(over));
+  }
+  assert.strictEqual(okOfEvent(cleared({ changed: 'main' })), true, 'the five fields are not refused on cleared');
 });
 test('AC10.1: release-1\'s waiting lines validate with the two new vocabularies in place', () => {
   const frozen = parseEventLines(readText(path.join(__dirname, '..', '..', 'fixtures', 'engine', 'release-1', 'events.jsonl'))).map((p) => p.event).filter((e) => e.kind === 'waiting');
@@ -164,7 +219,7 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 16);
+  assert.strictEqual(EVENT_KINDS.length, 17);
 });
 
 const countedEvent = () => ({ v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
@@ -306,8 +361,8 @@ test('repo and item may be null; a null repo with an item fails', () => {
   assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null, item: null }).errors, refusedMessage);
   assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null }).errors.includes(refusedMessage[0]), true);
   assert.deepStrictEqual([FIELD_TYPES.event.repo, FIELD_TYPES.event.item], [['null', 'string'], ['null', 'integer']]);
-  // The waiting examples cover an item, the repository and the machine (the last line is the credential wait on an item).
-  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true], [false, false]]);
+  // The waiting examples cover an item, the repository and the machine (the credential wait on an item, then the four failing-base waits on a repository).
+  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true], [false, false], [false, true], [false, true], [false, true], [false, true]]);
   for (const e of waitingLines()) assert.strictEqual(validateEvent(e).ok, true);
 });
 
@@ -1068,10 +1123,10 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953, cleared from #6998)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
-    'paused', 'resumed', 'word', 'line', 'measured', 'counted',
+    'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared',
   ]);
 });
 
@@ -1119,7 +1174,7 @@ test('AC2.1: the knows list is open', () => {
 test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line, measured from #6814', () => {
   assert.deepStrictEqual([...EVENT_KINDS].sort(), [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-    'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted',
+    'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared',
   ].sort());
 });
 
