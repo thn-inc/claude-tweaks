@@ -1,6 +1,6 @@
 ---
 name: single-source-constant-guard
-description: Use when writing or reviewing a `node --test` guard that keeps one kind of constant defined in exactly one file — it scans `tests/` and `plugin/bin/` for any other file that declares or compares against such a number. Covers the two rules, seeding and propagating taint line by line, the `unclassified` bucket, the per-entry allowlist, and proving recall against the real pre-change tree as well as synthetic fixtures. Keywords - single source, anti-scatter guard, taint scanner, scanText, unclassified, allowlist, budgets.js, decision 0024, skill-size-single-source, recall.
+description: Use when writing or reviewing a `node --test` guard that keeps one kind of constant defined in exactly one file — it scans `tests/` and `plugin/bin/` for any other file that declares or compares against such a number. Covers the two rules, seeding and propagating taint line by line, the `unclassified` bucket, the per-entry allowlist, and proving recall against the real pre-change tree as well as synthetic fixtures. Keywords - single source, anti-scatter guard, taint scanner, scanText, unclassified, allowlist, budgets.js, decision 0024, skill-size-single-source, recall, closed string list, NEEDS_WORDS, needs-list-scan.
 ---
 
 # Single-source constant guard
@@ -31,6 +31,19 @@ A size comparison whose operand the scanner cannot resolve (an UPPER_CASE consta
 ### The allowlist is named, reasoned and checked for existence
 
 `ALLOWLIST` is a `Map` from path to reason. A second test asserts that every entry still exists and that its reason is more than 20 characters. Each entry must name a number that is about something other than the guarded artifact: `tests/claude-md-budget.test.js` (CLAUDE.md's budget), and a 35 KB fixture-discrimination check. Entries cover whole files. That is a deliberate design (#3311 final review), so do not allowlist a file that also holds real pins.
+
+### A closed string list: match two members inside one array literal
+
+A closed vocabulary needs the same one-source rule, but no taint scanner fits it. `tests/bin-lib/engine/needs-list-scan.test.js` (#7020) keeps `NEEDS_WORDS` spelled only in `plugin/bin/lib/engine/shapes.js`:
+
+- **Match a signature, not the whole list.** A copy is an array literal whose own string literals include two members that are rare together (`'network'` and `'rename'`). Requiring every member misses a partial copy. One common member alone flags unrelated lists, so keep a must-not-flag case such as `['writeFile', 'rename']`.
+- **Read structure from blank-mode text and contents from keep-mode text.** Find `[`, `]` and quotes in `stripComments(src, { literals: 'blank' })`, so a bracket or quote inside a string or regex opens nothing. Read each string's contents back from the keep-mode text at the same offsets. Report only the innermost array holding the pair, so a nested copy counts once. Plant a quote inside a regex literal and a `]` inside a string as go-red cases.
+- **Assert the single source holds exactly one spelling.** That count is the floor showing the matcher still sees the real list.
+- **Probe the whole tree for a file that blinds the scan at its end.** Append a planted copy to each walked file's stripped text and require the count to rise by one. A regex the stripper misreads can leave a literal open to the end of the file and hide any copy after it. A file the probe cannot handle goes in a map with its reason (`PROBE_UNHANDLED`).
+- Walk `.js`, `.cjs` and `.mjs`. Name the recall limits in the header: a list built from parts or spread from another array, and a `;` inside the literal, which resets the scan.
+- Pin a doc that spells the list to the constant in a separate prose test. `tests/bin-lib/engine/engine-files-doc.test.js` compares `docs/engine-files.md`'s `Needs:` bullet to `NEEDS_WORDS`.
+
+The scan is also a `bin-source-scan-conformance` instance: it checks the stripper verdict per file and joins both strip-comments caller lists.
 
 ## Decision Framework
 
@@ -74,4 +87,5 @@ node -e "const {scanText}=require('./tests/skill-size-single-source.test.js'); c
 - Second source (decision 0042, #6521): `tools/skill-word-baseline.txt` holds the growth-only per-file word limits for `plugin/skills/*/SKILL.md`. It is data outside `tests/` and `plugin/bin/`, so the scanner never reads it; the guard's `SECOND_SOURCES` map names it, and its AC6.1 test checks that it exists and parses.
 - Known line-based limits (accepted at #3311's final review): multi-line comparisons, left-side literals, equality pins, `40 * 1000`/`4e4` spellings, destructured/reassigned/helper-returned taint, relative `../skills/` paths, multi-line or object-property constant declarations, `MAX_SKILL_BYTES`-style names, `//` inside strings, a `MEASURE_API` name matching a same-named method on any receiver, and whole-file allowlist entries.
 - Related skills: `parse-signal-discipline` (the `unclassified` outcome), `skill-prose-conformance-tests` (go-red proofs, and the whole-file-sweep-with-allowlist instances over skill prose).
+- Closed string list guard (#7020): `tests/bin-lib/engine/needs-list-scan.test.js`. Single source: `NEEDS_WORDS` in `plugin/bin/lib/engine/shapes.js`.
 - Origin: #3311.
