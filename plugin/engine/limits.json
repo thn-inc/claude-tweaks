@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "lines": [
+    {
+      "need": "github",
+      "knows": "Needs: github, with the edit in words and whether a done-when line depends on it",
+      "outcome": "a done-when line depends on it: given back at Plan; otherwise listed at Accept and the issue stays open"
+    },
+    {
+      "need": "sandbox",
+      "knows": "the refusal is in the test's output, for the refusals this table names; or Needs: sandbox from a builder that cannot write the test without it",
+      "outcome": "back to Build with the refusal's fixed note from this table, counted as a trip; Needs: sandbox gives the item back",
+      "refusals": [
+        {
+          "name": "ps",
+          "pattern": "ps: operation not permitted",
+          "note": "A test you changed needs `ps`, which the test sandbox refuses: write the test without it."
+        }
+      ]
+    },
+    {
+      "need": "protected",
+      "knows": "the key files at the door; Needs: protected",
+      "outcome": "the session lane's at the door, or given back"
+    },
+    {
+      "need": "network",
+      "knows": "Needs: network, with what it was for",
+      "outcome": "given back"
+    },
+    {
+      "need": "tool",
+      "knows": "Needs: tool, naming the tool that is not on the machine",
+      "outcome": "given back"
+    },
+    {
+      "need": "remove",
+      "knows": "Needs: remove, naming the file to delete",
+      "outcome": "given back"
+    },
+    {
+      "need": "rename",
+      "knows": "Needs: rename, naming the file and its new name",
+      "outcome": "given back"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const shapes = require('../../../plugin/bin/lib/engine/shapes');
+const limits = require('../../../plugin/bin/lib/engine/limits');
+
+const { NEEDS_WORDS } = shapes;
+const PS_NOTE = 'A test you changed needs `ps`, which the test sandbox refuses: write the test without it.';
+const copy = () => JSON.parse(JSON.stringify(limits.loadLimits()));
+const errorsOf = (table) => limits.validateLimits(table);
+
+test('parseNeeds accepts each word of the closed list', () => {
+  assert.deepStrictEqual(limits.parseNeeds('Needs: network to add the package yaml'),
+    { ok: true, need: 'network', words: 'to add the package yaml', doneWhen: null });
+  for (const word of ['sandbox', 'protected', 'tool', 'remove', 'rename', 'other']) {
+    assert.deepStrictEqual(limits.parseNeeds('Needs: ' + word + ' x y'), { ok: true, need: word, words: 'x y', doneWhen: null });
+  }
+});
+
+test('parseNeeds table of cases', () => {
+  assert.deepStrictEqual(limits.parseNeeds('Needs: other jq'), { ok: true, need: 'other', words: 'jq', doneWhen: null });
+  assert.deepStrictEqual(limits.parseNeeds('Needs: github mark #1; see #2; done-when: no'),
+    { ok: true, need: 'github', words: 'mark #1; see #2', doneWhen: false });
+  assert.deepStrictEqual(limits.parseNeeds('Needs: github add the label; done-when: yes'),
+    { ok: true, need: 'github', words: 'add the label', doneWhen: true });
+  assert.deepStrictEqual(limits.parseNeeds('Needs: other jq\n'), { ok: true, need: 'other', words: 'jq', doneWhen: null });
+  for (const bad of ['Needs: git x', 'Needs:', 'Needs: Network x', 'Needs: other', 'Needs: other   ', 'Needs: github mark #1',
+    'Needs: github mark #1; done-when: maybe', 'Needs: github ; done-when: yes', 'needs: other jq', 'Needs:other jq']) {
+    const got = limits.parseNeeds(bad);
+    assert.strictEqual(got.ok, false, bad);
+    assert.strictEqual(typeof got.error, 'string', bad);
+  }
+});
+
+test('the shipped table validates and has one line per word but other', () => {
+  const table = limits.loadLimits();
+  assert.strictEqual(table.v, 1);
+  assert.deepStrictEqual(table.lines.map((l) => l.need).sort(), NEEDS_WORDS.filter((w) => w !== 'other').sort());
+  assert.ok(limits.refusalsOf(table).some((r) => r.name === 'ps' && r.pattern === 'ps: operation not permitted' && r.note === PS_NOTE));
+  assert.deepStrictEqual(limits.refusalsOf({ v: 1, lines: [] }), []);
+});
+
+test('validateLimits names the word', () => {
+  const ok = errorsOf(copy());
+  assert.deepStrictEqual(ok, { ok: true, errors: [] });
+  const cases = [
+    ['tool', (t) => { t.lines = t.lines.filter((l) => l.need !== 'tool'); }],
+    ['network', (t) => { t.lines.find((l) => l.need === 'network').refusals = []; }],
+    ['github', (t) => { t.lines.push({ ...t.lines.find((l) => l.need === 'github') }); }],
+    ['git', (t) => { t.lines.push({ need: 'git', knows: 'k', outcome: 'o' }); }],
+    ['other', (t) => { t.lines.push({ need: 'other', knows: 'k', outcome: 'o' }); }],
+    ['sandbox', (t) => { delete t.lines.find((l) => l.need === 'sandbox').refusals[0].note; }],
+    ['sandbox', (t) => { t.lines.find((l) => l.need === 'sandbox').refusals[0].note = ''; }],
+    ['sandbox', (t) => { t.lines.find((l) => l.need === 'sandbox').knows = ''; }],
+  ];
+  for (const [word, change] of cases) {
+    const t = copy();
+    change(t);
+    const got = errorsOf(t);
+    assert.strictEqual(got.ok, false, word);
+    assert.ok(got.errors.some((e) => e.includes(word)), word + ': ' + got.errors.join(' | '));
+  }
+});
+
+test('loadLimits throws with the errors joined when the file is invalid', () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'limits-'));
+  try {
+    const file = path.join(dir, 'limits.json');
+    fs.writeFileSync(file, JSON.stringify({ v: 1, lines: [] }));
+    assert.throws(() => limits.loadLimits(file), /github/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('limits.js spells no copy of the list', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'limits.js'), 'utf8');
+  assert.ok(!source.includes("'protected'") && !source.includes('"protected"'));
+});
