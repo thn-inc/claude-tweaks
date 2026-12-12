@@ -1287,6 +1287,34 @@ test('failingTestDetails: CRLF output gives the same entries', () => {
   assert.deepStrictEqual(failingTestDetails(tap, 'tap', { cwd: DETAILS_CWD }), DETAILS_EXPECTED);
 });
 
+test('failingTestDetails: a spec parent whose child fails is not listed (Node prints only the child)', () => {
+  const child = [
+    `test at ${DETAILS_FILE}:2:30`,
+    '✖ child fails (0.699042ms)',
+    '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:',
+    '  ',
+    '  1 !== 2',
+    '',
+  ];
+  const log = ['▶ suite parent', '  ✖ child fails (0.699042ms)', '✖ suite parent (1.1745ms)', 'ℹ tests 1', 'ℹ fail 1', '', '✖ failing tests:', '', ...child].join('\n');
+  assert.deepStrictEqual(failingTestDetails(log, 'spec', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'child fails', line: 'Expected values to be strictly equal:' }]);
+});
+
+test('failingTestDetails: a TAP name is read untrimmed, trailing space included', () => {
+  const spaced = detailsTapPoint(1, 'spaced name ', 'testCodeFailure', ["  error: 'boom'"]);
+  assert.deepStrictEqual(failingTestDetails(detailsTap(spaced), 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'spaced name ', line: 'boom' }]);
+});
+
+test('failingTestDetails: a thrown lower-case string keeps its prefix, an Error class loses it', () => {
+  const lower = [
+    `test at ${DETAILS_FILE}:2:1`, '✖ thrown string (0.1ms)', '  timeout: waited', `      at x (${DETAILS_FILE}:2:1)`, '',
+  ];
+  const got = failingTestDetails(detailsSpec([...lower, ...SPEC_LIVE_PID]), 'spec', { cwd: DETAILS_CWD });
+  assert.deepStrictEqual(got.map((d) => d.line), ['timeout: waited', 'ps: operation not permitted']);
+});
+
 test('failingTestDetails: vitest summary output returns []', () => {
   const vitest = [' FAIL  tests/a.test.js > suite > works', 'AssertionError: nope', ' Test Files  1 failed (1)', '      Tests  1 failed (1)'].join('\n');
   assert.strictEqual(sniffFamily(vitest), 'summary');
