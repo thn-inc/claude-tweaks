@@ -10,6 +10,11 @@ const path = require('node:path');
 const files = require('./files');
 const { run: execRun } = require('../engine-exec/exec');
 const { readAll, itemOf } = require('./checkpoint');
+const workspace = require('./workspace');
+const pulls = require('./pulls');
+const events = require('./events');
+const baseTest = require('./base-test');
+const { runTest } = require('./test-step');
 
 const BASES_FILE = 'bases.json';
 const BASE_RETRY_MS = 3600000;
@@ -72,6 +77,10 @@ const timeOf = (v) => (typeof v === 'number' ? v : Date.parse(v));
 // A pass is the newest in time, whichever base it ran: an older one does not replace it. A recorded pass made with another
 // command counts as none, so it is replaced.
 function recordPass(dir, repo, { base, endedAt, command, install = null, machine }, { say = noSay } = {}) {
+  if (!Number.isFinite(timeOf(endedAt))) {
+    sayOnce(say, fileOf(dir) + ':endedAt', `${BASES_FILE}: a pass with no usable end time was not recorded`);
+    return false;
+  }
   return update(dir, repo, say, (entry) => {
     const kept = comparablePass(entry, { command, install });
     if (kept && !(timeOf(endedAt) > timeOf(kept.at))) return false;
@@ -92,7 +101,7 @@ function failingOf(dir, repo, { say = noSay } = {}) {
 }
 
 // The machine's facts: git's version (null when unreadable), the system as os.release()'s major.minor, node without the "v".
-function machineFacts({ run = (file, args) => execRun(file, args, { env: { PATH: process.env.PATH || '' } }), release = os.release, version = process.version } = {}) {
+function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, args, { env: { PATH: process.env.PATH || '' } }), release = os.release, version = process.version } = {}) {
   let git = null;
   try {
     const out = run('git', ['--version']);
@@ -107,7 +116,7 @@ function machineFacts({ run = (file, args) => execRun(file, args, { env: { PATH:
 function testIdOf(line) {
   return String(line).trim()
     .replace(/^not ok \d+ - /, '').replace(/^✖ /, '')
-    .replace(/\s+#.*$/, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
+    .replace(/\s+#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
 }
 const idSet = (lines) => [...new Set((lines || []).map(testIdOf))].sort();
 const verdictKey = (failure, lines) => [failure, ...idSet(lines)].join('\n');
@@ -142,7 +151,9 @@ function failingBlock(repo, failing, held) {
   const lp = failing.lastPassed ? sha7(failing.lastPassed) : null;
   const keep = `  the engine starts no visit in this repository · ${held === 1 ? '1 item keeps its' : `${held} items keep their`} place, with no question`;
   const again = '  it tests main again after every merge, and every hour';
-  if (failing.changed === 'machine') {
+  // a verdict that names a last pass without one recorded reads as the cannot-tell form
+  const changed = lp ? failing.changed : 'cannot-tell';
+  if (changed === 'machine') {
     const run = failing.lastPassedRun;
     const now = run && run.same === false ? `fails ${run.tests} now` : `fails the same ${n} now`;
     const then = failing.machineThen;
@@ -155,7 +166,7 @@ function failingBlock(repo, failing, held) {
       '  the engine starts no visit in this repository until a base passes here · it tries again every hour',
     ];
   }
-  const second = failing.changed === 'main'
+  const second = changed === 'main'
     ? `  the last base that passed here, ${lp}, still passes: main changed`
     : lp
       ? `  the last base that passed here, ${lp}, could not be run again: the engine cannot tell whether main or this machine changed`
@@ -173,7 +184,224 @@ const clearedText = (base) => `main at ${sha7(base)} passes on this machine: the
 // bases/{owner}-{name}: the repository's own folder (its working copy is bases/{owner}-{name}/work).
 const baseDirOf = (dir, repo) => path.join(dir, 'bases', String(repo).replace('/', '-'));
 
+// ---- base runs, the verdict, the wait and the retry (#7000) ----
+
+const NO_TEST_LINE = 'not ok - the test command failed and named no failing test';
+const unrunnableLine = (repo, commit, detail) => `${repo}: the base ${sha7(commit)} could not be run on this machine (${detail})`;
+const headReadLine = (repo) => `${repo}: main's head could not be read; the base is tried again every hour`;
+const isoOf = (ctx) => files.isoOf(ctx.now());
+// ctx.sayOnce is (key, text); without one the process-wide once is used
+const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : (key, text) => sayOnce(say, key, text));
+
+// Runs the card's base command on `commit` in the repository's own working copy, outside every item's copy.
+// ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }.
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, detail, endedAt }
+async function runBaseAt(ctx, { repo, commit, card }) {
+  const baseDir = baseDirOf(ctx.dir, repo);
+  const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
+  const unrunnable = (detail) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(scrub(String(detail)), 300), endedAt: ctx.now() });
+  let copy;
+  try {
+    copy = workspace.baseCopyAt({ exec: ctx.exec, github: ctx.github, slug: repo, baseDir, baseRef: ctx.github.defaultBranch(repo), commit });
+  } catch (err) {
+    return unrunnable(files.faultText(err));
+  }
+  const run = await runTest({
+    ctx: { dir: ctx.dir, exec: ctx.exec, github: ctx.github, proc: ctx.proc, workDir: copy.workDir, projectCard: card, itemDir: baseDir, outDir: baseDir },
+    tree: copy.tree, command: baseTest.baselineCommand(card), signal: ctx.signal,
+    runTestCommand: ctx.runTestCommand, runInstallCommand: ctx.runInstallCommand, openPackages: ctx.openPackages,
+  });
+  const endedAt = ctx.now();
+  if (run.setupFault) {
+    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
+    return unrunnable(run.detail || 'the test command could not be run');
+  }
+  if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, endedAt };
+  if (run.outcome === 'passed') return { outcome: 'passed', failure: null, tests: [], detail: null, endedAt };
+  const lines = baseTest.failingLines(run.output, Infinity, scrub);
+  return { outcome: 'failed', failure: 'tests', tests: lines.length ? lines : [NO_TEST_LINE], detail: null, endedAt };
+}
+
+const installOf = (card) => { const i = card && card.tests && card.tests.install; return typeof i === 'string' && i ? i : null; };
+const facts = (ctx) => (typeof ctx.machineFacts === 'function' ? ctx.machineFacts() : machineFacts());
+
+// Which of main and this machine changed, by running the same command on the last base that passed here.
+// -> { changed, lastPassed, lastPassedRun, machineThen, machineNow, rejudge }
+async function judgeFailingBase(ctx, { repo, card, failure, tests, base = null, say = noSay }) {
+  const machineNow = facts(ctx);
+  const entry = readBases(ctx.dir, { say }).repos[repo];
+  const pass = comparablePass(entry, { command: baseTest.baselineCommand(card), install: installOf(card) });
+  const verdict = (extra) => ({ changed: 'cannot-tell', lastPassed: null, lastPassedRun: null, machineThen: null, machineNow, rejudge: false, ...extra });
+  // a base that passed and now fails is no comparison with itself (an event's lastPassed differs from its base)
+  if (!pass || pass.base === base) return verdict({});
+  const machineThen = { ...pass.machine, at: pass.at };
+  const kept = { lastPassed: pass.base, machineThen };
+  const r = await runBaseAt(ctx, { repo, commit: pass.base, card });
+  if (r.outcome === 'passed') {
+    recordPass(ctx.dir, repo, { base: pass.base, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: machineNow }, { say });
+    return verdict({ changed: 'main', ...kept });
+  }
+  if (r.outcome === 'failed' && r.failure === 'tests') {
+    return verdict({ changed: 'machine', ...kept, lastPassedRun: { tests: failingCount(r.tests), same: verdictKey('tests', r.tests) === verdictKey(failure, tests) } });
+  }
+  if (r.outcome === 'interrupted') return verdict({ ...kept, rejudge: true });
+  if (r.outcome === 'unrunnable') onceOf(ctx, say)(`${ctx.dir}:${repo}:${pass.base}:judge`, unrunnableLine(repo, pass.base, r.detail));
+  return verdict(kept);
+}
+
+const sameVerdict = (failing, failure, tests) => verdictKey(failing.failure, failing.tests) === verdictKey(failure, tests);
+const fingerprint = (failing) => [failing.changed, failing.failure, verdictKey(failing.failure, failing.tests)].join('|');
+
+function waitEvent(repo, failing) {
+  return {
+    kind: 'waiting', repo, item: null, reason: 'setup', cause: 'base-failed', changed: failing.changed, failure: failing.failure, base: failing.base,
+    // the event's shape ties lastPassed to a verdict: none while the engine cannot tell, though bases.json keeps the pass for the block
+    lastPassed: failing.changed === 'cannot-tell' ? null : failing.lastPassed,
+    failingTests: failing.failure === 'install' ? 0 : failingCount(failing.tests), text: waitingText(failing),
+  };
+}
+
+// Brings the waiting events in line with bases.json: a failing repository has one open wait at base:{repo} (an open one with
+// another verdict is ended, no event, and a new one starts), and an open one whose repository no longer fails is ended with the
+// cleared event. A file that may not be read changes nothing. -> the repositories whose waiting event was written.
+function syncWaits({ dir, now, account, say = noSay }) {
+  const { state, blocked } = load(dir, say);
+  if (blocked) return [];
+  const written = [];
+  for (const [repo, entry] of Object.entries(state.repos)) {
+    const failing = isObject(entry) && isObject(entry.failing) ? entry.failing : null;
+    if (!failing) continue;
+    const scope = `base:${repo}`;
+    const open = events.readWaiting(dir)[scope];
+    if (open && open.fp !== fingerprint(failing)) events.endWait({ dir, scope, now, account });
+    const r = events.startWait({ dir, scope, event: waitEvent(repo, failing), now, account, record: { fp: fingerprint(failing) } });
+    if (r.written || r.healed) written.push(repo);
+  }
+  for (const [scope, open] of Object.entries(events.readWaiting(dir))) {
+    if (!scope.startsWith('base:')) continue;
+    const repo = scope.slice('base:'.length);
+    const entry = state.repos[repo];
+    if (isObject(entry) && isObject(entry.failing)) continue;
+    const pass = isObject(entry) && isObject(entry.lastPass) ? entry.lastPass.base : null;
+    const base = pass || (open.event && open.event.base);
+    events.endWait({ dir, scope, now, account, event: { kind: 'cleared', repo, item: null, reason: 'setup', cause: 'base-failed', base, text: clearedText(base) } });
+  }
+  return written;
+}
+
+// The block printed once when a new waiting event was written for the repository.
+function sayBlock(ctx, repo, written, say) {
+  if (!written.includes(repo)) return;
+  const failing = failingOf(ctx.dir, repo, { say });
+  if (failing) for (const line of failingBlock(repo, failing, itemsHeld(ctx.dir, repo))) say(line);
+}
+
+const syncOf = (ctx, say) => syncWaits({ dir: ctx.dir, now: ctx.now(), account: ctx.account, say });
+
+async function mainHeadOf(ctx, repo, fallback, say) {
+  try {
+    return pulls.branchHead(ctx.github, repo, ctx.github.defaultBranch(repo));
+  } catch {
+    onceOf(ctx, say)(`${ctx.dir}:${repo}:head`, headReadLine(repo));
+    return fallback;
+  }
+}
+
+// A repository's base fails: judge it (unless it already fails the same way), record it and start its wait.
+async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay }) {
+  const mainHead = await mainHeadOf(ctx, repo, base, say);
+  const existing = failingOf(ctx.dir, repo, { say });
+  if (existing && sameVerdict(existing, failure, tests)) {
+    recordFailing(ctx.dir, repo, { ...existing, base, mainHead }, { say });
+    return { started: false };
+  }
+  const judged = await judgeFailingBase({ ...ctx }, { repo, card, failure, tests, base, say });
+  const now = isoOf(ctx);
+  const failing = {
+    since: now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
+    mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
+  };
+  if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false };
+  sayBlock(ctx, repo, syncOf(ctx, say), say);
+  return { started: true };
+}
+
+// One cycle of a failing repository: tests main again when its head moved or an hour has passed (or only judges again when the
+// last judgment was interrupted). -> 'idle'|'cleared'|'same'|'changed'|'interrupted'|'unrunnable'
+async function retryFailing(ctx, { repo, card, say = noSay }) {
+  const failing = failingOf(ctx.dir, repo, { say });
+  if (!failing) return 'idle';
+  let head = null;
+  try {
+    head = pulls.branchHead(ctx.github, repo, ctx.github.defaultBranch(repo));
+  } catch {
+    onceOf(ctx, say)(`${ctx.dir}:${repo}:head`, headReadLine(repo));
+  }
+  const tried = Date.parse(failing.triedAt);
+  const hour = !Number.isFinite(tried) || ctx.now() - tried >= BASE_RETRY_MS;
+  const moved = head !== null && head !== failing.mainHead;
+  const rejudgeOnly = failing.rejudge === true && !moved && !hour;
+  if (!moved && !hour && !rejudgeOnly) return 'idle';
+
+  // a verdict again (the main run is skipped when only the judgment is due)
+  const rejudge = async (current, { base, failure, tests }) => {
+    const judged = await judgeFailingBase({ ...ctx }, { repo, card, failure, tests, base, say });
+    const next = { ...current, base, failure, tests, changed: judged.changed, lastPassed: judged.lastPassed, machineThen: judged.machineThen, machineNow: judged.machineNow, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge };
+    return next;
+  };
+  const settle = (next, verdictChanged) => {
+    if (!recordFailing(ctx.dir, repo, next, { say })) return 'idle';
+    sayBlock(ctx, repo, syncOf(ctx, say), say);
+    if (next.rejudge) return 'interrupted';
+    return verdictChanged ? 'changed' : 'same';
+  };
+
+  if (rejudgeOnly) {
+    const next = await rejudge(failing, failing);
+    return settle(next, fingerprint(next) !== fingerprint(failing));
+  }
+
+  const commit = head || failing.mainHead;
+  const r = await runBaseAt(ctx, { repo, commit, card });
+  if (r.outcome === 'interrupted') return 'interrupted';
+  const now = isoOf(ctx);
+  if (r.outcome === 'unrunnable') {
+    recordFailing(ctx.dir, repo, { ...failing, triedAt: now }, { say });
+    onceOf(ctx, say)(`${ctx.dir}:${repo}:${commit}:main`, unrunnableLine(repo, commit, r.detail));
+    return 'unrunnable';
+  }
+  if (r.outcome === 'passed') {
+    recordPass(ctx.dir, repo, { base: commit, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: facts(ctx) }, { say });
+    clearFailing(ctx.dir, repo, { say });
+    syncOf(ctx, say);
+    return 'cleared';
+  }
+  const stamped = { ...failing, base: commit, mainHead: commit, mainTestedAt: now, triedAt: now };
+  if (sameVerdict(failing, r.failure, r.tests)) {
+    if (failing.rejudge === true) {
+      const next = await rejudge(stamped, stamped);
+      return settle(next, fingerprint(next) !== fingerprint(failing));
+    }
+    recordFailing(ctx.dir, repo, stamped, { say });
+    return 'same';
+  }
+  const next = await rejudge(stamped, { base: commit, failure: r.failure, tests: r.tests });
+  return settle(next, true);
+}
+
+// Removes the working copy folder of every repository that is not in `repos`.
+function sweepCopies(dir, repos) {
+  const keep = new Set((repos || []).map((repo) => path.basename(baseDirOf(dir, repo))));
+  const root = path.join(dir, 'bases');
+  let names;
+  try { names = fs.readdirSync(root); } catch { return; }
+  for (const name of names) {
+    if (!keep.has(name)) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  }
+}
+
 module.exports = {
   BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
+  runBaseAt, judgeFailingBase, enterFailing, syncWaits, retryFailing, sweepCopies,
 };
