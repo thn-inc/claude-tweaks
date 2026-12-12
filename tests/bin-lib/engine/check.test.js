@@ -225,6 +225,15 @@ test('engine check leaves out a part that waits, and every part with the setting
   }
 });
 
+test('engine check reads the policy file once for a backlog of parts, and the door reads none of its own', (t) => {
+  const { w, f } = partsFixture(t, WIDER, [5]);
+  let reads = 0;
+  const fileAtMain = f.github.fileAtMain;
+  f.github.fileAtMain = (slug, p) => { if (p === POLICY) reads += 1; return fileAtMain(slug, p); };
+  direct(w, f);
+  assert.strictEqual(reads, 1);
+});
+
 test('engine check leaves out a part the door cannot read and goes on with the others', (t) => {
   const { w, f } = partsFixture(t, WIDER, [5]);
   const issueOf = f.github.issue;

@@ -384,6 +384,12 @@ test('with engine-takes-wider absent or off, a part is not listed and no door re
   assert.ok(!none.f.calls.some((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml'));
 });
 
+test('with engine-takes-wider on, a pass deciding two parts reads the policy file once', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7), PART(8)] });
+  assert.strictEqual(w.list().items.length, 3);
+  assert.strictEqual(w.f.calls.filter((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml').length, 1);
+});
+
 test('an order parent is never a candidate, with the line on', (t) => {
   const w = wideWorld(t, { issues: [iss(40, SHAPED, { subIssues: 2 }), PART(6, { subIssues: 1 }), PART(7)] });
   assert.deepStrictEqual(w.list().items.map((i) => i.number), [7]);
@@ -398,7 +404,7 @@ test('with engine-takes-wider on, a part whose door read fails is unread and the
   const w = wideWorld(t, { issues: [PART(6), PART(7)], failIssue: [6] });
   const r = w.list();
   assert.deepStrictEqual(r.items.map((i) => i.number), [7]);
-  assert.deepStrictEqual(r.unread.get(w.A) && r.unread.get(w.A).includes('#6'), true);
+  assert.strictEqual(r.unread.get(w.A), `${w.A}: could not read who granted #6; it is not taken this pass`);
   assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6]);
 });
 

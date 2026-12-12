@@ -203,18 +203,20 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
 }
 
 // The parts of an order the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
-// once, and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
+// once (the policy it parsed is handed to every part's door read), and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
 // A part whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
 // repository's setup, DoorSetupError) goes to `unread` (and `quiet` when this engine holds it); a NoCredentialError is the token gate's.
 // `doorWho()` -> { host, machine, now, process }: the claim reader's names, the clock and the process data (read here when absent).
 function engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet }) {
-  if (parts.length === 0 || !door.readSetting(github, repo).setting.wider) return [];
+  if (parts.length === 0) return [];
+  const read = door.readSetting(github, repo);
+  if (!read.setting.wider) return [];
   const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
   const proc = who.process || loadProcess();
   const taken = [];
   for (const i of parts) {
     try {
-      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc });
+      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, policy: read.flat });
       if (door.verdict(facts, { process: proc }).verdict === 'engine') taken.push(i);
     } catch (err) {
       if (!err || (err.name !== 'GithubError' && err.name !== 'DoorSetupError')) throw err;

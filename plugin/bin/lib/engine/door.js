@@ -260,9 +260,10 @@ function readSetting(github, slug) {
     throw err;
   }
   if (read.bad) return { ...unread(), policyRead: read };
-  if (read.file === null) return { ...settingOf({}, false), policyRead: read };
+  if (read.file === null) return { ...settingOf({}, false), flat: {}, policyRead: read };
   if (typeof read.file.text !== 'string') return { ...unread(), policyRead: read };
-  return { ...settingOf(parseFlatLines(read.file.text), false), policyRead: read };
+  const flat = parseFlatLines(read.file.text);
+  return { ...settingOf(flat, false), flat, policyRead: read }; // `flat`: what was parsed, for a caller that hands it on as gatherDoor's `policy`
 }
 
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of

@@ -654,7 +654,7 @@ async function checkVerb(args, deps) {
   });
   const block = checkModule.blockLines(head, entries);
   for (const line of block.lines) out(line);
-  const result = checkModule.checkRepository({ github, slug, dir });
+  const result = checkModule.checkRepository({ github, slug, dir, machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), now: deps.now });
   for (const line of result.lines) out(line);
   return Math.max(block.code, result.code);
 }

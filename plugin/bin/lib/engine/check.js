@@ -116,8 +116,9 @@ const isSettingsIssue = (i) => i.labels.includes(LABELS.ENGINE_SETTINGS);
 // session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
 // Behind `engine-takes-wider` (#7026) a ready part of an order (a parent, no sub-issues) is counted with the singles unless the
 // door's verdict for it is `waits`; a part the door could not read (a GithubError, or the repository's setup) is left out.
-function readSingles({ github, slug, dir }) {
+function readSingles({ github, slug, dir, machine = os.hostname(), machineId, now = () => new Date() }) {
   if (typeof dir !== 'string' || dir === '') throw new TypeError('readSingles: dir is required'); // readItems would read nothing and hide every held issue
+  if (machineId === undefined) machineId = lock.readMachineId(dir); // read, never created
   const policyFile = github.fileAtMain(slug, POLICY_PATH);
   const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
   const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);
@@ -126,19 +127,20 @@ function readSingles({ github, slug, dir }) {
   const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
   const wider = door.settingOf(flat, false).setting.wider;
-  const countedPart = (i) => wider && i.parent !== null && i.subIssues === 0 && (!i.labels.includes(LABELS.READY) || !partWaits({ github, slug, dir, number: i.number }));
+  const asked = { github, slug, policy: flat, permissions: new Map(), host: machine, machine: machineId, now, process: undefined }; // one permissions cache, one process read, the policy already parsed: for every part
+  const countedPart = (i) => wider && i.parent !== null && i.subIssues === 0 && (!i.labels.includes(LABELS.READY) || !partWaits(asked, i.number));
   const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => (i.parent === null && i.subIssues === 0) || countedPart(i));
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
   return { flat, limit, all, singles, isHeld };
 }
 
 // Whether the door says a part of an order waits (a blocking part not merged); a read that fails is a wait here, so the part is not counted.
-// A part that is not ready is outside the line before any wait: the caller does not ask. The claim is read as this machine's by its id, never created.
-function partWaits({ github, slug, dir, number }) {
-  const proc = loadProcess();
+// A part that is not ready is outside the line before any wait: the caller does not ask. `asked` carries the reads every part shares.
+function partWaits(asked, number) {
+  asked.process ??= loadProcess();
   try {
-    const facts = door.readDoorFacts({ github, slug, number, host: os.hostname(), machine: lock.readMachineId(dir), now: () => new Date(), process: proc });
-    return door.verdict(facts, { process: proc }).verdict === 'waits';
+    const facts = door.readDoorFacts({ ...asked, number });
+    return door.verdict(facts, { process: asked.process }).verdict === 'waits';
   } catch (err) {
     if (err && (err.name === 'GithubError' || err.name === 'DoorSetupError')) return true;
     throw err;
@@ -165,9 +167,9 @@ function readCard({ github, slug }) {
 // The card is read as `engine check` reads it: with no usable card the engine takes nothing here, and a card saying
 // `engine: off` (`engine check`'s "switched off: nothing new is taken") takes nothing new, so in both every issue the driver
 // admits is one the engine would not take. `dir` is the run directory; throws on a failed list call.
-function compareAdmissions({ github, slug, dir }) {
+function compareAdmissions({ github, slug, dir, machine, machineId, now }) {
   const { card } = readCard({ github, slug });
-  const { flat, singles, isHeld } = readSingles({ github, slug, dir });
+  const { flat, singles, isHeld } = readSingles({ github, slug, dir, machine, machineId, now });
   const driverAdmits = driverAdmitted(flat, singles);
   const takes = card !== undefined && card.engine !== 'off';
   const { rows } = grantRows({ github, slug, list: driverAdmits, isHeld });
@@ -176,10 +178,10 @@ function compareAdmissions({ github, slug, dir }) {
 }
 
 // -> { lines, code }: code 1 when the repository has no usable project card.
-function checkRepository({ github, slug, dir }) {
+function checkRepository({ github, slug, dir, machine, machineId, now }) {
   const { card, refusal } = readCard({ github, slug });
   if (card === undefined) return { lines: [refusal], code: 1 };
-  const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
+  const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir, machine, machineId, now });
   const total = Math.max(all.total, all.issues.length) - all.issues.filter(isSettingsIssue).length; // the settings issue is no single issue, so it is no part of the count either
 
   const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [], unreadable: [] };
