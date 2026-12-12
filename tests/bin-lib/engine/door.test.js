@@ -211,7 +211,7 @@ test('a handed policy is read instead of the file, and the file is not read', ()
 });
 
 test('AC7.1 AC7.2: read from GitHub, a medium issue ending in the marker is failing-base with and without the setting line; the marker inside a longer line is not', () => {
-  const MEDIUM_BODY = (b) => ({ labels: ['ready', 'size:medium', 'auto:build'], body: b });
+  const MEDIUM_BODY = (b) => ({ labels: MEDIUM, body: b });
   for (const text of [null, 'engine-takes-small: on\nengine-takes-wider: on\n']) {
     const w = withIssue(world(), MEDIUM_BODY(`A failing base.\n\n${MARKER}`));
     if (text) policyFile(w, text);
@@ -233,7 +233,7 @@ test('AC6.10 AC2.2: an own claim falls through; a live foreign claim and a blob 
   w = world();
   w.claims.set(7, '{ cut');
   assert.strictEqual(read(w).claim, 'foreign', 'nobody may break a claim that cannot be read');
-  w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
+  w = withIssue(world(), { labels: MEDIUM });
   w.claims.set(7, 'down');
   assert.throws(() => read(w), (e) => e instanceof GithubError && /claim of acme\/widgets#7/.test(e.message));
 });
@@ -294,7 +294,7 @@ test('the card stage reads the card\'s screens and conventions, the key files an
 });
 
 test('a screen-path item: the reader reads no convention document, and the verdict is still screen-path', () => {
-  const w = withIssue(world(), { body: '### Key Files\n\n- \`plugin/skills/x/SKILL.md\`\n' });
+  const w = withIssue(world(), { body: '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n' });
   w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - plugin/skills/**'), sha7: '3fa9c02' });
   const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
   assert.ok(!w.reads.some((x) => x.startsWith('file docs/workers')), w.reads.join(', '));
