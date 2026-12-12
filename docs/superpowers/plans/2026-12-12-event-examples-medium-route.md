@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+ CommonJS, `node:test` run through `node tools/run-tests.js`.
 
-**Spec:** `.claude-tweaks/pipelines/2026-12-12T171801-spec-7020/work/7020-spec.md` (record #7020)
+**Spec:** `.claude-tweaks/pipelines/archive/2026-12-12T171801-spec-7020/work/7020-spec.md` (record #7020)
 
 Scope keywords: NEEDS_WORDS
 
