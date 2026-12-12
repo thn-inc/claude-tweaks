@@ -417,7 +417,9 @@ test('#7016: the doc names the Needs line, the sent-back note, the limit-note ki
   assert.ok(text.includes('plugin/engine/limits.json'), 'the limits table path');
   assert.ok(text.includes('plugin/engine/briefs/needs.md'), 'the Needs brief fragment');
   assert.ok(text.includes('plugin/engine/examples/handoff-card-needs.txt'), 'the second card example');
-  assert.ok(text.includes('A `sent-back` event may carry `note`'), 'the sent-back row\'s optional note');
+  const sentBackRow = tableRows(text, 'Event kinds').find((row) => strip(row[0]) === 'sent-back');
+  assert.ok(sentBackRow && /optional: note\b/.test(sentBackRow[1]), 'the sent-back table row names the optional note');
+  assert.ok(text.includes('A `sent-back` event may carry `note`'), 'the sent-back paragraph');
   assert.ok(text.includes('`limit-note`'), 'the limit-note material kind');
   assert.ok(text.includes('The builder says, not checked:'), 'the Needs: other hold text');
 });
