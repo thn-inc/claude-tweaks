@@ -1742,7 +1742,10 @@ test('baseCopyAt: an intact copy that cannot be put at the commit is removed and
 test('baseCopyAt: a commit not in the repository throws lost', (t) => {
   const w = world(t);
   baseAt(w, w.base());
+  const clones = w.calls.filter((c) => sub(c) === 'clone').length;
   assert.throws(() => baseAt(w, 'a'.repeat(40)), (e) => e instanceof ws.WorkspaceError && e.code === 'lost');
+  assert.strictEqual(w.calls.filter((c) => sub(c) === 'clone').length, clones);
+  assert.strictEqual(fs.existsSync(path.join(baseDirOf(w), 'work', '.git')), true);
   const fresh = world(t);
   assert.throws(() => baseAt(fresh, 'b'.repeat(40)), (e) => e instanceof ws.WorkspaceError && e.code === 'lost');
 });
@@ -1754,4 +1757,11 @@ test('baseCopyAt: a baseDir not under bases/ is refused, and an items/ folder is
     assert.throws(() => baseAt(w, c, { baseDir: dir }), (e) => e instanceof ws.WorkspaceError && e.code === 'bad-argument');
     assert.strictEqual(fs.existsSync(dir), false);
   }
+});
+
+test('baseCopyAt: a baseDir named for another repository is refused', (t) => {
+  const w = world(t);
+  const other = path.join(w.root, 'engine', 'bases', 'acme-gadgets');
+  assert.throws(() => baseAt(w, w.base(), { baseDir: other }), (e) => e instanceof ws.WorkspaceError && e.code === 'bad-argument');
+  assert.strictEqual(fs.existsSync(other), false);
 });

@@ -560,33 +560,35 @@ function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, p
 // {engine dir}/bases/{owner}-{name}/work: one copy per repository, not per item, that a base run checks out at a commit.
 // It is cloned with cloneInto's hardened clone, kept between runs, and put at the asked commit (detached, tracked files
 // and index with it, untracked files gone) on every call.
-function assertBaseFolder(baseDir, what = 'the call') {
+function assertBaseFolder(baseDir, slug, what = 'the call') {
   const resolved = path.resolve(baseDir);
   if (path.basename(path.dirname(resolved)) !== 'bases') throw new WorkspaceError('bad-argument', `${what} takes a bases/{name} folder`);
+  if (typeof slug !== 'string' || !SLUG.test(slug) || path.basename(resolved) !== slug.replace('/', '-')) throw new WorkspaceError('bad-argument', `${what} takes the bases/{owner}-{name} folder of ${lineOf(null, JSON.stringify(slug))}`);
   return resolved;
 }
 
 // -> { workDir, tree }: the copy detached at `commit`, `tree` being that commit's. A copy that is absent or not intact is cloned;
-// an intact one fetches `baseRef`. A copy that cannot be put at the commit (git-failed, nested-repository, or the commit
-// missing from a copy that may be damaged) is removed and cloned again, once; a commit a fresh clone lacks is WorkspaceError lost.
+// an intact one fetches `baseRef`. A copy that cannot be put at the commit (git-failed, nested-repository) is removed and
+// cloned again, once. A commit the repository does not hold is WorkspaceError lost, never a reason to clone again.
 function baseCopyAt({ exec = defaultRun, github, slug, baseDir, baseRef, commit }) {
   checkHex('commit', commit);
   checkBaseRef(baseRef);
-  const folder = assertBaseFolder(baseDir, 'baseCopyAt');
+  const folder = assertBaseFolder(baseDir, slug, 'baseCopyAt');
   const workDir = path.join(folder, 'work');
   const clone = () => cloneInto({ exec, github, slug, folder, baseRef, finish: (gc) => { gc.must(['update-ref', BASE_REF, gc.out(['rev-parse', '--verify', 'HEAD'])]); } });
   const settle = () => {
     if (!hasObject(gitIn(workDir, exec, github), commit, 'commit')) throw new WorkspaceError('lost', `the commit ${commit.slice(0, 7)} is no longer in ${lineOf(github, slug)}`);
     detachAt({ exec, github, workDir, commit });
-    restoreTree({ exec, github, workDir, tree: headTree({ exec, github, workDir }) });
-    return { workDir, tree: headTree({ exec, github, workDir }) };
+    const tree = headTree({ exec, github, workDir });
+    restoreTree({ exec, github, workDir, tree });
+    return { workDir, tree };
   };
   if (!isIntact(workDir, exec, github)) { clone(); return settle(); }
   try {
     fetchBase({ exec, github, workDir, baseRef });
     return settle();
   } catch (err) {
-    if (!(err instanceof WorkspaceError) || (err.code !== 'git-failed' && err.code !== 'nested-repository' && err.code !== 'lost')) throw err;
+    if (!(err instanceof WorkspaceError) || (err.code !== 'git-failed' && err.code !== 'nested-repository')) throw err;
   }
   takeAway(workDir);
   clone();
