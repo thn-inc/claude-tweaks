@@ -65,7 +65,6 @@ function defaultDeps() {
   return {
     runTestCommand,
     git: async (args) => (await execFile('git', args, { maxBuffer: 16 * 1024 * 1024 })).stdout,
-    readCard: () => fs.readFileSync(path.join(ROOT, '.claude-tweaks', 'project-card.yml'), 'utf8'),
     loadProcess,
     mkdtemp: () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ets-'))),
     rm: (dir) => fs.rmSync(dir, { recursive: true, force: true }),
@@ -81,6 +80,8 @@ function defaultDeps() {
 
 async function run(argv, given = {}) {
   const deps = { ...defaultDeps(), ...given };
+  // The default card reader follows the checkout that is cloned.
+  if (typeof given.readCard !== 'function') deps.readCard = () => fs.readFileSync(path.join(deps.source, '.claude-tweaks', 'project-card.yml'), 'utf8');
   const flags = parseArgs(argv);
   if (flags === null) {
     deps.stderr(USAGE);
@@ -100,10 +101,27 @@ async function run(argv, given = {}) {
       return 2;
     }
   }
-  let root = null;
+  const state = { root: null };
+  let code;
   try {
-    root = deps.mkdtemp();
-    const { engineDir, item } = engineDirFor(root);
+    code = await runIn(deps, flags, command, state);
+  } finally {
+    if (state.root !== null) {
+      try {
+        deps.rm(state.root);
+      } catch (err) {
+        deps.stderr(`engine-test-step-ci.js: the temp tree could not be removed (${err.code ?? err.message})`);
+        code = code === 0 ? 2 : code;
+      }
+    }
+  }
+  return code;
+}
+
+async function runIn(deps, flags, command, state) {
+  try {
+    state.root = deps.mkdtemp();
+    const { engineDir, item } = engineDirFor(state.root);
     const workingCopy = path.join(item, 'work');
     fs.mkdirSync(item, { recursive: true });
     await deps.git(['clone', '--quiet', '--no-hardlinks', deps.source, workingCopy]);
@@ -116,7 +134,7 @@ async function run(argv, given = {}) {
     });
     const seconds = Math.round((deps.now() - started) / 1000);
     const closing = `engine-test-step: ${result.outcome} (reason ${result.reason ?? 'none'}), exit ${result.code ?? 'none'}, ${seconds}s, item folder ${item.length} characters`;
-    deps.stdout(result.output ?? '');
+    if (result.output) deps.stdout(result.output);
     if (result.detail) deps.stderr(result.detail);
     deps.stdout(closing);
     let code = exitCodeFor(result);
@@ -134,8 +152,6 @@ async function run(argv, given = {}) {
   } catch (err) {
     deps.stderr(`engine-test-step-ci.js: ${err.code === 'SANDBOX_UNAVAILABLE' ? 'the sandbox is not available' : err.message}`);
     return 2;
-  } finally {
-    if (root !== null) deps.rm(root);
   }
 }
 
@@ -144,5 +160,8 @@ module.exports = { ITEM_FOLDER_MIN, REPO_NAME, ITEM_NUMBER, COMMAND_OUTPUT, engi
 if (require.main === module) {
   const controller = new AbortController();
   for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => controller.abort('engine-restart'));
-  run(process.argv.slice(2), { signal: controller.signal }).then((code) => { process.exitCode = code; });
+  run(process.argv.slice(2), { signal: controller.signal }).then((code) => { process.exitCode = code; }).catch((err) => {
+    process.stderr.write(`engine-test-step-ci.js: ${err.message}\n`);
+    process.exitCode = 2;
+  });
 }

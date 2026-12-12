@@ -126,7 +126,9 @@ test('AC6.4: a pass whose TAP totals say fail 3 exits 1', async () => {
   assert.ok(calls.err.length > 0);
 });
 test('AC6.4: a pass whose spec totals say fail 2 exits 1', async () => {
-  assert.equal((await exitOf({ output: 'ℹ tests 4\nℹ fail 2\n' })).code, 1);
+  const spec = await exitOf({ output: 'ℹ tests 4\nℹ fail 2\n' });
+  assert.equal(spec.code, 1);
+  assert.ok(spec.calls.err.length > 0);
 });
 test('AC6.4: a pass with fail 0 exits 0', async () => {
   assert.equal((await exitOf({ output: '# fail 0\nℹ fail 0\n' })).code, 0);
@@ -194,4 +196,27 @@ test('the temp tree is removed on success and on a thrown error', async () => {
   const thrown = fakeDeps({ runTestCommand: async () => { throw new Error('boom'); } });
   assert.equal(await run([], thrown.deps), 2);
   assert.equal(fs.existsSync(thrown.calls.roots[0]), false);
+});
+
+test('the default card reader reads the source checkout, not the repo root', async () => {
+  const source = scratchDir('ets-source-');
+  fs.mkdirSync(path.join(source, '.claude-tweaks'));
+  fs.writeFileSync(path.join(source, '.claude-tweaks', 'project-card.yml'), card('echo from-source'));
+  const { deps, calls } = fakeDeps({ source });
+  delete deps.readCard;
+  assert.equal(await run([], deps), 0);
+  assert.equal(calls.runs[0].command, 'echo from-source');
+});
+
+test('a temp tree that cannot be removed turns a pass into exit 2 and says so', async () => {
+  const { deps, calls } = fakeDeps({ rm: () => { throw new Error('busy'); } });
+  assert.equal(await run([], deps), 2);
+  assert.match(calls.err.join('\n'), /temp tree could not be removed/);
+});
+
+test('empty output prints no blank line before the closing line', async () => {
+  const { deps, calls } = fakeDeps({ runTestCommand: result({ output: '' }) });
+  await run([], deps);
+  assert.equal(calls.out.length, 1);
+  assert.match(calls.out[0], /^engine-test-step: /);
 });
