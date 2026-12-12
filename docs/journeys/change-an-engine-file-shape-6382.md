@@ -66,3 +66,4 @@ files:
 - Updated during the build of #6816, which added the `line` kind: the closed set now holds fourteen kinds.
 - Updated during the build of #6814, which added the `measured` kind: the closed set now holds fifteen kinds.
 - Updated during the build of #6953, which added the `counted` kind: the closed set now holds sixteen kinds.
+- Updated during the build of #6998, which added the `cleared` kind and the `base-failed` waiting cause with its five fields: the closed set now holds seventeen kinds.
