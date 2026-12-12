@@ -80,6 +80,17 @@ test('the setup steps have the sections the engine text points to, and the first
   }
 });
 
+test('the setup steps describe engine sandbox: what it runs, what it prints, exit codes 0, 1 and 2', () => {
+  const text = readText(DOC);
+  const body = section(text, '## The sandbox check');
+  for (const w of ['engine sandbox', '--last-green', '--command', '--log', 'tests.baseline', 'exits 0', 'exits 1', 'exits 2', 'engine-test-step: running engine sandbox in']) {
+    assert.ok(body.includes(w), `missing ${w}`);
+  }
+  const heads = text.split('\n').filter((l) => l.startsWith('## '));
+  assert.strictEqual(heads.indexOf('## The sandbox check'), heads.indexOf('## The sandbox proof') + 1, 'the check follows the proof');
+  assert.deepStrictEqual(scanForPersonal(body), []);
+});
+
 test('the first day has twelve numbered steps in storyboard order', () => {
   const items = section(readText(DOC), '## The first day').split('\n').filter((l) => /^\d+\. /.test(l));
   assert.strictEqual(items.length, 12, items.join('\n'));

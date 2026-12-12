@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // engine — the command of the engine (#6384). One verb in this part, `once`; the verbs that come later (status, check,
-// pause, run, report) are rows of VERBS, not branches of `run`.
+// pause, run, report, sandbox) are rows of VERBS, not branches of `run`.
 //
 //   engine once [#N ...]
 //
@@ -65,6 +65,7 @@ const loopModule = require('./lib/engine/loop');
 const periodModule = require('./lib/engine/period');
 const answerRead = require('./lib/engine/answer-read');
 const word = require('./lib/engine/word');
+const sandboxCheck = require('./lib/engine/sandbox-check');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -686,6 +687,7 @@ const VERBS = {
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
   period: { run: periodVerb, usage: periodModule.USAGE_PERIOD },
   identity: { run: identityVerb, usage: identity.USAGE_IDENTITY },
+  sandbox: { run: sandboxCheck.runSandboxVerb, usage: sandboxCheck.USAGE_SANDBOX },
   run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP, retryPauseComment }), usage: loopModule.USAGE_RUN },
 };
 
