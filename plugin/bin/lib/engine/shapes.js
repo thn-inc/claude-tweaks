@@ -684,6 +684,7 @@ function baseFailedErrors(event) {
     if (isInt(event.failingTests) && event.failingTests < 0) errors.push('failingTests must not be negative');
     if (event.failure === 'install' && isInt(event.failingTests) && event.failingTests > 0) errors.push('failure install requires failingTests 0');
     if (event.failure === 'tests' && isInt(event.failingTests) && event.failingTests === 0) errors.push('failure tests requires failingTests of at least 1');
+    // Skips the lastPassed/changed cross-check when changed is missing or invalid: that field's own error reports it.
     if (BASE_CHANGED.includes(event.changed) && (event.lastPassed === null || typeof event.lastPassed === 'string')) {
       if ((event.lastPassed === null) !== (event.changed === 'cannot-tell')) errors.push('lastPassed must be null exactly when changed is cannot-tell');
     }

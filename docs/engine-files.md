@@ -134,6 +134,10 @@ Waiting causes: `credential`, `base-failed`
 
 Waiting agent: `ok`, `hub-unreachable`, `no-hub-token`, `refused`, `no-entry`, `silent`
 
+Base changed: `main`, `machine`, `cannot-tell`
+
+Base failures: `tests`, `install`
+
 A failing base (#6998) is a `waiting` event with `reason` `setup` and `cause` `base-failed`. It carries five fields, all required there: `changed` (`main`, `machine` or `cannot-tell`), `failure` (`tests` or `install`), `base` (the commit of main that failed, 40 lowercase hex characters), `lastPassed` (40 lowercase hex characters, or `null` exactly when `changed` is `cannot-tell`; it differs from `base`) and `failingTests` (a non-negative integer: at least 1 when `failure` is `tests`, 0 when it is `install`; not named `failing`, which is already the deputy's list). `changed`, `failure`, `base`, `lastPassed` and `failingTests` are allowed only beside `cause` `base-failed`. A failing base is about a repository, so `repo` is set and `item` is null. The `cleared` kind ends a failing base: `reason` `setup`, `cause` `base-failed` and `base` (the commit that passed, 40 lowercase hex characters), with `repo` set and `item` null and `text` optional.
 
 Pause by: `maintainer`, `engine`
@@ -258,11 +262,11 @@ The mark in force is the newest item-less `decided` set event for `count-mark`; 
 
 ## The failing base
 
-A failing base is one wait per repository: its scope is `base:{repo}`, so a repository has at most one open `base-failed` wait. Its `waiting` event and its `cleared` event pair by `repo`, `reason` and `cause`. A reader takes the `at` of the `waiting` event as the start and the `at` of the next `cleared` event for the same `repo` as the end. A `base-failed` `waiting` event with no later `cleared` event is an open wait, which is valid. A newer `waiting` event for the same repository before a `cleared` one (the verdict or the failing tests changed) replaces the open one and keeps its start. Only the failing base writes `cleared`; the end of every other wait stays as today, with no event.
+A failing base is one wait per repository: its scope is `base:{repo}`, so a repository has at most one open `base-failed` wait. Its `waiting` event and its `cleared` event pair by `repo`, `reason` and `cause`, within one machine's events file: `events.jsonl` is one per machine, so a pair is found by repo and machine together, never by repo alone. A reader takes the `at` of the `waiting` event as the start and the `at` of the next `cleared` event for the same `repo` as the end. A `base-failed` `waiting` event with no later `cleared` event is an open wait, which is valid. A newer `waiting` event for the same repository before a `cleared` one (the verdict or the failing tests changed) replaces the open one and keeps its start. Only the failing base writes `cleared`; the end of every other wait stays as today, with no event.
 
-`cleared` is written by the code that ends the wait, through `endWait`, and appended before the scope leaves `waiting.json`, so a crash between the two appends it on the next end. Removing `waiting.json` by hand is not supported and leaves the wait open in the log.
+Writing `cleared` is the contract for the later part that sends these events (record #7000, "Failing base detection"): the code that ends the wait writes it through `endWait`, appended before the scope leaves `waiting.json`, so a crash between the two appends it on the next end. A replace (a changed verdict: end the wait, then start a new one) must not write `cleared` between the two `waiting` events. Removing `waiting.json` by hand is not supported and leaves the wait open in the log.
 
-A reader may rely on these fields: `kind`, `repo`, `at`, `reason`, `cause`, `changed`, `failure`, `failingTests` and `text`. `repo`, `at`, `account`, `key`, `v` and `order` come from the common event envelope that `completeEvent` fills, as for every event.
+A reader may rely on these fields. The `waiting` event carries `changed`, `failure`, `base`, `lastPassed` and `failingTests`; the `cleared` event carries `reason`, `cause` and `base`; both carry `kind`, `repo` and `at`. `text` may be absent on either. `repo`, `at`, `account`, `key`, `v` and `order` come from the common event envelope that `completeEvent` fills, as for every event.
 
 The `cleared` kind and the `base-failed` fields need a validator from this release or later: a reader that validates with an older release's validator refuses these lines, as the rule on a new set value says. A reader that only displays events skips a kind it does not know.
 

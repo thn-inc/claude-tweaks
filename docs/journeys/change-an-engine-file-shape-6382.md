@@ -45,7 +45,7 @@ files:
   - `{file} is frozen in release 1 and also listed in AFTER_RELEASE_1`: a new example was copied into `release-1/`. Delete that copy and keep the name listed.
   - `release-1 file {file} has no validator in the example table`: a frozen file lost its table row.
 - **Should feel:** Pinpointed. Each message names the list, shape or set and the field or value.
-- **Should understand:** The event kinds are a closed set of sixteen. A new kind is a contract change: it needs a release note, and a copy of the validator in another repository rejects it until that copy is updated. A later release adds its own `release-2/` fixture directory beside `release-1/`; it never edits the release-1 snapshot.
+- **Should understand:** The event kinds are a closed set of seventeen. A new kind is a contract change: it needs a release note, and a copy of the validator in another repository rejects it until that copy is updated. A later release adds its own `release-2/` fixture directory beside `release-1/`; it never edits the release-1 snapshot.
 - **Red flags:**
   - A message with no field or value named.
   - Widening a frozen literal in the test (`REQUIRED_1`, `FIELD_TYPES_1`, `VALUE_SETS_1`) to match the new code.

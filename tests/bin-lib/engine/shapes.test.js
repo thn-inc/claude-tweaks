@@ -113,14 +113,30 @@ test('a failing-base waiting event refuses cross-field contradictions', () => {
 test('with lastPassed set and changed missing, only the missing-field error shows', () => {
   assert.deepStrictEqual(validateEvent(without(baseFailed(), 'changed')).errors, ['base-failed waiting event requires changed']);
 });
-test('a failing-base waiting event needs reason setup and takes no agent; the cross-field rule keeps its presence guard', () => {
+test('a failing-base waiting event with a reason other than setup is refused', () => {
   const tokens = validateEvent(baseFailed({ reason: 'tokens' }));
   assert.strictEqual(tokens.ok, false);
   assert.ok(tokens.errors.includes('base-failed waiting event requires reason setup'));
+});
+test('a failing-base waiting event refuses an agent', () => {
   const agent = validateEvent(baseFailed({ agent: 'ok' }));
   assert.strictEqual(agent.ok, false);
   assert.ok(agent.errors.includes('agent is allowed only beside cause credential'));
+});
+test('a failing-base waiting event with changed cannot-tell requires lastPassed to be present', () => {
   assert.deepStrictEqual(validateEvent(without(baseFailed({ changed: 'cannot-tell', lastPassed: null }), 'lastPassed')).errors, ['base-failed waiting event requires lastPassed']);
+});
+test('a malformed lastPassed is refused with the lastPassed error', () => {
+  for (const lastPassed of ['A'.repeat(40), 'abc123', 'g'.repeat(40)]) {
+    const r = validateEvent(baseFailed({ lastPassed }));
+    assert.strictEqual(r.ok, false, lastPassed);
+    assert.ok(r.errors.includes('lastPassed must be 40 lowercase hex characters'), lastPassed);
+  }
+});
+test('a missing changed does not also report a lastPassed cross-check error', () => {
+  const r = validateEvent(without(baseFailed({ lastPassed: null }), 'changed'));
+  assert.ok(r.errors.includes('base-failed waiting event requires changed'));
+  assert.ok(!r.errors.some((e) => e.includes('lastPassed')), r.errors.join('; '));
 });
 test('a cleared event ends a failing base', () => {
   assert.deepStrictEqual(validateEvent(cleared()), { ok: true, errors: [] });

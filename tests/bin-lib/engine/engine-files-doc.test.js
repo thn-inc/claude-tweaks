@@ -109,6 +109,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting reasons:'), [...S.WAITING_REASONS], 'waiting reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting causes:'), [...S.WAIT_CAUSES], 'waiting causes');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting agent:'), [...S.WAIT_AGENT], 'waiting agent');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Base changed:'), [...S.BASE_CHANGED], 'base changed');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Base failures:'), [...S.BASE_FAILURES], 'base failures');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Decided by:'), [...S.DECIDED_BY], 'decided by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
@@ -303,6 +305,8 @@ test('the pin goes red when a kind or field drifts', () => {
     'a waiting reason added': text.replace('`questions`, `setup`', '`questions`, `setup`, `sleepy`'),
     'a waiting agent dropped': text.replace(', `no-entry`, `silent`', ', `no-entry`'),
     'base-failed removed from the waiting causes': text.replace('Waiting causes: `credential`, `base-failed`', 'Waiting causes: `credential`'),
+    'a base-changed value dropped': text.replace('Base changed: `main`, `machine`, `cannot-tell`', 'Base changed: `main`, `machine`'),
+    'a base-failures value added': text.replace('Base failures: `tests`, `install`', 'Base failures: `tests`, `install`, `disk`'),
     'a waiting cause added': text.replace('Waiting causes: `credential`', 'Waiting causes: `credential`, `quota`'),
     'the waiting agent rule removed': text.replace('`agent` is allowed only beside `cause`', '`agent` is allowed anywhere'),
     'the pause-by line changed': text.replace('Pause by: `maintainer`, `engine`', 'Pause by: `maintainer`'),
