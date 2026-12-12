@@ -409,3 +409,15 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
   assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
   assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });
+
+test('#7016: the doc names the Needs line, the sent-back note, the limit-note kind and the limits table', () => {
+  const text = docText();
+  assert.ok(text.includes('Needs:'), 'the Needs line');
+  for (const word of S.NEEDS_WORDS) assert.ok(text.includes('`' + word + '`'), 'need word ' + word);
+  assert.ok(text.includes('plugin/engine/limits.json'), 'the limits table path');
+  assert.ok(text.includes('plugin/engine/briefs/needs.md'), 'the Needs brief fragment');
+  assert.ok(text.includes('plugin/engine/examples/handoff-card-needs.txt'), 'the second card example');
+  assert.ok(text.includes('A `sent-back` event may carry `note`'), 'the sent-back row\'s optional note');
+  assert.ok(text.includes('`limit-note`'), 'the limit-note material kind');
+  assert.ok(text.includes('The builder says, not checked:'), 'the Needs: other hold text');
+});
