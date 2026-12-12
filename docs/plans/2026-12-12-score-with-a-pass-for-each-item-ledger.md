@@ -8,3 +8,4 @@
 | 4 | build | SDD ruling — Task 8 also updated the engine-replay-harness skill to name score()'s trip loop as a mirror: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
 | 5 | build | SDD ruling (procedural) carried as audit, not staged: the residual comment-only minor from the fix-wave re-review is fixed in Common Step 3 | observation | — |
 | 6 | build | SDD ruling — keep the set line without walk 0's workspace tail and the one measurement Review after a hold: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
+| 7 | build/skill | engine-replay-harness skill extended in-branch: score() now mirrors run-item.js testPhase/routePhase/tripBack with one trip counter; wrap-up should confirm the skill's Reference and parity guidance still hold. | observation | Observation logged for wrap-up's Skills curation. |
