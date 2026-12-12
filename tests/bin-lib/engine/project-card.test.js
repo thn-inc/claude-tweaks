@@ -36,8 +36,9 @@ const GUARDED = [
   'plugin/agents/**',
 ];
 
-// The paths slice 4 of the factory order guards. Each must be on both lists (the card's guarded and merge-sensitive-paths).
-// A part that merges second and names a guarded path adds it here; a path outside every glob goes on both lists and in GUARDED too.
+// The concrete paths factory v7 slice 4 guards. Whichever of this part and a built-beside part merges second adds that
+// part's path here; a path outside every glob of the two lists is added to both lists and to GUARDED in the same change,
+// so this test fails until both lists hold it.
 const ORDER_GUARDED = [
   '.claude-tweaks/policy.yml',
   '.claude-tweaks/project-card.yml',
@@ -128,7 +129,7 @@ test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.screens, []);
 });
 
-test('the guarded list is the nine engine globs, the two lists the Test step leaves suites out by, the stamp test, the test that keeps the lists equal, the stamp module and the shipped agent instructions', () => {
+test("the guarded list pins the card's globs, among them the stamp test and the test that keeps the two lists equal", () => {
   assert.deepEqual(card.guarded, GUARDED);
 });
 
