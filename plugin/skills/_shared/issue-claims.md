@@ -380,9 +380,9 @@ content itself carries, so the comment is a legible copy of the blob, not a seco
 
 The `release` key is the plugin release (`X.Y.Z`) of the code that wrote the claim, read from
 that plugin's own `.claude-plugin/plugin.json` and left out when unreadable or not `X.Y.Z`. A
-claim without `release` counts as older than any release. `release` is
-advisory and diagnostic only: it never decides a lock, a TTL, a takeover or a release of a claim
-(`claimRelease` and `isOlderRelease` in `bin/lib/issues/claims.js` read and compare it).
+claim without `release` counts as older than any release. `release` is advisory and diagnostic
+only: it never decides a lock, a TTL, a takeover or a release of a claim (`claimRelease` and
+`isOlderRelease` in `bin/lib/issues/claims.js` read and compare it).
 
 An engine claim (#6384) adds one key to both, `machine`: a random id of its machine, which no reader here uses.
 
@@ -463,9 +463,9 @@ node -e "const c=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/claims.js');
 `state: 'absent'` — never claimed (a tombstone still reads `'tombstone'`, not `'absent'`, so
 "never claimed" and "claimed then released" stay distinguishable). `state: 'live'` — claimed,
 not breakable; `claim` carries the full identity (`runId`, `sessionId`, `claimedAt`, `ttlHours`,
-`host`, and `release` when the writer recorded one). `state: 'stale'` — claimed, breakable (past TTL). `state: 'tombstone'` — released,
-breakable (a fresh claim, not a takeover). `state: 'unreadable'` — fails closed to
-not-breakable, same as `'live'`; `/tidy`'s sweep surfaces it for human judgment.
+`host`, and `release` when the writer recorded one). `state: 'stale'` — claimed, breakable
+(past TTL). `state: 'tombstone'` — released, breakable (a fresh claim, not a takeover).
+`state: 'unreadable'` — fails closed to not-breakable, same as `'live'`; `/tidy`'s sweep surfaces it for human judgment.
 
 Paths in these snippets must be absolute (`/tmp/...` or a run-dir path) — `require()` inside
 `node -e` resolves relative paths against the eval context, not the working directory.

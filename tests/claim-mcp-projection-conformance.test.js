@@ -6,6 +6,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { readText, crlfCheckoutRead } = require('./helpers/read-skill');
 
 const ROOT = path.join(__dirname, '..');
@@ -147,7 +148,7 @@ function checkClaimReleaseDocs(md) {
   assert.ok(marker, 'marker example line exists');
   assert.ok(marker.includes('"release":"..."'), 'marker example carries the release key');
   assert.match(md, /without (a )?`release` counts as older/);
-  assert.match(md, /advisory and diagnostic only/);
+  assert.match(md, /advisory and diagnostic\s+only/);
 }
 
 test('AC11.1: every node -e claimPayload call in issue-claims.md passes release in the guarded form', () => {
@@ -155,4 +156,15 @@ test('AC11.1: every node -e claimPayload call in issue-claims.md passes release 
   const second = ISSUE_CLAIMS.lastIndexOf(GUARDED_RELEASE);
   const broken = ISSUE_CLAIMS.slice(0, second) + ISSUE_CLAIMS.slice(second + GUARDED_RELEASE.length);
   assert.throws(() => checkClaimReleaseDocs(broken), /guarded form/);
+});
+
+test('AC11.1: the first node -e snippet runs and stamps the running plugin release into the blob', () => {
+  const start = ISSUE_CLAIMS.indexOf('node -e "const c=require(');
+  const end = ISSUE_CLAIMS.indexOf('" -- "$ISSUE"', start);
+  assert.ok(start !== -1 && end !== -1, 'the payload snippet must exist');
+  const pluginDir = path.join(ROOT, 'plugin');
+  const code = ISSUE_CLAIMS.slice(start + 'node -e "'.length, end).split('${CLAUDE_PLUGIN_ROOT}').join(pluginDir);
+  const out = JSON.parse(execFileSync(process.execPath, ['-e', code, '--', '1', 'r'], { encoding: 'utf8' }));
+  const { version } = JSON.parse(read('plugin/.claude-plugin/plugin.json'));
+  assert.strictEqual(JSON.parse(out.fileContent).release, version);
 });
