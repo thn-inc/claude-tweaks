@@ -118,3 +118,168 @@ test('the texts are admit\'s today, and every reason given is in REASONS with wo
   }
   assert.deepStrictEqual(Object.keys(REASON_WORDS).sort(), [...REASONS].sort(), 'every reason has its words, and nothing else does');
 });
+
+const { spawnSync } = require('node:child_process');
+const { world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD } = require('./door-world');
+const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
+const POLICY = '.claude-tweaks/policy.yml';
+const read = (w, extra = {}) => door.readDoorFacts({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, ...extra });
+const withIssue = (w, extra) => { w.issues.set(7, goodIssue(extra)); return w; };
+const policyFile = (w, text) => { w.files.set(POLICY, { text, sha7: 'abcdef0' }); return w; };
+const asideEvent = { id: 20, number: 7, event: 'labeled', label: { name: 'set-aside' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-04T09:00:00Z' };
+
+test('AC9.1 AC9.2: requiring door.js loads neither admit.js nor node:child_process, and none of the reader\'s GitHub modules', () => {
+  const DOOR = path.join(LIB, 'engine', 'door.js');
+  const code = [
+    "const M = require('module'); let cp = false; const load = M._load;",
+    "M._load = function (r) { if (r === 'child_process' || r === 'node:child_process') cp = true; return load.apply(this, arguments); };",
+    `require(${JSON.stringify(DOOR)});`,
+    "process.stdout.write(JSON.stringify({ cp, loaded: Object.keys(require.cache) }));",
+  ].join('\n');
+  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const { cp, loaded } = JSON.parse(r.stdout);
+  assert.strictEqual(cp, false, 'node:child_process was loaded');
+  const names = loaded.map((f) => path.relative(LIB, f).split(path.sep).join('/'));
+  for (const heavy of ['engine/admit.js', 'engine/claim.js', 'engine/admin-labels.js', 'engine/pulls.js', 'policy-schema.js', 'issues/grouping.js', 'issues/record-dependencies.js']) {
+    assert.ok(!names.includes(heavy), `${heavy} was loaded: ${names.join(', ')}`);
+  }
+  assert.ok(names.includes('engine/door.js') && names.includes('engine/base-failed-marker.js'), names.join(', '));
+});
+
+test('AC9.2: the reader\'s modules, once loaded, still never load admit.js', () => {
+  const mods = ['engine/door.js', 'engine/claim.js', 'engine/admin-labels.js', 'engine/pulls.js', 'issues/record-dependencies.js', 'issues/cross-repo-refs.js', 'issues/cross-repo-states.js', 'issues/grouping.js', 'policy-schema.js'];
+  const code = `for (const m of ${JSON.stringify(mods.map((m) => path.join(LIB, m)))}) require(m); process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
+  const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(!JSON.parse(r.stdout).some((f) => f.endsWith(path.join('engine', 'admit.js'))), 'no require cycle back to admit.js');
+});
+
+test('admit re-exports door\'s keyFilesOf, CARD_PATH and POLICY_PATH: one definition each', () => {
+  const admit = require(path.join(LIB, 'engine', 'admit'));
+  assert.strictEqual(admit.keyFilesOf, door.keyFilesOf);
+  assert.strictEqual(admit.CARD_PATH, door.CARD_PATH);
+  assert.strictEqual(admit.POLICY_PATH, door.POLICY_PATH);
+});
+
+test('AC8.1: two reads of one GitHub state with the same release give deep-equal facts and verdicts', () => {
+  const w = withIssue(world(), { body: 'Blocked by #5\n\n### Key Files\n\n- `src/a.js`\n' });
+  w.issues.set(5, goodIssue({ number: 5, state: 'CLOSED' }));
+  const a = read(w);
+  const b = read(w);
+  assert.deepStrictEqual(a, b);
+  assert.deepStrictEqual(verdict(a, RELEASE), verdict(b, RELEASE));
+  assert.deepStrictEqual(verdict(a, RELEASE), { verdict: 'engine', route: 'small' });
+});
+
+test('AC4.1: engine-takes-wider on with engine-takes-small absent or off reads the wider route off; both on read it on', () => {
+  for (const text of ['engine-takes-wider: on\n', 'engine-takes-wider: on\nengine-takes-small: off\n']) {
+    assert.deepStrictEqual(read(policyFile(world(), text)).setting, { small: false, wider: false }, text);
+  }
+  assert.deepStrictEqual(read(policyFile(world(), 'engine-takes-small: on\nengine-takes-wider: on\n')).setting, { small: true, wider: true });
+});
+
+test('AC5.1 AC5.2 AC5.3: the setting read by case', () => {
+  const absent = read(world());
+  assert.deepStrictEqual([absent.setting, absent.settingUnread], [{ small: false, wider: false }, false], 'no policy file (a 404)');
+  for (const [what, file] of [['a directory', { dir: true }], ['a failed read', { down: true }], ['text that is not a string', { text: null, sha7: 'abcdef0' }]]) {
+    const w = world();
+    w.files.set(POLICY, file);
+    const f = read(w);
+    assert.deepStrictEqual([f.setting.wider, f.settingUnread], [false, true], what);
+  }
+  assert.deepStrictEqual(read(policyFile(world(), 'engine-takes-small: On\nengine-takes-wider: on\n')).setting, { small: false, wider: false }, 'On reads as off');
+  const crlf = 'engine-takes-small: on\nengine-takes-wider: on\n'.replace(/\n/g, '\r\n');
+  assert.deepStrictEqual(read(policyFile(world(), crlf)).setting, { small: true, wider: true }, 'CRLF line ends');
+});
+
+test('a handed policy is read instead of the file, and the file is not read', () => {
+  const w = policyFile(world(), 'engine-takes-small: off\n');
+  const f = read(w, { policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } });
+  assert.deepStrictEqual([f.setting, f.settingUnread], [{ small: true, wider: true }, false]);
+  assert.ok(!w.reads.includes(`file ${POLICY}`), w.reads.join(', '));
+});
+
+test('AC7.1 AC7.2: read from GitHub, a medium issue ending in the marker is failing-base with and without the setting line; the marker inside a longer line is not', () => {
+  const MEDIUM_BODY = (b) => ({ labels: ['ready', 'size:medium', 'auto:build'], body: b });
+  for (const text of [null, 'engine-takes-small: on\nengine-takes-wider: on\n']) {
+    const w = withIssue(world(), MEDIUM_BODY(`A failing base.\n\n${MARKER}`));
+    if (text) policyFile(w, text);
+    assert.deepStrictEqual(said(verdict(read(w), RELEASE)), ['session', 'failing-base'], String(text));
+    const inLine = withIssue(world(), MEDIUM_BODY(`see ${MARKER} here`));
+    if (text) policyFile(inLine, text);
+    assert.deepStrictEqual(said(verdict(read(inLine), RELEASE)), ['session', 'not-small'], String(text));
+  }
+});
+
+test('AC6.10 AC2.2: an own claim falls through; a live foreign claim and a blob that does not parse are claimed; a failed claim read throws', () => {
+  let w = world();
+  w.claims.set(7, liveClaim('2026-11-29T090000-engine-7', HOST));
+  assert.deepStrictEqual([read(w).claim, verdict(read(w), RELEASE).verdict], ['own', 'engine']);
+  w = world();
+  w.claims.set(7, liveClaim());
+  const f = read(w);
+  assert.deepStrictEqual([f.claim, f.claimDetail], ['foreign', 'claimed by run 2026-11-30T090000-fix-engine-12']);
+  w = world();
+  w.claims.set(7, '{ cut');
+  assert.strictEqual(read(w).claim, 'foreign', 'nobody may break a claim that cannot be read');
+  w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
+  w.claims.set(7, 'down');
+  assert.throws(() => read(w), (e) => e instanceof GithubError && /claim of acme\/widgets#7/.test(e.message));
+});
+
+test('AC2.1: an auto:build put on only by an account without admin rights is not counted: not-in-line', () => {
+  const w = world({ events: [{ id: 10, number: 7, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'drive-by', type: 'User' }, created_at: '2026-12-02T09:00:00Z' }], permissions: { 'drive-by': 'read' } });
+  const f = read(w);
+  assert.strictEqual(f.granted, false);
+  assert.deepStrictEqual(said(verdict(f, RELEASE)), ['outside', 'not-in-line']);
+});
+
+test('an item an early mark decides reads no card, so a repository with no card still gives its reason', () => {
+  const w = world({ events: [asideEvent] });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  const f = read(w);
+  assert.deepStrictEqual([f.card, f.keyFiles, f.conventionChars], [null, null, null]);
+  assert.deepStrictEqual(said(verdict(f, RELEASE)), ['session', 'set-aside']);
+  assert.ok(!w.reads.includes('file .claude-tweaks/project-card.yml'), w.reads.join(', '));
+});
+
+test('a card fault for an item past the early marks throws DoorSetupError with admit\'s setup text; a failed read still throws GithubError', () => {
+  const missing = world();
+  missing.files.delete('.claude-tweaks/project-card.yml');
+  assert.throws(() => read(missing), (e) => e instanceof door.DoorSetupError && e.text === 'there is no project card at .claude-tweaks/project-card.yml on the default branch');
+  const bad = world();
+  bad.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('engine: on', 'engine: maybe'), sha7: '3fa9c02' });
+  assert.throws(() => read(bad), (e) => e instanceof door.DoorSetupError && /^the project card is not valid \(/.test(e.text));
+  const doc = withIssue(world(), { body: '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n' });
+  assert.throws(() => read(doc), (e) => e instanceof door.DoorSetupError && e.text === 'the convention document docs/workers/skill-text.md is not on the default branch');
+  doc.files.set('docs/workers/skill-text.md', { down: true });
+  assert.throws(() => read(doc), (e) => e instanceof GithubError && e.failure === 'network-failure');
+});
+
+test('the card stage reads the card\'s screens and conventions, the key files and the conventions\' length', () => {
+  const w = withIssue(world(), { body: '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n' });
+  w.files.set('docs/workers/skill-text.md', { text: 'a'.repeat(40), sha7: '1111111' });
+  const f = read(w);
+  assert.deepStrictEqual([f.keyFiles, f.conventionChars, f.card.screens], [['plugin/skills/x/SKILL.md'], 40, []]);
+  assert.deepStrictEqual(f.card.conventions.map((c) => c.read), ['docs/workers/skill-text.md', 'docs/workers/hooks.md']);
+});
+
+test('verdict on facts past every early mark with no card throws: the reader stopped at an early mark', () => {
+  const f = base({ card: null, keyFiles: null, conventionChars: null });
+  assert.throws(() => verdict(f, RELEASE), (e) => e instanceof TypeError && /the facts hold no card/.test(e.message));
+});
+
+test('with no process the reader reads the card for an oversized body (check 8 is skipped for a null release); with a process it reads none', () => {
+  const body = 'x'.repeat(MATERIAL.issue + 1);
+  const without = withIssue(world(), { body });
+  const f = read(without);
+  assert.notStrictEqual(f.card, null);
+  assert.ok(without.reads.includes('file .claude-tweaks/project-card.yml'), without.reads.join(', '));
+  assert.deepStrictEqual(said(verdict(f, RELEASE)), ['session', 'body-too-long']);
+  const withProc = withIssue(world(), { body });
+  const g = read(withProc, { process: proc });
+  assert.deepStrictEqual([g.card, g.keyFiles, g.conventionChars], [null, null, null]);
+  assert.ok(!withProc.reads.includes('file .claude-tweaks/project-card.yml'), withProc.reads.join(', '));
+  assert.deepStrictEqual(said(verdict(g, RELEASE)), ['session', 'body-too-long']);
+});

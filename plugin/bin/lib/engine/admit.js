@@ -29,123 +29,18 @@ const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
 const { conventionsFor, matchesAny } = require('./paths');
-const { parseDependencies, partitionByOpenBodyBlockers } = require('../issues/record-dependencies');
-const { parseCrossRepoDependencies, parseCrossRepoRef, GRAPHQL_INT_MAX } = require('../issues/cross-repo-refs');
-const { bodyForeignBlockers } = require('../issues/cross-repo-states');
-const { extractKeyFiles } = require('../issues/grouping');
-const { findSection } = require('../markdown-blocks');
+const { limits, CARD_PATH, POLICY_PATH, readMain, keyFilesOf, blockers } = require('./door');
 const { resolve } = require('../model-profiles/profiles');
 const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 
-const CARD_PATH = '.claude-tweaks/project-card.yml';
-const POLICY_PATH = '.claude-tweaks/policy.yml';
 const ROUTE = 'small';
 const AFFECTED = /^[A-Za-z0-9._\/:=-]+( [A-Za-z0-9._\/:=-]+)*$/;
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-const NATIVE_UNREADABLE = 'native blockers (state unreadable)';
 const { oneLine } = files;
 
 const hasLabel = (issue, name) => issue.labels.includes(name);
 const wait = (waiting, text) => ({ ok: false, waiting, text });
-
-const { limits } = require('./door');
-
-// One GraphQL `issue(number:)` read of another repository's issue, the shape dispatch asks: a pull request number
-// resolves to no issue (gh exits 1), so a closed pull request never reads CLOSED. -> 'OPEN' | 'CLOSED' | null (unreadable).
-// The read goes through a client for that repository (`github.for`), so on the hub path it carries that repository's token.
-// Any failure to read it (a GithubError, a client's refusal, a NoCredentialError for THAT repository) is unreadable: it
-// blocks, and is never this item's credential wait.
-const STATE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ state } } }';
-function foreignState(github, ref) {
-  const parsed = parseCrossRepoRef(ref);
-  if (!parsed || parsed.number > GRAPHQL_INT_MAX) return null;
-  const [owner, name] = parsed.repository.split('/');
-  let r;
-  try {
-    const client = typeof github.for === 'function' ? github.for(parsed.repository) : github;
-    r = client.api(['graphql', '-f', `query=${STATE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${parsed.number}`], 'read the state of an issue');
-  } catch (err) {
-    if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return null;
-    throw err;
-  }
-  if (r.failure || r.status) return null;
-  let state;
-  try { state = JSON.parse(r.stdout).data.repository.issue.state; } catch { return null; }
-  return state === 'OPEN' || state === 'CLOSED' ? state : null;
-}
-
-// This repository's state for a `Blocked by #N` line; anything unreadable is 'OPEN' (blocks). A number that is no issue
-// may be a pull request (dispatch's `gh issue view` answers for one): closed or merged does not block, open does.
-function localState(github, slug, number) {
-  if (number > GRAPHQL_INT_MAX) return 'OPEN';
-  try { return github.issue(slug, number).state === 'CLOSED' ? 'CLOSED' : 'OPEN'; } catch (err) {
-    if (!(err instanceof GithubError)) throw err;
-    if (err.status !== 404) return 'OPEN';
-    const r = github.api([`repos/${slug}/pulls/${number}`, '-q', '.state'], 'read a pull request');
-    return String(r.stdout || '').trim().toLowerCase() === 'closed' ? 'CLOSED' : 'OPEN'; // a failed read prints nothing
-  }
-}
-
-// A file of the repository's main branch -> { file } (null when absent) | { bad } for a path of the wrong form (`./`, a
-// leading `/`), a directory or a file the contents API will not return: fileAtMain throws those with neither a status nor
-// a failure, and the fault is the repository's. A failed read (a status or a failure) still throws.
-function readMain(github, slug, p) {
-  try { return { file: github.fileAtMain(slug, p) }; } catch (err) {
-    if (err instanceof GithubError && err.status === null && err.failure === null) return { bad: oneLine(err.message) };
-    throw err;
-  }
-}
-
-// Every path of the item that can be read, for the screen and convention checks: the Key Files section (backticked
-// spans, or the first word of an unbackticked item; a `:line` suffix dropped), a bold `**File:**` header, and what
-// extractKeyFiles reads for a health-sweep record.
-const LIST_ITEM = /^[ \t]*[-*][ \t]+(.+)$/;
-const SPAN = /`([^`]+)`/g;
-const BOLD_FILE = /^\*\*Files?:\*\*[ \t]*(.+?)[ \t]*(?:\||$)/gm;
-const BOLD_LABEL = /^\*\*Files?:\*\*[ \t]*/;
-const barePath = (s) => s.trim().replace(/^`+|`+$/g, '').replace(/:\d+(?:[-:]\d+)*$/, '');
-function keyFilesOf(issue) {
-  const out = [];
-  const add = (s) => { const p = barePath(s); if (p && !/^\{.*\}$/.test(p) && !out.includes(p)) out.push(p); };
-  extractKeyFiles({ body: issue.body, labels: issue.labels }).forEach(add);
-  const section = findSection(issue.body, 'Key Files');
-  // The paths of one text: its backticked spans, else its first word (trailing `,;.:` dropped).
-  const pathsIn = (t) => { const spans = [...t.matchAll(SPAN)].map((m) => m[1]); return spans.length ? spans : [t.trim().split(/\s+/)[0].replace(/[,;.:]+$/, '')]; };
-  // a value with a backtick takes its spans; otherwise each comma part gives its first word
-  const pathsOfValue = (v) => (v.includes('`') ? pathsIn(v) : v.split(',').flatMap(pathsIn)).forEach(add);
-  for (const line of section === null ? [] : section.split('\n')) {
-    const item = LIST_ITEM.exec(line);
-    if (item) pathsOfValue(item[1].replace(BOLD_LABEL, ''));
-  }
-  for (const m of issue.body.matchAll(BOLD_FILE)) pathsOfValue(m[1]);
-  return out;
-}
-
-// -> the refs that hold the item: [] when nothing blocks.
-function blockers({ github, slug, issue }) {
-  const states = {};
-  for (const ref of parseCrossRepoDependencies(issue.body)) states[ref] = foreignState(github, ref);
-  const foreign = bodyForeignBlockers([{ number: issue.number, body: issue.body }], {
-    states,
-    spawn: () => { throw new Error('a foreign blocker state was not supplied'); },
-    stderr: () => {},
-  });
-  const open = new Set(parseDependencies(issue.body).filter((n) => localState(github, slug, n) !== 'CLOSED'));
-  const refs = partitionByOpenBodyBlockers([{ number: issue.number, body: issue.body }], open, foreign).excluded.flatMap((e) => e.blockedBy.map((b) => (typeof b === 'number' ? `#${b}` : b)));
-  const native = issue.blockedBy || { nodes: [], totalCount: 0 };
-  if (native.totalCount > native.nodes.length) refs.push(NATIVE_UNREADABLE);
-  for (const n of native.nodes) {
-    if (!n || typeof n !== 'object') { refs.push(NATIVE_UNREADABLE); continue; }
-    const repo = n.repository && typeof n.repository.nameWithOwner === 'string' ? n.repository.nameWithOwner : null;
-    if (repo === null) { refs.push(`#${n.number} (state unreadable)`); continue; }
-    const state = n.state === 'OPEN' || n.state === 'CLOSED' ? n.state : null;
-    if (state === 'CLOSED') continue;
-    const same = repo.toLowerCase() === slug.toLowerCase();
-    refs.push(`${same ? '' : repo}#${n.number}${state === null ? ' (state unreadable)' : ''}`);
-  }
-  return [...new Set(refs)];
-}
 
 // The checkpoints of other items in this repository: [{ item, held, question, takeOut, tested, reviewed }]; `tested` and `reviewed`
 // are false for an item at a Merge step, which is active.
