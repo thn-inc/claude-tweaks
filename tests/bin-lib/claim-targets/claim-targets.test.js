@@ -28,6 +28,7 @@ const { hasClaimLogFor, classifyDecisions } = require('../../../plugin/bin/lib/l
 // reintroducing the I1/C1 false-contest / lost-update bug in production.
 const claimStore = require('../../../plugin/bin/lib/issues/claim-store');
 const { composePrEarlyBody, composeExpressBody } = require('../../../plugin/bin/lib/flow/pr-body');
+const { pluginRelease } = require('../../../plugin/bin/lib/plugin-version');
 
 const tmpRoots = [];
 // The slug read goes through the repository-identity cache (#6658): keep it off the machine cache.
@@ -222,6 +223,27 @@ test('(a) two absent targets: both claimed, create-only writes, label + comment 
   assert.ok(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'comment' && a[2] === '721'));
   assert.ok(ghCalls.some((a) => a[0] === 'label' && a[1] === 'create'), 'label did not exist -> bootstrap create call made');
 });
+
+// #7010: the claim blob carries the release of the code that wrote it.
+const RELEASE_CASES = [
+  ['holds the release deps.release gave', '6.201.0', '6.201.0'],
+  ['writes no release key when deps.release is null', null, undefined],
+  ['defaults to the running plugin release when deps.release is unset', undefined, pluginRelease()],
+];
+for (const [label, release, expected] of RELEASE_CASES) {
+  test(`AC10.1: a claim written by claim-targets ${label}`, () => {
+    const { ghApi, calls } = makeGhApi({ reads: { 720: [readAbsent, confirmRead()] }, writes: { 720: [writeOk] } });
+    const { gh } = makeGh({});
+    const { deps } = baseDeps({ ghApi, gh });
+    deps.release = release;
+    assert.equal(run(['--run-id', 'r1', '--targets', '720'], deps), 0);
+    const w = calls.find((a) => isWrite(a, '720'));
+    const blob = JSON.parse(Buffer.from(fieldOf(w, 'content'), 'base64').toString('utf8'));
+    assert.equal(blob.release, expected);
+    assert.equal('release' in blob, expected !== undefined);
+    if (release === undefined) assert.ok(typeof expected === 'string' && expected.length > 0, 'pluginRelease() must resolve for the default case to discriminate');
+  });
+}
 
 // (a5) #1486: a successful contents-API claim is permanently tagged as such
 // on the JSON envelope — no extra read, derived from write.commitSha's
