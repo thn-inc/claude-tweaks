@@ -726,10 +726,10 @@ test('AC8.5: the kept folder wins the card-failure line: the detail gives up roo
   assert.strictEqual(line.length, 300, 'the detail took all the room');
   // a folder with room for the mark only: the detail is the mark, and only the say's 300 cut touches the folder
   const huge = '/' + 'p'.repeat(260);
-  assert.ok(built(huge).includes('on the issue (...); it is kept in /ppp'), built(huge));
-  assert.ok(built(huge).includes(`(...); ${clauseOf(huge)}`), 'the builder keeps the whole folder behind the mark');
-  assert.ok(built(huge).length > 300, 'the folder alone passes the cut');
-  const said = cut(built(huge), 300);
+  const hugeLine = built(huge);
+  assert.ok(hugeLine.includes(`(...); ${clauseOf(huge)}`), 'the builder keeps the whole folder behind the mark');
+  assert.ok(hugeLine.length > 300, 'the folder alone passes the cut');
+  const said = cut(hugeLine, 300);
   assert.strictEqual(said.length, 300);
   assert.ok(said.startsWith("#7  the worker's card could not be posted on the issue (...); it is kept in /ppp"), said);
 });
