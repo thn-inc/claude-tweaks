@@ -38,14 +38,15 @@ Scope keywords: baseline-medium, committedBaseline, validateCommittedBaseline
 ### Task 1: The `size` parameter and `ruleFor`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/baseline.js`
 - Test: `tests/bin-lib/engine/baseline.test.js`
 
 **Interfaces:**
-- Produces: `SIZES = ['size:low', 'size:medium']` (exported), `ruleFor(size) -> string` (throws a `TypeError` for a size not in `SIZES`), `computeBaseline({ ..., size = 'size:low' })` whose result also carries `size` and whose `rule` is `ruleFor(size)`. `qualify(sel, { configDirs, runner, size })` checks `size` and skips with `not-${size.slice(5)}`.
-- `validateBaseline` keeps accepting today's small `baseline.json` (an extra `size` key is fine; `rule` must still equal `RULE`).
+- Produces: `SIZES = ['size:low', 'size:medium']` (exported), `ruleFor(size) -> string` (throws a `TypeError` for a size not in `SIZES`), `computeBaseline({ ..., size = 'size:low' })` whose result keeps today's keys exactly (`{ v, median, records, date, rule, weights, thin, skipped }` — no `size` key, so a no-size run is byte-for-byte today's result) and whose `rule` is `ruleFor(size)`. `qualify(sel, { configDirs, runner, size })` checks `size` and skips with `not-${size.slice(5)}`.
+- `validateBaseline` is unchanged and keeps accepting today's small `baseline.json` (`rule` must still equal `RULE`).
 
 - [ ] **Step 1: Write the failing tests** (append to `baseline.test.js`; extend the `world()` helper's `addQualifying` with an optional `size` label, default `'size:low'`)
   - `test('AC1.1: size:medium counts only medium records and skips each low one as not-size-medium', …)` — fixture with records 1–3 `size:low` and 4–6 `size:medium`; `computeBaseline({ archiveDir, configDirs, weights, runner, now, size: 'size:medium' })`: `records.map(r => r.record)` deep-equals `[6, 5, 4]`; `skipped` includes `{record: 1, reason: 'not-size-medium'}`, 2 and 3 likewise; `rule === ruleFor('size:medium')`.
@@ -73,13 +74,14 @@ Expected: FAIL after Step 1 (`ruleFor` is not a function; size ignored)
 - Test: `tests/bin-lib/engine/baseline.test.js`
 
 **Interfaces:**
-- Consumes: Task 1's `computeBaseline` result (`{ v, size, median, records, date, rule, weights, thin, skipped }`).
-- Produces: `committedBaseline(full) -> { v: 1, size, median, count, date, rule, weights, thin, records: [{ record, pr, mergedAt, points }], skipped: [{ record, reason }] }` (`count = records.length`, `thin = count < THIN_BELOW`, `skipped` copied as `{record, reason}` and sorted ascending by record); `validateCommittedBaseline(obj) -> { ok, errors }` via `shapes.js`' `result`. Both exported.
+- Consumes: Task 1's `computeBaseline` result (`{ v, median, records, date, rule, weights, thin, skipped }`) and `SIZES`/`ruleFor`.
+- Produces: `committedBaseline(full) -> { v: 1, size, median, count, date, rule, weights, thin, records: [{ record, pr, mergedAt, points }], skipped: [{ record, reason }] }` (`size` is the one entry of `SIZES` whose `ruleFor(size) === full.rule` — a rule matching none throws a `TypeError`; `count = records.length`, `thin = count < THIN_BELOW`, `skipped` copied as `{record, reason}` and sorted ascending by record); `validateCommittedBaseline(obj) -> { ok, errors }` via `shapes.js`' `result`. Both exported.
 
 - [ ] **Step 1: Write the failing tests** (append)
   - `test('AC3.1: the committed form has exactly its keys, no path and no session or run id', …)` — compute from a fixture of three medium records; `Object.keys(c)` deep-equals the ten keys in Global Constraints order; each record's keys deep-equal `['record', 'pr', 'mergedAt', 'points']`; `const text = JSON.stringify(c, null, 2)`; `ABSOLUTE = /(^|[\s"'\`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m` (copied from `scored-stamp.test.js`) does not match `text`; `text` includes neither `sessionId` nor `runId`; `validateCommittedBaseline(c)` is `{ ok: true, errors: [] }`; `c.weights === WEIGHTS.measured`.
   - `test('AC2.2: nine qualifying medium records give thin: true in the committed form', …)`.
   - `test('AC10.1: three skip reasons come through as { record, reason }, sorted by record number', …)` — call `committedBaseline` on a hand-built full baseline whose `skipped` is `[{record: 9, reason: 'no-pr'}, {record: 2, reason: 'over-cap'}, {record: 5, reason: 'not-size-medium'}]`: result `skipped` deep-equals `[{record: 2, reason: 'over-cap'}, {record: 5, reason: 'not-size-medium'}, {record: 9, reason: 'no-pr'}]`.
+  - `test('committedBaseline reads the size from the rule and refuses an unknown rule', …)` — a size:low computed result gives `size: 'size:low'`, a size:medium one `size: 'size:medium'`; `committedBaseline({ ...full, rule: 'other' })` throws `TypeError`.
   - `test('validateCommittedBaseline refuses each broken field and accepts an unknown one', …)` — from a valid object, each of: `v: 0`, `v: 1.5`, `size: 'size:large'`, `median: -1`, `count: 0`, `count` ≠ `records.length`, `date: '2026-1-1'`, `weights: ''`, `rule: ''`, `thin` flipped → `ok: false`; `{ ...valid, extra: 1 }` and `v: 2` → `ok: true`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -96,6 +98,7 @@ Expected: FAIL after Step 1 (`committedBaseline` is not a function)
 ### Task 3: `tools/engine-baseline.js --size`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-baseline.js`
@@ -106,13 +109,13 @@ Expected: FAIL after Step 1 (`committedBaseline` is not a function)
 - Produces: `run(argv, deps)` accepts `--size low|medium`; `deps.root` (default `path.join(__dirname, '..')`); writes `path.join(root, 'plugin', 'engine', 'baseline-medium.json')` with `writeFileAtomic` (pretty JSON + trailing newline) under `--size medium`. `USAGE` names `[--size low|medium]`.
 
 - [ ] **Step 1: Write the failing tests** (append; extend `w.io()`'s deps with `root: <scratch dir>` only in the new tests)
-  - `test('AC4.1: --size medium writes plugin/engine/baseline-medium.json under root and prints one line', …)` — three qualifying medium records; `run(['--size', 'medium', '--archive', w.archive, '--config-dir', w.config, '--engine-dir', w.engine], deps)` → 0; file at `path.join(root, 'plugin', 'engine', 'baseline-medium.json')` parses, passes `validateCommittedBaseline`, `size === 'size:medium'`, `weights === WEIGHTS.measured`; `stdout` equals the exact Global Constraints line with the file's median, count and date followed by the thin line (3 < 10); engine folder holds only `weights.json`.
+  - `test('AC4.1: --size medium writes plugin/engine/baseline-medium.json under root and prints one line', …)` — ten qualifying medium records (not thin); `run(['--size', 'medium', '--archive', w.archive, '--config-dir', w.config, '--engine-dir', w.engine], deps)` → 0; file at `path.join(root, 'plugin', 'engine', 'baseline-medium.json')` parses, passes `validateCommittedBaseline`, `size === 'size:medium'`, `weights === WEIGHTS.measured`; `stdout` equals exactly the one Global Constraints line with the file's median, count and date (no thin line); engine folder holds only `weights.json`.
   - `test('AC4.2: --size large exits 2 with the usage line', …)` — and `--size` with no value exits 2.
   - `test('AC4.3: no --size writes baseline.json in the engine folder as today and nothing under root', …)` — `fs.existsSync(path.join(root, 'plugin'))` is false.
   - `test('AC7.1: --help names --size', …)` — `run(['--help'], deps)` → 0, stdout includes `--size`.
   - `test('AC8.1, AC8.2: with no root dep the file goes under the folder above tools/, and the archive still resolves through git\'s common dir', …)` — inject a fake `fs` seam: add `deps.writeFile` (default `writeFileAtomic`) and assert the path it receives is `path.join(<repo root of this checkout>, 'plugin', 'engine', 'baseline-medium.json')`; the archive comes from a fake `deps.git` returning a common dir, proving it still resolves through git.
   - `test('AC9.1: nine qualifying records write thin: true, exit 0 and print the thin line', …)`.
-  - `test('AC9.2: no qualifying medium record writes nothing and exits 1', …)` — only low records; exit 1; stderr (or stdout — pick stderr, the tool's `fail` channel) equals `baseline: no size:medium record qualifies; nothing written\n`; nothing under root.
+  - `test('AC9.2: no qualifying medium record writes nothing and exits 1', …)` — only low records; exit 1; stderr equals `baseline: no size:medium record qualifies; nothing written\n` (written through `fail(1, 'no size:medium record qualifies; nothing written')`, whose prefix supplies `baseline: ` once); stdout is empty; nothing under root.
   - `test('--size low behaves exactly as no --size', …)` and `test('the last --size wins', …)`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
