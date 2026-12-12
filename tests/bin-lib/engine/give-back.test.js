@@ -299,6 +299,7 @@ test('AC9.1: after the last step the loop resumes nothing: no checkpoint folder,
   openWait(w);
   assert.ok(WAIT_SCOPE in events.readWaiting(w.dir), 'the wait is open before the act');
   gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
+  assert.strictEqual(WAIT_SCOPE in events.readWaiting(w.dir), false, 'the wait is ended');
   assert.deepStrictEqual(checkpoint.itemFolders(w.dir).filter((f) => /widgets-7$/.test(f)), []);
 });
 
