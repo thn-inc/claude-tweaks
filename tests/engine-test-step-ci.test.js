@@ -222,3 +222,46 @@ test('empty output prints no blank line before the closing line', async () => {
   assert.match(calls.out[0], /^engine-test-step: /);
   assert.match(logs[0], /^engine-test-step: /);
 });
+
+const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8').replace(/\r\n/g, '\n');
+const WORKFLOW = '.github/workflows/engine-test-step.yml';
+
+test('AC1.1: the job runs the tool on macos-latest', () => {
+  const text = read(WORKFLOW);
+  assert.match(text, /^  engine-test-step:$/m);
+  assert.match(text, /runs-on: macos-latest/);
+  assert.match(text, /node tools\/engine-test-step-ci\.js --log "\$RUNNER_TEMP\/engine-test-step\.log"/);
+  assert.match(text, /node-version: 22/);
+  assert.match(text, /timeout-minutes: 60/);
+});
+
+test('AC4.1: it runs on every pull request', () => {
+  const text = read(WORKFLOW);
+  assert.match(text, /^  pull_request:/m);
+  assert.match(text, /workflow_dispatch/);
+  assert.doesNotMatch(text, /^\s*paths(-ignore)?:/m);
+});
+
+test('its token is read-only', () => {
+  const text = read(WORKFLOW);
+  assert.equal(text.match(/^\s*permissions:/gm).length, 1);
+  assert.match(text, /^permissions:\n  contents: read\n(?!  )/m);
+  assert.match(text, /persist-credentials: false/);
+  assert.match(text, /fetch-depth: 0/);
+  assert.doesNotMatch(text, /GH_TOKEN/);
+});
+
+test('it uploads the log whatever the outcome', () => {
+  const text = read(WORKFLOW);
+  assert.match(text, /if: always\(\)/);
+  assert.match(text, /actions\/upload-artifact@/);
+  assert.match(text, /^concurrency:\n(?:  .*\n)*?  cancel-in-progress: true$/m);
+});
+
+test('AC9.1: the docs name the tool', () => {
+  assert.match(read('docs/plugin-structure.md'), /engine-test-step-ci\.js \(#6946/);
+  assert.match(read('docs/engine-setup.md'), /engine-test-step/);
+  const row = read('docs/REGISTRY.md').split('\n').find((l) => l.startsWith('| docs/engine-setup.md'));
+  assert.ok(row.includes('tools/engine-test-step-ci.js'));
+  assert.ok(row.includes('.github/workflows/engine-test-step.yml'));
+});
