@@ -86,12 +86,12 @@ function listsAgree(guarded, sensitive) {
   return msgs;
 }
 
-function readSensitive(policyText) {
+function readSensitive(policyText = readText(POLICY)) {
   const tmpHome = scratchDir('ct-card-home-');
   try {
     return resolveBlastRadiusConfig({
       git: () => ROOT + '\n',
-      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? (policyText === undefined ? readText(POLICY) : policyText) : null),
+      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? policyText : null),
       runDir: null,
       env: { HOME: tmpHome },
       homeDir: tmpHome,
