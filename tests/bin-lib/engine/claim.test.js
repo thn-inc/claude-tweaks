@@ -8,6 +8,7 @@ const cp = require('node:child_process');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const claim = require(path.join(LIB, 'engine', 'claim'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
+const { engineVersion } = require(path.join(LIB, 'engine', 'files'));
 const { claimPayload, isStale, classifyClaimBlob } = require(path.join(LIB, 'issues', 'claims'));
 
 const T0 = Date.parse('2026-11-30T10:00:00.000Z');
@@ -95,6 +96,16 @@ test('AC6.1: the engine\'s claim carries ttlHours 8760 and v6\'s isStale does no
   // control: v6's default ttl IS stale at 73 hours, so this test can fail
   const dflt = JSON.parse(claimPayload({ issueNumber: 7, runId: 'r', now: T0 }).fileContent);
   assert.strictEqual(isStale(dflt, T0 + 73 * HOUR), true);
+});
+
+test('AC10.2: an engine claim holds engineVersion()', () => {
+  const w = world();
+  assert.deepStrictEqual(go(w, gh(w)), { ok: true });
+  const blob = JSON.parse(w.blobs.get('claims/issue-7.json').content);
+  const v = engineVersion();
+  assert.strictEqual(blob.release, v);
+  assert.match(v, /^\d+\.\d+\.\d+$/);
+  assert.ok(w.comments[0].body.includes(`"release":"${v}"`), w.comments[0].body);
 });
 
 test('an absent blob is created create-only; the label and the claim comment follow', () => {
