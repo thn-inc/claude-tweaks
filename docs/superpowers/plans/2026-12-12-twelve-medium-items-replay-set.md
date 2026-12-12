@@ -16,7 +16,7 @@ Scope keywords: engine-replay-set, build-set, PROTECTED_NAMES, readReplaySet
 
 - Defaults: `--before 2026-12-11`, `--count 12`. `--before` takes `YYYY-MM-DD` only, read as midnight UTC and exclusive; any other form is exit 2 with the usage line. `--count` takes a positive integer; any other value is exit 2.
 - Candidates: closed issues of thn-inc/claude-tweaks labelled `size:medium` (`\`size:${TIERS[1]}\`` from `plugin/bin/lib/issues/record-vocabulary.js`), whose closing pull request in this repository merged with `mergedAt` before the cutoff; an issue closed by several is read by the latest of its closing pull requests in this repository that merged before the cutoff. Read through GraphQL `closedByPullRequestsReferences` (with `mergedAt`, `mergeCommit { oid }`), 100 a page.
-- Order (premise reversed at build, see the PR body): GitHub cannot order issues by merge time, so issues are read `UPDATED_AT` descending and a candidate is *settled* once its `mergedAt` is no older than the oldest `updatedAt` read so far (an issue's last update is never before its closing pull request merged); on the last page every candidate is settled. Settled candidates are checked newest merge first; the scan stops at the `count`-th qualifier and reads no further page.
+- Order (decided at plan review by the orchestrator, see the PR body): GitHub cannot sort issues by merge time. The tool reads every candidate closed issue (GraphQL, 100 a page, `CREATED_AT` descending so the paging is stable, page after page until `hasNextPage` is false), takes each one's closing pull request's `mergedAt`, and sorts the candidates newest merge first itself (ties: higher issue number first). The four checks then run over that sorted list and stop at the `count`-th qualifier; no git read is made for a candidate after it. No server-side merge-time sort and no `updatedAt` bound is used: an issue closed before its pull request merged is not updated by the merge, so an `updatedAt` bound could stop before a newer merge.
 - The four checks, in order: (1) path rows — no key file (`keyFilesOf` from `plugin/bin/lib/engine/door.js`) and no file of the merged change is a screen path of the card at main (`matchesAny` from `plugin/bin/lib/engine/paths.js`; screens read once per run through the contents API), matches `PROTECTED_NAMES` at any depth, or is in `scoredFiles(root)`'s set; (2) a merged file starts with `tests/` and ends with `.test.js`; (3) at the base, `.claude-tweaks/project-card.yml` parses with `parseProjectCard` and has a non-empty `tests.affected`, every path matched by `/--exclude-from\s+(\S+)/g` in it exists at the base as a file, and when the command holds `--exclude-from`, `tools/run-tests.js` at the base contains `--exclude-from`; (4) the folder is written into `.<n>.tmp` beside it and renamed into place, a failed write removing the temporary folder.
 - Base = the merge commit's first parent (`git rev-parse <merge>^1`); a merge commit with no parent fails check 3 with "the merge commit has no parent". `merged.diff` = `git diff <base> <merge>`. `issue.md` = `# {title}\n` + body. `size` = `medium\n` exactly.
 - An existing item folder is never rewritten or deleted; when the rule chooses it, it counts as "kept, already in the set".
@@ -58,9 +58,9 @@ Waived docs/plans/2026-12-12-twelve-medium-items-replay-set-ledger.md: the run's
 - Test: `tests/engine-replay-score/build-set.test.js`
 
 **Interfaces:**
-- Produces: `pathRowsOf({ files, card, scored }) -> null | { row: 'screen'|'protected'|'scored', path: string }` — `files` the key files and merged files together, `card` `{ screens: string[] }`, `scored` an array of scored file names; the first failing row in the order screen, protected, scored, files in given order. `protectedAt(p) -> boolean` (a name of `PROTECTED_NAMES` equal to `p`, a leading, inner or trailing run of whole segments). `testsTouched(files) -> string[]`. `ROW_WORDS = { screen: 'a screen path', protected: 'a path no worker may write', scored: 'a scored file' }`.
+- Produces: `pathRowsOf({ files, card }) -> null | { row: 'screen'|'protected'|'scored', path: string }` — the spec's signature, kept so the door's own function can replace it; `files` the key files and merged files together, `card` `{ screens: string[] }`; the scored set is read inside it with `scoredFiles(CHECKOUT)` from `tools/engine-replay-score/stamp.js`, `CHECKOUT` being `path.resolve(__dirname, '..', '..')`; the first failing row in the order screen, protected, scored, files in given order. `protectedAt(p) -> boolean` (a name of `PROTECTED_NAMES` equal to `p`, a leading, inner or trailing run of whole segments). `testsTouched(files) -> string[]`. `ROW_WORDS = { screen: 'a screen path', protected: 'a path no worker may write', scored: 'a scored file' }`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/engine-replay-score/build-set.test.js`: `test('pathRowsOf: screen, protected at any depth, scored, else null')` asserting `pathRowsOf({ files: ['app/screens/a.js'], card: { screens: ['app/screens/**'] }, scored: [] })` deep-equals `{ row: 'screen', path: 'app/screens/a.js' }`; `.git`, `x/.git/config`, `docs/.vscode/s.json`, `.claude/settings.json` each give `row: 'protected'`; `.gitignore` and `x.claude/settings.json` give null; `plugin/engine/process.json` with `scored: ['plugin/engine/process.json']` gives `row: 'scored'`; and `test('testsTouched keeps tests/**/*.test.js only')` asserting `testsTouched(['tests/a.test.js','tests/helpers/x.js','src/a.test.js'])` deep-equals `['tests/a.test.js']`.
+- [ ] **Step 1: Write the failing tests** in `tests/engine-replay-score/build-set.test.js`: `test('pathRowsOf: screen, protected at any depth, scored, else null')` asserting `pathRowsOf({ files: ['app/screens/a.js'], card: { screens: ['app/screens/**'] } })` deep-equals `{ row: 'screen', path: 'app/screens/a.js' }`; `.git`, `x/.git/config`, `docs/.vscode/s.json`, `.claude/settings.json` each give `row: 'protected'`; `.gitignore` and `x.claude/settings.json` give null; `plugin/engine/process.json` and `docs/workers/x.md` give `row: 'scored'` (this checkout's real scored set); and `test('testsTouched keeps tests/**/*.test.js only')` asserting `testsTouched(['tests/a.test.js','tests/helpers/x.js','src/a.test.js'])` deep-equals `['tests/a.test.js']`.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -76,6 +76,7 @@ Expected: FAIL with "Cannot find module '../../tools/engine-replay-score/build-s
 ### Task 2: Read the candidates from GitHub
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-replay-score/build-set.js`
@@ -88,7 +89,7 @@ Expected: FAIL with "Cannot find module '../../tools/engine-replay-score/build-s
 The query (run once read-only against GitHub at plan time; it returned issues with their closing pulls):
 
 ```graphql
-query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,states:CLOSED,labels:["size:medium"],orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title body updatedAt labels(first:50){nodes{name}} closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number mergedAt mergeCommit{oid} repository{nameWithOwner}}}}}}}
+query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,states:CLOSED,labels:["size:medium"],orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title body updatedAt labels(first:50){nodes{name}} closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number mergedAt mergeCommit{oid} repository{nameWithOwner}}}}}}}
 ```
 
 - [ ] **Step 1: Write the failing tests**: `test('AC2.1: a pull merged on the cutoff or later is not considered')` (`mergedAt: '2026-12-11T00:00:00Z'` → `closingPull` null); `test('AC2.2: an issue with no merged pull is not considered')` (`mergedAt: null` → null, and a pull in `other/repo` → null); `test('AC7.1: two merged pulls — the later one before the cutoff')` (pulls merged 2026-12-05 and 2026-12-08 → the 12-08 one; adding one merged 2026-12-12 changes nothing); `test('readPage passes the cursor and parses pageInfo')` with a fake `gh` recording argv.
@@ -139,9 +140,9 @@ Expected: FAIL with "gitItem is not a function"
 
 **Interfaces:**
 - Consumes: Tasks 1-3 (`pathRowsOf`, `testsTouched`, `ROW_WORDS`, `readPage`, `candidatesIn`, `cutoffOf`, `gitItem`, `baseCanRun`), `keyFilesOf` (`door.js`), `parseProjectCard` (`plugin/bin/lib/engine/shapes.js`), `scoredFiles` (`stamp.js`).
-- Produces: `buildSet({ setDir, before, count, gh, git, root, now, fs }) -> { code: 0|1, chosen: Row[], leftOut: Left[], error: string|null }`, `Row = { number, mergedAt, pull, keyFiles: number, tests: number, outcome: 'written'|'kept' }`, `Left = { number, why }`; `writeItem({ setDir, number, files: { 'issue.md', base, 'merged.diff', size }, fs }) -> 'written'|'kept'`; `renderList({ before, count, chosen, leftOut }) -> string`. `fs` defaults to `node:fs`. The screen paths come from one `gh(['api', \`repos/${REPO}/contents/.claude-tweaks/project-card.yml\`, '-H', 'Accept: application/vnd.github.raw'])` read per run, parsed with `parseProjectCard`.
+- Produces: `buildSet({ setDir, before, count, gh, git, root, now, fs }) -> { code: 0|1, chosen: Row[], leftOut: Left[], error: string|null }`, `Row = { number, mergedAt, pull: number /* candidate.pull.number */, keyFiles: number, tests: number, outcome: 'written'|'kept' }`, `Left = { number, why }`; `writeItem({ setDir, number, files: { 'issue.md', base, 'merged.diff', size }, fs }) -> 'written'|'kept'`; `renderList({ before, count, chosen, leftOut }) -> string`. `fs` defaults to `node:fs`. The screen paths come from one `gh(['api', \`repos/${REPO}/contents/.claude-tweaks/project-card.yml\`, '-H', 'Accept: application/vnd.github.raw'])` read per run, parsed with `parseProjectCard`. Any failure of that read or parse (a gh error, a 404 for a missing card, a card that does not parse — `screens` is a required key) returns `code` 1 with `error` `the project card at main could not be read: {message}` before any folder or `rule.json` is written (the spec's exit 1 for a failed gh read).
 
-Selection loop (not determined by the signatures): read a page, add its candidates to a pending list, set `bound` to the page's last `updatedAt` (null when `!hasNextPage`); take pending candidates with `pull.mergedAt >= bound` (all when bound is null), newest merge first, through the four checks until `count` qualify; stop reading pages then. A failed check 4 is a left-out item (`its folder could not be written: {message}`) and sets `code` 1 even when `count` others qualify. A left-out item is listed only when processed, so with `count` found every listed one is newer than the last chosen.
+Selection loop (not determined by the signatures): read pages until `hasNextPage` is false, collecting every page's candidates (deduplicated by issue number); sort them by `pull.mergedAt` descending (ties: higher issue number first); take them in that order through the four checks until `count` qualify, and stop there (no git read for a later candidate). A failed check 4 is a left-out item (`its folder could not be written: {message}`) and sets `code` 1 even when `count` others qualify. A left-out item is listed only when processed, so with `count` found every listed one is newer than the last chosen.
 
 The list, byte for byte (two spaces between fields; `kept, already in the set` for a kept folder):
 
@@ -155,17 +156,18 @@ Keep the set under version control: git -C <replay set> add -A, then git -C <rep
 
 Whys: `{ROW_WORDS[row]}: {path}`, `touches no tests`, `its base cannot run the card's test command: {baseCanRun why}`, `its folder could not be written: {message}`. The "left out" header and lines are omitted when nothing was left out. `rule.json` is written (`writeFileAtomic`) after the selection with `run` = `now()`'s UTC date.
 
-- [ ] **Step 1: Write the failing tests** (fake `gh` serving pages from an issue list plus the card read; the Task 3 fixture repository grown to 20 squash commits, each touching `src/x{n}.js` and `tests/x{n}.test.js`; `root` = the fixture repository holding `plugin/engine/process.json`):
+- [ ] **Step 1: Write the failing tests** (fake `gh` serving pages from an issue list plus the card read; the Task 3 fixture repository grown to 20 squash commits, each touching `src/x{n}.js` and `tests/x{n}.test.js`; the scored set is this checkout's own, so a fixture item touching `plugin/engine/process.json` is left out as a scored file):
   - `test('AC1.1: 20 medium issues — the 12 newest passing are written in merge order, each with issue.md, base, merged.diff and size medium')`
   - `test('AC3.1: one fixture item per left-out reason is printed with it and the next qualifier takes its place')` — a screen path, a protected path, a scored file, no tests touched, a base missing `tests/sandbox-refused-suites.txt`.
   - `test('AC4.1: readReplaySet reads every written folder with no notRun and mergedFiles equal to the merge\'s changed files')` (compare with `git diff --name-only --no-renames base oid`).
   - `test('AC5.1: each size file holds exactly medium\\n and readReplaySet reads it as medium')`
   - `test('AC9.1: a write failing half way leaves no item folder and no .<n>.tmp')` (`fs` whose `writeFileSync` throws on the third file).
   - `test('AC10.1: rule.json names before, count and the chosen numbers')`
-  - `test('AC11.1: 250 issues over three pages, the 12th qualifier settled on page 2 — exactly two GraphQL reads')`
+  - `test('AC11.1: 120 issues over two pages, the 12th qualifier on the second page — both pages read, no third read, sorted by merge time across pages, and no git read after the 12th qualifier')` — the fake gh puts the newest merges on page 2 to prove the sort is the tool's own, not the server's.
   - `test('AC12.1, AC12.2: with only 9 qualifying items the code is 1 and the first line reads ... 9 of 12 found')`
   - `test('AC15.1: a second run leaves every existing folder byte-identical and lists it as kept, already in the set')`
   - `test('a stale .<n>.tmp from an earlier run is removed and the item written')`
+  - `test('a failed card read (gh error, 404, unparsable card) is code 1, names the card, and writes nothing')`
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -181,6 +183,7 @@ Expected: FAIL with "buildSet is not a function"
 ### Task 5: The CLI
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `tools/engine-replay-set.js`
@@ -192,7 +195,7 @@ Expected: FAIL with "buildSet is not a function"
 
 The set path is resolved against `deps.cwd()`, then its real path (or, when it does not exist yet, its nearest existing parent's real path joined with the rest) is compared with the checkout's real path: equal or inside → exit 2 `the replay set must be outside this checkout`, nothing created. An existing `rule.json` whose `before` or `count` differ → exit 2 `this set was built by another rule ({before}, {count}): a rule change means a fresh replay set`. Otherwise create the set folder (`mkdir -p`), call `buildSet`, print `renderList` through `scrubOf({ replayDir, home, root })` on stdout; an `error` prints scrubbed on stderr. Exit = `buildSet`'s code.
 
-- [ ] **Step 1: Write the failing tests**: `test('AC8.1: --before 2026-12-11T10:00 is exit 2 with the usage line')`, `test('AC8.2: --count 0 is exit 2')` (also `--count 1.5`, `--count x`, an unknown flag, a missing path); `test('AC13.1: a replay set path inside this checkout is exit 2 and writes nothing')` (relative and through a symlink into the checkout); `test('AC14.1: nothing printed holds the replay set path, the home folder or the checkout')` (a gh failure message carrying all three → `<replay set>`, `~`, `<checkout>`); `test('another rule in rule.json is exit 2')`; one `spawnCli` smoke test of the script entry with `--count 0` → exit 2.
+- [ ] **Step 1: Write the failing tests**: `test('AC8.1: --before 2026-12-11T10:00 is exit 2 with the usage line')`, `test('AC8.2: --count 0 is exit 2')` (also `--count 1.5`, `--count x`, an unknown flag, a missing path); `test('AC13.1: a replay set path inside this checkout is exit 2 and writes nothing')` (relative and through a symlink into the checkout); `test('AC14.1: nothing printed holds the replay set path, the home folder or the checkout')` (a gh failure message carrying all three → `<replay set>`, `~`, `<checkout>`); `test('another rule in rule.json is exit 2 and writes nothing; the same rule rewrites rule.json with this run\'s date and chosen numbers and leaves every item folder byte-identical')`; one `spawnCli` smoke test of the script entry with `--count 0` → exit 2.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -207,7 +210,7 @@ Expected: FAIL with "Cannot find module '../../tools/engine-replay-set'"
 
 ### Task 6: The setup guide, the journey, and one real run
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Modify: `docs/engine-setup.md` (section "Scoring the briefs on the replay set")
