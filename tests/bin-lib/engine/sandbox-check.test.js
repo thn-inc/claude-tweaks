@@ -412,13 +412,57 @@ test('the edge scrubber prints the clone root as <clone> and home as ~ (given an
   assert.equal(scrub(`at ${checkout}/x and ${home}x`), `at <checkout>/x and ${home}x`);
 
   // through a run: a detail naming the working copy prints it under <clone>
-  const named = runner({ act: (opts) => ({ outcome: 'failed', reason: 'launch-error', detail: `cannot start in ${opts.workingCopy}` }) });
+  const named = runner({ act: (opts) => ({ outcome: 'failed', reason: 'launch-error', detail: `cannot start in ${opts.workingCopy} with ${deps.env.HOME}/cache` }) });
   const { deps, calls, lines } = world({ runTestCommand: named });
   assert.equal(await check(deps), 2);
   const wc = calls.clones[0];
   const root = fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
   assert.ok(wc.startsWith(root));
-  assert.deepEqual(lines(), [`engine sandbox: the test sandbox could not start on this machine: cannot start in <clone>${wc.slice(root.length)}`]);
+  // HOME is the injected env's (a scratch dir), not this machine's os.homedir()
+  assert.deepEqual(lines(), [`engine sandbox: the test sandbox could not start on this machine: cannot start in <clone>${wc.slice(root.length)} with ~/cache`]);
+});
+
+test('a detail runTest cut inside the clone root or the home prints the fragment as its label', async () => {
+  // runTest collapses a setup fault's detail to 400 characters (397 and the ... mark) before the edge scrubber sees it
+  const cutInside = (prefix, root) => `${prefix}${'x'.repeat(397 - prefix.length - (root.length - 3))}${root}/work/rest`;
+  let root = null;
+  const clone = runner({
+    act: () => ({ outcome: 'failed', reason: 'launch-error', detail: cutInside('at ', root) }),
+  });
+  const c = world({ runTestCommand: clone, mkdtemp: () => { const dir = scratchDir('sbx-'); root = fs.realpathSync(dir); return dir; } });
+  assert.equal(await check(c.deps), 2);
+  const pad = 'x'.repeat(397 - 3 - (root.length - 3));
+  assert.deepEqual(c.lines(), [`engine sandbox: the test sandbox could not start on this machine: at ${pad}<clone>...`]);
+
+  let home = null;
+  const homed = runner({ act: () => ({ outcome: 'failed', reason: 'launch-error', detail: cutInside('in ', home) }) });
+  const h = world({ runTestCommand: homed });
+  home = h.deps.env.HOME;
+  assert.equal(await check(h.deps), 2);
+  assert.deepEqual(h.lines(), [`engine sandbox: the test sandbox could not start on this machine: in ${'x'.repeat(397 - 3 - (home.length - 3))}~...`]);
+  // a line no earlier step cut keeps a text that merely ends like a root
+  assert.equal(S.edgeScrubber({ home })(`see ${home.slice(0, -3)}`), `see ${home.slice(0, -3)}`);
+});
+
+test('a passed output with a long run of blank lines before ℹ fail 1 exits 1', async () => {
+  const output = `ℹ tests 1\n${'\n'.repeat(200000)}ℹ fail 1\n`;
+  const { deps, lines } = world({ runTestCommand: runner({ result: { output } }) });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests']);
+});
+
+test("a GH_TOKEN in the caller's env reaches no git call", async () => {
+  const seen = [];
+  const recording = (file, args, opts) => { if (file === 'git') seen.push(opts.env); return run(file, args, opts); };
+  const { w, deps } = world({ exec: recording });
+  deps.env = { ...deps.env, GH_TOKEN: 'ghp_secret', GITHUB_TOKEN: 'ghs_secret' };
+  assert.equal(await check(deps), 0);
+  assert.ok(seen.length >= 4, `only ${seen.length} git calls recorded`);
+  for (const env of seen) {
+    assert.equal(env.GH_TOKEN, undefined);
+    assert.equal(env.GITHUB_TOKEN, undefined);
+    assert.equal(env.HOME, w.home);
+  }
 });
 
 test("the default runners are worker.js's and the default temp root is made under /tmp", () => {

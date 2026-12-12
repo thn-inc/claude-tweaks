@@ -13,7 +13,8 @@
 //
 // The run. Without --command the command is the card's tests.baseline (base-test.js's baselineCommand). It goes through the
 // real runTest with worker.js's runners, so a change to the sandbox or to how the step runs tests changes this check with it.
-// git starts only through engine-exec/exec.js's run, with GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM at /dev/null. The output
+// git starts only through engine-exec/exec.js's run, with the caller's PATH and HOME only (engine.js's childEnv keys) and
+// GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM at /dev/null. The output
 // cap is COMMAND_OUTPUT, not the process data's worker.commandOutput: the whole test set's output is the report's input.
 //
 // The verdict is the Test step's outcome, made only stricter by FAILING_TOTALS: a passed run whose output holds a
@@ -54,7 +55,16 @@ const CARD_PATH = path.join('.claude-tweaks', 'project-card.yml');
 const POLICY_PATH = path.join('.claude-tweaks', 'policy.yml');
 const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command', '--log': 'log' });
 // What may follow a root for it to be the whole path prefix (tools/engine-replay-score/score-item.js's ROOT_END).
+const CUT_MARK = '...';
 const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
+
+// The same keys as engine.js's childEnv: a git child gets no token or other ambient variable of the caller.
+const CHILD_ENV_KEYS = Object.freeze(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot']);
+const childEnv = (env) => Object.fromEntries(CHILD_ENV_KEYS.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
+// FAILING_TOTALS without its m flag, matched line by line: the /m pattern over a 2 MB output is not bounded
+// (regex-scan-linearity, "Split on '\n' and match each line without m").
+const TOTALS_LINE = new RegExp(FAILING_TOTALS.source);
+const hasFailingTotals = (output) => String(output).split('\n').some((line) => TOTALS_LINE.test(line));
 
 const describe = (err) => (err && (err.message || err.code) ? String(err.message || err.code) : String(err));
 // Text as one line, uncut: the edge scrubber runs before any cut.
@@ -94,7 +104,9 @@ function releaseLine({ branch, lastGreen, release }) {
   return `  ${name}'s last green run of this check used engine ${lastGreen}: the release changed since, and may be the cause`;
 }
 
-// Each root by its given and its real spelling, longest first, replaced only as a whole path prefix.
+// Each root by its given and its real spelling, longest first, replaced only as a whole path prefix. A text an earlier step
+// cut (it ends with `...`, collapse's mark) can end inside a root: the longest such fragment of at least two characters is
+// replaced with that root's label too, since the scrub here runs after runTest's own cut.
 function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   const pairs = [];
   for (const [root, label] of [[clone, '<clone>'], [checkout, '<checkout>'], [home, '~']]) {
@@ -103,10 +115,24 @@ function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   }
   pairs.sort((a, b) => b[0].length - a[0].length);
   const rules = pairs.map(([form, label]) => [new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${ROOT_END}`, 'g'), label]);
-  return (text) => rules.reduce((s, [re, label]) => s.replace(re, () => label), String(text));
+  const fragment = (body) => {
+    let best = null;
+    for (const [form, label] of pairs) {
+      for (let k = Math.min(form.length - 1, body.length); k >= 2 && (!best || k > best.k); k--) {
+        if (body.endsWith(form.slice(0, k))) { best = { k, label }; break; }
+      }
+    }
+    return best ? `${body.slice(0, body.length - best.k)}${best.label}` : body;
+  };
+  return (text) => {
+    const whole = rules.reduce((s, [re, label]) => s.replace(re, () => label), String(text));
+    return whole.endsWith(CUT_MARK) ? `${fragment(whole.slice(0, -CUT_MARK.length))}${CUT_MARK}` : whole;
+  };
 }
 
-function homeOf() {
+// The injected environment's HOME first, so the seam decides it; os.homedir() when it names none.
+function homeOf(env) {
+  if (env && typeof env.HOME === 'string' && env.HOME) return env.HOME;
   try { return os.homedir(); } catch { return null; }
 }
 
@@ -190,7 +216,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
   const workingCopy = path.join(item, 'work');
   const outDir = path.join(item, 'workers');
   fs.mkdirSync(outDir, { recursive: true });
-  const gitEnv = { ...deps.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const gitEnv = { ...childEnv(deps.env), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
   const git = (args, cwd) => {
     const r = deps.exec('git', args, { cwd, env: gitEnv });
     if (r.code !== 0 || r.error) throw new SetupFault(`git ${args[0]} failed: ${flat((r.stderr && r.stderr.trim()) || r.error || `exit ${r.code}`)}`);
@@ -241,7 +267,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
     say(`engine sandbox: the run was interrupted: ${result.reason || 'unknown'}`);
     return 1;
   }
-  const failingTotals = result.outcome === 'passed' && FAILING_TOTALS.test(result.output);
+  const failingTotals = result.outcome === 'passed' && hasFailingTotals(result.output);
   const passed = result.outcome === 'passed' && !failingTotals;
   const release = deps.engineVersion();
   say(`engine sandbox (macOS) · engine ${release} - ${passed ? 'passed' : 'failed'}`);
@@ -252,7 +278,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
 
 async function runSandboxCheck({ lastGreen = null, command = null, log = null } = {}, given = {}) {
   const deps = withDefaults(given);
-  const home = homeOf();
+  const home = homeOf(deps.env);
   let scrub = edgeScrubber({ checkout: deps.source, home });
   const printed = [];
   const say = (line) => {
