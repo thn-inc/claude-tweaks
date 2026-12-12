@@ -3,8 +3,10 @@
 // plugin/bin/lib/engine/shapes.js as NEEDS_WORDS; no other plugin/bin module spells a second copy.
 // A copy is an array literal whose string literals include both 'network' and 'rename'.
 // Recall limits: it reads source through the shared comment stripper, so a list built from
-// parts, spread from another array, or held in a template with ${} is not seen, and a regex
-// literal holding a quote can confuse the string skipping. A ';' inside an array literal (an arrow-function
+// parts, spread from another array, or held in a template with ${} is not seen. Literal boundaries come from
+// the stripper's own scan (regex literals included, so a quote in a regex opens no fake string); a regex the
+// stripper misreads (its header lists the shapes) can still blind the rest of that file, which the whole-tree
+// probe below catches. A ';' inside an array literal (an arrow-function
 // body, a regex class like [;]) resets the scan, so a copy holding one is missed. It is a tripwire for new code.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,18 +21,21 @@ const BIN_DIR = path.join(REPO, 'plugin', 'bin');
 const SHAPES = path.join(BIN_DIR, 'lib', 'engine', 'shapes.js');
 
 // Every array literal in code whose own string literals include both 'network' and 'rename'.
-// One pass with a stack of open arrays: string contents are skipped, so a '[' inside a string
-// never opens one; a ';' drops every open array (an unclosed one is never reported); only the
+// One pass with a stack of open arrays over the literal-blanked text (string, template and regex bodies are
+// spaces, offset-stable), so a '[' or quote inside a literal never opens one; string contents are read back
+// from the comment-stripped text at the same offsets; a ';' drops every open array (an unclosed one is never reported); only the
 // innermost array holding the words is reported, so a nested copy counts once.
-function findNeedsCopies(code) {
+function findNeedsCopies(src) {
+  const code = stripComments(src, { literals: 'blank' });
+  const kept = stripComments(src);
   const out = [];
   let stack = [];
   for (let i = 0; i < code.length; i++) {
     const c = code[i];
     if (c === '\'' || c === '"' || c === '`') {
       let j = i + 1;
-      while (j < code.length && code[j] !== c) j += code[j] === '\\' ? 2 : 1;
-      if (stack.length) stack[stack.length - 1].strings.push(code.slice(i + 1, j));
+      while (j < code.length && code[j] !== c && code[j] !== '\n') j++;
+      if (stack.length) stack[stack.length - 1].strings.push(kept.slice(i + 1, j));
       i = j;
     } else if (c === '[') stack.push({ at: i, strings: [] });
     else if (c === ']' && stack.length) {
@@ -49,7 +54,7 @@ function walk(dir) {
     if (ent.name === 'node_modules') continue;
     const abs = path.join(dir, ent.name);
     if (ent.isDirectory()) out.push(...walk(abs));
-    else if (ent.isFile() && ent.name.endsWith('.js')) out.push(abs);
+    else if (ent.isFile() && /\.[cm]?js$/.test(ent.name)) out.push(abs);
   }
   return out;
 }
@@ -94,6 +99,29 @@ test('the scan ignores a comment and an array with only one of the words', () =>
 test('an unbalanced [ in a string does not pull in an unrelated array', () => {
   assert.deepStrictEqual(findNeedsCopies("const a = '[';\nconst b = ['network'];\nconst c = ['rename'];"), []);
   assert.deepStrictEqual(findNeedsCopies("const a = '[', b = ['network'], c = ['rename'];"), []);
+});
+
+test('a quote or backtick in a regex literal opens no fake string', () => {
+  assert.equal(findNeedsCopies("const R = /'/;\nconst X = ['network', 'rename'];").length, 1);
+  assert.equal(findNeedsCopies('const SPAN = /`([^`]+)`/g;\nconst X = ["network", "rename"];').length, 1);
+});
+
+test("a ']' in a string does not close the array early", () => {
+  assert.equal(findNeedsCopies("const a = [']', 'network', 'rename'];").length, 1);
+});
+
+// A file that ends with the stripper's reading of a literal still open would blind a copy planted after it.
+// Files that cannot be handled are listed here with a reason; none today.
+const PROBE_UNHANDLED = new Map();
+test('no file under plugin/bin blinds the scan at its end', () => {
+  const blind = [];
+  for (const abs of walk(BIN_DIR)) {
+    const rel = path.relative(REPO, abs);
+    if (PROBE_UNHANDLED.has(rel)) continue;
+    const code = stripComments(readText(abs));
+    if (findNeedsCopies(code + "\nconst ZZ = ['network', 'rename'];\n").length < findNeedsCopies(code).length + 1) blind.push(rel);
+  }
+  assert.deepStrictEqual(blind, []);
 });
 
 test('a copy nested in an outer array is reported once', () => {
