@@ -53,6 +53,26 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.196.0](https://github.com/thn-inc/claude-tweaks/compare/v6.195.0...v6.196.0) (2026-12-12)
+
+
+### Features
+
+* brief wording on Bash and the whole suite ([#7005](https://github.com/thn-inc/claude-tweaks/issues/7005)) ([c637128](https://github.com/thn-inc/claude-tweaks/commit/c637128243ae78cc016cefe439cfea371eb8c98a))
+* claim carries its release ([#7010](https://github.com/thn-inc/claude-tweaks/issues/7010)) ([d9349de](https://github.com/thn-inc/claude-tweaks/commit/d9349dee7a7c3149666b1b4ba452701b28b59329))
+* door as one function ([#7012](https://github.com/thn-inc/claude-tweaks/issues/7012)) ([3d9912b](https://github.com/thn-inc/claude-tweaks/commit/3d9912b12c005a8af6640065c9e2f9bdf8bc2b5c))
+* event example for a failing base ([#6998](https://github.com/thn-inc/claude-tweaks/issues/6998)) ([9443b21](https://github.com/thn-inc/claude-tweaks/commit/9443b21519372b84233466b6848b9cecdd1e658e))
+* event examples for the medium route ([#7020](https://github.com/thn-inc/claude-tweaks/issues/7020)) ([84a5e9d](https://github.com/thn-inc/claude-tweaks/commit/84a5e9d0055ec7daca376eef06f3df85871aeb9a))
+* guarded lists name the same paths ([#7011](https://github.com/thn-inc/claude-tweaks/issues/7011)) ([5497d7e](https://github.com/thn-inc/claude-tweaks/commit/5497d7e8fa0235e74d9470b42276d6ff48a3fb59))
+* queue takes the failing-base issue ([#6999](https://github.com/thn-inc/claude-tweaks/issues/6999)) ([45f3c57](https://github.com/thn-inc/claude-tweaks/commit/45f3c57775c7161ccbc3983bdcc2f4bd43c8e0f8))
+* Run the suite in CI under the engine's macOS test sandbox ([#6946](https://github.com/thn-inc/claude-tweaks/issues/6946)) ([696ce22](https://github.com/thn-inc/claude-tweaks/commit/696ce22cd3e5239397167228c5dacb911903d04c))
+* score with a pass for each item ([#7008](https://github.com/thn-inc/claude-tweaks/issues/7008)) ([b545c6a](https://github.com/thn-inc/claude-tweaks/commit/b545c6a60325f60a1a41f969a718e97bd4927040))
+
+
+### Bug Fixes
+
+* Make end.test.js's refusal-line tests pass at the… ([#6988](https://github.com/thn-inc/claude-tweaks/issues/6988)) ([e23036c](https://github.com/thn-inc/claude-tweaks/commit/e23036c179b9963291f4f549c2be3579858c83ac))
+
 ## [6.195.0](https://github.com/thn-inc/claude-tweaks/compare/v6.194.0...v6.195.0) (2026-12-11)
 
 
